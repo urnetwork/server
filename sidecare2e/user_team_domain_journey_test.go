@@ -63,6 +63,7 @@ type userTeam7Ana struct {
 	app     *sdk.Sidecar
 }
 
+// Lets the schedule's fault meet service here, if the run has one.
 func (self *userTeam7Journey) checkpoint(t testing.TB, world *World, service string) {
 	t.Helper()
 	if self.qualification != nil {
@@ -281,10 +282,12 @@ func (self *userTeam7Ana) open(ctx context.Context, t testing.TB, team *WorldTea
 	}
 }
 
+// The app's request about the domain.
 func (self *userTeam7Ana) request() string {
 	return fmt.Sprintf(`{"domain":%q}`, userTeam7Domain)
 }
 
+// Keeps what was done to the domain, for the case's close.
 func (self *userTeam7Ana) did(action string) {
 	self.closing.Effects().Did(userTeam7DomainEffect, action)
 }

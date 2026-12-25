@@ -552,6 +552,7 @@ func (self *tmplCiInstaller) Current(ctx context.Context, checkout sidecar.Progr
 	return ctx.Err()
 }
 
+// A stand-in for the tool, if the inventory has it.
 func (self *tmplCiInstaller) Tool(ctx context.Context, tool, version string) (io.ReadCloser, sidecar.ProgramSha256, error) {
 	key := tool + "@" + version
 	if !slices.Contains(tmplCiInventory, key) {
@@ -561,6 +562,7 @@ func (self *tmplCiInstaller) Tool(ctx context.Context, tool, version string) (io
 	return io.NopCloser(bytes.NewReader(data)), sha256.Sum256(data), ctx.Err()
 }
 
+// The tree stays for the case to read.
 func (self *tmplCiInstaller) Close() error {
 	self.closed = true
 	return nil
@@ -573,6 +575,7 @@ func (self *tmplCiInstaller) Receipt(ctx context.Context) (*sidecar.ProgramTempl
 	return self.enclave.receiptOfInstall(self.checkout.InstallEntryId), ctx.Err()
 }
 
+// Writes the files into the install's tree.
 func (self *tmplCiInstaller) Prepare(ctx context.Context, files map[string]string) error {
 	for name, content := range files {
 		path := filepath.Join(self.tree, filepath.FromSlash(name))

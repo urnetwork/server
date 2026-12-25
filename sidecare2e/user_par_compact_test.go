@@ -100,6 +100,7 @@ func (self *parLongTask) summaryWaits(phase string) []*sidecar.HarnessEvent {
 	return self.events.of(self.agent.Id(), parWaitsOnSummary(phase))
 }
 
+// Whether an event says that the agent waits on its prepared summary in phase.
 func parWaitsOnSummary(phase string) func(event *sidecar.HarnessEvent) bool {
 	return func(event *sidecar.HarnessEvent) bool {
 		record := &sidecar.HarnessWaitRecord{}
@@ -117,6 +118,7 @@ func (self *parLongTask) signed(ctx context.Context, t testing.TB, stack *parSta
 	return view
 }
 
+// The run as its signed record has it.
 func (self *parLongTask) openSigned(ctx context.Context, stack *parStack) (*sidecar.SessionRunView, error) {
 	if err := self.record.Flush(ctx); err != nil {
 		return nil, err

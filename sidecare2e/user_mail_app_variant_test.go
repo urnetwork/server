@@ -324,7 +324,9 @@ type userMail7App struct {
 }
 
 // Apple Mail numbers a connection's commands 1.<n>, and Thunderbird counts them.
-func userMail7AppleTag(count int) string       { return fmt.Sprintf("1.%d", count) }
+func userMail7AppleTag(count int) string { return fmt.Sprintf("1.%d", count) }
+
+// See userMail7AppleTag.
 func userMail7ThunderbirdTag(count int) string { return strconv.Itoa(count) }
 
 // Connects an app and reads the server's greeting.

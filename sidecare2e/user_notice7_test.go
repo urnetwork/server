@@ -50,6 +50,7 @@ type notice7Mailbox struct {
 	sent      []string
 }
 
+// Keeps the codes that an account's mails bring, by their address.
 func (self *notice7Mailbox) SendAccountMessageTemplate(recipient string, template controller.Template, _ ...any) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -239,6 +240,7 @@ func (self *notice7World) signIn(ctx context.Context, t testing.TB, email string
 	return "Bearer " + *result.Network.ByJwt, signedIn
 }
 
+// Holds that the email and the password sign nobody in.
 func (self *notice7World) requireNoSignIn(ctx context.Context, t testing.TB, when string, email string, password string) {
 	t.Helper()
 	status, body, err := self.api.Call(ctx, http.MethodPost, "/auth/login-with-password", "",

@@ -431,7 +431,7 @@ func configTipState(ctx context.Context, networkId server.Id) (*sidecar.ConfigSt
 
 // GET /network/scim-changes: the team's queued SCIM changes, unexpired, in change_id order, a page at a time, for
 // the console and an admin device to carry out. An Owner's or Admin's network credential, or a one-command admin
-// token with the all scope; a team on the team tier. A pending member reads nothing.
+// token with the all scope; a team on any tier. A pending member reads nothing.
 func GetNetworkScimChanges(args *GetNetworkScimChangesArgs, clientSession *session.ClientSession) (*GetNetworkScimChangesResult, error) {
 	return newNetworkScimChanges().get(args, clientSession)
 }
@@ -452,7 +452,7 @@ func (self *networkScimChanges) get(args *GetNetworkScimChangesArgs, clientSessi
 	if clientSession.UnsignedIdentity && adminCommand == nil {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkScimChangesRefusedMessage)
 	}
-	if err := requireTeamTierOf(self.tierOf(ctx, byJwt.NetworkId)); err != nil {
+	if err := allowTeamOffTier(ctx, byJwt.NetworkId, requireTeamTierOf(self.tierOf(ctx, byJwt.NetworkId))); err != nil {
 		return nil, err
 	}
 	limit := max(self.settings.ChangeReadLimit, 1)

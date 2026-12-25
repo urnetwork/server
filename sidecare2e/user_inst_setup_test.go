@@ -429,6 +429,7 @@ var (
 	inst10Code    = regexp.MustCompile(`(shows this code:\n\n  )\S+`)
 )
 
+// The sign-in's text without its address and code, which differ on every run.
 func inst10SignIn(text string) string {
 	return inst10Code.ReplaceAllString(inst10Address.ReplaceAllString(text, "<address>"), "${1}<code>")
 }

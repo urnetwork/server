@@ -62,6 +62,7 @@ type payWallet struct {
 	status func(ctx context.Context) (string, error)
 }
 
+// What is left of what was credited.
 func (self *payWallet) balance() int64 {
 	balance := self.credited - self.givenBack
 	for _, spent := range self.kindSpent {

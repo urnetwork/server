@@ -128,6 +128,7 @@ func (self *inst7Gateway) program(binary string) string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "bin", binary)
 }
 
+// The file grok leaves once it has run.
 func (self *inst7Gateway) grokRan() string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "grok-ran")
 }
@@ -347,6 +348,7 @@ func (self *inst7Gateway) showCalls(t testing.TB, ctx context.Context, sessionId
 	}
 }
 
+// The question which model takes a harness's tier, and its answer.
 func inst7Tier(harness, tier, model string) userFlAnswer {
 	return userFlAnswer{question: fmt.Sprintf("the models key maps no model to %s's %s tier; these models may take it:", harness, tier),
 		until: fmt.Sprintf("the %s tier's model, by its number or name: ", tier), reply: model}

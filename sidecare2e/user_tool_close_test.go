@@ -340,6 +340,7 @@ func (self *userToolClose) computeSums(openingNanoUsd int64) *sidecartest.CaseLe
 	})
 }
 
+// What a charge was for, as the close counts it.
 func userToolChargeCause(kind sidecar.ComputeChargeKind, subject sidecar.Id) string {
 	return fmt.Sprintf("%v %s", kind, subject)
 }

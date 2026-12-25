@@ -234,6 +234,46 @@ func TestQuotaLimitsServeTheCacheAndRefreshBehindIt(t *testing.T) {
 	connect.AssertEqual(t, again.Limits["tls_endpoints"], int64(1))
 }
 
+// A host reads the whole answer api gives: the stored bytes and a grace's kind and end beside the tier, the limits and
+// the switch, from the cache as from the load, and the caller's copy is its own.
+func TestQuotaLimitsAnswerIsWhole(t *testing.T) {
+	api := newTestingQuotaApi()
+	quota, _ := newTestingApiQuota(t, api)
+	ctx := t.Context()
+	networkId := connect.NewId()
+	graceEndTime := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{
+		Tier:            string(model.NetworkTierFree),
+		Limits:          map[string]int64{"storage": 5},
+		Enforced:        true,
+		GraceKind:       sidecar.QuotaGraceKindLapse,
+		GraceEndTime:    &graceEndTime,
+		StoredByteCount: 42,
+	})
+	reads := []struct {
+		name string
+		read func() (*sidecar.QuotaLimits, error)
+	}{
+		{name: "load", read: func() (*sidecar.QuotaLimits, error) { return quota.Limits(ctx, networkId) }},
+		{name: "cache", read: func() (*sidecar.QuotaLimits, error) { return quota.Limits(ctx, networkId) }},
+		{name: "reload", read: func() (*sidecar.QuotaLimits, error) { return quota.ReloadLimits(ctx, networkId) }},
+	}
+	for _, c := range reads {
+		limits, err := c.read()
+		if err != nil {
+			t.Fatalf("%s: %s", c.name, err)
+		}
+		if limits.Tier != string(model.NetworkTierFree) || limits.Limits["storage"] != 5 || !limits.Enforced ||
+			limits.GraceKind != sidecar.QuotaGraceKindLapse || limits.StoredByteCount != 42 ||
+			limits.GraceEndTime == nil || !limits.GraceEndTime.Equal(time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Fatalf("%s: answered %+v", c.name, limits)
+		}
+		// what one caller does with its copy reaches no other
+		*limits.GraceEndTime = time.Time{}
+		limits.Limits["storage"] = 0
+	}
+}
+
 // A reload answers from a load that began after the call, never from the cache or from a load running already, and leaves
 // what it found in the cache. One that fails answers the error, not the limits held.
 func TestQuotaReloadLimitsReadsPastTheCache(t *testing.T) {

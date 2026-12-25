@@ -29,6 +29,7 @@ type computeEnclaveDyingHold struct {
 	die context.CancelFunc
 }
 
+// Holds the enclave's money as the ledger does, and then the broker dies.
 func (self *computeEnclaveDyingHold) Hold(ctx context.Context, record *computeservice.EnclaveRecord) error {
 	defer self.die()
 	return self.EnclaveFirstHold.Hold(ctx, record)

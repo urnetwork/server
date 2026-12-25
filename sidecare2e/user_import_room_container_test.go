@@ -189,10 +189,12 @@ type userImportRoomSystem struct {
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
 
+// The room shares the test's own network.
 func (self *userImportRoomSystem) Listen(_ int, network string, address string) (net.Listener, error) {
 	return net.Listen(network, address)
 }
 
+// The room shares the test's own network.
 func (self *userImportRoomSystem) ListenPacket(_ int, network string, address string) (net.PacketConn, error) {
 	return net.ListenPacket(network, address)
 }
@@ -317,12 +319,14 @@ type userImportRoomSaid struct {
 	printed   bytes.Buffer
 }
 
+// See io.Writer.
 func (self *userImportRoomSaid) Write(data []byte) (int, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.printed.Write(data)
 }
 
+// What was written so far.
 func (self *userImportRoomSaid) String() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -476,12 +480,14 @@ type userParSyncBuffer struct {
 	text      strings.Builder
 }
 
+// See io.Writer.
 func (self *userParSyncBuffer) Write(data []byte) (int, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.text.Write(data)
 }
 
+// What was written so far.
 func (self *userParSyncBuffer) String() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -699,6 +705,7 @@ func (self *userImportRoom) openSession(ctx context.Context, binary string) (*us
 	return session, nil
 }
 
+// Reads the harness's answer to op.
 func (self *userImportRoomSession) read(op string) (*userFlHarnessReply, error) {
 	reply := &userFlHarnessReply{}
 	if err := self.decoder.Decode(reply); err != nil {
@@ -710,6 +717,7 @@ func (self *userImportRoomSession) read(op string) (*userFlHarnessReply, error) 
 	return reply, nil
 }
 
+// Makes one call of the harness at a time, and reads its answer.
 func (self *userImportRoomSession) call(call *userFlHarnessCall) (*userFlHarnessReply, error) {
 	self.callLock.Lock()
 	defer self.callLock.Unlock()

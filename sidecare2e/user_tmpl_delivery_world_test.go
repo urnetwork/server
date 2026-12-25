@@ -163,6 +163,7 @@ func (self *tmplDeliveryLink) repository(ctx context.Context, person *computetes
 	return dir, err
 }
 
+// Runs Git in dir with nobody's settings.
 func tmplDeliveryGit(ctx context.Context, dir string, input []byte, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "git", args...)
 	command.Dir, command.Stdin = dir, bytes.NewReader(input)

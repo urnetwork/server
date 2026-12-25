@@ -69,12 +69,14 @@ type closeUse struct {
 	conds []ast.Expr
 }
 
+// The suite's source with the places where its units name one another.
 type closeSource struct {
 	*receiptSource
 	settings *closeSourceSettings
 	uses     map[types.Object][]*closeUse
 }
 
+// Reads the suite and every place where one unit names another.
 func readCloseSource(t *testing.T, settings *closeSourceSettings) *closeSource {
 	t.Helper()
 	self := &closeSource{receiptSource: readReceiptSource(t, settings.Receipt), settings: settings, uses: map[types.Object][]*closeUse{}}
@@ -246,6 +248,7 @@ func readCloseOwed(t *testing.T, settings *closeSourceSettings) map[string]bool 
 	return owed
 }
 
+// Sorts the scheduled tests into those that make the close, those that owe one and those with a reason not to.
 func (self *closeSource) judge(rows []*receiptRow, owed map[string]bool) *closeJudgement {
 	judgement := &closeJudgement{familyFaults: map[string][]string{}, familyOwed: map[string][]string{}}
 	scheduled := map[string]bool{}

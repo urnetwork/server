@@ -873,6 +873,7 @@ type userStart5Fork struct {
 	served    int
 }
 
+// Ends the fork, and answers how often it was served.
 func (self *userStart5Fork) end() int {
 	self.world.T3().Api().SetApiHook(nil)
 	self.stateLock.Lock()

@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// A program with a first pass and a second, whose lowest open leaf is the cover.
 func due8ProgramPlan() *due6Plan {
 	plan := &due6Plan{Goal: "Lay out the program", Done: "Every part parses and the links are checked", Deadline: "30 minutes"}
 	plan.first("page", "Lay out the page", 2).Skeleton = true

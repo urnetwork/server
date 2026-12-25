@@ -15,6 +15,7 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// The reads that stay open, by the repo they are of.
 type due6Hold struct {
 	// How long a case waits for a read to reach the store or to be given up.
 	wait      time.Duration
@@ -59,6 +60,7 @@ func (self *due6Hold) through(next http.Handler) http.Handler {
 	})
 }
 
+// The held read that path is part of, nil for one that goes through.
 func (self *due6Hold) of(path string) *due6HeldRead {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

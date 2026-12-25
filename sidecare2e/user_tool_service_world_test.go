@@ -373,6 +373,7 @@ type userToolBrowser struct {
 	removedAt []string
 }
 
+// A browser whose person answers as consent says.
 func (self *userToolServices) browser(consent *computetest.FakeOauthConsent) *userToolBrowser {
 	return &userToolBrowser{services: self, consent: consent}
 }
@@ -720,6 +721,7 @@ type userToolNote struct {
 	Text  string `json:"text"`
 }
 
+// Puts a service's API on the public net, behind its issuer.
 func (self *userToolServices) startApi(host string, addr string, issuer *computetest.FakeOauthIssuer, scope string) *userToolServiceApi {
 	api := &userToolServiceApi{issuer: issuer, scope: scope}
 	self.public.web.AddSite(&computetest.FakeWebSite{Name: host, Answers: [][]netip.Addr{{netip.MustParseAddr(addr)}}, Handler: api})
@@ -734,6 +736,7 @@ func (self *userToolServiceApi) keep(title string, text string) string {
 	return self.keepWithLock(title, text)
 }
 
+// Keeps a note, and answers its id. The caller holds the state lock.
 func (self *userToolServiceApi) keepWithLock(title string, text string) string {
 	id := fmt.Sprintf("note-%d", len(self.notes)+1)
 	self.notes = append(self.notes, &userToolNote{Id: id, Title: title, Text: text})

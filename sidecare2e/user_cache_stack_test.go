@@ -90,6 +90,7 @@ type cacheStackSettles struct {
 	count *sidecar.MonitorValue[int]
 }
 
+// Counts the settlements the broker has taken.
 func (self *cacheStackSettles) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := self.next.RoundTrip(request)
 	if err == nil && request.URL.Path == "/v1/infer/settle" && response.StatusCode == http.StatusOK {

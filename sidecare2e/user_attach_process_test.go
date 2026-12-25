@@ -7,7 +7,6 @@ package sidecare2e
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,7 +35,7 @@ type userAttachWatch struct {
 	lines  chan string
 	// How the command ended, after its last line.
 	ended     chan error
-	complaint bytes.Buffer
+	complaint userParSyncBuffer
 }
 
 // Starts the waiter by the installed hook's own command, with the call's text

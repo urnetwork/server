@@ -457,6 +457,7 @@ func checkGate3SignedHistory(t testing.TB, ctx context.Context, vaultID sidecar.
 	}
 }
 
+// Sends one Responses request and reads its answer: the text and the response's Id.
 func readGatewayConcurrentTurn(client *http.Client, request *http.Request) (string, string, error) {
 	response, err := client.Do(request)
 	if err != nil {
@@ -469,6 +470,7 @@ func readGatewayConcurrentTurn(client *http.Client, request *http.Request) (stri
 	return readGatewayConcurrentTurnBody(response.Body)
 }
 
+// Reads the stream to its end, and holds the text of its deltas to that of the finished response.
 func readGatewayConcurrentTurnBody(body io.Reader) (string, string, error) {
 	var answer strings.Builder
 	var responseId, completedText string

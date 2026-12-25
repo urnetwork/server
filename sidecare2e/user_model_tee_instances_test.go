@@ -348,6 +348,7 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 	})
 }
 
+// Opens a chat with the TEE model in the laptop's app.
 func (self *userModel4Person) chat(ctx context.Context, name string) *userModelPhoneChat {
 	t := self.world.t
 	t.Helper()
@@ -397,6 +398,7 @@ func (self *userModel4Person) answered(ctx context.Context, chat *userModelPhone
 	self.checkAttestation("the app's badge", shown, calls[len(calls)-1].InstanceId)
 }
 
+// Holds an attestation that surface shows to the instance's own key and provider.
 func (self *userModel4Person) checkAttestation(surface string, attestation *protocol.AttestationResult, instanceId string) {
 	t := self.world.t
 	t.Helper()
@@ -431,6 +433,7 @@ func (self *userModel4Person) refused(ctx context.Context, chat *userModelPhoneC
 	self.world.requireNothingSent(ctx, self.caller, sent, what)
 }
 
+// Holds that the terminal refuses the model for reason, with no call sent past the sent ones.
 func (self *userModel4Person) refusedInTerminal(ctx context.Context, model string, sent int, reason string) {
 	t := self.world.t
 	t.Helper()
@@ -576,12 +579,14 @@ func (self *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context
 	self.faults += 1
 }
 
+// Marks the run as complete. A run by itself has nothing to mark.
 func (self *userModel4Qualification) finish() {
 	if self != nil {
 		self.completed = true
 	}
 }
 
+// Prints the line the schedule reads, once the run has passed.
 func (self *userModel4Qualification) report(t *testing.T) {
 	t.Helper()
 	if self == nil || t.Failed() || t.Skipped() {

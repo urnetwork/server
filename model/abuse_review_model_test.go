@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -252,6 +253,65 @@ func TestDecideAbuseAppealGrantAgainLeavesALaterAction(t *testing.T) {
 		again, err := DecideAbuseAppeal(ctx, grant, now, settings)
 		if err != nil || again.Recorded || len(again.LiftActionIds) != 1 || again.LiftActionIds[0] != killId {
 			t.Fatalf("the grant again lifts %v, want the kill it decided alone: %v", again, err)
+		}
+	})
+}
+
+// Another reviewer lifts an action as an ordinary lift between a grant and the grant's own lift of it: the grant decided
+// again takes the action out of every count and restricts the network no more. An action taken after the grant, and
+// lifted, stays counted.
+func TestDecideAbuseAppealGrantAgainClearsWhatAnotherLifted(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := DefaultAbuseSettings()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		lift := func(caseId server.Id, actionId server.Id, at time.Time) {
+			t.Helper()
+			reviewerId := server.NewId()
+			if _, _, _, err := testRecordAbuseLift(t, ctx, &AbuseLiftArgs{ActionId: server.NewId(), CaseId: caseId, LiftedActionId: actionId, ReviewState: AbuseReviewStateLifted, ReviewerId: &reviewerId}, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, later := range []bool{false, true} {
+			networkId := testAbuseCustomerNetwork(t, ctx)
+			host := fmt.Sprintf("shop.%t.example", later)
+			caseId, killId := testNoticedAbuseCase(t, ctx, networkId, host, now.Add(-6*time.Hour))
+			appeal, _, err := CreateAbuseAppeal(ctx, networkId, server.NewId(), &AbuseAppealArgs{CaseId: caseId, Reason: "wrong host"}, now.Add(-5*time.Hour), DefaultAbuseCustomerSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := &AbuseAppealDecisionArgs{AppealId: appeal.AppealId, ReviewerId: server.NewId(), State: AbuseAppealStateGranted, Reason: "the host was another's"}
+			if decision, err := DecideAbuseAppeal(ctx, grant, now.Add(-4*time.Hour), settings); err != nil || len(decision.LiftActionIds) != 1 || decision.LiftActionIds[0] != killId {
+				t.Fatalf("the grant: %+v, %v", decision, err)
+			}
+			laterId := server.NewId()
+			if later {
+				if _, _, err := testRecordAbuseAction(t, ctx, &AbuseActionArgs{ActionId: laterId, CaseId: caseId, Kind: AbuseActionKindHostKill, Target: "blog." + host}, now.Add(-3*time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				lift(caseId, laterId, now.Add(-2*time.Hour))
+			}
+			lift(caseId, killId, now.Add(-time.Hour))
+			if restricted, _ := ReevaluateNetworkAbuseState(ctx, networkId, now); !restricted {
+				t.Fatal("an ordinary lift no longer leaves its network restricted")
+			}
+
+			again, err := DecideAbuseAppeal(ctx, grant, now, settings)
+			if err != nil || again.Recorded || len(again.LiftActionIds) != 0 {
+				t.Fatalf("the grant again: %+v, %v", again, err)
+			}
+			if action := GetAbuseAction(ctx, killId); action.ReviewState != AbuseReviewStateLiftedWrong {
+				t.Errorf("the action the grant decided reads %s", action.ReviewState)
+			}
+			if later {
+				if action := GetAbuseAction(ctx, laterId); action.ReviewState != AbuseReviewStateLifted {
+					t.Errorf("the action taken after the grant reads %s", action.ReviewState)
+				}
+			}
+			standing, found := GetNetworkAbuseStanding(ctx, networkId, now.Add(settings.ProbationAge+time.Hour))
+			if !found || (standing.Standing == AbuseStandingRestricted) != later {
+				t.Errorf("with a later action %t the network's standing reads %+v", later, standing)
+			}
 		}
 	})
 }

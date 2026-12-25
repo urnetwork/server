@@ -323,6 +323,41 @@ func TestApplyAbuseRestorePlanReappliesWhatCameAfterTheDump(t *testing.T) {
 	})
 }
 
+// An action past its own end is left out of the plan, and so is the lift that its end took, which has nothing to lift
+// then, wherever the export holds the two. The lift of an action the dump holds stays, though that action's end has
+// passed too: the restored row still withholds.
+func TestPlanAbuseRestoreLeavesOutTheLiftOfAnActionThatEnded(t *testing.T) {
+	dumpTime := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	now := dumpTime.Add(24 * time.Hour)
+	until := dumpTime.Add(6 * time.Hour)
+	networkId, caseId := server.NewId(), server.NewId()
+	record := func(kind model.AbuseActionKind, target string, hours int) *AbuseRecord {
+		return &AbuseRecord{
+			ActionId: server.NewId(), CaseId: caseId, Category: model.AbuseCategoryPhishing, NetworkId: &networkId,
+			Kind: kind, Target: target, Time: dumpTime.Add(time.Duration(hours) * time.Hour),
+		}
+	}
+	held := record(model.AbuseActionKindHostKill, "old.root.example", -30)
+	held.Until = &until
+	heldLift := record(model.AbuseActionKindLift, held.ActionId.String(), 6)
+	ended := record(model.AbuseActionKindHostKill, "shop.root.example", 2)
+	ended.Until = &until
+	endedLift := record(model.AbuseActionKindLift, ended.ActionId.String(), 6)
+	standing := record(model.AbuseActionKindHostKill, "www.root.example", 3)
+
+	records := &AbuseMailboxRecords{}
+	for index, record := range []*AbuseRecord{endedLift, held, ended, standing, heldLift} {
+		records.Records = append(records.Records, &AbuseRestoreRecord{Index: index, Record: record})
+	}
+	plan := PlanAbuseRestore(records, dumpTime, now)
+	if len(plan.Items) != 2 || plan.Items[0].Record != standing || plan.Items[1].Record != heldLift {
+		t.Fatalf("the plan keeps %d records, want the standing kill and the lift of the one the dump holds", len(plan.Items))
+	}
+	if plan.ExpiredCount != 1 || plan.BeforeDumpCount != 1 {
+		t.Fatalf("%d expired and %d before the dump", plan.ExpiredCount, plan.BeforeDumpCount)
+	}
+}
+
 // The legal-request mailbox's holds after the dump are re-placed with their original placement, a renewal after the
 // dump raises a restored row's expiry, and each is listed; after a site loss each is void.
 func TestReplaceLegalHoldsKeepsThePlacement(t *testing.T) {

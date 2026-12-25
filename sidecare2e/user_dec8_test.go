@@ -80,6 +80,7 @@ type userDec8Harness struct {
 	webTool string
 }
 
+// Each harness's own words for the hooks it runs, as its release sends them.
 func userDec8Harnesses() []*userDec8Harness {
 	return []*userDec8Harness{
 		{
@@ -134,11 +135,13 @@ type userDec8ProcessArgs struct {
 	Relay     []string
 }
 
+// One hook that a harness's process is told to run.
 type userDec8HookCall struct {
 	Command string
 	Payload json.RawMessage
 }
 
+// What the hook printed and how it ended.
 type userDec8HookAnswer struct {
 	Stdout string
 	Stderr string
@@ -306,6 +309,7 @@ func installUserDec8(ctx context.Context, t testing.TB, spelled *userDec8Harness
 	return install
 }
 
+// The hooks a harness runs for the tools that match.
 type userDec8HookGroup struct {
 	Matcher string `json:"matcher"`
 	Hooks   []struct {
@@ -317,6 +321,7 @@ func userDec8Group(matcher, command string) map[string]any {
 	return map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"type": "command", "command": command}}}
 }
 
+// The hooks by their event, as the harness's own settings file has them.
 func (self *userDec8Install) readHooks(t testing.TB) map[string][]userDec8HookGroup {
 	t.Helper()
 	var settings struct {
@@ -437,6 +442,7 @@ func (self *userDec8Session) hook(ctx context.Context, t testing.TB, event userD
 	return strings.TrimSpace(answer.Stdout)
 }
 
+// Runs a hook that has nothing to say, and holds that it says nothing.
 func (self *userDec8Session) silent(ctx context.Context, t testing.TB, event userDec8Event) {
 	t.Helper()
 	if printed := self.hook(ctx, t, event); printed != "" {
@@ -444,6 +450,7 @@ func (self *userDec8Session) silent(ctx context.Context, t testing.TB, event use
 	}
 }
 
+// The session's run on the laptop.
 func (self *userDec8Session) run(ctx context.Context, t testing.TB) *sidecar.RunFile {
 	t.Helper()
 	return self.install.host.run(ctx, t, self.sessionId)
@@ -459,6 +466,7 @@ func (self *userDec8Session) requireTaint(ctx context.Context, t testing.TB, wha
 	}
 }
 
+// The codes of a coverage's gaps. A gap that doesn't parse has none.
 func userDec8GapCodes(gaps []string) []string {
 	codes := []string{}
 	for _, gap := range gaps {
@@ -482,6 +490,7 @@ type userDec8Recorded struct {
 	counts     map[sidecar.RecordKind]int
 }
 
+// Uploads the run from the laptop and reads it on the other device, entry by entry.
 func readUserDec8(ctx context.Context, t testing.TB, writer, reader *sidecar.SidecarRecord, vaultId, runId sidecar.Id) *userDec8Recorded {
 	t.Helper()
 	if err := writer.Flush(ctx); err != nil {

@@ -11,8 +11,11 @@ func failUserMailStoreAbsent(t *testing.T) {
 	t.Fatal("a MAIL case on the store needs a Linux build with tags=sidecar_testhooks,sidecar_native_s5")
 }
 
+// See the file's comment.
 func runUserMail1Store(t *testing.T) { failUserMailStoreAbsent(t) }
 
+// See the file's comment.
 func runUserMail2Store(t *testing.T) { failUserMailStoreAbsent(t) }
 
+// See the file's comment.
 func runUserMail3Store(t *testing.T) { failUserMailStoreAbsent(t) }

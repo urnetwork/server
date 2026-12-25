@@ -36,6 +36,7 @@ type notice11HomeSettings struct {
 	Face *userHumanAuthenticator
 }
 
+// The values the case runs with.
 func defaultNotice11HomeSettings() *notice11HomeSettings {
 	return &notice11HomeSettings{
 		LocalPart: "dana", DeviceCount: 1, LaptopApproves: []sidecar.SidecarActionKind{sidecar.SidecarActionAliasCreate},

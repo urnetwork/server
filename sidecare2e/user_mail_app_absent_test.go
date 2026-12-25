@@ -7,21 +7,29 @@ package sidecare2e
 
 import "testing"
 
+// Fails a case that this build leaves out. See the file's comment.
 func failUserMailAbsent(t *testing.T) {
 	t.Helper()
 	t.Fatal("this mail case needs a Linux build with tags=sidecar_testhooks,sidecar_native_s5")
 }
 
+// See the file's comment.
 func runUserMail5(t *testing.T) { failUserMailAbsent(t) }
 
+// See the file's comment.
 func runUserMail6(t *testing.T) { failUserMailAbsent(t) }
 
+// See the file's comment.
 func runUserMail7(t *testing.T) { failUserMailAbsent(t) }
 
+// See the file's comment.
 func runUserMail7WrongPasswords(t *testing.T) { failUserMailAbsent(t) }
 
+// See the file's comment.
 func runUserMail7LargeMailbox(t *testing.T) { failUserMailAbsent(t) }
 
+// See the file's comment.
 func runUserMail7Lan(t *testing.T) { failUserMailAbsent(t) }
 
+// See the file's comment.
 func runUserMail8(t *testing.T) { failUserMailAbsent(t) }

@@ -380,6 +380,7 @@ type userImportProductSource struct {
 
 var _ sidecar.ProgramImportRoomsSource = (*userImportProductSource)(nil)
 
+// The image that every room of the import runs.
 func (self *userImportProductSource) ImportRoomsImage() *sidecar.ProgramImportRoomsImage {
 	image := self.world.ImportImage()
 	return &sidecar.ProgramImportRoomsImage{Root: image.Root, Skills: append([]string{}, image.Skills...)}
@@ -730,6 +731,7 @@ type userImportProductDriven struct {
 
 var _ sidecar.ProgramImportDriven = (*userImportProductDriven)(nil)
 
+// At work once the room has begun a turn.
 func (self *userImportProductDriven) Agent() sidecar.HarnessManageAgent {
 	self.room.stateLock.Lock()
 	defer self.room.stateLock.Unlock()
@@ -740,6 +742,7 @@ func (self *userImportProductDriven) Agent() sidecar.HarnessManageAgent {
 	return sidecar.HarnessManageAgent{Name: self.name, Id: self.room.agentId, Model: self.room.install.Model, Run: self.room.runId, Status: status}
 }
 
+// The commands the harness was given in its room.
 func (self *userImportProductDriven) Commands() map[string]string {
 	commands, err := self.room.commands()
 	if err != nil {
@@ -748,14 +751,17 @@ func (self *userImportProductDriven) Commands() map[string]string {
 	return commands
 }
 
+// Whether the product has attached to the harness.
 func (self *userImportProductDriven) Attached() bool {
 	self.room.product.stateLock.Lock()
 	defer self.room.product.stateLock.Unlock()
 	return self.room.product.attached
 }
 
+// Closes with the harness.
 func (self *userImportProductDriven) Done() <-chan struct{} { return self.done }
 
+// May be called more than once.
 func (self *userImportProductDriven) Close() {
 	self.once.Do(func() { close(self.done) })
 }
