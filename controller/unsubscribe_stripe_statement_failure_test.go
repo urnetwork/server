@@ -95,7 +95,7 @@ func TestUnsubscribeStripeRaisesStatementFailures(t *testing.T) {
 				defer func() {
 					panicValue = recover()
 				}()
-				err = UnsubscribeStripe(networkRemoveTestSession(callCtx, networkId, userId))
+				err = UnsubscribeStripe(networkRemoveTestSession(callCtx, networkId, userId), func() {})
 				return
 			}()
 			restore()
