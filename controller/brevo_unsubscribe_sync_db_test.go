@@ -66,6 +66,9 @@ func (self *unsubscribeTestBrevo) answer(r *http.Request) (map[string]any, error
 		if limit <= 0 || query.Get("sort") != "asc" {
 			return nil, fmt.Errorf("a page without a size or an order")
 		}
+		if 0 < offset && len(contacts) <= offset {
+			return nil, fmt.Errorf("a page past the list's end")
+		}
 		if r.URL.Path == self.emptied && 0 < offset {
 			return map[string]any{}, nil
 		}
@@ -207,7 +210,7 @@ func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *un
 	})
 	accounts.defaultId = defaultId
 	accounts.applies[defaultId] = unsubscribeTime
-	brevo.block(defaultAuth, "unsubscribedViaMA", unsubscribeTime)
+	brevo.block(strings.ToUpper(defaultAuth), "unsubscribedViaMA", unsubscribeTime)
 	// its sign-in unsubscribed before the address went on file, and the
 	// address after
 	onFileId, _, onFileAuth := unsubscribeTestNetwork(t, ctx, "on-file")

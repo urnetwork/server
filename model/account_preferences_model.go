@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -137,7 +138,8 @@ func AccountProductUpdatesUnsubscribeForEmail(ctx context.Context, userEmail str
 // AccountProductUpdatesUnsubscribeForEmailInTx is
 // AccountProductUpdatesUnsubscribeForEmail in the caller's transaction. An
 // address can sign in to one network in several ways (a password and a
-// provider, or two providers); the network counts once.
+// provider, or two providers); the network counts once. Sign-ins are kept in
+// lower case (NormalUserAuth), and a report may spell the address otherwise.
 func AccountProductUpdatesUnsubscribeForEmailInTx(tx server.PgTx, ctx context.Context, userEmail string, now time.Time) (networkIds []server.Id) {
 	result, err := tx.Query(
 		ctx,
@@ -149,9 +151,9 @@ func AccountProductUpdatesUnsubscribeForEmailInTx(tx server.PgTx, ctx context.Co
 				'unsubscribe',
 				$2::timestamp
 			FROM (
-				SELECT user_id FROM network_user_auth_sso WHERE user_auth = $1
+				SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1, lower($1))
 				UNION
-				SELECT user_id FROM network_user_auth_password WHERE user_auth = $1
+				SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1, lower($1))
 			) t
 			INNER JOIN network ON network.admin_user_id = t.user_id
 			ON CONFLICT (network_id) DO UPDATE
@@ -161,7 +163,7 @@ func AccountProductUpdatesUnsubscribeForEmailInTx(tx server.PgTx, ctx context.Co
 				product_updates_source_time = $2::timestamp
 			RETURNING network_id
 		`,
-		userEmail,
+		strings.TrimSpace(userEmail),
 		now,
 	)
 	server.WithPgResult(result, err, func() {

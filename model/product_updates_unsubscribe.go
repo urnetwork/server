@@ -69,7 +69,8 @@ func (self *ProductUpdatesOnNetwork) Unsubscribe(unsubscribeTime time.Time) Prod
 }
 
 // ListProductUpdatesOnNetworksForEmail is the networks with product updates on
-// that the address signs in to or is on file for, each once.
+// that the address, in any letter case, signs in to or is on file for, each
+// once.
 func ListProductUpdatesOnNetworksForEmail(ctx context.Context, email string) (networks []*ProductUpdatesOnNetwork) {
 	email = strings.TrimSpace(email)
 	if email == "" {
@@ -89,9 +90,9 @@ func ListProductUpdatesOnNetworksForEmail(ctx context.Context, email string) (ne
 				FROM (
 					SELECT network.network_id
 					FROM (
-						SELECT user_id FROM network_user_auth_sso WHERE user_auth = $1
+						SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1, lower($1))
 						UNION
-						SELECT user_id FROM network_user_auth_password WHERE user_auth = $1
+						SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1, lower($1))
 					) sign_in
 					INNER JOIN network ON network.admin_user_id = sign_in.user_id
 					UNION

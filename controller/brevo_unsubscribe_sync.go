@@ -378,9 +378,9 @@ func parseBrevoTime(value string) (time.Time, error) {
 }
 
 // brevoReadPages reads a list page by page, oldest contact first, so a contact
-// added meanwhile moves no page. A page that ends before the count Brevo gives
-// with it is an error, never the list's end, and so is a later page with no
-// count.
+// added meanwhile moves no page. The list ends at the count Brevo gives with a
+// page, and no page is asked for past it. A page that ends before that count is
+// an error, never the list's end, and so is a later page with no count.
 func brevoReadPages[C any](ctx context.Context, reader *brevoUnsubscribeReader, operation brevoProductUpdatesOperation, path string, pageSize int, each func(contact *C) error) error {
 	pageSize = max(1, pageSize)
 	for offset := 0; ; offset += pageSize {
@@ -397,8 +397,12 @@ func brevoReadPages[C any](ctx context.Context, reader *brevoUnsubscribeReader, 
 				return err
 			}
 		}
+		read := offset + len(page.Contacts)
+		if 0 < page.Count && page.Count <= read {
+			return nil
+		}
 		if len(page.Contacts) < pageSize {
-			if offset+len(page.Contacts) < page.Count || 0 < offset && page.Count == 0 {
+			if 0 < offset || read < page.Count {
 				return brevoProductUpdatesError(operation, nil, "", brevoFailureProtocol)
 			}
 			return nil
