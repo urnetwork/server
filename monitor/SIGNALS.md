@@ -45702,6 +45702,10 @@ responses, and keep partial-host qualification intact. The deterministic
 all-qualified short-history test in `signal_subtensor_convergence_test.go`
 guards this false-negative boundary.
 
+The metrics job is the container's name, except for the published Finney
+archive: its container `subtensor-mainnet` is scraped as the job `subtensor`,
+like the archive it replaced.
+
 Generation qualification is separate from count and freshness. The exact
 configured `container_name` must return complete `container_started`, image,
 and sole-data-mount identity through the existing restricted read-only helper
