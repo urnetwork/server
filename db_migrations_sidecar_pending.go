@@ -816,6 +816,21 @@ func sidecarMg5DnsMigrations() []any {
 		newSqlMigration(`
 			CREATE INDEX dns_restore_incident_record_time ON dns_restore_incident (record_time)
 		`),
+		// the labels of deleted Burner addresses a device had DNS refuse mail at (§15.9; DESIGN-THIRD-PASS.md entry 5,
+		// part G), one row a device: which device, when, and when another took it back because the address is not
+		// deleted. The refusal itself is the null MX in network_dns_record. A row stays while its network stands, since a
+		// device whose burn was taken back never burns the label again.
+		newSqlMigration(`
+			CREATE TABLE network_dns_burned_label (
+				network_id uuid NOT NULL,
+				label varchar(63) NOT NULL,
+				sidecar_id uuid NOT NULL,
+				burn_time timestamp NOT NULL,
+				taken_back_time timestamp NULL,
+
+				PRIMARY KEY (network_id, label, sidecar_id)
+			)
+		`),
 	}
 }
 

@@ -260,6 +260,14 @@ tables:
       rrtype: dns-1
       ttl: dns-1
       withheld_time: dns-1
+  network_dns_burned_label:
+    group: MG5
+    columns:
+      burn_time: dns-1
+      label: dns-1
+      network_id: dns-1
+      sidecar_id: dns-1
+      taken_back_time: dns-1
   dns_zone_journal:
     group: MG5
     columns:
