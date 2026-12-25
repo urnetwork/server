@@ -712,6 +712,13 @@ func computeStripeGone(err error) bool {
 	return errors.As(err, &stripeErr) && (stripeErr.Code == stripe.ErrorCodeResourceMissing || stripeErr.HTTPStatusCode == 404)
 }
 
+// Whether err is Stripe's answer to a refund of a charge that has gone back to its payer already: refunded whole, or taken
+// back by their bank, after which Stripe refunds it no more.
+func computeStripeGivenBack(err error) bool {
+	var stripeErr *stripe.Error
+	return errors.As(err, &stripeErr) && (stripeErr.Code == stripe.ErrorCodeChargeAlreadyRefunded || stripeErr.Code == stripe.ErrorCodeChargeDisputed)
+}
+
 // See sidecarcontroller.ComputeStripeRenew (and the file header).
 func (self *ComputeServerStripe) CancelSubscription(ctx context.Context, subscriptionId string) error {
 	client, err := self.client()
@@ -1348,8 +1355,8 @@ func (self *ComputeServerStripe) settlePro(ctx context.Context, client *stripe.C
 
 // Gives back what invoice took for pro, nil for none: from its payer's card, refunded, and from the credit Stripe held for
 // them, which is theirs again. A trial's first invoice took neither. Made again it gives back nothing more: a refunded
-// charge says so, and the credit given back names its invoice, since Stripe may forget a key within the days an event
-// comes again.
+// charge says so, as one its payer's bank took back does, and the credit given back names its invoice, since Stripe may
+// forget a key within the days an event comes again.
 func (self *ComputeServerStripe) giveBackPro(ctx context.Context, client *stripe.Client, pro *stripe.Subscription, invoice *stripe.Invoice) error {
 	if invoice == nil || invoice.Status != stripe.InvoiceStatusPaid {
 		return nil
@@ -1367,8 +1374,7 @@ func (self *ComputeServerStripe) giveBackPro(ctx context.Context, client *stripe
 			Metadata:      map[string]string{ComputeStripeMetadataRefund: "pro"},
 		}
 		params.SetIdempotencyKey("compute_refund_pro_" + intentId)
-		var stripeErr *stripe.Error
-		if _, err := client.V1Refunds.Create(ctx, params); err != nil && !(errors.As(err, &stripeErr) && stripeErr.Code == stripe.ErrorCodeChargeAlreadyRefunded) {
+		if _, err := client.V1Refunds.Create(ctx, params); err != nil && !computeStripeGivenBack(err) {
 			return fmt.Errorf("compute stripe: the refund of the Pro paid beside a tier %s: %w", intentId, err)
 		}
 	}
