@@ -453,9 +453,13 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 		return nil, dnsRecordsInvalid("%v", err)
 	}
 	// a Team scope's @ is no host owner: its CAA would govern the scope's device certificates (DNS-M6-06)
-	if slices.Contains(facts.scopes, hostLabel) ||
-		dnsScopeWritten(owner, getDnsZoneRowsInTx(ctx, tx, root, networkId)) {
+	storedRows := getDnsZoneRowsInTx(ctx, tx, root, networkId)
+	if slices.Contains(facts.scopes, hostLabel) || dnsScopeWritten(owner, storedRows) {
 		return nil, dnsRecordsInvalid("the owner %s is a Team scope's apex", owner)
+	}
+	// nor is a name whose MX is the system's: b, the MCP enclave's and a deleted address's
+	if row := dnsZoneRowAt(storedRows, owner, dns.TypeMX); row != nil && row.set.Kind == dnsservice.DnsRecordKindSystem {
+		return nil, dnsRecordsInvalid("the owner %s is the system's", owner)
 	}
 	strictMx := hostLabel == dnsMailHostLabel
 	domain := getNetworkDnsCustomHostDomainInTx(ctx, tx, networkId, host)

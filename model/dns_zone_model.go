@@ -528,16 +528,18 @@ func lockDnsZoneSharedInTx(ctx context.Context, tx server.PgTx, root string, net
 }
 
 // The Team scopes whose sets the zone's rows hold: each label directly below
-// apex whose owner holds a system MX, which every scope's set writes
-// (dnsScopeWritten), but b, the envelope domain, whose MX is the zone's own.
+// apex whose wildcard holds a system MX, which every scope's set writes and
+// nothing else does (dnsScopeWritten). b, mcp and a deleted address's label
+// hold a system MX at their own name alone, and are no scopes.
 func dnsZoneWrittenScopes(apex string, rows []*dnsStoredRow) []string {
 	scopes := []string{}
 	for _, row := range rows {
 		if row.set.Type != dns.TypeMX || row.set.Kind != dnsservice.DnsRecordKindSystem {
 			continue
 		}
-		scope, found := strings.CutSuffix(row.set.Owner, "."+apex)
-		if found && scope != dnsMailEnvelopeLabel && isDnsCtLabel(scope) {
+		scopeApex, wildcard := strings.CutPrefix(row.set.Owner, "*.")
+		scope, found := strings.CutSuffix(scopeApex, "."+apex)
+		if wildcard && found && isDnsCtLabel(scope) {
 			scopes = append(scopes, scope)
 		}
 	}

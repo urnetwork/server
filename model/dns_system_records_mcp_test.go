@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/miekg/dns"
+
 	"github.com/urnetwork/sidecar/dnsservice"
 )
 
@@ -47,5 +49,34 @@ func TestDnsSystemRecordsCarryTheMcpEnclavesName(t *testing.T) {
 	closed := testDnsSystemRecords(t, &DnsZoneState{Root: root, Apex: apex}, &ttl)
 	if !slices.Equal(dnsSystemRecordLines(closed), dnsTestMailOffLines) {
 		t.Fatalf("with G-ECH-enclave closed the set is %q", dnsSystemRecordLines(closed))
+	}
+}
+
+// Only a Team scope is one: mcp and a deleted address's label hold a system MX too, and mail turned on again leaves
+// theirs null.
+func TestDnsWrittenScopesAreTheTeamsAlone(t *testing.T) {
+	root, apex := "zone.example.", "abcdefghij.zone.example."
+	ttl := dnsservice.DefaultDnsSettings().Ttl
+	for _, mail := range []bool{false, true} {
+		sets := testDnsSystemRecords(t, &DnsZoneState{Root: root, Apex: apex, Mail: mail, McpEnclaveHttps: "1 . alpn=\"h2\""}, &ttl)
+		sets = append(sets, dnsservice.DnsRecordSet{
+			Owner: "maple-1234." + apex, Type: dns.TypeMX, Ttl: ttl.Mx, Kind: dnsservice.DnsRecordKindSystem, Rdata: []string{dnsNullMx},
+		})
+		scope, err := DnsScopeRecords(&DnsScopeState{Root: root, Apex: apex, Scope: "eng", Mail: mail}, &ttl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := []*dnsStoredRow{}
+		for _, set := range append(sets, scope...) {
+			rows = append(rows, &dnsStoredRow{set: set})
+		}
+		if scopes := dnsZoneWrittenScopes(apex, rows); !slices.Equal(scopes, []string{"eng"}) {
+			t.Errorf("mail %v: the zone's scopes are %q", mail, scopes)
+		}
+		for label, want := range map[string]bool{"eng": true, dnsMcpEnclaveLabel: false, "maple-1234": false, dnsMailEnvelopeLabel: false} {
+			if written := dnsScopeWritten(label+"."+apex, rows); written != want {
+				t.Errorf("mail %v: %s reads as a scope: %v", mail, label, written)
+			}
+		}
 	}
 }
