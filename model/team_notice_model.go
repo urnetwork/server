@@ -169,8 +169,19 @@ func NoticeEndedTeamPlans(ctx context.Context, after time.Time, now time.Time) (
 			if !LockTeamBillingInTx(ctx, tx, plan.networkId) {
 				return
 			}
-			if _, tier := loadNetworkTierWithConn(ctx, tx, plan.networkId); tier.tier == NetworkTierTeam {
-				// renewed since the read, or a grant of its own runs on
+			stillEnded := false
+			server.Raise(tx.QueryRow(
+				ctx,
+				`SELECT COALESCE(COUNT(*) = COUNT(end_time) AND MAX(end_time) = $2, false) FROM team_seat WHERE network_id = $1`,
+				plan.networkId,
+				plan.endTime.UTC(),
+			).Scan(&stillEnded))
+			if !stillEnded {
+				// bought or renewed since the read
+				return
+			}
+			if _, tier := loadNetworkTierAtWithConn(ctx, tx, plan.networkId, now); tier.tier == NetworkTierTeam {
+				// a grant of its own runs on
 				return
 			}
 			stores := false

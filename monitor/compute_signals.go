@@ -69,8 +69,14 @@ type ComputeMonitorSettings struct {
 	SettlementLagMax time.Duration
 	// The compute policy within 14 days of its not_after (§5.4).
 	PolicyExpiryWithin time.Duration
-	// The newest signed ticket within 7 days of its horizon (§5.4).
+	// The owner's newest signed ticket within 10 days of its horizon (§5.4; owner decision 1216).
 	TicketHorizonWithin time.Duration
+	// The newest published ticket within 36 hours of its end: a day's ticket lasts 72 hours, so one 12 hours late.
+	TicketPublishedWithin time.Duration
+	// Where devices fetch the policy and its tickets, https://apt.ur.io/compute/policy/v1: due.json there says when the
+	// policy and its last signed ticket end, which factury/release's compute-policy writes, and tickets/<day>.bin is the
+	// ticket the signal verifies as a device does.
+	PolicyServingUrl string
 	// A reconciliation gap over 1% (§10.7).
 	ReconcileGapShare float64
 	// Lapsed search authorizations above 5% of authorizations for 10 minutes.
@@ -117,7 +123,9 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		AttestationFailureWindow:     10 * time.Minute,
 		SettlementLagMax:             60 * time.Second,
 		PolicyExpiryWithin:           14 * 24 * time.Hour,
-		TicketHorizonWithin:          7 * 24 * time.Hour,
+		TicketHorizonWithin:          10 * 24 * time.Hour,
+		TicketPublishedWithin:        36 * time.Hour,
+		PolicyServingUrl:             "https://apt.ur.io/compute/policy/v1",
 		ReconcileGapShare:            0.01,
 		SearchLapseShare:             0.05,
 		SearchLapseWindow:            10 * time.Minute,
@@ -207,6 +215,8 @@ type computeFamily struct {
 	// the visibility class its blindness reports
 	unobservableClass string
 	rules             []*computeRule
+	// reads the rules' values in Mimir's place, where the family's source is no metric; nil queries Mimir
+	read func(ctx context.Context, env *probeEnv, settings *ComputeMonitorSettings) ([]*sidecarStorageSample, error)
 }
 
 // The signal over family.
@@ -244,6 +254,9 @@ func computeFamilyQuery(environment string, settings *ComputeMonitorSettings, fa
 		sidecarStorageTag("count"+sidecarStorageFresh(sidecarStorageSelector(environment, family.liveness), settings.MetricFreshness), computeLivenessTag),
 	}
 	for _, rule := range family.rules {
+		if rule.expressions == nil {
+			continue
+		}
 		tagExpressions := rule.expressions(environment, settings)
 		tags := []string{}
 		for tag := range tagExpressions {
@@ -291,6 +304,13 @@ func computeFamilyFindings(ctx context.Context, env *probeEnv, family *computeFa
 			sustain: 1, configuredOff: true,
 			symptom: "monitor.yml's compute block does not enable the " + family.family + " family",
 		}}
+	}
+	if family.read != nil {
+		samples, err := family.read(ctx, env, settings)
+		if err != nil {
+			return blind("the family's source did not read", err.Error())
+		}
+		return computeFamilyJudge(family, settings, samples)
 	}
 	samples, err := query(ctx, env, computeFamilyQuery(env.cfg.env, settings, family))
 	if err != nil {
@@ -522,9 +542,6 @@ const (
 	// the payer float in days of searches, and the screen's lists' age, in seconds
 	computeMetricSearchFloatDays = "urnetwork_compute_search_float_days"
 	computeMetricSearchScreenAge = "urnetwork_compute_search_screen_age_seconds"
-	// seconds to the compute policy's not_after, and to the newest signed ticket's horizon
-	computeMetricPolicyExpiry  = "urnetwork_compute_policy_expiry_seconds"
-	computeMetricTicketHorizon = "urnetwork_compute_ticket_horizon_seconds"
 	// compute_reconcile's gap, the canary's gap and the week's realized margin, by provider, as ratios
 	computeMetricReconcileGap = "urnetwork_compute_reconcile_gap_ratio"
 	computeMetricCanaryGap    = "urnetwork_compute_canary_gap_ratio"
@@ -544,7 +561,7 @@ var computeMetricNames = []string{
 	computeMetricProjectionRebuildSeconds, computeMetricSearchUnattributed,
 	computeMetricSearchSettled, computeMetricSearchDayUnbalanced, computeMetricSignerUnsettled,
 	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchScreenAge,
-	computeMetricPolicyExpiry, computeMetricTicketHorizon, computeMetricReconcileGap, computeMetricCanaryGap,
+	computeMetricReconcileGap, computeMetricCanaryGap,
 	computeMetricMargin, computeMetricDirectWorstCase,
 }
 

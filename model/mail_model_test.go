@@ -23,15 +23,16 @@ import (
 // leaves that a hold keeps one at a time, host keys retire and go 30 days on,
 // and the Postgres MxEdgeStore passes the engine's store suite.
 
-// §15.15's four tables.
+// §15.15's five tables.
 var mailSchemaTables = []string{
 	"mail_network",
+	"mail_network_off",
 	"mail_host_key",
 	"mail_direct_mx",
 	"mail_connection_record",
 }
 
-// Which of the four the database holds.
+// Which of the five the database holds.
 func mailSchemaPresentTables(ctx context.Context) []string {
 	present := []string{}
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
@@ -86,6 +87,10 @@ var mailSchemaColumnRows = map[string][2]string{
 	"mail_network.network_id":  {"mx-3", "mail-enabled networks"},
 	"mail_network.create_time": {"mx-3", "mail-enabled networks"},
 
+	"mail_network_off.network_id": {"mx-3", "networks whose mail an Owner or Admin turned off"},
+	"mail_network_off.user_id":    {"mx-3", "by whom"},
+	"mail_network_off.off_time":   {"mx-3", "and when"},
+
 	"mail_host_key.network_id":          {"mx-3", "mail host keys"},
 	"mail_host_key.host":                {"mx-3", "host mx or mx.<scope>"},
 	"mail_host_key.receiver_sidecar_id": {"mx-3", "receiver sidecar_id"},
@@ -106,7 +111,7 @@ var mailSchemaColumnRows = map[string][2]string{
 	"mail_connection_record.result":     {"mx-2", "result"},
 }
 
-// The columns of the four tables, table.column.
+// The columns of the five tables, table.column.
 func mailSchemaColumns(ctx context.Context) map[string]bool {
 	columns := map[string]bool{}
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
@@ -126,9 +131,9 @@ func mailSchemaColumns(ctx context.Context) map[string]bool {
 	return columns
 }
 
-// Every column of the four tables maps to its row, whose store names the
+// Every column of the five tables maps to its row, whose store names the
 // table and whose words name the column, and no mapped column is missing.
-// TEST-M1-03's full schema guard is not on server yet; this keeps the four
+// TEST-M1-03's full schema guard is not on server yet; this keeps the five
 // tables from growing a column without a row meanwhile.
 func TestMailSchemaColumnsMapToMetadataRows(t *testing.T) {
 	listPath := "../../sidecar/metadata_list.yml"

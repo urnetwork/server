@@ -204,7 +204,7 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 		}
 	}
 	// every Team route of ur admin whose model is model's, and turning mail
-	// off for the whole network, is an admin command route (POST /network/member-remove registers in controller, which oauth
+	// off for the whole network and on again, is an admin command route (POST /network/member-remove registers in controller, which oauth
 	// does not link)
 	for _, route := range [][2]string{
 		{"POST", "/network/idp"},
@@ -220,6 +220,7 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 		{"POST", "/network/oauth-clients"},
 		{"POST", "/network/oauth-client-revoke"},
 		{"POST", "/mail/disable"},
+		{"POST", "/mail/enable-again"},
 	} {
 		if !session.AdminCommandRouteRegistered(route[0], route[1]) {
 			t.Errorf("%s %s is no admin command route", route[0], route[1])

@@ -132,10 +132,12 @@ func TestMailBurnedLabelAnswersTheNullMxForGood(t *testing.T) {
 			t.Fatal(err)
 		}
 		answers("maple-1234", "0 .")
-		if disabled, err := DisableMail(testMailOwnerSession(t, ctx, world.networkId), world.root); err != nil || !disabled {
+		owner := testMailOwnerSession(t, ctx, world.networkId)
+		if disabled, err := DisableMail(owner, world.root); err != nil || !disabled {
 			t.Fatalf("disable: %t, %v", disabled, err)
 		}
-		if _, err := EnableMail(ctx, world.networkId, world.root); err != nil {
+		answers("maple-1234", "0 .")
+		if _, err := EnableMailAgain(owner, world.root); err != nil {
 			t.Fatal(err)
 		}
 		answers("maple-1234", "0 .")

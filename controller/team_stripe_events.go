@@ -216,7 +216,7 @@ func stripeHandleTeamInvoicePaidInConn(
 			return nil, err
 		}
 		if subscription != nil && credit.team.seats != nil {
-			if err := stripeCreditTeamProPurchases(ctx, credit.networkId, subscription.CustomerId, now); err != nil {
+			if err := stripeCreditTeamProPurchasesInConn(connOwner, ctx, credit.networkId, subscription.CustomerId, now); err != nil {
 				return nil, err
 			}
 		}
@@ -682,7 +682,7 @@ func reconcileStripeTeamSubscriptions(run *paymentReconcileRun) (complete bool, 
 					continue
 				}
 				// a seat change whose customer.subscription.updated was lost
-				changed, err := stripeSyncTeamSeats(ctx, networkId, sub, nil, run.now)
+				changed, err := stripeSyncTeamSeatsInConn(run.connOwner, ctx, networkId, sub, nil, run.now)
 				if err != nil {
 					run.record(store, model.PaymentReconcileActionError, &networkId, sub.Id, map[string]any{"leg": "team_seats", "error": err.Error()})
 				} else if changed {

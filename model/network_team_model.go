@@ -38,7 +38,8 @@ package model
 //	          switch before the team routes answer
 //	refused   a network that is a team already, a user that converted another
 //	          network, a member's credential and every credential but the
-//	          owner's own signed-in session
+//	          owner's own signed-in session; and, until its log can move here,
+//	          a network whose own devices hold it (network_plan_sale.go)
 //
 // A team network made beside a personal network, as team-create did before the
 // conversion, still exists for those made then, and fixtures make one with
@@ -267,6 +268,9 @@ const (
 	// the caller is not the network's owner: its credential names a network
 	// another user administers, or one that is gone
 	CreateNetworkTeamRefusalNotOwner = "not_owner"
+	// the network's own devices hold its log, which a team needs here
+	// (network_plan_sale.go)
+	CreateNetworkTeamRefusalOwnStorage = NetworkPlanSaleRefusalOwnStorage
 )
 
 type CreateNetworkTeamError struct {
@@ -400,6 +404,9 @@ func (self *networkTeams) convert(args *CreateNetworkTeamArgs, clientSession *se
 			// the first Owner's member_id is its user's id, which one
 			// membership alone holds: the user converted another network
 			refusal, refusalMessage = CreateNetworkTeamRefusalAlreadyTeam, createNetworkTeamConvertedMessage
+			return
+		case networkPlanSaleCheckWithQuery(ctx, tx, networkId, NetworkPlanSaleTeam) != nil:
+			refusal, refusalMessage = CreateNetworkTeamRefusalOwnStorage, NetworkPlanSaleOwnStorageMessage
 			return
 		}
 		allow, wait := readAccountActionBudgetInTx(ctx, tx, userId, AccountActionTeamCreate, self.settings.CreateLimit, self.settings.CreateWindow, now)
