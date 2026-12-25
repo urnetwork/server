@@ -376,8 +376,8 @@ func TestUserVariantPathNamesNoId(t *testing.T) {
 		"/evs/v1/repos/ab0de114e708926702bdfde56abc3cfd/push/17/lease":         "/evs/v1/repos/*/push/*/lease",
 		"/sidecar/01a2ab0c-0284-5e3d-0447-e91d9e304069":                        "/sidecar/*",
 		"/token/zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba/redeemed": "/token/*/redeemed",
-		"/network/config/delta": "/network/config/delta",
-		"/3d/models":            "/3d/models",
+		"/network/config/delta":                                                "/network/config/delta",
+		"/3d/models":                                                           "/3d/models",
 	} {
 		if named := userVariantPathId.ReplaceAllString(path, "/*"); named != want {
 			t.Errorf("%s is named %s, not %s", path, named, want)
