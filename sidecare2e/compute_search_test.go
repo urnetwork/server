@@ -92,7 +92,8 @@ func (self *computeSearchWorld) lapseSearches(ctx context.Context) {
 	self.awaitAnswered(ctx)
 }
 
-// A person's first search waits for the gateway's disclosure and the network's clause. The next one is offered a price,
+// A person's first search waits for the gateway's disclosure and the network's clause, and until both stand nothing of it
+// leaves the device. The next one is offered a price,
 // admitted, signed for the device's own nonce, paid and served, and the network is charged once, when Base has
 // finalized the payment. The broker holds the offer to the policy's ceiling and the catalog's price, and the network to
 // its budgets, its day and its rate. Outcomes reach the broker as an hour's counts of every network together, and no
@@ -121,8 +122,8 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 		if reason := searchRefusalReason(device.requireRefused(ctx, "an observatory before the clause", sidecar.WebSearchCodeSearchOff)); reason != computeservice.ComputeSearchOffReasonClause {
 			t.Fatalf("a search before the clause was refused for %q", reason)
 		}
-		if requests := world.parallel.Requests(); len(requests) != 1 || requests[0].Payment != nil || requests[0].Status != http.StatusPaymentRequired {
-			t.Fatalf("the refused search left %d requests at the gateway, the last %+v", len(requests), requests[len(requests)-1])
+		if requests := world.parallel.Requests(); len(requests) != 0 {
+			t.Fatalf("a search before the clause left %d requests at the gateway, the last %+v", len(requests), requests[len(requests)-1])
 		}
 		world.requireCount(ctx, "operations before the clause", 0, `SELECT count(*) FROM compute_op`)
 		world.acceptClause(ctx, device)
@@ -131,7 +132,7 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 		minute := world.nextMinute()
 		answer := device.requireSearch(ctx, "the first served observatory")
 		payment := answer.Stub.Payments[0]
-		requests := world.parallel.Requests()[1:]
+		requests := world.parallel.Requests()
 		if len(requests) != 2 || requests[0].Payment != nil || requests[0].Status != http.StatusPaymentRequired || requests[0].Offer == nil ||
 			requests[1].Payment == nil || requests[1].Status != http.StatusOK || requests[0].ConnectionId != requests[1].ConnectionId {
 			t.Fatalf("the served search made %d requests: %+v", len(requests), requests)
