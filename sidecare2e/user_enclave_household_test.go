@@ -82,6 +82,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		// the desk sends its run there over the overlay, as the phone manages the agents
 		world.reach(ctx, t, room, desk.core)
 		phone := world.manage(ctx, t, room, name)
+		world.hear(t, room)
 		think := func(turns ...*computetest.ScriptedTurn) {
 			t.Helper()
 			if err := phone.model.Script(turns...); err != nil {
@@ -136,7 +137,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		// the turn its event's answer starts asks for the shell, and stays open until Dana says
 		if _, heard := world.answerHeard(ctx, t, room, world.awaitAsked(ctx, t, userEncCalendarCard, visit), sdk.SidecarDecisionApprove, userEncHearTimeout); !heard {
-			t.Logf("the enclave did not hear of the event's approval within %s, and its poll brings it", userEncHearTimeout)
+			t.Errorf("the enclave did not hear of the event's approval within %s", userEncHearTimeout)
 		}
 		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
 		if said := phone.promptOf("Your call event"); !strings.Contains(said, "it was approved and ran") || calendar.events()[visit] == nil {
@@ -389,6 +390,7 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 
 		// Her policy has no rule for it, so her phone is told which one is missing, until she saves it.
 		phone := world.phoneBy(ctx, t, room, name)
+		world.hear(t, room)
 		const missing = "no ssh rule of the network's policy names it for this device and this user"
 		if err := phone.view.Manage(phone.harness); err == nil || !strings.Contains(err.Error(), missing) {
 			t.Fatalf("manage %s under a policy without its rule: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
