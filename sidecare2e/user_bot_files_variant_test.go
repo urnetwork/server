@@ -231,7 +231,9 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 		})
 		self.world.Nas.Start(ctx, t)
 		self.world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-		// until a device has reached the NAS again it reads what it holds, and git on it is served that (DESIGN 11.11)
+		// Until a device has reached the NAS again it reads what it holds, git on it is served that, and what needs the
+		// NAS is refused (DESIGN 11.11). A fresh read waits for the NAS, so each app's shows it is back for that app.
+		self.read(ctx, t, phone.app.Core(), content, nil)
 		self.read(ctx, t, self.desk.app.Core(), content, nil)
 		_, tip := exportUserBotFileTip(ctx, t, repo)
 		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop's git to be served main as the NAS holds it", func(ctx context.Context) (bool, error) {
@@ -331,6 +333,8 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		if onStore {
 			stock := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Dana",
 				fileName: userBotFilePath, repoId: sdkRepoId, holder: world.Nas}
+			// the phone signed the repo and its grant, which reach the laptop and the NAS a moment later
+			stock.awaitRepo(ctx, t, world.Laptop)
 			laptop = stock.clone(ctx, t, world.Laptop)
 			journey.laptop = laptop
 			if err := os.Symlink(journey.host.path, filepath.Join(laptop.dir, userBot1LinkPath)); err != nil {
