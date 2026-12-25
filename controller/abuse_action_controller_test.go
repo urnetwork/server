@@ -168,7 +168,7 @@ func testAbuseAdminEvents(t testing.TB, ctx context.Context, networkId server.Id
 func testRunAbuseActionPass(ctx context.Context) *AbuseActionPassResult {
 	settings := model.DefaultAbuseSettings()
 	settings.ActionPassGrace = 0
-	return RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), settings)
+	return RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), model.AbuseActionCursor{}, settings)
 }
 
 // Runs ApplyAbuseAction on its own goroutine, ending that goroutine as a crash
@@ -314,7 +314,7 @@ func TestAbuseActionPassEndsAtItsTimeWithinABatch(t *testing.T) {
 			testApplyAbuseActionCrashingAt(t, ctx, testAbuseKillArgs(caseId), AbuseActionStepEffectBefore)
 		}
 
-		result := RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), settings)
+		result := RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), model.AbuseActionCursor{}, settings)
 		// none on a machine that took the pass's time to list them
 		if applied := len(slow.applied()); 1 < applied || result.AppliedCount != applied {
 			t.Fatalf("a pass of one effect's time ran %d: %+v", applied, result)
@@ -323,6 +323,73 @@ func TestAbuseActionPassEndsAtItsTimeWithinABatch(t *testing.T) {
 		testRunAbuseActionPass(ctx)
 		if applied := len(slow.applied()); applied != 3 {
 			t.Fatalf("%d effects ran after the next pass", applied)
+		}
+	})
+}
+
+// Effects that take wait and fail for one action, as a zone's DNS provider that
+// answers nothing does, and run at once for any other.
+type testAbuseStuckEffects struct {
+	testAbuseEffects
+	stuckActionId server.Id
+	wait          time.Duration
+}
+
+func (self *testAbuseStuckEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEffect) error {
+	if effect.Action.ActionId != self.stuckActionId {
+		return self.testAbuseEffects.ApplyAbuseEffect(ctx, effect)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, self.wait)
+	defer cancel()
+	<-waitCtx.Done()
+	return waitCtx.Err()
+}
+
+// The oldest owed action takes each pass's whole time and stays owed: the pass
+// after goes on behind it, so the action behind it is still applied, and once
+// nothing is left behind, the oldest one's turn comes again.
+func TestAbuseActionPassGoesOnBehindASlowAction(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		settings := model.DefaultAbuseSettings()
+		settings.ActionPassGrace = 0
+		argses := []*model.AbuseActionArgs{}
+		for range 2 {
+			_, _, caseId := newTestAbuseCase(t, ctx, false)
+			args := testAbuseKillArgs(caseId)
+			testApplyAbuseActionCrashingAt(t, ctx, args, AbuseActionStepEffectBefore)
+			argses = append(argses, args)
+		}
+		stuck := &testAbuseStuckEffects{stuckActionId: argses[0].ActionId}
+		defer SetAbuseEffects(stuck)()
+		pass := func(after model.AbuseActionCursor, maxTime time.Duration, wait time.Duration) *AbuseActionPassResult {
+			settings.ActionPassMaxTime, stuck.wait = maxTime, wait
+			return RetryOwedAbuseActions(ctx, server.NowUtc().Add(time.Second), after, settings)
+		}
+
+		// a pass with no time takes nothing, and moves nothing
+		if result := pass(model.AbuseActionCursor{}, 0, 0); result.Next != (model.AbuseActionCursor{}) || result.OwedCount != 0 {
+			t.Fatalf("a pass with no time: %+v", result)
+		}
+		// the oldest one's effect takes all of the pass's time; a machine so loaded that the pass did not reach it gets longer
+		result := &AbuseActionPassResult{}
+		for maxTime := time.Second; result.OwedCount == 0 && maxTime < time.Minute; maxTime *= 2 {
+			result = pass(model.AbuseActionCursor{}, maxTime, maxTime)
+		}
+		if len(stuck.applied()) != 0 || result.OwedCount != 1 || result.Next.ActionId != argses[0].ActionId {
+			t.Fatalf("the pass that the oldest action took: %+v, %d applied", result, len(stuck.applied()))
+		}
+		result = pass(result.Next, time.Hour, 0)
+		if applied := stuck.applied(); len(applied) != 1 || applied[0].Action.ActionId != argses[1].ActionId || result.AppliedCount != 1 {
+			t.Fatalf("the pass behind it: %+v, applied %+v", result, applied)
+		}
+		if result.Next != (model.AbuseActionCursor{}) {
+			t.Fatalf("a pass that reached the end leaves the next at %+v", result.Next)
+		}
+		if result = pass(result.Next, time.Hour, 0); result.OwedCount != 1 || result.AppliedCount != 0 {
+			t.Fatalf("the oldest action's next turn: %+v", result)
 		}
 	})
 }
