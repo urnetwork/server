@@ -30,7 +30,7 @@ const (
 	// how many clones push at once
 	userStore1CloneCount = 8
 	// the file whose push loses its network half way
-	userStore1CutFileByteCount = 6 << 20
+	userStore1CutFileByteCount = 6 * 1024 * 1024
 	// how many answers the network cuts in their middle as the other device reads that file: more than the tries of a read
 	// that keeps nothing of a cut answer (EvsSettings.ReadRetryCount)
 	userStore1CutAnswerCount = 5

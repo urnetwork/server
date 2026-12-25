@@ -115,7 +115,7 @@ func newProg3Model(t testing.TB) *computetest.ScriptedModel {
 	t.Helper()
 	served := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
 	// room for every tool, those that launch agents and report work among them
-	served.ContextWindow = 1 << 20
+	served.ContextWindow = 1024 * 1024
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{served}})
 	if err != nil {
 		t.Fatal(err)
