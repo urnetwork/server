@@ -332,12 +332,11 @@ func (self *userModel4SelectionFixture) checkRecord(t testing.TB, record *sideca
 		t.Fatalf("the peer's signed model call differs from the selected fixture call: %v", body)
 	}
 	checkUserModelTeeAttestation(t, "the independently opened selection record", body.GetAttestation(), self.expected)
-	if runId == nil {
-		if body.GetRequestId() == "" {
-			t.Fatal("the one-shot daemon did not bind its signed receipt to a request id")
-		}
-	} else {
-		// The Harness binds its receipt to signed context nodes, not a provider request id.
+	if body.GetRequestId() == "" {
+		t.Fatal("the signed receipt names no request, so nothing ties it to its charge")
+	}
+	if runId != nil {
+		// The Harness binds its receipt to signed context nodes too.
 		callContext := body.GetContext()
 		outputNodeIds := callContext.GetOutputNodeIds()
 		if !callContext.GetExact() || callContext.GetRenderer() != sidecar.SessionRendererHarness3 ||

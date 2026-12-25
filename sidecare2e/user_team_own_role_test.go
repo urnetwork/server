@@ -2,9 +2,10 @@
 
 // TEAM-3's address ranges: a role of the team's own (DESIGN.md 7.5, 8.5, 17.4; owner decisions 909 and 911), which Ana,
 // the Owner, makes at a stock `ur`, whose people get their devices' addresses in its range and reach what its rule
-// allows. Her phone adds the second person. She then puts herself and a third person in it, whose devices stand outside
-// its range: each moves into it by itself, and what was open to the old address ends. The role goes at the terminal
-// again, and the devices keep the addresses they hold then, since no range is left for them to stand in.
+// allows. Her phone adds the second person, and at her terminal she gives a third person's laptop its address. She then
+// puts herself and that third person in the role, whose devices stand outside its range: each moves into it by itself,
+// and what was open to the old address ends. The role goes at the terminal again, and the devices keep the addresses
+// they hold then, since no range is left for them to stand in.
 package sidecare2e
 
 import (
@@ -130,7 +131,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		}
 
 		// 2. Her phone's Team screen shows the same role, and puts Eli in it.
-		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0)
+		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0, false)
 		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
 		version := role.addOnPhone(ctx, t, phone, eli, run.Picks(1, 2))
 		over()
@@ -144,10 +145,11 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 					before, role.seenBy(ctx, name))
 			}
 		}
-		if address := role.claim(ctx, t, "fay"); ranged.Contains(address) {
+		// Fay's laptop takes none for itself: Ana gives it one at her terminal
+		if address := role.assign(ctx, t, "fay"); ranged.Contains(address) {
 			t.Fatalf("Fay's laptop, in no role, stands at %s in %s", address, ranged)
 		}
-		role.awaitOnPhone(ctx, t, phone, ranged, 2, 2)
+		role.awaitOnPhone(ctx, t, phone, ranged, 2, 2, false)
 
 		// 4. The role's people reach the port its rule names, and nothing beside it; Fay reaches neither.
 		for _, name := range []string{"cleo", "eli"} {
@@ -165,6 +167,10 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		if words, err = role.change(ctx, t, "set", userTeam3RoleName, "--person="+fay.Email, "--person="+team.Owner.Email); err != nil {
 			t.Fatalf("ur admin roles set: %v\n%s", err, words)
 		}
+		// no device of the team lacks moves, so ur says of none that it keeps its address (DESIGN.md 17.4's Move row)
+		if strings.Contains(words, "keeps the address it has") {
+			t.Fatalf("ur admin roles set lets no address move: %q", words)
+		}
 		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
 		left := role.addresses[role.wires["build1"]]
 		role.awaitMoved(ctx, t, ranged, "build1", "fay")
@@ -179,7 +185,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			role.requireReach(ctx, t, name, userTeam3RolePort, true)
 			role.requireReach(ctx, t, name, userTeam3PrivatePort, false)
 		}
-		role.awaitOnPhone(ctx, t, phone, ranged, 4, 4)
+		role.awaitOnPhone(ctx, t, phone, ranged, 4, 4, true)
 		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Contains(listed, "from before the role") || strings.Contains(listed, "keeps the address") {
 			t.Errorf("ur admin roles after the moves: %q", listed)
 		}
@@ -227,6 +233,7 @@ func (self *userTeam3Role) openBridges(ctx context.Context, t testing.TB, device
 	settings := DefaultItBridgeSettings()
 	settings.Seed = 3
 	exchange := world.T3().Settings().Exchange
+	// the bridge's random choices come from its seed, so a failed run can be made again
 	self.bridges = &ItBridgeWorld{
 		t: t, settings: settings, world: world, network: self.team.WorldNetwork,
 		random: mathrand.New(mathrand.NewPCG(settings.Seed, 0)), exchangeSettings: exchange,
@@ -288,6 +295,46 @@ func (self *userTeam3Role) claim(ctx context.Context, t testing.TB, name string)
 	}
 	self.addresses[device] = claimed.Address
 	return claimed.Address
+}
+
+// The first address of name's device as Ana gives it at her terminal, an admin's assignment: her no leaves the device
+// without one, her yes gives it the one ur shows, and every device hears of it.
+func (self *userTeam3Role) assign(ctx context.Context, t testing.TB, name string) netip.Addr {
+	t.Helper()
+	device := self.wires[name]
+	answer := func(line string) (string, error) {
+		terminal := self.laptop.Terminal(ctx, t, "tun", "ip", "auto", "--device="+device.SidecarId().String())
+		terminal.Await("[y/N] ")
+		terminal.Answer(line)
+		return terminal.End()
+	}
+	if words, err := answer("no"); err == nil || !strings.Contains(words, "not confirmed") {
+		t.Fatalf("ur tun ip --device after a no: %v\n%s", err, words)
+	}
+	self.awaitLedger(ctx, t, name+" without an address", func(ledger *sidecar.BridgeLedger) error {
+		if held := ledger.Address(device.SidecarId()); held != nil {
+			return fmt.Errorf("the log holds %+v", held)
+		}
+		return nil
+	})
+	words, err := answer("yes")
+	if err != nil {
+		t.Fatalf("ur tun ip --device: %v\n%s", err, words)
+	}
+	shown := regexp.MustCompile(`(?m)^assigned\s+(\S+?)\r?$`).FindStringSubmatch(words)
+	if shown == nil {
+		t.Fatalf("ur tun ip --device names no address: %q", words)
+	}
+	address, err := netip.ParseAddr(shown[1])
+	if err != nil || !self.bridges.block.Contains(address) {
+		t.Fatalf("ur tun ip --device gave %s in %s: %v", shown[1], self.bridges.block, err)
+	}
+	self.addresses[device] = address
+	self.requireAddresses(ctx, t)
+	if err := self.bridges.AwaitAdopted(ctx, self.standing(ctx, t)); err != nil {
+		self.bridges.FailProgress(t, "the devices take the assigned address", err, nil)
+	}
+	return address
 }
 
 // The team's roles as name's own device reads them, and the log's version it reads them at, for a failure's words.
@@ -373,8 +420,8 @@ func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version ui
 }
 
 // Ana's phone lists the role in the range her terminal showed, with its people and the addresses in use, once it has read
-// the log that far.
-func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int, held int) {
+// the log that far, and with moved that the team's addresses move with their devices' roles.
+func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int, held int, moved bool) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the role on Ana's phone", func() (bool, error) {
 		shown, err := phone.app.Team().OwnRoles()
@@ -382,14 +429,16 @@ func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone
 			return false, err
 		}
 		answer := &struct {
-			Ok    bool                      `json:"ok"`
-			Roles []*sidecar.TeamRoleAnswer `json:"roles"`
+			Ok           bool                            `json:"ok"`
+			Roles        []*sidecar.TeamRoleAnswer       `json:"roles"`
+			AddressMoves *sidecar.TeamAddressMovesAnswer `json:"address_moves"`
 		}{}
 		if err := json.Unmarshal([]byte(shown), answer); err != nil {
 			return false, err
 		}
 		if !answer.Ok || len(answer.Roles) != 1 || answer.Roles[0].Name != userTeam3RoleName || answer.Roles[0].Range != ranged.String() ||
-			len(answer.Roles[0].People) != people || answer.Roles[0].HeldCount != held {
+			len(answer.Roles[0].People) != people || answer.Roles[0].HeldCount != held ||
+			moved && (answer.AddressMoves == nil || answer.AddressMoves.State != sidecar.TeamAddressMovesOn) {
 			return false, fmt.Errorf("it shows %s", shown)
 		}
 		return true, nil

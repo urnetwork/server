@@ -400,7 +400,8 @@ type userFlSession struct {
 	input     io.WriteCloser
 	encoder   *json.Encoder
 	decoder   *json.Decoder
-	complaint bytes.Buffer
+	// What it writes to stderr, which a failure prints while it may still be running.
+	complaint userParSyncBuffer
 	closeOnce sync.Once
 	// Its model calls so far, the ur tools it called and those that answered, for
 	// what the vendor, the TEE model and the record each have to hold.

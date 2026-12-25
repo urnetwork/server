@@ -210,7 +210,9 @@ const (
 
 // One run of the pass at now, from after in network order. Gauges count the networks this run looked at. A network
 // whose step fails is counted and left to the next run, so it never keeps the networks after it from their warnings;
-// a run whose ctx ended, or whose every step failed, as with no database, answers the error for the task's own retry.
+// a run whose ctx ended, or whose every step failed, as with no database, answers the error for the task's own retry. A
+// run that starts past the first page answers no failed step's error: its retry would start at the same after, and a
+// network that always fails, alone on the last page, would keep the pass from the first pages for ever.
 func RunDowngradeGracePass(
 	ctx context.Context,
 	now time.Time,
@@ -265,7 +267,7 @@ func RunDowngradeGracePass(
 	for _, reason := range []string{downgradeGraceOverdueWarnings, downgradeGraceOverdueMode, downgradeGraceOverdueQueue, downgradeGraceOverdueFailed} {
 		downgradeGraceOverdueGauge.WithLabelValues(reason).Set(float64(overdue[reason]))
 	}
-	if result.FailedCount < result.LookedCount {
+	if after != nil || result.FailedCount < result.LookedCount {
 		returnErr = nil
 	}
 	if pageSize <= len(networkIds) {
@@ -469,14 +471,17 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 		networkId,
 	).Scan(&inGrace, &graceEnd, &kind))
 	// Renewing Pro keeps the same migration window. Only taking hosted storage or finishing the move ends it.
-	if kind != nil && *kind == NetworkDowngradeGraceKindChange && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
+	change := kind != nil && *kind == NetworkDowngradeGraceKindChange
+	if change && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
 		return true, false
 	}
 	// The log went on at the network's own store in the grace. A plan that hosts the store, a compute plan's or a Team's
 	// under entry 23, waits for it to come back. Pro, whose store stays local (§48.11), keeps it there (NetworkLogLocal's
 	// moved row), also when it pays after the end with api's copy not yet deleted, so api never takes that stale copy up
-	// again.
-	if graceEnd != nil && configLogHandbackEnabled() && (!hosted || server.NowUtc().Before(*graceEnd)) {
+	// again. Through a Pro plan change's window the log stayed api's, up to a stop that records its own hand-back
+	// (Release), so a plan that hosts the store ends that window with nothing to wait for: a stop recorded here would
+	// refuse every device's entries until an Owner's came to hand back a log nobody took.
+	if graceEnd != nil && !change && configLogHandbackEnabled() && (!hosted || server.NowUtc().Before(*graceEnd)) {
 		recordConfigLogHandbackInTx(ctx, tx, networkId)
 	}
 	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)

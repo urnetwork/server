@@ -14,8 +14,11 @@ package controller
 //	                     month's grant under its own transaction id), DID_CHANGE_RENEWAL_PREF with UPGRADE (an upgrade
 //	                     taking effect at once, from Pro or a lower tier), each credited once, whichever of it and the
 //	                     app's report comes first; REFUND and REVOKE reversing the transaction's lot and ending its
-//	                     period's Pro; every other type acknowledged, since a downgrade takes effect at the next renewal,
-//	                     whose DID_RENEW grants it; no compute product is a consumable (§48.7)
+//	                     period's Pro, and on file from then on, so a notice Apple sends again and a report of claims
+//	                     signed before the refund credit nothing after it; REFUND_REVERSED crediting a transaction
+//	                     whose refund came before anything credited it, and giving no other back; every other type
+//	                     acknowledged, since a downgrade takes effect at the next renewal, whose DID_RENEW grants it;
+//	                     no compute product is a consumable (§48.7)
 //	Pro                  each credited period, and each report of one, grants Pro for the period through Pro's cycle
 //	                     chain (computeStoreGrantPro, market compute_tier), once by its transaction id, so the tier
 //	                     includes Pro as D-TIER-2 has it
@@ -248,8 +251,29 @@ func (self *ComputeAppleStore) payer(transaction *computeAppleTransaction) ([]by
 	return hash, err
 }
 
-// Credits transaction to networkId.
-func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeAppleTransaction, networkId server.Id) (*ComputeStoreCreditAnswer, error) {
+// What the database holds of a transaction: whether its refund is on file (reverse), and the lot credited for it, whose
+// network is nil for none.
+func computeAppleOnFile(ctx context.Context, transactionId string) (refunded bool, credited *server.Id, reversed bool, returnErr error) {
+	server.HandleError(func() {
+		refunded = model.TeamStorePaymentRefundedInConn(nil, ctx, model.SubscriptionMarketApple, transactionId)
+		credited, reversed = computeStoreLotInConn(nil, ctx, sidecarmodel.ComputeMarketAppStore, transactionId)
+	}, func(err error) {
+		returnErr = err
+	})
+	return
+}
+
+// Credits transaction to networkId. A refund on file with no lot standing refuses it: its claims were signed before the
+// money went back, as a notice's that Apple sends again are, and a report's that a device kept. current says that they
+// are not, since the App Store answered them for the transaction now, or took the refund back.
+func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeAppleTransaction, networkId server.Id, current bool) (*ComputeStoreCreditAnswer, error) {
+	refunded, credited, reversed, err := computeAppleOnFile(ctx, transaction.transactionId)
+	if err != nil {
+		return nil, err
+	}
+	if refunded && !current && (credited == nil || reversed) {
+		return &ComputeStoreCreditAnswer{Refunded: true}, nil
+	}
 	amount, err := self.grant(ctx, transaction)
 	if err != nil {
 		return nil, err
@@ -274,6 +298,15 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 	if err != nil || answer.Gone {
 		return answer, err
 	}
+	if answer.Credited && !refunded {
+		// a refund that came since the look above found no lot to reverse
+		if refunded, _, _, err = computeAppleOnFile(ctx, transaction.transactionId); err != nil {
+			return nil, err
+		}
+		if refunded {
+			return &ComputeStoreCreditAnswer{Refunded: true}, self.reverse(ctx, transaction)
+		}
+	}
 	// the period's Pro, after its grant, once by its transaction id: a replay that finds the grant credited still
 	// grants a Pro an earlier attempt failed to write
 	err = computeStoreGrantPro(ctx, &self.deps, &ComputeTierProPeriod{
@@ -288,8 +321,16 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 }
 
 // Reverses a refunded or revoked transaction's lot and ends its period's Pro, and its tier where compute_tier holds
-// that period (sidecar/controller's ComputeTierChanged): a refund of an earlier period leaves the tier as it stands.
+// that period (sidecar/controller's ComputeTierChanged): a refund of an earlier period leaves the tier as it stands. The
+// refund is on file first, once, whether or not anything was credited: it can overtake the notice and the report of its
+// purchase, and credit refuses them then. A Team's refund is the same event (model.AddTeamStoreRefundInConn).
 func (self *ComputeAppleStore) reverse(ctx context.Context, transaction *computeAppleTransaction) error {
+	if _, err := model.AddPaymentReconciliationEventOnce(ctx, &model.PaymentReconciliationEvent{
+		RunId: server.NewId(), Store: model.SubscriptionMarketApple, NetworkId: transaction.networkId,
+		Action: model.PaymentReconcileActionRefunded, Evidence: transaction.transactionId, Details: map[string]any{"leg": "compute"},
+	}); err != nil {
+		return fmt.Errorf("compute apple: a refund could not be put on file: %w", err)
+	}
 	if _, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId); err != nil {
 		return err
 	}
@@ -353,6 +394,11 @@ func appleBindTransaction(ctx context.Context, originalTransactionId string, tra
 
 // The app's report of a compute transaction (see the file header), from sessionNetworkId.
 func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map[string]any, sessionNetworkId server.Id) (*VerifyStorePurchaseResult, error) {
+	return self.verifyTransaction(ctx, claims, sessionNetworkId, false)
+}
+
+// VerifyTransaction, of claims that are the transaction's current ones where current says so (credit).
+func (self *ComputeAppleStore) verifyTransaction(ctx context.Context, claims map[string]any, sessionNetworkId server.Id, current bool) (*VerifyStorePurchaseResult, error) {
 	transaction, err := self.transactionOf(claims)
 	if err != nil {
 		glog.Infof("[compute]verify apple transaction: %s\n", err)
@@ -382,11 +428,13 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 	if networkId == nil || *networkId != sessionNetworkId {
 		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
 	}
-	answer, err := self.credit(ctx, transaction, *networkId)
+	answer, err := self.credit(ctx, transaction, *networkId, current)
 	if err != nil {
 		return nil, err
 	}
 	switch {
+	case answer.Refunded:
+		return NewVerifyStorePurchaseInvalid(), nil
 	case answer.Gone:
 		computeStoreRecordUnowned(ctx, model.SubscriptionMarketApple, transaction.transactionId, "destination_deleted", networkId)
 		return NewVerifyStorePurchaseInvalid(), nil
@@ -394,6 +442,39 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 		return verifyStatusResult(VerifyPurchaseStatusCredited), nil
 	}
 	return verifyStatusResult(VerifyPurchaseStatusAlreadyCredited), nil
+}
+
+// Settles a transaction from the claims the App Store answers for it now, where the reconciler found that its notice
+// was lost (payment_reconcile_apple_products.go), as the app's report of it would: credited to the network it names or
+// is bound to, or reversed where it was refunded. changed is that this call did it; a refund of one never credited is put
+// on file and changes nothing. A purchase that names no network and that no report has bound yet waits for one, on file
+// for support.
+func (self *ComputeAppleStore) Reconcile(ctx context.Context, claims map[string]any) (networkId *server.Id, changed bool, returnErr error) {
+	transaction, err := self.transactionOf(claims)
+	if err != nil {
+		return nil, false, err
+	}
+	if networkId = transaction.networkId; networkId == nil {
+		if networkId, err = computeAppleBoundNetworkId(ctx, transaction.originalTransactionId); err != nil {
+			return nil, false, err
+		}
+	}
+	if transaction.revoked {
+		_, credited, _, err := computeAppleOnFile(ctx, transaction.transactionId)
+		if err != nil {
+			return networkId, false, err
+		}
+		return networkId, credited != nil, self.reverse(ctx, transaction)
+	}
+	if networkId == nil {
+		computeStoreRecordUnowned(ctx, model.SubscriptionMarketApple, transaction.transactionId, "destination_unresolved", nil)
+		return nil, false, nil
+	}
+	result, err := self.verifyTransaction(ctx, claims, *networkId, true)
+	if err != nil {
+		return networkId, false, err
+	}
+	return networkId, result.Status == VerifyPurchaseStatusCredited, nil
 }
 
 // The app's report from clientSession (VerifyTransaction), and with it the device the plan is then changed on.
@@ -413,6 +494,8 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 	credits := false
 	// a change of the plan or of its renewal alone, reported to auto-renew and crediting nothing
 	plan := false
+	// Apple took a refund back
+	returned := false
 	switch notification.NotificationType {
 	case "SUBSCRIBED", "DID_RENEW":
 		credits = true
@@ -426,6 +509,8 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 		}
 	case "DID_CHANGE_RENEWAL_STATUS", "DID_FAIL_TO_RENEW", "GRACE_PERIOD_EXPIRED", "EXPIRED":
 		plan = true
+	case "REFUND_REVERSED":
+		credits, returned = true, true
 	case "REFUND", "REVOKE":
 	default:
 		return false, nil
@@ -463,9 +548,25 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 	if plan {
 		return false, self.reportPlan(ctx, transaction, *networkId, notification)
 	}
-	answer, err := self.credit(ctx, transaction, *networkId)
+	if returned {
+		_, credited, _, err := computeAppleOnFile(ctx, transaction.transactionId)
+		if err != nil || credited != nil {
+			// a lot the refund reversed stays reversed (§9.12)
+			return false, err
+		}
+		if !server.NowUtc().Before(transaction.expiresTime) {
+			// paid for and never had, and a month that is over gives nothing
+			computeStoreRecordUnowned(ctx, model.SubscriptionMarketApple, transaction.transactionId, appleHistoryPeriodEndedReason, networkId)
+			return false, nil
+		}
+	}
+	answer, err := self.credit(ctx, transaction, *networkId, returned)
 	if err != nil {
 		return false, err
+	}
+	if answer.Refunded {
+		// the purchase's own notice, sent again after its refund
+		return false, nil
 	}
 	if answer.Gone {
 		computeStoreRecordUnowned(ctx, model.SubscriptionMarketApple, transaction.transactionId, "destination_deleted", networkId)

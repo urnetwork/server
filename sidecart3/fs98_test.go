@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 )
 
+// FS-98's row by the CLI: a member's laptop revokes another of the member's devices.
 func TestFs98CliOnT3(t *testing.T) {
 	testEnvWithSchema().Run(t, func(tb testing.TB) {
 		RunRow(tb, "FS-98", "cli", nil)
@@ -37,6 +38,7 @@ func TestFs98AppHostOnT3(t *testing.T) {
 	})
 }
 
+// FS-124's row by the apps' calls.
 func TestFs124AppHostOnT3(t *testing.T) {
 	testEnvWithSchema().Run(t, func(tb testing.TB) {
 		RunRow(tb, "FS-124", "app-host", nil)

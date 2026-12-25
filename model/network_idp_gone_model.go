@@ -63,6 +63,7 @@ type NetworkIdpGoneSettings struct {
 	ProofTtl time.Duration
 }
 
+// The defaults, the only place one is set.
 func DefaultNetworkIdpGoneSettings() *NetworkIdpGoneSettings {
 	return &NetworkIdpGoneSettings{
 		ProofTtl: 48 * time.Hour,
@@ -107,6 +108,7 @@ type NetworkIdpGone struct {
 	domains  *networkDomains
 }
 
+// The way out by settings, over the process's own stores and resolver.
 func NewNetworkIdpGone(settings *NetworkIdpGoneSettings) *NetworkIdpGone {
 	return &NetworkIdpGone{settings: settings, domains: newNetworkDomains()}
 }

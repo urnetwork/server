@@ -203,8 +203,8 @@ func (self *scimFixture) eventActions() []string {
 
 // The revocation suite's SCIM active=false, in Okta's PATCH form, Entra's (a string value under a path) and as a
 // DELETE: each member is denied at once, its row gone and its untagged client deactivated, and its MemberRevoke queued
-// with its email and role, cryptographic only once signed; it reads active=false while its queued change lasts; and
-// each is an admin event by scim.
+// with its email and role, cryptographic only once signed; one switched off reads active=false while its queued change
+// lasts; and each is an admin event by scim.
 func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-deny")
@@ -250,16 +250,18 @@ func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 		connect.AssertEqual(t, status, http.StatusOK)
 		connect.AssertEqual(t, answer["active"], false)
 		connect.AssertEqual(t, answer["userName"], "okta.person@example.com")
+		status, answer, _ = self.setActive(t, okta.MemberId, false)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, answer["active"], false)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 3)
+		// a membership that ended is not made again by SCIM: only an invite makes one
+		status, answer, _ = self.setActive(t, okta.MemberId, true)
+		connect.AssertEqual(t, status, http.StatusBadRequest)
+		connect.AssertEqual(t, answer["scimType"], scimTypeInvalidValue)
+		// and a deletion after the deactivation ends nothing more
 		status, _, _ = self.do(t, "DELETE", self.path("/Users/"+okta.MemberId.String()), nil)
 		connect.AssertEqual(t, status, http.StatusNoContent)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 3)
-		// a membership that ended is not made again by SCIM: only an invite makes one
-		status, answer, _ = self.do(t, "PATCH", self.path("/Users/"+okta.MemberId.String()), map[string]any{
-			"schemas":    []string{schemaPatchOp},
-			"Operations": []map[string]any{{"op": "replace", "path": "active", "value": true}},
-		})
-		connect.AssertEqual(t, status, http.StatusBadRequest)
-		connect.AssertEqual(t, answer["scimType"], scimTypeInvalidValue)
 
 		deactivations := 0
 		for _, action := range self.eventActions() {
@@ -275,6 +277,107 @@ func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 		})
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(changes.Changes), 3)
+	})
+}
+
+// The IdP switches the person on or off, by a PATCH.
+func (self *scimFixture) setActive(t testing.TB, id server.Id, active bool) (int, map[string]any, http.Header) {
+	t.Helper()
+	return self.do(t, "PATCH", self.path("/Users/"+id.String()), map[string]any{
+		"schemas":    []string{schemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": active}},
+	})
+}
+
+// The ids GET /Users answers for a filter, "" for none.
+func (self *scimFixture) listed(t testing.TB, filter string) []string {
+	t.Helper()
+	path := self.path("/Users")
+	if filter != "" {
+		path += "?filter=" + url.QueryEscape(filter)
+	}
+	status, answer, _ := self.do(t, "GET", path, nil)
+	resources, _ := answer["Resources"].([]any)
+	if status != http.StatusOK || answer["totalResults"] != float64(len(resources)) {
+		t.Fatalf("the list for %q: %d %v", filter, status, answer)
+	}
+	ids := []string{}
+	for _, resource := range resources {
+		ids = append(ids, resource.(map[string]any)["id"].(string))
+	}
+	return ids
+}
+
+// A person the IdP deletes is gone for it from that answer on (RFC 7644 §3.6): it asks again after a lost answer, or
+// anything else of the id, and reads 404, and no list holds the person, whom it may provision anew. So is one it switched
+// off first and deletes then, who read active=false in between, and one who came in under the address it provisioned with
+// another id. Each removal waits for its signature all the same, with the email and the role the console shows.
+func TestScimDeletedPersonIsGoneForTheIdp(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-delete")
+		owner := self.owner.MemberId.String()
+		ed := self.addMember(t, "ed@team.example", model.NetworkMemberRoleMember)
+		off := self.addMember(t, "off@team.example", model.NetworkMemberRoleItAdmin)
+		status, provisioned, _ := self.do(t, "POST", self.path("/Users"), map[string]any{"schemas": []string{schemaUser}, "userName": "apart@team.example"})
+		connect.AssertEqual(t, status, http.StatusCreated)
+		apartScimUserId, err := server.ParseId(provisioned["id"].(string))
+		connect.AssertEqual(t, err, nil)
+		apart := self.addMember(t, "apart@team.example", model.NetworkMemberRoleMember)
+
+		status, answer, _ := self.setActive(t, off.MemberId, false)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, answer["active"], false)
+		connect.AssertEqual(t, self.listed(t, `userName eq "off@team.example"`), []string{off.MemberId.String()})
+
+		for _, deleted := range []struct {
+			id    server.Id
+			email string
+		}{
+			{id: ed.MemberId, email: "ed@team.example"},
+			{id: off.MemberId, email: "off@team.example"},
+			{id: apartScimUserId, email: "apart@team.example"},
+		} {
+			user := self.path("/Users/" + deleted.id.String())
+			status, _, _ := self.do(t, "DELETE", user, nil)
+			connect.AssertEqual(t, status, http.StatusNoContent)
+			for what, ask := range map[string]func() (int, map[string]any, http.Header){
+				"a second DELETE": func() (int, map[string]any, http.Header) { return self.do(t, "DELETE", user, nil) },
+				"a GET":           func() (int, map[string]any, http.Header) { return self.do(t, "GET", user, nil) },
+				"active=false":    func() (int, map[string]any, http.Header) { return self.setActive(t, deleted.id, false) },
+				"active=true":     func() (int, map[string]any, http.Header) { return self.setActive(t, deleted.id, true) },
+				"a PUT": func() (int, map[string]any, http.Header) {
+					return self.do(t, "PUT", user, map[string]any{"schemas": []string{schemaUser}, "userName": deleted.email, "active": true})
+				},
+			} {
+				if status, answer, _ := ask(); status != http.StatusNotFound || answer["status"] != "404" {
+					t.Errorf("%s of %s after its deletion: %d %v", what, deleted.email, status, answer)
+				}
+			}
+			connect.AssertEqual(t, self.listed(t, fmt.Sprintf("userName eq %q", deleted.email)), []string{})
+			connect.AssertEqual(t, self.listed(t, fmt.Sprintf("id eq %q", deleted.id.String())), []string{})
+		}
+		connect.AssertEqual(t, self.listed(t, ""), []string{owner})
+
+		waiting := map[server.Id]*model.NetworkScimMemberRevokeDetail{}
+		for _, change := range self.queued(t, model.NetworkScimChangeKindMemberRevoke) {
+			detail := &model.NetworkScimMemberRevokeDetail{}
+			connect.AssertEqual(t, json.Unmarshal(change.Detail, detail), nil)
+			waiting[*change.MemberId] = detail
+		}
+		connect.AssertEqual(t, len(waiting), 3)
+		for _, member := range []*model.NetworkMember{ed, off, apart} {
+			connect.AssertEqual(t, model.GetNetworkMember(self.ctx, member.MemberId) == nil, true)
+			detail := waiting[member.MemberId]
+			if detail == nil || !detail.Deleted || detail.Email == nil || *detail.Email != *member.Email || detail.Role != member.Role {
+				t.Errorf("%s's removal waits as %+v", *member.Email, detail)
+			}
+		}
+
+		// the IdP takes Ed back: it finds nobody by his address, provisions him, and is answered another id
+		status, again, _ := self.do(t, "POST", self.path("/Users"), map[string]any{"schemas": []string{schemaUser}, "userName": "ed@team.example"})
+		connect.AssertEqual(t, status, http.StatusCreated)
+		connect.AssertEqual(t, again["id"] == ed.MemberId.String(), false)
+		connect.AssertEqual(t, self.listed(t, `userName eq "ed@team.example"`), []string{again["id"].(string)})
 	})
 }
 
@@ -390,18 +493,125 @@ func TestScimGroupsQueueAndReadBack(t *testing.T) {
 	})
 }
 
+// A team whose plan lapsed keeps its members and their sign-ins, so its IdP still ends one: the member is denied at
+// once and the removal queued. It provisions nobody and changes no group.
+func TestScimOnALapsedTeamEndsAndNeverAdds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-lapsed")
+		member := self.addMember(t, "ben@team.example", model.NetworkMemberRoleMember)
+		clientId := self.addClient(t, member)
+		status, group, _ := self.do(t, "POST", self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design"})
+		connect.AssertEqual(t, status, http.StatusCreated)
+		groupPath := self.path("/Groups/" + group["id"].(string))
+
+		self.tierOn = false
+		for name, refused := range map[string]func() (int, map[string]any, http.Header){
+			"a provisioning": func() (int, map[string]any, http.Header) {
+				return self.do(t, "POST", self.path("/Users"), map[string]any{"schemas": []string{schemaUser}, "userName": "ana@team.example"})
+			},
+			"a new group": func() (int, map[string]any, http.Header) {
+				return self.do(t, "POST", self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Sales"})
+			},
+			"a group's members": func() (int, map[string]any, http.Header) {
+				return self.do(t, "PUT", groupPath, map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design", "members": []map[string]any{{"value": member.MemberId.String()}}})
+			},
+			"a group's deletion": func() (int, map[string]any, http.Header) { return self.do(t, "DELETE", groupPath, nil) },
+		} {
+			if status, answer, _ := refused(); status != http.StatusForbidden || answer["status"] != "403" {
+				t.Errorf("%s on a lapsed team: %d %v", name, status, answer)
+			}
+		}
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindUserCreate)), 0)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)
+
+		status, answer, _ := self.do(t, "GET", self.path(`/Users?filter=userName+eq+%22ben%40team.example%22`), nil)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, answer["totalResults"], float64(1))
+		status, answer, _ = self.do(t, "PATCH", self.path("/Users/"+member.MemberId.String()), map[string]any{
+			"schemas":    []string{schemaPatchOp},
+			"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+		})
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, answer["active"], false)
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, member.MemberId) == nil, true)
+		connect.AssertEqual(t, self.clientActive(t, clientId), false)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 1)
+	})
+}
+
+// Every SCIM read folds the queue, so past its bound a provisioning and a group change are told to try again later, and
+// nothing of them is kept; a member's removal is denied and queued whatever the queue holds; and once a change left, the
+// next is taken.
+func TestScimQueueIsBounded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-bound")
+		member := self.addMember(t, "ben@team.example", model.NetworkMemberRoleMember)
+		self.settings.Queue.ChangeMaxCount = 2
+		provision := func(userName string) (int, map[string]any, http.Header) {
+			return self.do(t, http.MethodPost, self.path("/Users"), map[string]any{"schemas": []string{schemaUser}, "userName": userName, "active": true})
+		}
+		code, first, _ := provision("ana@team.example")
+		connect.AssertEqual(t, code, http.StatusCreated)
+		code, group, _ := self.do(t, http.MethodPost, self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design"})
+		connect.AssertEqual(t, code, http.StatusCreated)
+		events := len(self.eventActions())
+
+		groupPath := self.path("/Groups/" + group["id"].(string))
+		for name, refused := range map[string]func() (int, map[string]any, http.Header){
+			"a provisioning": func() (int, map[string]any, http.Header) { return provision("cem@team.example") },
+			"a new group": func() (int, map[string]any, http.Header) {
+				return self.do(t, http.MethodPost, self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Sales"})
+			},
+			"a group's deletion": func() (int, map[string]any, http.Header) { return self.do(t, http.MethodDelete, groupPath, nil) },
+		} {
+			code, answer, header := refused()
+			if code != http.StatusTooManyRequests || header.Get("Retry-After") != "3600" || answer["status"] != "429" {
+				t.Errorf("%s past the bound: %d %v, Retry-After %q", name, code, answer, header.Get("Retry-After"))
+			}
+			// what makes room, and nothing that does not: an applied group's change stays its days
+			if detail, _ := answer["detail"].(string); !strings.Contains(detail, "leaves as they join, and each one after 7 days") || strings.Contains(detail, "apply") {
+				t.Errorf("%s past the bound says %q", name, detail)
+			}
+		}
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindUserCreate)), 1)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)
+		connect.AssertEqual(t, len(self.eventActions()), events)
+
+		// a read is answered, and the IdP still ends a member
+		code, _, _ = self.do(t, http.MethodGet, groupPath, nil)
+		connect.AssertEqual(t, code, http.StatusOK)
+		code, _, _ = self.do(t, http.MethodDelete, self.path("/Users/"+member.MemberId.String()), nil)
+		connect.AssertEqual(t, code, http.StatusNoContent)
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, member.MemberId) == nil, true)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 1)
+
+		// a withdrawn provisioning leaves room for one
+		code, _, _ = self.do(t, http.MethodDelete, self.path("/Users/"+first["id"].(string)), nil)
+		connect.AssertEqual(t, code, http.StatusNoContent)
+		code, _, _ = provision("cem@team.example")
+		connect.AssertEqual(t, code, http.StatusCreated)
+		// and the bound is on bytes too
+		self.settings.Queue.ChangeMaxCount, self.settings.Queue.ChangeMaxByteCount = 100, 1
+		code, _, _ = provision("dee@team.example")
+		connect.AssertEqual(t, code, http.StatusTooManyRequests)
+	})
+}
+
 // A queued change lasts 7 days: past them reads leave it out, a deactivated user is not found, and the sweep deletes
 // the rows.
 func TestScimQueueExpiresAtSevenDays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-expiry")
 		member := self.addMember(t, "expiring@example.com", model.NetworkMemberRoleMember)
-		status, _, _ := self.do(t, "DELETE", self.path("/Users/"+member.MemberId.String()), nil)
-		connect.AssertEqual(t, status, http.StatusNoContent)
+		status, _, _ := self.setActive(t, member.MemberId, false)
+		connect.AssertEqual(t, status, http.StatusOK)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 1)
 
 		self.advance(self.settings.Queue.ChangeRetention - time.Second)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 1)
+		status, answer, _ := self.do(t, "GET", self.path("/Users/"+member.MemberId.String()), nil)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, answer["active"], false)
 		self.advance(2 * time.Second)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 0)
 		status, _, _ = self.do(t, "GET", self.path("/Users/"+member.MemberId.String()), nil)
@@ -432,10 +642,12 @@ func TestScimRefusals(t *testing.T) {
 		status, _, _ = self.do(t, "DELETE", target, nil, "ur-scim-another-bearer")
 		connect.AssertEqual(t, status, http.StatusUnauthorized)
 
-		self.tierOn = false
-		status, _, _ = self.do(t, "DELETE", target, nil)
+		// a bearer of a network that is no team, as a personal one's would be
+		personalNetworkId := server.NewId()
+		hash := sha256.Sum256([]byte(scimTestBearer))
+		SetBearerSource(&scimTestBearers{hashes: map[server.Id][]byte{personalNetworkId: hash[:]}})
+		status, _, _ = self.do(t, "GET", "/scim/v2/"+personalNetworkId.String()+"/Users", nil)
 		connect.AssertEqual(t, status, http.StatusForbidden)
-		self.tierOn = true
 
 		status, _, _ = self.do(t, "GET", "/scim/v2/not-a-network/Users", nil)
 		connect.AssertEqual(t, status, http.StatusNotFound)

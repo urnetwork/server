@@ -81,7 +81,7 @@ func tmplInstallArchives(program []byte) map[string][2]int {
 			continue
 		}
 		reader.Multistream(false)
-		if _, err := io.Copy(io.Discard, io.LimitReader(reader, 16<<20)); err != nil {
+		if _, err := io.Copy(io.Discard, io.LimitReader(reader, 16*1024*1024)); err != nil {
 			continue
 		}
 		end := len(program) - rest.Len()
@@ -555,6 +555,8 @@ type tmplInstallGuarded struct {
 	weeks [][]tmplInstallWeakening
 }
 
+// A repository for each language, with fixes that each weaken its checks, week by week, and the words each is refused
+// with.
 func tmplInstallGuardedRepositories() map[string]*tmplInstallGuarded {
 	adds := func(text, place string) string {
 		return "Refused: your change adds `" + text + "` at " + place + ". Fix the finding, or leave it and say why."

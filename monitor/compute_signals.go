@@ -59,6 +59,9 @@ type ComputeMonitorSettings struct {
 	// The window a job's alarm counter is read over: 10 min, so an alarm pages from the next run and its page clears
 	// once the window passes it.
 	AlarmWindow time.Duration
+	// How far before its window a counted series' last value is looked for (computeCounted): a day, past an outage of
+	// Mimir or of a process's pushes.
+	CountedStartLookback time.Duration
 
 	// A provider failing every call for 5 minutes, judged once the window holds a call.
 	ProviderFailingWindow time.Duration
@@ -112,6 +115,7 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		MimirQueryTimeout:            15 * time.Second,
 		PageSustain:                  2,
 		AlarmWindow:                  10 * time.Minute,
+		CountedStartLookback:         24 * time.Hour,
 		ProviderFailingWindow:        5 * time.Minute,
 		AttestationFailureShare:      0.05,
 		AttestationFailureWindow:     10 * time.Minute,
@@ -197,6 +201,7 @@ type computeRule struct {
 	action  string
 }
 
+// The tier the rule's finding is raised at.
 func (self *computeRule) findingTier() string {
 	if self.tier == "" {
 		return tierPage
@@ -428,6 +433,12 @@ func computeIncrease(environment string, metric string, span time.Duration, by s
 	return "sum by (" + by + ") (" + expression + ")"
 }
 
+// A rare counter's count over span, summed, or summed by label. An alarm's or a dispute's series is born by its first
+// event, which computeIncrease reads as flat, so the first one, mostly the only one, would never be seen.
+func computeCounted(environment string, settings *ComputeMonitorSettings, metric string, span time.Duration, by string, matchers ...string) string {
+	return sidecarStorageCounted(environment, metric, span, settings.CountedStartLookback, by, matchers...)
+}
+
 // A gauge's current value: its maximum, or its maximum by label, over its current series.
 func computeGauge(environment string, settings *ComputeMonitorSettings, metric string, by string, matchers ...string) string {
 	expression := sidecarStorageFresh(sidecarStorageSelector(environment, metric, matchers...), settings.MetricFreshness)
@@ -452,7 +463,7 @@ func computeAlarmRule(class string, kinds []string, symptom string, action strin
 		class: class,
 		expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
 			return map[string]string{
-				"alarms": computeIncrease(environment, computeMetricAlarms, settings.AlarmWindow, "", "kind=~"+strconv.Quote(strings.Join(kinds, "|"))),
+				"alarms": computeCounted(environment, settings, computeMetricAlarms, settings.AlarmWindow, "", "kind=~"+strconv.Quote(strings.Join(kinds, "|"))),
 			}
 		},
 		judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {

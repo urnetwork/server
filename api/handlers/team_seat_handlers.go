@@ -1,5 +1,7 @@
 package handlers
 
+// The routes of a Team's bought seats (controller/team_seat_controller.go and team_seat_checkout.go; DESIGN.md §20.9).
+
 import (
 	"net/http"
 

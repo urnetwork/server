@@ -16,6 +16,68 @@ import (
 	"time"
 )
 
+// An alarm's series is born by its first alarm, and a provider's disputes' by its first dispute, so each is counted from
+// zero where its series was born inside the window: increase() reads such a series as flat, and the alarm's page would
+// never come.
+func TestComputeRareCountersCountTheirFirstEvent(t *testing.T) {
+	settings := computeTestSettings()
+	counted := map[string]int{}
+	for _, family := range computeTestFamilies() {
+		for _, rule := range family.rules {
+			for name, expression := range rule.expressions("synthetic", settings) {
+				for _, metric := range []string{computeMetricAlarms, computeMetricDisputes} {
+					if !strings.Contains(expression, metric+"{") {
+						continue
+					}
+					counted[metric] += 1
+					if strings.Contains(expression, "increase(") || !strings.Contains(expression, "max_over_time("+metric+"{") || !strings.Contains(expression, "]) * 0") {
+						t.Errorf("%s's %s reads %s without its first event: %s", rule.class, name, metric, expression)
+					}
+				}
+			}
+		}
+	}
+	if counted[computeMetricAlarms] < 10 || counted[computeMetricDisputes] != 1 {
+		t.Fatalf("the rules read %v", counted)
+	}
+}
+
+// The page of a provider's disputes is a share of its calls, so both are counted alike: calls whose series were born in
+// the window, as a provider's called now and then are, would be left out by increase(), and an honest share page.
+func TestComputeDisputeRateCountsItsCallsAsItsDisputes(t *testing.T) {
+	settings := computeTestSettings()
+	rules := 0
+	for _, rule := range computeProvidersFamily().rules {
+		if rule.class != "compute-dispute-rate" {
+			continue
+		}
+		rules += 1
+		expressions := rule.expressions("synthetic", settings)
+		counted := strings.ReplaceAll(expressions["disputes"], computeMetricDisputes+"{", computeMetricProviderCalls+"{")
+		if expressions["calls"] != counted {
+			t.Errorf("calls are counted as %s, disputes as %s", expressions["calls"], expressions["disputes"])
+		}
+	}
+	if rules != 1 {
+		t.Fatalf("%d rules", rules)
+	}
+}
+
+// A counted series is taken from its last value before the window, looked for over a day: at the window's start alone,
+// a pause of the pushes there reads as a series born in the window, and pages again for all it ever counted.
+func TestCountedSeriesLookBackPastAPauseOfThePushes(t *testing.T) {
+	want := `sum(max_over_time(urnetwork_compute_alarms_total{env="synthetic",kind="a"}[600s]) - ` +
+		`(last_over_time(urnetwork_compute_alarms_total{env="synthetic",kind="a"}[86400s] offset 600s) or ` +
+		`max_over_time(urnetwork_compute_alarms_total{env="synthetic",kind="a"}[600s]) * 0))`
+	settings := computeTestSettings()
+	if got := computeCounted("synthetic", settings, computeMetricAlarms, settings.AlarmWindow, "", `kind="a"`); got != want {
+		t.Errorf("the alarms are counted by %s", got)
+	}
+	if storage := DefaultSidecarStorageSettings(); storage.CountedStartLookback < 5*time.Minute || settings.CountedStartLookback < 5*time.Minute {
+		t.Errorf("a start within Mimir's own five minutes: %s, %s", storage.CountedStartLookback, settings.CountedStartLookback)
+	}
+}
+
 // The settings with families enabled.
 func computeTestSettings(families ...string) *ComputeMonitorSettings {
 	settings := DefaultComputeMonitorSettings()

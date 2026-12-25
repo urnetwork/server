@@ -46,9 +46,11 @@ package model
 //	          verification (ensureNetworkZoneInTx), the verification refresh reconciles them where it reconciles
 //	          _mta-sts (ReconcileNetworkZoneMailPolicy), and the pass walks its zones in root beside the networks with
 //	          a log, rewriting one whose flags no longer follow, so a verification that ended with no writer loses its
-//	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). A
-//	          downgrade's grace, its head row standing, stays grant-driven from the frozen projection the source
-//	          reads; a hosted plan's network before its base 1 is left as it stands
+//	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). Such a Pro
+//	          network is one too from when its own store takes the log over, beside the head row api keeps with its
+//	          stopped copy, whose projection the source is not asked for, and stays one when its Pro lapses. A
+//	          downgrade's grace whose log no store took, its head row standing, stays grant-driven from the frozen
+//	          projection the source reads; a hosted plan's network before its base 1 is left as it stands
 //
 // Two syncs of one network may race, each from the state it read, so the later commit may carry the older state;
 // the next entry's sync or the hourly pass brings it back, the lag §12.7 accepts. A scope's mail is read under the
@@ -516,6 +518,9 @@ func getDnsZoneEdgeStates(ctx context.Context, root string, networkIds []server.
 type dnsEdgeRecordsNetwork struct {
 	networkId server.Id
 	head      bool
+	// api stopped its log for a store of the network's own, or a payment waits for that store to hand it back
+	// (network_config_handback): a network that may be Community beside its head
+	stopped bool
 }
 
 // The pass's networks after afterNetworkId in id order, at most limit: those with a log (network_acl_head), and where
@@ -533,18 +538,27 @@ func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId ser
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT network_id, head
+				SELECT network_id, head, stopped
 				FROM (
 					(
-						SELECT network_id, true AS head
+						SELECT
+							network_acl_head.network_id,
+							true AS head,
+							EXISTS (
+								SELECT 1
+								FROM network_config_handback
+								WHERE
+									network_config_handback.network_id = network_acl_head.network_id AND
+									network_config_handback.adopted_version IS NULL
+							) AS stopped
 						FROM network_acl_head
-						WHERE $1 < network_id
-						ORDER BY network_id
+						WHERE $1 < network_acl_head.network_id
+						ORDER BY network_acl_head.network_id
 						LIMIT $3
 					)
 					UNION ALL
 					(
-						SELECT network_dns_zone.network_id, false AS head
+						SELECT network_dns_zone.network_id, false AS head, false AS stopped
 						FROM network_dns_zone
 						WHERE
 							network_dns_zone.root = $2 AND
@@ -568,12 +582,24 @@ func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId ser
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				network := &dnsEdgeRecordsNetwork{}
-				server.Raise(result.Scan(&network.networkId, &network.head))
+				server.Raise(result.Scan(&network.networkId, &network.head, &network.stopped))
 				networks = append(networks, network)
 			}
 		})
 	})
 	return networks
+}
+
+// Whether the pass asks the source for network's grants: it has a log, and the zone is not Community's beside it (the
+// file header's community row).
+func dnsEdgeRecordsFollowGrants(ctx context.Context, network *dnsEdgeRecordsNetwork, now time.Time) bool {
+	community := false
+	if network.head && network.stopped {
+		server.Db(ctx, func(conn server.PgConn) {
+			_, community = dnsZoneVerificationWithQuery(ctx, conn, network.networkId, now)
+		})
+	}
+	return network.head && !community
 }
 
 // D-DNS-13's rule in one zone of a network with no log (the file header's community row), from zone, its state as the
@@ -604,8 +630,9 @@ func syncDnsCommunityEdgeZone(ctx context.Context, networkId server.Id, root str
 //
 // Where Community's rules hold at api (NetworkLogLocalSettings.CommunityLocal) the walk takes, in the same id order,
 // each zone in root of a network with no log, and writes its * and @ from the network's verification where they no
-// longer follow it (syncDnsCommunityEdgeZone; the file header's community row): such a zone needs no source, but it
-// is walked only by a run that has one, as one walk with one cursor.
+// longer follow it (syncDnsCommunityEdgeZone; the file header's community row), as it does for a network whose own
+// store took over the log api holds: such a zone needs no source, but it is walked only by a run that has one, as one
+// walk with one cursor.
 func ReconcileDnsEdgeRecords(
 	ctx context.Context,
 	now time.Time,
@@ -649,7 +676,7 @@ func ReconcileDnsEdgeRecords(
 		for _, network := range networks {
 			networkId := network.networkId
 			var grants *DnsEdgeZoneGrants
-			if network.head {
+			if dnsEdgeRecordsFollowGrants(ctx, network, now) {
 				published, err := source(ctx, networkId, now)
 				if err != nil {
 					return nil, err

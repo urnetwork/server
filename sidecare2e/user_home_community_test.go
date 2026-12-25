@@ -145,9 +145,11 @@ func newUserHomeEcho(t testing.TB) *userHomeEcho {
 			if err != nil {
 				return
 			}
-			self.stateLock.Lock()
-			self.conns = append(self.conns, conn)
-			self.stateLock.Unlock()
+			func() {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				self.conns = append(self.conns, conn)
+			}()
 			visits.Add(1)
 			go func() {
 				defer visits.Done()
@@ -178,9 +180,11 @@ func (self *userHomeEcho) serve(conn net.Conn) {
 		if err != nil {
 			return
 		}
-		self.stateLock.Lock()
-		self.lines = append(self.lines, strings.TrimSuffix(line, "\n"))
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.lines = append(self.lines, strings.TrimSuffix(line, "\n"))
+		}()
 		if _, err := conn.Write([]byte(line)); err != nil {
 			return
 		}

@@ -600,17 +600,19 @@ func (self *userFindReceiptFront) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	}
 	if receipt {
 		early := open()
-		self.stateLock.Lock()
-		switch {
-		case refuses:
-			self.refused += 1
-		default:
-			self.taken += 1
-			if early {
-				self.early += 1
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			switch {
+			case refuses:
+				self.refused += 1
+			default:
+				self.taken += 1
+				if early {
+					self.early += 1
+				}
 			}
-		}
-		self.stateLock.Unlock()
+		}()
 		if refuses {
 			http.Error(w, "", http.StatusForbidden)
 			return

@@ -13,7 +13,7 @@ import (
 )
 
 // The intended network gate on the route table (route_authz.go, AUTHZ1.md §10).
-// Pure: tokens are signed with the fixture vault's key, every request reaches
+// Pure: tokens are signed with a key of the test's own, every request reaches
 // a stub handler at most, and no request carries an API key past the gate, so
 // nothing reads the database or redis.
 
@@ -153,6 +153,7 @@ func requireStaleScreenRefused(t *testing.T, route *router.Route, tokens *routeA
 // credential and a client that does not send the header are served. A public
 // route does not act for the bearer's network, and ignores the header.
 func TestAStaleScreenIsRefusedOnEveryCredentialRoute(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -176,6 +177,7 @@ func TestAStaleScreenIsRefusedOnEveryCredentialRoute(t *testing.T) {
 
 // Each route the report names refuses a stale screen's request.
 func TestTheReportedRoutesRefuseAStaleScreen(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false

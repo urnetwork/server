@@ -224,8 +224,10 @@ func computeProvidersFamily() *computeFamily {
 				groupBy: "provider",
 				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
 					return map[string]string{
-						"calls":    computeIncrease(environment, computeMetricProviderCalls, settings.DisputeWindow, "provider"),
-						"disputes": computeIncrease(environment, computeMetricDisputes, settings.DisputeWindow, "provider"),
+						// counted as its disputes are: a provider called now and then has calls whose series were born
+						// in the window, which increase() leaves out, and a share of fewer calls than there were
+						"calls":    computeCounted(environment, settings, computeMetricProviderCalls, settings.DisputeWindow, "provider"),
+						"disputes": computeCounted(environment, settings, computeMetricDisputes, settings.DisputeWindow, "provider"),
 						"networks": computeGauge(environment, settings, computeMetricDisputeNetworks, "provider"),
 					}
 				},

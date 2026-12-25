@@ -268,7 +268,9 @@ func tlsCertRevokeApiKeyPermitted(clientSession *session.ClientSession, apiKey *
 // identity or an admin token, whose scopes this route does not read, none. A
 // certificate of another network is not found. One already on its way out
 // answers its state, and a word of compromise about one the CA has not taken
-// yet replaces its reason.
+// yet replaces its reason. A custom host's moves to custom_revoking the same
+// way, for the network's own ordering desktops to take to its CA under their
+// account (DESIGN-DETAILS 17.2.12): certs' chain reads none of those.
 func TlsCertRevoke(args *sidecar.TlsCertRevokeArgs, apiKey *TlsCertRevokeApiKey, clientSession *session.ClientSession) (*TlsCertRevokeResult, error) {
 	deps := tlsCertsDeps.Load()
 	if deps == nil {
@@ -307,24 +309,29 @@ func TlsCertRevoke(args *sidecar.TlsCertRevokeArgs, apiKey *TlsCertRevokeApiKey,
 	if args.KeyCompromise {
 		reason = sidecar.TlsCertRevocationReasonKeyCompromise
 	}
-	from := []sidecar.TlsCertState{sidecar.TlsCertStateIssued}
+	issued, revoking := sidecar.TlsCertStateIssued, sidecar.TlsCertStateRevoking
+	switch row.State {
+	case sidecar.TlsCertStateCustomIssued, sidecar.TlsCertStateCustomRevoking:
+		issued, revoking = sidecar.TlsCertStateCustomIssued, sidecar.TlsCertStateCustomRevoking
+	}
+	from := []sidecar.TlsCertState{issued}
 	switch row.State {
 	case sidecar.TlsCertStateRevoked:
 		return &TlsCertRevokeResult{State: row.State}, nil
-	case sidecar.TlsCertStateRevoking:
+	case revoking:
 		if !args.KeyCompromise || row.RevocationReason == reason {
 			return &TlsCertRevokeResult{State: row.State}, nil
 		}
 		// the CA has not taken it yet, and is to hear of the compromise
-		from = append(from, sidecar.TlsCertStateRevoking)
-	case sidecar.TlsCertStateIssued:
+		from = append(from, revoking)
+	case issued:
 	default:
 		return nil, errTlsCertsNotRevocable
 	}
 	moved, err := deps.Store.TransitionCert(ctx, &certsservice.CertsTransition{
 		CertId:           row.CertId,
 		From:             from,
-		To:               sidecar.TlsCertStateRevoking,
+		To:               revoking,
 		At:               server.NowUtc(),
 		RevocationReason: reason,
 	})
@@ -337,12 +344,12 @@ func TlsCertRevoke(args *sidecar.TlsCertRevokeArgs, apiKey *TlsCertRevokeApiKey,
 		if err != nil {
 			return nil, tlsCertsError("cert-revoke", err)
 		}
-		if row.State != sidecar.TlsCertStateRevoking && row.State != sidecar.TlsCertStateRevoked {
+		if row.State != revoking && row.State != sidecar.TlsCertStateRevoked {
 			return nil, errTlsCertsNotRevocable
 		}
 		return &TlsCertRevokeResult{State: row.State}, nil
 	}
-	return &TlsCertRevokeResult{State: sidecar.TlsCertStateRevoking}, nil
+	return &TlsCertRevokeResult{State: revoking}, nil
 }
 
 // §13.15's custom-domain routes (TLS-M6-05; DESIGN-DETAILS 17.2.5, QD-175), each under a certs service token whose

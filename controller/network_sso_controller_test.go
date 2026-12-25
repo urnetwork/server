@@ -458,3 +458,42 @@ func TestSsoConcurrentCallbacksFinishOneSignIn(t *testing.T) {
 		}
 	})
 }
+
+// The ID token's email_verified in the forms IdPs write it: true, and the text "true", verify the address; false, any
+// other value and none do not, and none of them refuses the sign-in itself.
+func TestNetworkOidcIdTokenEmailVerifiedForms(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keySet := &jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}}
+	idp := &model.NetworkIdp{Issuer: "https://idp.example", ClientId: "synthetic-client"}
+	flow := &model.NetworkSsoFlow{Nonce: "synthetic-nonce"}
+	now := time.Date(2026, time.March, 2, 9, 0, 0, 0, time.UTC)
+	for _, form := range []struct {
+		emailVerified any
+		verified      bool
+	}{{true, true}, {"true", true}, {false, false}, {"false", false}, {1, false}, {"yes", false}, {nil, false}} {
+		claims := gojwt.MapClaims{
+			"iss": idp.Issuer, "aud": idp.ClientId, "sub": "employee-7", "email": "employee@team.example", "nonce": flow.Nonce,
+			"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		}
+		if form.emailVerified != nil {
+			claims["email_verified"] = form.emailVerified
+		}
+		token := gojwt.NewWithClaims(gojwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "k1"
+		signed, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := VerifyNetworkOidcIdToken(signed, keySet, idp, flow, now)
+		if err != nil {
+			t.Errorf("email_verified %v refused the sign-in: %v", form.emailVerified, err)
+			continue
+		}
+		if identity.EmailVerified != form.verified || identity.Email != "employee@team.example" || identity.Sub != "employee-7" {
+			t.Errorf("email_verified %v read as %+v", form.emailVerified, identity)
+		}
+	}
+}

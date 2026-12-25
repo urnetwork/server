@@ -64,6 +64,8 @@ func TestE2eUserPay2SpentStoreLot(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
+// Spends an App Store lot, has the store take it back, and lets the next card pack make the debt good. The promotion
+// pays for none of it, and the store's lot cannot be refunded from the wallet.
 func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose) {
 	t := world.t
 	t.Helper()

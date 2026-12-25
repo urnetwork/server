@@ -200,6 +200,7 @@ type userModel4StockIngress struct {
 	catalog, tunnels, other atomic.Int64
 }
 
+// The TEE world's request, for the model a policy keeps in a TEE.
 func teeStockRequest(prompt string) *sidecar.InferRequest {
 	request := teeWorldRequest(prompt)
 	request.Model = userPolicyTee

@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,7 @@ type testMailReportComplaints struct {
 	failCount int
 }
 
+// See model.SmtpEdgeStore.
 func (self *testMailReportComplaints) InsertComplaint(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint) error {
 	if 0 < self.failCount {
 		self.failCount -= 1
@@ -39,8 +42,10 @@ func (self *testMailReportComplaints) InsertComplaint(ctx context.Context, compl
 
 // A Community network's one send in the edge's log, and the intake's join, complaints and ladder over it.
 type testMailReportWorld struct {
-	networkId  server.Id
-	zone       string
+	networkId server.Id
+	zone      string
+	// the burner label the message comes from, empty for the network's own name
+	label      string
 	sendTime   time.Time
 	xUrRef     string
 	key        *sidecartest.SmtpDkimFixtureKey
@@ -57,6 +62,7 @@ const (
 
 var testMailReportSendingAddress = netip.MustParseAddr("192.0.2.10")
 
+// A new Community network with one message sent an hour ago, signed with its zone's key.
 func newTestMailReportWorld(t testing.TB, ctx context.Context) *testMailReportWorld {
 	t.Helper()
 	networkId, zone := newTestAbuseIntakeNetwork(t, ctx)
@@ -123,8 +129,12 @@ func newTestMailReportWorld(t testing.TB, ctx context.Context) *testMailReportWo
 // The header block of the message as the person's device keeps it, signed by the sending network unless unsigned.
 func (self *testMailReportWorld) headers(t testing.TB, signed bool) []byte {
 	t.Helper()
+	fromDomain := self.zone
+	if self.label != "" {
+		fromDomain = self.label + "." + self.zone
+	}
 	message := (&sidecartest.SmtpFixtureMessage{
-		FromDomain: self.zone,
+		FromDomain: fromDomain,
 		MessageId:  testMailReportMessageId,
 		XUrRef:     self.xUrRef,
 		FeedbackId: testMailReportFeedbackId,
@@ -429,6 +439,98 @@ func TestAcceptAbuseMailReportSentAgainBeginsNoHaltAnew(t *testing.T) {
 		}
 		if _, halts := world.kept(t, ctx); len(halts) != 1 {
 			t.Fatalf("%d halts for a complaint that was never judged, want one", len(halts))
+		}
+	})
+}
+
+// A halt holds one burner label or the whole network, and a complaint sets what no halt holds yet. So one that was never
+// judged is judged when it is sent again though another label was halted meanwhile, one whose ladder ended between its
+// label's halt and the network's is finished, and a halt that had ended before it counts for nothing, however late it was
+// recorded. What a review lifted then does not begin again.
+func TestAcceptAbuseMailReportSentAgainSetsWhatNoHaltHolds(t *testing.T) {
+	requireAbuseMailTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		newTestAbuseIntake(t)
+		settings := newTestAbuseMail(t)
+		newTestAbuseDeps(t)
+		const own, other = "amber-1234", "birch-5678"
+		for _, test := range []struct {
+			name string
+			// the label the message came from, empty for the network's own name
+			label string
+			// the labels halted since it was reported first, and whether a halt of the network that ended before is recorded
+			halted []string
+			ended  bool
+			// the scopes halted once it is sent again, the network's empty
+			want []string
+		}{
+			{"another label halted since", own, []string{other}, false, []string{"", own, other}},
+			{"its label halted, the network not yet", own, []string{own, other}, false, []string{"", own, other}},
+			{"its label halted, and no other", own, []string{own}, false, []string{own}},
+			{"the network's own name, a label halted since", "", []string{other}, false, []string{"", other}},
+			{"a halt that ended before, recorded since", "", nil, true, []string{""}},
+		} {
+			world := newTestMailReportWorld(t, ctx)
+			world.label = test.label
+			world.deps.Ladder = &testMailReportLadder{ladder: world.deps.Ladder, failCount: 1}
+			if result, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps); err == nil {
+				t.Fatalf("%s: a complaint that was not judged answered %+v", test.name, result)
+			}
+			complaints, _ := world.kept(t, ctx)
+			if len(complaints) != 1 {
+				t.Fatalf("%s: %d complaints, want one", test.name, len(complaints))
+			}
+			for _, label := range test.halted {
+				testAbuseMailHalt(t, ctx, world.networkId, label, smtpedgeservice.SmtpHaltTriggerLabelComplaint, complaints[0].ArrivalTime)
+			}
+			if test.ended {
+				halt := testAbuseMailHalt(t, ctx, world.networkId, "", smtpedgeservice.SmtpHaltTriggerRecordCuts, complaints[0].ArrivalTime.Add(-smtpedgeservice.SmtpHaltDuration-time.Minute))
+				if _, err := RecordAbuseSmtpHalt(ctx, halt, server.NowUtc(), settings, DefaultAbuseMailSettings()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// sends the message again, twice: the halts that hold after, by scope
+			again := func() map[string]*smtpedgeservice.SmtpHalt {
+				t.Helper()
+				for range 2 {
+					if result, err := AcceptAbuseMailReport(ctx, world.headers(t, true), world.deps); err != nil || !result.Joined {
+						t.Fatalf("%s: sent again: %+v, %v", test.name, result, err)
+					}
+				}
+				holding, now := map[string]*smtpedgeservice.SmtpHalt{}, server.NowUtc()
+				_, halts := world.kept(t, ctx)
+				for _, halt := range halts {
+					if !halt.ActiveAt(now) {
+						continue
+					}
+					if holding[halt.Label] != nil {
+						t.Fatalf("%s: two halts hold %q", test.name, halt.Label)
+					}
+					holding[halt.Label] = halt
+				}
+				return holding
+			}
+			holding := again()
+			if scopes := slices.Sorted(maps.Keys(holding)); !slices.Equal(scopes, test.want) {
+				t.Fatalf("%s: sent again, the halts hold %q, want %q", test.name, scopes, test.want)
+			}
+			halt := holding[""]
+			if halt == nil {
+				continue
+			}
+			if _, err := RecordAbuseSmtpHalt(ctx, halt, server.NowUtc(), settings, DefaultAbuseMailSettings()); err != nil {
+				t.Fatal(err)
+			}
+			if err := model.DeleteSmtpHalt(ctx, server.Id(halt.HaltId)); err != nil {
+				t.Fatal(err)
+			}
+			if lift, err := LiftAbuseSmtpHaltOnRecheck(ctx, world.networkId, server.Id(halt.HaltId)); err != nil || lift == nil {
+				t.Fatalf("%s: the lift %+v, %v", test.name, lift, err)
+			}
+			if halt := again()[""]; halt != nil {
+				t.Fatalf("%s: the network's lifted halt began anew: %+v", test.name, halt)
+			}
 		}
 	})
 }

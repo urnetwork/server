@@ -138,11 +138,11 @@ func TestE2eUserCache1(t *testing.T) {
 		}
 
 		// turns 10 to 14 take 33 minutes of work, 20 of them on turn 10, after which the agent owes a summary. It writes that
-		// at turn 11, then makes the last checks. Dana asks for them in her terminal, which takes the same run up
+		// at turn 11, with no plan of a prompt that asks for reads alone, then makes the last checks. Dana asks for them in
+		// her terminal, which takes the same run up
 		seller.answersTake(clock, 20*time.Minute, 0, 13*time.Minute)
 		seller.script(t, userCacheTool(t, "check-1", "grep", map[string]any{"pattern": "a \\+ b", "path": "total.sh"}),
-			userCachePlanned(t, userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
-				"Check total.sh once more"),
+			userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
 			userCacheTool(t, "check-2", "read", map[string]any{"path": "total.sh"}),
 			userCacheTool(t, "check-3", "ls", map[string]any{"path": "."}),
 			userCacheText(userCache1Closing))
@@ -205,6 +205,9 @@ func TestE2eUserCache1(t *testing.T) {
 			if count := bytes.Count(body, []byte(text)); count != 1 {
 				t.Errorf("the last request holds the %s reminder %d times, want once", name, count)
 			}
+		}
+		if bytes.Contains(body, []byte("write what you understood first")) {
+			t.Error("a write was refused for want of a plan, the summary the Harness asked for among them")
 		}
 		// the batching reminder ends turn 6's request, after the third read, and the summary's first goes with turn 11's
 		at := len(requests[5].Blocks) - 1
