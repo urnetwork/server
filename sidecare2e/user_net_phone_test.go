@@ -402,7 +402,8 @@ func TestE2eUserNet1Desktop(t *testing.T) {
 	run.Complete()
 }
 
-// Ends a case whose server claimed an address and serves two ports, and whose devices then filed statements.
+// Ends a case whose server claimed an address and serves two ports, and whose devices then filed statements. Every
+// device joined before the server did either, except those whose admission is among statements.
 func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, statements []string, server *userVariantNative, more ...*userVariantNative) {
 	t.Helper()
 	name := server.Name
@@ -426,6 +427,11 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		owner, network.community = "nas", true
 		network.deviceNames[world.Nas.Binding.SidecarId] = owner
 		network.statements = append(network.statements, "indexer_set by nas")
+	}
+	for _, statement := range statements {
+		if statement == "sidecar_admit by "+owner {
+			admits--
+		}
 	}
 	for range admits {
 		network.statements = append(network.statements, "sidecar_admit by "+owner)
