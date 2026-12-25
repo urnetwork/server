@@ -4,6 +4,7 @@ package controller
 import (
 	"context"
 
+	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar/computeservice"
 
@@ -21,6 +22,12 @@ func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceL
 	if name, err := server.Env(); err == nil {
 		settings.Environment = name
 	}
+	// a file that does not read leaves the providers it opens closed, and the others' prices stand
+	treasury, err := ReadComputeTreasuryConfig(nil)
+	if err != nil {
+		glog.Errorf("[compute]%s did not read, so Chutes' prices are not offered: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+	}
+	settings = settings.WithTreasury(treasury)
 	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: env.Db})
 	if err != nil {
 		return nil, err

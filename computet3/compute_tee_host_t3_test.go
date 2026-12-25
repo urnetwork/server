@@ -29,7 +29,9 @@ import (
 
 // One real ledger and a verifier that can lose the first billing answer.
 type computeT3Tee struct {
-	gamma                      *computeT3GammaService
+	gamma *computeT3GammaService
+	// Chutes' streamed answers, with the deployment's own authority in place of this one's; nil for the whole answer
+	stream                     *computeT3ChutesStream
 	policy                     atomic.Pointer[sidecar.ComputePolicy]
 	ledger                     *computeT3Direct
 	eligibility                computeservice.ComputeTeeEligibility
@@ -136,6 +138,9 @@ func (self *computeT3Tee) RoundTrip(req *http.Request) (*http.Response, error) {
 		self.providerReads++
 		body = `{"instances":[{"instance_id":"first","e2e_pubkey":"Aw==","nonces":["same","second"]}]}`
 		header.Set("Content-Type", "application/json")
+	case req.Method == http.MethodPost && req.URL.Path == "/e2e/invoke" && self.stream != nil:
+		self.calls++
+		return self.stream.invoke(self.ledger.t3, req)
 	case req.Method == http.MethodPost && req.URL.Path == "/e2e/invoke":
 		self.calls++
 		defer req.Body.Close()
@@ -231,6 +236,9 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 		Invoke:       sidecar.ComputePolicyTeeEndpoint{Host: "api.chutes.test", Path: "/e2e/invoke"},
 		Envelope:     "synthetic", BindingScheme: sidecar.ComputePolicySchemeChutesE2e,
 		InvokeHeaders: []string{"x-chute-id", "x-instance-id", "x-e2e-nonce", "x-e2e-stream"}}
+	if self.stream != nil {
+		line.Transport.Envelope = sidecar.InferChutesStreamEnvelopeId
+	}
 	signed, err := fixture.Sign(document, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -266,10 +274,20 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 	settings.Compute.Providers.Chutes.Tee.InvocationIdHeader = "X-Test-Invocation"
 	usdc := computeservice.DefaultComputeChutesUsdcSettings()
 	usdc.AccountId, usdc.UnitId = account.AccountId, account.UnitId
+	tee := &computeservice.ComputeTeeInstallation{Account: usdc, Authority: self, Ledger: self.ledger.settings}
+	if self.stream != nil {
+		// all of it from compute_gamma.yml, as a block builds it
+		settings.Compute.Providers = settings.Compute.Providers.WithTreasury(self.gamma.config)
+		tee, err = computeservice.NewChutesGammaInstallation(&computeservice.ChutesGammaAuthorityArgs{
+			Env: t3.env, Config: self.gamma.config, Providers: settings.Compute.Providers, Ledger: self.ledger.settings, Clock: clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	host, err := computehost.NewHost(t.Context(), fake.ServiceHost(), settings, &computehost.HostDeps{
 		Env: t3.env, AdmissionsRedis: t3.redis, AuthState: self, RegionLookup: self,
 		Policy: self.policy.Load, ProviderHttpClient: &http.Client{Transport: self}, HotkeySigner: signer,
-		Tee:        &computeservice.ComputeTeeInstallation{Account: usdc, Authority: self, Ledger: self.ledger.settings},
+		Tee:        tee,
 		SecretFile: func(name string) ([]byte, error) { return []byte("chutes:\n  api_key: fixture-key\n"), nil },
 	})
 	if err != nil {

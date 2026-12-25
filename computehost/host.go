@@ -118,8 +118,13 @@ type HostDeps struct {
 	// and the selected account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
 	ProviderHttpClient *http.Client
-	HotkeySigner       computeservice.ComputeHotkeySigner
-	Tee                *computeservice.ComputeTeeInstallation
+	// K_P's signer. nil: RunHost's own over the block's key file (gamma_signer.go).
+	HotkeySigner computeservice.ComputeHotkeySigner
+	// Chutes' account and who settles its calls. nil: RunHost's own where compute_gamma.yml opens it (chutes_gamma.go).
+	Tee *computeservice.ComputeTeeInstallation
+	// How this env pays each provider, compute_gamma.yml, read once as the block starts; nil where the env has none.
+	// nil: the env's own, which NewHost alone does not read.
+	Treasury func() (*computeservice.GammaTreasuryConfig, error)
 	// The newest verified state. nil: built over the block's gate cache and rev/ reader.
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
@@ -180,6 +185,40 @@ func hostComputeSettings(settings *computeservice.ComputeEngineSettings) *comput
 		}
 	}
 	copied.Providers = providers
+	return &copied
+}
+
+// The env's compute_gamma.yml, or nil where it has none.
+func readHostTreasury() (*computeservice.GammaTreasuryConfig, error) {
+	return controller.ReadComputeTreasuryConfig(nil)
+}
+
+// What read gives, or nil where the file is missing, does not read or is refused: the providers it opens stay closed,
+// the log says why, and the block starts regardless.
+func hostTreasury(read func() (*computeservice.GammaTreasuryConfig, error)) *computeservice.GammaTreasuryConfig {
+	config, err := read()
+	if err != nil {
+		glog.Errorf("[compute]%s did not read, so no provider is paid by it and Chutes stays closed: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+		return nil
+	}
+	if config == nil {
+		glog.Infof("[compute]this env has no %s, so no provider is paid by it and Chutes stays closed\n", computeservice.GammaTreasuryConfigFileName)
+	}
+	return config
+}
+
+// settings with what compute_gamma.yml says of each provider's payment and of Chutes, a copy; settings where config is
+// nil.
+func hostTreasurySettings(settings *computeservice.ComputeEngineSettings, config *computeservice.GammaTreasuryConfig) *computeservice.ComputeEngineSettings {
+	if config == nil {
+		return settings
+	}
+	copied := *settings
+	providers := settings.Providers
+	if providers == nil {
+		providers = computeservice.DefaultComputeProviderSettings()
+	}
+	copied.Providers = providers.WithTreasury(config)
 	return &copied
 }
 
@@ -465,6 +504,31 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	if hostDeps.Enclaves == nil {
 		// the engine's own authority over that policy, which opens nothing before the provider's gate, credentials and pins
 		hostDeps.Enclaves = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
+	}
+	readTreasury := deps.Treasury
+	if readTreasury == nil {
+		readTreasury = readHostTreasury
+	}
+	treasury := hostTreasury(readTreasury)
+	computeSettings = hostTreasurySettings(computeSettings, treasury)
+	env := func() operator.Env {
+		if deps.Env != nil {
+			return deps.Env
+		}
+		return operator.GlobalEnv()
+	}
+	if hostDeps.Tee == nil {
+		if tee := newBlockChutesTee(treasury, env(), computeSettings, host.ClockOrReal()); tee != nil {
+			// the engine opens this account over an Env it was given, never over the process's by default
+			hostDeps.Tee, hostDeps.Env = tee, env()
+		}
+	}
+	if hostDeps.HotkeySigner == nil {
+		secretFile := deps.SecretFile
+		if secretFile == nil {
+			secretFile = vaultSecretFile
+		}
+		hostDeps.HotkeySigner = newBlockGammaSigner(treasury, secretFile, env, host.ClockOrReal().Now)
 	}
 	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
 	if err != nil {

@@ -128,7 +128,8 @@ func TestComputeEnclaveUpkeepOnT3(t *testing.T) {
 		fixture := newComputeT3EnclaveStoredTerms(t3, 100_000)
 		create := func() (computeservice.EnclaveIncarnation, *computeservice.EnclaveRecord) {
 			request := fixture.launch()
-			request.Terms = fixture.terms()
+			// three rooms at once, one more than a network without a plan may have
+			request.Terms, request.Tier = fixture.terms(), "pro"
 			row, err := fixture.orchestrator.Create(t3.ctx, request)
 			if err != nil {
 				t3.t.Fatal(err)
