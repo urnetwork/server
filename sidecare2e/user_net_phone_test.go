@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The VPN component's own keychain, which the phone's app never reads.
@@ -374,6 +375,8 @@ func TestE2eUserNet1Desktop(t *testing.T) {
 		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: laptop.Name, Method: http.MethodPost})
 		app := openHomeDesktop(ctx, t, laptop)
 		path := openNet1Path(ctx, t, world)
+		// the pairing gives the laptop a new client, which its Binding does not follow
+		expectNet1Repaired(t, closing, laptop.Name, laptop.Binding.ClientId)
 		s12SdkResult(ctx, t, "pair the laptop's app with its daemon", func(callback sdk.SidecarResultCallback) { app.EnrollWithDevice(path.device, callback) })
 		path.awaitEnforcing(ctx, t, sidecar.Id(world.Network.NetworkId))
 		disturbed()
@@ -400,6 +403,25 @@ func TestE2eUserNet1Desktop(t *testing.T) {
 		closeNet1Pair(ctx, t, world, closing, []string{"delegation by " + laptop.Name}, server, laptop)
 	})
 	run.Complete()
+}
+
+// Accounts for what Dana's phone, her server and the nas that keeps her store still had for the first client of a
+// computer whose app paired it again: no contract is made with that client any more, and a session begun with it ends
+// after its minute. The nas sends it the most, the log and the store's changes, so it ends up to four sequences, the
+// phone one; and each of the three may have begun a session.
+func expectNet1Repaired(t testing.TB, closing *caseClose, who string, firstClientId sidecar.Id) {
+	t.Helper()
+	for _, end := range []struct {
+		reason, pattern string
+		count           int
+	}{
+		{"a device still had something to send the first client of the ", `\[s\]` + caseRedisId + `->\[\]\.\.\.` + firstClientId.String() + ` s\([0-9a-f-]+\) exit could not create contract\.$`, 5},
+		{"a device waits its minute for the first client of the ", `\[tls\]` + caseRedisId + ` client c=false ` + firstClientId.String() + caseHandshakeUnanswered, 3},
+	} {
+		if err := closing.Surprises().Expect(end.reason+who, sidecartest.CaseSurpriseError, end.pattern, 0, end.count); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Ends a case whose server claimed an address and serves two ports, and whose devices then filed statements. Every
