@@ -28,7 +28,13 @@ func newRedisExpiryRepairTestContract(t testing.TB, ctx context.Context, f netEs
 	case "positive_checkpoint":
 		server.Raise(CloseContract(ctx, escrow.ContractId, f.sourceId, 17, false))
 		server.Raise(CloseContract(ctx, escrow.ContractId, f.destinationId, 11, true))
-	case "insufficient":
+	case "above_size", "insufficient":
+		if shape == "insufficient" {
+			// The contract is larger than its reservation, which cannot pay for it.
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET transfer_byte_count=400 WHERE contract_id=$1`, escrow.ContractId))
+			})
+		}
 		// Both reports are applied without settling, as the expiry sweep finds
 		// a contract whose reports never settled it: since 2026-10-28 a sender's
 		// final after a receiver checkpoint settles in its own report.
@@ -89,6 +95,8 @@ func TestRedisContractExpiryRepairObservedShapesConserve(t *testing.T) {
 			{"reportless", 0, 0, 0}, {"source_zero", 0, 0, 1},
 			{"source_positive", 17, 0, 1}, {"destination_checkpoint", 11, 0, 1},
 			{"positive_checkpoint", 14, 11, 2},
+			// a contract its reservation covers charges at most its size
+			{"above_size", 100, 100, 2},
 		} {
 			f := newNetEscrowOrderingTestFixture(t, ctx)
 			id := newRedisExpiryRepairTestContract(t, ctx, f, test.shape)
@@ -367,8 +375,8 @@ func TestRedisContractExpiryRepairRollbackLostAckAndCancellation(t *testing.T) {
 	})
 }
 
-// Accounting refusal retains every report and reservation. There is no
-// quarantine, refund, capacity substitution, or usage truncation in this adapter.
+// A contract its reservation cannot pay for is refused and keeps every report
+// and reservation: this adapter has no quarantine, refund, or partial charge.
 func TestRedisContractExpiryRepairAccountingRefusal(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
