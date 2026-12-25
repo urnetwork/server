@@ -10,9 +10,10 @@
 // functions from the pending file. It refuses a group while an earlier one is
 // still pending, and prints the versions the group now holds, which never change
 // again. It edits text and compiles nothing: build both legs and run the tests
-// after it, move the group's release-test names (db_migrations_sidecar_
-// release_test.go) with it, and give each of its versions the monitor's artifact
-// contract, which a pending step may lack and a registered one may not.
+// after it, and move the group's release-test names (db_migrations_sidecar_
+// release_test.go) with it. The monitor's artifact contracts, one for each
+// version, are read from the steps themselves (monitor/migration_sidecar_steps.go)
+// and move with them.
 //
 // check-tables compares the tables the groups create, pending or registered,
 // with xops's sidecar-tables.conf, the one list behind D-OPS-18's dumps, and
@@ -69,8 +70,8 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		}
 		fmt.Fprintf(out, "%s is registered at versions %d-%d. Build both legs, run the tests, and move its names out of db_migrations_sidecar_release_test.go.\n",
 			result.groupName, result.firstVersion, result.lastVersion)
-		// a pending step may have none, a registered one may not
-		fmt.Fprintf(out, "Each of its %d versions now needs an artifact contract in monitor/migration_current_suffix.go. The monitor's tests refuse the first one without.\n",
+		// one written by hand beside the one read from the step would be a second contract of its version
+		fmt.Fprintf(out, "The monitor reads the artifact contract of each of its %d versions from the step itself (monitor/migration_sidecar_steps.go), so write none. The monitor's tests name a version without one.\n",
 			result.lastVersion-result.firstVersion+1)
 		return 0
 	case "check-tables":
