@@ -105,9 +105,14 @@ func TestE2eUserStart3(t *testing.T) {
 		if !community {
 			world.buyTeam(ctx, t)
 		}
-		world.OpenDevices(ctx, t)
-		if !community {
+		if community {
+			world.OpenDevices(ctx, t)
+		} else {
+			// both of the Team's repos stand before a second device is admitted, so the record has one order
+			world.Owner = bootstrapUserStart1(ctx, t, world.Network)
 			world.awaitTeamRepos(ctx, t)
+			world.OpenLaptop(ctx, t)
+			world.OpenPhone(ctx, t)
 		}
 		world.openTeam(t)
 		world.allowCi(ctx, t)
