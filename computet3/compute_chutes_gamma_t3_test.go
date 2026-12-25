@@ -31,8 +31,8 @@ type computeT3GammaService struct {
 	metrics      *sidecartest.FakeMetrics
 }
 
-// A public test configuration with a 200-dollar daily floor.
-func newComputeT3GammaService(t *testing.T, balanceMicro int64) *computeT3GammaService {
+// A public test configuration with a 200-dollar daily floor, and members in Chutes' entry.
+func newComputeT3GammaService(t *testing.T, balanceMicro int64, members ...string) *computeT3GammaService {
 	t.Helper()
 	cold := computeservice.GammaAccountId{1}
 	service := &computeT3GammaService{account: computeservice.GammaAccountId{2}, receiver: computeservice.GammaAccountId{3}, balanceMicro: balanceMicro}
@@ -44,12 +44,21 @@ providers:
     service_hotkey: %s
     api_key_hotkey: %s
     floor_usd: 200
-`, cold.Ss58(), service.receiver.Ss58(), service.account.Ss58())), nil)
+%s`, cold.Ss58(), service.receiver.Ss58(), service.account.Ss58(), computeT3GammaMembers(members))), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	service.config = config
 	return service
+}
+
+// Members as lines of a provider's entry.
+func computeT3GammaMembers(members []string) string {
+	text := ""
+	for _, member := range members {
+		text += "    " + member + "\n"
+	}
+	return text
 }
 
 // The installed compute host obtains only this provider's public key.
@@ -60,8 +69,13 @@ func (self *computeT3GammaService) Hotkey(provider computeservice.ComputeProvide
 	return &computeservice.ComputeHotkey{Ss58: self.account.Ss58(), PublicKey: self.account[:], Scheme: computeservice.ComputeBtauthSchemeEd25519}, nil
 }
 
+// The fixture sets no limits.
+func (self *computeT3GammaService) Permit(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
+	return ctx.Err()
+}
+
 // Return a fixture marker only for the expected receiver. The adapter test checks real test signatures.
-func (self *computeT3GammaService) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+func (self *computeT3GammaService) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, _ *computeservice.ComputeHotkeySpend) ([]byte, error) {
 	if provider != computeservice.ComputeProviderIdChutes || !strings.HasSuffix(string(message), "\n"+self.receiver.Ss58()) {
 		return nil, errors.New("unexpected btauth receiver")
 	}

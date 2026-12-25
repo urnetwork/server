@@ -440,8 +440,13 @@ func (self *directFixtureSigner) Hotkey(provider computeservice.ComputeProviderI
 	return &computeservice.ComputeHotkey{Ss58: self.key.Hotkey(), PublicKey: self.key.PublicKey(), Scheme: self.key.Scheme()}, nil
 }
 
+// The fixture sets no limits.
+func (self *directFixtureSigner) Permit(ctx context.Context, _ computeservice.ComputeProviderId, _ computeservice.ComputeHotkeySpend) error {
+	return ctx.Err()
+}
+
 // Signs what the stock broker and adapter send, tracking call signatures.
-func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computeservice.ComputeProviderId, message []byte, _ *computeservice.ComputeHotkeySpend) ([]byte, error) {
 	if _, err := self.Hotkey(provider); err != nil {
 		return nil, err
 	}
