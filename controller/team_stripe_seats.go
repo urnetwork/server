@@ -172,15 +172,17 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	case model.TeamSeatMaxCount() < seats:
 		return nil, teamSeatsRefusal(TeamCheckoutErrorCodeSeatsTooMany, fmt.Sprintf("A team can buy up to %d seats here. Write to us for more.", model.TeamSeatMaxCount()))
 	}
-	if seats < plan.nextSeats {
-		// a removal: the first price's seats go only with the plan, and no member loses a seat
-		if least := plan.otherSeats + plan.stripe.BaseSeatCount; seats < least {
-			return nil, &TeamCheckoutError{
-				Code:     TeamCheckoutErrorCodeSeatsTooFew,
-				Message:  fmt.Sprintf("The plan has at least %d seats.", least),
-				MinSeats: least,
-			}
+	// the first price's seats go only with the plan, also in one that ends with its period and has no
+	// next seats
+	if least := plan.otherSeats + plan.stripe.BaseSeatCount; seats < least {
+		return nil, &TeamCheckoutError{
+			Code:     TeamCheckoutErrorCodeSeatsTooFew,
+			Message:  fmt.Sprintf("The plan has at least %d seats.", least),
+			MinSeats: least,
 		}
+	}
+	if seats < plan.nextSeats {
+		// a removal: no member loses a seat
 		if seats < plan.usedSeats {
 			return nil, &TeamCheckoutError{
 				Code:     TeamSeatsErrorCodeInUse,
@@ -251,6 +253,14 @@ func stripeTeamSubscriptionSeats(sub *stripeDunningSubscription, baseSeatCount i
 func stripePaymentRefused(err error) bool {
 	var stripeErr *stripe.Error
 	return errors.As(err, &stripeErr) && (stripeErr.HTTPStatusCode == http.StatusPaymentRequired || stripeErr.Type == stripe.ErrorTypeCard)
+}
+
+// Whether a Stripe error says that Stripe refused the request, for the card or for anything else, and
+// so changed nothing. A conflict doesn't: the same request may be running still.
+func stripeRequestRefused(err error) bool {
+	var stripeErr *stripe.Error
+	return stripePaymentRefused(err) || errors.As(err, &stripeErr) &&
+		400 <= stripeErr.HTTPStatusCode && stripeErr.HTTPStatusCode < 500 && stripeErr.HTTPStatusCode != http.StatusConflict
 }
 
 // POST /network/team-seats-quote: what a change of the seats costs now.
@@ -465,15 +475,16 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 		}
 	}
 
-	if err := stripeSetTeamSeats(stripeCtx, plan, change, sub, args.ProrationTime); err != nil {
-		if stripePaymentRefused(err) {
+	setErr := stripeSetTeamSeats(stripeCtx, plan, change, sub, args.ProrationTime)
+	if setErr != nil {
+		if stripePaymentRefused(setErr) {
 			// Stripe changed nothing past the seats already paid for
 			if syncErr := stripeFinishTeamSeatChange(ctx, change, settings, now); syncErr != nil {
 				glog.Errorf("[stripe][team]seats of network %s after a refused payment: %s\n", networkId, syncErr)
 			}
 			return refuse(teamSeatsRefusal(TeamSeatsErrorCodePaymentFailed, "The payment didn't go through, so nothing was changed. Check the card and try again."))
 		}
-		glog.Errorf("[stripe][team]seats of network %s: the change is not confirmed: %s\n", networkId, err)
+		glog.Errorf("[stripe][team]seats of network %s: the change is not confirmed: %s\n", networkId, setErr)
 	}
 	if err := stripeFinishTeamSeatChange(ctx, change, settings, now); err != nil {
 		// Stripe's webhook, or the next change, finishes it
@@ -493,6 +504,10 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 			}
 		}
 	}, server.TxReadCommitted)
+	if setErr != nil && result.NextSeats != args.Seats && (args.Seats <= plan.seats || result.Seats < args.Seats) {
+		// Stripe didn't make the change; an added seat of a plan that ends is none of the next period's
+		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The change didn't go through. Look at the seats again."))
+	}
 	if plan.seats < args.Seats && result.Seats < args.Seats {
 		// Stripe answered with no error, and holds other seats than asked for
 		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The seats have changed since you looked. Look again."))
@@ -578,10 +593,10 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 		}
 	}
 	err := update("add", wanted, true)
-	if held < paid && stripePaymentRefused(err) {
+	if held < paid && stripeRequestRefused(err) {
 		// the seats removed before stay removed, or the next period would charge for them
 		if undoErr := update("undo", held, false); undoErr != nil {
-			return fmt.Errorf("the seats removed before are back after a refused payment (%v): %v", err, undoErr)
+			return fmt.Errorf("the seats removed before are back after a refused change (%v): %v", err, undoErr)
 		}
 	}
 	return err
