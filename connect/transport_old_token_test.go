@@ -42,6 +42,7 @@ func TestCountConnectOldTokenByStatus(t *testing.T) {
 		{claims, 0, session.OldTokenAccepted},
 		{claims, http.StatusUnauthorized, session.OldTokenRefused},
 		{claims, http.StatusForbidden, session.OldTokenRefused},
+		{claims, http.StatusBadRequest, session.OldTokenRefused},
 		{claims, http.StatusServiceUnavailable, session.OldTokenUnchecked},
 		{nil, http.StatusUnauthorized, ""},
 	} {
@@ -148,6 +149,43 @@ func TestConnectCountsOldTokenSignIns(t *testing.T) {
 		})
 		for _, carrier := range carriers {
 			signIn(carrier, client, session.AuthCredentialClient, session.OldTokenRefused)
+		}
+	})
+}
+
+// The database gives up on an h3 sign-in with a panic. It is counted like h1's
+// unavailable dependency.
+func TestConnectH3CountsAnOldTokenItsStoreGaveUpOn(t *testing.T) {
+	environment := server.DefaultTestEnv()
+	environment.RerunCount = 0
+	environment.Run(t, func(t testing.TB) {
+		defer session.Testing_SetRejectExpired(false)()
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		env := testing_newPeerDiscoveryEnvWithAllSettings(ctx, t, nil, func(settings *ConnectHandlerSettings) {
+			settings.testingBeforeAuthorizationLease = func(context.Context, *session.ByJwt) {
+				panic(server.DbContextDoneError)
+			}
+		})
+		defer env.Close()
+		token := connectExpiredClaims(newConnectAuthenticationWorkClaims(ctx)).Testing_Sign()
+		count := func(outcome session.OldTokenOutcome) float64 {
+			return connectOldTokenCount(t, session.AuthCredentialClient, session.OldTokenPlaceConnection, outcome)
+		}
+		accepted, refused, unchecked := count(session.OldTokenAccepted), count(session.OldTokenRefused), count(session.OldTokenUnchecked)
+		connection, err := dialAuthenticationDeadlineClient(ctx, env, "h3", token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connection.close()
+		if err := TestingWaitForConnectCondition(ctx, 20*time.Second, 5*time.Millisecond, func(context.Context) (bool, string) {
+			got := count(session.OldTokenUnchecked) - unchecked
+			return got == 1, fmt.Sprintf("unchecked = %v", got)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if a, r := count(session.OldTokenAccepted)-accepted, count(session.OldTokenRefused)-refused; a != 0 || r != 0 {
+			t.Errorf("accepted = %v, refused = %v, want 0 and 0", a, r)
 		}
 	})
 }

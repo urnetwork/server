@@ -197,6 +197,9 @@ func TestClientSessionCountsOldTokensByOutcome(t *testing.T) {
 		requireOldTokenCells(t, "client token", present(client, nil, true), cell(AuthCredentialClient, OldTokenAccepted))
 		requireOldTokenCells(t, "client token, no reply", present(client, reply(false), true), cell(AuthCredentialClient, OldTokenAccepted))
 		requireOldTokenCells(t, "client token, reply", present(client, reply(true), false), cell(AuthCredentialClient, OldTokenUnchecked))
+		requireOldTokenCells(t, "client token, store gave up", present(client, func(context.Context, server.Id) bool {
+			panic(server.DbContextDoneError)
+		}, false), cell(AuthCredentialClient, OldTokenUnchecked))
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active=false WHERE client_id=$1`, clientId))

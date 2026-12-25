@@ -5855,7 +5855,7 @@
     {
       "type": "timeseries",
       "title": "old tokens by place and outcome / s",
-      "description": "Presented tokens past their expiration or without a registered claim, each presentation counted once, by condition with its gate in auth.yml (expired: reject_expired; missing_expiration and missing_claims: reject_missing_expiration; a token in more than one counts in each), by credential kind, by place (front: read to choose the rate limit; api: a request's sign-in; connection: a connection's sign-in) and by what the check of the token's client answered. A gate decides about the accepted series: the client check refuses the refused ones itself, and the unchecked ones were not asked about, or not answered.",
+      "description": "Presented tokens past their expiration or without a registered claim, each presentation counted once, by condition with its gate in auth.yml (expired: reject_expired; missing_expiration and missing_claims: reject_missing_expiration; a token in more than one counts in each), by credential kind, by place (front: read to choose the rate limit; api: a request's sign-in; connection: a connection's sign-in; verify: read by /auth/verify, which needs no sign-in) and by what the check of the token's client answered. A gate decides about the accepted series, and at verify whether the caller counts as signed in; the client check refuses the refused ones itself, and the other unchecked ones were not asked about, or not answered.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"

@@ -414,8 +414,7 @@ func (self *AuthorizationLease) closeWithCause(code int) {
 // the wait is on the sweep, so the retirement comes at most a sweep tick after
 // the horizon, never before it.
 func (self *AuthorizationLease) runTimer() {
-	// a transport that ends before its serve loop cancels the lease without
-	// closing it
+	// also for a lease whose context ends without a Close
 	defer func() {
 		<-self.ctx.Done()
 		self.endOldToken()

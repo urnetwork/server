@@ -40,9 +40,13 @@ const (
 	OldTokenPlaceApi OldTokenPlace = "api"
 	// the sign-in of a connection, once per connection
 	OldTokenPlaceConnection OldTokenPlace = "connection"
+	// /auth/verify, which serves signed-out callers and takes one whose token
+	// the parse refuses as signed out; once per try, by the read that chooses
+	// the try's network budget
+	OldTokenPlaceVerify OldTokenPlace = "verify"
 )
 
-var oldTokenPlaces = [...]OldTokenPlace{OldTokenPlaceFront, OldTokenPlaceApi, OldTokenPlaceConnection}
+var oldTokenPlaces = [...]OldTokenPlace{OldTokenPlaceFront, OldTokenPlaceApi, OldTokenPlaceConnection, OldTokenPlaceVerify}
 
 type OldTokenOutcome string
 
@@ -60,7 +64,7 @@ var oldTokenCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "auth",
 	Name:      "old_tokens_total",
-	Help:      "Presented tokens past their expiration or without a registered claim, by condition (expired, missing_expiration, missing_claims: a token in more than one is counted in each), credential kind (network or client), place (front: read for the rate limit; api: a request's sign-in; connection: a connection's sign-in) and outcome of the check of the token's client (accepted, refused, or unchecked: not asked or not answered)",
+	Help:      "Presented tokens past their expiration or without a registered claim, by condition (expired, missing_expiration, missing_claims: a token in more than one is counted in each), credential kind (network or client), place (front: read for the rate limit; api: a request's sign-in; connection: a connection's sign-in; verify: read by /auth/verify, which needs no sign-in) and outcome of the check of the token's client (accepted, refused, or unchecked: not asked or not answered)",
 }, []string{"condition", "kind", "place", "outcome"})
 
 // A lease notices that its token has expired at its next recheck.
