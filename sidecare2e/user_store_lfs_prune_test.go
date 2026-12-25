@@ -161,7 +161,7 @@ type userStore3Prune struct {
 	storedAt time.Time
 	// what Dana's app said of the prune, last
 	said string
-	// evs away for a moment, nil without chaos
+	// evs away for a moment, nil without chaos and where her NAS holds the store
 	outage *userVariantFaultRun
 }
 
@@ -319,9 +319,16 @@ func (self *userStore3Prune) stashOnDesktop(ctx context.Context, t testing.TB) {
 	self.storedAt = time.Now()
 }
 
-// Everything stored so far grows older than the window.
+// Everything stored so far grows older than the window. With chaos the NAS that holds the store restarts meanwhile, which
+// takes no time of the case's, and what it keeps is as old as before; on hosted the store is evs, whose fault meets the
+// laptop's next pushes.
 func (self *userStore3Prune) waitOutTheWindow(ctx context.Context, t testing.TB) {
 	t.Helper()
+	if self.run.Chaos && self.holder != nil {
+		self.loseStore(ctx, t)
+		// a device may ask on a stream the NAS left, and gives it up once that has been silent
+		self.awaitRepo(ctx, t, self.world.Laptop)
+	}
 	select {
 	case <-time.After(time.Until(self.storedAt.Add(self.window + time.Second))):
 	case <-ctx.Done():
@@ -335,7 +342,7 @@ func (self *userStore3Prune) waitOutTheWindow(ctx context.Context, t testing.TB)
 func (self *userStore3Prune) pushWithinTheWindow(ctx context.Context, t testing.TB) {
 	t.Helper()
 	laptop := self.onLaptop
-	if self.run.Chaos {
+	if self.run.Chaos && self.holder == nil {
 		self.outage = self.world.Ingress.AddFault(userVariantFault{Device: self.world.Laptop.Name, Service: "evs", Status: http.StatusServiceUnavailable, Count: 3})
 	}
 	before := laptop.head(ctx, t)
