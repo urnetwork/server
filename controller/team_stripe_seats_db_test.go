@@ -439,6 +439,47 @@ func TestTeamSeatAddedAfterEveryFurtherOneWasRemoved(t *testing.T) {
 	})
 }
 
+// The first month of a year's renewal is opened before its invoice is paid, with that month's share
+// of the last year's revenue, and the invoice changes nothing in it.
+func TestTeamYearRenewalsFirstMonthHasItsRevenue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "year_renewed", true, 0)
+		revenueAt := func(startTime time.Time) (netRevenue model.NanoCents) {
+			t.Helper()
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT subsidy_net_revenue_nano_cents FROM transfer_balance WHERE network_id = $1 AND grant_kind = $2 AND start_time = $3`,
+					team.networkId, string(model.GrantKindTeam), startTime.UTC(),
+				).Scan(&netRevenue))
+			})
+			return
+		}
+		first := revenueAt(team.start)
+		if first <= 0 {
+			t.Fatalf("the first year's first month has no revenue")
+		}
+
+		renewed := team.end.Add(5 * time.Minute)
+		defer testSetTeamSeatsNow(renewed)()
+		connect.AssertEqual(t, len(model.AdvanceTeamSeatPeriods(ctx, renewed)), 1)
+		// both are 30 days of a year of 365, rounded down
+		opened := revenueAt(team.end)
+		if opened < first-1 || first+1 < opened {
+			t.Fatalf("the renewal's first month has %d of the year's revenue, and the first year's had %d", opened, first)
+		}
+
+		yearAfter := team.end.AddDate(1, 0, 0)
+		env.setSubscriptionSeats(team.subscriptionId, true, true, 0, team.end, yearAfter)
+		setTestSeatsInvoice(env, "in_year_renewed_second", team.subscriptionId, "paid", "subscription_cycle", true, true, 0, team.end, yearAfter)
+		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_year_renewed_second")
+		connect.AssertEqual(t, revenueAt(team.end), opened)
+	})
+}
+
 // A year's seats are granted month by month, each once, with no meter's credit line; a seat added
 // in the year is prorated over the year and joins each month after.
 func TestTeamYearIsGrantedByTheMonth(t *testing.T) {
