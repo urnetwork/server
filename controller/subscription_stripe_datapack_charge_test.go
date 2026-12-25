@@ -12,6 +12,7 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -38,6 +39,12 @@ type stripeDataPackChargeTestPack struct {
 func newStripeDataPackChargeTestPack(t testing.TB, name string) *stripeDataPackChargeTestPack {
 	ctx := context.Background()
 	dataPackTestInstall(t, dataPackTestSkus()...)
+	// the suite's pro.yml may set no duration, and a sale refuses to make a
+	// code that expires the instant it is made
+	pro := model.Pro()
+	previousDuration := pro.DataCodeDuration
+	pro.DataCodeDuration = 365 * 24 * time.Hour
+	t.Cleanup(func() { pro.DataCodeDuration = previousDuration })
 	env := newStripeRefundTestEnv(t)
 	previousSkus := stripeSkusFunc
 	stripeSkusFunc = func() map[string]*Sku {
