@@ -53,6 +53,9 @@ type dueHostWorldSettings struct {
 	// record, which an agent launched on another host is checked against. The
 	// shipped default signs nothing until M6's rollout, and refuses that launch.
 	Agents bool
+	// Whether each host's record runs as its daemon runs it, so that what a run journals leaves for evs while the run
+	// works. Without it nothing leaves until the case flushes the host's record.
+	RunRecords bool
 	// Adjusts one host's Sidecar before it starts.
 	Configure func(host string, settings *sidecar.SidecarSettings)
 	// The shared close the case ends with (newDueCaseClose, finish), nil for
@@ -276,6 +279,11 @@ func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name, logN
 	core := device.Sidecar()
 	opened := &dueHostDevice{name: name, device: device, host: host, model: model, workspaces: t.TempDir(), links: self.links}
 	opened.record = prepareUserBotFileRecord(ctx, t, core)
+	if self.settings.RunRecords {
+		if _, err := core.AddComponent(sidecar.NewRecordComponent(opened.record)); err != nil {
+			t.Fatalf("run the %s's record: %v", name, err)
+		}
+	}
 	if self.settings.Agents {
 		userBotAgentsClient(t, device)
 		if _, err := core.AgentStatus(); err != nil {

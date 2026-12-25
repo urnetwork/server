@@ -203,8 +203,8 @@ func (self *scimFixture) eventActions() []string {
 
 // The revocation suite's SCIM active=false, in Okta's PATCH form, Entra's (a string value under a path) and as a
 // DELETE: each member is denied at once, its row gone and its untagged client deactivated, and its MemberRevoke queued
-// with its email and role, cryptographic only once signed; it reads active=false while its queued change lasts; and
-// each is an admin event by scim.
+// with its email and role, cryptographic only once signed; one switched off reads active=false while its queued change
+// lasts; and each is an admin event by scim.
 func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-deny")
