@@ -871,7 +871,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		words := filepath.Join(world.directory, "work-words.json")
 		if out, err := world.run("build", words, "--previous="+filepath.Join(world.tree, "1.json"),
 			"--changes="+world.writeChanges(t, "words.json", disclosure("words", 1, 1, "Synthetic test text two."))); err == nil ||
-			!strings.Contains(err.Error(), "the external audit's line came or went") {
+			!strings.Contains(err.Error(), "an external audit's line came or went") {
 			t.Errorf("a revision of words dropped the audit's line: %v\n%s", err, out)
 		}
 		second := filepath.Join(world.directory, "work-2.json")
