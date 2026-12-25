@@ -214,27 +214,33 @@ func (self *paymentReconcileRun) appleHistoryTeamRefund(transactionId string, cl
 
 // Whether nothing is left to do for a compute transaction: a sale with its lot, and a refund of one that was never
 // credited or is reversed. Read on the run's session, from the ledger's table in this same database.
-func (self *paymentReconcileRun) appleHistoryComputeSettled(transactionId string, refund bool) (settled bool) {
+func (self *paymentReconcileRun) appleHistoryComputeSettled(transactionId string, refund bool) bool {
 	if !server.SidecarMgC1Linked() {
 		// this binary has no compute ledger, so another one settles it
 		return true
 	}
-	ctx := self.clientSession.Ctx
-	server.DbInConn(ctx, self.connOwner, func(conn server.PgConn) {
-		stands, reversed := false, false
-		rows, err := conn.Query(ctx, `SELECT reversed_time IS NOT NULL FROM compute_lot WHERE market = $1 AND market_ref = $2`,
-			int16(sidecarmodel.ComputeMarketAppStore), transactionId)
+	networkId, reversed := computeStoreLotInConn(self.connOwner, self.clientSession.Ctx, sidecarmodel.ComputeMarketAppStore, transactionId)
+	if refund {
+		return networkId == nil || reversed
+	}
+	return networkId != nil
+}
+
+// The network a store's compute payment was credited to, nil for one that no lot stands for or in a binary without the
+// ledger, and whether its lot was reversed. Read from the ledger's table in this same database.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func computeStoreLotInConn(connOwner server.PgConn, ctx context.Context, market sidecarmodel.ComputeMarket, marketRef string) (networkId *server.Id, reversed bool) {
+	if !server.SidecarMgC1Linked() {
+		return nil, false
+	}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, `SELECT network_id, reversed_time IS NOT NULL FROM compute_lot WHERE market = $1 AND market_ref = $2`,
+			int16(market), marketRef)
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
-				stands = true
-				server.Raise(rows.Scan(&reversed))
+				server.Raise(rows.Scan(&networkId, &reversed))
 			}
 		})
-		if refund {
-			settled = !stands || reversed
-		} else {
-			settled = stands
-		}
 	})
 	return
 }

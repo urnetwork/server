@@ -696,6 +696,9 @@ type PaymentReconcileRunResult struct {
 	// what the run leaves to the compute ledger, settled once its lock is
 	// released (payment_reconcile_apple_products.go)
 	appleCompute []*appleHistoryComputeTransaction
+	// and the compute orders Google Play voided
+	// (payment_reconcile_play_voided.go)
+	playCompute []*playVoidedComputeOrder
 }
 
 type paymentReconcileRun struct {
@@ -744,6 +747,9 @@ type paymentReconcileRun struct {
 	// the App Store's compute transactions the run found unsettled
 	// (payment_reconcile_apple_products.go)
 	appleCompute []*appleHistoryComputeTransaction
+	// the compute orders Google Play voided whose lots stand
+	// (payment_reconcile_play_voided.go)
+	playCompute []*playVoidedComputeOrder
 }
 
 func paymentReconcileStoreCanAdvanceWatermark(complete bool, dryRun bool, errorsBefore int, errorsAfter int) bool {
@@ -1317,10 +1323,12 @@ func RunPaymentReconciliationWithOptions(
 	// run credited or took back get their lots now (crypto_pay_compute.go),
 	// and so do x402 compute credits payments settled but not credited
 	// (x402_compute.go) and the App Store's compute tiers whose notices were
-	// lost (payment_reconcile_apple_products.go)
+	// lost (payment_reconcile_apple_products.go), and the compute orders
+	// Google Play voided (payment_reconcile_play_voided.go)
 	CryptoComputeLotSweep(clientSession.Ctx)
 	X402ComputeLotSweep(clientSession.Ctx)
 	appleHistoryComputeSettle(clientSession.Ctx, result.RunId, result.appleCompute)
+	playVoidedComputeSettle(clientSession.Ctx, result.RunId, result.playCompute)
 	return result, nil
 }
 
@@ -1508,6 +1516,7 @@ func runPaymentReconciliation(
 		SkippedStores:        run.skipped,
 		StoreResults:         run.storeResults,
 		appleCompute:         run.appleCompute,
+		playCompute:          run.playCompute,
 	}
 }
 

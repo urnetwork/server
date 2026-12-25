@@ -18,6 +18,10 @@ package controller
 //
 //	order paid for a Team's period (team_store.go)          -> end what it gave
 //	    and record the order voided, and no store call; ended already, nothing
+//	order paid for a compute tier's month (compute_store_play.go) -> its lot
+//	    reversed and its Pro ended once the run has released its lock, since
+//	    the ledger takes connections of its own, and no store call; reversed
+//	    already, nothing
 //	order already recorded voided                          -> nothing, and no
 //	    store call
 //	purchase bought a supporter window that is open now, and the voided order
@@ -51,6 +55,7 @@ package controller
 // continues from.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,6 +64,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/glog"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -398,6 +404,10 @@ func (self *paymentReconcileRun) reconcilePlayVoidedOrder(packageName string, vo
 		self.reconcilePlayVoidedTeamOrder(*teamNetworkId, voided.OrderId)
 		return true
 	}
+	// a compute tier's order, which its lot names and Pro's record does not
+	if self.reconcilePlayVoidedComputeOrder(voided.OrderId) {
+		return true
+	}
 	if model.PlayOrderVoidedInConn(self.connOwner, ctx, voided.OrderId) {
 		return true
 	}
@@ -526,4 +536,65 @@ func playHandleVoidedPurchaseNotification(
 	}
 	glog.Infof("[sub]play voided purchase notification: ended %d network(s) (%s)\n", len(outcome.endedNetworkIds), outcome.reason)
 	return &PlayWebhookResult{}, nil
+}
+
+// Acts on a voided order of a compute tier's month, by its lot. handled is false for an order that no lot was credited
+// for.
+func (self *paymentReconcileRun) reconcilePlayVoidedComputeOrder(orderId string) (handled bool) {
+	store := model.SubscriptionMarketGoogle
+	networkId, reversed := computeStoreLotInConn(self.connOwner, self.clientSession.Ctx, sidecarmodel.ComputeMarketGooglePlay, orderId)
+	if networkId == nil {
+		return false
+	}
+	if reversed {
+		return true
+	}
+	if self.dryRun {
+		self.record(store, model.PaymentReconcileActionWouldEnd, networkId, orderId, playVoidedComputeDetails())
+		return true
+	}
+	self.playCompute = append(self.playCompute, &playVoidedComputeOrder{orderId: orderId, networkId: networkId})
+	return true
+}
+
+func playVoidedComputeDetails() map[string]any {
+	return map[string]any{"leg": paymentReconcileLegRefunds, "product_family": "compute"}
+}
+
+// A voided order of a compute tier whose lot stood during the run.
+type playVoidedComputeOrder struct {
+	orderId   string
+	networkId *server.Id
+}
+
+// Ends what the voided compute orders a run found had given, after it released its lock, by the path their own notices
+// take. One that fails, or panics, leaves the others to go on, and the store lists it again at the next run.
+func playVoidedComputeSettle(ctx context.Context, runId server.Id, orders []*playVoidedComputeOrder) {
+	for _, order := range orders {
+		handled := false
+		var err error
+		server.HandleError(func() {
+			handled, err = computePlayStoreProcess().Rtdn(ctx, &PlayRtdnMessage{
+				VoidedPurchaseNotification: &PlayVoidedPurchaseNotification{OrderId: order.orderId},
+			})
+		}, func(panicked error) {
+			err = panicked
+		})
+		if err == nil && !handled {
+			err = errors.New("the compute ledger takes no store refund now")
+		}
+		event := &model.PaymentReconciliationEvent{
+			RunId: runId, Store: model.SubscriptionMarketGoogle, NetworkId: order.networkId, Action: model.PaymentReconcileActionEnded,
+			Evidence: order.orderId, Details: playVoidedComputeDetails(),
+		}
+		if err != nil {
+			// the evidence names a customer's purchase, so it goes to the audit row and never to the log
+			glog.Errorf("[reconcile]google: a voided compute order the run found was not settled: %s\n", err)
+			event.Action = model.PaymentReconcileActionError
+			event.Details["error"] = err.Error()
+		}
+		if err := model.AddPaymentReconciliationEvent(ctx, event); err != nil {
+			glog.Errorf("[reconcile]google: could not record a voided compute order's %s event: %s\n", event.Action, err)
+		}
+	}
 }
