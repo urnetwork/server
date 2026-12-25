@@ -114,6 +114,9 @@ type StripeWebhookArgs struct {
 
 type StripeEventData struct {
 	Object json.RawMessage `json:"object"`
+	// of an update, what the object's changed fields were before it; empty for
+	// any other event
+	PreviousAttributes json.RawMessage `json:"previous_attributes,omitempty"`
 }
 
 type StripeEventCheckoutCompleteObject struct {

@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TEAM-1: the directory and the team record, which the Team's devices file with nobody asked.
+
 package sidecare2e
 
 import (

@@ -41,6 +41,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// What bounds the case, its keys and its ports.
 type rec7Settings struct {
 	CaseTimeout time.Duration
 	// How long a VM's auth key lasts, and so the admission it signs.
@@ -54,6 +55,7 @@ type rec7Settings struct {
 	DialTimeout time.Duration
 }
 
+// Long enough for a loaded machine, with one port that ends soon enough to be waited for.
 func defaultRec7Settings() *rec7Settings {
 	return &rec7Settings{CaseTimeout: 8 * time.Minute, KeyLife: 2 * time.Hour, PortLife: time.Hour, ShortPortLife: 75 * time.Second,
 		AskInterval: time.Second, DialTimeout: 15 * time.Second}
@@ -86,6 +88,8 @@ type rec7World struct {
 	privateText string
 }
 
+// Runs a case from where Dana has all she needs: Claude Code on the laptop, her phone signed in, a file of her vault,
+// the tag of the VMs, her address and the committed project. Ends it with the shared close.
 func runRec7(t *testing.T, run func(ctx context.Context, t testing.TB, world *rec7World)) {
 	t.Helper()
 	binary := nativeInst1Ur(t)
@@ -567,6 +571,7 @@ type rec7Port struct {
 	grantId string
 }
 
+// Where the port listens in the session's own VM.
 func (self *rec7Port) address() string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(self.local))
 }
@@ -596,6 +601,7 @@ func (self *rec7World) ask(ctx context.Context, t testing.TB, vm *rec7Vm, servic
 	return port
 }
 
+// Notes a failure where something still listens on the port.
 func (self *rec7World) checkShut(ctx context.Context, t testing.TB, port *rec7Port, when string) {
 	t.Helper()
 	if err := userNetClosed(ctx, port.local, self.limits.DialTimeout); err != nil {

@@ -186,6 +186,7 @@ type userTeam4Rules struct {
 	desktop bool
 }
 
+// The team, its people's devices and build1, and what the case knows of each change to the rules.
 type userTeam4Narrow struct {
 	closing *caseClose
 	world   *World
@@ -212,6 +213,7 @@ type userTeam4Narrow struct {
 	saves map[uint64]string
 }
 
+// The world of the case, before the team is in it.
 func newUserTeam4Narrow(t testing.TB, closing *caseClose) *userTeam4Narrow {
 	t.Helper()
 	settings := DefaultUserVariantSettings(userVariantHosted)
@@ -292,6 +294,7 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Ana as the one Owner, with these Admins.
 func (self *userTeam4Narrow) adminSet(admins ...*WorldTeamMember) *protocol.AdminSet {
 	set := &protocol.AdminSet{Owners: [][]byte{self.team.Owner.MemberId.Bytes()}}
 	for _, admin := range admins {
@@ -306,6 +309,7 @@ func (self *userTeam4Narrow) openHost(ctx context.Context, t testing.TB) {
 	settings := DefaultItBridgeSettings()
 	settings.Seed = 4
 	exchange := self.world.T3().Settings().Exchange
+	// the bridge's random choices come from its seed, so a failed run can be made again
 	self.bridges = &ItBridgeWorld{
 		t: t, settings: settings, world: self.world, network: self.team.WorldNetwork,
 		random: mathrand.New(mathrand.NewPCG(settings.Seed, 0)), exchangeSettings: exchange,
@@ -388,6 +392,7 @@ func (self *userTeam4Narrow) openRepos(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Ana writes a file that says its own path, for a reader to know it by.
 func (self *userTeam4Narrow) write(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo, path string) {
 	t.Helper()
 	content := "for the team: " + path
@@ -465,10 +470,12 @@ func (self *userTeam4Narrow) tests(rules *userTeam4Rules) []map[string]any {
 	return tests
 }
 
+// A dial to one of build1's ports, as a test in the rules names it.
 func (self *userTeam4Narrow) portCheck(port uint16) string {
 	return fmt.Sprintf("sidecar:%s#dial:tcp:%d", self.host.SidecarId(), port)
 }
 
+// Whether the rules let a group dial one of build1's ports.
 func (self *userTeam4Narrow) reachesPort(rules *userTeam4Rules, subject string, port uint16) bool {
 	switch port {
 	case userTeam4ShellPort:
@@ -479,6 +486,7 @@ func (self *userTeam4Narrow) reachesPort(rules *userTeam4Rules, subject string, 
 	return subject != userTeam4Contractors && rules.desktop
 }
 
+// Whether the rules let a group dial a socket.
 func (self *userTeam4Narrow) reachesSocket(rules *userTeam4Rules, subject string, name string) bool {
 	return subject == userTeam4Contractors && (rules.open || name == userTeam4NotesSocket)
 }
@@ -535,6 +543,7 @@ func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string
 	return pushing
 }
 
+// Leaves a file of rules on Ben's laptop, and returns its path.
 func (self *userTeam4Narrow) file(t testing.TB, name string, source string) string {
 	t.Helper()
 	path := filepath.Join(self.benLaptop.dir, name)
@@ -544,6 +553,7 @@ func (self *userTeam4Narrow) file(t testing.TB, name string, source string) stri
 	return path
 }
 
+// Notes what a saved change was for, and reads the heads in force since.
 func (self *userTeam4Narrow) saved(t testing.TB, version uint64, what string) {
 	t.Helper()
 	self.saves[version] = what
@@ -761,6 +771,7 @@ type userTeam4Forwarded struct {
 	service *itBridgeService
 }
 
+// Has build1 listen, and opens all of what Cleo has open when the change comes.
 func (self *userTeam4Narrow) openFlows(ctx context.Context, t testing.TB) *userTeam4Flows {
 	t.Helper()
 	flows := &userTeam4Flows{narrow: self, listeners: map[string]*sidecar.SocketListener{}, forwards: map[uint16]*sidecar.DaemonBridgeForwardStatus{},
@@ -857,6 +868,7 @@ func (self *userTeam4Flows) openForwards(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Cleo has her laptop forward one of build1's ports to her.
 func (self *userTeam4Flows) forward(ctx context.Context, port uint16) (*sidecar.DaemonBridgeFilingReply, error) {
 	core := self.narrow.cleoLaptop.Sidecar()
 	return self.bridges.Forward(ctx, core.Identity().NetworkId, core, &sidecar.BridgeFileOrigin{Act: sidecar.SidecarActConfirmed},
@@ -954,6 +966,7 @@ func serveUserTeam4Publish(t testing.TB, device *sidecart3.T3Device, listener *s
 	})
 }
 
+// Visits one of Cleo's publishes. The certificate has to be on her laptop's own key.
 func (self *userTeam4Flows) visit(ctx context.Context, host string) (*userTeam4Visit, error) {
 	narrow, settings := self.narrow, DefaultWorldTlsSettings()
 	spki, err := worldTlsKeySpkiSha256(narrow.cleoLaptop)
@@ -1026,6 +1039,7 @@ func (self *userTeam4Flows) openRepos(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Reads a file that Ana wrote, from evs and not from a copy.
 func (self *userTeam4Flows) read(ctx context.Context, repo *sidecar.EvsRepo, path string) error {
 	body := &bytes.Buffer{}
 	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: 1024}, body); err != nil {
@@ -1091,6 +1105,7 @@ func (self *userTeam4Flows) redialPreview(ctx context.Context, t testing.TB) {
 	self.conns[userTeam4PreviewPort] = &userTeam4Forwarded{conn: conn, reader: bufio.NewReader(conn), address: held.address, service: held.service}
 }
 
+// Sends a line, which the publish's service has to say back.
 func (self *userTeam4Visit) exchange(line string) error {
 	if err := self.conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
@@ -1141,6 +1156,7 @@ func (self *userTeam4Flows) watch() []*userTeam4End {
 	}
 }
 
+// Fails unless the flow ended by the deadline, and a socket for the grant that was taken back.
 func (self *userTeam4End) require(t testing.TB, deadline time.Time) {
 	t.Helper()
 	timer := time.NewTimer(time.Until(deadline))

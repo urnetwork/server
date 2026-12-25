@@ -395,6 +395,7 @@ func TestE2eUserSite2(t *testing.T) {
 	t.Skip(site2Missing)
 }
 
+// The parts of SITE-2 that the product has, by its native downloader under Node.
 func TestE2eUserSite2Download(t *testing.T) {
 	checkSite2Node(t)
 }

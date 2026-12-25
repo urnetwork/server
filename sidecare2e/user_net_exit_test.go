@@ -56,6 +56,7 @@ type net7Resolver struct {
 	askers    []netip.Addr
 }
 
+// Starts the resolver on its own address, until the test ends.
 func newNet7Resolver(t testing.TB) *net7Resolver {
 	t.Helper()
 	self := &net7Resolver{service: newUserNet5Service(t, "public resolver")}
@@ -77,6 +78,7 @@ func newNet7Resolver(t testing.TB) *net7Resolver {
 	return self
 }
 
+// Gives the site's address to whoever asks for it, and notes who asked. Any other name does not exist.
 func (self *net7Resolver) answer(writer dns.ResponseWriter, query *dns.Msg) {
 	func() {
 		self.stateLock.Lock()
