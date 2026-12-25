@@ -68,6 +68,7 @@ type userMaildnsSettings struct {
 	Interval  time.Duration
 }
 
+// The values the cases run with.
 func defaultUserMaildnsSettings() *userMaildnsSettings {
 	check := model.DefaultMailDnsSettings()
 	return &userMaildnsSettings{
@@ -149,6 +150,7 @@ func (self *userMaildnsWorld) connectHost() *sidecartest.FakeDnsHost {
 	return self.hosts.Internet().Host(WorldDnsHostConnect)
 }
 
+// The DNS host that has no Domain Connect.
 func (self *userMaildnsWorld) plainHost() *sidecartest.FakeDnsHost {
 	return self.hosts.Internet().Host(WorldDnsHostPlain)
 }
@@ -306,6 +308,7 @@ func newUserMaildnsSelector(t testing.TB) (selector string, public []byte) {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random)), public
 }
 
+// A public key as a DKIM record has it.
 func userMaildnsKeyText(public []byte) string {
 	return base64.StdEncoding.EncodeToString(public)
 }
@@ -397,6 +400,7 @@ func (self *userMaildnsView) state(record string) string {
 	return strings.TrimSpace(found.State + " " + found.Reason)
 }
 
+// The view as text, for a failure's words.
 func (self *userMaildnsView) String() string {
 	if self.SidecarMailDomain == nil {
 		return "no such domain"
@@ -644,6 +648,7 @@ func userMaildnsCount(actions []string, action string) int {
 	return count
 }
 
+// The checks' settings as the product ships them.
 func (self *userMaildnsWorld) checkSettings() *model.MailDnsSettings {
 	return model.DefaultMailDnsSettings()
 }
@@ -1148,6 +1153,7 @@ type userMaildnsDelivery struct {
 	selector string
 }
 
+// Sends a message from an address of the Team to an outside mailbox.
 func (self *userMaildnsTeam) send(ctx context.Context, t testing.TB, from, subject string) sidecar.Id {
 	t.Helper()
 	sent, err := self.mail.Send(ctx, &sidecar.MailSendArgs{

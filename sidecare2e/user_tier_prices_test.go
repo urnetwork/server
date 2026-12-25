@@ -149,6 +149,7 @@ func (self *tierPriceSeller) setDown(down bool) {
 	self.down = down
 }
 
+// How many requests went unanswered.
 func (self *tierPriceSeller) droppedCount() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -367,6 +368,7 @@ type tierPriceReading struct {
 	printed []string
 }
 
+// The model's row in the price list, nil without one.
 func (self *tierPriceReading) model(id string) *computemodel.ComputePriceListModel {
 	index := slices.IndexFunc(self.list.Models, func(row *computemodel.ComputePriceListModel) bool { return row.ProviderModelId == tierChuteId(id) })
 	if index < 0 {
@@ -652,6 +654,7 @@ type tierSettleRoute struct {
 	client *sidecar.ComputeServiceClient
 }
 
+// Settles at the broker over HTTP.
 func (self *tierSettleRoute) Settle(ctx context.Context, request *protocol.InferSettleRequest) (*protocol.InferSettleAnswer, error) {
 	answer := &protocol.InferSettleAnswer{}
 	if err := self.client.Post(ctx, computeservicePath(computeservice.ComputeRouteInferSettle), request, answer, 0); err != nil {

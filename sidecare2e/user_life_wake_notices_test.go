@@ -380,6 +380,7 @@ type life7DeskTransport struct {
 	listening chan struct{}
 }
 
+// Waits until the desk listens, then sends the request.
 func (self *life7DeskTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	select {
 	case <-self.listening:
@@ -396,6 +397,7 @@ func (self *life7DeskTransport) RoundTrip(request *http.Request) (*http.Response
 // Lets a func hear the app's notifications.
 type life7NotificationListener func(notification string)
 
+// Hands the notification to the function.
 func (self life7NotificationListener) OnNotification(notificationJson string) { self(notificationJson) }
 
 // The person accepts support's notice on the phone and sends their report from there. Answers the entry it opened.
@@ -438,6 +440,7 @@ func (self *life7Help) write(ctx context.Context, t testing.TB, phone *life7Phon
 // Lets a func take the one answer of a send.
 type life7SendCallback func(answer string, err error)
 
+// Hands the answer to the function.
 func (self life7SendCallback) Result(answerJson string, err error) { self(answerJson, err) }
 
 // The app's answer to a wake of class support: how many notifications it raised.

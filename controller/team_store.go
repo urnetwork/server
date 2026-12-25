@@ -48,6 +48,7 @@ type TeamStoreSettings struct {
 	PlayFeeFraction float64
 }
 
+// The defaults, the only place one is set.
 func DefaultTeamStoreSettings() *TeamStoreSettings {
 	return &TeamStoreSettings{
 		PlayTestCredit:  false,
@@ -82,6 +83,7 @@ var teamStoreProcess = func() *TeamStore {
 	return teamStoreDefault()
 }
 
+// The paths over the defaults, made at their first use.
 var teamStoreDefault = sync.OnceValue(func() *TeamStore {
 	return NewTeamStore(nil, nil, nil)
 })

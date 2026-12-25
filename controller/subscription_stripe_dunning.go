@@ -273,6 +273,7 @@ type stripeSubscriptionItems struct {
 	Data []*stripeSubscriptionItem `json:"data"`
 }
 
+// One item: what it sells, how many of it, and the end of its own period in unix seconds.
 type stripeSubscriptionItem struct {
 	Id               string                 `json:"id"`
 	Price            *StripeLineItemProduct `json:"price"`

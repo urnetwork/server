@@ -54,6 +54,7 @@ func (self *userStart4Refusals) hook(request *http.Request, serve func() (*http.
 	return response, nil
 }
 
+// The bodies of the refusals so far.
 func (self *userStart4Refusals) said() [][]byte {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -29,6 +29,7 @@ type testMailReportComplaints struct {
 	failCount int
 }
 
+// See model.SmtpEdgeStore.
 func (self *testMailReportComplaints) InsertComplaint(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint) error {
 	if 0 < self.failCount {
 		self.failCount -= 1
@@ -57,6 +58,7 @@ const (
 
 var testMailReportSendingAddress = netip.MustParseAddr("192.0.2.10")
 
+// A new Community network with one message sent an hour ago, signed with its zone's key.
 func newTestMailReportWorld(t testing.TB, ctx context.Context) *testMailReportWorld {
 	t.Helper()
 	networkId, zone := newTestAbuseIntakeNetwork(t, ctx)

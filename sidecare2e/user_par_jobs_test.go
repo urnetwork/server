@@ -86,8 +86,10 @@ func (self *userParBuilder) awaitJob(t testing.TB, from int, callId, what string
 	return jobs[slices.IndexFunc(jobs, done)]
 }
 
+// Whether the event starts a job.
 func userParJobStarted(job *userParJobEvent) bool { return job.Type == sidecar.HarnessEventJobStart }
 
+// Whether the event ends a job.
 func userParJobEnded(job *userParJobEvent) bool { return job.Type == sidecar.HarnessEventJobEnd }
 
 // A job as the model reads it.
@@ -175,6 +177,7 @@ func (self *userParBuilder) hear(t testing.TB, from int, script *userParScript, 
 	return after.request(t, 0)
 }
 
+// A call of a tool in the model's script.
 func userParJobCall(id, tool, arguments string) *computetest.ScriptedToolCall {
 	return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: arguments}
 }

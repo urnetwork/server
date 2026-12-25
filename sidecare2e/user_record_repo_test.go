@@ -150,6 +150,7 @@ func (self *userRec4) settle(ctx context.Context, t testing.TB) {
 	self.laptop.install(ctx, t, userFlClaude)
 }
 
+// The laptop's own file of Git settings.
 func (self *userRec4) gitSettings() string {
 	return filepath.Join(self.laptop.home.Home, ".gitconfig")
 }
@@ -162,6 +163,7 @@ func (self *userRec4) command(ctx context.Context, dir string, arguments ...stri
 	return command
 }
 
+// Runs Git in dir, and answers what it printed.
 func (self *userRec4) gitAt(ctx context.Context, t testing.TB, dir string, arguments ...string) string {
 	t.Helper()
 	output, err := self.command(ctx, dir, arguments...).CombinedOutput()

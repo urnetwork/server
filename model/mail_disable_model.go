@@ -5,8 +5,6 @@ package model
 import (
 	"context"
 
-	"github.com/urnetwork/glog"
-
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -39,14 +37,11 @@ func DisableMail(clientSession *session.ClientSession, root string) error {
 	if err != nil {
 		return err
 	}
-	SyncDnsEdgeRecordsInProcess(ctx, networkId, root)
-	if _, err := ProjectMailRoutes(ctx, networkId, root); err != nil {
-		// the pass removes them within its round
-		glog.Warningf("[mail]routes of a network disabled just now wait for the pass: %v\n", err)
-	}
+	followMailChange(ctx, networkId, root, true, "routes of a network disabled just now wait for the pass")
 	return nil
 }
 
+// The disable in the caller's transaction: nothing where mail is off already.
 func disableMailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string) error {
 	if getMailNetworkInQuerier(ctx, tx, networkId) == nil {
 		return nil

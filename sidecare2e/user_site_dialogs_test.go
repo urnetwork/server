@@ -67,6 +67,7 @@ func newSitePageWideManifest(model *computetest.ScriptedModel) *sidecar.InferMan
 	return manifest
 }
 
+// What the page's release holds: the policy with its key, the models, and the featured packs if there are some.
 func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
 	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature,
 		Manifest: newSitePageWideManifest(model)}

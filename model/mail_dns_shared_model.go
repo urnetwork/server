@@ -16,11 +16,12 @@ import (
 // The key of one monitor's report of a root's shared names. One slot holds both monitors', which one command reads.
 const mailDnsSharedKeyPrefix = "{mail_dns}shared_fault:"
 
+// The key of source's report of root, which networks name by its label root.
 func mailDnsSharedKey(root string, source string) string {
 	return mailDnsSharedKeyPrefix + dnsLabelRoot(root) + ":" + source
 }
 
-// PutMailDnsShared keeps or takes back source's report that root's shared mail names fail.
+// Keeps or takes back source's report that root's shared mail names fail.
 func PutMailDnsShared(ctx context.Context, root string, source string, fault bool) error {
 	timeout := DefaultMailDnsSettings().SharedFaultTimeout
 	var err error

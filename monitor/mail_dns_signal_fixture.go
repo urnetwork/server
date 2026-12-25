@@ -1,5 +1,7 @@
 package monitor
 
+// The parts of the monitor a test stack runs alone: the shared mail records' check and the pager's flush.
+
 import (
 	"context"
 	"log"
@@ -21,16 +23,19 @@ func Testing_NewSharedMailDnsSignal(settings func() *dnsservice.DnsSettings, rep
 	return &signalAdapter{number: "34.1", key: "dns-canary", name: "Shared mail records", probe: probe}
 }
 
+// The probe of Testing_NewSharedMailDnsSignal.
 type sharedMailDnsProbe struct {
 	settings func() *dnsservice.DnsSettings
 	monitor  mailDnsMonitor
 	api      *dnsCanaryHttpApi
 }
 
+// The canary's own id, tier and cadence, so its page is the canary's.
 func (*sharedMailDnsProbe) id() string             { return dnsCanaryProbeId }
 func (*sharedMailDnsProbe) tier() string           { return tierPage }
 func (*sharedMailDnsProbe) cadence() time.Duration { return time.Minute }
 
+// One run of the rota at the caller's clock, and its word for B21 where a dns block takes one.
 func (self *sharedMailDnsProbe) check(ctx context.Context, env *probeEnv) ([]finding, error) {
 	findings := self.monitor.check(ctx, self.settings(), env.now())
 	if self.api == nil {

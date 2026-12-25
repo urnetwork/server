@@ -160,6 +160,7 @@ func (self *bwListServers) nextWithLock(host string) bwListAnswer {
 	return answers[0]
 }
 
+// Notes the request as the list's server sees it, then answers as the list does.
 func (self *bwListServers) serve(writer http.ResponseWriter, request *http.Request) {
 	host, _, err := net.SplitHostPort(request.Host)
 	if err != nil {

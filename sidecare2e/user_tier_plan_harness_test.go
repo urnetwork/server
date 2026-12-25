@@ -140,6 +140,7 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, closing *caseClos
 	}
 }
 
+// Holds the network's tier as the database has it.
 func (self *userTierPlanHarness) checkTier(ctx context.Context, t testing.TB, want model.NetworkTier) {
 	t.Helper()
 	if tier := model.NetworkTierOfFresh(ctx, self.Network.NetworkId); tier != want {

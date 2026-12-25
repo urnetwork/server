@@ -77,12 +77,14 @@ func (self *maildns17Outage) hook(request *http.Request, serve func() (*http.Res
 	return serve()
 }
 
+// Starts the outage.
 func (self *maildns17Outage) begin() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.standing = true
 }
 
+// What the outage refused, what it took, and what was approved.
 func (self *maildns17Outage) counts() (refused, taken, approved int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

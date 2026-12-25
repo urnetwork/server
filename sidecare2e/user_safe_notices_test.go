@@ -144,6 +144,7 @@ func openSafeNoticeDesk(ctx context.Context, t testing.TB, world *directComputeW
 	return desk
 }
 
+// The three places where a notice is shown.
 func (self *safeNoticeDesk) surfaces() []*safeNoticeSurface {
 	return []*safeNoticeSurface{self.desktop, self.phone, self.browser}
 }
@@ -199,6 +200,7 @@ func (self *safeNoticeDesk) checkHeld(t testing.TB) {
 	}
 }
 
+// The notice of id, nil without one.
 func (self *safeNoticeDesk) notice(t testing.TB, id string) *sidecar.ComputePolicyDisclosure {
 	t.Helper()
 	for _, notice := range self.notices {

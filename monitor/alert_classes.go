@@ -121,6 +121,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-search-unattributed":          pageAlertClass,
 	"compute-search-unsettled-high":        pageAlertClass,
 	"compute-search-unobservable":          visibilityAlertClass,
+	"compute-enclave-room-unknown":         pageAlertClass,
 	"compute-enclaves-unobservable":        visibilityAlertClass,
 	// the pager's own warn, which reaches Slack only
 	"pager-sink-failing": incidentAlertClass,

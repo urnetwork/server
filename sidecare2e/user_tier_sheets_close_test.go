@@ -28,6 +28,7 @@ type userTierCloseReporter struct {
 	*testing.T
 }
 
+// Prints the case's receipt for the parent process to read as well.
 func (self userTierCloseReporter) Logf(format string, args ...any) {
 	self.T.Helper()
 	line := fmt.Sprintf(format, args...)

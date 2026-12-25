@@ -45,6 +45,7 @@ const (
 	userFindLinkPath = "docs/table.md"
 )
 
+// FIND-3's `rg` beside ripgrep over a checkout, up to the limit where a search stops.
 func runUserFind3(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-3", nil)
@@ -59,6 +60,7 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// FIND-3 over an agent's other ways to search: `grep`, the regex mode of `search`, and what each refuses.
 func runUserFind3Tools(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-3", nil)
@@ -79,6 +81,7 @@ func runUserFind3Tools(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// FIND-3 over the table of flags, each held to what ripgrep or grep prints with it.
 func runUserFind3Flags(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-3", nil)
@@ -143,6 +146,7 @@ func (self *userFind3Journey) finishSearches(ctx context.Context, t testing.TB, 
 	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.core}, statements: append(self.statements("core"), statements...)})
 }
 
+// The repo and the same files on disk, which stock ripgrep and grep read.
 type userFind3Journey struct {
 	*userFindWorld
 	// acme/core
@@ -583,6 +587,7 @@ func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	self.checkRegex(t, "ur search --regex", printed, "confirmed")
 }
 
+// A search by a regular expression, as an agent calls it.
 func (self *userFind3Journey) regexCall() *userFindCall {
 	call := self.core.searchCall(userFindFnPattern)
 	call.args.(map[string]any)["regex"], call.args.(map[string]any)["limit"] = true, 100

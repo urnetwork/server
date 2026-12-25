@@ -42,6 +42,7 @@ type userFileSettings struct {
 	ScanFileCount int
 }
 
+// Fixtures as large as FILE-1 and FILE-2 ask for, in pushes that a busy host can take.
 func defaultUserFileSettings() *userFileSettings {
 	return &userFileSettings{
 		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 20_000, NotesDriveCount: 16,

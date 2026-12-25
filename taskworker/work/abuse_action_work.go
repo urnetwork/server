@@ -47,7 +47,7 @@ func ScheduleAbuseActionPass(clientSession *session.ClientSession, tx server.PgT
 	)
 }
 
-// One pass, bounded by ActionPassMaxTime.
+// One pass, each of its halves bounded by ActionPassMaxTime.
 func AbuseActionPass(
 	abuseActionPass *AbuseActionPassArgs,
 	clientSession *session.ClientSession,

@@ -311,11 +311,13 @@ func (self *userFile10Model) call(t testing.TB, id, tool, command string, args m
 	return userToolScriptedCall(t, id, tool, args)
 }
 
+// A write of a whole file, as the scripted model calls it.
 func (self *userFile10Model) write(t testing.TB, id, path, text string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return userToolScriptedCall(t, id, "write", map[string]any{"path": path, "content": text})
 }
 
+// A git command, as the scripted model runs it.
 func (self *userFile10Model) git(t testing.TB, id string, args ...string) *computetest.ScriptedToolCall {
 	t.Helper()
 	return self.call(t, id, "git", strings.Join(args, " "), map[string]any{"args": args})
@@ -529,6 +531,7 @@ type userFile10Cross struct {
 	tally *sidecar.RunFileCounts
 }
 
+// Starts the agent that crosses between Dana's files and the network's, and the notes of what each crossing came to.
 func newUserFile10Cross(ctx context.Context, t testing.TB, reach *userFileReach, harbour *userFileRepo) *userFile10Cross {
 	t.Helper()
 	reach.desk.app.SetFileHost(userFile10Picker{})

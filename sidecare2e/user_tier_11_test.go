@@ -51,6 +51,7 @@ type tier11Person struct {
 	spent int64
 }
 
+// A person with one device and no plan yet.
 func newTier11Person(ctx context.Context, world *computeLedgerStripeFixture, name string) *tier11Person {
 	world.t.Helper()
 	network := world.buyer(ctx, name)
@@ -299,6 +300,7 @@ type tier11Funds struct {
 	left int64
 }
 
+// What the person has at a time: the balance, the month set aside, and what is left to spend.
 func (self *tier11Person) funds(at time.Time) *tier11Funds {
 	self.t.Helper()
 	page := self.balance()

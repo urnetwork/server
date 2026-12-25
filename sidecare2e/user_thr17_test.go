@@ -362,6 +362,7 @@ func (self *thr17Bench) host(ctx context.Context, arm thr17Arm) *thr17Host {
 	return host
 }
 
+// Closes the Harness of each arm.
 func (self *thr17Bench) close() {
 	for arm, host := range self.hosts {
 		host.harness.Close()
@@ -728,6 +729,7 @@ type thr17Counts struct {
 	Ages, Lifetimes                                                                                                int
 }
 
+// The report's counts.
 func thr17CountsOf(report harnessbench.ThreadReport) thr17Counts {
 	return thr17Counts{Dropped: report.DroppedQuestions, Prose: report.ProseQuestions, Unanswered: report.Unanswered, Unfiled: report.UnfiledUnanswered, WrongMarks: report.IncorrectMarks,
 		Unmerged: report.UnmergedWork, Found: report.Found, Declared: report.Declared, FalseProse: report.FalseFilings[harnessbench.ThreadProse],

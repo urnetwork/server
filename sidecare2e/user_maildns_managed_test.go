@@ -493,6 +493,7 @@ type maildnsManagedInput struct {
 	failingCount int
 }
 
+// What a domain's reports may show when URnetwork decides whether its policy may be raised.
 func maildnsManagedInputs() []maildnsManagedInput {
 	return []maildnsManagedInput{
 		{name: "no reports"},

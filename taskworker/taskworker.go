@@ -989,6 +989,9 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			model.ApplyConfigLogEffectsTask,
 			model.ApplyConfigLogEffectsTaskPost,
 		),
+		// §8.6's second close of the contracts of what an entry suspended,
+		// parked or revoked, which those effects schedule
+		task.NewTaskTarget(model.CloseConfigLogSubjectContractsTask),
 		task.NewTaskTargetWithPost(
 			work.AbuseActionPass,
 			work.AbuseActionPassPost,

@@ -112,6 +112,7 @@ func (self *sitePage) Remote(ctx context.Context, t testing.TB, tab string, oper
 	return view.Harness
 }
 
+// See the file's comment.
 func TestE2eUserSite3Desktop(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-3", "node")
 	binary := os.Getenv(userSite3DeskBinaryEnv)
@@ -289,6 +290,7 @@ func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) 
 		"repo_create(agents) by laptop", "repo_create(agent) by laptop", "sidecar_revoke by laptop")
 }
 
+// The events' own bytes.
 func rawSiteEvents(events []json.RawMessage) [][]byte {
 	raw := [][]byte{}
 	for _, event := range events {

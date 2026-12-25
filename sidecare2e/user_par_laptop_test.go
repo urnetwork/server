@@ -49,6 +49,7 @@ type userParDeskSettings struct {
 	SessionClaim time.Duration
 }
 
+// The values the cases run with.
 func defaultUserParDeskSettings() *userParDeskSettings {
 	return &userParDeskSettings{
 		CaseTimeout:   6 * time.Minute,
@@ -843,6 +844,7 @@ type userParFeed struct {
 	fault     error
 }
 
+// The events of one agent, none heard yet.
 func newUserParFeed(ctx context.Context, settings *userParDeskSettings, agentId string) *userParFeed {
 	return &userParFeed{ctx: ctx, settings: settings, agentId: agentId, monitor: connect.NewMonitor()}
 }

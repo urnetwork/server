@@ -39,6 +39,7 @@ const (
 
 var userTool4Tools = []string{sidecar.ServiceToolConnectionsList, sidecar.ServiceToolCall, sidecar.AgentToolWorkPlan}
 
+// TOOL-4's world, whose laptop answers the calls about connections.
 func userTool4Settings(name string) *userToolWorldSettings {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Timeout = name, 10*time.Minute
@@ -79,6 +80,7 @@ func userTool4Call(t testing.TB, match *computetest.ScriptedMatch, id string, co
 	return &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{userToolScriptedCall(t, id, sidecar.ServiceToolCall, args)}}
 }
 
+// What the model says once a tool's result holds text.
 func userTool4Answered(id string, text string, answer string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: text}, Text: []string{answer}}
 }

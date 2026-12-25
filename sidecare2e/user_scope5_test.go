@@ -238,6 +238,7 @@ type userScope5Sockets struct {
 	port uint16
 }
 
+// The sockets of the case's port alone.
 func (self *userScope5Sockets) Dump(ctx context.Context) ([]*sidecar.ListenersSocket, error) {
 	sockets, err := self.ListenersDiscoverer.Dump(ctx)
 	return slices.DeleteFunc(sockets, func(socket *sidecar.ListenersSocket) bool { return socket.Port != self.port }), err
@@ -306,6 +307,7 @@ func (self *userScope5Desktop) awaitLists(ctx context.Context, t testing.TB, wha
 	})
 }
 
+// Holds that the computer publishes no listener, for reason.
 func (self *userScope5Desktop) requireWithheld(t testing.TB, reason protocol.ListenersWithheld) {
 	t.Helper()
 	component, err := self.core.Listeners()

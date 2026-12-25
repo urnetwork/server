@@ -25,12 +25,14 @@ type due6Plan struct {
 	Steps     []*due6Step     `json:"steps"`
 }
 
+// One thing the plan leaves for later, and why.
 type due6LaterItem struct {
 	Text string `json:"text"`
 	Kind string `json:"kind"`
 	Why  string `json:"why"`
 }
 
+// One step of a scripted plan, as the plan tool takes it.
 type due6Step struct {
 	Id       string   `json:"id"`
 	Title    string   `json:"title"`
@@ -45,6 +47,7 @@ type due6Step struct {
 	Agent *due6Launch `json:"agent,omitempty"`
 }
 
+// The child that does a step.
 type due6Launch struct {
 	Instructions string   `json:"instructions"`
 	Model        string   `json:"model"`

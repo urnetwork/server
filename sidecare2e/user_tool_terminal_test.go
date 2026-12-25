@@ -124,6 +124,7 @@ func (self *userToolTerminal) expectAny(texts ...string) (string, int) {
 	}
 }
 
+// Whether the command has ended.
 func (self *userToolTerminal) isEnded() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

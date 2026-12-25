@@ -26,6 +26,7 @@ type testPolicyWorld struct {
 	args  *ComputePolicyArgs
 }
 
+// The follower over a fake policy source on a fake clock, with nothing published yet.
 func newTestPolicyWorld(t *testing.T) *testPolicyWorld {
 	t.Helper()
 	clock := sidecartest.NewFakeClock(time.Date(2026, time.December, 22, 9, 0, 0, 0, time.UTC))
@@ -131,6 +132,7 @@ type testPolicyAsked struct {
 	asked chan struct{}
 }
 
+// Tells asked of the read, unless it was told and nobody has listened yet.
 func (self *testPolicyAsked) Ticket(ctx context.Context, day time.Time) ([]byte, error) {
 	select {
 	case self.asked <- struct{}{}:
@@ -142,6 +144,7 @@ func (self *testPolicyAsked) Ticket(ctx context.Context, day time.Time) ([]byte,
 // The database refuses every read after the job is built, so a run that reaches it says so.
 var errTestPolicyDb = errors.New("the test's database is not read")
 
+// An environment whose stores refuse once built is set.
 type testPolicyEnv struct {
 	operator.Env
 	built bool
@@ -150,10 +153,12 @@ type testPolicyEnv struct {
 // operator.Db's calls under another name, since a field Db would hide its method of that name.
 type testPolicyDbCalls operator.Db
 
+// A database the job is built over and never reads.
 type testPolicyDb struct {
 	testPolicyDbCalls
 }
 
+// See operator.Env.
 func (self *testPolicyEnv) Db() (operator.Db, error) {
 	if self.built {
 		return nil, errTestPolicyDb
@@ -161,6 +166,7 @@ func (self *testPolicyEnv) Db() (operator.Db, error) {
 	return &testPolicyDb{}, nil
 }
 
+// See operator.Env: the job runs without them.
 func (self *testPolicyEnv) Metrics() (operator.Metrics, error) {
 	return nil, errTestPolicyDb
 }

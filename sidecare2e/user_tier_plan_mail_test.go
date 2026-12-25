@@ -371,6 +371,7 @@ func (self *userTierPlanMail) awaitConnectionCount(ctx context.Context, t testin
 	}
 }
 
+// Holds that no message is left to send.
 func (self *userTierPlanMail) checkOutboxEmpty(ctx context.Context, t testing.TB) {
 	t.Helper()
 	mailbox, err := self.client.SmtpMailbox()

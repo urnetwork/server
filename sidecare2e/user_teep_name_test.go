@@ -41,6 +41,7 @@ type userTeepCodenames struct {
 	list     *sidecar.ComputePolicyProductionDenyList
 }
 
+// The names no public text may hold, and the list the policy keeps of them.
 func newUserTeepCodenames(t testing.TB) *userTeepCodenames {
 	t.Helper()
 	self := &userTeepCodenames{t: t, registry: []string{userTeepCodename, userTeepStagingSlug}}

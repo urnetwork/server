@@ -287,6 +287,7 @@ func (self *userStart6Team) turnOnFeature(ctx context.Context, t testing.TB) {
 	turnOnUserStart6Feature(ctx, t, self.ana.Sidecar(), sidecar.Id(self.NetworkId))
 }
 
+// Turns the owners of implicit tags on, once the network allows it.
 func turnOnUserStart6Feature(ctx context.Context, t testing.TB, core *sidecar.Sidecar, networkId sidecar.Id) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "turning the new feature on", func() (bool, error) {
@@ -547,6 +548,7 @@ func (self *userOffComputer) copyOut(ctx context.Context, t testing.TB, folder s
 	userStart6Copy(ctx, t, self.Host(self.State()), folder, names...)
 }
 
+// Copies files of the computer's state from folder.
 func (self *userOffComputer) copyIn(ctx context.Context, t testing.TB, folder string, names ...string) {
 	t.Helper()
 	userStart6Copy(ctx, t, folder, self.Host(self.State()), names...)

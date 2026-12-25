@@ -315,6 +315,7 @@ func capUserHome5Nas(ctx context.Context, t testing.TB, nas *userVariantNative, 
 	}
 }
 
+// HOME-5 with the store on Sam's NAS, whose cap and disk both fill.
 func runUserHome5Store(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "HOME-5", nil)
@@ -617,6 +618,7 @@ func requireUserHome5Local(ctx context.Context, t testing.TB, world *userVariant
 	}
 }
 
+// HOME-5 with the store on the phone itself.
 func runUserHome5Island(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "HOME-5", nil)

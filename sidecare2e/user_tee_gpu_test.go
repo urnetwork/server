@@ -93,6 +93,7 @@ func (self *userTeeHeardRoute) Session(ctx context.Context, args *sidecar.Servic
 	return &userTeeHeardSession{userTeeVendorRoute: self.userTeeVendorRoute, route: self}, nil
 }
 
+// Whether the route has reached host.
 func (self *userTeeHeardRoute) heard(host string) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

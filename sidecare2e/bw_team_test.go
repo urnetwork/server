@@ -70,6 +70,7 @@ func (self *bwInbox) Subjects(ctx context.Context) ([]string, error) {
 	return subjects, nil
 }
 
+// A Team's inboxes and the domains that write to them.
 type bwOffice struct {
 	World   *World
 	Domains bwDomains
@@ -101,6 +102,7 @@ type bwOffice struct {
 	statements  []string
 }
 
+// What an office is made of.
 type bwOfficeSettings struct {
 	// How many inboxes beside Dana's, and whether a group inbox stands besides.
 	OtherCount int
@@ -110,6 +112,7 @@ type bwOfficeSettings struct {
 	Sender     *bwMailSettings
 }
 
+// An office with the shipped mail and sender settings.
 func defaultBwOfficeSettings(otherCount int, group bool, domains ...string) *bwOfficeSettings {
 	return &bwOfficeSettings{
 		OtherCount: otherCount, Group: group, Domains: domains, Mail: DefaultWorldMailSettings(), Sender: defaultBwMailSettings(),
@@ -355,6 +358,7 @@ func (self *bwOffice) openGroup(ctx context.Context, t testing.TB, owner *bwInbo
 	return inbox
 }
 
+// Every inbox of the office: Dana's, the others' and the group's.
 func (self *bwOffice) inboxes() []*bwInbox {
 	inboxes := append([]*bwInbox{self.Dana}, self.Others...)
 	if self.Group != nil {
@@ -481,6 +485,7 @@ func (self *bwOffice) RequireSend(ctx context.Context, t testing.TB, from string
 	self.requireSend(ctx, t, from, message, 0, to, want, wantEnd)
 }
 
+// Sends one message to several inboxes, and holds the MX's answer to each recipient and to the message's end.
 func (self *bwOffice) requireSend(ctx context.Context, t testing.TB, from string, message *bwMessage, chunkByteCount int, to []*bwInbox, want []string, wantEnd string) {
 	t.Helper()
 	replies, end := self.Send(ctx, t, from, message, chunkByteCount, to...)

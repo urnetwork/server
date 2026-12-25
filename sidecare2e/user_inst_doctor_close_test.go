@@ -113,6 +113,7 @@ func (self *userDocWorld) SetUp(ctx context.Context, t testing.TB, name string, 
 	return on
 }
 
+// Signs the computer in, has it admitted, and installs ur for harnesses.
 func (self *userDocWorld) Enroll(ctx context.Context, t testing.TB, on *userOffComputer, harnesses ...string) {
 	t.Helper()
 	on.SignIn(ctx, t)

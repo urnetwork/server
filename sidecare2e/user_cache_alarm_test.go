@@ -66,6 +66,7 @@ type userCacheBenchBuild struct {
 	rotation  int
 }
 
+// A build whose prompts change where the case says: it reorders the agent's tools, which costs the run its cache.
 func (self *userCacheBenchBuild) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
 	rotation := func() int {
 		self.stateLock.Lock()
@@ -551,6 +552,7 @@ type userCacheReadEnv struct {
 	statements []string
 }
 
+// The database with every statement noted.
 func (self *userCacheReadEnv) Db() (operator.Db, error) {
 	db, err := self.Env.Db()
 	if err != nil {
@@ -559,6 +561,7 @@ func (self *userCacheReadEnv) Db() (operator.Db, error) {
 	return &userCacheReadDb{userCacheDb: db, env: self}, nil
 }
 
+// The statements read so far.
 func (self *userCacheReadEnv) read() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -568,22 +571,26 @@ func (self *userCacheReadEnv) read() []string {
 // The interface under another name, so what embeds it may define its method Db.
 type userCacheDb = operator.Db
 
+// Hands on connections that note their statements.
 type userCacheReadDb struct {
 	userCacheDb
 	env *userCacheReadEnv
 }
 
+// Runs callback on a connection that notes its statements.
 func (self *userCacheReadDb) Db(ctx context.Context, callback func(conn operator.DbConn) error, options ...operator.DbOption) error {
 	return self.userCacheDb.Db(ctx, func(conn operator.DbConn) error {
 		return callback(&userCacheReadConn{DbConn: conn, env: self.env})
 	}, options...)
 }
 
+// Notes each statement before it runs.
 type userCacheReadConn struct {
 	operator.DbConn
 	env *userCacheReadEnv
 }
 
+// The statement is noted whether it succeeds or not.
 func (self *userCacheReadConn) Query(ctx context.Context, sql string, args ...any) (operator.DbRows, error) {
 	func() {
 		self.env.stateLock.Lock()
@@ -604,6 +611,7 @@ type userCacheMimir struct {
 	answers  []string
 }
 
+// A monitor that watches the ledger alone, on one host.
 func (self *userCacheMimir) settings() monitor.SignalSettings {
 	compute := monitor.DefaultComputeMonitorSettings()
 	compute.Families = []string{"ledger"}
@@ -613,6 +621,7 @@ func (self *userCacheMimir) settings() monitor.SignalSettings {
 	}
 }
 
+// What the watch has been answered so far.
 func (self *userCacheMimir) answered() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
