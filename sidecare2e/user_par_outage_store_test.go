@@ -98,11 +98,11 @@ func (self *par15Store) cut(ctx context.Context, t testing.TB, at uint64) {
 	self.run.AddFaults(1)
 }
 
-// Waits until the phone has found the NAS that came back, which it does on its own time.
+// Waits until the phone, which nobody waits at, has found the NAS that came back.
 func (self *par15Store) found(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.world.Phone.app.Core()
-	awaitPassiveVaultWithinT3(t, ctx, self.redial(), "the phone to find the NAS that came back", func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, self.redial(), "the phone to find the NAS again", func(context.Context) (bool, error) {
 		return core.StorageStatus().HolderReachable, nil
 	})
 }
@@ -290,9 +290,8 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		from = agent.prompt(t, fourth)
 		agent.settled(t, from)
 		runId := agent.Run().Id()
-		// the run answered whether or not the phone had found the NAS after the seed's last cut. Its record leaves the phone
-		// once it has, and a phone that first asked the NAS for its store's size while it was off keeps the run's texts
-		// until it asks again
+		// a phone that first asked the NAS for its store's size while it was off keeps the run's texts until it asks again,
+		// and with chaos the NAS may have been off once more just now
 		store.found(ctx, t)
 		userBot4PublishHistory(ctx, t, core, phone.writer)
 		record := desk.recorded(ctx, t, runId, phone.record(ctx, t, runId, modelName))
