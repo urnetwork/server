@@ -253,7 +253,9 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			// made before seats were sold: the seats of its base price, and the members who used
 			// it lately, whom its meter counts
 			seats.Used = CountTeamSeatsInTx(ctx, tx, networkId, now)
-			seats.Paid = includedSeats
+			if 0 < teamSeats.Paid {
+				seats.Paid = includedSeats
+			}
 		} else {
 			seats.Paid, seats.Used, seats.Waiting = teamSeats.Paid, teamSeats.Used, teamSeats.Waiting
 		}

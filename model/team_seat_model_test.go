@@ -30,6 +30,15 @@ func testPutTeamSeats(ctx context.Context, networkId server.Id, seatCount int64,
 	return seat
 }
 
+// A paid Team grant in its window from a day before now, for a year: the tier the seats are counted by. With no
+// team_seat row it is a Team of before seats were sold, where nobody waits.
+func testPutTeamTier(ctx context.Context, networkId server.Id, now time.Time) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		insertTeamGrantBalanceInTx(ctx, tx, server.NewId(), networkId, now.UTC().Add(-24*time.Hour), now.UTC().AddDate(1, 0, 0), Gib, 0)
+	})
+	UpdateProNetwork(ctx, networkId)
+}
+
 func testMessageCount(ctx context.Context, networkId server.Id, templateName string) (count int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM account_message_outbox WHERE network_id = $1 AND template_name = $2`, networkId, templateName).Scan(&count))
@@ -227,6 +236,7 @@ func TestIdpJoinWaitsForASeat(t *testing.T) {
 // with it.
 func TestDeletedTeamAsksTheStoreThatBillsIt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer testingSetTeamProConfig()()
 		self := newInviteFixture(t)
 		now := server.NowUtc()
 		credit := func(market SubscriptionMarket, subscriptionRef string, purchaseToken string, transactionId string) {

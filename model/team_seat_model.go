@@ -296,7 +296,8 @@ func NetworkMemberRoleTakesSeat(role NetworkMemberRole) bool {
 
 // A Team's seats now.
 type TeamSeats struct {
-	// the seats paid for; a Team made before seats were sold has its base price's, and Fixed
+	// the seats paid for, 0 while no plan is live; a Team made before seats were sold has its base
+	// price's, and Fixed
 	Paid int64
 	// the members who hold one, and those who wait
 	Used    int64
@@ -330,12 +331,14 @@ func TeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now
 		teamSeatExcludedRoleNames(),
 	).Scan(&seats.Used, &seats.Waiting))
 	paid := paidTeamSeatCountWithQuery(ctx, tx, networkId, now)
-	switch _, tier := loadNetworkTierWithConn(ctx, tx, networkId); {
+	switch _, tier := loadNetworkTierAtWithConn(ctx, tx, networkId, now); {
 	case tier.tier != NetworkTierTeam:
 		// no plan bills it now
 	case paid == TeamSeatsFixed:
 		seats.Fixed = true
-		seats.Paid = teamFixedIncludedSeats
+		if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil || getTeamPlanInTx(ctx, tx, networkId, now).Live {
+			seats.Paid = teamFixedIncludedSeats
+		}
 	default:
 		seats.Paid = paid
 	}

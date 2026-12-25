@@ -28,6 +28,26 @@ func testSetTeamStoreNow(now time.Time) func() {
 	}
 }
 
+// Puts the Team's clocks back however the test ends, so that a failed one leaves none of them to the
+// tests after it.
+func testKeepTeamClocks() func() {
+	store, seats, checkout, dunning := teamStoreNow, teamSeatsNow, teamCheckoutNow, stripeDunningNow
+	return func() {
+		teamStoreNow, teamSeatsNow, teamCheckoutNow, stripeDunningNow = store, seats, checkout, dunning
+	}
+}
+
+// The start of a month that holds the computer's clock, by which the network's cached tier reads. It
+// starts on a 10th, so no month after it is cut short.
+func testTeamMonthStart() time.Time {
+	now := server.NowUtc()
+	start := time.Date(now.Year(), now.Month(), 10, 9, 30, 0, 0, time.UTC)
+	if now.Before(start.Add(time.Hour)) {
+		start = start.AddDate(0, -1, 0)
+	}
+	return start
+}
+
 func testTeamAppleClaims(networkId server.Id, productId string, transactionId string, originalTransactionId string, start time.Time, end time.Time) map[string]any {
 	return map[string]any{
 		"transactionId":         transactionId,
@@ -60,12 +80,13 @@ func testTeamAppleNotification(notificationType string, subtype string, claims m
 func TestTeamFromTheAppStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		defer testKeepTeamClocks()()
 		newTeamStripeTestEnv(t)
 		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
 		_, billingEmail := testAddTeamMember(t, ctx, networkId, model.NetworkMemberRoleBillingAdmin, 0)
 		team := &testPaidSeats{networkId: networkId, clientSession: clientSession}
-		start := time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
-		end := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+		start := testTeamMonthStart()
+		end := start.AddDate(0, 1, 0)
 		now := start.Add(time.Minute)
 		restore := testSetTeamStoreNow(now)
 		claims := testTeamAppleClaims(networkId, "team.seats3.monthly", "apple_team_1", "apple_team_1", start, end)
@@ -117,7 +138,7 @@ func TestTeamFromTheAppStore(t *testing.T) {
 		restore()
 
 		// the renewal, told by its notice alone
-		secondEnd := time.Date(2027, 1, 10, 9, 30, 0, 0, time.UTC)
+		secondEnd := end.AddDate(0, 1, 0)
 		renewed := testTeamAppleClaims(networkId, "team.seats3.monthly", "apple_team_2", "apple_team_1", end, secondEnd)
 		now = end.Add(time.Minute)
 		restore = testSetTeamStoreNow(now)
@@ -189,6 +210,7 @@ func testTeamMails(t testing.TB, ctx context.Context, address string) map[string
 func TestTeamFromGooglePlay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		defer testKeepTeamClocks()()
 		newTeamStripeTestEnv(t)
 		fake := newTestComputePlayFake(t)
 		play := NewComputePlayStore(nil, nil, &ComputePlayApi{
@@ -262,13 +284,15 @@ func TestTeamFromGooglePlay(t *testing.T) {
 		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(3))
 
 		// further seats are Stripe's: the checkout sells those alone
-		restoreGate := model.Testing_SetEscrowDrawOrder(true)
+		restoreGate, restoreCheckout := model.Testing_SetEscrowDrawOrder(true), testSetTeamCheckoutNow(now)
+		defer restoreGate()
 		connect.AssertEqual(t, team.quote(t, 4).Error.Code, TeamSeatsErrorCodeCheckoutRequired)
 		checkout, err := TeamCheckout(&TeamCheckoutArgs{Seats: 5}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		if checkout.Error != nil {
 			t.Fatalf("further seats beside a store's plan: %+v", checkout.Error)
 		}
+		restoreCheckout()
 		restoreGate()
 
 		// the store gave the year's payment back

@@ -356,8 +356,9 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		})
 		seated, err := GetNetworkTeamSettings(ownerSession)
 		requireTeamSettingsRead(t, seated, err, "with bought seats")
-		if *seated.Seats != (NetworkTeamSeats{Paid: 4, Used: 1, Waiting: 1}) {
-			t.Fatalf("the bought seats are %+v, want 4 paid, 1 used and 1 waiting", seated.Seats)
+		if *seated.Seats != (NetworkTeamSeats{Paid: 4, Used: 2, Waiting: 1}) {
+			// the Owner's and the Admin's; an Auditor takes none
+			t.Fatalf("the bought seats are %+v, want 4 paid, 2 used and 1 waiting", seated.Seats)
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET seat_wait_time = NULL WHERE network_id = $1`, networkId))

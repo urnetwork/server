@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,6 +130,13 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			uiMode = StripeUiModeHosted
 		}
 		expiresAt, _ := strconv.ParseInt(form.Get("expires_at"), 10, 64)
+		// Stripe answers every key it was given
+		metadata := map[string]string{}
+		for name := range form {
+			if key, ok := strings.CutPrefix(name, "metadata["); ok {
+				metadata[strings.TrimSuffix(key, "]")] = form.Get(name)
+			}
+		}
 		s := map[string]any{
 			"id":                     sessionId,
 			"object":                 "checkout.session",
@@ -138,7 +146,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			"status":                 "open",
 			"client_reference_id":    form.Get("client_reference_id"),
 			"redirect_on_completion": form.Get("redirect_on_completion"),
-			"metadata":               map[string]string{stripeMetadataTeam: form.Get("metadata[team]")},
+			"metadata":               metadata,
 			"expires_at":             expiresAt,
 			"created":                teamCheckoutNow().Unix(),
 			"url":                    "https://checkout.stripe.example/c/" + sessionId,
