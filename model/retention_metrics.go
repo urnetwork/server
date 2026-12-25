@@ -37,7 +37,8 @@ const (
 	RetentionTableNetworkAuthKey    = "network_auth_key"
 	RetentionTableAccountApiKey     = "account_api_key"
 	// §8's sidecar table (MG2): acks past their 7 days
-	RetentionTableNetworkAclAck = "network_acl_ack"
+	RetentionTableNetworkAclAck      = "network_acl_ack"
+	RetentionTableNetworkStorageMove = "network_storage_move"
 	// §8's sidecar table (MG6): invites whose 7-day window closed
 	RetentionTableNetworkAclShare = "network_acl_share"
 	// §13's sidecar table (MG5): tls-3's daily counts past their 13 months
@@ -116,6 +117,7 @@ var retentionTables = []string{
 	RetentionTableNetworkAuthKey,
 	RetentionTableAccountApiKey,
 	RetentionTableNetworkAclAck,
+	RetentionTableNetworkStorageMove,
 	RetentionTableNetworkAclShare,
 	RetentionTableTlsConnectionDay,
 	RetentionTableTlsSignIn,

@@ -80,8 +80,8 @@ func NewConfigLogLocalStoreError(text string) *ConfigLogError {
 
 // Whether the network's log is local, and whether api still serves its copy through a downgrade's grace: never local
 // while api holds it and the person has not moved it home; else local when the network keeps its own storage, or is
-// hosted with no entry 0 at api and a sidecar enrolled while it kept its own; in grace when it keeps its own and a
-// network_acl_head row stands.
+// hosted with no entry 0 at api and a sidecar enrolled while it kept its own, or with its log on its way here and not
+// here whole; in grace when it keeps its own and a network_acl_head row stands.
 func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGrace bool, returnErr error) {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
 		return false, false, nil
@@ -104,7 +104,10 @@ func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGr
 		return false, false, err
 	}
 	if hasGenesis {
-		return false, false, nil
+		// a log on its way here from a device may have its first objects written already: it is the device's until the
+		// whole of it is here (network_log_arrival.go)
+		arriving, err := networkLogArriving(ctx, networkId)
+		return arriving, false, err
 	}
 	enrolled, err := NetworkHasCommunityEnrolledSidecar(ctx, networkId)
 	if err != nil {

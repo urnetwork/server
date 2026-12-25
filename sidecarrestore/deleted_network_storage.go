@@ -204,13 +204,24 @@ func RunDeletedNetworkStorageJob(ctx context.Context, deps *DeletedNetworkStorag
 		// the rows and the stores may not be what they were: nothing is judged by them
 		return run.again(run.now.Add(settings.PausedRecheckInterval))
 	}
-	records, err := model.GetDeletedNetworkRecords(ctx, []server.Id{args.NetworkId})
-	if err != nil {
-		return err
-	}
-	if !records[0].Deleted() {
-		glog.Infof("[dnc][storage]%s is not on record as deleted, or is back: its hosted storage stays\n", args.NetworkId)
-		return nil
+	var arrival *model.NetworkLogArrival
+	if args.Stage == model.DeletedNetworkStorageStageArrival {
+		// the network lives: its move alone says that what lies here is no log of it
+		if arrival, err = model.GetNetworkLogArrival(ctx, args.NetworkId); err != nil {
+			return err
+		}
+		if !arrival.Clearing() {
+			return nil
+		}
+	} else {
+		records, err := model.GetDeletedNetworkRecords(ctx, []server.Id{args.NetworkId})
+		if err != nil {
+			return err
+		}
+		if !records[0].Deleted() {
+			glog.Infof("[dnc][storage]%s is not on record as deleted, or is back: its hosted storage stays\n", args.NetworkId)
+			return nil
+		}
 	}
 	if startTime := time.UnixMilli(args.StartMs).UTC(); run.now.Before(startTime) {
 		// early, as a run the queue gave sooner
@@ -230,6 +241,8 @@ func RunDeletedNetworkStorageJob(ctx context.Context, deps *DeletedNetworkStorag
 		return run.repos()
 	case model.DeletedNetworkStorageStageLog:
 		return run.log()
+	case model.DeletedNetworkStorageStageArrival:
+		return run.arrival(arrival)
 	default:
 		return run.sidecars()
 	}
@@ -420,6 +433,42 @@ func (self *deletedNetworkStorageRun) gkmDeps() *gkmservice.SidecarObjectsDelete
 // The log stage. The repos stage queued it once nothing of the repos was left to shred, so nothing reads the log again.
 func (self *deletedNetworkStorageRun) log() error {
 	networkId := self.args.NetworkId
+	if done, err := self.deleteLog(func() (time.Time, bool, error) {
+		if err := model.DeleteNetworkLogKeys(self.ctx, networkId, self.settings.RedisTimeout); err != nil {
+			return time.Time{}, false, err
+		}
+		result, err := gkmservice.DeleteDelegationKeys(self.ctx, self.gkmDeps(), sidecar.Id(networkId))
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		return result.LookAgainAt, result.Held, nil
+	}); err != nil || !done {
+		return err
+	}
+	if err := model.RemoveDeletedNetworkStorageRows(self.ctx, networkId, self.now); err != nil {
+		return err
+	}
+	glog.Infof("[dnc][storage]the hosted storage of the deleted network %s is gone\n", networkId)
+	return nil
+}
+
+// The arrival stage: the half written log of a move that ended, so that another log of the network may come. No repo,
+// key or gate ever knew it.
+func (self *deletedNetworkStorageRun) arrival(arrival *model.NetworkLogArrival) error {
+	if done, err := self.deleteLog(nil); err != nil || !done {
+		return err
+	}
+	if err := model.NetworkLogArrivalCleared(self.ctx, self.args.NetworkId, arrival.MoveId); err != nil {
+		return err
+	}
+	glog.Infof("[dnc][storage]what an ended move left of %s's log is gone\n", self.args.NetworkId)
+	return nil
+}
+
+// Deletes the objects of the network's log, first running first, which says when to look again where a hold keeps what
+// it deletes. false once this run queued itself again instead.
+func (self *deletedNetworkStorageRun) deleteLog(first func() (lookAgainAt time.Time, held bool, returnErr error)) (done bool, returnErr error) {
+	networkId := self.args.NetworkId
 	var cover *sidecar.HoldCover
 	beforeDelete := func(ctx context.Context, key string) (bool, error) {
 		next, err := self.holds.CoveringAtDelete(ctx, cover, sidecar.Id(networkId), sidecar.Id{})
@@ -435,23 +484,20 @@ func (self *deletedNetworkStorageRun) log() error {
 		return !paused, nil
 	}
 	if ok, err := beforeDelete(self.ctx, ""); err != nil {
-		return err
+		return false, err
 	} else if !ok {
-		return self.again(self.lookAgainAt(cover))
+		return false, self.again(self.lookAgainAt(cover))
 	}
-	if err := model.DeleteNetworkLogKeys(self.ctx, networkId, self.settings.RedisTimeout); err != nil {
-		return err
-	}
-	result, err := gkmservice.DeleteDelegationKeys(self.ctx, self.gkmDeps(), sidecar.Id(networkId))
-	if err != nil {
-		return err
-	}
-	if result.Held {
-		return self.again(result.LookAgainAt)
+	if first != nil {
+		if lookAgainAt, held, err := first(); err != nil {
+			return false, err
+		} else if held {
+			return false, self.again(lookAgainAt)
+		}
 	}
 	deletePrice, err := self.priceTable.Price(evsservice.WriteOperation{Kind: evsservice.WriteOperationDelete, Count: 1})
 	if err != nil {
-		return err
+		return false, err
 	}
 	how := &PrefixDelete{
 		Budget:       self.deps.Budget,
@@ -467,20 +513,16 @@ func (self *deletedNetworkStorageRun) log() error {
 	} {
 		done, err := DeleteFirstClusterPrefix(self.ctx, how, self.firstCluster, prefix)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if paused {
-			return self.again(self.now.Add(self.settings.PausedRecheckInterval))
+			return false, self.again(self.now.Add(self.settings.PausedRecheckInterval))
 		}
 		if !done {
-			return self.again(self.lookAgainAt(cover))
+			return false, self.again(self.lookAgainAt(cover))
 		}
 	}
-	if err := model.RemoveDeletedNetworkStorageRows(self.ctx, networkId, self.now); err != nil {
-		return err
-	}
-	glog.Infof("[dnc][storage]the hosted storage of the deleted network %s is gone\n", networkId)
-	return nil
+	return true, nil
 }
 
 // The sidecars stage.
