@@ -28,7 +28,7 @@ func TestDailyFreeGrantReachesEveryAccount(t *testing.T) {
 		now := server.NowUtc()
 		network := func(name string) server.Id {
 			networkId := server.NewId()
-			Testing_CreateNetwork(ctx, networkId, name+"-"+networkId.String()[:8], server.NewId())
+			Testing_CreateNetwork(ctx, networkId, name+"-"+networkId.String()[28:], server.NewId())
 			return networkId
 		}
 

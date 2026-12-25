@@ -34,7 +34,7 @@ func testTeamPersonalNetwork(t testing.TB, ctx context.Context, label string) (n
 	t.Helper()
 	networkId = server.NewId()
 	userId = server.NewId()
-	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[:8]))
+	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[28:]))
 	userAuth = Testing_CreateNetwork(ctx, networkId, name, userId)
 	clientSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{
 		NetworkId:   networkId,

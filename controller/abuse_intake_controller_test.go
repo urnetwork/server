@@ -42,7 +42,7 @@ func newTestAbuseIntake(t testing.TB) *model.AbuseSettings {
 func newTestAbuseIntakeNetwork(t testing.TB, ctx context.Context) (networkId server.Id, zone string) {
 	t.Helper()
 	networkId = server.NewId()
-	model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[:8], server.NewId())
+	model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[28:], server.NewId())
 	label, err := model.EnsureNetworkLabel(ctx, networkId, testAbuseIntakeRoot)
 	if err != nil {
 		t.Fatal(err)

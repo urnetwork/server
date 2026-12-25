@@ -1204,7 +1204,7 @@ func TestAbuseEffectsOnTheRealModels(t *testing.T) {
 			t.Fatal(err)
 		}
 		networkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[:8], server.NewId())
+		model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[28:], server.NewId())
 		label, err := model.EnsureNetworkLabel(ctx, networkId, root)
 		if err != nil {
 			t.Fatal(err)

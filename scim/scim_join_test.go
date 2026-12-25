@@ -31,7 +31,7 @@ type scimPerson struct {
 func (self *scimFixture) newPerson(t testing.TB, label string) *scimPerson {
 	t.Helper()
 	networkId, userId := server.NewId(), server.NewId()
-	name := label + "-" + networkId.String()[:8]
+	name := label + "-" + networkId.String()[28:]
 	email := model.Testing_CreateNetwork(self.ctx, networkId, name, userId)
 	return &scimPerson{
 		userId:  userId,

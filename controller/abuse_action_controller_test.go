@@ -90,7 +90,7 @@ func requireAbuseTables(t *testing.T) {
 func newTestAbuseCase(t testing.TB, ctx context.Context, barred bool) (networkId server.Id, adminUserAuth string, caseId server.Id) {
 	t.Helper()
 	networkId = server.NewId()
-	adminUserAuth = model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[:8], server.NewId())
+	adminUserAuth = model.Testing_CreateNetwork(ctx, networkId, "abuse-"+networkId.String()[28:], server.NewId())
 	var err error
 	server.Tx(ctx, func(tx server.PgTx) {
 		caseId, _, err = model.OpenAbuseCaseInTx(ctx, tx, &model.AbuseCaseArgs{
