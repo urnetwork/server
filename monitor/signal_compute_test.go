@@ -16,6 +16,32 @@ import (
 	"time"
 )
 
+// An alarm's series is born by its first alarm, and a provider's disputes' by its first dispute, so each is counted from
+// zero where its series was born inside the window: increase() reads such a series as flat, and the alarm's page would
+// never come.
+func TestComputeRareCountersCountTheirFirstEvent(t *testing.T) {
+	settings := computeTestSettings()
+	counted := map[string]int{}
+	for _, family := range computeTestFamilies() {
+		for _, rule := range family.rules {
+			for name, expression := range rule.expressions("synthetic", settings) {
+				for _, metric := range []string{computeMetricAlarms, computeMetricDisputes} {
+					if !strings.Contains(expression, metric+"{") {
+						continue
+					}
+					counted[metric] += 1
+					if strings.Contains(expression, "increase(") || !strings.Contains(expression, "max_over_time("+metric+"{") || !strings.Contains(expression, "]) * 0") {
+						t.Errorf("%s's %s reads %s without its first event: %s", rule.class, name, metric, expression)
+					}
+				}
+			}
+		}
+	}
+	if counted[computeMetricAlarms] < 10 || counted[computeMetricDisputes] != 1 {
+		t.Fatalf("the rules read %v", counted)
+	}
+}
+
 // The settings with families enabled.
 func computeTestSettings(families ...string) *ComputeMonitorSettings {
 	settings := DefaultComputeMonitorSettings()

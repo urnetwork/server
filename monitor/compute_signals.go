@@ -428,6 +428,12 @@ func computeIncrease(environment string, metric string, span time.Duration, by s
 	return "sum by (" + by + ") (" + expression + ")"
 }
 
+// A rare counter's count over span, summed, or summed by label. An alarm's or a dispute's series is born by its first
+// event, which computeIncrease reads as flat, so the first one, mostly the only one, would never be seen.
+func computeCounted(environment string, metric string, span time.Duration, by string, matchers ...string) string {
+	return sidecarStorageCounted(environment, metric, span, by, matchers...)
+}
+
 // A gauge's current value: its maximum, or its maximum by label, over its current series.
 func computeGauge(environment string, settings *ComputeMonitorSettings, metric string, by string, matchers ...string) string {
 	expression := sidecarStorageFresh(sidecarStorageSelector(environment, metric, matchers...), settings.MetricFreshness)
@@ -452,7 +458,7 @@ func computeAlarmRule(class string, kinds []string, symptom string, action strin
 		class: class,
 		expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
 			return map[string]string{
-				"alarms": computeIncrease(environment, computeMetricAlarms, settings.AlarmWindow, "", "kind=~"+strconv.Quote(strings.Join(kinds, "|"))),
+				"alarms": computeCounted(environment, computeMetricAlarms, settings.AlarmWindow, "", "kind=~"+strconv.Quote(strings.Join(kinds, "|"))),
 			}
 		},
 		judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
