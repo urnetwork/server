@@ -53092,8 +53092,9 @@ Classes:
   end stays here: it errs toward warning. The pass's gauge says why,
   `urnetwork_downgrade_grace_overdue{reason}`: `warnings` (a lead unsent, or
   the last lead's day not yet over), `mode` (taskworker reads a
-  `downgrade_grace` other than `on`) or `queue` (the deletion did not queue);
-  with none the deletion is queued, waits its metadata cluster's turn or is
+  `downgrade_grace` other than `on`), `queue` (the deletion did not queue) or
+  `failed` (the network's own step raised, so the pass went on without it and
+  takes it again at its next run; its log line names why); with none the deletion is queued, waits its metadata cluster's turn or is
   shredding. Never delete by hand.
 - `downgrade-grace-warning-late` **WARN**, sustained 2 runs: a grace still owes
   a warning a day past its mark, `grace_end_time` less the longest lead below
