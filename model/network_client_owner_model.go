@@ -783,6 +783,7 @@ func (self *networkEnrollKey) needsKeysPermission() bool {
 	return self.tagged || self.preApproved
 }
 
+// The key authKeyId as it stands with its network, nil for one that is revoked or was never made.
 func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) *networkEnrollKey {
 	return readNetworkEnrollKeyWhere(ctx, "network_auth_key.auth_key_id = $1", authKeyId)
 }
@@ -802,6 +803,7 @@ func readNetworkEnrollKeyOfClient(ctx context.Context, networkId server.Id, clie
 	)`, networkId, clientId)
 }
 
+// The one key where picks, a condition of this file's own with args as its parameters, nil for none.
 func readNetworkEnrollKeyWhere(ctx context.Context, where string, args ...any) (key *networkEnrollKey) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(

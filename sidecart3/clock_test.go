@@ -159,18 +159,21 @@ type storeClockAppliedCluster struct {
 	applied func()
 }
 
+// See sidecar.BlobCluster. applied runs once the store has the object, before the writer hears of it.
 func (self *storeClockAppliedCluster) PutIfNoneMatch(ctx context.Context, key string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
 	etag, err := self.BlobCluster.PutIfNoneMatch(ctx, key, body, options)
 	self.applied()
 	return etag, err
 }
 
+// See PutIfNoneMatch.
 func (self *storeClockAppliedCluster) PutIfMatch(ctx context.Context, key string, etag string, body []byte, options *sidecar.BlobPutOptions) (string, error) {
 	newEtag, err := self.BlobCluster.PutIfMatch(ctx, key, etag, body, options)
 	self.applied()
 	return newEtag, err
 }
 
+// See PutIfNoneMatch.
 func (self *storeClockAppliedCluster) Delete(ctx context.Context, key string) error {
 	err := self.BlobCluster.Delete(ctx, key)
 	self.applied()
@@ -178,7 +181,8 @@ func (self *storeClockAppliedCluster) Delete(ctx context.Context, key string) er
 }
 
 // Another device reads a PUT's object, first written or overwritten, before the PUT's answer is back, and it takes the
-// time the PUT was sent; a PUT the store refused leaves nothing recorded. FS-111's mailbox case failed on such a read.
+// time the PUT was sent; a PUT the store refused leaves nothing recorded. FS-111's mailbox case makes
+// such reads.
 func TestStoreClockTranslatesAReadAheadOfTheWritesAnswer(t *testing.T) {
 	fixture := newStoreClockFixture(t)
 	ctx := t.Context()

@@ -31,8 +31,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/urnetwork/glog"
-
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/mxedgeservice"
@@ -188,9 +186,7 @@ func ClearMailDirectMx(ctx context.Context, networkId server.Id, root string) (r
 	if err != nil {
 		return 0, err
 	}
-	if _, projectErr := ProjectMailRoutes(ctx, networkId, root); projectErr != nil {
-		glog.Infof("[mail]direct mx cleared; the routes wait for the pass: %s", projectErr)
-	}
+	followMailChange(ctx, networkId, root, false, "direct mx cleared; the routes wait for the pass")
 	return removedCount, nil
 }
 
@@ -282,9 +278,7 @@ func RecordMailDirectMxProbe(ctx context.Context, probe *MailDirectMxProbe, root
 		return false, returnErr
 	}
 	if recorded && probe.Passed && root != "" {
-		if _, projectErr := ProjectMailRoutes(ctx, probe.NetworkId, root); projectErr != nil {
-			glog.Infof("[mail]a direct mx verified; the routes wait for the pass: %s", projectErr)
-		}
+		followMailChange(ctx, probe.NetworkId, root, false, "a direct mx verified; the routes wait for the pass")
 	}
 	return recorded, nil
 }

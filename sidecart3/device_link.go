@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// One device's network: its dials and its api requests go over the link it stands on, and end when it leaves it.
 type T3DeviceLink struct {
 	link *sidecartest.CaseLink
 
@@ -63,6 +64,8 @@ func (self *T3DeviceLink) Move(link string) (int, error) {
 	return self.cut(func() (int, error) { return self.link.Move(link) })
 }
 
+// Has move change the link and ends every request in flight on the one the device left; the count adds them to the
+// connections move ended.
 func (self *T3DeviceLink) cut(move func() (int, error)) (int, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -119,6 +122,7 @@ func (self *t3LinkPlatform) over(platform *t3SidecarPlatform) *t3LinkPlatform {
 	return &t3LinkPlatform{t3SidecarPlatform: &linked, link: self.link}
 }
 
+// T3's transport over the link.
 func (self *t3LinkPlatform) ApiTransport() http.RoundTripper {
 	return &t3LinkTransport{link: self.link, base: self.t3SidecarPlatform.ApiTransport()}
 }
@@ -129,6 +133,7 @@ type t3LinkTransport struct {
 	base http.RoundTripper
 }
 
+// Sends request over the link, which ends it, and the reading of its answer, when the device leaves.
 func (self *t3LinkTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	ctx, done, err := self.link.start(request.Context())
 	if err != nil {
@@ -165,6 +170,7 @@ type t3LinkBody struct {
 	stop func() bool
 }
 
+// Reads the answer; a link that went is a network error and not a short answer.
 func (self *t3LinkBody) Read(buffer []byte) (int, error) {
 	count, err := self.ReadCloser.Read(buffer)
 	if err != nil && errors.Is(context.Cause(self.ctx), sidecartest.ErrCaseLinkDown) {
@@ -173,6 +179,7 @@ func (self *t3LinkBody) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
+// Closes the answer and takes its request off the link.
 func (self *t3LinkBody) Close() error {
 	self.stop()
 	self.done()

@@ -10,7 +10,11 @@ package sidecarrestore
 //	heads    each network's proj/ entries past its restored network_acl_head are verified as §7.9's readers verify
 //	         them and the head advanced (n, A_n, has_document), so a first policy document filed after the dumps
 //	         holds: model.AdvanceAclHeadsAfterRestore for the restored heads, and model.AdvanceAclHeadAfterRestore for
-//	         a network with a log and a restored row but no head, whose log began after the sidecar dump
+//	         a network with a log and a restored row but no head, whose log began after the sidecar dump. A restored
+//	         head whose log the store does not hold is listed (network-log-gone): the network was deleted after the
+//	         dump, or its hosted store was at the end of its grace, and the restore brought its rows back. Nothing is
+//	         deleted again here: the operator reads the list, and a site loss, whose logs its devices bring back,
+//	         lists the same rows
 //	effects  §7.10's effects again for every removal or revocation the log records past what the restored rows show,
 //	         behind the head too (model.ReapplyRemovalEffects), each applied once, by its admin event
 //	rev      rev/ objects owed again for every client and sidecar the restored rows record as removed within rev/'s
@@ -42,6 +46,9 @@ const (
 	ListKindAclHeadAdvanced = "acl-head-advanced"
 	// a head that could not move: detail why
 	ListKindAclHeadRefused = "acl-head-refused"
+	// a restored head whose log the store does not hold: table network_acl_head, row the network, detail the head and
+	// what it means under this incident
+	ListKindNetworkLogGone = "network-log-gone"
 	// effects applied again: table network, row the network, detail how many entries'
 	ListKindEffectsReapplied = "effects-reapplied"
 	// a network whose effects could not be applied: detail why
@@ -154,8 +161,27 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 		}
 		outcomes = append(outcomes, outcome)
 	}
+	incidentKind, _, err := incident.Kind()
+	if err != nil {
+		return err
+	}
+	inStore := map[server.Id]bool{}
+	for _, networkId := range logNetworkIds {
+		inStore[networkId] = true
+	}
 	advancedCount := 0
+	goneCount := 0
 	for _, outcome := range outcomes {
+		if 0 < outcome.From && !inStore[outcome.NetworkId] {
+			goneCount += 1
+			if err := incident.Append(&ListRow{
+				Kind: ListKindNetworkLogGone, Table: "network_acl_head", RowId: outcome.NetworkId.String(), Detail: networkLogGoneDetail(incidentKind, outcome.From),
+			}); err != nil {
+				return err
+			}
+			// its head has nowhere to go: refused or not, the row above says why
+			continue
+		}
 		var appendErr error
 		switch {
 		case outcome.Err != nil:
@@ -168,7 +194,11 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 			return appendErr
 		}
 	}
-	fmt.Fprintf(run.Out, "%d heads read, %d advanced\n", len(outcomes), advancedCount)
+	fmt.Fprintf(run.Out, "%d heads read, %d advanced, %d with no log in the store\n", len(outcomes), advancedCount, goneCount)
+	if 0 < goneCount && incidentKind == IncidentKindPostgres {
+		fmt.Fprintf(run.Out, "the store lost nothing, so those networks' accounts or hosted stores were deleted after the dump and are back: "+
+			"read the list's %s rows, and delete each such account again (bringyourctl network remove)\n", ListKindNetworkLogGone)
+	}
 
 	// effects, for every network with a log whose rows came back
 	effectNetworkIds := []server.Id{}
@@ -221,6 +251,14 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 	}
 	fmt.Fprintf(run.Out, "the api step is done: clear restore_hold in sidecar.yml to reopen api's routes, the token exchange and CreateContract\n")
 	return nil
+}
+
+// What a restored head of position with no log in the store means under the incident's kind.
+func networkLogGoneDetail(kind IncidentKind, position uint64) string {
+	if kind == IncidentKindPostgres {
+		return fmt.Sprintf("head %d, no log: the account or its hosted store was deleted after the dump", position)
+	}
+	return fmt.Sprintf("head %d, no log: its devices bring it back, unless it was deleted after the dump", position)
 }
 
 // §19.10's raise (FS-42): every sidecar_push_token row's rev rises by 2^32 and its update_time becomes now, so §18.7's

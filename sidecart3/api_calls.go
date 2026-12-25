@@ -44,6 +44,7 @@ func (self *t3Calls) begin(name string) (end func(), err error) {
 	return sync.OnceFunc(func() { self.end(call) }), nil
 }
 
+// Takes call off what is being served, and tells close when it was the last.
 func (self *t3Calls) end(call uint64) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -56,20 +57,22 @@ func (self *t3Calls) end(call uint64) {
 // Refuses every later call and waits for the ones being served, until ctx ends: an error then names those. Safe to call
 // again.
 func (self *t3Calls) close(ctx context.Context) error {
-	ended := func() chan struct{} {
+	ended, serving := func() (chan struct{}, string) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if !self.closed {
-			self.closed = true
-			self.ended = make(chan struct{})
-			if len(self.names) == 0 {
-				close(self.ended)
-			} else {
-				glog.Infof("[t3]a server ends with the calls it still serves: %s\n", self.namesWithLock())
-			}
+		if self.closed {
+			return self.ended, ""
 		}
-		return self.ended
+		self.closed = true
+		self.ended = make(chan struct{})
+		if len(self.names) == 0 {
+			close(self.ended)
+		}
+		return self.ended, self.namesWithLock()
 	}()
+	if serving != "" {
+		glog.Infof("[t3]a server ends with the calls it still serves: %s\n", serving)
+	}
 	select {
 	case <-ended:
 		return nil

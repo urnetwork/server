@@ -20,6 +20,7 @@ type dnsScopeTestGateSource struct {
 
 var errDnsScopeTestLog = errors.New("the log cannot be read")
 
+// What every read of networkId's log answers.
 func (self *dnsScopeTestGateSource) read(networkId sidecar.Id) error {
 	if networkId == self.localNetworkId {
 		return sidecar.ErrAclGateLocalStore

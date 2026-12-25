@@ -16,7 +16,8 @@ package model
 // still standing, each for controller.LiftAbuseAction as lifted_wrong, review having found them wrong, which takes
 // them out of every count, and an action lifted before the decision becomes one lifted as wrong with it. The decision
 // commits before the lifts, so a grant whose lifts are cut short is decided again by the same decision, which answers
-// the actions still standing that the appeal decided, and none taken since.
+// the actions still standing that the appeal decided, and none taken since, and clears one another reviewer lifted as an
+// ordinary lift before its own came to it.
 //
 // Nothing here reads or writes the tables unless the binary links MG5 (server.SidecarMg5Linked).
 
@@ -235,6 +236,29 @@ func getStandingAbuseCaseActionIdsInTx(ctx context.Context, tx server.PgTx, case
 	return actionIds
 }
 
+// Makes the case's lifted actions ones lifted as wrong, and for a decision made before only those taken by its
+// decideTime. An action another review lifted, as one the network fixed, still counts as a strike and still restricts
+// its network, which is what the granted appeal found wrong.
+func clearLiftedAbuseCaseActionsInTx(ctx context.Context, tx server.PgTx, appeal *AbuseAppeal, decideTime *time.Time, now time.Time, settings *AbuseSettings) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE abuse_action
+			SET review_state = 'lifted_wrong'
+			WHERE
+				abuse_action.case_id = $1 AND
+				abuse_action.kind <> 'lift' AND
+				abuse_action.review_state = 'lifted' AND
+				($2::timestamp IS NULL OR abuse_action.create_time <= $2)
+		`,
+		appeal.CaseId,
+		decideTime,
+	))
+	if 0 < tag.RowsAffected() {
+		ReevaluateNetworkAbuseStateInTx(ctx, tx, appeal.NetworkId, now, settings)
+	}
+}
+
 // Decides an appeal at now as its second reviewer, the file header's. ErrAbuseAppealNotFound for no such appeal;
 // ErrAbuseAppealDecided for one decided the other way; ErrAbuseAppealSameReviewer when the decider reviewed or took
 // one of the case's actions; ErrAbuseAppealActionsPending while an action waits on its first review.
@@ -281,10 +305,12 @@ func DecideAbuseAppeal(ctx context.Context, args *AbuseAppealDecisionArgs, now t
 				returnErr = ErrAbuseAppealDecided
 				return
 			}
-			// the same decision again: a grant answers what still stands, for lifts a cut-short run left
+			// the same decision again: a grant answers what still stands, for lifts a cut-short run left, and clears
+			// what another review lifted since
 			decision = &AbuseAppealDecision{Appeal: appeal, Case: abuseCase, LiftActionIds: []server.Id{}}
 			if appeal.State == AbuseAppealStateGranted {
 				decision.LiftActionIds = getStandingAbuseCaseActionIdsInTx(ctx, tx, appeal.CaseId, appeal.DecideTime)
+				clearLiftedAbuseCaseActionsInTx(ctx, tx, appeal, appeal.DecideTime, now, settings)
 			}
 			return
 		}
@@ -334,23 +360,7 @@ func DecideAbuseAppeal(ctx context.Context, args *AbuseAppealDecisionArgs, now t
 		liftActionIds := []server.Id{}
 		if args.State == AbuseAppealStateGranted {
 			liftActionIds = getStandingAbuseCaseActionIdsInTx(ctx, tx, appeal.CaseId, nil)
-			// an action lifted before the decision, as one the network fixed, still counts as a strike and still
-			// restricts its network, which is what the granted appeal found wrong
-			tag := server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE abuse_action
-					SET review_state = 'lifted_wrong'
-					WHERE
-						abuse_action.case_id = $1 AND
-						abuse_action.kind <> 'lift' AND
-						abuse_action.review_state = 'lifted'
-				`,
-				appeal.CaseId,
-			))
-			if 0 < tag.RowsAffected() {
-				ReevaluateNetworkAbuseStateInTx(ctx, tx, appeal.NetworkId, now, settings)
-			}
+			clearLiftedAbuseCaseActionsInTx(ctx, tx, appeal, nil, now, settings)
 		}
 		if len(liftActionIds) == 0 {
 			// nothing left for a lift to close the case on

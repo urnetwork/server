@@ -467,6 +467,51 @@ func TestLeaseOpensWithinItsInlinePathRow(t *testing.T) {
 	})
 }
 
+// A second lease of a network and meter asked for while the first one's tier is still being read draws the smaller of the
+// two sizes, never a single byte that no spend fits in and that never renews.
+func TestLeaseSecondHandleBeforeTheTierIsReadDrawsARealSize(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		balances := newTestingBalanceSource()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		settings := testingLeaseSettings()
+		networkId := server.NewId()
+		balance := testingLeaseBalance(5000, false, time.Now().Add(time.Hour))
+		balances.set(networkId, balance)
+
+		var set *quotaLeaseSet
+		var second sidecar.QuotaLease
+		set, err := newQuotaLeaseSet(ctx, newTestingLeaseRedis(), balances, func(ctx context.Context, tierNetworkId server.Id) (string, error) {
+			// the second caller, while the first waits for the tier
+			lease, refusal, err := set.Lease(ctx, connect.Id(networkId), sidecar.QuotaMeterTls)
+			if err != nil || refusal != nil {
+				t.Errorf("the second lease: %+v, %v", refusal, err)
+			}
+			second = lease
+			return string(model.NetworkTierPro), nil
+		}, clock, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.manualTicks = true
+		t.Cleanup(func() {
+			set.cancel()
+			set.entryGroup.Wait()
+		})
+		first, refusal, err := set.Lease(ctx, connect.Id(networkId), sidecar.QuotaMeterTls)
+		if err != nil || refusal != nil || second == nil {
+			t.Fatalf("the first lease: %+v, %v", refusal, err)
+		}
+		defer first.Close()
+		defer second.Close()
+		connect.AssertEqual(t, testingLeaseReserved(ctx, balance.BalanceId), settings.CommunityDrawByteCount)
+		connect.AssertEqual(t, second.Spend(settings.CommunityDrawByteCount/2), true)
+		connect.AssertEqual(t, first.Spend(settings.CommunityDrawByteCount/2), true)
+	})
+}
+
 // Draws made out of order are attributed by rank: a lease that drew on the credit line, then on a data pack
 // once it had room, debits the pack first, and at close the unspent rest returns from the line (E-a, E-b).
 func TestLeaseAttributesByRankAcrossDraws(t *testing.T) {

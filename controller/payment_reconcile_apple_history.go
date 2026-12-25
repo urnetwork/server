@@ -39,6 +39,9 @@ package controller
 //     keep Pro. The end records the revocation, which a later
 //     REFUND_REVERSED reads to give the window back.
 //
+// A Team's included seats and the compute tiers are products of their own,
+// which this leg alone repairs (payment_reconcile_apple_products.go).
+//
 // A notification carries the transaction as it was when the App Store signed
 // it, and a refund, a revocation or an upgrade can come later. So before the
 // leg credits or records a transaction it reads the transaction's current
@@ -326,6 +329,15 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 		return true
 	}
 	transactionId, _ := appleControllerStringClaim(claims, "transactionId")
+	seenIds := seenTransactionIds
+	if refund {
+		seenIds = seenRefundIds
+	}
+	if ours, more := self.reconcileAppleHistoryProduct(claims, transactionId, refund, seenIds); ours {
+		// a Team's seats and a compute tier, which are no Pro
+		// (payment_reconcile_apple_products.go)
+		return more
+	}
 	if refund {
 		return self.reconcileAppleHistoryRefund(claims, transactionId, seenRefundIds)
 	}
