@@ -1998,9 +1998,9 @@ func sidecarMg7Migrations() []any {
 	)
 }
 
-// MG7's §15 part: mail_network, mail_host_key, mail_direct_mx and the hourly
-// partitioned mail_connection_record (MAIL-M7-21), §15.15's four tables
-// exactly. Every column is one of §2.8's mx-2 or mx-3 (I-18); states and
+// MG7's §15 part: mail_network, mail_network_off, mail_host_key, mail_direct_mx
+// and the hourly partitioned mail_connection_record (MAIL-M7-21), §15.15's five
+// tables exactly. Every column is one of §2.8's mx-2 or mx-3 (I-18); states and
 // results are varchar, never ENUM. No column holds a sender's address, a
 // burner label or any per-network mail address (owner decisions 32, 34); the
 // one address here is a Team's own direct-MX receiver, which mx-3 names and
@@ -2015,6 +2015,21 @@ func sidecarMg7MailMigrations() []any {
 			CREATE TABLE mail_network (
 				network_id uuid NOT NULL,
 				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (network_id)
+			)
+		`),
+
+		// networks whose mail an Owner or Admin turned off for everybody
+		// (mx-3; owner decision 1257): who and when, so that only an Owner's or
+		// Admin's own act turns it on again. A network has this row or
+		// mail_network's, never both. It goes when mail is turned on again or
+		// the network is deleted; who goes with that person's account.
+		newSqlMigration(`
+			CREATE TABLE mail_network_off (
+				network_id uuid NOT NULL,
+				user_id uuid NULL,
+				off_time timestamp NOT NULL,
 
 				PRIMARY KEY (network_id)
 			)

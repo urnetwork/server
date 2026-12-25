@@ -2,12 +2,13 @@
 
 package model
 
-// POST /mail/disable's write (mail_route_model.go's DisableMail; owner decision 1166) on a private database and Redis:
-// off takes the network's mail_network row, its MX, its routes and its direct MX in one transaction, and on again
-// brings the same receiver, its TLSA and the sender's selector back with no device doing anything; only a person who is
-// the owner or a Team admin may; a repeat of a one-command token never turns off mail turned on since; a suspended zone
-// refuses it whole; and however an enable, a disable and a direct MX's naming interleave, the row, the zone and the
-// routes agree.
+// POST /mail/disable's and POST /mail/enable-again's writes (mail_route_model.go's DisableMail and EnableMailAgain;
+// owner decisions 1166, 1257) on a private database and Redis: off takes the network's mail_network row, its MX, its
+// routes and its direct MX in one transaction and is remembered, so no device turns mail on; on again brings the same
+// receiver, its TLSA and the sender's selector back with no device doing anything; only a person who is the owner or a
+// Team admin may do either; a repeat of a one-command token never undoes what was done since; a suspended zone refuses
+// it whole; and however an enable, a disable, an enable again and a direct MX's naming interleave, the row, the zone
+// and the routes agree.
 
 import (
 	"context"
@@ -69,6 +70,37 @@ func testMailIsOn(t testing.TB, ctx context.Context, root string, networkId serv
 	return false
 }
 
+// Mail is off by an Owner's or Admin's act: a device's POST /mail/enable is refused with its code and changes nothing,
+// and the status says since when.
+func requireMailStaysOff(t testing.TB, ctx context.Context, root string, networkId server.Id, apex string) {
+	t.Helper()
+	serial := testDnsRootSerial(t, ctx, root)
+	mailNetwork, err := EnableMail(ctx, networkId, root)
+	if mailNetwork != nil || !errors.Is(err, ErrMailTurnedOff) {
+		t.Fatalf("a device turned on mail that an Owner or Admin turned off: %+v, %v", mailNetwork, err)
+	}
+	if testMailIsOn(t, ctx, root, networkId, apex) || testDnsRootSerial(t, ctx, root) != serial {
+		t.Fatal("a refused enable changed something")
+	}
+	if status, err := GetMailStatus(ctx, networkId); err != nil || status.Enabled || status.TurnedOffTime == 0 {
+		t.Fatalf("status with mail turned off: %+v, %v", status, err)
+	}
+}
+
+// The network's remembered off, its person nil where nobody stands in it; false for none.
+func testMailOffRow(ctx context.Context, networkId server.Id) (userId *server.Id, found bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT user_id FROM mail_network_off WHERE network_id = $1`, networkId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&userId))
+				found = true
+			}
+		})
+	})
+	return
+}
+
 func TestMailDisableAndOnAgainReceivesAsBefore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -80,6 +112,9 @@ func TestMailDisableAndOnAgainReceivesAsBefore(t *testing.T) {
 		// never on: nothing to turn off, and nothing recorded
 		if disabled, err := DisableMail(owner, root); err != nil || disabled {
 			t.Fatalf("mail that was never on: %t, %v", disabled, err)
+		}
+		if _, found := testMailOffRow(ctx, networkId); found {
+			t.Fatal("mail that was never on is remembered as turned off")
 		}
 		if _, err := EnableMail(ctx, networkId, root); err != nil {
 			t.Fatal(err)
@@ -126,8 +161,9 @@ func TestMailDisableAndOnAgainReceivesAsBefore(t *testing.T) {
 		if !deviceRecordsStand() {
 			t.Error("a device's own key left dns with mail off")
 		}
-		if status, err := GetMailStatus(ctx, networkId); err != nil || status.Enabled {
-			t.Fatalf("status with mail off: %+v, %v", status, err)
+		requireMailStaysOff(t, ctx, root, networkId, apex)
+		if userId, found := testMailOffRow(ctx, networkId); !found || userId == nil || *userId != owner.ByJwt.UserId {
+			t.Fatalf("who turned mail off: %v, %t", userId, found)
 		}
 		if facts, err := GetSmtpGateFacts(ctx, networkId, root); err != nil || !facts.MailEnableTime.IsZero() {
 			t.Fatalf("the send gate still counts mail as on: %+v, %v", facts, err)
@@ -146,7 +182,8 @@ func TestMailDisableAndOnAgainReceivesAsBefore(t *testing.T) {
 		}
 
 		// on again: the same receiver, with no call of its own
-		if _, err := EnableMail(ctx, networkId, root); err != nil {
+		enabled, err := EnableMailAgain(owner, root)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !receives() || !deviceRecordsStand() {
@@ -154,6 +191,26 @@ func TestMailDisableAndOnAgainReceivesAsBefore(t *testing.T) {
 		}
 		if again := GetMailNetwork(ctx, networkId); !first.CreateTime.Before(again.CreateTime) {
 			t.Error("the 24 hours before sending don't start again")
+		} else if !enabled.CreateTime.Equal(again.CreateTime) {
+			t.Errorf("on again since %v, answered %v", again.CreateTime, enabled.CreateTime)
+		}
+		if _, found := testMailOffRow(ctx, networkId); found {
+			t.Error("the off outlives the act that took it back")
+		}
+		if status, err := GetMailStatus(ctx, networkId); err != nil || !status.Enabled || status.TurnedOffTime != 0 {
+			t.Errorf("status with mail on again: %+v, %v", status, err)
+		}
+		// a device's own enable finds mail on, as before the off, and neither it nor a second act restarts the 24 hours
+		for _, enable := range []func() (*MailNetwork, error){
+			func() (*MailNetwork, error) { return EnableMail(ctx, networkId, root) },
+			func() (*MailNetwork, error) { return EnableMailAgain(owner, root) },
+		} {
+			if mailNetwork, err := enable(); err != nil || !mailNetwork.CreateTime.Equal(enabled.CreateTime) {
+				t.Errorf("enable once mail is on: %+v, %v", mailNetwork, err)
+			}
+		}
+		if count := testAdminEventCount(ctx, networkId, AdminEventActionMailEnable); count != 1 {
+			t.Errorf("%d admin events for mail on again", count)
 		}
 	})
 }
@@ -216,7 +273,7 @@ func TestMailDisablePublishesTheRowsOfANetworkWithoutMail(t *testing.T) {
 		if off := testDnsSnapshotRows(t, ctx, world.root); !reflect.DeepEqual(off, never) {
 			t.Errorf("off holds other rows than a network that never turned mail on:\n%v\nwant\n%v", testMailRowLines(off), testMailRowLines(never))
 		}
-		if _, err := EnableMail(ctx, world.networkId, world.root); err != nil {
+		if _, err := EnableMailAgain(owner, world.root); err != nil {
 			t.Fatal(err)
 		}
 		if again := testDnsSnapshotRows(t, ctx, world.root); !reflect.DeepEqual(again, on) {
@@ -229,7 +286,8 @@ func testMailRowLines(rows map[dnsservice.DnsRecordKey]dnsservice.DnsRecordSet) 
 	return strings.Join(dnsSystemRecordLines(slices.Collect(maps.Values(rows))), "\n")
 }
 
-// Only a person: the owner of a personal network, or a Team's Owner or Admin. Every refused caller changes nothing.
+// Only a person, for off and for on again: the owner of a personal network, or a Team's Owner or Admin. Every refused
+// caller changes nothing.
 func TestMailDisableIsAnAdminsOwnAct(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -279,7 +337,7 @@ func TestMailDisableIsAnAdminsOwnAct(t *testing.T) {
 			"an admin command without the all scope": testAdminCommandSession(t, ctx, admin(), []string{ApiKeyScopeAuthKeys}, server.NewId().String()),
 		}
 		for name, clientSession := range refused {
-			if disabled, err := DisableMail(clientSession, root); disabled || !errors.Is(err, ErrMailDisableRefused) {
+			if disabled, err := DisableMail(clientSession, root); disabled || !errors.Is(err, ErrMailAdminRefused) {
 				t.Errorf("%s: %t, %v", name, disabled, err)
 			}
 		}
@@ -292,11 +350,60 @@ func TestMailDisableIsAnAdminsOwnAct(t *testing.T) {
 		if disabled, err := DisableMail(admin(), root); err != nil || !disabled || testMailIsOn(t, ctx, root, teamId, teamApex) {
 			t.Errorf("a team admin: %t, %v", disabled, err)
 		}
+		for name, clientSession := range refused {
+			if mailNetwork, err := EnableMailAgain(clientSession, root); mailNetwork != nil || !errors.Is(err, ErrMailAdminRefused) {
+				t.Errorf("on again by %s: %+v, %v", name, mailNetwork, err)
+			}
+		}
+		requireMailStaysOff(t, ctx, root, personalId, personalApex)
+		requireMailStaysOff(t, ctx, root, teamId, teamApex)
+		if _, err := EnableMailAgain(owner(), root); err != nil || !testMailIsOn(t, ctx, root, personalId, personalApex) {
+			t.Errorf("on again by the owner: %v", err)
+		}
+		if _, err := EnableMailAgain(admin(), root); err != nil || !testMailIsOn(t, ctx, root, teamId, teamApex) {
+			t.Errorf("on again by a team admin: %v", err)
+		}
+	})
+}
+
+// A Team's off outlives the account of the Admin who turned mail off, by nobody then: no device turns mail on, and
+// another Admin does.
+func TestMailTurnedOffOutlivesThePersonWhoDidIt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		teamId, _ := newTestSignInTeam(t, ctx, false)
+		label, err := EnsureNetworkLabel(ctx, teamId, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apex := label + "." + root
+		if _, err := EnableMail(ctx, teamId, root); err != nil {
+			t.Fatal(err)
+		}
+		leaving := newTestTeamMemberSession(t, ctx, teamId, NetworkMemberRoleAdmin, false)
+		staying := newTestTeamMemberSession(t, ctx, teamId, NetworkMemberRoleAdmin, false)
+		if disabled, err := DisableMail(leaving, root); err != nil || !disabled {
+			t.Fatalf("disable: %t, %v", disabled, err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			removeAccountUserInTx(ctx, tx, server.Id{}, leaving.ByJwt.UserId, nil)
+		})
+		if userId, found := testMailOffRow(ctx, teamId); !found || userId != nil {
+			t.Fatalf("after the account went: %v, %t", userId, found)
+		}
+		requireMailStaysOff(t, ctx, root, teamId, apex)
+		if _, err := EnableMailAgain(leaving, root); !errors.Is(err, ErrMailAdminRefused) {
+			t.Fatalf("the person who left: %v", err)
+		}
+		if _, err := EnableMailAgain(staying, root); err != nil || !testMailIsOn(t, ctx, root, teamId, apex) {
+			t.Fatalf("another admin: %v", err)
+		}
 	})
 }
 
 // A one-command token's repeat, whose first answer was lost, answers that first use and leaves mail that was turned on
-// since as it is; the next command turns it off.
+// or off since as it is; the next command changes it.
 func TestMailDisableRepeatedCommandLeavesMailTurnedOnSince(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -318,8 +425,13 @@ func TestMailDisableRepeatedCommandLeavesMailTurnedOnSince(t *testing.T) {
 		if disabled, err := disable(jti); err != nil || !disabled || testMailIsOn(t, ctx, root, teamId, apex) {
 			t.Fatalf("the command: %t, %v", disabled, err)
 		}
-		if _, err := EnableMail(ctx, teamId, root); err != nil {
-			t.Fatal(err)
+		enableJti := server.NewId().String()
+		enable := func(jti string) (*MailNetwork, error) {
+			return EnableMailAgain(testAdminCommandSession(t, ctx, admin, []string{ApiKeyScopeAll}, jti), root)
+		}
+		enabled, err := enable(enableJti)
+		if err != nil || !testMailIsOn(t, ctx, root, teamId, apex) {
+			t.Fatalf("on again: %v", err)
 		}
 		if disabled, err := disable(jti); err != nil || !disabled {
 			t.Fatalf("the repeat: %t, %v", disabled, err)
@@ -329,6 +441,13 @@ func TestMailDisableRepeatedCommandLeavesMailTurnedOnSince(t *testing.T) {
 		}
 		if disabled, err := disable(server.NewId().String()); err != nil || !disabled || testMailIsOn(t, ctx, root, teamId, apex) {
 			t.Fatalf("the next command: %t, %v", disabled, err)
+		}
+		if again, err := enable(enableJti); err != nil || !again.CreateTime.Equal(enabled.CreateTime) {
+			t.Fatalf("the repeat of on again: %+v, %v", again, err)
+		}
+		requireMailStaysOff(t, ctx, root, teamId, apex)
+		if _, err := enable(server.NewId().String()); err != nil || !testMailIsOn(t, ctx, root, teamId, apex) {
+			t.Fatalf("the next command to turn it on: %v", err)
 		}
 	})
 }
@@ -359,7 +478,7 @@ func TestMailDisableIsWholeOrNothing(t *testing.T) {
 		pass := testMailRoutePass(t, ctx, root, nil)
 		err := dnsCatchRefusal(func() {
 			server.Tx(ctx, func(tx server.PgTx) {
-				if disabled, err := disableMailInTx(ctx, tx, networkId, root); err != nil || !disabled {
+				if disabled, err := disableMailInTx(ctx, tx, networkId, owner.ByJwt.UserId, root); err != nil || !disabled {
 					panic(dnsWriteRefusal{err: errors.Join(errors.New("not turned off"), err)})
 				}
 			}, server.TxReadCommitted)
@@ -374,6 +493,17 @@ func TestMailDisableIsWholeOrNothing(t *testing.T) {
 		if testMailIsOn(t, ctx, root, networkId, apex) {
 			t.Fatal("the pass left the network on")
 		}
+		// on again is as whole
+		if err := SuspendZone(ctx, networkId, "review", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnableMailAgain(owner, root); !errors.Is(err, ErrDnsZoneSuspended) {
+			t.Fatalf("on again in a suspended zone: %v", err)
+		}
+		if err := Restore(ctx, networkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		requireMailStaysOff(t, ctx, root, networkId, apex)
 	})
 }
 
@@ -393,13 +523,14 @@ func TestMailDisableTakesTheDirectMx(t *testing.T) {
 		if rows := testDirectMxRows(t, ctx, world.testDnsRecordsWorld); !strings.Contains(rows[dns.TypeA], testDirectMxFirst.String()) {
 			t.Fatalf("mx before: %v", rows)
 		}
-		if disabled, err := DisableMail(testMailOwnerSession(t, ctx, world.networkId), world.root); err != nil || !disabled {
+		owner := testMailOwnerSession(t, ctx, world.networkId)
+		if disabled, err := DisableMail(owner, world.root); err != nil || !disabled {
 			t.Fatalf("disable: %t, %v", disabled, err)
 		}
 		if rows := ListMailDirectMx(ctx, world.networkId); len(rows) != 0 {
 			t.Fatalf("direct MX with mail off: %+v", rows)
 		}
-		if _, err := EnableMail(ctx, world.networkId, world.root); err != nil {
+		if _, err := EnableMailAgain(owner, world.root); err != nil {
 			t.Fatal(err)
 		}
 		if rows := testDirectMxRows(t, ctx, world.testDnsRecordsWorld); rows[dns.TypeA] != routers[dns.TypeA] || rows[dns.TypeAAAA] != routers[dns.TypeAAAA] {
@@ -411,8 +542,8 @@ func TestMailDisableTakesTheDirectMx(t *testing.T) {
 	})
 }
 
-// Enables, disables and a direct MX's namings at once: whatever comes last, the row, the zone and the direct MX agree,
-// and no direct MX outlives the mail it was named for.
+// Enables, disables, enables again and a direct MX's namings at once: whatever comes last, the row, the zone and the
+// direct MX agree, no direct MX outlives the mail it was named for, and mail is on or remembered as turned off.
 func TestMailDisableRacesAnEnableAndADirectMx(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -420,7 +551,7 @@ func TestMailDisableRacesAnEnableAndADirectMx(t *testing.T) {
 		defer Testing_SetDnsUserRoot(world.root)()
 		owner := testMailOwnerSession(t, ctx, world.networkId)
 		for round := range 5 {
-			errs := make(chan error, 12)
+			errs := make(chan error, 16)
 			var calls sync.WaitGroup
 			call := func(run func() error) {
 				calls.Add(1)
@@ -435,6 +566,13 @@ func TestMailDisableRacesAnEnableAndADirectMx(t *testing.T) {
 			for range 2 {
 				call(func() error {
 					_, err := EnableMail(ctx, world.networkId, world.root)
+					if errors.Is(err, ErrMailTurnedOff) {
+						return nil
+					}
+					return err
+				})
+				call(func() error {
+					_, err := EnableMailAgain(owner, world.root)
 					return err
 				})
 				call(func() error {
@@ -459,10 +597,14 @@ func TestMailDisableRacesAnEnableAndADirectMx(t *testing.T) {
 			if _, err := ProjectMailRoutes(ctx, world.networkId, world.root); err != nil {
 				t.Fatal(err)
 			}
-			if !testMailIsOn(t, ctx, world.root, world.networkId, world.apex) && len(ListMailDirectMx(ctx, world.networkId)) != 0 {
+			on := testMailIsOn(t, ctx, world.root, world.networkId, world.apex)
+			if !on && len(ListMailDirectMx(ctx, world.networkId)) != 0 {
 				t.Fatalf("round %d: a direct MX stands with mail off", round)
 			}
-			if _, err := EnableMail(ctx, world.networkId, world.root); err != nil {
+			if _, off := testMailOffRow(ctx, world.networkId); off == on {
+				t.Fatalf("round %d: mail on %t, remembered as turned off %t", round, on, off)
+			}
+			if _, err := EnableMailAgain(owner, world.root); err != nil {
 				t.Fatal(err)
 			}
 		}

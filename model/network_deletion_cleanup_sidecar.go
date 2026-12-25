@@ -90,6 +90,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_audit_webhook", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_subscription", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
+	{table: "mail_network_off", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},

@@ -269,6 +269,10 @@ func removeAccountUserInTx(ctx context.Context, tx server.PgTx, networkId server
 		batch.Queue(`DELETE FROM network_user_auth_password WHERE user_id = $1`, userId)
 		batch.Queue(`DELETE FROM network_user_auth_sso WHERE user_id = $1`, userId)
 		batch.Queue(`DELETE FROM network_user_auth_seedphrase WHERE user_id = $1`, userId)
+		if server.SidecarMg7Linked() {
+			// a Team's mail that this person turned off stays off, by nobody
+			batch.Queue(`UPDATE mail_network_off SET user_id = NULL WHERE user_id = $1`, userId)
+		}
 	})
 	removeNetworkMembershipsOfUserInTx(ctx, tx, userId)
 	return auths
