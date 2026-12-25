@@ -48,7 +48,30 @@ func TestWakeKeepScriptKeepsItsConsumersAloneOnTheTestStore(t *testing.T) {
 			return len(entries)
 		}
 		const idle = 2 * time.Second
-		time.Sleep(idle)
+		// how long the entry idles by the node's own count, asked again until it is least
+		idles := func(consumer string, least time.Duration) time.Duration {
+			bound := time.After(time.Minute)
+			for {
+				var rows []redis.XPendingExt
+				server.Redis(ctx, func(client server.RedisClient) {
+					var err error
+					rows, err = client.XPendingExt(ctx, &redis.XPendingExtArgs{Stream: key, Group: group, Start: "-", End: "+", Count: 16}).Result()
+					server.Raise(err)
+				})
+				if len(rows) != 1 || rows[0].Consumer != consumer {
+					tb.Fatalf("pending %+v", rows)
+				}
+				if least <= rows[0].Idle {
+					return rows[0].Idle
+				}
+				select {
+				case <-time.After(least - rows[0].Idle):
+				case <-bound:
+					tb.Fatalf("the entry idles for %v alone", rows[0].Idle)
+				}
+			}
+		}
+		idles("one", idle)
 		if kept := keep("two", entryId); kept != 0 {
 			tb.Errorf("two kept %d of one's", kept)
 		}
@@ -57,17 +80,10 @@ func TestWakeKeepScriptKeepsItsConsumersAloneOnTheTestStore(t *testing.T) {
 			tb.Errorf("one kept %d of its entries", kept)
 		}
 		kept := time.Now()
-		var rows []redis.XPendingExt
-		server.Redis(ctx, func(client server.RedisClient) {
-			var err error
-			rows, err = client.XPendingExt(ctx, &redis.XPendingExtArgs{Stream: key, Group: group, Start: "-", End: "+", Count: 16}).Result()
-			server.Raise(err)
-		})
-		// the node's own count, whatever this host took to ask
-		if since := time.Since(kept); len(rows) != 1 || rows[0].Consumer != "one" || since+idle/2 < rows[0].Idle {
-			tb.Errorf("%v after its keep the entry is %+v", since, rows)
+		if idled, since := idles("one", 0), time.Since(kept); since+idle/2 < idled {
+			tb.Errorf("%v after its keep the entry idles for %v", since, idled)
 		}
-		time.Sleep(idle)
+		idles("one", idle)
 		if claimed := claim(idle / 2); claimed != 1 {
 			tb.Errorf("an entry that idled wasn't claimed")
 		}
