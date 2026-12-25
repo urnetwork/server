@@ -394,10 +394,14 @@ func TestDecideAbuseAppealGrantTakesAnEndedActionOffTheLadder(t *testing.T) {
 			}
 			requireLadder := func(what string, want AbuseReviewState) {
 				t.Helper()
+				reads := []AbuseReviewState{}
 				for _, action := range GetNetworkAbuseHistory(ctx, networkId) {
-					if action.Kind == AbuseActionKindHostKill && action.ReviewState != want {
-						t.Fatalf("ended first %t, %s: the ladder reads the kill as %s, want %s", endedFirst, what, action.ReviewState, want)
+					if action.Kind == AbuseActionKindHostKill {
+						reads = append(reads, action.ReviewState)
 					}
+				}
+				if !slices.Equal(reads, []AbuseReviewState{want}) {
+					t.Fatalf("ended first %t, %s: the ladder reads the kill as %v, want %s", endedFirst, what, reads, want)
 				}
 			}
 			appeal, _, err := CreateAbuseAppeal(ctx, networkId, server.NewId(), &AbuseAppealArgs{CaseId: caseId, Reason: "the work is ours"}, now.Add(-5*time.Hour), DefaultAbuseCustomerSettings())
