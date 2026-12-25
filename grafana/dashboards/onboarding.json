@@ -1135,7 +1135,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 64
       },
@@ -1188,8 +1188,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
         "y": 64
       },
       "fieldConfig": {
@@ -1237,6 +1237,59 @@
           "expr": "sum(increase(urnetwork_brevo_webhook_requests_total{env=\"$env\",result!=\"accepted\"}[1h]))",
           "refId": "B",
           "legendFormat": "refused"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "addresses Brevo takes no contact for / h",
+      "description": "Add-contact calls Brevo refused because of the address (400 invalid_parameter), by the service that sent them. The hourly pass of the initial product-updates sync asks once for each such address, so an even line is about their number. They stay pending, and everybody else's address goes on. If most new addresses are refused, the sync's task fails: look at the key, the account and the contacts API.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service) (increase(urnetwork_brevo_refused_contacts_total{env=\"$env\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{service}}"
         }
       ]
     },
@@ -2455,6 +2508,125 @@
           "expr": "sum by (platform) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}[6h]) and urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"} offset 6h) or urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}) / sum by (platform) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"}[6h]) and urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"} offset 6h) or urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"})",
           "refId": "A",
           "legendFormat": "{{platform}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "unsubscribes kept by Brevo (daily pass)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 169
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 104,
+      "type": "stat",
+      "title": "last whole pass, age",
+      "description": "A pass runs daily at 01:30 UTC and half an hour after a taskworker starts. A pass that cannot read everything from Brevo fails, counts nothing here and is run again.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 170
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 129600
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - (max(urnetwork_brevo_unsubscribe_sync_timestamp_seconds{env=\"$env\",service=\"taskworker\"}) > 0)",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "type": "bargauge",
+      "title": "what the last whole pass counted",
+      "description": "blocked and blacklisted: the contacts Brevo keeps from single emails and from newsletters. The others are networks of those addresses with product updates on, by how the setting compares with the unsubscribe: applies (turned on before it), turned_on_again (turned on after it), newer_network (made after it), unclear (nothing says which came first), and unexplained contacts, for which Brevo names no unsubscribe.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 6,
+        "y": 170
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (count) (urnetwork_brevo_unsubscribe_sync_count{env=\"$env\",service=\"taskworker\"} and on(env,service,block,host,instance) topk(1, urnetwork_brevo_unsubscribe_sync_timestamp_seconds{env=\"$env\",service=\"taskworker\"}))",
+          "instant": true,
+          "range": false,
+          "refId": "A",
+          "legendFormat": "{{count}}"
         }
       ]
     }

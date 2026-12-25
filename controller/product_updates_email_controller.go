@@ -230,42 +230,35 @@ func AccountPreferencesSetBySettings(
 	if preferencesSet.ProductUpdates && preferencesSet.ProductUpdatesEmail != "" {
 		if model.NetworkHasEmailLogin(ctx, networkId) {
 			// product updates go to the login: the plain tick
-			plain := &model.AccountPreferencesSetArgs{ProductUpdates: true}
-			r, err := setPlainProductUpdates(plain, clientSession, now)
-			if err == nil {
-				r.Error = &model.AccountPreferencesSetError{Code: productUpdatesEmailErrorEmailLogin}
-			}
-			return r, err
+			result := setPlainProductUpdates(true, clientSession, now)
+			result.Error = &model.AccountPreferencesSetError{Code: productUpdatesEmailErrorEmailLogin}
+			return result, nil
 		}
 		return setProductUpdatesEmail(preferencesSet, clientSession, settings, now)
 	}
-	return setPlainProductUpdates(preferencesSet, clientSession, now)
+	return setPlainProductUpdates(preferencesSet.ProductUpdates, clientSession, now), nil
 }
 
 // setPlainProductUpdates is the tick without an address. Turning it off also
 // ends the network's address on file, which the product-updates sync then
-// takes off Brevo's list.
-func setPlainProductUpdates(
-	preferencesSet *model.AccountPreferencesSetArgs,
-	clientSession *session.ClientSession,
-	now time.Time,
-) (*model.AccountPreferencesSetResult, error) {
+// takes off Brevo's list. The tick, its source and its time change in one
+// transaction, so a tick never carries an earlier choice's time. A network's
+// changes take turns (model.LockNetworkProductUpdatesEmailInTx).
+func setPlainProductUpdates(productUpdates bool, clientSession *session.ClientSession, now time.Time) *model.AccountPreferencesSetResult {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	r, err := AccountPreferencesSet(&model.AccountPreferencesSetArgs{ProductUpdates: preferencesSet.ProductUpdates}, clientSession)
-	if err != nil {
-		return r, err
-	}
-	model.SetNetworkProductUpdatesSource(ctx, networkId, onboarding.ConsentSourceSettings, now)
-	if !preferencesSet.ProductUpdates {
-		server.Tx(ctx, func(tx server.PgTx) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		model.LockNetworkProductUpdatesEmailInTx(tx, ctx, networkId)
+		model.AccountPreferencesSetInTx(tx, ctx, networkId, productUpdates)
+		model.SetNetworkProductUpdatesSourceInTx(tx, ctx, networkId, onboarding.ConsentSourceSettings, now)
+		if !productUpdates {
 			if ended := model.EndLiveProductUpdatesEmailInTx(tx, ctx, networkId, model.ProductUpdatesEmailEndSettings, now); ended != nil && ended.ConfirmTime != nil {
 				scheduleRemoveProductUpdatesEmailFromListsInTx(tx, clientSession, ended.Email)
 			}
-		})
-	}
-	r.Preferences = accountPreferences(clientSession)
-	return r, nil
+		}
+		ScheduleSyncProductUpdatesForUser(clientSession, clientSession.ByJwt.UserId, tx)
+	}, server.TxReadCommitted)
+	return &model.AccountPreferencesSetResult{Preferences: accountPreferences(clientSession)}
 }
 
 // setProductUpdatesEmail turns the tick on with an address for a network
