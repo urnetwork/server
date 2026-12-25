@@ -119,8 +119,9 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 			t.Fatalf("unexpected membership wire envelope: %v", err)
 		}
 		for _, membership := range wire["networks"] {
-			if len(membership) != 4 || membership["network_id"] == nil || membership["network_name"] == nil || membership["role"] == nil || membership["tier"] == nil {
-				t.Fatal("the membership response did not carry exactly the four account fields")
+			if len(membership) != 5 || membership["network_id"] == nil || membership["network_name"] == nil || membership["role"] == nil ||
+				membership["rights"] == nil || membership["tier"] == nil {
+				t.Fatal("the membership response did not carry exactly the five account fields")
 			}
 		}
 	})
