@@ -65,7 +65,7 @@ func (self *parStockRun) report(t testing.TB) {
 		wantCuts = 1
 	}
 	if !self.completed || self.reached != self.checkpoints || self.cuts != wantCuts {
-		t.Fatalf("%s completed=%t, reached %d checkpoints and verified %d EVS cuts, want %d and %d",
+		t.Fatalf("%s completed=%t, reached %d checkpoints and met %d faults, want %d and %d",
 			self.caseName, self.completed, self.reached, self.cuts, self.checkpoints, wantCuts)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
