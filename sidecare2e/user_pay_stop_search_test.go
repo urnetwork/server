@@ -115,7 +115,12 @@ func TestE2eUserPay7Search(t *testing.T) {
 		}
 		world.awaitBroker(ctx)
 		world.awaitCaller(ctx, caller.device)
+		// the broker refused a search already, so the device asks it before another query leaves
+		asked := len(payer.parallel.Requests())
 		requirePaused("after the signer and the broker restarted", incident, 2)
+		if reached := len(payer.parallel.Requests()); reached != asked {
+			t.Fatalf("a search under the stop sent the gateway %d requests, want none", reached-asked)
+		}
 		requireWallet(2)
 
 		clearUserPayIncident(ctx, t, stop, incident)
@@ -530,9 +535,14 @@ func (userPay7Pricing) Price(context.Context, string, string) (*sidecar.WebSearc
 // The price never changes.
 func (userPay7Pricing) RefreshCatalog(context.Context) error { return nil }
 
-// The broker's two search routes with the device's own credentials.
+// The broker's search routes with the device's own credentials.
 type userPay7SearchBroker struct {
 	client *sidecar.ComputeServiceClient
+}
+
+// Asks whether a search may run, before its query leaves.
+func (self userPay7SearchBroker) CheckAdmission(ctx context.Context) error {
+	return self.client.Get(ctx, "/v1/search/admission", nil, 0)
 }
 
 // Asks the broker as a device does.

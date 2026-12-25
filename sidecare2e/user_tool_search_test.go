@@ -226,7 +226,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		}
 
 		// The app's first search shows her the disclosure and waits for her. The
-		// clause is still not accepted, so the broker pays for nothing.
+		// clause is still not accepted, so her search stays on the desk.
 		agent := desk.newAgent(ctx, "lantern-reader", sidecar.WebSearchToolName)
 		runId := agent.Run().Id()
 		prompt := "When are the harbor lanterns lit?"
@@ -259,8 +259,11 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeSearchOff) || len(parallel.Settlements()) != 0 {
 			t.Fatalf("a search ran before the clause was accepted: %s", told)
 		}
-		if exchanges := search.wire.authorizations(); len(exchanges) != 1 || !bytes.Contains(exchanges[0].answer, []byte(computeservice.ComputeSearchOffReasonClause)) {
+		if exchanges := search.wire.admissions(); len(exchanges) != 1 || !bytes.Contains(exchanges[0].answer, []byte(computeservice.ComputeSearchOffReasonClause)) {
 			t.Fatalf("the broker did not name the clause in %d answers", len(exchanges))
+		}
+		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
+			t.Fatal("the query left before the clause was accepted")
 		}
 
 		// Dana reads the clause in her terminal and accepts it for the network.
@@ -375,9 +378,13 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			!bytes.Equal(flags[0].Payee, search.listed[:]) || flags[0].SidecarId != computer.Sidecar().Identity().SidecarId {
 			t.Fatalf("the refused payee left the records %+v, %v", flags, err)
 		}
+		reached = len(parallel.Requests())
 		userTool1RefusedTerminal(ctx, t, desk, sidecar.WebSearchCodeSearchOff)
-		if exchanges := search.wire.authorizations(); !bytes.Contains(exchanges[len(exchanges)-1].answer, []byte(computeservice.ComputeSearchOffReasonReview)) {
+		if exchanges := search.wire.admissions(); !bytes.Contains(exchanges[len(exchanges)-1].answer, []byte(computeservice.ComputeSearchOffReasonReview)) {
 			t.Fatal("the suspended network was not told of its review")
+		}
+		if len(parallel.Requests()) != reached {
+			t.Fatal("a suspended network's query left the desk")
 		}
 		if len(parallel.Settlements()) != settledBefore {
 			t.Fatal("a payment settled for a listed payee or a suspended network")
