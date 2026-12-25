@@ -1057,12 +1057,15 @@ func (self *userEncPhone) awaitLongTurn(ctx context.Context, t testing.TB, agent
 	turn, from := &userToolTurn{calls: map[string]*userToolCall{}}, self.read[agentId]
 	var read []*sidecar.HarnessEvent
 	awaitPassiveVaultWithinT3(t, ctx, limit, "the turn of the enclave's agent", func(step context.Context) (bool, error) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.broken != nil {
-			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", self.broken, self.modelFaults())
+		events, broken := func() ([]*sidecar.HarnessEvent, error) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return slices.Clone(self.events), self.broken
+		}()
+		if broken != nil {
+			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", broken, self.modelFaults())
 		}
-		read = slices.DeleteFunc(slices.Clone(self.events), func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
+		read = slices.DeleteFunc(events, func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
 		return slices.ContainsFunc(read, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled }), step.Err()
 	})
 	for _, event := range read {

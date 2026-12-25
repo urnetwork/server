@@ -51,14 +51,19 @@ func newDue13Meter() *due13Meter { return &due13Meter{busy: make(chan struct{})}
 
 // See sidecar.HarnessHostMeterForTest.
 func (self *due13Meter) Measure(ctx context.Context, sample *sidecar.HarnessHostSample) error {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
+	searching := func() func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.searching
+	}()
 	sample.Model, sample.Physical, sample.Logical = "due13", 8, 8
 	sample.Total, sample.Available = 64<<30, 48<<30
 	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 900 << 30, BytesPerSecond: 1 << 30}}
 	sample.Battery, sample.Thermal, sample.Load = 1, "nominal", 0
-	if self.searching != nil && self.searching() {
+	if searching != nil && searching() {
 		sample.Load = 1
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
 		close(self.busy)
 		self.busy = make(chan struct{})
 	}
