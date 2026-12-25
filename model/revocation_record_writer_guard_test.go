@@ -57,7 +57,7 @@ var revokingStatementOwners = map[string]struct {
 	// (TestHostedProxyReapDeleteEndsNoLiveCredential)
 	"model/network_client_hosted_proxy_reap.go:removeHostedProxyClientsSql": {reason: "deletes only rows already inactive (NOT locked.active), deactivated before the reap horizon"},
 	"model/prober_shard_model.go:reapProberShard":                           {hooks: []string{"RetireNetworkRecords"}},
-	"model/account_model.go:RemoveNetworkWithRemovals":                      {hooks: []string{"RetireNetworkRecords"}},
+	"model/account_model.go:removeNetworkWithAuthority":                     {hooks: []string{"RetireNetworkRecords"}},
 	"model/lag_guest_model.go:removeExpiredLagGuest":                        {hooks: []string{"RetireNetworkRecords"}},
 	"model/auth_model.go:AuthPasswordSet":                                   {hooks: []string{"RotateCredentialRecordsInTx"}},
 	// bringyourctl network sign-out-all runs the password reset's rotation
