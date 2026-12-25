@@ -686,6 +686,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		studio.cloneDir = filepath.Join(filepath.Dir(studio.cloneDir), name)
 		studio.run("clone", "--quiet", remote, studio.cloneDir)
 		studio.mount(repoId, "Dana")
+		// a fixed seed: the same bytes on every run, which no compression makes smaller
 		data := make([]byte, size)
 		rand.NewChaCha8([32]byte{23}).Read(data)
 		readme := private("DUE-23 " + name)

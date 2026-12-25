@@ -159,7 +159,7 @@ func (self *userHome5Journey) awaitReached(ctx context.Context, t testing.TB, wh
 	})
 }
 
-// Bytes no other content of the case holds.
+// Bytes no other content of the case holds, made from the name and the run's seed, so that a run can be made again.
 func userHome5Content(seed uint64, name string) []byte {
 	content := make([]byte, userHome5FileByteCount)
 	random := rand.NewChaCha8([32]byte([]byte(name + strings.Repeat(" ", 32))[:32]))
