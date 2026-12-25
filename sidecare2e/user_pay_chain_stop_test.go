@@ -89,6 +89,7 @@ type userPayOperatorKeys struct {
 	mldsa *mldsa.PrivateKey
 }
 
+// Makes each named operator an SSH key and an ML-DSA key of their own.
 func newUserPayOperators(t testing.TB, names ...string) *userPayOperators {
 	t.Helper()
 	self := &userPayOperators{t: t, names: names, keys: map[string]*userPayOperatorKeys{}}

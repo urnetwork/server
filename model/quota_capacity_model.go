@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 
@@ -78,6 +79,14 @@ const quotaLogLocalLimitKey = "log_local"
 // `log_local`, 1 where a paid network's log is its own devices' (D-TEAM-38) and absent otherwise, is no limit but the
 // same kind of signal, for the gate hosts with no Postgres (AclGateCommunityTierOfQuota); no row sets it.
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
+	quotaLimits, _ := NetworkQuotaLimitsCounted(ctx, networkId)
+	return quotaLimits
+}
+
+// NetworkQuotaLimits, and when the hosted bytes beside them were counted (QD-1240; DESIGN-COMPUTE 24.10): the read of
+// the snapshot they came from, since no row says when a network last stored something, and none should. Nil where api
+// keeps no count.
+func NetworkQuotaLimitsCounted(ctx context.Context, networkId server.Id) (*sidecar.QuotaLimits, *time.Time) {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	quotaLimits := &sidecar.QuotaLimits{
 		Tier:     string(tier),
@@ -85,11 +94,13 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 		Enforced: Pro().EnforceSidecarLimits,
 	}
 	if !server.SidecarMg2Linked() {
-		return quotaLimits
+		return quotaLimits, nil
 	}
 	// the hosted count, §11.12's wizard's room (QD-1581), where the network stores, and its grace,
 	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5)
-	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
+	counted := networkDowngradeGraceSnapshotLocal.get(ctx, networkId)
+	quotaLimits.StoredByteCount = counted.storedByteCount
+	storedByteTime := counted.loadTime.UTC().Truncate(time.Millisecond)
 	hosting := networkStorageHostingOf(ctx, networkId)
 	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
 		quotaLimits.Limits[quotaStorageLimitKey] = storage
@@ -106,5 +117,5 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 			quotaLimits.GraceEndTime = &endTime
 		}
 	}
-	return quotaLimits
+	return quotaLimits, &storedByteTime
 }

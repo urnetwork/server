@@ -197,12 +197,14 @@ type teeRelease struct {
 	pages       int
 }
 
+// Reads the locales and the phrases that no text of a release may hold.
 func newTeeRelease(t *testing.T) *teeRelease {
 	t.Helper()
 	locales, phrases := teePhrases(t)
 	return &teeRelease{locales: locales, phrases: phrases, languages: map[string]int{}}
 }
 
+// Notes a text whose words teeCheckWords refuses.
 func (self *teeRelease) check(label string, text string) {
 	if err := teeCheckWords(self.phrases, text); err != nil {
 		self.claims = append(self.claims, fmt.Sprintf("%s: %v", label, err))

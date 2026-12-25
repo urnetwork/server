@@ -99,6 +99,7 @@ const (
 	userOffNotePath = "note.txt"
 )
 
+// A note of Dana's, and the repo it is in.
 type userOffNote struct {
 	repo *sidecar.EvsRepo
 	text string
@@ -311,6 +312,7 @@ type userOffStateLook struct {
 	daemons    map[int]bool
 }
 
+// Looks at a computer's <state> as it is now.
 func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 	t.Helper()
 	look := &userOffStateLook{writeCount: len(on.Writes()), daemons: on.daemons(t)}

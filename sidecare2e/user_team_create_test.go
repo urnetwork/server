@@ -41,6 +41,7 @@ func TestE2eUserTeam1(t *testing.T) {
 	runUserTeam1HostedInvitations(t)
 }
 
+// See the file's comment.
 func runUserTeam1HostedInvitations(t *testing.T) {
 	stock := newUserTeam1StockRun(t)
 	requireUserSdkFixture(t)

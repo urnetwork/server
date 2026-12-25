@@ -56,6 +56,8 @@ func TestE2eUserPay2SearchFunding(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
+// A search is refused while the promotion is all the Team has, and is paid once a card's pack is there. The promotion
+// pays for none of it.
 func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose) {
 	t := world.t
 	t.Helper()

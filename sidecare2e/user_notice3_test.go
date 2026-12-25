@@ -62,6 +62,8 @@ type noticeCount struct {
 	count     int
 }
 
+// The sum of a measure over an arm's rows, on one platform or, where none is named, on all of them. An arm's rows
+// either all hold a count or none does, which the answer says as not available.
 func (self *noticeReport) count(t testing.TB, experimentId string, arm string, platform string, measure string) noticeCount {
 	t.Helper()
 	rowCount, nullCount, count := 0, 0, 0
@@ -154,6 +156,7 @@ type noticeLocalHost struct {
 	*userLocalModelHost
 }
 
+// Answers any prompt with the same words and the same usage.
 func (self *noticeLocalHost) Generate(handle int64, _ string, listener sdk.SidecarLocalInferenceListener) error {
 	self.calls.Add(1)
 	for _, event := range []*sidecar.InferEvent{
@@ -170,6 +173,7 @@ func (self *noticeLocalHost) Generate(handle int64, _ string, listener sdk.Sidec
 	return nil
 }
 
+// See the file's comment.
 func TestE2eUserNotice3(t *testing.T) {
 	requireUserSdkFixture(t)
 	// The fault restarts the vault host: before the model is downloaded, before it runs, or after.

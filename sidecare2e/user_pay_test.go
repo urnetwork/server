@@ -403,11 +403,13 @@ type userPayStorePeriod struct {
 	notices                      *computetest.FakeStoreNotifications
 }
 
+// A period that Apple sold: the app's report of it, and the notice the App Store sends of it.
 func newUserPayApplePeriod(world *computeLedgerStripeFixture, noticeType string, report *controller.VerifyAppleTransactionArgs) *userPayStorePeriod {
 	return &userPayStorePeriod{path: userPayAppleReportPath, noticePath: "/apple/notification", noticeType: noticeType, market: "app_store",
 		finalize: sdk.SidecarComputeFinalizeFinish, report: report, notices: world.markets.AppStore.Notifications()}
 }
 
+// A period that Google sold: the app's report of it, and the notice Play sends of it.
 func newUserPayPlayPeriod(world *computeLedgerStripeFixture, noticeType int, productId string, purchaseToken string) *userPayStorePeriod {
 	return &userPayStorePeriod{path: userPayPlayReportPath, noticePath: "/pay/play", noticeType: fmt.Sprintf("subscriptionNotification.%d", noticeType),
 		market: "google_play", finalize: sdk.SidecarComputeFinalizeAcknowledge, notices: world.markets.Play.Notifications(),
@@ -752,6 +754,8 @@ type userPayCharge struct {
 	units  sidecar.ComputeUnits
 }
 
+// Reads the network's charges, which have to be exactly want, and the totals and each member's part, which have to add
+// up to them.
 func readUserPaySpend(ctx context.Context, t testing.TB, client *sidecar.ComputeClient, want map[sidecar.Id]userPayCharge) []*sidecar.ComputeChargeViewRow {
 	t.Helper()
 	page, err := client.Charges(ctx, "")

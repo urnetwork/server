@@ -449,6 +449,8 @@ func (self *userModelTerminalTraffic) brokerRequests() []string {
 	return slices.Clone(self.broker)
 }
 
+// Notes a request that a use of a model sends the broker. The catalog's pages and the reads of the balance and the
+// overruns come whatever model is used, so they are left out.
 func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
 	path := request.URL.Path
 	if !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/compute/") ||
@@ -588,6 +590,7 @@ func inferUserModelTerminal(t testing.TB, ctx context.Context, terminal *userGat
 	return inferUserModelTerminalOn(t, ctx, terminal, userLocalModel, prompt)
 }
 
+// Has the terminal answer a prompt with a local model, and returns the process id of the engine that did.
 func inferUserModelTerminalOn(t testing.TB, ctx context.Context, terminal *userGatewayCli, model string, prompt string) int {
 	t.Helper()
 	output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+model, prompt))
