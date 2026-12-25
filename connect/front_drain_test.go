@@ -1193,18 +1193,8 @@ func TestFrontDrainSendsOneH3GoawayWhenTheClientCloses(t *testing.T) {
 	trace.waitServedWithoutAnotherGoaway(t, env.frontServer, 1)
 
 	trace.Release()
-	deadline := time.After(testFrontProgressTimeout)
-	for {
-		releasedCount, changed := env.connectQuic.releasedCount.Get()
-		if releasedCount == 1 {
-			break
-		}
-		select {
-		case <-changed:
-		case <-deadline:
-			t.Fatal("the closed api connection's dispatch never finished")
-		}
-	}
+	// the closed api connection's dispatch finished
+	env.waitOpen(0)
 	if goaways := trace.goaways.Value(); goaways != 1 {
 		t.Fatalf("%d GOAWAYs for one api connection its client closed during the drain", goaways)
 	}

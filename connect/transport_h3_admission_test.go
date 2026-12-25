@@ -147,7 +147,7 @@ func listenConnectQuicTestEarly(t testing.TB, settings *ConnectHandlerSettings) 
 	t.Cleanup(func() { packetConn.Close() })
 	transport := &quic.Transport{Conn: packetConn}
 	t.Cleanup(func() { transport.Close() })
-	listener, err := transport.ListenEarly(serverTlsConfig, newConnectQuicConfig(settings, nil))
+	listener, err := transport.ListenEarly(serverTlsConfig, newConnectQuicConfig(settings))
 	if err != nil {
 		t.Fatal(err)
 	}

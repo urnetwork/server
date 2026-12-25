@@ -471,8 +471,7 @@ func TestConnectH3FailureRateLimitIsSharedByANetwork(t *testing.T) {
 
 // A connection whose context has ended when its rate limit would be charged,
 // as when its client or the handler closed meanwhile, charges nothing and is
-// not admitted. The dispatch gives back its slot and its window, and the front
-// serves on.
+// not admitted. The dispatch gives back its slot, and the front serves on.
 func TestConnectH3FailureRateLimitEndedConnectionChargesNothing(t *testing.T) {
 	runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
 		var env *testFailureEnv
@@ -482,7 +481,6 @@ func TestConnectH3FailureRateLimitEndedConnectionChargesNothing(t *testing.T) {
 			// is the runtime's choice, so enough connections meet both
 			serveConnect: func(conn *quic.Conn, carrier ResidentCarrier) bool {
 				env.handler.cancel()
-				env.handler.quicWindowBudget.grant(conn, 1024)
 				env.handler.serveQuicConn(conn, conn.LocalAddr().String(), carrier)
 				return true
 			},

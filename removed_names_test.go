@@ -34,6 +34,10 @@ var removedNames = []removedName{
 	// provider.yml's old rollout switch of the provider tests, which no
 	// decision read any more; its false read as if the tests were off
 	{name: "enable_egress_test"},
+	// connect's larger HTTP/3 receive windows and the bound on their sum,
+	// which only tests ever set
+	{name: "H3MaxStreamReceiveWindow"},
+	{name: "H3MaxTotalConnectionReceiveWindow"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in
