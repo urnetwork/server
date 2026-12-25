@@ -53,10 +53,16 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
 		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.seed(ctx, t)
-		journey.changeFiles(ctx, t)
-		journey.changeGit(ctx, t)
-		journey.changeWorktree(ctx, t)
-		journey.erase(ctx, t)
+		// with chaos, the seed picks the step that the store's outage comes before: what changes next must still show at
+		// once on a phone that has just lost its store and found it again
+		for index, change := range []func(context.Context, testing.TB){
+			journey.changeFiles, journey.changeGit, journey.changeWorktree, journey.erase,
+		} {
+			if run.Chaos && index == 1+int(run.Seed%3) {
+				journey.searchWithStoreLost(ctx, t)
+			}
+			change(ctx, t)
+		}
 		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
 	})
