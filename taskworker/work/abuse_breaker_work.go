@@ -295,7 +295,12 @@ func RunMailBreakerPass(
 	// then what the sample ends: a dirty sample's count first, while a count that clears the level goes after it
 	cleanEnds := !state.CleanSinceTime.IsZero() && (next.CleanSinceTime.IsZero() || next.Level == model.MailBreakerLevelNone)
 	if cleanEnds && state.Level <= next.Level {
-		if err := lift(rows.CleanActions, mailBreakerLiftReasonDirty); err != nil {
+		reason := mailBreakerLiftReasonDirty
+		if next.Level == model.MailBreakerLevelNone {
+			// no level stands and this sample sets none: the count is what a clearing cut short left behind
+			reason = mailBreakerLiftReasonCleared
+		}
+		if err := lift(rows.CleanActions, reason); err != nil {
 			return result, err
 		}
 	}
