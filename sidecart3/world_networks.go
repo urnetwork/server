@@ -185,7 +185,9 @@ type T3WorldSettings struct {
 	// install none, so each refuses every GrantActivate as unbuilt while api, whose sequencer installs the check,
 	// takes it. Unread on real keys.
 	FollowerSpendCheck bool
-	// Whether each device's fixture follower verifies sealed bridge exposures with its own config repo keys.
+	// Whether each device's follower under FakeGkm verifies sealed bridge exposures with the config repo's keys FakeGkm
+	// gives it, and folds and checks the bridge ledger. Unread on real keys, whose followers do so with the keys in
+	// their keychain, as ur daemon's does.
 	FollowerBridgeBodyJudge bool
 }
 
@@ -1734,13 +1736,14 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 	case self.Network.world.settings.FollowerSpendCheck:
 		followerSettings = t3WorldSpendFollowerSettings()
 	}
-	if self.Network.world.settings.FollowerBridgeBodyJudge {
+	if self.keys == nil && self.Network.world.settings.FollowerBridgeBodyJudge {
+		// FakeGkm's keys are in no keychain, where the follower's own judge reads them
 		if followerSettings == nil {
 			followerSettings = t3WorldSpendFollowerSettings()
 		}
 		gkm := self.Gkm
 		configRepoId := self.Network.configRepoId
-		keyTimeout := followerSettings.RepoKeyTimeout
+		keyTimeout, headTimeout := followerSettings.RepoKeyTimeout, followerSettings.ConfigClient.FollowTimeout
 		followerSettings.ConfigClient.LogSettings.BridgeBodyJudge = &sidecar.BridgeBodyJudge{
 			RepoKeyAt: func(generation uint64) *sidecar.EvsRepoKey {
 				ctx, cancel := context.WithTimeout(self.Network.world.Context(), keyTimeout)
@@ -1750,6 +1753,12 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 					return nil
 				}
 				return key
+			},
+			// each head's bridge ledger is checked and a writer's folded, as the follower's own judge does
+			ReadHead: func(configVersion uint64, configHeadSha256 []byte) (*sidecar.ConfigHead, error) {
+				ctx, cancel := context.WithTimeout(self.Network.world.Context(), headTimeout)
+				defer cancel()
+				return heads.ReadConfigHead(ctx, configVersion, configHeadSha256)
 			},
 		}
 	}

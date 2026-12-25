@@ -295,6 +295,32 @@ func TestComputeTierGivesBackProPaidBesideIt(t *testing.T) {
 	})
 }
 
+// The event that a tier renews again may come only once its next month is paid and recorded. The Pro paid to follow the
+// tier, in the month before, is given back whole all the same, and nothing of it is credited.
+func TestComputeTierRenewingAgainGivesBackProAfterItsRenewal(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newTestComputeBesidePro(tb, "pro-renewed-first")
+		tierId, month := self.buy(sidecar.ComputeTierMini), testComputePayOnceCents(sidecar.ComputeTierMini)
+		self.endAtPeriodEnd(tierId)
+		proId, event := self.payPro(0)
+		self.tellPro(event)
+		self.requirePro("Pro paid to follow the tier", proId, "active", 0, 1)
+
+		self.change(sidecar.ComputeTierMini, tierId)
+		self.advanceToEnd(tierId, 0)
+		if _, err := self.rail.RenewSubscription(tierId); err != nil {
+			tb.Fatal(err)
+		}
+		self.deliver(false, "invoice.paid")
+		self.deliver(false, "customer.subscription.updated")
+		self.requirePro("a tier renewed before Stripe said that it renews again", proId, "canceled", 1, 0)
+		if credit, prorated, _, _ := self.rail.SubscriptionCancelCredit(proId); prorated || credit != 0 {
+			tb.Fatalf("Pro given back credits %d cents too, prorated %t", credit, prorated)
+		}
+		self.requirePaid(tierId, "the month after", month, month)
+	})
+}
+
 // Pro can be paid while a tier is bought: after its Checkout and before its first invoice's event, so that neither event
 // finds the other. Whichever comes last sees both, and Pro is given back, never paid each year beside the tier.
 func TestComputeTierGivesBackProPaidAsItIsBought(t *testing.T) {

@@ -546,9 +546,10 @@ type t3WorldKeysGkm struct {
 }
 
 var (
-	_ sidecar.GkmClient       = (*t3WorldKeysGkm)(nil)
-	_ sidecar.GkmGroupDrafter = (*t3WorldKeysGkm)(nil)
-	_ sidecar.GkmConfigJoiner = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmClient           = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmGroupDrafter     = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmConfigJoiner     = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmGenerationReader = (*t3WorldKeysGkm)(nil)
 )
 
 // This host forms and follows groups through their signed generation and KeyDelivery wraps.
@@ -718,6 +719,15 @@ func (self *t3WorldKeysGkm) ForgetRepo(ctx context.Context, repoId sidecar.Id) e
 		return err
 	}
 	return group.ForgetRepo(ctx, repoId)
+}
+
+// The group client's read of the repo's generation listing to its end, as ur daemon's key client answers it.
+func (self *t3WorldKeysGkm) ReadGenerations(ctx context.Context, repoId sidecar.Id) *sidecar.BridgeGenerationRead {
+	group, err := self.group()
+	if err != nil {
+		return &sidecar.BridgeGenerationRead{Err: err}
+	}
+	return group.ReadGenerations(ctx, repoId)
 }
 
 // The config heads a device's follower reads: the EvsConfigHeadReader over its EvsClient (the file's header), and its

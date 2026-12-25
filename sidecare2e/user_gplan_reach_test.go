@@ -46,8 +46,7 @@ func TestE2eUserGplan7(t *testing.T) {
 
 // GPLAN-8 runs a nightly program on the plan. TestE2eUserGplan8Program holds its import, its card and a night without a machine.
 func TestE2eUserGplan8(t *testing.T) {
-	t.Skip("GPLAN-8 " + userGplanLinkMissing + ". Its nights also require Antigravity's prompts, limit and sign-out to reach the run. " +
-		"The stop that tells Dana why also requires a schedule host that passes the reason on: localProgramScheduleHost drops it")
+	t.Skip("GPLAN-8 " + userGplanLinkMissing + ". Its nights also require Antigravity's prompts, limit and sign-out to reach the run")
 }
 
 // GPLAN-9 shows what the plan risks before the first connect. TestE2eUserGplan9Disclosure holds it up to the machine.
@@ -382,14 +381,15 @@ func runUserGplanSchedule(ctx context.Context, t testing.TB, world *programWorld
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	world.outcome(ctx, t, *filed.Schedule.ScheduleId, sidecar.ProgramScheduleStopped)
-	if shown := page(); shown.Schedule == nil || shown.Schedule.LastOutcome != sidecar.ProgramScheduleStopped {
+	world.outcome(ctx, t, *filed.Schedule.ScheduleId, sidecar.ProgramScheduleStoppedPlanEnded)
+	if shown := page(); shown.Schedule == nil || shown.Schedule.LastOutcome != sidecar.ProgramScheduleStoppedPlanEnded {
 		t.Fatalf("ur program show has another end: %+v", shown.Schedule)
 	}
-	const stopped = "last run stopped before its end"
+	// she reads the reason in the morning, when no notice of the night's run is left
+	const stopped = "last run stopped, your plan's login or model was unavailable"
 	listed := world.terminal.run(t, ctx, "program", "ls", "--scheduled")
 	if !strings.Contains(listed, program.Name) || !strings.Contains(listed, stopped) {
-		t.Fatalf("the list does not tell Dana that the night's run stopped:\n%s", listed)
+		t.Fatalf("the list does not tell Dana why the night's run stopped:\n%s", listed)
 	}
 	sayUserReview(irevDesktop, "ur program ls", listed, program.Name, stopped)
 	if calls := world.model.Calls(); len(calls) != 0 {

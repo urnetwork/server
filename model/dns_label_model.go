@@ -178,7 +178,10 @@ func lockDnsLabelInTx(ctx context.Context, tx server.PgTx, networkId server.Id) 
 // write (§12.6). A zone a suspension holds takes no write until its Restore,
 // which moves the map's cursor for the network's names (§12.9), and the label
 // routes nothing meanwhile. Any other refusal of the zone's write returns its
-// error after the label's row went in, and the caller rolls back.
+// error after the label's row went in, and the caller rolls back. A deleted
+// network with no label in root draws none (ErrDnsZoneUnlabeled): its deletion
+// holds this lock too, so a draw either commits before it, and is withdrawn, or
+// finds the network gone.
 func EnsureNetworkLabelInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string) (string, error) {
 	return ensureNetworkLabelInTx(ctx, tx, networkId, root, true)
 }
@@ -204,6 +207,10 @@ func ensureNetworkLabelInTx(ctx context.Context, tx server.PgTx, networkId serve
 	lockDnsLabelInTx(ctx, tx, networkId)
 	if label := getNetworkLabelInTx(ctx, tx, networkId, root); label != "" {
 		return label, nil
+	}
+	if isDnsNetworkDeletedInTx(ctx, tx, networkId) {
+		// nothing would ever withdraw what a draw wrote now
+		return "", fmt.Errorf("%w: the network is deleted: %s", ErrDnsZoneUnlabeled, root)
 	}
 	// whether the draw writes the label's zone, judged before anything is written
 	placed := false
@@ -281,6 +288,19 @@ func EnsureNetworkLabel(ctx context.Context, networkId server.Id, root string) (
 		label = ""
 	}
 	return
+}
+
+// Whether the network's deletion committed, or is this transaction's (deleted_network, which keeps its row for good).
+// Under the network's label lock it stands to the end of the transaction, since DnsWithdrawNetworkInTx takes that lock.
+func isDnsNetworkDeletedInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+	deleted := false
+	result, err := query.Query(ctx, `SELECT EXISTS (SELECT 1 FROM deleted_network WHERE network_id = $1)`, networkId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&deleted))
+		}
+	})
+	return deleted
 }
 
 // The network's label in root, or "" while it has none. Any state: a deleted
@@ -534,10 +554,15 @@ func stampUnplacedDnsLabelsInTx(ctx context.Context, tx server.PgTx, root string
 // A network's deletion in its own transaction (I-14, D-DNS-10): every record
 // of each of its zones withdrawn in one journal write a zone, its zone rows
 // gone, and its label and alias tombstoned, never freed. The dns lock is taken
-// last: call this after the deletion's other locks. A root that is restoring
-// refuses with dnsservice.ErrDnsRestoring, which fails the deletion for a
-// retry, since no write may take a serial then.
+// last: call this after the deletion's other locks. The label's lock comes
+// before the roots are read, so a label some first need is drawing in a root
+// the network had none in commits first and goes with the rest. A root that is
+// restoring refuses with dnsservice.ErrDnsRestoring, which fails the deletion
+// for a retry, since no write may take a serial then.
 func DnsWithdrawNetworkInTx(ctx context.Context, tx server.PgTx, networkId server.Id) error {
+	if server.SidecarMg2Linked() {
+		lockDnsLabelInTx(ctx, tx, networkId)
+	}
 	now := server.NowUtc()
 	for _, root := range getNetworkDnsRootsInTx(ctx, tx, networkId) {
 		var serial uint64
