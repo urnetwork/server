@@ -6,7 +6,9 @@ package main
 // (server/dnshost's RolloutStatusHeaders). An interface splits its sources across the connect blocks behind it, so a
 // public answer may come from any of them: each fresh signature the monitor receives must be confirmed by some
 // listed block, from the signatures it made itself, and every listed block must read ready as connect, at least one
-// of them at the release being rolled out.
+// of them at the release being rolled out. The network may never lead the monitor to the block that restarted last, and
+// connect reads ready before its zone has loaded, so each listed block at the release also says itself which serial it
+// serves.
 
 import (
 	"context"
@@ -25,6 +27,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/urnetwork/sidecar/dnsservice"
 
+	"github.com/urnetwork/server/dnshost"
 	servermonitor "github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/router"
 )
@@ -42,6 +45,8 @@ type dnsRolloutCheck struct {
 	statusUrls []string
 	version    string
 	settings   *servermonitor.DnsCanarySettings
+	// the listed blocks that read the release, by their status address
+	atVersion []string
 }
 
 // Every configured authority must agree over both transports, and each exchange's fresh signed denial must be
@@ -93,6 +98,27 @@ func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanaryS
 				}
 			}
 		}
+		if err := check.blocksServe(ctx, root, *firstSerial); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Every listed block at the release serves root at the public serial, or at a newer one that the others follow to.
+func (self *dnsRolloutCheck) blocksServe(ctx context.Context, root string, serial uint32) error {
+	for _, statusUrl := range self.atVersion {
+		status, answered, err := self.status(ctx, statusUrl, dnshost.RolloutSerialProbe+" "+root)
+		if err != nil {
+			return err
+		}
+		served, err := strconv.ParseUint(answered, 10, 64)
+		if err != nil {
+			return fmt.Errorf("%s block %s at the release does not serve %s yet", dnsRolloutService, status.Block, root)
+		}
+		if served < uint64(serial) {
+			return fmt.Errorf("%s block %s at the release serves %s at %d, behind the public %d", dnsRolloutService, status.Block, root, served, serial)
+		}
 	}
 	return nil
 }
@@ -101,17 +127,16 @@ func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanaryS
 // answers for another service, or is not ready, holds the step, and so does a step with no listed block on the
 // release yet.
 func (self *dnsRolloutCheck) blocksReady(ctx context.Context) error {
-	atVersion := 0
 	for _, statusUrl := range self.statusUrls {
 		status, _, err := self.status(ctx, statusUrl, "")
 		if err != nil {
 			return err
 		}
 		if status.Version != nil && *status.Version == self.version {
-			atVersion += 1
+			self.atVersion = append(self.atVersion, statusUrl)
 		}
 	}
-	if atVersion == 0 {
+	if len(self.atVersion) == 0 {
 		return fmt.Errorf("no listed %s block is ready at %s", dnsRolloutService, self.version)
 	}
 	return nil
