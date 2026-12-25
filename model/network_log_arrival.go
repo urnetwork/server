@@ -574,6 +574,16 @@ func NetworkLogMoveOpen() bool {
 		server.CurrentSidecarConfig().StorageMove()
 }
 
+// The limits with whether a move here is open, as GET /sidecar/limits answers them.
+func NetworkLogMoveLimits(limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
+	if limits == nil || !NetworkLogMoveOpen() {
+		return limits
+	}
+	open := *limits
+	open.StorageMoveOpen = true
+	return &open
+}
+
 // What a look at a log found.
 type ConfigLogMoveLook struct {
 	Tip *bridge.AuthPin
