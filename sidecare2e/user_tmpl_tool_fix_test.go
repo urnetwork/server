@@ -52,7 +52,6 @@ func TestE2eUserTmpl8ToolFixes(t *testing.T) {
 		if installed.Findings != 3 {
 			t.Fatalf("the first run recorded %d findings", installed.Findings)
 		}
-		world.merge(ctx, t, repository, world.installPull(t, repository, installed).Number, tmplChecksDana)
 		settings := world.files(ctx, t, repository)[".golangci.yml"]
 
 		// what the pull request of one Monday's run came to, once Dana said yes
