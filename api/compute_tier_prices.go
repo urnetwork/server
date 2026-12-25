@@ -36,7 +36,8 @@ func computeNetworkPlanPrices() *handler.ComputeNetworkPlanSettings {
 		ProMonthNanoUsd: computePlanNanoUsd(config.PriceMonthlyUsd()),
 		ProYearNanoUsd:  computePlanNanoUsd(config.PriceYearlyUsd()),
 
-		ProStorageByteCount: config.ProStorageByteCount(),
+		ProStorageByteCount:     config.ProStorageByteCount(),
+		ComputeStorageByteCount: config.ProStorageByteCount(),
 	}
 	team := &config.Team
 	if 0 < team.PriceBaseUsd && 0 < team.PriceSeatUsd {
