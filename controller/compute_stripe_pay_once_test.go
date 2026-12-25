@@ -151,11 +151,11 @@ func (self *testComputePayOnce) difference(subscriptionId string, from sidecar.C
 	return cents.Quo(cents, big.NewInt(int64(period))).Int64()
 }
 
-// What a move made now credits (D-BAL-8): the new tier's month less the old one's for the rest of the period.
+// What a move made now credits (D-BAL-8): the two tiers' difference for the rest of the period, as the move is charged.
 func (self *testComputePayOnce) moveCredit(subscriptionId string, from sidecar.ComputeTier, to sidecar.ComputeTier) int64 {
 	item := self.item(subscriptionId)
 	start, end := time.Unix(item["current_period_start"].(int64), 0), time.Unix(item["current_period_end"].(int64), 0)
-	return sidecarcontroller.ComputeTierPlanChange(testComputeTierGrantNanoUsd(to, testComputeCpu1HourNanoUsd),
+	return sidecarcontroller.ComputeTierRestOfMonth(testComputeTierGrantNanoUsd(to, testComputeCpu1HourNanoUsd),
 		testComputeTierGrantNanoUsd(from, testComputeCpu1HourNanoUsd), int64(end.Sub(start)), int64(end.Sub(self.clock.Now().Truncate(time.Millisecond))))
 }
 

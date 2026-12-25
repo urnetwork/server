@@ -94,6 +94,8 @@ type userVariantFaultRun struct {
 	stopped bool
 	// each call a FirstOfEach fault has acted on
 	acts map[string]bool
+	// the calls it acted on, in order, with no id of a path: what a run's log says the fault met
+	met []string
 }
 
 // Whether the fault acts on a call it matches, which it then counts. Called with the front's lock.
@@ -101,14 +103,15 @@ func (self *userVariantFaultRun) actWithLock(call *userVariantCall) bool {
 	if self.stopped || (0 < self.fault.Count && self.fault.Count <= self.acted) || !self.fault.matches(call) {
 		return false
 	}
+	name := call.Service + " " + call.Method + " " + userVariantPathId.ReplaceAllString(call.Path, "/*")
 	if self.fault.FirstOfEach {
-		name := call.Service + " " + call.Method + " " + userVariantPathId.ReplaceAllString(call.Path, "/*")
 		if call.Service == "platform" || self.acts[name] {
 			return false
 		}
 		self.acts[name] = true
 	}
 	self.acted += 1
+	self.met = append(self.met, name)
 	return true
 }
 
@@ -117,6 +120,13 @@ func (self *userVariantFaultRun) Acted() int {
 	self.ingress.stateLock.Lock()
 	defer self.ingress.stateLock.Unlock()
 	return self.acted
+}
+
+// The calls it acted on, in order.
+func (self *userVariantFaultRun) Met() []string {
+	self.ingress.stateLock.Lock()
+	defer self.ingress.stateLock.Unlock()
+	return slices.Clone(self.met)
 }
 
 // Ends it, and answers how many calls it acted on.
@@ -493,7 +503,7 @@ func (self *userVariantRun) DisturbFront(t testing.TB, front *userVariantIngress
 			t.Fatalf("%s: no call met the fault at point %d: %+v", self.Case, point, fault)
 		}
 		self.AddFaults(acted)
-		t.Logf("%s: %d calls of %q (%s %s%s%s) met the fault at point %d", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, fault.PathSuffix, point)
+		t.Logf("%s: %d calls of %q (%s %s%s%s) met the fault at point %d: %q", self.Case, acted, fault.Device, fault.Method, fault.Service, fault.PathPrefix, fault.PathSuffix, point, run.Met())
 	}
 }
 
@@ -523,6 +533,23 @@ func (self *userVariantIngress) keep(call *userVariantCall) {
 		self.droppedCalls += over
 	}
 	self.calls = append(self.calls, *call)
+}
+
+// Notes what the platform answers where it opens no socket, such as the 403 of an origin it does not admit. An open one
+// is taken over from the writer beneath and says nothing here.
+type userVariantPlatformReply struct {
+	http.ResponseWriter
+	call *userVariantCall
+}
+
+func (self *userVariantPlatformReply) WriteHeader(status int) {
+	self.call.Status = status
+	self.ResponseWriter.WriteHeader(status)
+}
+
+// For http.ResponseController, through which the proxy takes the connection over.
+func (self *userVariantPlatformReply) Unwrap() http.ResponseWriter {
+	return self.ResponseWriter
 }
 
 func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -575,7 +602,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		return
 	case call.Service == "platform":
 		call.Status = http.StatusSwitchingProtocols
-		platform.ServeHTTP(writer, request)
+		platform.ServeHTTP(&userVariantPlatformReply{ResponseWriter: writer, call: call}, request)
 		return
 	}
 	forwarded, err := caseIngressRequest(writer, request)

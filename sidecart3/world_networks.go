@@ -378,6 +378,8 @@ type t3WorldGate struct {
 
 // See the file's header.
 type T3World struct {
+	// the test that made it, which its Close reports to
+	t        testing.TB
 	ctx      context.Context
 	cancel   context.CancelFunc
 	settings *T3WorldSettings
@@ -451,7 +453,7 @@ func newT3World(t testing.TB, settings *T3WorldSettings, net *sidecartest.Net) (
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	self := &T3World{ctx: ctx, cancel: cancel, settings: settings}
+	self := &T3World{t: t, ctx: ctx, cancel: cancel, settings: settings}
 	t.Cleanup(self.Close)
 	defer func() {
 		if returnErr != nil {
@@ -782,8 +784,8 @@ func (self *T3World) Networks() []*T3Network {
 	return slices.Clone(self.networks)
 }
 
-// Ends the world: its networks' sidecars, then the services, gates and installs it made, newest first. Safe to call
-// again.
+// Ends the world: its networks' sidecars, then the services, gates and installs it made, newest first, and last its api,
+// once the calls it was serving have ended. Safe to call again.
 func (self *T3World) Close() {
 	var networks []*T3Network
 	var closes []func()
@@ -808,6 +810,11 @@ func (self *T3World) Close() {
 		closes[index]()
 	}
 	self.cancel()
+	if self.api != nil {
+		if err := self.api.close(); err != nil {
+			self.t.Errorf("close the world: %v", err)
+		}
+	}
 }
 
 // Closes every network's sidecars now, each network's newest first, as Close does before it ends the services: what a

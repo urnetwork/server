@@ -6,6 +6,7 @@ package computet3
 // New metered purchases are covered by compute_paygo_t3_test.go.
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -30,7 +31,9 @@ type computeT3RenewFake struct {
 	charges   map[operator.Id][]*controller.ComputeOffSessionCharge
 	detached  []string
 	cancelled []string
-	tiers     []*controller.ComputeStripeTierRequest
+	// cancels to refuse before the next one is made
+	cancelFailures int
+	tiers          []*controller.ComputeStripeTierRequest
 	// what a network's changes of tier in place come to, a change where none is set
 	changes map[operator.Id]func(ctx context.Context) *controller.ComputeStripeTierAnswer
 	intents int
@@ -84,8 +87,19 @@ func (self computeT3TierEnclavePrice) EnclaveHourNanoUsd(env operator.Env, ctx c
 func (self *computeT3RenewFake) CancelSubscription(ctx context.Context, subscriptionId string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if 0 < self.cancelFailures {
+		self.cancelFailures -= 1
+		return errors.New("stripe does not answer")
+	}
 	self.cancelled = append(self.cancelled, subscriptionId)
 	return nil
+}
+
+// Has Stripe answer the next count cancels with an error.
+func (self *computeT3RenewFake) failCancels(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cancelFailures = count
 }
 
 func (self *computeT3RenewFake) DetachCard(ctx context.Context, paymentMethodId string) error {
@@ -406,9 +420,10 @@ func TestTierChangeOutlivesItsRequest(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		timed := &computeT3TimedEnv{Env: renewing.env}
 		move := func(ctx context.Context, tier sidecar.ComputeTier) *controller.ComputeCheckoutAnswer {
 			t.Helper()
-			answer, err := controller.ComputeCheckout(renewing.env, ctx, renewing.settings, computeT3Secrets{}, checkout, &controller.ComputeCheckoutRequest{
+			answer, err := controller.ComputeCheckout(timed, ctx, renewing.settings, computeT3Secrets{}, checkout, &controller.ComputeCheckoutRequest{
 				NetworkId: renewing.networkId, MemberId: renewing.payerId, Tier: tier,
 			})
 			if err != nil {
@@ -433,8 +448,13 @@ func TestTierChangeOutlivesItsRequest(t *testing.T) {
 		defer hangUp()
 		computeT3Renew.onChange(renewing.networkId, func(ctx context.Context) *controller.ComputeStripeTierAnswer {
 			hangUp()
-			if _, bounded := ctx.Deadline(); ctx.Err() != nil || !bounded {
+			deadline, bounded := ctx.Deadline()
+			if ctx.Err() != nil || !bounded {
 				t.Errorf("the change at Stripe ends with its request, or is unbounded: %v", ctx.Err())
+			}
+			// what it read before asking Stripe counts against its time, or it could outlast its lock
+			if last := timed.lastTx(); last.IsZero() || !deadline.Before(last.Add(renewing.settings.TierChangeTimeout)) {
+				t.Errorf("the change's time ends at %s, begun after its reads at %s", deadline, last)
 			}
 			return &controller.ComputeStripeTierAnswer{Changed: true}
 		})
@@ -447,6 +467,43 @@ func TestTierChangeOutlivesItsRequest(t *testing.T) {
 		}
 		renewsAs(sidecar.ComputeTierPro)
 	})
+}
+
+// An environment that keeps when its last transaction began.
+type computeT3TimedEnv struct {
+	operator.Env
+	stateLock sync.Mutex
+	last      time.Time
+}
+
+type computeT3TimedDb struct {
+	db  operator.Db
+	env *computeT3TimedEnv
+}
+
+func (self *computeT3TimedEnv) Db() (operator.Db, error) {
+	db, err := self.Env.Db()
+	if err != nil {
+		return nil, err
+	}
+	return &computeT3TimedDb{db: db, env: self}, nil
+}
+
+func (self *computeT3TimedEnv) lastTx() time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.last
+}
+
+func (self *computeT3TimedDb) Db(ctx context.Context, callback func(conn operator.DbConn) error, options ...operator.DbOption) error {
+	return self.db.Db(ctx, callback, options...)
+}
+
+func (self *computeT3TimedDb) Tx(ctx context.Context, callback func(tx operator.DbTx) error, options ...operator.DbOption) error {
+	self.env.stateLock.Lock()
+	self.env.last = time.Now()
+	self.env.stateLock.Unlock()
+	return self.db.Tx(ctx, callback, options...)
 }
 
 // Two devices change the plan at once: the second asks Stripe only once what Stripe did for the first is recorded, so
@@ -485,7 +542,7 @@ func TestTierChangesOfTwoDevicesAreMadeInTurn(t *testing.T) {
 			sent                  int
 			refusal               controller.ComputeCheckoutRefusal
 		}{
-			{sidecar.ComputeTierPro, sidecar.ComputeTierPro, sidecar.ComputeTierMini, 1, controller.ComputeCheckoutRefusal(controller.ComputeAutoRenewRefusalMonthlyOn)},
+			{sidecar.ComputeTierPro, sidecar.ComputeTierPro, sidecar.ComputeTierMini, 1, controller.ComputeCheckoutRefusalMonthlyOn},
 			{sidecar.ComputeTierUltra, sidecar.ComputeTierMini, sidecar.ComputeTierPro, 2, ""},
 		} {
 			second, sent := make(chan moved, 1), 0
@@ -518,7 +575,7 @@ func TestTierChangesOfTwoDevicesAreMadeInTurn(t *testing.T) {
 }
 
 // Turning threshold off before a run sends nothing; a top-up already sent and not final is still credited when its
-// money is; turning the plan off cancels its subscription, and an invoice paid before still grants its month.
+// money is; and once the plan has ended, an invoice paid before still grants its month.
 func TestTurningOffCancelsOnlyUnsentCharges(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -545,31 +602,58 @@ func TestTurningOffCancelsOnlyUnsentCharges(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		monthlyOff, err := controller.ComputeSetAutoRenew(renewing.env, t3.ctx, renewing.settings, &controller.ComputeAutoRenewChange{
-			NetworkId: renewing.networkId, MemberId: &renewing.payerId, Mode: model.ComputeAutoRenewModeMonthly, On: false,
-		})
-		if err != nil || monthlyOff.State.Monthly.On || !computeT3Renew.wasCancelled(subscriptionId) {
-			t.Fatalf("turning the plan off: %+v %v", monthlyOff, err)
+		if err := controller.ComputeMonthlyEnded(renewing.env, t3.ctx, renewing.settings, subscriptionId); err != nil {
+			t.Fatal(err)
+		}
+		if state := renewing.state(); state.Monthly.On {
+			t.Fatalf("the plan ended: %+v", state.Monthly)
 		}
 		if answer, _, err := controller.ComputeMonthlyGrant(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlyGrantRequest{
 			NetworkId: renewing.networkId, PaymentIntentId: "pi_t3_paid_before_off", Tier: sidecar.ComputeTierMini,
 		}); err != nil || !answer.Credited {
 			t.Fatalf("the month paid before: %+v %v", answer, err)
 		}
-		// the plan on again only through its checkout
-		if on, err := controller.ComputeSetAutoRenew(renewing.env, t3.ctx, renewing.settings, &controller.ComputeAutoRenewChange{
-			NetworkId: renewing.networkId, MemberId: &renewing.payerId, Mode: model.ComputeAutoRenewModeMonthly, On: true,
-		}); err != nil || on.Refusal != controller.ComputeAutoRenewRefusalCardRequired {
-			t.Fatalf("the plan on again: %+v %v", on, err)
+	})
+}
+
+// Another Stripe subscription takes the plan's place only once the one before it is cancelled: while Stripe does not
+// answer the cancel, the row goes on naming the one it may still bill, and the completion delivered again cancels it.
+func TestReplacedSubscriptionIsNeverLeftBilling(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		renewing := newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
+		first, second := "sub_t3_first_"+renewing.networkId.String(), "sub_t3_second_"+renewing.networkId.String()
+		subscribe := func(subscriptionId string, tier sidecar.ComputeTier) error {
+			return controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
+				NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: tier,
+				StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: subscriptionId,
+			})
+		}
+		if err := subscribe(first, sidecar.ComputeTierMini); err != nil {
+			t.Fatal(err)
+		}
+		computeT3Renew.failCancels(1)
+		if err := subscribe(second, sidecar.ComputeTierUltra); err == nil {
+			t.Fatal("a plan replaced one Stripe did not cancel")
+		}
+		if state := renewing.state().Monthly; !state.On || state.Tier != sidecar.ComputeTierMini || computeT3Renew.wasCancelled(first) {
+			t.Fatalf("the plan Stripe did not cancel: %+v", state)
+		}
+		for range 2 {
+			if err := subscribe(second, sidecar.ComputeTierUltra); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if state := renewing.state().Monthly; !state.On || state.Tier != sidecar.ComputeTierUltra || !computeT3Renew.wasCancelled(first) || computeT3Renew.wasCancelled(second) {
+			t.Fatalf("the plan that replaced it: %+v", state)
 		}
 	})
 }
 
 // A store's compute subscription is the network's monthly plan as its store reports it (§9.5, §9.8): GET auto-renew
-// shows its store and plan; the person changes it in the store, not here; a Stripe plan subscribing over it is
-// cancelled at once, so no network holds two; a Play subscription over an App Store one takes the row and its
-// replacement moves it along its chain, the replaced token's end changing nothing; it turns off when it stops
-// renewing; and a closed account records nothing.
+// shows its store and plan; a Stripe plan subscribing over it is cancelled at once, so no network holds two; a Play
+// subscription over an App Store one takes the row and its replacement moves it along its chain, the replaced token's
+// end changing nothing; it turns off when it stops renewing; and a closed account records nothing.
 func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -599,12 +683,6 @@ func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketAppStore || state.Monthly.Credits != 15 ||
 			state.Monthly.PayerMemberId != nil || storeRef() != original {
 			t.Fatalf("the App Store plan shown: %+v", state.Monthly)
-		}
-		changed, err := controller.ComputeSetAutoRenew(renewing.env, t3.ctx, renewing.settings, &controller.ComputeAutoRenewChange{
-			NetworkId: renewing.networkId, MemberId: &renewing.payerId, Mode: model.ComputeAutoRenewModeMonthly, On: false,
-		})
-		if err != nil || changed.Refusal != controller.ComputeAutoRenewRefusalStoreSubscription {
-			t.Fatalf("turning a store's plan off here: %+v %v", changed, err)
 		}
 		over := "sub_t3_over_store_" + renewing.networkId.String()
 		if err := controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{

@@ -124,6 +124,8 @@ func TestE2eUserSite6(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		sam := &site6Sam{}
 		pageSettings := DefaultSitePageSettings()
+		// the platform admits no browser's socket here, as connect.yml's default has it and as a proxy may between, so the
+		// page hears no hint and follows by itself. The network whose store is on the NAS below has the socket
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 		settings.Configure = append(settings.Configure, closing.join)
