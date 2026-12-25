@@ -426,7 +426,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	for _, call := range []struct {
 		tool string
 		path string
-	}{{"evs_list", "bw"}, {"evs_list", record[:strings.LastIndex(record, "/")]}, {"evs_read", record}, {"evs_history", record}} {
+	}{{tool: "evs_list", path: "bw"}, {tool: "evs_list", path: record[:strings.LastIndex(record, "/")]}, {tool: "evs_read", path: record}, {tool: "evs_history", path: record}} {
 		answer := ask(call.tool, map[string]any{"repo": mailboxId.String(), "path": call.path})
 		if !strings.HasPrefix(answer, "refused: ") || !strings.Contains(answer, "MCP never reaches approved-recipient records") {
 			t.Errorf("MCP's %s of Dana's decisions was answered %s", call.tool, answer)

@@ -27,7 +27,7 @@ func caseIngressRequest(w http.ResponseWriter, r *http.Request) (*http.Request, 
 		request.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.LimitReader(r.Body, r.ContentLength), r.Body}
+		}{Reader: io.LimitReader(r.Body, r.ContentLength), Closer: r.Body}
 	}
 	return request, nil
 }

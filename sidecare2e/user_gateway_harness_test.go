@@ -663,7 +663,7 @@ func parseUserGatewayProfile(path string) (*userGatewayProfile, error) {
 	for _, field := range []struct {
 		key   string
 		value *string
-	}{{"model", &profile.model}, {"base_url", &profile.baseUrl}, {"wire_api", &profile.wireApi}, {"web_search", &profile.webSearch}, {"command", &profile.command}} {
+	}{{key: "model", value: &profile.model}, {key: "base_url", value: &profile.baseUrl}, {key: "wire_api", value: &profile.wireApi}, {key: "web_search", value: &profile.webSearch}, {key: "command", value: &profile.command}} {
 		value, err := strconv.Unquote(values[field.key])
 		if err != nil {
 			return nil, fmt.Errorf("read %s from the installed profile: %w", field.key, err)

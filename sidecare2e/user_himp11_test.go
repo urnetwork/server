@@ -43,12 +43,12 @@ func himp11Grade(t testing.TB, wrong, shape, source string) string {
 	t.Helper()
 	rows := []map[string]any{}
 	for _, row := range []struct{ category, criterion, evidence string }{
-		{"delivery", "the result was delivered", shape},
-		{"shape", himp11Shape, shape},
-		{"faithfulness", "each vendor, plan and price is the one in vendors.md", source},
-		{"consistency", "each vendor has one plan and one price", shape},
-		{"usability", "it can be read as it was asked for", shape},
-		{"finish", "nothing is misspelled", shape},
+		{category: "delivery", criterion: "the result was delivered", evidence: shape},
+		{category: "shape", criterion: himp11Shape, evidence: shape},
+		{category: "faithfulness", criterion: "each vendor, plan and price is the one in vendors.md", evidence: source},
+		{category: "consistency", criterion: "each vendor has one plan and one price", evidence: shape},
+		{category: "usability", criterion: "it can be read as it was asked for", evidence: shape},
+		{category: "finish", criterion: "nothing is misspelled", evidence: shape},
 	} {
 		met := true
 		if row.category == "shape" && wrong != "" {

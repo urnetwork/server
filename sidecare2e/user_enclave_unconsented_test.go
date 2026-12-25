@@ -158,7 +158,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		machines := map[string]struct {
 			core *sidecar.Sidecar
 			dial sidecar.SshDeviceDial
-		}{"enclave": {guest, tablet.relay.dial}, "desk": {world.desk.core, desk.dial(tabletId)}}
+		}{"enclave": {core: guest, dial: tablet.relay.dial}, "desk": {core: world.desk.core, dial: desk.dial(tabletId)}}
 
 		// Its own ur says what it waits for, before it asks anything of the enclave.
 		const list, manage, terminal = "the list of her agents", "her enclave's agents", "a terminal in her enclave"

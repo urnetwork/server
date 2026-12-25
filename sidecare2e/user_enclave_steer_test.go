@@ -351,7 +351,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		for _, device := range []struct {
 			name string
 			app  *sdk.Sidecar
-		}{{"phone", world.phone.app}, {"desktop", desk.app}} {
+		}{{name: "phone", app: world.phone.app}, {name: "desktop", app: desk.app}} {
 			messages := awaitUserEncReport(ctx, t, device.name, device.app, sent.Thread)
 			if len(messages) != 1 || messages[0].From != "builder" || messages[0].Body != report || !messages[0].FromVerified || !messages[0].Taints {
 				t.Errorf("the %s shows %d messages of the report, wanted one of the builder's own words", device.name, len(messages))

@@ -377,8 +377,8 @@ func TestE2eUserDec9(t *testing.T) {
 			name string
 			read func() (string, error)
 		}{
-			{"the app's list", app.Enclaves().List},
-			{"ur enclave ls", func() (string, error) {
+			{name: "the app's list", read: app.Enclaves().List},
+			{name: "ur enclave ls", read: func() (string, error) {
 				output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "enclave", "ls"))
 				return string(output), err
 			}},

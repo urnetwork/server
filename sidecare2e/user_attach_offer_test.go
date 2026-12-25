@@ -235,7 +235,7 @@ func TestE2eUserAttach5(t *testing.T) {
 			project string
 			other   string
 			label   string
-		}{{inTeam, userFlProject, "garden", teamLabel}, {inHome, "garden", userFlProject, homeLabel}} {
+		}{{session: inTeam, project: userFlProject, other: "garden", label: teamLabel}, {session: inHome, project: "garden", other: userFlProject, label: homeLabel}} {
 			listed := view.session.runTool(t, "harness_models", map[string]any{})
 			if len(listed.Data.Models) != 1 || listed.Data.Models[0].Label != mcp.McpUntrustedBegin+"\n"+view.project+"\n"+mcp.McpUntrustedEnd ||
 				listed.Trust != mcp.McpTrustUntrusted {

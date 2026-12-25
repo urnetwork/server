@@ -374,7 +374,7 @@ func TestE2eUserBw8(t *testing.T) {
 		for _, asked := range []struct {
 			list  *bw8List
 			count int
-		}{{tides, 1}, {letters, len(delays) + 1}, {festival, 1}, {chess, 1}} {
+		}{{list: tides, count: 1}, {list: letters, count: len(delays) + 1}, {list: festival, count: 1}, {list: chess, count: 1}} {
 			requests, exits := servers.Requests(asked.list.host), bw8Exits(t, public, asked.list.addr)
 			if len(requests) != asked.count || len(exits) != asked.count {
 				t.Errorf("%s took %d requests over %d connections, not %d", asked.list.Name, len(requests), len(exits), asked.count)

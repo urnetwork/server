@@ -37,7 +37,7 @@ func due22BenchRuns() []harnessbench.HostTargetRun {
 		target    float64
 		firstPass time.Duration
 		busy      int
-	}{{.6, 58 * time.Minute, 60}, {due22Measured, 41 * time.Minute, 80}, {.95, 40 * time.Minute, 94}} {
+	}{{target: .6, firstPass: 58 * time.Minute, busy: 60}, {target: due22Measured, firstPass: 41 * time.Minute, busy: 80}, {target: .95, firstPass: 40 * time.Minute, busy: 94}} {
 		for round := range tasks {
 			first := at.firstPass + time.Duration(round)*time.Second
 			run := harnessbench.HostTargetRun{Target: at.target, Task: harnessbench.DeadlineTask{FirstPass: &first, OnTime: first <= 50*time.Minute, HostBusyPercent: at.busy}}
@@ -102,7 +102,7 @@ func TestE2eUserDue22Target(t *testing.T) {
 			want *dueHostDevice
 			// Its waits for the laptop, which holds its data.
 			waits int
-		}{{"under", under, laptop, 0}, {"over", over, desktop, 1}} {
+		}{{name: "under", load: under, want: laptop, waits: 0}, {name: "over", load: over, want: desktop, waits: 1}} {
 			scouts := app.openScouts(ctx, t, laptop, "sam-"+check.name, both, dueScoutStep(check.name, 30))
 			run := scouts.agent.Run().Id()
 			if check.want == desktop {

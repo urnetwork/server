@@ -476,13 +476,13 @@ func TestE2eUserDec4(t *testing.T) {
 			message *sidecar.MailInboxMessage
 			code    string
 		}{
-			{"a list that signed nothing", deliver("chess", "The chess club meets on Monday", unsigned), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination its signature leaves out", deliver("garden", "Seeds for the spring",
-				list("garden", "Seeds for the spring", listHost+"/garden/ana", "List-Unsubscribe-Post")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a one-click field its signature leaves out", deliver("allotment", "The plots are dug",
-				list("allotment", "The plots are dug", listHost+"/allotment/ana", "List-Unsubscribe")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination changed after it was signed", deliver("choir", "The choir's winter dates", moved), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination the list has since changed", firstNews, "MAIL_UNSUBSCRIBE_TARGET"},
+			{name: "a list that signed nothing", message: deliver("chess", "The chess club meets on Monday", unsigned), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a destination its signature leaves out", message: deliver("garden", "Seeds for the spring",
+				list("garden", "Seeds for the spring", listHost+"/garden/ana", "List-Unsubscribe-Post")), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a one-click field its signature leaves out", message: deliver("allotment", "The plots are dug",
+				list("allotment", "The plots are dug", listHost+"/allotment/ana", "List-Unsubscribe")), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a destination changed after it was signed", message: deliver("choir", "The choir's winter dates", moved), code: "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{name: "a destination the list has since changed", message: firstNews, code: "MAIL_UNSUBSCRIBE_TARGET"},
 		} {
 			refused := tapUserDecUnsubscribe(ctx, phone.app, tap.message.Id).answer(ctx, t, "Unsubscribe on "+tap.name)
 			if refused.Ok || refused.Code != tap.code || refused.Value != "" {
@@ -606,7 +606,7 @@ func TestE2eUserDec4(t *testing.T) {
 			},
 			files: []*caseRepoFile{{
 				repo: core.EvsClient().Repo(mailboxId), path: sidecar.MailInboxPreferencesPath,
-				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
+				versions: []*caseFileWrite{{deviceName: "Ana's phone", byteCount: 1}, {deviceName: "Ana's laptop", byteCount: 1}},
 			}},
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(7 * len(newsBody)), sidecar.QuotaMeterEvs: int64(7 * len(newsBody))},
 			// a member's vault, which the close takes on its own, is in no line

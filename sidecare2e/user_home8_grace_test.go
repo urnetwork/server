@@ -889,7 +889,7 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 	self := &userHome8Jobs{t: t, clock: clock, worker: worker, host: *worker.host, closes: []func(){stopBudget, endQuota, closeGate},
 		tasks: sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)}
 	self.host.Clock, self.host.Tasks, self.host.Budget, self.host.Quota = clock, self.tasks, budget, quota
-	self.host.Blobs = userStoreRetentionBlobs{worker.host.Blobs}
+	self.host.Blobs = userStoreRetentionBlobs{BlobStore: worker.host.Blobs}
 	first, err := self.host.Blobs.FirstCluster()
 	if err != nil {
 		t.Fatal(err)

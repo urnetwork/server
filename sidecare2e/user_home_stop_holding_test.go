@@ -193,12 +193,12 @@ func expectHome4Away(t testing.TB, closing *caseClose, name string, clientId fmt
 		pattern string
 		most    int
 	}{
-		{"a device opens a session with the " + name + ", which is away",
-			`\[tls\](` + id + ` server c=false ` + caseRedisId + `|` + caseRedisId + ` client c=false ` + id + `)` + caseHandshakeUnanswered, 4},
-		{"the " + name + " is away in the middle of what it sends or takes",
-			`\] \[r\](` + id + `<-` + caseRedisId + `|` + caseRedisId + `<-` + id + `) s\([0-9a-f-]+\) exit gap timeout expected=\d+ `, 2},
-		{"the " + name + " comes back and refuses the end of a handshake its last run began",
-			`\[tls\]` + id + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: local error: tls: bad record MAC$`, 3},
+		{reason: "a device opens a session with the " + name + ", which is away",
+			pattern: `\[tls\](` + id + ` server c=false ` + caseRedisId + `|` + caseRedisId + ` client c=false ` + id + `)` + caseHandshakeUnanswered, most: 4},
+		{reason: "the " + name + " is away in the middle of what it sends or takes",
+			pattern: `\] \[r\](` + id + `<-` + caseRedisId + `|` + caseRedisId + `<-` + id + `) s\([0-9a-f-]+\) exit gap timeout expected=\d+ `, most: 2},
+		{reason: "the " + name + " comes back and refuses the end of a handshake its last run began",
+			pattern: `\[tls\]` + id + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: local error: tls: bad record MAC$`, most: 3},
 	} {
 		if err := closing.Surprises().Expect(each.reason, sidecartest.CaseSurpriseError, each.pattern, 0, each.most); err != nil {
 			t.Fatal(err)

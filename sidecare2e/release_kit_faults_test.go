@@ -96,8 +96,8 @@ func TestE2eReleaseKitChecksRootsCopyAgain(t *testing.T) {
 		method computetest.FakeInstallMethod
 		words  string
 	}{
-		{computetest.FakeInstallByScript, "in root's folder does not match its signed sum, so something changed it after the first check"},
-		{computetest.FakeInstallByApt, "does not match its signed sum (the copy in root's folder, so something changed it after the first check)"},
+		{method: computetest.FakeInstallByScript, words: "in root's folder does not match its signed sum, so something changed it after the first check"},
+		{method: computetest.FakeInstallByApt, words: "does not match its signed sum (the copy in root's folder, so something changed it after the first check)"},
 	} {
 		method := test.method
 		kit.promote(t, first)
@@ -231,15 +231,15 @@ func TestE2eReleaseKitBoundsEveryDownload(t *testing.T) {
 		update  string
 		install string
 	}{
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "latest.json", "latest.json passed its limit of 64 KiB " + kept, "latest.json exceeds its limit of 65536 bytes"},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS", "SHA256SUMS passed its limit of 1 MiB " + kept, "SHA256SUMS exceeds its limit of 1048576 bytes"},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.sig", "SHA256SUMS.sig passed its limit of 16 KiB " + kept, "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "SHA256SUMS.mldsa", "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, ""},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, "release-keys-2.json", "release-keys-2.json passed its limit of 64 KiB " + kept, ""},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFilePadded, ByteCount: 4096}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, archive, archive + " passed its listed size, ", archive + " exceeds its limit of "},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileShort, At: byteCount - 1}, archive, archive + " does not match its signed sum", archive + " does not match ur " + releaseKitSecond + "'s signed SHA256SUMS"},
-		{&computetest.FakeFileFault{Kind: computetest.FakeFileCut, At: byteCount / 2}, archive, "cannot download " + archive, "cannot download " + archive},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "latest.json", update: "latest.json passed its limit of 64 KiB " + kept, install: "latest.json exceeds its limit of 65536 bytes"},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS", update: "SHA256SUMS passed its limit of 1 MiB " + kept, install: "SHA256SUMS exceeds its limit of 1048576 bytes"},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sig", update: "SHA256SUMS.sig passed its limit of 16 KiB " + kept, install: "SHA256SUMS.sig exceeds its limit of 16384 bytes"},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.mldsa", update: "SHA256SUMS.mldsa passed its limit of 16 KiB " + kept, install: ""},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "release-keys-2.json", update: "release-keys-2.json passed its limit of 64 KiB " + kept, install: ""},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFilePadded, ByteCount: 4096}, name: archive, update: archive + " passed its listed size, ", install: archive + " exceeds its limit of "},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: archive, update: archive + " passed its listed size, ", install: archive + " exceeds its limit of "},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileShort, At: byteCount - 1}, name: archive, update: archive + " does not match its signed sum", install: archive + " does not match ur " + releaseKitSecond + "'s signed SHA256SUMS"},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileCut, At: byteCount / 2}, name: archive, update: "cannot download " + archive, install: "cannot download " + archive},
 	} {
 		test.fault.Address = kit.Site.Address(test.name)
 		fault, err := kit.Site.AddFault(test.fault)

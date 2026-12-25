@@ -647,7 +647,7 @@ func checkDue29Release(t testing.TB, closing *caseClose, stock *due26StockRun, z
 	for _, shows := range []struct {
 		name      string
 		countdown bool
-	}{{"local-steady-off", true}, {"local-small-off", false}} {
+	}{{name: "local-steady-off", countdown: true}, {name: "local-small-off", countdown: false}} {
 		checkDue29Clock(ctx, t, closing, desk, model, shows.name, shows.countdown, due26Secret(closing, shows.name+" prompt"))
 	}
 	if model.Remaining() != 0 {

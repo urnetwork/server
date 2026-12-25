@@ -178,12 +178,12 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 			name, model, prompt string
 			due                 func(requested time.Time) time.Time
 		}{
-			{"dana-by-five", dueWorker, "Fix the login bug by 5 pm.", func(requested time.Time) time.Time {
+			{name: "dana-by-five", model: dueWorker, prompt: "Fix the login bug by 5 pm.", due: func(requested time.Time) time.Time {
 				day := requested.In(zone)
 				return time.Date(day.Year(), day.Month(), day.Day(), 17, 0, 0, 0, zone)
 			}},
-			{"dana-in-an-hour", dueWorker, "Fix the login bug in an hour.", func(requested time.Time) time.Time { return requested.Add(time.Hour) }},
-			{"dana-weak", dueWeak, "Fix the login bug in 20 minutes.", func(requested time.Time) time.Time { return requested.Add(20 * time.Minute) }},
+			{name: "dana-in-an-hour", model: dueWorker, prompt: "Fix the login bug in an hour.", due: func(requested time.Time) time.Time { return requested.Add(time.Hour) }},
+			{name: "dana-weak", model: dueWeak, prompt: "Fix the login bug in 20 minutes.", due: func(requested time.Time) time.Time { return requested.Add(20 * time.Minute) }},
 		} {
 			agent, closeAgent := stack.openPhoneAgent(ctx, t, each.name, each.model, "read", "write", "work_plan")
 			script := stack.script(each.model)
@@ -1638,7 +1638,7 @@ func TestE2eUserDue5Offered(t *testing.T) {
 		script, plan := stack.script(dueWorker), dueBuildPlan()
 		docsItem, docsStep := plan.Later[1], plan.Steps[2]
 		plan.Later, plan.Steps = nil, plan.Steps[:1]
-		for _, item := range []struct{ id, title string }{{"names", "Name the arguments"}, {"guard", "Refuse an empty password at once"}} {
+		for _, item := range []struct{ id, title string }{{id: "names", title: "Name the arguments"}, {id: "guard", title: "Refuse an empty password at once"}} {
 			plan.Later = append(plan.Later, dueLater{Text: item.title, Why: "Easier to read.", Kind: "do"})
 			plan.Steps = append(plan.Steps, dueStep{Id: item.id, Title: item.title, State: "todo", Pass: "later", Estimate: 2, Makes: []string{dueBuildLogin}})
 		}
