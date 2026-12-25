@@ -957,35 +957,53 @@ func suspensionConfigSettled(retained *EvsRepoRead) bool {
 		(state == protocol.EvsRepoState_EVS_REPO_ACTIVE || state == protocol.EvsRepoState_EVS_REPO_MOVED)
 }
 
+// The bytes the config repo a suspended network keeps still holds, false while it is not settled. No placement, or one
+// whose create never wrote repo/, means the config payload was never created, so there are none.
+func (self *downgradeGraceDeleteRun) retainedConfigByteCount(due *model.DowngradeGraceDue, counter *evsservice.NightlyPass) (byteCount int64, settled bool, returnErr error) {
+	retained, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, due.NetworkId, self.configRepoId)
+	if err != nil {
+		return 0, false, err
+	}
+	if retained.Object == nil {
+		return 0, true, nil
+	}
+	if !suspensionConfigSettled(retained) {
+		glog.Errorf("[quota][grace]%s's suspension stays open: its config repo is %s and of kind %s: the chain goes on, and the next look reads it again\n",
+			due.NetworkId, retained.Object.GetState(), retained.Object.GetKind())
+		return 0, false, nil
+	}
+	byteCount, err = counter.StoredRepoBytes(self.ctx, retained.Cluster, self.configRepoId, sidecar.Id(due.NetworkId))
+	if err != nil {
+		return 0, false, err
+	}
+	return byteCount, true, nil
+}
+
 // A suspended network keeps its log and config repo. Refresh the count only
-// after all other repos are gone or irreversibly held. No placement means
-// the config payload was never created, so there are no retained bytes.
-// A config repo that is not settled leaves the network due, and no error of
-// the run: the chain would start over at each, and never reach a later network.
+// after all other repos are gone or irreversibly held.
+// A config repo that is not settled, or does not read, leaves the network due,
+// and no error of the run: the chain would start over at each, and never reach
+// a later network.
 func (self *downgradeGraceDeleteRun) finishStorageSuspension(due *model.DowngradeGraceDue) error {
 	if !self.suspension || self.configRepoId == (sidecar.Id{}) || due.Suspension == nil {
 		return ErrDowngradeGraceDeleteDeps
 	}
 	deps := self.deps.Storage
-	retained, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, due.NetworkId, self.configRepoId)
+	counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
 	if err != nil {
 		return err
 	}
-	var remaining int64
-	if retained.Cluster != nil {
-		if !suspensionConfigSettled(retained) {
-			glog.Errorf("[quota][grace]%s's suspension stays open: its config repo is %s and of kind %s: the chain goes on, and the next look reads it again\n",
-				due.NetworkId, retained.Object.GetState(), retained.Object.GetKind())
-			return nil
+	remaining, settled, err := self.retainedConfigByteCount(due, counter)
+	if err != nil {
+		if ctxErr := self.ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
-		counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
-		if err != nil {
-			return err
-		}
-		remaining, err = counter.StoredRepoBytes(self.ctx, retained.Cluster, self.configRepoId, sidecar.Id(due.NetworkId))
-		if err != nil {
-			return err
-		}
+		// passed, as cluster passes a network whose other repos do not read
+		glog.Errorf("[quota][grace]%s's suspension stays open: its config repo did not read: the chain goes on, and the next look reads it again: %v\n", due.NetworkId, err)
+		return nil
+	}
+	if !settled {
+		return nil
 	}
 	if halted, wait := self.halted(); halted {
 		return &downgradeGraceHaltedError{wait: wait}

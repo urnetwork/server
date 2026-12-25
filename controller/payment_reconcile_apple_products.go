@@ -11,6 +11,8 @@ package controller
 //	           since; one whose period is over goes on file for support, as Pro's does
 //	a refund   of a payment that still gives something: what it gave ends; and a Team's is on file from then on, so no
 //	           report of an app that still holds the old claims credits it
+//	a refund   the App Store took back, of a Team's payment: what it gave comes back, as the webhook's REFUND_REVERSED
+//	           gives it back. A compute tier's reversal gives nothing back there either, and Pro's stays the webhook's
 //
 // A Team's period is written on the run's own session. The compute ledger takes connections of its own, which the run's
 // pinned session may not, so a compute transaction is only found here and settled once the run has released its lock
@@ -61,7 +63,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryProduct(claims map[string]
 				seenIds[transactionId] = true
 				return true
 			}
-		} else if self.appleHistoryComputeSettled(transactionId, refund) {
+		} else if self.appleHistoryComputeSettled(claims, transactionId, refund) {
 			seenIds[transactionId] = true
 			return true
 		}
@@ -86,7 +88,45 @@ func (self *paymentReconcileRun) reconcileAppleHistoryProduct(claims map[string]
 		case refund:
 			self.appleHistoryTeamRefund(transactionId, current)
 		default:
-			self.appleHistoryTeamSale(transactionId, current)
+			self.appleHistoryTeamSale(transactionId, current, false)
+		}
+		return true
+	})
+}
+
+// Gives back a Team's payment whose refund the App Store took back, where that notice was lost: the refund on file kept
+// every later run and every report from crediting it, so the Team stayed without the months it pays for. false when the
+// budget ran out before the transaction's current state was read.
+func (self *paymentReconcileRun) reconcileAppleHistoryReversal(claims map[string]any, transactionId string, seenIds map[string]bool) bool {
+	if transactionId == "" || seenIds[transactionId] || !teamStoreProductOf(appleClaimProductId(claims)) {
+		return true
+	}
+	if ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
+		seenIds[transactionId] = true
+		return true
+	}
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketApple
+	return self.isolatePurchase(store, nil, transactionId, func() bool {
+		// a payment with no refund on file is a sale as any other, and one that gives something has come back. Both are
+		// read before the current state, so a refund that comes after it is not the one given back
+		if self.appleHistoryPeriodEnded(claims) || !model.TeamStorePaymentRefundedInConn(self.connOwner, ctx, store, transactionId) ||
+			model.LiveTeamStorePaymentNetworkIdInConn(self.connOwner, ctx, store, transactionId, self.now) != nil {
+			seenIds[transactionId] = true
+			return true
+		}
+		current, read, spent := self.appleHistoryCurrentClaims(store, transactionId)
+		if !spent {
+			return false
+		}
+		seenIds[transactionId] = true
+		if !read {
+			return true
+		}
+		_, revoked := appleControllerInt64Claim(current, "revocationDate")
+		upgraded, _ := current["isUpgraded"].(bool)
+		if !revoked && !upgraded {
+			self.appleHistoryTeamSale(transactionId, current, true)
 		}
 		return true
 	})
@@ -123,8 +163,8 @@ func (self *paymentReconcileRun) appleHistoryTeamSettled(transactionId string, r
 		model.TeamStorePaymentRefundedInConn(self.connOwner, ctx, store, transactionId)
 }
 
-// Credits a Team's period whose notice was lost.
-func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, claims map[string]any) {
+// Credits a Team's period whose notice was lost; reversed gives back one whose refund the App Store took back.
+func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, claims map[string]any, reversed bool) {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketApple
 	details := appleHistoryProductDetails(claims, "team")
@@ -155,17 +195,27 @@ func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, clai
 		return
 	}
 	if self.appleHistoryPeriodEnded(claims) {
-		details["reason"] = appleHistoryPeriodEndedReason
-		self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
+		// the first pass reads months back, and what a payment gave is deleted a while past its end: a month the network
+		// had is no payment for support
+		if !model.TeamStorePaymentCreditedInConn(self.connOwner, ctx, networkId, store, transactionId) {
+			details["reason"] = appleHistoryPeriodEndedReason
+			self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
+		}
 		return
 	}
 	if self.dryRun {
 		self.record(store, self.creditAction(), &networkId, transactionId, details)
 		return
 	}
-	added, err := model.AddTeamStorePeriodInConn(self.connOwner, ctx, teamApplePeriod(transaction, networkId), self.now)
+	credit := model.AddTeamStorePeriodInConn
+	if reversed {
+		credit = model.RestoreTeamStorePaymentInConn
+		details["notification_type"] = appleHistoryRefundReversedType
+	}
+	added, err := credit(self.connOwner, ctx, teamApplePeriod(transaction, networkId), self.now)
 	switch {
 	case errors.Is(err, model.ErrTeamStoreRefunded):
+		// the refund's own reversal gives it back (reconcileAppleHistoryReversal)
 	case errors.Is(err, model.ErrPaymentNetworkNotFound):
 		details["reason"] = "destination_deleted"
 		self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
@@ -208,18 +258,72 @@ func (self *paymentReconcileRun) appleHistoryTeamRefund(transactionId string, cl
 
 // ----- the compute tiers -----
 
-// Whether nothing is left to do for a compute transaction: a sale with its lot, and a refund of one that was never
-// credited or is reversed. Read on the run's session, from the ledger's table in this same database.
-func (self *paymentReconcileRun) appleHistoryComputeSettled(transactionId string, refund bool) bool {
+// Whether nothing is left to do for a compute transaction: a sale with its lot and its period's Pro, and a refund of one
+// that was never credited, or whose lot is reversed and whose Pro and tier ended. The lot, the Pro and the tier's end
+// are writes of their own, in that order, so one that stopped halfway shows its lot alone, and its notice may be the
+// lost one. Read on the run's session, from the ledger's tables in this same database.
+func (self *paymentReconcileRun) appleHistoryComputeSettled(claims map[string]any, transactionId string, refund bool) bool {
 	if !server.SidecarMgC1Linked() {
 		// this binary has no compute ledger, so another one settles it
 		return true
 	}
 	networkId, reversed := computeStoreLotInConn(self.connOwner, self.clientSession.Ctx, sidecarmodel.ComputeMarketAppStore, transactionId)
-	if refund {
-		return networkId == nil || reversed
+	if networkId == nil {
+		return refund
 	}
-	return networkId != nil
+	if refund {
+		return reversed && !self.appleHistoryComputeStands(claims, transactionId, *networkId)
+	}
+	return reversed || self.appleHistoryPeriodEnded(claims) || self.appleHistoryComputeHasPro(transactionId, *networkId)
+}
+
+// Whether the Pro of a credited compute transaction's period was written, whatever ended it since, or its network is a
+// Team, which takes none.
+func (self *paymentReconcileRun) appleHistoryComputeHasPro(transactionId string, networkId server.Id) (has bool) {
+	ctx := self.clientSession.Ctx
+	server.TxInConn(ctx, self.connOwner, func(tx server.PgTx) {
+		has = false
+		rows, err := tx.Query(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4
+			)
+		`, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketComputeTier, transactionId)
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				server.Raise(rows.Scan(&has))
+			}
+		})
+		if !has {
+			has = computeTierProTeamInTx(ctx, tx, networkId)
+		}
+	}, server.TxReadCommitted)
+	return
+}
+
+// Whether a refunded compute transaction still gives the network its period's Pro, or its tier.
+func (self *paymentReconcileRun) appleHistoryComputeStands(claims map[string]any, transactionId string, networkId server.Id) (stands bool) {
+	ctx := self.clientSession.Ctx
+	originalTransactionId, _ := appleControllerStringClaim(claims, "originalTransactionId")
+	expiresMillis, _ := appleControllerInt64Claim(claims, "expiresDate")
+	server.DbInConn(ctx, self.connOwner, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4 AND $5 < end_time
+			) OR EXISTS (
+				SELECT 1 FROM compute_tier
+				WHERE network_id = $1 AND market = $6 AND market_ref = $7 AND period_end = $8 AND state <> $9
+			)
+		`, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketComputeTier, transactionId, self.now,
+			int16(sidecarmodel.ComputeMarketAppStore), originalTransactionId, time.UnixMilli(expiresMillis).UTC(), int16(sidecarmodel.ComputeTierStateEnded))
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				server.Raise(rows.Scan(&stands))
+			}
+		})
+	})
+	return
 }
 
 // The network a store's compute payment was credited to, nil for one that no lot stands for or in a binary without the

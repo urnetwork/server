@@ -38,7 +38,7 @@ func TestScimGroupPatchAppliesInOrder(t *testing.T) {
 		return fmt.Sprintf(`{"op":"add","path":"members","value":%s}`, members(memberIds...))
 	}
 	remove := func(memberId server.Id) string {
-		return fmt.Sprintf(`{"op":"remove","path":"members[value eq \\"%s\\"]"}`, memberId)
+		return fmt.Sprintf(`{"op":"remove","path":"members[value eq \"%s\"]"}`, memberId)
 	}
 	replace := func(memberIds ...server.Id) string {
 		return fmt.Sprintf(`{"op":"replace","path":"members","value":%s}`, members(memberIds...))
@@ -60,10 +60,14 @@ func TestScimGroupPatchAppliesInOrder(t *testing.T) {
 		{name: "added, then replaced without", operations: add(bob) + "," + replace(alice), op: model.NetworkScimGroupOpReplace, set: []server.Id{alice}},
 		{name: "replaced, then one added", operations: replace(alice) + "," + add(carol), op: model.NetworkScimGroupOpReplace, set: []server.Id{alice, carol}},
 		{name: "all taken out", operations: `{"op":"remove","path":"members"}`, op: model.NetworkScimGroupOpReplace, set: []server.Id{}},
+		{name: "all taken out by a null", operations: add(alice) + `,{"op":"remove","path":"members","value":null}`, op: model.NetworkScimGroupOpReplace, set: []server.Id{}},
+		{name: "a name added, and one taken out", operations: remove(bob) + `,{"op":"add","path":"displayName","value":"platform"}`, op: model.NetworkScimGroupOpPatch, removed: []server.Id{bob}, displayName: "platform"},
 		{name: "a replace with no path", operations: fmt.Sprintf(`{"op":"replace","value":{"displayName":"platform","members":%s}}`, members(alice)), op: model.NetworkScimGroupOpReplace, set: []server.Id{alice}, displayName: "platform"},
 		{name: "a replace with no path and no members", operations: fmt.Sprintf(`{"op":"replace","value":{"displayName":"platform","members":%s}}`, members()), op: model.NetworkScimGroupOpReplace, set: []server.Id{}, displayName: "platform"},
 		{name: "a name alone with no path", operations: `{"op":"replace","value":{"displayName":"platform"}}`, op: model.NetworkScimGroupOpPatch, displayName: "platform"},
 		{name: "an add with no path", operations: fmt.Sprintf(`{"op":"add","value":{"members":%s}}`, members(alice)), op: model.NetworkScimGroupOpPatch, added: []server.Id{alice}},
+		{name: "a replace with no path whose names carry their schema", operations: fmt.Sprintf(`{"op":"replace","value":{"%s:displayName":"platform","%s:members":%s}}`, schemaGroup, schemaGroup, members(alice)), op: model.NetworkScimGroupOpReplace, set: []server.Id{alice}, displayName: "platform"},
+		{name: "null members with no path", operations: `{"op":"replace","value":{"displayName":"platform","members":null}}`, op: model.NetworkScimGroupOpPatch, displayName: "platform"},
 		{name: "a path with its schema", operations: fmt.Sprintf(`{"op":"remove","path":"%s:members","value":%s}`, schemaGroup, members(bob)), op: model.NetworkScimGroupOpPatch, removed: []server.Id{bob}},
 	} {
 		request := &scimRequest{service: &service{settings: DefaultScimSettings()}}

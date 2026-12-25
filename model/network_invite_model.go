@@ -462,7 +462,7 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		seated := teamSeatOpenInTx(ctx, tx, invite.networkId, invite.role, now)
 		var scimUserId *server.Id
 		if GetNetworkMemberOfUserInTx(ctx, tx, invite.networkId, byJwt.UserId) == nil {
-			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, invite.networkId, email, networkInviteScimUserIdInTx(ctx, tx, inviteId), now)
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, invite.networkId, email, now)
 		}
 		member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 			// the person's id at the team's IdP, so that its active=false finds
@@ -613,15 +613,6 @@ func SidecarInviteJoinAdmitted(ctx context.Context, networkId server.Id, clientI
 // The user who made the invite, nil for one made before the server kept it.
 func networkInviterInTx(ctx context.Context, tx server.PgTx, inviteId server.Id) (inviterUserId *server.Id) {
 	server.Raise(tx.QueryRow(ctx, `SELECT inviter_user_id FROM network_invite WHERE invite_id = $1`, inviteId).Scan(&inviterUserId))
-	return
-}
-
-// The id the team's IdP knows the invited person by, nil for a person it never provisioned.
-func networkInviteScimUserIdInTx(ctx context.Context, tx server.PgTx, inviteId server.Id) (scimUserId *server.Id) {
-	if !server.SidecarInviteScimUserLinked() {
-		return nil
-	}
-	server.Raise(tx.QueryRow(ctx, `SELECT scim_user_id FROM network_invite WHERE invite_id = $1`, inviteId).Scan(&scimUserId))
 	return
 }
 
