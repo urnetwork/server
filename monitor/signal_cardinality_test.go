@@ -11,7 +11,7 @@ import (
 
 func metricCardinalityFixture(values map[string]int, privateMarker string) string {
 	results := []map[string]any{}
-	for _, name := range []string{"total", "egress_buckets", "egress_sums", "egress_counts", "redis_latency"} {
+	for _, name := range []string{"egress_buckets", "egress_sums", "egress_counts", "redis_latency"} {
 		metric := map[string]string{"monitor_check": name}
 		if privateMarker != "" {
 			metric["untrusted_label"] = privateMarker
@@ -79,7 +79,7 @@ func TestCardinalitySignalFindsBothAvoidableMultipliers(t *testing.T) {
 
 	const privateMarker = "synthetic-private-label-value"
 	alerts, err := runMetricCardinalitySynthetic(t, metricCardinalityFixture(map[string]int{
-		"total": 85_000, "egress_buckets": 8_100, "egress_sums": 625, "egress_counts": 625, "redis_latency": 9_000,
+		"egress_buckets": 8_100, "egress_sums": 625, "egress_counts": 625, "redis_latency": 9_000,
 	}, privateMarker))
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestCardinalitySignalFindsBothAvoidableMultipliers(t *testing.T) {
 
 func TestCardinalitySignalDetectsLiveRedisSourceDrift(t *testing.T) {
 	alerts, err := runMetricCardinalitySyntheticWithRedisSource(t, metricCardinalityFixture(map[string]int{
-		"total": 70_000, "egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
+		"egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
 	}, ""), "expected=3 enabled=1 disabled=2 invalid=0 unreachable=0\n", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestCardinalitySignalDetectsLiveRedisSourceDrift(t *testing.T) {
 
 func TestCardinalitySignalKeepsMimirFindingWhenRedisSourceIsUnobservable(t *testing.T) {
 	alerts, err := runMetricCardinalitySyntheticWithRedisSource(t, metricCardinalityFixture(map[string]int{
-		"total": 80_000, "egress_buckets": 8_100, "egress_sums": 625, "egress_counts": 625, "redis_latency": 9_000,
+		"egress_buckets": 8_100, "egress_sums": 625, "egress_counts": 625, "redis_latency": 9_000,
 	}, ""), "", fmt.Errorf("synthetic-private-redis-failure"))
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestParseRedisLatencyTrackingObservationFailsClosed(t *testing.T) {
 
 func TestCardinalitySignalHealthyOnlyAfterBothFamiliesDisappear(t *testing.T) {
 	alerts, err := runMetricCardinalitySynthetic(t, metricCardinalityFixture(map[string]int{
-		"total": 70_000, "egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
+		"egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
 	}, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func TestCardinalitySignalHealthyOnlyAfterBothFamiliesDisappear(t *testing.T) {
 
 func TestCardinalitySignalRejectsUnpairedReplacementMetrics(t *testing.T) {
 	alerts, err := runMetricCardinalitySynthetic(t, metricCardinalityFixture(map[string]int{
-		"total": 70_000, "egress_buckets": 0, "egress_sums": 625, "egress_counts": 624, "redis_latency": 0,
+		"egress_buckets": 0, "egress_sums": 625, "egress_counts": 624, "redis_latency": 0,
 	}, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -181,12 +181,24 @@ func TestParseMetricCardinalityFailsClosed(t *testing.T) {
 		`{"status":"success","data":{"resultType":"matrix","result":[]}}`,
 		`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"monitor_check":"unknown"},"value":[1,"1"]}]}}`,
 		metricCardinalityFixture(map[string]int{
-			"total": -1, "egress_buckets": 0, "egress_sums": 0, "egress_counts": 0, "redis_latency": 0,
+			"egress_buckets": -1, "egress_sums": 0, "egress_counts": 0, "redis_latency": 0,
 		}, ""),
 	} {
 		if _, err := parseMetricCardinalitySample(fixture); err == nil {
 			t.Errorf("invalid cardinality response parsed successfully: %s", fixture)
 		}
+	}
+}
+
+// A count of every series passes Mimir's chunk limit on a full fleet, and the
+// refused query left all of the families unknown.
+func TestMetricCardinalityQueryCountsOnlyReviewedFamilies(t *testing.T) {
+	query := metricCardinalityQuery("synthetic")
+	if strings.Contains(query, "__name__!=") || strings.Contains(query, "__name__=~") || strings.Contains(query, `({env=`) {
+		t.Fatalf("the query selects series without a family name: %s", query)
+	}
+	if parts := strings.Count(query, `"monitor_check"`); parts != 4 {
+		t.Fatalf("the query has %d parts, want the four reviewed counts", parts)
 	}
 }
 

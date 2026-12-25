@@ -37355,15 +37355,17 @@ close the unavailable member or historical window.
 Probe: `cardinality`
 
 Run this WARN-tier probe every five minutes through the first reachable
-enabled services gateway. The loopback Mimir instant query contains five
-fixed, source-reviewed partitions: all current environment series, exact
+enabled services gateway. The loopback Mimir instant query contains four
+fixed, source-reviewed partitions: exact
 Taskworker egress-health classic buckets, exact Taskworker egress-health
 sum series, exact Taskworker egress-health count series, and the combined exact
 Redis INFO latencystats percentile, sum, and count families. `label_replace`
 gives each aggregate a fixed monitor
 partition name. The parser requires one non-negative integral value for every
 partition and rejects missing, duplicate, unexpected, non-integral, or
-malformed results. Only the five counts and the serving configured host leave
+malformed results. It doesn't count all series: on a full fleet that passes
+Mimir's chunk limit for one query, and the refusal took the four counts with it.
+§11.20a reads the total from the children. Only the four counts and the serving configured host leave
 the query boundary; metric labels and samples are discarded. One failed
 gateway falls through to another. No reachable gateway or an invalid response
 is observation loss, never a healthy zero.
