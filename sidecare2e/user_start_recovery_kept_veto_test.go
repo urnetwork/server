@@ -1,3 +1,5 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
 // START-5 against a server that keeps a veto to itself: Dana's laptop vetoes the thief's recovery, api says that it took
 // the veto and never writes it down, and three days later its log lets the thief's phone in. The laptop holds to the veto
 // its person signed (DESIGN.md §7.9's precedence row).
