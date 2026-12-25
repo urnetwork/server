@@ -30,6 +30,13 @@ func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3De
 // and has signed its reader key.
 func userAdmitCore(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sidecar.Sidecar) {
 	t.Helper()
+	userAdmitCoreTold(ctx, t, owner, phone, nil)
+}
+
+// The same, where owner is told want of the approval: nil, or sidecar.ErrSidecarActPending where a chaos run loses api's
+// answer to it. That decision is made too, and owner's device posts the same statements again on its own.
+func userAdmitCoreTold(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sidecar.Sidecar, want error) {
+	t.Helper()
 	identity := phone.Identity()
 	if identity == nil || identity.SidecarId == owner.Sidecar().Identity().SidecarId ||
 		identity.ClientId == owner.Sidecar().Identity().ClientId {
@@ -41,8 +48,8 @@ func userAdmitCore(ctx context.Context, t testing.TB, owner *sidecart3.T3Device,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("approve the phone on the laptop: %v", err)
+	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, want) {
+		t.Fatalf("approve the phone on the laptop: %v, want %v", err, want)
 	}
 	if _, err := phone.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)

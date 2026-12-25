@@ -9,7 +9,7 @@ package model
 //	admin_set    the AdminSet changed: its members' roles or its threshold
 //	             (TEAM-M2-16's effects)
 //	idp          a team gained an OIDC IdP, which signs members in
-//	             (TEAM-M6-05)
+//	             (TEAM-M6-05), and idp_removed when an Owner took one away
 //	domain       a team added a domain to verify, and domain_verified when it
 //	             proved one, from when the domain's sign-ins route to the
 //	             team's IdP (TEAM-M6-06)
@@ -49,6 +49,7 @@ const (
 	SecurityNetworkAuthorityDelegation = "delegation"
 	SecurityNetworkAuthorityAdminSet   = "admin_set"
 	SecurityNetworkAuthorityIdp        = "idp"
+	SecurityNetworkAuthorityIdpRemoved = "idp_removed"
 	SecurityNetworkAuthorityDomain     = "domain"
 	// the domain's TXT record was found
 	SecurityNetworkAuthorityDomainVerified = "domain_verified"

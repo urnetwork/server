@@ -540,7 +540,7 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 		checkpoint := func(index uint64) {
 			if stock.cutsAt(index, 3) {
 				// the broker restarts between two runs: the settings are the policy's, which the laptop holds
-				restartParBroker(t, ctx, world, dana.caller.device, stock)
+				restartParBroker(t, ctx, world, dana.caller.device, stock, nil)
 			}
 		}
 
