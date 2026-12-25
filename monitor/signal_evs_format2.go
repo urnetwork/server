@@ -115,7 +115,7 @@ const evsFormat2DropEndStates = "done|held|observed|cancelled|refused_locked|ref
 // reads a series born at its total as flat.
 func evsFormat2Query(environment string, settings *SidecarStorageSettings) string {
 	counted := func(metric string, window time.Duration, check string, by string, matchers ...string) string {
-		return sidecarStorageTag(sidecarStorageCounted(environment, metric, window, by, matchers...), check)
+		return sidecarStorageTag(sidecarStorageCounted(environment, metric, window, settings.CountedStartLookback, by, matchers...), check)
 	}
 	return sidecarStorageJoin(
 		counted("urnetwork_evs_versionless_sweep_deletes_total", settings.SweepShareWindow, evsFormat2CheckSweepDeleted, "", `pass="evacuation"`, `result="deleted"`),
