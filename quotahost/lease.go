@@ -507,6 +507,7 @@ func (self *quotaLeaseSet) Lease(ctx context.Context, networkId connect.Id, mete
 		return nil, nil, fmt.Errorf("quota lease: no lease spends meter %q", meter)
 	}
 	key := quotaLeaseKey{networkId: server.Id(networkId), meter: meter}
+	tierlessDrawByteCount := min(self.settings.DrawByteCount, self.settings.CommunityDrawByteCount)
 	var entry *quotaLeaseEntry
 	opened := false
 	err := func() error {
@@ -524,6 +525,10 @@ func (self *quotaLeaseSet) Lease(ctx context.Context, networkId connect.Id, mete
 				key:     key,
 				leaseId: newQuotaLeaseId(),
 				wake:    make(chan struct{}, 1),
+				// the smaller size until the tier is read below: a second Lease of the key meanwhile draws it, never
+				// a byte
+				baseDrawByteCount: tierlessDrawByteCount,
+				lastDrawByteCount: tierlessDrawByteCount,
 			}
 			lane.open = entry
 			opened = true
