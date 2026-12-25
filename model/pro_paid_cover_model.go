@@ -152,6 +152,35 @@ func OtherSubscriptionRunsInTx(
 	return
 }
 
+// SubscriptionPeriodRuns is whether a period of a subscription of `market`, a free
+// trial's included and its grace left out, covers the network at `now`. A row with
+// no recorded paid end counts as none.
+func SubscriptionPeriodRuns(ctx context.Context, networkId server.Id, market SubscriptionMarket, now time.Time) (runs bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM subscription_renewal
+					WHERE
+						network_id = $1 AND
+						subscription_type = $2 AND
+						market = $3 AND
+						start_time <= $4 AND
+						$4 < end_time AND
+						$4 < paid_end_time
+				)
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			market,
+			now,
+		).Scan(&runs))
+	})
+	return
+}
+
 // ProTerm is the window one payment was credited with.
 type ProTerm struct {
 	StartTime time.Time
