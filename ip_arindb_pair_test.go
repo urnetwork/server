@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -115,6 +116,108 @@ func closeTestArinPair(pair *arinDatabasePair) {
 	}
 	if pair.old != nil {
 		pair.old.Close()
+	}
+}
+
+// A test in another package reads the ARIN pair at an explicit path, whatever
+// the config home holds, and the process's pair is back when that test ends.
+func TestUseArinDatabaseForTestStandsInUntilTheTestEnds(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	UseNoIpOverridesForTest(t)
+	latest := testArinDatabaseBytes(t, string(schemaTypeArinDb), testArinLatestEpoch, testArinPairRecords("subscriber", false))
+	old := testArinDatabaseBytes(t, string(schemaTypeArinDb), testArinOldEpoch, testArinPairRecords("unknown", false))
+	path := writeTestArinRelease(t, t.TempDir(),
+		latest, testArinManifest(t, latest, time.Unix(testArinLatestEpoch, 0)),
+		old, testArinManifest(t, old, time.Unix(testArinOldEpoch, 0)))
+
+	// the process's pair for this test: a read of it is counted and fails
+	processReads := 0
+	previous := arinDbPair
+	arinDbPair = func() (*arinDatabasePair, error) {
+		processReads += 1
+		return nil, errors.New("the process's pair was read")
+	}
+	defer func() { arinDbPair = previous }()
+	publishTestArinPair(t, nil)
+
+	// twice: a second test shares the pair the first opened
+	for range 2 {
+		t.Run("stand-in", func(t *testing.T) {
+			UseArinDatabaseForTest(t, path)
+			latestInfo, oldInfo, err := GetArinInfoPair(addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if latestInfo.DatabaseBuildEpoch != testArinLatestEpoch || !latestInfo.QualityVerified() {
+				t.Fatalf("the latest answers %+v", latestInfo)
+			}
+			if oldInfo == nil || oldInfo.DatabaseBuildEpoch != testArinOldEpoch || oldInfo.QualityVerified() {
+				t.Fatalf("the old answers %+v", oldInfo)
+			}
+			if latestIdentity, _, err := ArinDatabaseIdentities(); err != nil || latestIdentity.Path != path {
+				t.Fatalf("the process serves %+v, %v", latestIdentity, err)
+			}
+		})
+	}
+	if processReads != 0 {
+		t.Fatalf("the process's pair was read %d times under the stand-in", processReads)
+	}
+	if _, _, err := ArinDatabaseIdentities(); err == nil || processReads != 1 {
+		t.Fatalf("the process's pair is not back: %v after %d reads", err, processReads)
+	}
+	if latestIdentity, _ := servingArinDatabaseIdentities(); latestIdentity.State != ArinDatabaseUnopened {
+		t.Fatalf("the process still serves %+v", latestIdentity)
+	}
+}
+
+// A test that needs the geography of public addresses reads both databases of
+// the config checkout, past an override of its own config home, and a checkout
+// that lacks one of them skips it with nothing changed.
+func TestUseNewestIpDatabasesForTest(t *testing.T) {
+	root := t.TempDir()
+	addr := netip.MustParseAddr(geoLite2TestRecordIp)
+	UseIpOverrideForTest(t, addr, IpInfo{CountryCode: "zz"})
+	overridden := func() bool {
+		ipInfo, err := GetIpInfo(addr)
+		return err == nil && ipInfo.CountryCode == "zz"
+	}
+	skips := func() bool {
+		skip := &ipResourceTestSkip{TB: t}
+		func() {
+			defer func() { recover() }()
+			UseNewestIpDatabasesForTest(skip, root)
+		}()
+		return skip.skipped
+	}
+	if !skips() || !overridden() {
+		t.Fatal("a checkout without databases did not leave the test as it was and skip it")
+	}
+	data := &mmdbTestData{}
+	writeTestArinFile(t, filepath.Join(root, "all", "mmdb", "2026.12.16+1126789500", "geolite2.mmdb"), mmdbTestFile(string(schemaTypeGeoLite2City), data, geoLite2TestRecord(data)))
+	if !skips() || !overridden() {
+		t.Fatal("a checkout without an ARIN database did not leave the test as it was and skip it")
+	}
+	latest := testArinDatabaseBytes(t, string(schemaTypeArinDb), testArinLatestEpoch, testArinPairRecords("subscriber", false))
+	writeTestArinRelease(t, filepath.Join(root, "all", "arindb", "2026.12.16+1126789500"), latest, testArinManifest(t, latest, time.Unix(testArinLatestEpoch, 0)), nil, nil)
+	t.Run("stand-in", func(t *testing.T) {
+		UseNewestIpDatabasesForTest(t, root)
+		ipInfo, err := GetIpInfo(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ipInfo.City != geoLite2TestRecordIpInfo.City {
+			t.Fatalf("%s is at %+v", addr, ipInfo)
+		}
+		arinInfo, err := GetArinInfo(netip.MustParseAddr("192.0.2.1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !arinInfo.QualityVerified() {
+			t.Fatalf("192.0.2.1 answers %+v", arinInfo)
+		}
+	})
+	if !overridden() {
+		t.Fatal("the process's own lookup is not back")
 	}
 }
 
