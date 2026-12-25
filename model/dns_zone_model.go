@@ -26,8 +26,9 @@ package model
 // network_acl_head row and its log is a local store's, as the gates take it
 // (dnsZoneVerificationWithQuery, networkLogLocalOf): on Community, on Pro with
 // no compute plan, or until an upgrade's adoption, whose grants then move the
-// flags. A downgrade's grace, whose head row stands, stays grant-driven from
-// the frozen projection.
+// flags. On Pro it is so beside a head row too, once its own store took over
+// the log api holds. A downgrade's grace, whose head row stands, stays
+// grant-driven from the frozen projection.
 
 import (
 	"context"

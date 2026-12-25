@@ -60,7 +60,8 @@ package controller
 //	                                       completion and the paid invoice, which record it, read the same at their end.
 //	                                       A move cut between its two updates is put back (tierStepBack)
 //	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded), also one its paid invoice
-//	                                       recorded before its Checkout's completion was heard of (tierEnded)
+//	                                       recorded before its Checkout's completion was heard of (tierEnded), or records
+//	                                       as the end is heard of (tierEndedMeanwhile)
 //	invoice.paid of Pro                    Pro's own handler's to credit; then, where the network's tier renews on
 //	                                       Stripe, Pro bought beside it is cancelled and refunded (proPaid)
 //
@@ -950,6 +951,20 @@ func (self *ComputeServerStripe) tierEnded(ctx context.Context, subscriptionId s
 	})
 }
 
+// The end of an event that recorded networkId's tier under subscriptionId, which ran when the event looked. It may have
+// ended since, and the word of its end, handled beside this event, found nothing to end: it is ended here.
+func (self *ComputeServerStripe) tierEndedMeanwhile(ctx context.Context, networkId server.Id, subscriptionId string) error {
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	ended, err := computeStripeTierEnded(ctx, client, subscriptionId)
+	if err != nil || !ended {
+		return err
+	}
+	return self.tierEnded(ctx, subscriptionId, networkId.String())
+}
+
 // The state of a tier's subscription as Stripe holds it, 0 for one that runs no more or not yet, whose own events say
 // so. A cancellation set for later than its item's period leaves that period's renewal.
 func computeStripeTierState(subscription *stripe.Subscription) sidecarmodel.ComputeTierState {
@@ -1134,7 +1149,10 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 	if err := self.endReplacedPro(ctx, renewal.networkId, subscriptionId); err != nil {
 		return err
 	}
-	return self.tierUpdated(ctx, subscriptionId)
+	if err := self.tierUpdated(ctx, subscriptionId); err != nil {
+		return err
+	}
+	return self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId)
 }
 
 // Cancels networkId's Pro subscriptions on Stripe at once, Stripe prorating the unused part as the customer's credit,
@@ -1479,7 +1497,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	// the period's Pro, after its grant, once by the invoice's id; an upgrade's invoice keeps the period its renewal
 	// granted, which already holds Pro
 	if upgrade {
-		return nil
+		return self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId)
 	}
 	_, err = ComputeTierGrantPro(ctx, self.deps.TierPro, &ComputeTierProPeriod{
 		NetworkId: renewal.networkId, Tier: renewal.tier, StartTime: periodStart, PaidEndTime: periodEnd,
@@ -1491,7 +1509,10 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	if err := self.endReplacedPro(ctx, renewal.networkId, subscriptionId); err != nil {
 		return err
 	}
-	return self.tierUpdated(ctx, subscriptionId)
+	if err := self.tierUpdated(ctx, subscriptionId); err != nil {
+		return err
+	}
+	return self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId)
 }
 
 // What an upgrade's prorated invoice credits: the two tiers' difference for the part of the month, ending periodEnd,

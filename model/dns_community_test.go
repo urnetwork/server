@@ -435,6 +435,80 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 	})
 }
 
+// A Pro network whose own store took its log over keeps the head of api's stopped copy, whose projection is its past: the
+// hourly pass writes its * and @ from its verification as Community's, and asks the source for none of its grants. One
+// on a compute plan, its log still to come back, follows its grants.
+func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		root := testDnsRoot(t, ctx)
+		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
+		now := server.NowUtc()
+		network := func(hosted bool, grants DnsEdgeGrants) (server.Id, server.Id) {
+			networkId, adminUserId := testVerifiedNetwork(t, ctx, now)
+			testDnsCommunityHead(ctx, networkId)
+			if hosted {
+				testDnsCommunityPro(t, ctx, networkId)
+			} else {
+				testNetworkLogLocalPro(ctx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+			}
+			if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SyncDnsEdgeRecords(ctx, networkId, root, grants); err != nil {
+				t.Fatal(err)
+			}
+			return networkId, adminUserId
+		}
+		// verified, and publishing nothing while its log was api's
+		gains, gainsAdmin := network(false, DnsEdgeGrants{})
+		testAddPasswordAuth(t, ctx, gainsAdmin, UserAuthTypeEmail, true)
+		UpdateNetworkVerified(ctx, gains)
+		// unverified, and publishing web and its apex while its log was api's
+		loses, _ := network(false, DnsEdgeGrants{Wildcard: true, Apex: true})
+		// on a compute plan since, verified, its log still to come back
+		waits, waitsAdmin := network(true, DnsEdgeGrants{})
+		testAddPasswordAuth(t, ctx, waitsAdmin, UserAuthTypeEmail, true)
+		UpdateNetworkVerified(ctx, waits)
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, networkId := range []server.Id{gains, loses, waits} {
+				recordConfigLogHandbackInTx(ctx, tx, networkId)
+			}
+		})
+		testDnsCommunityRequireFlags(t, ctx, root, gains, false, false)
+		testDnsCommunityRequireFlags(t, ctx, root, loses, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, waits, false, false)
+
+		names := map[server.Id][]*sidecar.AclPublishedName{
+			loses: {{Host: "web", Port: 443}, {Host: "@", Port: 443}},
+			waits: {{Host: "web", Port: 443}},
+		}
+		asked := []server.Id{}
+		defer SetDnsEdgePublishedSource(func(ctx context.Context, networkId server.Id, sourceNow time.Time) (*DnsEdgePublished, error) {
+			asked = append(asked, networkId)
+			return &DnsEdgePublished{Names: names[networkId]}, nil
+		})()
+		for _, writes := range []int{3, 0} {
+			asked = nil
+			result, err := ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
+			if err != nil || result.NetworkCount != 3 || result.WriteCount != writes || result.WaitingCount != 0 || result.FailedCount != 0 {
+				t.Errorf("the pass did %+v, %v, want %d writes", result, err, writes)
+			}
+			if !slices.Equal(asked, []server.Id{waits}) {
+				t.Errorf("the source was asked for %v, want the compute plan's network alone", asked)
+			}
+			served := testDnsSnapshotRows(t, ctx, root)
+			for networkId, flags := range map[server.Id][2]bool{gains: {true, true}, loses: {false, false}, waits: {true, false}} {
+				testDnsCommunityRequireFlags(t, ctx, root, networkId, flags[0], flags[1])
+				apex := GetNetworkLabel(ctx, networkId, root) + "." + root
+				testDnsEdgeServed(t, served, "*."+apex, flags[0])
+				testDnsEdgeServed(t, served, apex, flags[1])
+			}
+		}
+	})
+}
+
 // A suspended Community zone keeps its flags with its rows: the refresh leaves it, a write the suspension refuses,
 // committed as a label's draw or a reclaim commits it, moves neither, and the pass counts it waiting. A lift uses
 // current verification in the same journal write, whether verification was lost or gained during the suspension.
