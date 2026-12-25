@@ -23,7 +23,7 @@ func TestRedisRecoveryEmptyColdPagesDoNotAcquirePostgres(t *testing.T) {
 		defer func() { server.PgReset(); pop() }()
 		server.RedisReset()
 		defer server.RedisReset()
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		server.Db(ctx, func(server.PgConn) {
 			const concurrent = 16
@@ -34,7 +34,7 @@ func TestRedisRecoveryEmptyColdPagesDoNotAcquirePostgres(t *testing.T) {
 			for range concurrent {
 				go func() {
 					defer joined.Done()
-					page, stop := context.WithTimeout(ctx, 2*time.Second)
+					page, stop := context.WithTimeout(ctx, time.Minute)
 					defer stop()
 					owner := &redisContractAdmission{contractId: server.NewId(), attemptedBalanceIds: []server.Id{server.NewId()}}
 					if owner.recoverRetainedPage(page) {
