@@ -84,6 +84,8 @@ const (
 	AdminEventTargetMember = "member"
 	// a sidecar of the network (§5), by sidecar_id
 	AdminEventTargetSidecar = "sidecar"
+	// a client of the network that no sidecar is bound to, by client_id
+	AdminEventTargetClient = "client"
 )
 
 // The actions. Each is a fixed word, never built from input.
