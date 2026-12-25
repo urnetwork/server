@@ -60,6 +60,8 @@ func newCloseRetryFixture(t testing.TB, ctx context.Context) closeRetryFixture {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET create_time=$3 WHERE contract_id IN ($1,$2)`,
 			originId, companionId, time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)))
+		// the over-grant reports belong to a contract its reservation does not cover
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET transfer_byte_count=$2 WHERE contract_id=$1`, companionId, 4*grant))
 		// Both creation and authenticated reports must predate the quiet
 		// cutoff; fresh reports deliberately withdraw an expiry candidate.
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE contract_close SET close_time=$2 WHERE contract_id=$1`,

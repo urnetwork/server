@@ -251,12 +251,15 @@ func TestReportsAboveAContractsSizeMoveItsSize(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		var closeTime time.Time
+		sourceIds := []server.Id{}
 		for _, atDeadline := range []bool{false, true} {
 			f := newNetEscrowOrderingTestFixture(t, ctx)
+			sourceIds = append(sourceIds, f.sourceId)
 			contractId := createRedisAdmissionTest(ctx, f, 100).ContractId
 			server.Raise(CloseContract(ctx, contractId, f.destinationId, largest, atDeadline))
 			server.Raise(CloseContract(ctx, contractId, f.sourceId, largest, atDeadline))
-			closeTime := server.NowUtc()
+			closeTime = server.NowUtc()
 			if atDeadline {
 				result, err := ReconcileContractAtDeadline(ctx, contractId, closeTime)
 				if err != nil || result.Outcome != ContractOutcomeSettled || result.Requested != largest || result.Charged != 100 {
@@ -291,16 +294,17 @@ func TestReportsAboveAContractsSizeMoveItsSize(t *testing.T) {
 			if err != nil || traffic.payees[f.destinationNetworkId] == nil || traffic.payees[f.destinationNetworkId].payoutByteCount != 100 {
 				t.Fatalf("at the deadline %t: the points weigh %+v (%v), want 100 bytes", atDeadline, traffic, err)
 			}
-
-			RollupClientDataUsage(ctx, closeTime.Add(3*ClientDataUsageBlockDuration))
-			var metered ByteCount
-			server.Db(ctx, func(conn server.PgConn) {
-				metered = readClientDataUsage(ctx, conn, f.sourceId, clientDataCapMonthStart(closeTime))
-			})
-			if metered != 100 {
-				t.Fatalf("at the deadline %t: the payer's client is metered %d bytes, want 100", atDeadline, metered)
-			}
 		}
+
+		// one rollup for both: a block it has drained is not read again
+		RollupClientDataUsage(ctx, closeTime.Add(3*ClientDataUsageBlockDuration))
+		server.Db(ctx, func(conn server.PgConn) {
+			for index, sourceId := range sourceIds {
+				if metered := readClientDataUsage(ctx, conn, sourceId, clientDataCapMonthStart(closeTime)); metered != 100 {
+					t.Errorf("close %d: the payer's client is metered %d bytes, want 100", index, metered)
+				}
+			}
+		})
 	})
 }
 

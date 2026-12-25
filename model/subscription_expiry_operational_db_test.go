@@ -395,14 +395,14 @@ func TestForceCloseCheckpointApplicationExceptionChargesTheReservation(t *testin
 		after := f.state(t, ctx)
 		if after.outcome != ContractOutcomeSettled || after.open || after.dispute || after.streamFound ||
 			!after.escrowSettled || after.escrowPayoutByteCount != forceCloseOperationalUsage || after.providerEarnedByteCount != forceCloseOperationalUsage ||
-			after.payerBalanceByteCount != before.payerBalanceByteCount || after.netEscrowByteCount != forceCloseOperationalEscrow ||
-			after.requestTokenByteCount != forceCloseOperationalEscrow || after.sourceByteCount != before.sourceByteCount ||
+			after.payerBalanceByteCount != before.payerBalanceByteCount || after.netEscrowByteCount != forceCloseOperationalUsage ||
+			after.requestTokenByteCount != forceCloseOperationalUsage || after.sourceByteCount != before.sourceByteCount ||
 			after.destinationByteCount != before.destinationByteCount || !after.sourceCheckpoint || !after.destinationCheckpoint {
-			t.Fatal("the failed close did not charge its usage under the held reservation", after)
+			t.Fatal("the failed close did not charge its usage and hold just that until the debit", after)
 		}
 		if count, err := ForceCloseOpenContractIds(ctx, f.cutoff, 10, 1, 0, 0); err != nil || count != 0 || f.state(t, ctx) != after {
 			t.Fatal("a replay changed the closed contract's accounting", count, err)
 		}
-		drainForceCloseDebitCustody(t, ctx, f, forceCloseOperationalEscrow, forceCloseOperationalUsage)
+		drainForceCloseDebitCustody(t, ctx, f, forceCloseOperationalUsage, forceCloseOperationalUsage)
 	})
 }

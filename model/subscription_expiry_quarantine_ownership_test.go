@@ -217,7 +217,8 @@ func TestTransferBalanceOwnerCoversExpiryQuarantine(t *testing.T) {
  AND NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$4 AND settled)
  AND (SELECT outcome IS NULL FROM transfer_contract WHERE contract_id=$4)
  FROM transfer_contract WHERE contract_id=$1`, contract.ContractId, f.balanceId, revision, neighbor.ContractId).Scan(&exact))
-			if !exact || Testing_NetEscrowByteCount(ctx, f.balanceId) != 300 {
+			// until its debit the charged contract holds just its 3 bytes
+			if !exact || Testing_NetEscrowByteCount(ctx, f.balanceId) != 203 {
 				t.Fatal("the failed close did not charge its usage once or changed the neighboring reservation")
 			}
 		})

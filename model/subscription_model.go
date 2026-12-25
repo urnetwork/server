@@ -5472,8 +5472,8 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 
 	// End a contract whose ordinary close failed. One with a reservation
 	// closes as it would at its deadline: the payer pays what the reports and
-	// the reservation support, so no usage is kept that nobody paid for. One
-	// without a reservation has nothing to pay and is marked settled.
+	// the reservation support. One without a reservation has nothing to pay
+	// and is marked settled.
 	// `outcome IS NULL` so that a concurrent close/settle is not overwritten.
 	// `dispute = false` so that a contract that entered dispute mid-close is
 	// left for the dispute scan to settle correctly on a later pass.

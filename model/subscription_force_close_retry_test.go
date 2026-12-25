@@ -236,7 +236,7 @@ func TestForceCloseAccountingDatabaseFailureKeepsOrdinaryError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		const escrow = ByteCount(32 * 1024 * 1024)
-		bad := newForceCloseDisputeFixture(t, ctx, false, false, 0, 4*escrow, escrow)
+		bad := newForceCloseDisputeFixture(t, ctx, true, true, 2*escrow, 2*escrow, escrow)
 		before := bad.state(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `

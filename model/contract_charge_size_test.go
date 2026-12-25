@@ -1,6 +1,5 @@
 // A contract with a reservation charges its payer and pays its provider the
-// mean of both reports, at most the contract's size, and never less than the
-// usage it keeps, whichever way it closes.
+// mean of both reports, at most the contract's size, whichever way it closes.
 package model
 
 import (
@@ -127,8 +126,7 @@ func TestContractChargesTheMeanAtMostItsSize(t *testing.T) {
 	})
 }
 
-// Whatever two sides report, the payer never pays less than the usage the
-// contract keeps for its provider, nor more than the contract's size.
+// The payer pays at least the usage the contract keeps, and at most its size.
 func TestContractNeverKeepsMoreUsageThanItCharges(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

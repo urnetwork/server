@@ -69,8 +69,10 @@ func quarantineWithLostRelease(t testing.TB, ctx context.Context, fixture *force
 	hook.enabled.Store(true)
 	t.Cleanup(func() { hook.enabled.Store(false) })
 	server.Tx(ctx, func(tx server.PgTx) {
-		tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome=$2, close_time=$3, usage_unverified=true
-			WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute`, fixture.contractId, ContractOutcomeSettled, server.NowUtc()))
+		usage, err := contractUsageSnapshotInTx(ctx, tx, fixture.contractId, ContractOutcomeSettled)
+		server.Raise(err)
+		tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET outcome=$2, close_time=$3, usage_unverified=true, provider_usage=$4
+			WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute`, fixture.contractId, ContractOutcomeSettled, server.NowUtc(), usage))
 		if tag.RowsAffected() != 1 {
 			t.Fatal("the quarantine did not claim its contract")
 		}
