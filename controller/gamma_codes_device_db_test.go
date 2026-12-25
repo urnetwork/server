@@ -49,7 +49,7 @@ func TestGammaCodesTakeNoDevicesToken(t *testing.T) {
 		hotkey := gammaTestAccount(t, opened.DepositHotkey)
 		f.sim.setDeposit(hotkey, &gammaSimDeposit{coldkey: gammaTestAccount(t, gammaTestColdkey), balance: 500_000_000_000})
 		gammaTestSettle(f)
-		charged := len(f.sim.submitted)
+		paidBalance := f.sim.deposit(hotkey).balance
 
 		codeArgs := func() *CreateGammaPaymentIntentArgs {
 			return &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib, Delivery: model.CryptoDeliveryCode}
@@ -64,8 +64,8 @@ func TestGammaCodesTakeNoDevicesToken(t *testing.T) {
 			}
 		}
 		gammaTestSettle(f)
-		if after := len(f.sim.submitted); after != charged {
-			t.Errorf("%d charges for refused purchases", after-charged)
+		if balance := f.sim.deposit(hotkey).balance; balance != paidBalance {
+			t.Errorf("the deposit paid %d for refused purchases", paidBalance-balance)
 		}
 
 		key := *owner
