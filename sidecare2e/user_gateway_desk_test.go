@@ -47,6 +47,7 @@ const (
 	userGateFunding    = 100 * computeLedgerCredit
 )
 
+// Dana's desk: her laptop and phone, the providers behind them, and what each of them recorded.
 type userGateDesk struct {
 	t             testing.TB
 	ctx           context.Context
@@ -586,6 +587,7 @@ type userGateResponse struct {
 	history string
 }
 
+// The request as the harness sends it, with a history and a picture where the case has them.
 func (self *userGateResponse) body(t testing.TB) string {
 	t.Helper()
 	content := []any{map[string]any{"type": "input_text", "text": self.prompt}}
@@ -619,6 +621,7 @@ type userGateResponseAnswer struct {
 	calls []*userGateResponseCall
 }
 
+// A tool call in an answer.
 type userGateResponseCall struct {
 	CallId    string `json:"call_id"`
 	Name      string `json:"name"`
@@ -681,6 +684,7 @@ type userGateRefusal struct {
 	Message string
 }
 
+// The refusal in a reply, whichever of the wires' forms it has.
 func (self *userGateHarnessReply) refusal(t testing.TB) *userGateRefusal {
 	t.Helper()
 	if self.Error != "" {
@@ -806,6 +810,7 @@ type userGateRecordedNode struct {
 	body  *protocol.SessionEntryBody
 }
 
+// What the phone reads of the laptop's record, by the node's id.
 func (self *userGateDesk) recordedNodes() map[string]*userGateRecordedNode {
 	self.t.Helper()
 	entries, _ := self.reader.EntriesOfKinds(self.laptop.vaultId, 0, sidecar.RecordKindSessionEntry)

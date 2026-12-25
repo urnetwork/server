@@ -107,6 +107,7 @@ func (self *userBot7Script) read() ([]string, []*sidecar.InferUsage, []int) {
 	return slices.Clone(self.results), slices.Clone(self.usages), slices.Clone(self.toolTurns)
 }
 
+// The first and the newest request the model had.
 func (self *userBot7Script) requests() (first, last *sidecar.InferRequest) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -140,8 +141,18 @@ func userBot7Newest(request *sidecar.InferRequest) (callId, result, all string) 
 	return callId, result, all
 }
 
-// Answers a call from the next step. A request the step does not expect fails the test and ends the run.
+// Answers a call from the next step, which acts once the script's state is free. A request the step does not expect fails
+// the test and ends the run.
 func (self *userBot7Script) answer(request *sidecar.InferRequest) (*userBot7Step, *sidecar.InferUsage) {
+	step, usage := self.take(request)
+	if step.act != nil {
+		step.act()
+	}
+	return step, usage
+}
+
+// The step that answers request, and what its answer costs.
+func (self *userBot7Script) take(request *sidecar.InferRequest) (*userBot7Step, *sidecar.InferUsage) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	index := self.taken
@@ -182,9 +193,6 @@ func (self *userBot7Script) answer(request *sidecar.InferRequest) (*userBot7Step
 		self.t.Errorf("%s, call %d: %v, having read\n%s", self.name, index+1, err, all[:min(len(all), 3000)])
 		step = &userBot7Step{text: "The script stopped."}
 		self.steps, self.tail = nil, nil
-	}
-	if step.act != nil {
-		step.act()
 	}
 	usage := &sidecar.InferUsage{InputTokens: userBot7InputTokens + 8*uint64(len(self.usages)), CachedTokens: userBot7CachedTokens, OutputTokens: userBot7OutputTokens}
 	if len(self.usages) == 0 {
@@ -249,6 +257,7 @@ const (
 	userBot7Compacted = "Dana's ledger lists the workshop's visitors."
 )
 
+// How many compactions asked for a summary so far.
 func (self *userBot7Dana) summaries() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

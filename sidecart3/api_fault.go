@@ -79,6 +79,7 @@ func (self *T3Api) takeFault(request *http.Request, host string) *T3ApiFault {
 	return nil
 }
 
+// Whether the fault acts on request at host, which it counts as a match. The first act closes met.
 func (self *T3ApiFaultRun) act(request *http.Request, host string) bool {
 	fault := &self.fault
 	if host != self.host || (fault.Method != "" && fault.Method != request.Method) ||

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-13: one balance for a Team, each member under a budget of their own.
+
 package sidecare2e
 
 import (
@@ -133,6 +135,7 @@ func TestE2eUserTier13(t *testing.T) {
 	run.reportChild(t, childOutput, ranChild)
 }
 
+// See the file's comment.
 func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tierRun, closing *caseClose) {
 	t := stripe.t
 	t.Helper()

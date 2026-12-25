@@ -127,10 +127,11 @@ func userHome10Raw(ctx context.Context, transport http.RoundTripper, url string,
 		return 0, err
 	}
 	defer response.Body.Close()
-	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1024*1024))
 	return response.StatusCode, err
 }
 
+// Holds what the store's holder answers to a request made without the app.
 func requireUserHome10Raw(ctx context.Context, t testing.TB, what string, transport http.RoundTripper, url string, method string, want int) {
 	t.Helper()
 	if status, err := userHome10Raw(ctx, transport, url, method); err != nil || status != want {
@@ -654,6 +655,7 @@ func visitUserHome10Island(ctx context.Context, t testing.TB, phone *userSdkPhon
 	return stream
 }
 
+// Holds that an island's connection was refused. A nil connection must not become a net.Conn that isn't nil.
 func requireUserHome10IslandDenied(t testing.TB, what string, conn *sidecar.SocketConn, err error) {
 	t.Helper()
 	if conn == nil {

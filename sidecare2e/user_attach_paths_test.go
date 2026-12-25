@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-4 (INTEGRATION.md): the addresses of ur.io and its web app under the site's own rules, and the release files
+// that installers and updates read there.
+
 package sidecare2e
 
 import (

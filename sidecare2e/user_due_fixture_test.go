@@ -50,6 +50,7 @@ type dueSettings struct {
 	Instance      string
 }
 
+// Ten minutes for each deadline's lead, and room for a slow machine.
 func defaultDueSettings() *dueSettings {
 	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second,
 		SessionClaim: 24 * time.Hour, ProbeInterval: 200 * time.Millisecond, Instance: "due"}
@@ -69,6 +70,7 @@ type dueClock struct {
 	waits     map[*dueWait]bool
 }
 
+// One wait on the case's clock, and the real timer that stands for it.
 type dueWait struct {
 	at    time.Time
 	call  func()

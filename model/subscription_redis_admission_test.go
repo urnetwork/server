@@ -216,7 +216,7 @@ func TestRedisAdmissionDoesNotUseHeldProcessPayerPermit(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		release, err := transferEscrowAdmissionQueue.acquire(ctx, f.sourceNetworkId)

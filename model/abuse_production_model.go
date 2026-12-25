@@ -20,7 +20,8 @@ package model
 // A row whose reader this build does not have says so in its section, state unavailable with the reason, so a file
 // never looks whole when it is not: the reach graph's rows on the first metadata cluster, evs's drops and request log,
 // and gkm's objects; evs's push history while no process has installed its source (SetAbuseProductionPushHistorySource,
-// which calls evsservice.ExportPushHistory per repo). A section past its row bound says truncated.
+// which calls evsservice.ExportPushHistory per repo). A section past its row bound says truncated, and one whose rows
+// a hold copied, or whose account was deleted, says that (abuseProductionKept).
 //
 // On Community a production reaches only what URnetwork holds (D-ABUSE-9; storage-community-abuse). Each entry names
 // the networks it reaches (AbuseProductionRow.Networks), and one reading per network at production time decides them,
@@ -144,7 +145,7 @@ type AbuseProductionSettings struct {
 	// The most records one section of one network takes; a section past it says truncated. 100,000: a busy
 	// network's day of edge records, past which counsel narrows the order.
 	SectionRecordMaxCount int
-	// The most client ids of one network a contract export reads by. 10,000.
+	// The most client ids of one network a contract export reads by. 10,000; a network with more says truncated.
 	ClientMaxCount int
 	// The names one call to a network's sockets listing examines (sock-4, SocketStore.ListNames) while sock-1's
 	// section is read: 256, a page well inside one Redis call's bound. Non-positive refuses the read, and the section
@@ -289,6 +290,104 @@ type abuseProductionReach struct {
 	storeErr error
 }
 
+// What became of the server rows a production reads for one network: whether its account stands, and the tables its live
+// holds keep copies of (copied_rows). No production reader opens those copies yet, so a section says where they are
+// rather than look whole without them.
+type abuseProductionKept struct {
+	accountGone bool
+	heldTables  map[string]bool
+	err         error
+}
+
+// One read of it at now.
+func readAbuseProductionKept(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionKept {
+	kept := &abuseProductionKept{heldTables: map[string]bool{}}
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			*kept = abuseProductionKept{heldTables: map[string]bool{}}
+			var accountStands bool
+			server.Raise(tx.QueryRow(
+				ctx,
+				`SELECT EXISTS (SELECT 1 FROM network WHERE network_id = $1)`,
+				networkId,
+			).Scan(&accountStands))
+			kept.accountGone = !accountStands
+			caseIds := []server.Id{}
+			result, err := tx.Query(
+				ctx,
+				`
+					SELECT case_id
+					FROM abuse_legal_hold
+					WHERE network_id = $1 AND part = 0 AND (expire_time IS NULL OR $2 < expire_time)
+					ORDER BY case_id
+				`,
+				networkId,
+				now.UTC(),
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var caseId server.Id
+					server.Raise(result.Scan(&caseId))
+					caseIds = append(caseIds, caseId)
+				}
+			})
+			for _, caseId := range caseIds {
+				parts, _, unreadable := readHoldCopyParts(ctx, tx, networkId, caseId, DefaultAbuseHoldCopySettings())
+				if unreadable {
+					kept.err = ErrHoldCopyPartInvalid
+				}
+				for _, part := range parts {
+					if part.header.Table != "" && 0 < part.header.RowCount {
+						kept.heldTables[part.header.Table] = true
+					}
+				}
+			}
+		}, pgx.ReadOnly)
+	}, func(err error) { kept.err = err })
+	return kept
+}
+
+// The tables a hold copies of each section's rows, and whether a section's rows go with their account.
+type abuseProductionHeldRows struct {
+	tables          []string
+	goesWithAccount bool
+}
+
+var abuseProductionHeldSections = map[string]abuseProductionHeldRows{
+	"accounts": {
+		tables: []string{
+			"network", "network_user", "network_member", "network_user_auth_password", "network_user_auth_sso", "network_user_auth_wallet",
+		},
+		goesWithAccount: true,
+	},
+	"identities":       {tables: []string{"sidecar_identity", "sidecar_identity_binding"}, goesWithAccount: true},
+	"contracts":        {tables: []string{"transfer_contract"}, goesWithAccount: true},
+	"edge_connections": {tables: []string{tlsConnectionRecordTable}},
+	"mail_connections": {tables: []string{mailConnectionRecordTable}},
+	"sends":            {tables: []string{smtpSendTable}},
+}
+
+// Says in a section read from the server's rows what those rows no longer hold: a section whose rows went with a deleted
+// account is unavailable, and one a hold copied rows of keeps its records and says that the copies are not among them.
+func (self *abuseProductionKept) mark(section *AbuseProductionSection) {
+	held, ok := abuseProductionHeldSections[section.Name]
+	if !ok || section.State == AbuseProductionStateUnavailable {
+		return
+	}
+	copied := slices.ContainsFunc(held.tables, func(table string) bool { return self.heldTables[table] })
+	switch {
+	case self.err != nil:
+		section.Reason = "whether a hold of the network keeps more of these rows could not be read"
+	case copied:
+		section.Reason = "a hold of the network keeps copies of these rows as they stood at its placement or when they were deleted, which no production reader opens yet"
+	case self.accountGone && held.goesWithAccount && len(section.Records) == 0:
+		section.Reason = "the account is deleted, and no hold kept these rows"
+	}
+	if self.accountGone && held.goesWithAccount && len(section.Records) == 0 {
+		section.State = AbuseProductionStateUnavailable
+	}
+}
+
 // Read the tier and hosted custody in one snapshot. The read refreshes no cache and does not reconcile the zone's
 // mail policy. A paid network whose log is its own devices', a Pro network's with no compute plan or one whose upgrade's
 // migration has not adopted it yet, reads as Community does.
@@ -360,8 +459,11 @@ func (self *AbuseReader) ProduceLegalRequest(ctx context.Context, requestId serv
 	}
 	for _, networkId := range request.NetworkIds {
 		reach := readAbuseProductionReach(ctx, networkId, now)
+		kept := readAbuseProductionKept(ctx, networkId, now)
 		for _, row := range AbuseProductionRows() {
-			production.Sections = append(production.Sections, exportAbuseProductionSection(ctx, row, networkId, reach, settings))
+			section := exportAbuseProductionSection(ctx, row, networkId, reach, settings)
+			kept.mark(section)
+			production.Sections = append(production.Sections, section)
 		}
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -415,7 +517,11 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 	case "abuse_cases":
 		records = exportAbuseProductionCases(ctx, networkId, settings)
 	case "contracts":
-		records = exportAbuseProductionContracts(ctx, networkId, settings)
+		var truncated bool
+		records, truncated = exportAbuseProductionContracts(ctx, networkId, settings)
+		if truncated {
+			section.State = AbuseProductionStateTruncated
+		}
 	case "push_history":
 		source := currentAbuseProductionPushHistorySource()
 		if source == nil {
@@ -822,16 +928,17 @@ type AbuseProductionContractRecord struct {
 	CloseTimeMs       int64     `json:"close_time_ms"`
 }
 
-// The contracts naming one of the network's clients, as retained, by the client indexes.
-func exportAbuseProductionContracts(ctx context.Context, networkId server.Id, settings *AbuseProductionSettings) []any {
-	records := []any{}
+// The contracts naming one of the network's clients, as retained, by the client indexes. truncated is true for a network
+// with more clients than ClientMaxCount, whose other clients' contracts are not among them.
+func exportAbuseProductionContracts(ctx context.Context, networkId server.Id, settings *AbuseProductionSettings) (records []any, truncated bool) {
+	records = []any{}
 	server.Db(ctx, func(conn server.PgConn) {
 		clientIds := []server.Id{}
 		result, err := conn.Query(
 			ctx,
 			`SELECT client_id FROM network_client WHERE network_id = $1 ORDER BY client_id LIMIT $2`,
 			networkId,
-			settings.ClientMaxCount,
+			settings.ClientMaxCount+1,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -840,6 +947,10 @@ func exportAbuseProductionContracts(ctx context.Context, networkId server.Id, se
 				clientIds = append(clientIds, clientId)
 			}
 		})
+		if settings.ClientMaxCount < len(clientIds) {
+			clientIds = clientIds[:settings.ClientMaxCount]
+			truncated = true
+		}
 		if len(clientIds) == 0 {
 			return
 		}
@@ -874,7 +985,7 @@ func exportAbuseProductionContracts(ctx context.Context, networkId server.Id, se
 			}
 		})
 	})
-	return records
+	return records, truncated
 }
 
 // tls-3's records: one edge connection, its visitor hash keyed as stored (I-13).

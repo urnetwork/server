@@ -52,9 +52,11 @@ func startDue26Terminal(ctx context.Context, t testing.TB, cli *userGatewayCli, 
 		var buffer [4096]byte
 		for {
 			n, err := file.Read(buffer[:])
-			self.stateLock.Lock()
-			self.output.Write(buffer[:n])
-			self.stateLock.Unlock()
+			func() {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				self.output.Write(buffer[:n])
+			}()
 			if err != nil {
 				return
 			}

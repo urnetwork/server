@@ -287,6 +287,7 @@ func (self *userStart6Team) turnOnFeature(ctx context.Context, t testing.TB) {
 	turnOnUserStart6Feature(ctx, t, self.ana.Sidecar(), sidecar.Id(self.NetworkId))
 }
 
+// Turns the owners of implicit tags on, once the network allows it.
 func turnOnUserStart6Feature(ctx context.Context, t testing.TB, core *sidecar.Sidecar, networkId sidecar.Id) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "turning the new feature on", func() (bool, error) {
@@ -379,6 +380,7 @@ func (self *userStart6Team) closeNotes(closing *caseClose, notes ...*userStart6N
 	return closeUserStart6Notes(closing, self.world.World, "Ana's laptop", self.repo, notes...)
 }
 
+// Hands the close each note and who reads it, and answers how many bytes they came to.
 func closeUserStart6Notes(closing *caseClose, world *World, reader string, repo *sidecar.EvsRepo, notes ...*userStart6Note) int {
 	capture, screens, written := world.T3().Net().Capture(), closing.Screens(), 0
 	for _, note := range notes {
@@ -546,11 +548,13 @@ func (self *userOffComputer) copyOut(ctx context.Context, t testing.TB, folder s
 	userStart6Copy(ctx, t, self.Host(self.State()), folder, names...)
 }
 
+// Copies files of the computer's state from folder.
 func (self *userOffComputer) copyIn(ctx context.Context, t testing.TB, folder string, names ...string) {
 	t.Helper()
 	userStart6Copy(ctx, t, folder, self.Host(self.State()), names...)
 }
 
+// Copies the named files of a device's state from one folder to another, in place of what is there.
 func userStart6Copy(ctx context.Context, t testing.TB, from string, to string, names ...string) {
 	t.Helper()
 	for _, name := range names {

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The world of the TIER sheet cases: one ledger behind Stripe, the stores and a broker that refuses.
+
 package sidecare2e
 
 import (
@@ -187,10 +189,12 @@ type userTierCalendar struct {
 	offset atomic.Int64
 }
 
+// The machine's time moved by the offset.
 func (self *userTierCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Moves the calendar to at.
 func (self *userTierCalendar) advanceTo(at time.Time) {
 	self.offset.Store(int64(time.Until(at)))
 }

@@ -535,6 +535,83 @@ func TestAbuseStaffDecideAppealGrantLiftsAsWrong(t *testing.T) {
 	})
 }
 
+// Effects that call onLift with each action a lift lifted, before the lift's request goes on.
+type testAbuseLiftedEffects struct {
+	onLift func(ctx context.Context, lifted *model.AbuseAction)
+}
+
+func (self *testAbuseLiftedEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEffect) error {
+	if effect.Lifted != nil {
+		self.onLift(ctx, effect.Lifted)
+	}
+	return nil
+}
+
+// Another reviewer lifts one of a case's two actions as an ordinary lift while a grant is lifting the other: the
+// grant's answer leaves both lifted as wrong, so neither counts against the network.
+func TestAbuseStaffDecideAppealGrantClearsWhatAnotherLiftedMeanwhile(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		first := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}
+		second := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}
+		defer server.Testing_PushAbuseConfig("protected_names: {roots: [root.example], platform: [platform.example]}\n")()
+
+		run := func(staff *AbuseStaff, request map[string]any) (*AbuseStaffResult, error) {
+			body, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return AbuseStaffAction(ctx, staff, body)
+		}
+		actionIds := []server.Id{}
+		for _, target := range []string{"shop.root.example", "blog.root.example"} {
+			actionResult, err := run(first, map[string]any{"kind": "action", "case_id": caseId, "action_kind": "host_kill", "target": target, "reason": "phishing confirmed"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			actionIds = append(actionIds, actionResult.Result.(*AbuseStaffActionResult).Action.ActionId)
+		}
+		appeal, _, err := model.CreateAbuseAppeal(ctx, networkId, server.NewId(), &model.AbuseAppealArgs{CaseId: caseId, Reason: "the pages were ours, and legitimate"}, server.NowUtc(), model.DefaultAbuseCustomerSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		otherLifted := false
+		restore := SetAbuseEffects(&testAbuseLiftedEffects{onLift: func(ctx context.Context, lifted *model.AbuseAction) {
+			if otherLifted {
+				return
+			}
+			otherLifted = true
+			for _, actionId := range actionIds {
+				if actionId == lifted.ActionId {
+					continue
+				}
+				if _, err := LiftAbuseAction(ctx, &model.AbuseLiftArgs{
+					ActionId: server.NewId(), CaseId: caseId, LiftedActionId: actionId, ReviewState: model.AbuseReviewStateLifted, ReviewerId: &first.ReviewerId, ReviewReason: "the page is gone",
+				}); err != nil {
+					t.Errorf("the other reviewer's lift: %v", err)
+				}
+			}
+		}})
+		defer restore()
+		decided, err := run(second, map[string]any{"kind": "decide_appeal", "appeal_id": appeal.AppealId, "decision": "granted", "reason": "the pages are the network's own"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lifts := decided.Result.(*AbuseStaffDecideAppealResult).Lifts; len(lifts) != 1 || !otherLifted {
+			t.Fatalf("the grant ran %d lifts, the other reviewer's %t", len(lifts), otherLifted)
+		}
+		for _, actionId := range actionIds {
+			if action := model.GetAbuseAction(ctx, actionId); action.ReviewState != model.AbuseReviewStateLiftedWrong {
+				t.Errorf("an action the grant found wrong reads %s", action.ReviewState)
+			}
+		}
+	})
+}
+
 // The lookups answer through the reader, so each writes its access log row with the member's id.
 func TestAbuseStaffLookupsLogTheirReads(t *testing.T) {
 	requireAbuseTables(t)

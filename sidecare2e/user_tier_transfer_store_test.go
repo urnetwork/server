@@ -58,6 +58,7 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		sums := make([][sha256.Size]byte, 0, fileCount)
 		for index := range fileCount {
 			body := make([]byte, fileByteCount)
+			// seeded, so a run repeats byte for byte, and no compression shrinks it
 			if _, err := rand.NewChaCha8([32]byte{21, 3, byte(index)}).Read(body); err != nil {
 				t.Fatal(err)
 			}
@@ -200,6 +201,7 @@ func TestE2eUserTier21Migration(t *testing.T) {
 	})
 }
 
+// The name of the file at index.
 func userTierTransferStorePath(index int) string {
 	return fmt.Sprintf("notes-%d.bin", index)
 }

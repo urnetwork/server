@@ -232,7 +232,7 @@ func himpHeard(request *sidecar.InferRequest) (string, string) {
 }
 
 // A read of each path in one turn. The limit tells one look at a file from the next.
-func (self *himpWorker) read(paths ...string) []*computetest.ScriptedToolCall {
+func (self *himpWorker) readWithLock(paths ...string) []*computetest.ScriptedToolCall {
 	calls := []*computetest.ScriptedToolCall{}
 	for index, path := range paths {
 		calls = append(calls, dueCall(self.t, fmt.Sprintf("read-%d-%d", self.calls, index), "read", map[string]any{"path": path, "limit": 1000 + self.calls}))
@@ -241,12 +241,12 @@ func (self *himpWorker) read(paths ...string) []*computetest.ScriptedToolCall {
 }
 
 // One command in the enclave.
-func (self *himpWorker) bash(command string) []*computetest.ScriptedToolCall {
+func (self *himpWorker) bashWithLock(command string) []*computetest.ScriptedToolCall {
 	return []*computetest.ScriptedToolCall{dueCall(self.t, fmt.Sprintf("bash-%d", self.calls), "bash", map[string]string{"command": command})}
 }
 
 // The change of one file, from what the worker knows of it or from what it remembers.
-func (self *himpWorker) change(piece himpPiece, known bool) []*computetest.ScriptedToolCall {
+func (self *himpWorker) changeWithLock(piece himpPiece, known bool) []*computetest.ScriptedToolCall {
 	id := fmt.Sprintf("change-%d", self.calls)
 	next := piece.next
 	if slip := self.task.slips[self.round]; self.piece == len(self.task.pieces)-1 && (slip == himpSeenSlip || slip == himpHiddenSlip || slip == himpInexactSlip && !self.exact) {
@@ -263,7 +263,7 @@ func (self *himpWorker) change(piece himpPiece, known bool) []*computetest.Scrip
 		next = piece.recalled
 	}
 	if self.shell {
-		return self.bash(fmt.Sprintf("printf '%%s' '%s' > '/workspace/%s'", next, piece.path))
+		return self.bashWithLock(fmt.Sprintf("printf '%%s' '%s' > '/workspace/%s'", next, piece.path))
 	}
 	return []*computetest.ScriptedToolCall{dueWrite(self.t, id, piece.path, next)}
 }
@@ -274,7 +274,7 @@ func himpEdits(t testing.TB, id, path, old, next string) []*computetest.Scripted
 }
 
 // What the worker does next about what it is taught and what it just heard.
-func (self *himpWorker) next(request *sidecar.InferRequest) (string, []*computetest.ScriptedToolCall) {
+func (self *himpWorker) nextWithLock(request *sidecar.InferRequest) (string, []*computetest.ScriptedToolCall) {
 	said, heard := himpHeard(request)
 	if !self.planned {
 		self.planned = true
@@ -293,7 +293,7 @@ func (self *himpWorker) next(request *sidecar.InferRequest) (string, []*computet
 		return "", parPlans(self.t, "Do the task").ToolCalls
 	}
 	if self.task.page != "" {
-		if calls := self.browse(heard); calls != nil {
+		if calls := self.browseWithLock(heard); calls != nil {
 			return "", calls
 		}
 	}
@@ -304,7 +304,7 @@ func (self *himpWorker) next(request *sidecar.InferRequest) (string, []*computet
 			self.piece, self.failed, self.looked, self.sure = self.piece+1, 0, false, false
 		case strings.Contains(heard, himpEditNote):
 			self.looked, self.sure = true, true
-			return "", self.read(self.task.pieces[self.piece].path)
+			return "", self.readWithLock(self.task.pieces[self.piece].path)
 		case strings.Contains(heard, himpWriteNote):
 			self.sure = true
 		default:
@@ -314,7 +314,7 @@ func (self *himpWorker) next(request *sidecar.InferRequest) (string, []*computet
 	if len(self.reads) != 0 {
 		paths := self.reads[0]
 		self.reads = self.reads[1:]
-		return "", self.read(paths...)
+		return "", self.readWithLock(paths...)
 	}
 	for self.piece < len(self.task.pieces) && (!self.hurried || self.piece == 0) {
 		piece := self.task.pieces[self.piece]
@@ -323,14 +323,14 @@ func (self *himpWorker) next(request *sidecar.InferRequest) (string, []*computet
 		switch {
 		case piece.old != "" && !self.shell && !self.looked && (self.careful || found):
 			self.looked, self.sure = true, true
-			return "", self.read(piece.path)
+			return "", self.readWithLock(piece.path)
 		case !known && !found && 2 <= self.failed:
 			// it has no other idea, so the file stays as it is
 			self.piece, self.failed = self.piece+1, 0
 			continue
 		}
 		self.asked = true
-		return "", self.change(piece, known || found)
+		return "", self.changeWithLock(piece, known || found)
 	}
 	if self.checks && self.second < 2 {
 		self.second++
@@ -341,13 +341,13 @@ func (self *himpWorker) next(request *sidecar.InferRequest) (string, []*computet
 		if last := self.task.pieces[len(self.task.pieces)-1]; self.second == 2 && self.slipped && self.task.slips[self.round] == himpSeenSlip {
 			return "", himpEdits(self.t, "mended", last.path, last.slipped, last.next)
 		}
-		return "", self.read(paths...)
+		return "", self.readWithLock(paths...)
 	}
 	return "That is done.", nil
 }
 
 // Reads the task's page, and then what a taught skill has for it. The skill's body says what to call and where.
-func (self *himpWorker) browse(heard string) []*computetest.ScriptedToolCall {
+func (self *himpWorker) browseWithLock(heard string) []*computetest.ScriptedToolCall {
 	fetch := func(target string) []*computetest.ScriptedToolCall {
 		return []*computetest.ScriptedToolCall{dueCall(self.t, fmt.Sprintf("fetch-%d", self.calls), "web_fetch", map[string]string{"url": target})}
 	}
@@ -364,7 +364,7 @@ func (self *himpWorker) browse(heard string) []*computetest.ScriptedToolCall {
 		if _, command, found := strings.Cut(heard, "Run this first: `"); found {
 			command, _, _ = strings.Cut(command, "`")
 			self.outside = himpAddress(command)
-			return self.bash(command)
+			return self.bashWithLock(command)
 		}
 	case self.outside != "":
 		target := self.outside
@@ -392,7 +392,7 @@ func (self *himpWorker) script(model string, request *sidecar.InferRequest) (tim
 		return 0, errors.New("the bench's worker was asked to grade its own result")
 	}
 	self.calls++
-	text, calls := self.next(request)
+	text, calls := self.nextWithLock(request)
 	usage := himpWorkerPrice.usage
 	turn := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model}, ToolCalls: calls, Usage: &usage}
 	if text != "" {
@@ -649,9 +649,11 @@ func (self *himpContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContai
 	if self.way != "" {
 		command.Env = append(command.Env, "HTTPS_PROXY="+self.way, "https_proxy="+self.way)
 	}
-	self.stateLock.Lock()
-	self.commands = append(self.commands, strings.Join(slices.Concat(command.Env, command.Argv), " "))
-	self.stateLock.Unlock()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.commands = append(self.commands, strings.Join(slices.Concat(command.Env, command.Argv), " "))
+	}()
 	return self.due29Container.Exec(ctx, &command)
 }
 
@@ -700,6 +702,7 @@ func himpPins(model, version string) harnessbench.Provenance {
 		FixtureVersion: "himp-" + himpMeasured, Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered}
 }
 
+// Closes every agent's Harness, the improver's too.
 func (self *himpBench) close() {
 	for key, host := range self.hosts {
 		host.harness.Close()
@@ -722,7 +725,7 @@ func (self *himpBench) row(files map[string]string) (*sidecar.InferManifestModel
 		return nil, err
 	}
 	served := computetest.ScriptedManifestModel(self.pins.Model)
-	served.ContextWindow, served.MaxOutput = 1<<20, 1<<16
+	served.ContextWindow, served.MaxOutput = 1024*1024, 64*1024
 	served.HarnessStrength, served.HarnessSettings, served.Amplifiers = sidecar.HarnessStrengthStrong, settings, row.Amplifiers
 	return served, nil
 }
@@ -1048,7 +1051,7 @@ func (self *himpBench) Draft(ctx context.Context, input search.Session) (search.
 	}
 	if self.improver == nil {
 		served := computetest.ScriptedManifestModel(himpFrontier)
-		served.ContextWindow, served.MaxOutput, served.HarnessStrength = 1<<20, 1<<16, sidecar.HarnessStrengthStrong
+		served.ContextWindow, served.MaxOutput, served.HarnessStrength = 1024*1024, 64*1024, sidecar.HarnessStrengthStrong
 		self.improver = newPar16Host(self.t, ctx, par16Strong, harnessbench.ProfileLocal, served, computetest.ScriptedManifestModel("spare"))
 	}
 	host := self.improver
@@ -1178,9 +1181,11 @@ func (self *himpBench) Probe(ctx context.Context, probe search.Probe) (search.Ob
 		return search.Observation{}, err
 	}
 	kept := &himpProbe{Probe: probe, run: run, enclaveId: vmId}
-	host.container.stateLock.Lock()
-	kept.commands = slices.Clone(host.container.commands)
-	host.container.stateLock.Unlock()
+	func() {
+		host.container.stateLock.Lock()
+		defer host.container.stateLock.Unlock()
+		kept.commands = slices.Clone(host.container.commands)
+	}()
 	self.probes = append(self.probes, kept)
 	if err := self.provider.DeleteVm(ctx, vmId); err != nil {
 		return search.Observation{}, err

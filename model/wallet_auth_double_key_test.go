@@ -26,6 +26,7 @@ type walletDoubleKeySigner struct {
 	doubleKey *bridge.SigningKey
 }
 
+// A signer over a new wallet.
 func newWalletDoubleKeySigner(t testing.TB) *walletDoubleKeySigner {
 	t.Helper()
 	privateKey, err := solana.NewRandomPrivateKey()
@@ -83,6 +84,7 @@ func (self *walletDoubleKeySigner) walletAuth(t testing.TB, ctx context.Context)
 	return signWalletDoubleKey(t, walletAuth, self.doubleKey, self.address, walletAuth.Message)
 }
 
+// One wallet_auth and what a sign-in answers to it.
 type walletDoubleKeyCase struct {
 	name       string
 	walletAuth *WalletAuthArgs
@@ -139,6 +141,7 @@ func walletDoubleKeyRefusals(t testing.TB, ctx context.Context, signer *walletDo
 	}
 }
 
+// The double key the one row of address holds.
 func heldWalletDoubleKey(t testing.TB, ctx context.Context, address string) []byte {
 	t.Helper()
 	walletAuths, err := getWalletAuthsByAddress(ctx, address)
@@ -149,6 +152,7 @@ func heldWalletDoubleKey(t testing.TB, ctx context.Context, address string) []by
 	return walletAuths[0].DoublePublicKey
 }
 
+// How many networks the database holds: a refused sign-up adds none.
 func countWalletNetworks(ctx context.Context) (count int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network`).Scan(&count))

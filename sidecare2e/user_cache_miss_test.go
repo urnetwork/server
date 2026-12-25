@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// CACHE-19 (INTEGRATION.md): the cause a device gives for each miss of a run's cache, and that neither a server nor a
+// charge learns it.
+
 package sidecare2e
 
 import (

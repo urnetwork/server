@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// MAIL-2 between two islands, a phone and a laptop that each keep a store of their own.
+
 package sidecare2e
 
 import (
@@ -159,6 +161,7 @@ func userMailPairing(ctx context.Context, t testing.TB, app *sdk.Sidecar, peerId
 // A callback of the app's that hands its one answer to a func.
 type userMailCallback[T any] func(result T, err error)
 
+// Hands the answer to the function.
 func (self userMailCallback[T]) Result(result T, err error) {
 	self(result, err)
 }

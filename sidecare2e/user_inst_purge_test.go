@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// INST-17: what ur uninstall takes and leaves of a person's data, on a laptop and on the desktop that holds their
+// store.
+
 package sidecare2e
 
 import (

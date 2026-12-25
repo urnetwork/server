@@ -29,8 +29,8 @@ import (
 )
 
 // A repo of the world's log, placed on the first cluster with repo/ in state as evs's create and lifecycle leave it:
-// a deleted repo names a RepoDelete of its own, at stateTime, and its signer, and a shredding or shredded one a
-// deletion of its own.
+// a deleted repo names a RepoDelete of its own, at stateTime, and its signer, a shredding or shredded one a deletion of
+// its own, and a moved one the migration that took it to a store of the network's.
 func (self *testLogWorld) placedRepoIn(blobs *sidecartest.FakeBlobs, state protocol.EvsRepoState, stateTime time.Time) sidecar.Id {
 	self.t.Helper()
 	before, _, err := self.sequencer.RestoreRepoIds(self.ctx, self.networkId)
@@ -76,6 +76,10 @@ func (self *testLogWorld) placedRepoIn(blobs *sidecartest.FakeBlobs, state proto
 		object.StateMs = stateTime.UnixMilli()
 	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED:
 		object.DeletionId = sidecar.NewId().Bytes()
+		object.StateMs = stateTime.UnixMilli()
+	case protocol.EvsRepoState_EVS_REPO_MOVED:
+		object.MigrationId = sidecar.NewId().Bytes()
+		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_NETWORK
 		object.StateMs = stateTime.UnixMilli()
 	}
 	repoBytes, err := sidecar.MarshalEvsRepoObject(object)
@@ -678,6 +682,57 @@ func TestOrphanLogJobKeepsTheLogUnderAHoldAndDuringARestore(t *testing.T) {
 	})
 }
 
+// A restore that begins after the job's start, or rows that came back since, stop it before its next move, which nothing
+// undoes: no repo of the network goes shredding. After a restore begun it looks again an interval on, and with the rows
+// back it ends.
+func TestOrphanLogJobMovesNothingOnceARestoreBeginsMidRun(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestOrphanWorld(t, ctx)
+		incident := testIncident(t, IncidentKindPostgres)
+		testMarkRestoredDatabase(t, ctx, incident.IncidentId())
+		self.runOpsStep(incident)
+		job := self.job()
+		self.clock.AdvanceTo(job.RunAt)
+		before := self.repoEtags()
+
+		for _, c := range []struct {
+			// what the second read of sidecar.yml, the one before the first move, finds
+			paused       bool
+			rowsReturned bool
+		}{
+			{paused: true},
+			{rowsReturned: true},
+		} {
+			readCount := 0
+			deps := self.jobDeps()
+			deps.Paused = func() bool {
+				readCount += 1
+				if readCount == 1 {
+					return false
+				}
+				if c.rowsReturned {
+					model.Testing_CreateNetwork(ctx, self.orphan.networkId, "restore-midrun", self.orphan.ownerUserId)
+				}
+				return c.paused
+			}
+			offeredCount := len(self.host.Tasks.AllRequests())
+			connect.AssertEqual(t, RunOrphanLogJob(ctx, deps, job.Args), nil)
+			connect.AssertEqual(t, readCount, 2)
+			connect.AssertEqual(t, self.repoEtags(), before)
+			connect.AssertEqual(t, len(self.pending(evsservice.EvsShredTaskName)), 0)
+			offered := self.host.Tasks.AllRequests()[offeredCount:]
+			if c.paused {
+				connect.AssertEqual(t, len(offered), 1)
+				connect.AssertEqual(t, offered[0].Name, OrphanLogJobName)
+				connect.AssertEqual(t, offered[0].RunAt.Equal(job.RunAt.Add(DefaultOrphanLogSettings().RecheckInterval)), true)
+			} else {
+				connect.AssertEqual(t, len(offered), 0)
+			}
+		}
+	})
+}
+
 func TestOrphanLogsHoldALogNamingAKeyingRepo(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -713,6 +768,48 @@ func TestOrphanLogsHoldALogNamingAKeyingRepo(t *testing.T) {
 		connect.AssertEqual(t, errors.Is(err, ErrOrphanRepoLeft), true)
 		connect.AssertEqual(t, self.repoEtags(keying), before)
 		connect.AssertEqual(t, len(self.host.Tasks.AllRequests()), 0)
+	})
+}
+
+// A repo the lost network had moved to a store of its own left a tombstone here that holds nothing: it does not hold the
+// log for the operator, the job shreds the log's other repos as it would without it, and once they are shredded the log
+// goes, the tombstone unchanged.
+func TestOrphanLogsShredTheOthersOfALogNamingAMovedRepo(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestOrphanWorld(t, ctx)
+		moved := self.orphan.placedRepoIn(self.host.Blobs, protocol.EvsRepoState_EVS_REPO_MOVED, self.clock.Now().Add(-time.Hour))
+		_, movedEtag := testRepoObject(t, ctx, self.host.Blobs, moved)
+		incident := testIncident(t, IncidentKindPostgres)
+		testMarkRestoredDatabase(t, ctx, incident.IncidentId())
+
+		self.runOpsStep(incident)
+
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindOrphanLog, self.orphan.networkId), "5 repos")
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindOrphanRepo, server.Id(moved)), orphanRepoMovedAway)
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindOrphanLogHeld, self.orphan.networkId), "")
+		job := self.job()
+		self.clock.AdvanceTo(job.RunAt)
+		connect.AssertEqual(t, RunOrphanLogJob(ctx, self.jobDeps(), job.Args), nil)
+		self.assertShreddingUnder(incident, self.lostActive, protocol.EvsRepoState_EVS_REPO_SHREDDING, job.RunAt)
+		self.assertShreddingUnder(incident, self.lostDeleted, protocol.EvsRepoState_EVS_REPO_SHREDDING, job.RunAt)
+		_, etag := testRepoObject(t, ctx, self.host.Blobs, moved)
+		connect.AssertEqual(t, etag, movedEtag)
+
+		// with nothing but the tombstone left, the log goes
+		args, err := json.Marshal(&orphanLogJobArgs{
+			IncidentId: incident.IncidentId(),
+			NetworkId:  self.orphan.networkId,
+			RepoIds:    []server.Id{server.Id(moved)},
+			ShredAt:    self.clock.Now(),
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, RunOrphanLogJob(ctx, self.jobDeps(), args), nil)
+		entryCount, rowCount, restoredCount := self.logKeyCounts()
+		connect.AssertEqual(t, []int{entryCount, rowCount}, []int{0, 0})
+		connect.AssertEqual(t, 0 < restoredCount, true)
+		_, etag = testRepoObject(t, ctx, self.host.Blobs, moved)
+		connect.AssertEqual(t, etag, movedEtag)
 	})
 }
 

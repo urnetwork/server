@@ -60,6 +60,7 @@ type userTeam1AppPerson struct {
 // The mail catcher: what Ana's mail to each address held.
 type userTeam1Mail map[string]*WorldTeamInvite
 
+// See the file's comment.
 func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTeamQualification) {
 	t := world.t
 	t.Helper()
@@ -261,6 +262,7 @@ func createUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixt
 	return &model.CreateNetworkTeamResult{NetworkId: &created.NetworkId, NetworkName: created.NetworkName, MemberId: &created.MemberId, Role: model.NetworkMemberRoleOwner}
 }
 
+// A person who has signed up, with no phone yet.
 func newUserTeam1AppPerson(ctx context.Context, t testing.TB, world *World, name string) *userTeam1AppPerson {
 	t.Helper()
 	person, err := world.NewPerson(ctx, name)
@@ -270,6 +272,7 @@ func newUserTeam1AppPerson(ctx context.Context, t testing.TB, world *World, name
 	return &userTeam1AppPerson{WorldPerson: person}
 }
 
+// The network's configuration as the phone has verified it.
 func userTeam1PhoneConfig(ctx context.Context, t testing.TB, person *userTeam1AppPerson) *sidecar.ConfigClient {
 	t.Helper()
 	config, err := person.phone.app.Core().ConfigFollower().WaitStanding(ctx)
@@ -324,6 +327,7 @@ type userTeam1Accepted struct {
 	Role        string    `json:"role"`
 }
 
+// Joins by an invitation's link in the app.
 func acceptUserTeam1Link(t testing.TB, app *sdk.Sidecar, link string) *userTeam1Accepted {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"invite": link})
@@ -432,6 +436,7 @@ type userTeam1Admission struct {
 	SafetyNumber string `json:"safety_number"`
 }
 
+// What the app says of its device's admission.
 func readUserTeam1Admission(t testing.TB, app *sdk.Sidecar) *userTeam1Admission {
 	t.Helper()
 	answer, err := app.Team().DeviceAdmission()
@@ -550,6 +555,7 @@ type userTeam1RoleAnswer struct {
 	} `json:"change"`
 }
 
+// Asks the app to change a member's role, and answers its text as well.
 func askUserTeam1Role(t testing.TB, act func(string) (string, error), memberId sidecar.Id, role string) (*userTeam1RoleAnswer, string) {
 	t.Helper()
 	text, err := act(`{"member_id":"` + memberId.String() + `","role":"` + role + `"}`)
@@ -614,6 +620,7 @@ type userTeam1Proposal struct {
 	Effect         string   `json:"effect"`
 }
 
+// The proposals that wait in the app, and the app's own text.
 func readUserTeam1Proposals(t testing.TB, app *sdk.Sidecar) ([]*userTeam1Proposal, string) {
 	t.Helper()
 	text, err := app.Team().MemberProposals()
@@ -627,6 +634,7 @@ func readUserTeam1Proposals(t testing.TB, app *sdk.Sidecar) ([]*userTeam1Proposa
 	return answer.Proposals, text
 }
 
+// A decision's answer where the Team asks for a second Admin.
 type userTeam1Cosigned struct {
 	userDecTeamAnswer
 	Cosign *struct {
@@ -636,6 +644,7 @@ type userTeam1Cosigned struct {
 	} `json:"cosign"`
 }
 
+// Signs a proposal in the app for effect, and answers its text as well.
 func signUserTeam1Proposal(t testing.TB, app *sdk.Sidecar, proposalId string, effect string) (*userTeam1Cosigned, string) {
 	t.Helper()
 	text, err := app.Team().ApproveMemberProposal(`{"proposal_id":"` + proposalId + `","effect":"` + effect + `"}`)

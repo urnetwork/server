@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// The disk under a Community laptop's store, which a case can hold up as if it had stopped answering. What the laptop
+// still answers then, it answers without reading its store.
+
 package sidecare2e
 
 import (
@@ -106,6 +109,7 @@ func (self *bwStoreRoot) OpenDirectory(name string) (sidecar.StorageDirectory, e
 	return self.StorageRoot.OpenDirectory(name)
 }
 
+// A file opened on the disk waits as the disk does.
 func (self *bwStoreRoot) file(file sidecar.StorageFile, err error) (sidecar.StorageFile, error) {
 	if err != nil {
 		return nil, err

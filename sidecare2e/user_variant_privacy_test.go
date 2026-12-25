@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// What the servers of a variant's world may not hold: the case's own words, looked for in requests, stores and logs.
 type userVariantPrivacy struct {
 	Capture *sidecartest.PrivacyCapture
 	logged  *userVariantLog
@@ -196,6 +197,7 @@ func keepUserVariantLog(t testing.TB) *userVariantLog {
 	return self
 }
 
+// What was logged so far.
 func (self *userVariantLog) Bytes() []byte {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -51,10 +51,12 @@ type tierComputePlatform struct {
 	transport http.RoundTripper
 }
 
+// One transport serves api and compute.
 func (self *tierComputePlatform) ApiTransport() http.RoundTripper {
 	return self.transport
 }
 
+// One transport serves api and compute.
 func (self *tierComputePlatform) ComputeTransport() http.RoundTripper {
 	return self.transport
 }
@@ -95,6 +97,7 @@ type tierFacilitator struct {
 	transactions map[string]string
 }
 
+// Serves a facilitator for x402 payments, and configures the platform to settle credits through it.
 func openTierFacilitator(t testing.TB) *tierFacilitator {
 	t.Helper()
 	self := &tierFacilitator{calls: map[string]int{}, transactions: map[string]string{}}
@@ -122,11 +125,13 @@ func openTierFacilitator(t testing.TB) *tierFacilitator {
 	return self
 }
 
+// Takes the facilitator out of the platform's configuration, and stops it.
 func (self *tierFacilitator) close() {
 	controller.SetX402Config(nil)
 	self.server.Close()
 }
 
+// Takes the facilitator down, or brings it back.
 func (self *tierFacilitator) setDown(down bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -140,6 +145,7 @@ func (self *tierFacilitator) counts(path string) (int, int) {
 	return self.calls[path], len(self.transactions)
 }
 
+// See http.Handler.
 func (self *tierFacilitator) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -208,6 +214,7 @@ type tierStripeBook struct {
 	refused []string
 }
 
+// Has the controller call this book in Stripe's place.
 func openTierStripeBook(t testing.TB) *tierStripeBook {
 	t.Helper()
 	self := &tierStripeBook{}
@@ -221,11 +228,13 @@ func openTierStripeBook(t testing.TB) *tierStripeBook {
 	return self
 }
 
+// Gives the controller Stripe's own address back.
 func (self *tierStripeBook) close() {
 	self.restore()
 	self.server.Close()
 }
 
+// See http.Handler.
 func (self *tierStripeBook) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

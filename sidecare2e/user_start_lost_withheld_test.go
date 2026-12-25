@@ -52,6 +52,7 @@ type userStart4Tip struct {
 	Chain []byte `json:"chain"`
 }
 
+// Withholds the client's answers until it is released.
 func newUserStart4Withholder(clientId sidecar.Id) *userStart4Withholder {
 	return &userStart4Withholder{clientId: clientId, withheld: make(chan struct{}), released: make(chan struct{})}
 }
@@ -66,8 +67,10 @@ func (self *userStart4Withholder) withhold(pin *bridge.AuthPin) {
 	close(self.withheld)
 }
 
+// Lets everything through from now on.
 func (self *userStart4Withholder) release() { close(self.released) }
 
+// Whether it has begun to withhold and was not released.
 func (self *userStart4Withholder) withholding() bool {
 	select {
 	case <-self.released:
@@ -82,6 +85,7 @@ func (self *userStart4Withholder) withholding() bool {
 	}
 }
 
+// How many answers it cut, and how many it left out.
 func (self *userStart4Withholder) counts() (cut int, silent int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -163,6 +167,7 @@ func (self *userStart4Withholder) projection(serve func() (*http.Response, error
 	return response, nil
 }
 
+// The answer without what the server withholds: the entries past the tip it still shows.
 func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *userStart4Tip) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -459,6 +464,7 @@ func requireUserStart4Alarm(t testing.TB, alarms <-chan *sdk.SidecarEvent, kind 
 	}
 }
 
+// Writes Dana's plan from her phone.
 func writeUserStart4Plan(ctx context.Context, t testing.TB, app *sdk.Sidecar, repoId *sdk.Id, text string) *sdk.SidecarResult {
 	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)

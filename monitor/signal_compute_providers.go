@@ -225,7 +225,7 @@ func computeProvidersFamily() *computeFamily {
 				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
 					return map[string]string{
 						"calls":    computeIncrease(environment, computeMetricProviderCalls, settings.DisputeWindow, "provider"),
-						"disputes": computeIncrease(environment, computeMetricDisputes, settings.DisputeWindow, "provider"),
+						"disputes": computeCounted(environment, computeMetricDisputes, settings.DisputeWindow, "provider"),
 						"networks": computeGauge(environment, settings, computeMetricDisputeNetworks, "provider"),
 					}
 				},

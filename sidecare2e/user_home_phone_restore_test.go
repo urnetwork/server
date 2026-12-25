@@ -34,6 +34,7 @@ type userHome11Backup struct {
 	included  map[string]bool
 }
 
+// Notes whether the phone's backup is to hold the store.
 func (self *userHome11Backup) ApplyBackup(storeRoot string, included bool) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -115,6 +116,7 @@ func copyUserHome11Files(t testing.TB, source string, destination string) int {
 // The folder Sam picks for an export, as the phone's document provider opens it for the app (Storage().SetFolders).
 type userHome11Folders struct{}
 
+// Opens a file under dir as a phone's app does, and answers its descriptor, or -1.
 func (self *userHome11Folders) open(dir string, name string, flags int) int32 {
 	path := filepath.Join(dir, filepath.FromSlash(name))
 	if flags&os.O_CREATE != 0 {
@@ -137,6 +139,7 @@ func (self *userHome11Folders) OpenFile(dir string, name string) int32 {
 	return self.open(dir, name, os.O_RDONLY)
 }
 
+// Every file under dir, by its path there.
 func (self *userHome11Folders) ListFiles(dir string) *sdk.StringList {
 	names := sdk.NewStringList()
 	filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -150,6 +153,7 @@ func (self *userHome11Folders) ListFiles(dir string) *sdk.StringList {
 	return names
 }
 
+// Answers -1 where the file can't be moved.
 func (self *userHome11Folders) RenameFile(dir string, from string, to string) int32 {
 	if os.Rename(filepath.Join(dir, filepath.FromSlash(from)), filepath.Join(dir, filepath.FromSlash(to))) != nil {
 		return -1
@@ -157,6 +161,7 @@ func (self *userHome11Folders) RenameFile(dir string, from string, to string) in
 	return 0
 }
 
+// A file that isn't there counts as removed.
 func (self *userHome11Folders) RemoveFile(dir string, name string) int32 {
 	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
 		return -1

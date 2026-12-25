@@ -66,6 +66,7 @@ type userRecDeskSettings struct {
 	Close func(caseId string) *caseCloseSettings
 }
 
+// What a case runs with unless it says otherwise.
 func DefaultUserRecDeskSettings() *userRecDeskSettings {
 	return &userRecDeskSettings{Timeout: 5 * time.Minute}
 }
@@ -320,6 +321,7 @@ func (self *userRecDesk) tryExport(ctx context.Context, t testing.TB, laptop *in
 	return lines, nil
 }
 
+// The lines of a harness's session file.
 func readUserRecLines(t testing.TB, path string) []*userRecLine {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -581,6 +583,7 @@ func (self *userRecDesk) awaitPhoneRun(ctx context.Context, t testing.TB, sessio
 	return found
 }
 
+// A session as the phone reads it from the record: its prompts, its calls and what became of them.
 func readUserRecPhoneRun(t testing.TB, entries []*sidecar.RecordReadEntry, sessionId string) *userRecPhoneRun {
 	t.Helper()
 	read := func(entry *sidecar.RecordReadEntry, body proto.Message) {

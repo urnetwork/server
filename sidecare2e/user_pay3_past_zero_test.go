@@ -30,6 +30,7 @@ const (
 	userPay3TopUpDollar = 5
 )
 
+// See the file's comment.
 func TestE2eUserPay3PastZero(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
 	settings := defaultUserToolWorldSettings()

@@ -61,6 +61,7 @@ func openUserFindMeteredApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	return app
 }
 
+// FIND-2 through the indexers Dana designates and a team's.
 func runUserFind2(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-2", nil)
@@ -118,6 +119,7 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// The archive, its indexers and what the phone was warned of.
 type userFind2Journey struct {
 	*userFindWorld
 	farm      *userFindRepo
@@ -288,6 +290,7 @@ type userFindAlarms struct {
 	events    []string
 }
 
+// Keeps each alarm of a search or of a store's head, until the answer is called.
 func (self *userFindAlarms) follow(app *sdk.Sidecar) func() {
 	subscription := app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 		if event.Kind != string(sidecar.SidecarEventSearchAlarm) && event.Kind != string(sidecar.SidecarEventHeadAlarm) {
@@ -300,6 +303,7 @@ func (self *userFindAlarms) follow(app *sdk.Sidecar) func() {
 	return subscription.Close
 }
 
+// The alarms so far.
 func (self *userFindAlarms) list() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -329,6 +333,7 @@ type userFindRemote struct {
 	progress *sdk.SidecarSearchProgress
 }
 
+// Reads a search until it ends, and keeps its hits by their names. A search that ends in a refusal fails the case.
 func searchUserFindRemote(ctx context.Context, t testing.TB, app *sdk.Sidecar, query *sdk.SidecarSearchQuery) *userFindRemote {
 	t.Helper()
 	pages, handle := startUserFindSearch(ctx, app.GetSearch(), query)
@@ -355,6 +360,7 @@ func (self *userFindRemote) String() string {
 	return fmt.Sprintf("%q with %+v by %+v", self.names, self.progress, self.progress.RemoteBy)
 }
 
+// The farm's repo and Dana's mailbox.
 func (self *userFind2Journey) repoIds(t testing.TB) *sdk.IdList {
 	t.Helper()
 	mailboxId, err := sdk.IdFromBytes(self.mailboxId.Bytes())
@@ -367,6 +373,7 @@ func (self *userFind2Journey) repoIds(t testing.TB) *sdk.IdList {
 	return repoIds
 }
 
+// A search of all that Dana has, with more of the older index allowed on a metered link or not.
 func (self *userFind2Journey) searchMore(ctx context.Context, t testing.TB, allowMetered bool) *userFindRemote {
 	t.Helper()
 	return searchUserFindRemote(ctx, t, self.phone.app, &sdk.SidecarSearchQuery{
@@ -843,6 +850,7 @@ type userFindTextIndexer struct {
 	failures []string
 }
 
+// Puts an indexer that holds the files' text in the place of a stock one, with the versions and keys it answers by.
 func attachUserFindTextIndexer(ctx context.Context, t testing.TB, world *userFindWorld, farm *userFindRepo) *userFindTextIndexer {
 	t.Helper()
 	self := &userFindTextIndexer{repo: farm, phone: world.phone.core, infos: map[string]*sidecar.EvsFileInfo{}, keys: map[string][]byte{}, ready: make(chan struct{})}
@@ -874,6 +882,7 @@ func attachUserFindTextIndexer(ctx context.Context, t testing.TB, world *userFin
 func (self *userFindTextIndexer) Name() string { return "find-2-text-indexer" }
 func (self *userFindTextIndexer) Close()       {}
 
+// Serves searches from here on, and says that it does.
 func (self *userFindTextIndexer) Attach(env *sidecar.SidecarEnv) error {
 	if _, err := env.Subprotocol.Handle(protocol.MessageType_SEARCH, self.answer, nil); err != nil {
 		return err
@@ -898,6 +907,7 @@ func (self *userFindTextIndexer) lie(lie string) {
 	self.lying = lie
 }
 
+// Answers one request, and keeps why it couldn't.
 func (self *userFindTextIndexer) answer(_ context.Context, message *sidecar.SubprotocolRequest) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -910,6 +920,7 @@ func (self *userFindTextIndexer) answer(_ context.Context, message *sidecar.Subp
 	return reply, nil
 }
 
+// The honest answer, or the lie the case has asked for. The caller holds stateLock.
 func (self *userFindTextIndexer) answerWithLock(message *sidecar.SubprotocolRequest) ([]byte, error) {
 	wire := sidecar.DefaultSearchWireSettings()
 	self.requests = append(self.requests, len(message.Body))

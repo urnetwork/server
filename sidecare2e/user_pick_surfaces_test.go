@@ -31,6 +31,7 @@ type userPickTab struct {
 	page *userModelPage
 }
 
+// The picker on a page of the device's. The test's end closes its host.
 func (self *userPickWorld) openTab(t testing.TB, ctx context.Context, closing *caseClose, name string, device *userPlanDevice) *userPickTab {
 	t.Helper()
 	tab := &userPickTab{userPickSeat: &userPickSeat{name: name, world: self, closing: closing, device: device}, page: openUserModelPage(ctx, t, device.Sidecar())}

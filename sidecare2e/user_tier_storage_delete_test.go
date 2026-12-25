@@ -106,6 +106,7 @@ func newUserTierStorageJobs(ctx context.Context, t testing.TB, world *userTierSt
 	return self
 }
 
+// Keeps each run's error for the case to read.
 func (self *userTierStorageJobs) register(name string, run sidecar.TaskFunction) {
 	self.tasks.Register(name, func(ctx context.Context, args []byte) error {
 		err := run(ctx, args)
@@ -116,6 +117,7 @@ func (self *userTierStorageJobs) register(name string, run sidecar.TaskFunction)
 	})
 }
 
+// Ends the gate and the jobs' worker.
 func (self *userTierStorageJobs) close() {
 	self.closeGate()
 	self.worker.close()
@@ -367,6 +369,7 @@ type userTierStorageWarning struct {
 	MoveToIslands bool  `json:"move_to_islands"`
 }
 
+// The storage warning in the app's balance, nil without one.
 func (self *userTierStorageWorld) appStorageWarning(app *sdk.Sidecar) *userTierStorageWarning {
 	self.t.Helper()
 	raw, err := app.Compute().Balance()

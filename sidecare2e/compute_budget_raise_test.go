@@ -102,7 +102,16 @@ func TestComputeBudgetRaiseStoredOnce(t *testing.T) {
 
 		// The broker can keep the agent's opaque ID and cap. The approval's summary and the gateway
 		// grant ID are private device fields, even though both approvals traverse the same broker route.
-		agentId, grantId := sidecar.NewId(), sidecar.NewId()
+		agentId, grantAgentId := sidecar.NewId(), sidecar.NewId()
+		grants, err := network.Owner().Sidecar().GatewayGrants()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gatewayGrant, _, err := grants.Make(ctx, &sidecar.GatewayGrantArgs{Harness: "codex", AgentLabel: "codex", AgentId: grantAgentId})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grantId := gatewayGrant.GrantId
 		capture.Forbid("private gateway grant ID bytes", grantId.Bytes())
 		capture.Forbid("private gateway grant ID text", []byte(grantId.String()))
 		agentAmount := 8 * computeLedgerCredit
@@ -145,13 +154,14 @@ func TestComputeBudgetRaiseStoredOnce(t *testing.T) {
 		}, 1)
 		grant := run(grantAction)
 		if grant.State != sidecar.ApprovalOutcomeDone || grant.Err != nil {
-			t.Fatal("the approved grant-scoped raise did not finish")
+			t.Fatal("the approved raise of the gateway grant did not finish")
 		}
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 2)
 		grantKey := sidecar.ApprovalEffectKey(grantApproval, grantAction.ActionId(grantApproval))
 		requireComputeBudgetRaiseResult(ctx, t, world.env, grant.EffectRef, computemodel.ComputeBudgetRaise{
 			ApprovalId: grantApproval, EffectKey: computemodel.ComputeBudgetRaiseEffectKeyId(grantKey),
-			NetworkId: networkId, Period: day, AmountNanoUsd: grantAmount, CreateTime: world.clock.Now(),
+			// the broker lifts the budget of the grant's agent and hears of no grant (QD-1436)
+			NetworkId: networkId, SubjectId: grantAgentId, Period: day, AmountNanoUsd: grantAmount, CreateTime: world.clock.Now(),
 		})
 
 		presentations = route.presentations()
@@ -293,6 +303,7 @@ func (self *computeBudgetApproval) review(ctx context.Context, approvalId sideca
 	return stored, items[index]
 }
 
+// The second device opens the approval's private detail and shows the grant it is for.
 func (self *computeBudgetApproval) requireGrant(ctx context.Context, approvalId, grantId sidecar.Id) {
 	t := self.world.t
 	t.Helper()
@@ -309,6 +320,7 @@ func (self *computeBudgetApproval) decide(ctx context.Context, approvalId sideca
 	return self.answer(ctx, approvalId, summary, sidecar.SidecarDecisionApprove)
 }
 
+// The second device reads the private summary and answers it, and the answer reaches the asker.
 func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sidecar.Id, summary, decision string) *sidecar.StoredCanonicalAction {
 	t := self.world.t
 	t.Helper()

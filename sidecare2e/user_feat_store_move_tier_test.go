@@ -36,7 +36,7 @@ const (
 const featMoveRepoMaxCount = 100
 
 // What the session Dana keeps weighs, which no compression makes smaller.
-const featTierSessionByteCount = 8 << 20
+const featTierSessionByteCount = 8 * 1024 * 1024
 
 // Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
 // ledger that charges for it.
@@ -78,7 +78,7 @@ func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld
 	self.journey = &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Dana", holder: world.Laptop}
 	self.journey.repoId = self.journey.makeRepo(ctx, t, world.Laptop, privacy.Capture.CanaryText("the archive's name"))
 	self.clone = self.journey.clone(ctx, t, world.Laptop)
-	// text no compression makes smaller
+	// text no compression makes smaller, from a fixed seed so that it is the same on every run
 	source, content := rand.NewChaCha8([32]byte{76}), make([]byte, featTierSessionByteCount)
 	if _, err := source.Read(content); err != nil {
 		t.Fatal(err)
@@ -200,6 +200,7 @@ func featHostedRepoIds(ctx context.Context, t testing.TB, world *World) ([]sidec
 	return moved, others
 }
 
+// Adds a line to the notes and pushes it to the store that holds the repo now.
 func (self *featTierWorld) write(ctx context.Context, t testing.TB, line string) {
 	t.Helper()
 	self.text += line + "\n"

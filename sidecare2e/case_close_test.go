@@ -56,6 +56,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// What a case's close takes for granted, and what it holds.
 type caseCloseSettings struct {
 	Close   *sidecartest.CaseCloseSettings
 	Privacy *sidecartest.CasePrivacySettings
@@ -112,6 +113,7 @@ func caseBound(caseId string) time.Duration {
 	return 5 * time.Minute
 }
 
+// The close of a case with nothing left out, at the bounds INTEGRATION.md gives the case.
 func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings := sidecartest.DefaultCaseCloseSettings()
 	closeSettings.Bound = caseBound(caseId)
@@ -165,13 +167,13 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		},
 		RedisFamilies:      defaultCaseRedisFamilies(),
 		Leases:             defaultCaseLeases(),
-		RelayMostByteCount: 256 << 20,
+		RelayMostByteCount: 256 * 1024 * 1024,
 		// measured with the Hello and the lists of small cases: 38 KB in START-4, 48 KB in STORE-4 and 68,448 bytes in
 		// BW-12, with room for longer lists
-		WitnessExchangeByteCount: 80 << 10,
-		WitnessMostByteCount:     4 << 20,
+		WitnessExchangeByteCount: 80 * 1024,
+		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
-		CarriedMostByteCount: 256 << 20,
+		CarriedMostByteCount: 256 * 1024 * 1024,
 	}
 }
 
@@ -513,6 +515,7 @@ func (self *caseClose) alarms(kind sidecar.SidecarEventKind) bool {
 	return strings.HasSuffix(string(kind), "alarm") || slices.Contains(self.settings.AlarmEventKinds, kind)
 }
 
+// The capture of the world that runs now. A case that opens several worlds has one for each.
 func (self *caseClose) currentCapture() *sidecartest.PrivacyCapture {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -860,7 +863,7 @@ func (self *caseClose) leaveOut(reason string, checks ...sidecartest.CaseCheck) 
 
 // From how much memory on the collector runs early while a case closes: under half of a test container's 9 GB, whose
 // stores and commands need the rest.
-const caseCloseMemoryByteCount = 4 << 30
+const caseCloseMemoryByteCount = 4 * 1024 * 1024 * 1024
 
 // The case's last step: turns on every check it has not left out, and reads its world. What it said of its effects,
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
@@ -984,6 +987,7 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 // of them draws on a balance (model/team_usage_model.go).
 var caseTeamDayMeters = append([]string{model.TeamMeterCreditWindow, model.TeamMeterCreditRunning}, model.TeamStripeMeters...)
 
+// Each network's balance as it opened and as it is, and what every cause drew from it.
 func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
@@ -1389,6 +1393,7 @@ type caseRepoFile struct {
 	versions []*caseFileWrite
 }
 
+// One version a device wrote of a file.
 type caseFileWrite struct {
 	deviceName string
 	byteCount  int
@@ -1591,12 +1596,14 @@ type caseCloseRecorder struct {
 
 func (self *caseCloseRecorder) Helper() {}
 
+// Runs with the close's own cleanups and not with the test's.
 func (self *caseCloseRecorder) Cleanup(cleanup func()) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.cleanups = append(self.cleanups, cleanup)
 }
 
+// Whether anything was found so far.
 func (self *caseCloseRecorder) Failed() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1607,6 +1614,7 @@ func (self *caseCloseRecorder) Skipped() bool { return false }
 
 func (self *caseCloseRecorder) Logf(format string, args ...any) {}
 
+// Keeps what a check found, for the close to report.
 func (self *caseCloseRecorder) Errorf(format string, args ...any) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1871,45 +1879,45 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		check sidecartest.CaseCheck
 		says  string
 	}{
-		{sidecartest.CaseCheckPrivacy, "note in CC3/redis"},
-		{sidecartest.CaseCheckPrivacy, "note in CC2/frame"},
-		{sidecartest.CaseCheckPrivacy, "a plaintext pack holding a IpIpPacketToProvider frame"},
-		{sidecartest.CaseCheckPrivacy, "note in CC5/store the nas's store log"},
-		{sidecartest.CaseCheckPrivacy, "pushes: a wake to apns: its topic class"},
-		{sidecartest.CaseCheckPrivacy, "note in CC4/wake wake apns 0 body"},
-		{sidecartest.CaseCheckPrivacy, "note in CC4/log native daemon 1"},
-		{sidecartest.CaseCheckPrivacy, "world as it closed: canary text late note in CC2/frame"},
-		{sidecartest.CaseCheckPrivacy, "world as it closed: unsealed frame"},
-		{sidecartest.CaseCheckMetadata, "case_planted"},
-		{sidecartest.CaseCheckOnce, "note.txt v2 by laptop"},
-		{sidecartest.CaseCheckMoney, "bytes on the transfer ledger, and its lines come to"},
-		{sidecartest.CaseCheckMoney, "holds 701 nanodollars on the compute ledger, and its lines come to 700"},
-		{sidecartest.CaseCheckMoney, "the case says two different things of evs "},
-		{sidecartest.CaseCheckMoney, "were counted for it where they passed"},
-		{sidecartest.CaseCheckRecord, "sidecar_revoke"},
-		{sidecartest.CaseCheckScreen, "a line the note does not hold"},
-		{sidecartest.CaseCheckSurprises, "case planted service error"},
-		{sidecartest.CaseCheckSurprises, "case planted device error"},
-		{sidecartest.CaseCheckSurprises, "case planted panic"},
-		{sidecartest.CaseCheckSurprises, "case planted daemon error"},
-		{sidecartest.CaseCheckSurprises, "case planted daemon panic"},
-		{sidecartest.CaseCheckSurprises, "case planted watchdog"},
-		{sidecartest.CaseCheckSurprises, "case_planted_alarm_total"},
-		{sidecartest.CaseCheckSurprises, "holds 701 nanodollars, and its lots and charges come to 700"},
-		{sidecartest.CaseCheckSurprises, "holds 0 nanodollars, and its lots and charges come to "},
-		{sidecartest.CaseCheckLeftovers, "TestE2eCaseCloseFindsEachPlantedFault"},
-		{sidecartest.CaseCheckLeftovers, listener.Addr().String()},
-		{sidecartest.CaseCheckLeftovers, "/bin/sleep"},
-		{sidecartest.CaseCheckLeftovers, "case-planted-"},
-		{sidecartest.CaseCheckLeftovers, "1 left, lease: a socket listener's lease " + plantedLeaseKey + " of held-listener"},
-		{sidecartest.CaseCheckBounds, "over its bound of 1s"},
-		{sidecartest.CaseCheckReplay, "holds no seed"},
+		{check: sidecartest.CaseCheckPrivacy, says: "note in CC3/redis"},
+		{check: sidecartest.CaseCheckPrivacy, says: "note in CC2/frame"},
+		{check: sidecartest.CaseCheckPrivacy, says: "a plaintext pack holding a IpIpPacketToProvider frame"},
+		{check: sidecartest.CaseCheckPrivacy, says: "note in CC5/store the nas's store log"},
+		{check: sidecartest.CaseCheckPrivacy, says: "pushes: a wake to apns: its topic class"},
+		{check: sidecartest.CaseCheckPrivacy, says: "note in CC4/wake wake apns 0 body"},
+		{check: sidecartest.CaseCheckPrivacy, says: "note in CC4/log native daemon 1"},
+		{check: sidecartest.CaseCheckPrivacy, says: "world as it closed: canary text late note in CC2/frame"},
+		{check: sidecartest.CaseCheckPrivacy, says: "world as it closed: unsealed frame"},
+		{check: sidecartest.CaseCheckMetadata, says: "case_planted"},
+		{check: sidecartest.CaseCheckOnce, says: "note.txt v2 by laptop"},
+		{check: sidecartest.CaseCheckMoney, says: "bytes on the transfer ledger, and its lines come to"},
+		{check: sidecartest.CaseCheckMoney, says: "holds 701 nanodollars on the compute ledger, and its lines come to 700"},
+		{check: sidecartest.CaseCheckMoney, says: "the case says two different things of evs "},
+		{check: sidecartest.CaseCheckMoney, says: "were counted for it where they passed"},
+		{check: sidecartest.CaseCheckRecord, says: "sidecar_revoke"},
+		{check: sidecartest.CaseCheckScreen, says: "a line the note does not hold"},
+		{check: sidecartest.CaseCheckSurprises, says: "case planted service error"},
+		{check: sidecartest.CaseCheckSurprises, says: "case planted device error"},
+		{check: sidecartest.CaseCheckSurprises, says: "case planted panic"},
+		{check: sidecartest.CaseCheckSurprises, says: "case planted daemon error"},
+		{check: sidecartest.CaseCheckSurprises, says: "case planted daemon panic"},
+		{check: sidecartest.CaseCheckSurprises, says: "case planted watchdog"},
+		{check: sidecartest.CaseCheckSurprises, says: "case_planted_alarm_total"},
+		{check: sidecartest.CaseCheckSurprises, says: "holds 701 nanodollars, and its lots and charges come to 700"},
+		{check: sidecartest.CaseCheckSurprises, says: "holds 0 nanodollars, and its lots and charges come to "},
+		{check: sidecartest.CaseCheckLeftovers, says: "TestE2eCaseCloseFindsEachPlantedFault"},
+		{check: sidecartest.CaseCheckLeftovers, says: listener.Addr().String()},
+		{check: sidecartest.CaseCheckLeftovers, says: "/bin/sleep"},
+		{check: sidecartest.CaseCheckLeftovers, says: "case-planted-"},
+		{check: sidecartest.CaseCheckLeftovers, says: "1 left, lease: a socket listener's lease " + plantedLeaseKey + " of held-listener"},
+		{check: sidecartest.CaseCheckBounds, says: "over its bound of 1s"},
+		{check: sidecartest.CaseCheckReplay, says: "holds no seed"},
 	}
 	for _, says := range keysSay {
 		planted = append(planted, struct {
 			check sidecartest.CaseCheck
 			says  string
-		}{sidecartest.CaseCheckPrivacy, says})
+		}{check: sidecartest.CaseCheckPrivacy, says: says})
 	}
 	for _, fault := range planted {
 		if !slices.ContainsFunc(findings, func(finding string) bool {

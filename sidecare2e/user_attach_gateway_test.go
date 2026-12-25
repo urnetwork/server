@@ -40,6 +40,7 @@ type attach3State struct {
 	home map[string]string
 }
 
+// The one seal the laptop holds for Claude Code, and the files of its home.
 func readAttach3State(t testing.TB, world *inst7Gateway) *attach3State {
 	t.Helper()
 	state := filepath.Join(filepath.Dir(world.laptop.project), "state", "ur", userFlInstance)

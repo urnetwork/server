@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-30: the one date a network's free credit lapses at, moved by a clock of the case's own.
+
 package sidecare2e
 
 import (
@@ -114,6 +116,7 @@ func (self *tierExpiryWorld) runExpiry(ctx context.Context) map[string]pay3Billi
 	return mail
 }
 
+// Sends the account mail that waits, and answers it.
 func (self *tierExpiryWorld) deliverMail() []pay3BillingMail {
 	self.t.Helper()
 	start := len(self.mailbox.messages)

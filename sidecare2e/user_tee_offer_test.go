@@ -67,6 +67,7 @@ type userTeeOffers struct {
 	refusals []error
 }
 
+// What the provider asks for an hour.
 func (self *userTeeOffers) hour(provider string) int64 {
 	switch provider {
 	case userTeeOfferProvider:
@@ -87,6 +88,7 @@ func (self *userTeeOffers) EnclaveShapes(ctx context.Context) ([]*sidecar.Enclav
 	}, ctx.Err()
 }
 
+// Names the provider that is offered in place of the one asked for.
 func (self *userTeeOffers) setInstead(provider string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -632,12 +634,14 @@ type userTeeRegionTrips struct {
 	trips     map[string]time.Duration
 }
 
+// Sets how long a trip to region takes.
 func (self *userTeeRegionTrips) set(region string, trip time.Duration) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.trips["ec2."+region+".amazonaws.com"] = trip
 }
 
+// The trip to host, none for one the case set none for.
 func (self *userTeeRegionTrips) connect(_ context.Context, host string) time.Duration {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -772,6 +776,7 @@ func newUserTeeClouds() *userEnc5Sam {
 	}
 }
 
+// A person who runs enclaves in a cloud account of their own, with the phone they approve on.
 func newUserTeeOwnCloud(ctx context.Context, world *userTeeWorld, clouds *userEnc5Sam, name string) *userTeeOwnCloud {
 	t := world.t
 	t.Helper()

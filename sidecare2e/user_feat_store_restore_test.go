@@ -160,7 +160,7 @@ func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}
 			return
 		}
 		// a save and a read take the same entries, on goroutines of their own
-		stack := make([]byte, 16<<10)
+		stack := make([]byte, 16*1024)
 		if !strings.Contains(string(stack[:runtime.Stack(stack, false)]), "evsservice.(*copyRun)") {
 			return
 		}

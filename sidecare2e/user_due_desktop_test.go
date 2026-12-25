@@ -163,11 +163,12 @@ type dueIdleHost struct{}
 
 func (dueIdleHost) WatchPressure(func()) func() { return func() {} }
 
+// A machine at rest with eight cores and room to spare.
 func (dueIdleHost) Measure(_ context.Context, sample *sidecar.HarnessHostSample) error {
 	sample.Physical, sample.Logical, sample.Load = 8, 8, 0.1
 	sample.Battery, sample.Thermal = 1, "nominal"
-	sample.Total, sample.Available = 64<<30, 48<<30
-	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 1 << 39}}
+	sample.Total, sample.Available = 64*1024*1024*1024, 48*1024*1024*1024
+	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1024 * 1024 * 1024 * 1024, Free: 512 * 1024 * 1024 * 1024}}
 	return nil
 }
 

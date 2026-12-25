@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What an app raises while its case runs, heard for the shared close (case_close_test.go).
+
 package sidecare2e
 
 import (

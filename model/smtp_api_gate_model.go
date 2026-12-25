@@ -112,10 +112,12 @@ func SmtpNetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, 
 // The states of a network whose log is in a local store, as a gate cache says them: none, and never asked for.
 type smtpApiLocalStates struct{}
 
+// No snapshot, for any network.
 func (self smtpApiLocalStates) State(networkId sidecar.Id) (*sidecar.AclGateSnapshot, sidecar.AclGateStatus) {
 	return nil, sidecar.AclGateLocalStore
 }
 
+// Nothing is loaded, so nothing is dropped.
 func (self smtpApiLocalStates) Changed(networkId sidecar.Id) {
 }
 

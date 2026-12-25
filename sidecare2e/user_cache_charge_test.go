@@ -32,6 +32,7 @@ type cache12Sum struct {
 	count, input, output, cached, written, amount int64
 }
 
+// Adds count charges of the same units.
 func (self *cache12Sum) add(units sidecar.ComputeUnits, amountNanoUsd int64, count int64) {
 	self.count += count
 	self.input += units.InputTokens
@@ -41,6 +42,7 @@ func (self *cache12Sum) add(units sidecar.ComputeUnits, amountNanoUsd int64, cou
 	self.amount += amountNanoUsd
 }
 
+// Adds another run's sum.
 func (self *cache12Sum) join(other *cache12Sum) {
 	self.count += other.count
 	self.input += other.input
@@ -50,6 +52,7 @@ func (self *cache12Sum) join(other *cache12Sum) {
 	self.amount += other.amount
 }
 
+// CACHE-12 on the stock runner: a run that writes the cache at both lifetimes, then one inside verified hardware.
 func runUserCache12(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-12")

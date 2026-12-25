@@ -45,6 +45,7 @@ func (self *directComputeCaller) settleOnDevice(t testing.TB, ctx context.Contex
 	return settleUserDirectOnDevice(t, ctx, world, settings, self.Broker, self.keeps)
 }
 
+// Starts the device's keeper of the settlements it still owes, which here tries again within milliseconds.
 func settleUserDirectOnDevice(t testing.TB, ctx context.Context, world *directComputeWorld, infer *sidecar.InferSettings,
 	broker *sidecar.ComputeServiceClient, keeps *directFixtureEvents) *sidecar.InferDirectSettlementKeeper {
 	t.Helper()
@@ -69,6 +70,7 @@ type userOverrunBroker struct {
 	maxByteCount int
 }
 
+// Settles at the broker over HTTP.
 func (self *userOverrunBroker) Settle(ctx context.Context, request *protocol.InferSettleRequest) (*protocol.InferSettleAnswer, error) {
 	answer := &protocol.InferSettleAnswer{}
 	if err := self.client.Post(ctx, "/v1/infer/settle", request, answer, self.maxByteCount); err != nil {
@@ -83,6 +85,7 @@ type userOverrunEnv struct {
 	clock operator.Clock
 }
 
+// The case's clock.
 func (self *userOverrunEnv) Clock() (operator.Clock, error) {
 	return self.clock, nil
 }

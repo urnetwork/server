@@ -43,6 +43,7 @@ func readUserCacheStockRun(t testing.TB, name string) *userCacheStockRun {
 		}
 		self.scheduled, self.seed, self.chaos = true, seed, chaos == "1"
 	}
+	// the scheduler's seed, so that a failed run can be made again as it was
 	self.random = rand.New(rand.NewPCG(self.seed, uint64(len(name))))
 	t.Cleanup(func() { self.report(t) })
 	return self

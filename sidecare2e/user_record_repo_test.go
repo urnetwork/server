@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-4: an agent works in a git repo and in a file repo, and is told nothing of either by the case.
+
 package sidecare2e
 
 import (
@@ -148,6 +150,7 @@ func (self *userRec4) settle(ctx context.Context, t testing.TB) {
 	self.laptop.install(ctx, t, userFlClaude)
 }
 
+// The laptop's own file of Git settings.
 func (self *userRec4) gitSettings() string {
 	return filepath.Join(self.laptop.home.Home, ".gitconfig")
 }
@@ -160,6 +163,7 @@ func (self *userRec4) command(ctx context.Context, dir string, arguments ...stri
 	return command
 }
 
+// Runs Git in dir, and answers what it printed.
 func (self *userRec4) gitAt(ctx context.Context, t testing.TB, dir string, arguments ...string) string {
 	t.Helper()
 	output, err := self.command(ctx, dir, arguments...).CombinedOutput()

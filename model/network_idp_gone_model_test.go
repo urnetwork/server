@@ -243,6 +243,7 @@ type testIdpGoneResolver struct {
 	meanwhile func()
 }
 
+// See NetworkDomainResolver. meanwhile runs once, while the first lookup is under way.
 func (self *testIdpGoneResolver) LookupTxt(ctx context.Context, name string) ([]string, error) {
 	if meanwhile := self.meanwhile; meanwhile != nil {
 		self.meanwhile = nil
