@@ -5,8 +5,11 @@ package sidecare2e
 import (
 	"os/exec"
 	"runtime"
+	"testing"
+	"time"
 	"unsafe"
 
+	"github.com/urnetwork/sidecar"
 	"golang.org/x/sys/unix"
 )
 
@@ -37,4 +40,43 @@ func startUserVariantClockGuarded(command *exec.Cmd) error {
 		}()
 	}()
 	return <-started
+}
+
+// The machine's clock as a ClockGuarded device's daemon judges it, by the same step check and the shipped settings: the
+// wall clock against the one that runs through sleep. The machine that runs the containers sets their wall clock twice a
+// minute, and when it is busy that moves it by tens of milliseconds. Past 50 the store such a device holds deletes
+// nothing for an hour (§11.13.1's work row).
+type userVariantClockWatch struct {
+	check *sidecar.StorageClockCheck
+}
+
+// This OS's clocks without the kernel's word on their synchronization, which a guarded daemon may not ask for.
+type userVariantGuardedClock struct {
+	sidecar.StorageOsClock
+}
+
+// See sidecar.StorageOsClock.
+func (self userVariantGuardedClock) Read() sidecar.StorageOsClockReading {
+	reading := self.StorageOsClock.Read()
+	reading.SyncKnown = false
+	return reading
+}
+
+// Watches the clock from now to the test's end. Begun just before a daemon starts, it sees each step the daemon does.
+func watchUserVariantClock(t testing.TB) *userVariantClockWatch {
+	t.Helper()
+	check := sidecar.NewStorageClockCheck(t.Context(), nil, userVariantGuardedClock{sidecar.NewStorageOsClock()}, nil)
+	t.Cleanup(check.Close)
+	return &userVariantClockWatch{check: check}
+}
+
+// Whether the clock stepped since the watch began, so that a daemon started then deletes nothing now, and the newest
+// step's size.
+func (self *userVariantClockWatch) stepped() (time.Duration, bool) {
+	deletion := self.check.DeletionCheck()
+	if deletion.Sure() {
+		return 0, false
+	}
+	// unknown until the watch has read the clock twice
+	return deletion.Offset()
 }
