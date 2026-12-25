@@ -27,6 +27,7 @@ import (
 // Where the stand-in release says its tools are.
 const tmplOwnTools = "tools.example"
 
+// The checks' world where the enclave gets the tools of a language from a host of the test's.
 type tmplOwnWorld struct {
 	*tmplChecksWorld
 	// What lies beyond the enclave's way out.
@@ -84,6 +85,7 @@ func (self *tmplOwnRoute) Session(context.Context, *sidecar.ServiceEgressDialArg
 	return &tmplOwnSession{userHumanWebSession: &userHumanWebSession{web: self.web}}, nil
 }
 
+// One connection over that route, whose names and hosts are the stand-in web's.
 type tmplOwnSession struct {
 	*userHumanWebSession
 }

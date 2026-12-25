@@ -324,7 +324,7 @@ func (self *userParStack) meetPhoneAway(ctx context.Context, t testing.TB) *user
 	return waits
 }
 
-// userParPersonWait is a run held twice by Dana: its helper by an approval and
+// A run held twice by Dana: its helper by an approval and
 // its lead by a question.
 type userParPersonWait struct {
 	lead, helper sidecar.HarnessAgent

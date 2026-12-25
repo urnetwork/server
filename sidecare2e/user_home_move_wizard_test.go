@@ -342,6 +342,7 @@ func makeHome4Repo(ctx context.Context, t testing.TB, world *userVariantWorld, r
 	world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	userVariantResult(ctx, t, "name the repo "+where, func(callback sdk.SidecarResultCallback) { evs.SetRepoName(repoId, name, callback) })
 	store := &home3Store{world: world, run: run, laptop: world.Laptop, repoId: repoId}
+	// the run's seed, so that a failed run can be made again as it was
 	random, files := rand.New(rand.NewPCG(run.Seed, uint64(byteCount))), map[string]string{}
 	for i := range fileCount {
 		text := privacy.Capture.CanaryText(fmt.Sprintf("file %d %s", i, where)) + "\n" + home4Text(random, byteCount)
@@ -684,6 +685,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 				Status string `json:"status"`
 			}
 			path := fmt.Sprintf("filler-%d.txt", filled)
+			// the run's seed, so that a failed run can be made again as it was
 			filler := privacy.Capture.CanaryText("the laptop's filler") + "\n" + home4Text(rand.New(rand.NewPCG(run.Seed, uint64(filled))), home4FileByteCount/4)
 			refusal, err := callUserStartSelectionMcp(ctx, world.Laptop.s5NativeUr, world.Laptop.dir, "evs_write", map[string]any{
 				"repo": storeNotes.repoId.String(), "path": path, "content": filler, "base_version": 0}, &wrote)

@@ -67,6 +67,7 @@ type inst7Gateway struct {
 	home map[string]string
 }
 
+// Runs a case on a laptop whose Codex goes through ur's gateway, and closes it.
 func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t testing.TB, world *inst7Gateway)) {
 	t.Helper()
 	// before the close, whose findings then withhold the qualification

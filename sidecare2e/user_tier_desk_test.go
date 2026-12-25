@@ -472,6 +472,7 @@ type tierDeskEnd struct {
 	Faults int    `json:"faults"`
 }
 
+// The run the schedule's environment names. One no schedule started adds no fault.
 func readTierDeskRun(t testing.TB, caseId string, variant string, chaosFaults int) *tierDeskRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")

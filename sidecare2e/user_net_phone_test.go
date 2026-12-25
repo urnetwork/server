@@ -120,6 +120,7 @@ func (self *net1PhonePath) status(networkId sidecar.Id) *sdk.BridgeNetworkStatus
 	return nil
 }
 
+// How a device of NET-1 opens a connection.
 type net1Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 // Asks the block's resolver for name over dial.

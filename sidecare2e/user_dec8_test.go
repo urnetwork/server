@@ -89,17 +89,19 @@ func userDec8Harnesses() []*userDec8Harness {
 				return map[string]any{"session_id": sessionId, "cwd": cwd, "transcript_path": transcript, "hook_event_name": event}
 			},
 			begin: func(source string) userDec8Event {
-				return userDec8Event{"SessionStart", map[string]any{"source": source}}
+				return userDec8Event{name: "SessionStart", fields: map[string]any{"source": source}}
 			},
-			prompt:       func(text string) userDec8Event { return userDec8Event{"BeforeAgent", map[string]any{"prompt": text}} },
+			prompt: func(text string) userDec8Event {
+				return userDec8Event{name: "BeforeAgent", fields: map[string]any{"prompt": text}}
+			},
 			coverageOnly: []string{"BeforeModel", "AfterModel"},
 			before: func(tool string, input any) userDec8Event {
-				return userDec8Event{"BeforeTool", map[string]any{"tool_name": tool, "tool_input": input}}
+				return userDec8Event{name: "BeforeTool", fields: map[string]any{"tool_name": tool, "tool_input": input}}
 			},
 			after: func(tool string, input, output any) userDec8Event {
-				return userDec8Event{"AfterTool", map[string]any{"tool_name": tool, "tool_input": input, "tool_response": output}}
+				return userDec8Event{name: "AfterTool", fields: map[string]any{"tool_name": tool, "tool_input": input, "tool_response": output}}
 			},
-			stop: "AfterAgent", end: &userDec8Event{"SessionEnd", map[string]any{"reason": "exit"}}, ownTool: "write_file", webTool: "google_web_search",
+			stop: "AfterAgent", end: &userDec8Event{name: "SessionEnd", fields: map[string]any{"reason": "exit"}}, ownTool: "write_file", webTool: "google_web_search",
 		},
 		{
 			harness: "agy", label: "Antigravity", hooks: ".gemini/config/hooks.json", relay: ".gemini/config/mcp_config.json",
@@ -108,15 +110,17 @@ func userDec8Harnesses() []*userDec8Harness {
 				return map[string]any{"conversationId": sessionId, "cwd": cwd, "transcriptPath": transcript, "hookEventName": event, "modelName": "fixture-model"}
 			},
 			begin: func(source string) userDec8Event {
-				return userDec8Event{"SessionStart", map[string]any{"source": source}}
+				return userDec8Event{name: "SessionStart", fields: map[string]any{"source": source}}
 			},
-			prompt:       func(text string) userDec8Event { return userDec8Event{"PreInvocation", map[string]any{"prompt": text}} },
+			prompt: func(text string) userDec8Event {
+				return userDec8Event{name: "PreInvocation", fields: map[string]any{"prompt": text}}
+			},
 			coverageOnly: []string{"PostInvocation"},
 			before: func(tool string, input any) userDec8Event {
-				return userDec8Event{"PreToolUse", map[string]any{"toolName": tool, "toolInput": input}}
+				return userDec8Event{name: "PreToolUse", fields: map[string]any{"toolName": tool, "toolInput": input}}
 			},
 			after: func(tool string, input, output any) userDec8Event {
-				return userDec8Event{"PostToolUse", map[string]any{"toolName": tool, "toolInput": input, "toolResponse": output}}
+				return userDec8Event{name: "PostToolUse", fields: map[string]any{"toolName": tool, "toolInput": input, "toolResponse": output}}
 			},
 			stop: "Stop", ownTool: "write_to_file", webTool: "search_web",
 		},

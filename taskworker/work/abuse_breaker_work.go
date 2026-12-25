@@ -33,7 +33,7 @@ import (
 //	an address is delisted its rows are lifted
 //	a clean count starts   one row clean:<time>
 //	a dirty sample         the clean row is lifted
-//	the level clears       every level row and the clean row are lifted
+//	the level clears       every level row is lifted, and then the clean row
 //
 // A machine never lifts a level 3 row: NextMailBreakerState keeps level 3
 // until a person lifts it through the staff route, after which the level is
@@ -292,13 +292,10 @@ func RunMailBreakerPass(
 		result.ListedCount += 1
 	}
 
-	// then what the sample ends
-	if !state.CleanSinceTime.IsZero() && (next.CleanSinceTime.IsZero() || next.Level == model.MailBreakerLevelNone) {
-		reason := mailBreakerLiftReasonDirty
-		if next.Level < state.Level {
-			reason = mailBreakerLiftReasonCleared
-		}
-		if err := lift(rows.CleanActions, reason); err != nil {
+	// then what the sample ends: a dirty sample's count first, while a count that clears the level goes after it
+	cleanEnds := !state.CleanSinceTime.IsZero() && (next.CleanSinceTime.IsZero() || next.Level == model.MailBreakerLevelNone)
+	if cleanEnds && state.Level <= next.Level {
+		if err := lift(rows.CleanActions, mailBreakerLiftReasonDirty); err != nil {
 			return result, err
 		}
 	}
@@ -321,6 +318,13 @@ func RunMailBreakerPass(
 			return result, err
 		}
 		result.Level = next.Level
+		// the clean days went into this clearing. Were their row lifted first and a level's lift then failed, the
+		// next pass would count them from nothing and hold the shared mail for three more days
+		if cleanEnds {
+			if err := lift(rows.CleanActions, mailBreakerLiftReasonCleared); err != nil {
+				return result, err
+			}
+		}
 	}
 
 	// and a clean count that starts

@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-6 (INTEGRATION.md) from an enclave: its harness and its agent ask the session at the person's desk for work,
+// and each waits for her on her phone.
+
 package sidecare2e
 
 import (

@@ -246,7 +246,7 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 
 // Has the world's own connect service take ur.io's key origin, as connect.yml's browser_origins does in an environment
 // that opened its page Worker's socket (DESIGN 18.8's carrier row). It is off by default, and a page that is refused
-// there hears no hint: it learns of a repo another device made at its hourly read of the network's log.
+// there hears no hint: while a tab of it is looked at it asks api every 15 s what moved (6.8's pages in place of hints).
 func admitSitePageOrigin(settings *WorldSettings) {
 	exchange := sidecart3.DefaultExchangeSettings()
 	if settings.T3.Exchange != nil {
@@ -614,6 +614,7 @@ func (self *sitePageFiles) savesLarge(ctx context.Context, t testing.TB) {
 	self.texts[sitePageFilesBig] = edited
 }
 
+// See the file's comment.
 func TestE2eSitePageFiles(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {

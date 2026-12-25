@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// BOT-6 (INTEGRATION.md) over all six harnesses, as sessions recorded at the hook and the relay.
+// user_bot_harness_run_test.go has the journey with harness processes.
+
 package sidecare2e
 
 import (

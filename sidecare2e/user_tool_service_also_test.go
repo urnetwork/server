@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TOOL-4's Also: a grant for part of what was asked, and a rotation whose answer is lost.
+
 package sidecare2e
 
 import (

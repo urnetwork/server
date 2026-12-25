@@ -772,6 +772,7 @@ func newUserTeeClouds() *userEnc5Sam {
 	}
 }
 
+// A person who runs enclaves in a cloud account of their own, with the phone they approve on.
 func newUserTeeOwnCloud(ctx context.Context, world *userTeeWorld, clouds *userEnc5Sam, name string) *userTeeOwnCloud {
 	t := world.t
 	t.Helper()

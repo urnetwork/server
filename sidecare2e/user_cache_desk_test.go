@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The person's own machine in the CACHE cases: her Sidecar behind the daemon that `ur` and the desktop app both reach,
+// and how she answers an agent's question there.
+
 package sidecare2e
 
 import (

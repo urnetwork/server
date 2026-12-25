@@ -71,6 +71,7 @@ type userParRun struct {
 	done chan struct{}
 }
 
+// A container's root, its programs and the gates that hold them, in folders of the test's.
 func newUserParContainer(t testing.TB) *userParContainer {
 	t.Helper()
 	base := t.TempDir()

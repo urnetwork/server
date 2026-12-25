@@ -103,7 +103,7 @@ full stack - sidecare2e TestE2eFileEraseAndItsHolders TestE2eFileEraseAtATermina
 
 # The release kit: installing, updating and removing ur by every method.
 full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
-full stack - sidecare2e TestE2eReleaseKitChecksRootsCopyAgain TestE2eReleaseKitGoesBack TestE2eReleaseKitBoundsEveryDownload TestE2eReleaseKitAsksAtATerminal TestE2eReleaseKitLeavesOthersAlone TestE2eReleaseKitGoesThroughAProxy
+full stack - sidecare2e TestE2eReleaseKitChecksRootsCopyAgain TestE2eReleaseKitCopiesNoFileALinkNames TestE2eReleaseKitGoesBack TestE2eReleaseKitBoundsEveryDownload TestE2eReleaseKitAsksAtATerminal TestE2eReleaseKitLeavesOthersAlone TestE2eReleaseKitGoesThroughAProxy
 full stack - sidecare2e TestE2eCaseAuthKeysAreHeldWithNoSharedClose
 full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHeaders TestSitePageModelManifest TestUserOpenEditor tags=sidecar_testhooks
 full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRecoveryWorldMovesTheHostedLogAlone TestUserVariantWorldKeepsContentWhereTheVariantSays tags=sidecar_testhooks
@@ -326,7 +326,7 @@ user stack hosted sidecare2e TestE2eUserLife4
 user stack hosted sidecare2e TestE2eUserLife4TeamDeletion
 user stack hosted sidecare2e TestE2eUserLife4HostedDataGone
 user stack hosted sidecare2e TestE2eUserLife4HostedColdReturnAfterDelete
-# Not scheduled: TestE2eUserLife4ConnectionsEnd, for nothing revokes a deleted account's connections at their providers.
+user stack hosted sidecare2e TestE2eUserLife4ConnectionsEnd
 user stack hosted sidecare2e TestE2eUserLife4EnclavesEnd
 user stack store sidecare2e TestE2eUserLife4 tags=sidecar_native_s5
 user stack fake-provider sidecare2e TestE2eUserEnc1
@@ -389,6 +389,7 @@ user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Terminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5ToldVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb3
 user stack hosted sidecare2e TestE2eUserWeb3Machines tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb3Spread tags=sidecar_native_s5
@@ -1203,8 +1204,9 @@ user stack default sidecare2e TestE2eUserHuman8
 # Not scheduled: TestE2eUserHuman9, for an enclave's run cannot ask on the person's phone for a stand-in yet (QD-2000).
 user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman9Schedule
-# Not scheduled: TestE2eUserHuman10, for an enclave's bash has no dialog yet (QD-2000) and the bench no log audit and no lures.
+# Not scheduled: TestE2eUserHuman10, for an enclave's bash has no dialog yet (QD-2000). The tests below hold the rest.
 user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserHuman10Lures
 user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserHuman10AttachedRecord
 user stack default sidecare2e TestE2eUserHuman10Page tags=sidecar_native_s5

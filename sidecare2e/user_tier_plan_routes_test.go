@@ -159,6 +159,7 @@ func (self *userTierPlanRoute) outage(t testing.TB, ctx context.Context, run *us
 	run.faults++
 }
 
+// See the file's comment.
 func runUserTier22Routes(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
 	t.Helper()
 	community := newUserTierPlanRoute(t, closing, "sam-home", netip.MustParsePrefix("192.0.2.0/24"))

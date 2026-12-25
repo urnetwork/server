@@ -311,7 +311,7 @@ func (self *userEnc5Machine) stopResizeStart(ctx context.Context, t testing.TB) 
 	if stopped.Reason != "" {
 		t.Errorf("Sam's own stop on %s shows a reason of the cloud's: %q", self.cloud, stopped.Reason)
 	}
-	const grownByteCount = 64 << 30
+	const grownByteCount = 64 * 1024 * 1024 * 1024
 	device.do(ctx, t, "resize the machine", func(setup *sdk.SidecarCloudSetup, callback sdk.SidecarResultCallback) {
 		setup.Resize(self.stack, "cpu-4", grownByteCount, callback)
 	})

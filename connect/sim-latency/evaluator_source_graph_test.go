@@ -2,8 +2,10 @@
 // repositories through new producer releases (QD-769, re-cut for operator-core
 // by QD-1393). Each new producer is its historical sibling with the longer
 // repository list and the frozen selector that names it, and nothing else; the
-// three historical producers and their preparation programs stay at the bytes
-// version-one controls were made with.
+// three producers of the ten and their preparation programs stay at the bytes
+// they were sealed at. The work-coverage pair is the protected release's, which
+// also authenticates the trusted coverage helpers (coverage-private-probe/2);
+// the bytes before it live only in the releases installed from them.
 package main
 
 import (
@@ -44,8 +46,8 @@ func sourceGraphReleases() []sourceGraphRelease {
 			preparer: "prepare-round-baseline-minimum-work.sh", preparerSha256: "ef49fbae0d821e5a72620d18c00a1ce422891e2a3962a0a13415c3c21573df9f",
 			sidecarProducer: "evaluator-minimum-work-sidecar.sh", sidecarPreparer: "prepare-round-baseline-minimum-work-sidecar.sh",
 			g2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork, scorerVersion: model.CompetitionMinimumWorkScorerVersion, acceptsLegacyScoring: true},
-		{name: "work-coverage", producer: "evaluator-work-coverage.sh", producerSha256: "d2ad9dc8d6fcbb41f74ea5b1fb3746bb45447ffb25d4030c925516f7b46a8c72",
-			preparer: "prepare-round-baseline-work-coverage.sh", preparerSha256: "9bf0bba8308f718ba225b0c50c13822113be7956bfd2d90694d075a5aa66048a",
+		{name: "work-coverage", producer: "evaluator-work-coverage.sh", producerSha256: "5d2d9bef902944eb6db166628dd8bc8adc57ce668f118efd493319af63aa8802",
+			preparer: "prepare-round-baseline-work-coverage.sh", preparerSha256: "82b77832b964b15ea696bc1d062b31f00d81b32c15939d00680ab781a3a8de14",
 			sidecarProducer: "evaluator-work-coverage-sidecar.sh", sidecarPreparer: "prepare-round-baseline-work-coverage-sidecar.sh",
 			g2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork, workCoverage: true, scorerVersion: model.CompetitionWorkCoverageScorerVersion},
 	}

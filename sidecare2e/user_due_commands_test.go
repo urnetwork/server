@@ -171,12 +171,15 @@ func runDueCommandWorld(t *testing.T, caseId, name string, count int, run func(c
 	var bootLock sync.Mutex
 	booted := 0
 	settings.Guest = func(guest *sidecar.SidecarSettings) {
-		bootLock.Lock()
-		defer bootLock.Unlock()
-		if booted < len(rooms) {
-			rooms[booted].host.install(guest)
+		place := func() int {
+			bootLock.Lock()
+			defer bootLock.Unlock()
+			booted++
+			return booted - 1
+		}()
+		if place < len(rooms) {
+			rooms[place].host.install(guest)
 		}
-		booted++
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		self := &dueCommandWorld{userImportRoomWorld: world, t: t, rooms: rooms,

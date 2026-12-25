@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// LIFE-4 on Community, where the store is on the person's own NAS and outlives the account.
+
 package sidecare2e
 
 import (
@@ -217,6 +219,7 @@ func (self *life4Store) requireReadOnNas(ctx context.Context, t testing.TB, when
 	}
 }
 
+// What the NAS's daemon says of its one network.
 func (self *life4Store) nasStatus(ctx context.Context) (*life4DeviceStatus, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending
 
+// The check that a test's network namespace has no way out but loopback, for fixtures that must reach nothing else.
+
 package sidecare2e
 
 import (

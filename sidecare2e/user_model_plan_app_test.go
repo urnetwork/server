@@ -56,6 +56,7 @@ func (self *userPlanAppLog) V(level int32) sidecar.Verbose {
 	return &userPlanAppVerbose{printed: self.printed.V(level), kept: self.kept.V(level)}
 }
 
+// A daemon's log lines, printed as they come and kept for the close.
 type userPlanAppVerbose struct {
 	printed connect.Verbose
 	kept    sidecar.Verbose

@@ -20,6 +20,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
@@ -194,5 +195,38 @@ func TestAbuseActionRereadsTheStaffFile(t *testing.T) {
 	}
 	if reads != 3 {
 		t.Fatalf("%d reads of the file", reads)
+	}
+}
+
+// A hold's refusal is an answer of its own, by its rule: a 503 tells the staff client to send the same request again,
+// which no rule here ever changes, while the store that keeps holds not answering is one.
+func TestAbuseActionHoldRefusalsNameTheirRule(t *testing.T) {
+	messages := map[string]bool{}
+	for _, c := range []struct {
+		err    error
+		status int
+	}{
+		{model.ErrLegalHoldInvalid, http.StatusBadRequest},
+		{model.ErrLegalHoldNotFound, http.StatusNotFound},
+		{model.ErrNetworkNotFound, http.StatusNotFound},
+		{model.ErrLegalHoldsDisabled, http.StatusConflict},
+		{model.ErrLegalHoldConflict, http.StatusConflict},
+		{model.ErrLegalHoldNotRenewable, http.StatusConflict},
+		{model.ErrLegalHoldExpired, http.StatusConflict},
+		{model.ErrLegalHoldStoreUnavailable, http.StatusServiceUnavailable},
+		{model.ErrHoldPlacementSnapshotUnavailable, http.StatusServiceUnavailable},
+	} {
+		for _, err := range []error{c.err, fmt.Errorf("placing: %w", c.err)} {
+			status, message := abuseActionErrorAnswer(err)
+			if status != c.status || message == "" || strings.Contains(message, c.err.Error()) {
+				t.Errorf("%v answers %d %q, want %d", err, status, message, c.status)
+			}
+			if status == http.StatusConflict {
+				messages[message] = true
+			}
+		}
+	}
+	if len(messages) != 4 {
+		t.Errorf("the four rules answer %d messages: %v", len(messages), messages)
 	}
 }

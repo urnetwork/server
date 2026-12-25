@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// HSTR-17 (INTEGRATION.md): each command of ur beside its typed tool, which come to the same tier, approvals, taint,
+// marks and result.
+
 package sidecare2e
 
 import (

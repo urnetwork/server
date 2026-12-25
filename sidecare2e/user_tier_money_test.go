@@ -179,6 +179,7 @@ func (self *tierMoneyWorld) openLaptop(ctx context.Context, device *sidecart3.T3
 	return openTierLaptop(ctx, self.t, device)
 }
 
+// The person's laptop with the stock ur at its terminal, on the device's own daemon.
 func openTierLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Device) *tierLaptop {
 	t.Helper()
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
@@ -388,6 +389,7 @@ type tierStripeDoor struct {
 	dropped atomic.Int64
 }
 
+// A door in front of the case's Stripe, which drops the answer to a path it is shut for.
 func (self *tierMoneyWorld) openStripeDoor() *tierStripeDoor {
 	t := self.t
 	t.Helper()
@@ -438,6 +440,7 @@ type tierChildEnd struct {
 	Faults int    `json:"faults"`
 }
 
+// The run the schedule's environment names. One no schedule started adds no fault.
 func readTierQualification(t testing.TB, caseId string, variant string, chaosFaults int) *tierQualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")

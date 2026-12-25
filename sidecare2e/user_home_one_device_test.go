@@ -608,7 +608,7 @@ func TestE2eUserHome1EachDeviceItsOwnIsland(t *testing.T) {
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
 			deviceNames: map[sidecar.Id]string{phoneId: "phone"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt",
-				versions: []*caseFileWrite{{"phone", len(note)}}}},
+				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(note)}}}},
 			statements: []string{"repo_create by phone"},
 		})
 		closing.finish(ctx, t)

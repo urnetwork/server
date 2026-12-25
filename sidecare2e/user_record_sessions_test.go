@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-1: sessions of a harness on every variant, from the install to its removal.
+
 package sidecare2e
 
 import (

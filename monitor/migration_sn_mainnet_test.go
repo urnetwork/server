@@ -35,8 +35,6 @@ type publishedMigrationTestEnv struct {
 	*server.TestEnv
 }
 
-// TestEnv's own partition switches (URNETWORK_TEST_*_PARTITIONS) act where it
-// applies the migrations itself: here in a release's build alone.
 func (self *publishedMigrationTestEnv) Run(t *testing.T, callback func(t testing.TB)) {
 	if !self.ApplyDbMigrations || server.RegisteredMigrationCount() == server.MigrationCount() {
 		self.TestEnv.Run(t, callback)
@@ -46,6 +44,7 @@ func (self *publishedMigrationTestEnv) Run(t *testing.T, callback func(t testing
 	environment.ApplyDbMigrations = false
 	environment.Run(t, func(t testing.TB) {
 		applyPublishedMigrations(t.Context())
+		server.Testing_ApplyPartitionSwitches(t.Context())
 		callback(t)
 	})
 }
