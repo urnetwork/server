@@ -838,21 +838,19 @@ func TestSnHotkeyWalletMappingRefusalsAreCoded(t *testing.T) {
 	for _, c := range []struct {
 		err    error
 		status int
+		body   string
 	}{
-		{err: model.ErrHotkeyWalletMappingNetworkHotkeys, status: http.StatusForbidden},
-		{err: model.ErrHotkeyWalletMappingNewGenerations, status: http.StatusBadRequest},
-		{err: protocol.ErrWalletMappingIntegrity, status: http.StatusInternalServerError},
+		{err: model.ErrHotkeyWalletMappingNetworkHotkeys, status: http.StatusForbidden, body: model.ErrHotkeyWalletMappingNetworkHotkeys.Error()},
+		{err: model.ErrHotkeyWalletMappingNewGenerations, status: http.StatusBadRequest, body: model.ErrHotkeyWalletMappingNewGenerations.Error()},
+		// one of the wallet routes' own refusals (2ff56f1dd): its words alone, on the 500 its clients pin
+		{err: protocol.ErrWalletMappingIntegrity, status: http.StatusInternalServerError, body: protocol.ErrWalletMappingIntegrity.Error()},
+		// any other failure's cause stays out of the answer
+		{err: errors.New("dial https://rpc.example/synthetic-key"), status: http.StatusInternalServerError, body: router.UnexpectedErrorMessage},
 	} {
 		refusal := snWalletMappingAnswer(snHotkeyWalletMappingRefusal(c.err))
 		recorder := httptest.NewRecorder()
 		router.RaiseHttpError(refusal, recorder)
-		// an internal failure's 500 keeps its cause out of the answer
-		// (2ff56f1dd), which is the router's fixed message
-		wantBody := c.err.Error()
-		if c.status == http.StatusInternalServerError {
-			wantBody = router.UnexpectedErrorMessage
-		}
-		if !errors.Is(refusal, c.err) || recorder.Code != c.status || strings.TrimSpace(recorder.Body.String()) != wantBody {
+		if !errors.Is(refusal, c.err) || recorder.Code != c.status || strings.TrimSpace(recorder.Body.String()) != c.body {
 			t.Errorf("%v: status %d, body %q", c.err, recorder.Code, recorder.Body.String())
 		}
 	}
