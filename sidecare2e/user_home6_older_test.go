@@ -75,7 +75,12 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		awaitHome4Own(ctx, t, laptop)
 
 		// 3. The laptop holds the network's storage from here, and reads the disk in.
-		takesHome4Store(ctx, t, laptop)
+		named := takesHome4Store(ctx, t, laptop)
+		defer func() {
+			if t.Failed() {
+				t.Logf("ur indexer add --store on the laptop said %q", named)
+			}
+		}()
 		usesHome4Store(ctx, t, laptop, laptop)
 		importing := laptop.Terminal(ctx, t, "storage", "import", disk)
 		importing.Await("[y/N] ")
