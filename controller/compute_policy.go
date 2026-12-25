@@ -17,12 +17,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
@@ -120,7 +123,7 @@ type ComputeProviderPricesArgs struct {
 	Env operator.Env
 	// Changes the registry's args before it is built: a test stands its sellers in. nil changes nothing.
 	Registry func(args *computeservice.ComputeProviderRegistryArgs) error
-	// D-CACHE-25's monthly check of each TEE seller's bill. nil checks none, since no seller's bill is read here yet.
+	// D-CACHE-25's monthly check of each TEE seller's bill. nil checks the bills an operator files (computeSellerBillCheck).
 	CachedPriceCheck *computeservice.ComputeCachedPriceCheckArgs
 	// nil: real time.
 	Clock sidecar.Clock
@@ -170,6 +173,10 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 	if err != nil {
 		metrics = nil
 	}
+	cachedPriceCheck := args.CachedPriceCheck
+	if cachedPriceCheck == nil {
+		cachedPriceCheck = computeSellerBillCheck(env)
+	}
 	job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
 		Registry:         registry,
 		Db:               db,
@@ -179,7 +186,7 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 		Metrics:          metrics,
 		Clock:            args.Clock,
 		Log:              log,
-		CachedPriceCheck: args.CachedPriceCheck,
+		CachedPriceCheck: cachedPriceCheck,
 	})
 	if err != nil {
 		return nil, err
@@ -190,6 +197,29 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 		}
 		return job.Run(ctx)
 	}, nil
+}
+
+// The monthly check over the bills filed in compute_seller_bills.yml, against env's charges. An environment without the
+// file checks none.
+func computeSellerBillCheck(env operator.Env) *computeservice.ComputeCachedPriceCheckArgs {
+	return &computeservice.ComputeCachedPriceCheckArgs{
+		Bills: computeservice.ComputeSellerBillsFiled(readComputeSellerBills, nil),
+		Served: func(ctx context.Context, start time.Time, end time.Time) ([]*sidecarmodel.ComputeServedCachedTokens, error) {
+			return sidecarmodel.ComputeServedCachedTokenSums(env, ctx, start, end)
+		},
+	}
+}
+
+// compute_seller_bills.yml as it is now, so a bill filed since the last run is read at this one.
+func readComputeSellerBills(context.Context) ([]byte, error) {
+	resource, err := server.Config.SimpleResource(computeservice.ComputeSellerBillFileName)
+	if err != nil {
+		if errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable) {
+			return nil, computeservice.ErrComputeSellerBillUnfiled
+		}
+		return nil, err
+	}
+	return resource.BytesE()
 }
 
 // glog as the follower's and the job's sidecar.Logger.

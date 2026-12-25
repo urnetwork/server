@@ -14,8 +14,11 @@ import (
 	operator "github.com/urnetwork/operator-core"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server"
 )
 
 // A policy's serving path under test keys, on a clock the test holds.
@@ -197,5 +200,33 @@ func TestComputeProviderPricesRunWaitsForThePolicy(t *testing.T) {
 	}
 	if err := run(t.Context()); !errors.Is(err, errTestPolicyDb) {
 		t.Fatalf("a run under a known policy: %v", err)
+	}
+}
+
+// CACHE-20: the check compute_provider_prices makes unless told otherwise takes each seller's bill from the file an
+// operator writes, as it stands at that moment, and the month's charges from the process's own ledger.
+func TestComputeProviderPricesReadsTheBillsAnOperatorFiles(t *testing.T) {
+	env := &testPolicyEnv{built: true}
+	check := computeSellerBillCheck(env)
+	bill := check.Bills[computeservice.ComputeProviderIdChutes]
+	if bill == nil {
+		t.Fatal("Chutes' bill is never read")
+	}
+	month := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := bill.CachedBill(t.Context(), month); !errors.Is(err, computeservice.ErrComputeSellerBillUnfiled) {
+		t.Errorf("an environment with no file: %v", err)
+	}
+	filed := server.Config.PushSimpleResource(computeservice.ComputeSellerBillFileName,
+		[]byte("providers: {chutes: {2026-11: [{model: synthetic/m-tee, cached_tokens: 2000000, cached_usd: 0.18}]}}"))
+	defer filed()
+	lines, err := bill.CachedBill(t.Context(), month)
+	if err != nil || len(lines) != 1 || *lines[0] != (computeservice.ComputeSellerBillLine{ModelId: "synthetic/m-tee", CachedTokens: 2_000_000, CachedNanoUsd: 180_000_000}) {
+		t.Errorf("the bill filed since: %v, %v", lines, err)
+	}
+	if _, err := bill.CachedBill(t.Context(), month.AddDate(0, 1, 0)); err == nil || errors.Is(err, computeservice.ErrComputeSellerBillUnfiled) {
+		t.Errorf("a month still to be filed: %v", err)
+	}
+	if _, err := check.Served(t.Context(), month, month.AddDate(0, 1, 0)); !errors.Is(err, errTestPolicyDb) {
+		t.Errorf("the month's charges are not the process's own: %v", err)
 	}
 }

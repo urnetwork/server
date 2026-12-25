@@ -417,6 +417,8 @@ func TestE2eUserCache20(t *testing.T) {
 
 		// The month closes and the seller sends its bill, in lines of its own.
 		wantReads := []time.Time{month.AddDate(0, -1, 0), month}
+		// the charges are summed for each bill that read
+		wantSums := slices.Clone(wantReads)
 		for _, listed := range seller.models {
 			for _, tokens := range []int64{served[listed.id] / 3, served[listed.id] - served[listed.id]/3} {
 				if err := bill.Bill(month, listed.id, tokens, listed.billed); err != nil {
@@ -464,7 +466,7 @@ func TestE2eUserCache20(t *testing.T) {
 			stop()
 			stop = start()
 			requireCache20Row(t, "a new process", readCache20(ctx, t, world, desk), half, half.billed, month)
-			wantReads = append(wantReads, month)
+			wantReads, wantSums = append(wantReads, month), append(wantSums, month)
 			qualification.recovered()
 		}
 		for range 2 {
@@ -474,8 +476,8 @@ func TestE2eUserCache20(t *testing.T) {
 			requireCache20Row(t, "a later day", later, half, half.billed, month)
 			requireCache20Row(t, "a later day", later, tenth, tenth.listed, month)
 		}
-		if reads := bill.Reads(); !slices.Equal(reads, wantReads) || len(servedReads) != len(wantReads) || !slices.Equal(servedReads, wantReads) {
-			t.Fatalf("the bill was read for %v and the charges summed for %v, want %v", bill.Reads(), servedReads, wantReads)
+		if reads := bill.Reads(); !slices.Equal(reads, wantReads) || !slices.Equal(servedReads, wantSums) {
+			t.Fatalf("the bill was read for %v and the charges summed for %v, want %v and %v", reads, servedReads, wantReads, wantSums)
 		}
 		if seller.asked.Load() != 0 || seller.listReads.Load() != runCount {
 			t.Fatalf("the seller answered %d questions and %d list reads over %d hourly runs", seller.asked.Load(), seller.listReads.Load(), runCount)
