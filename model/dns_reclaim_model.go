@@ -248,6 +248,10 @@ func reclaimDnsLabelInTx(ctx context.Context, tx server.PgTx, root string, label
 		`SELECT pg_advisory_xact_lock(hashtextextended('dns_label:' || $1::uuid::text, 0))`,
 		networkId,
 	))
+	if isDnsNetworkDeletedInTx(ctx, tx, networkId) {
+		// its deletion withdrew its names for good, and nothing would withdraw this one again
+		return nil, dnsRecordsRefused("the network is deleted")
+	}
 	var holderId *server.Id
 	var state string
 	found := false
