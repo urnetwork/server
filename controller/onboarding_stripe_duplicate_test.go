@@ -31,7 +31,7 @@ func TestGammaAccountRenews(t *testing.T) {
 }
 
 // Before, a card plan that was canceled for the end of its period refused a new one
-// until then.
+// until then, and one whose last payment failed for as long as Stripe retried it.
 func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 	card := &stripe.PaymentMethod{ID: "pm_1"}
 	pending := map[string]string{stripeMetadataPaymentSheet: stripePaymentSheetPending}
@@ -56,7 +56,7 @@ func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 		{"nil", nil, false},
 		{"active checkout subscription", &stripe.Subscription{Status: stripe.SubscriptionStatusActive}, true},
 		{"trialing yearly", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: attached}, true},
-		{"past due", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue}, true},
+		{"past due", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue}, false},
 		{"paid sheet before its webhook", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, Metadata: pending, DefaultPaymentMethod: card}, true},
 		{"abandoned yearly sheet in trial", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: pending}, false},
 		{"incomplete monthly sheet", &stripe.Subscription{Status: stripe.SubscriptionStatusIncomplete, Metadata: pending}, false},
@@ -66,7 +66,7 @@ func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 		{"canceled for the period's last day", until(periodEnd), false},
 		{"canceled for a day after its next charge", until(periodEnd + 1), true},
 		{"a trial canceled for its end", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: attached, CancelAtPeriodEnd: true}, false},
-		{"past due, canceled for the end of its period", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue, CancelAtPeriodEnd: true}, true},
+		{"past due, canceled for the end of its period", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue, CancelAtPeriodEnd: true}, false},
 		{"canceled", &stripe.Subscription{Status: stripe.SubscriptionStatusCanceled, DefaultPaymentMethod: card}, false},
 		{"incomplete expired", &stripe.Subscription{Status: stripe.SubscriptionStatusIncompleteExpired}, false},
 		{"unpaid", &stripe.Subscription{Status: stripe.SubscriptionStatusUnpaid}, false},

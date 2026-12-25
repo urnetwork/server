@@ -62,6 +62,9 @@ func stripePaidAheadInvoice(metadata map[string]string, trialEnd int64) string {
 type MoveStripeRenewalArgs struct {
 	NetworkId      server.Id `json:"network_id"`
 	SubscriptionId string    `json:"subscription_id"`
+	// an invoice of the card plan that goes on after the period, which need not be
+	// SubscriptionId: the period is a failed renewal's that was paid late
+	PlanInvoiceId string `json:"plan_invoice_id,omitempty"`
 	// the paid invoice whose period waits
 	InvoiceId  string    `json:"invoice_id"`
 	CreditTime time.Time `json:"credit_time"`
@@ -78,10 +81,13 @@ type MoveStripeRenewalResult struct {
 // scheduleMoveStripeRenewalInTx runs with the credit of a card period that
 // waits, in its transaction. The first check comes a little later: the webhook
 // that credits still reads the subscription, for a free trial that was charged.
-func scheduleMoveStripeRenewalInTx(tx server.PgTx, clientSession *session.ClientSession, credit *stripeInvoiceCredit, invoiceId string, creditTime time.Time) {
+// planInvoiceId is "" but for a failed renewal that was paid after another card plan
+// was (MoveStripeRenewalArgs).
+func scheduleMoveStripeRenewalInTx(tx server.PgTx, clientSession *session.ClientSession, credit *stripeInvoiceCredit, invoiceId string, planInvoiceId string, creditTime time.Time) {
 	scheduleMoveStripeRenewalAt(tx, clientSession, &MoveStripeRenewalArgs{
 		NetworkId:      credit.networkId,
 		SubscriptionId: credit.subscriptionId,
+		PlanInvoiceId:  planInvoiceId,
 		InvoiceId:      invoiceId,
 		CreditTime:     creditTime,
 	}, creditTime.Add(otherRenewalCheckMin))
@@ -97,6 +103,18 @@ func scheduleMoveStripeRenewalAt(tx server.PgTx, clientSession *session.ClientSe
 		task.RunAt(runAt),
 		task.MaxTime(5*time.Minute),
 	)
+}
+
+// The subscription whose next charge moves.
+func (self *MoveStripeRenewalArgs) movedSubscriptionId(ctx context.Context) (string, error) {
+	if self.PlanInvoiceId == "" {
+		return self.SubscriptionId, nil
+	}
+	sub, err := stripeSubscriptionFromInvoice(ctx, self.PlanInvoiceId)
+	if err != nil {
+		return "", err
+	}
+	return sub.Id, nil
 }
 
 // MoveStripeRenewal sets the subscription's next charge to the end of the period
@@ -115,11 +133,15 @@ func MoveStripeRenewal(args *MoveStripeRenewalArgs, clientSession *session.Clien
 	// never before the paid end
 	chargeAt := term.PaidEndTime.Add(time.Second - time.Nanosecond).Unix()
 	if chargeAt != args.ChargeAt {
-		moveCtx, cancel := context.WithTimeout(ctx, 2*subscriptionStoreLookupTimeout)
-		set, err := stripeMoveNextCharge(moveCtx, args.SubscriptionId, args.InvoiceId, chargeAt, now)
+		moveCtx, cancel := context.WithTimeout(ctx, 3*subscriptionStoreLookupTimeout)
+		set := int64(0)
+		subscriptionId, err := args.movedSubscriptionId(moveCtx)
+		if err == nil {
+			set, err = stripeMoveNextCharge(moveCtx, subscriptionId, args.InvoiceId, chargeAt, now)
+		}
 		cancel()
 		if err != nil {
-			glog.Infof("[stripe]could not move the next charge of subscription %s (network %s): %s\n", args.SubscriptionId, args.NetworkId, err)
+			glog.Infof("[stripe]could not move the next charge of subscription %s after invoice %s (network %s): %s\n", subscriptionId, args.InvoiceId, args.NetworkId, err)
 			cryptoPayOtherRenewals.WithLabelValues(model.SubscriptionMarketStripe, "failed").Inc()
 			if otherRenewalReportAfter <= age {
 				reportRenewalLeftOn(ctx, args.NetworkId, model.SubscriptionMarketStripe, args.CreditTime)

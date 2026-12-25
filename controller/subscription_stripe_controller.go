@@ -1400,6 +1400,11 @@ const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
 // plans' renewals are turned off (subscription_stripe_paid_ahead.go). So does the
 // payment of a change to another plan, but for the days of the old plan that were
 // taken off its price (subscription_stripe_plan_change.go).
+//
+// So does a renewal whose payment failed first and that was paid after the network
+// bought another plan. Before, its period ran beside the other plan's, and the
+// customer lost the days that both paid for. The other plan goes on, so if it is a
+// card plan its next charge is the one that moves.
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1457,7 +1462,8 @@ func stripeCreditInvoicePaidInTx(
 	// it (stripeResolveInvoiceCredit)
 	startTime := credit.startTime
 	startsPaidPlan := 0 < netRevenue && credit.startsPlan(invoice.BillingReason)
-	if startsPaidPlan {
+	paidLate := 0 < netRevenue && model.StripeInvoicePaymentFailedInTx(tx, ctx, invoiceId)
+	if startsPaidPlan || paidLate {
 		startTime = model.PaidProCoverEndBesideInTx(tx, ctx, networkId, credit.givenBack, credit.startTime)
 	}
 	wait := startTime.Sub(credit.startTime)
@@ -1500,13 +1506,17 @@ func stripeCreditInvoicePaidInTx(
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
 	now := server.NowUtc()
+	taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	if 0 < wait {
+		planInvoiceId := ""
+		if paidLate {
+			planInvoiceId = model.GetGoingOnTransactionInTx(tx, ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe, invoiceId, now)
+		}
+		scheduleMoveStripeRenewalInTx(tx, taskSession, credit, invoiceId, planInvoiceId, now)
+	}
 	if !startsPaidPlan {
 		stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, now)
 	} else {
-		taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-		if 0 < wait {
-			scheduleMoveStripeRenewalInTx(tx, taskSession, credit, invoiceId, now)
-		}
 		scheduleTurnOffRenewalsBesidePlanInTx(tx, taskSession, networkId, model.SubscriptionMarketStripe, now)
 	}
 
@@ -3073,15 +3083,16 @@ func stripePlanTrialDays(plan string) int {
 // with: the plan's, and none while Pro it already paid for runs. A trial would
 // run beside the paid days and give nothing: the customer pays today, and the
 // plan starts where the paid days end (subscription_stripe_paid_ahead.go). None
-// either while the free trial of a card plan runs, canceled or not: a new plan
-// beside it is paid today, and is no second trial.
+// either while the free trial of a card plan runs, canceled or not, or while a payment
+// of one fails: a new plan beside it is paid today, and is no second trial.
 func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
 	trialDays := stripePlanTrialDays(plan)
 	if trialDays == 0 {
 		return 0
 	}
 	now := server.NowUtc()
-	if model.GetPaidProCoverEnd(ctx, networkId, now) != nil || model.SubscriptionPeriodRuns(ctx, networkId, model.SubscriptionMarketStripe, now) {
+	if model.GetPaidProCoverEnd(ctx, networkId, now) != nil || model.SubscriptionPeriodRuns(ctx, networkId, model.SubscriptionMarketStripe, now) ||
+		model.GetOpenStripeInvoicePaymentFailure(ctx, networkId, now.Add(-manualPaymentGracePeriod)) != nil {
 		return 0
 	}
 	return trialDays

@@ -287,6 +287,19 @@ func GetStripeInvoicePaymentFailure(ctx context.Context, invoiceId string) (fail
 	return
 }
 
+// Whether a payment of the invoice ever failed, paid since or not.
+func StripeInvoicePaymentFailedInTx(tx server.PgTx, ctx context.Context, invoiceId string) (failed bool) {
+	result, err := tx.Query(
+		ctx,
+		`SELECT invoice_id FROM stripe_invoice_payment_failure WHERE invoice_id = $1`,
+		invoiceId,
+	)
+	server.WithPgResult(result, err, func() {
+		failed = result.Next()
+	})
+	return
+}
+
 // The email address of the network's account, read on the caller's
 // transaction, or "" when the account has none (a wallet, seedphrase or phone
 // account) or the network is gone. In order: the admin's own sign-in address

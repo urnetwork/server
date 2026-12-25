@@ -28,6 +28,7 @@ package controller
 // ends the window too.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -75,13 +76,27 @@ type stripeSubscriptionInvoiceList struct {
 	HasMore bool                         `json:"has_more"`
 }
 
-// stripeSubscriptionUnpaidInvoiceIds lists the subscription's invoices from
-// Stripe (GET /v1/invoices?subscription=, every page) and returns the ids of
-// those that took no payment (stripeInvoiceTookPayment). An invoice that names
-// another subscription is not the subscription's.
+// stripeSubscriptionUnpaidInvoiceIds is the ids of the subscription's invoices that
+// took no payment (stripeInvoiceTookPayment).
 func stripeSubscriptionUnpaidInvoiceIds(clientSession *session.ClientSession, subscriptionId string) ([]string, error) {
-	ctx := clientSession.Ctx
+	invoices, err := stripeListSubscriptionInvoices(clientSession.Ctx, subscriptionId)
+	if err != nil {
+		return nil, err
+	}
 	invoiceIds := []string{}
+	for _, invoice := range invoices {
+		if !stripeInvoiceTookPayment(invoice.Status, invoice.AmountPaid) && !slices.Contains(invoiceIds, invoice.Id) {
+			invoiceIds = append(invoiceIds, invoice.Id)
+		}
+	}
+	return invoiceIds, nil
+}
+
+// stripeListSubscriptionInvoices lists the subscription's invoices from Stripe
+// (GET /v1/invoices?subscription=, every page). An invoice that names another
+// subscription is not the subscription's.
+func stripeListSubscriptionInvoices(ctx context.Context, subscriptionId string) ([]*stripeSubscriptionInvoice, error) {
+	invoices := []*stripeSubscriptionInvoice{}
 	startingAfter := ""
 	for {
 		listUrl := fmt.Sprintf(
@@ -108,12 +123,10 @@ func stripeSubscriptionUnpaidInvoiceIds(clientSession *session.ClientSession, su
 			if invoice == nil || invoice.Id == "" || invoice.subscriptionId() != subscriptionId {
 				continue
 			}
-			if !stripeInvoiceTookPayment(invoice.Status, invoice.AmountPaid) && !slices.Contains(invoiceIds, invoice.Id) {
-				invoiceIds = append(invoiceIds, invoice.Id)
-			}
+			invoices = append(invoices, invoice)
 		}
 		if !invoiceList.HasMore || len(invoiceList.Data) == 0 {
-			return invoiceIds, nil
+			return invoices, nil
 		}
 		last := invoiceList.Data[len(invoiceList.Data)-1]
 		if last == nil || last.Id == "" || last.Id == startingAfter {
