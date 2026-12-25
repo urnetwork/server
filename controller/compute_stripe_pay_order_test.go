@@ -351,6 +351,65 @@ func TestComputeTierEndedWhileItIsRecordedIsNoPlan(t *testing.T) {
 	})
 }
 
+// The same, and the event that recorded the plan got no further: Stripe sends it again, to a server that sees the
+// subscription ended. What its first delivery left recorded is ended then, since no other event will look at it.
+func TestComputeTierRecordedAsItEndedIsEndedByTheRepeat(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		const completed, paid, deleted = "checkout.session.completed", "invoice.paid", "customer.subscription.deleted"
+		away := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer away.Close()
+		for i, recording := range []struct {
+			kind   string
+			months int
+		}{{completed, 0}, {paid, 1}} {
+			self := newTestComputePayOnce(tb, fmt.Sprintf("ended-cut-%d", i))
+			tell := func(kind string) error {
+				event := &StripeWebhookArgs{}
+				if err := json.Unmarshal(self.rail.Events().Last(kind).Body, event); err != nil {
+					return err
+				}
+				_, _, err := self.instance.Webhook(self.ctx, event)
+				return err
+			}
+			subscriptionId := self.pay(sidecar.ComputeTierMini)
+			ended := make(chan error, 1)
+			self.afterRead("/v1/subscriptions/"+subscriptionId, func() {
+				err := self.instance.CancelSubscription(self.ctx, subscriptionId)
+				if err == nil {
+					err = tell(deleted)
+				}
+				// nothing the event asks once it has recorded the plan is answered
+				self.instance.settings.ApiUrl = away.URL
+				ended <- err
+			})
+			if err := tell(recording.kind); err == nil {
+				tb.Fatalf("%s: recorded to its end with Stripe away", recording.kind)
+			}
+			select {
+			case err := <-ended:
+				if err != nil {
+					tb.Fatalf("%s: the end heard of meanwhile: %v", recording.kind, err)
+				}
+			default:
+				tb.Fatalf("%s: cut short before it looked at the subscription", recording.kind)
+			}
+			self.instance.settings.ApiUrl = self.rail.Url()
+			renews, err := sidecarcontroller.ComputeAutoRenew(self.env, self.ctx, self.instance.deps.Ledger, self.networkId)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			row, err := model.ComputeTierGet(self.env, self.ctx, self.networkId)
+			if err != nil || !renews.Monthly.On && (row == nil || row.State == model.ComputeTierStateEnded) {
+				tb.Fatalf("%s: the event cut short recorded no plan: %+v, %+v, %v", recording.kind, renews, row, err)
+			}
+			self.deliver(false, recording.kind)
+			self.requireEnded(recording.kind+", sent again", subscriptionId, sidecar.ComputeTierMini, recording.months)
+		}
+	})
+}
+
 // A move past what the month was paid at is two updates. Cut between them, by a process that died or a Stripe that no
 // longer answers, it leaves a price nobody asked for: the subscription's own event puts it back once the move can run no
 // more, asked for again first it goes on from there, and either way what is charged is the difference, once.
