@@ -48,6 +48,7 @@ var verifyTestSupporterSkus = map[string]*Sku{
 func TestVerifyPlayPurchaseCreditsAndIsIdempotent(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplaycredit")
@@ -106,6 +107,7 @@ func TestVerifyPlayPurchaseCreditsAndIsIdempotent(t *testing.T) {
 func TestVerifyPlayPurchaseRacesWebhookOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplayrace")
@@ -225,6 +227,7 @@ func TestVerifyPlayPurchaseInvalidToken(t *testing.T) {
 func TestVerifyPlayPurchasePendingDoesNotCredit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplaypending")
@@ -318,6 +321,7 @@ func appleVerifyTestClaims(networkId server.Id, transactionId string, now time.T
 func TestVerifyAppleTransactionCreditsAndIsIdempotent(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyapplecredit")
 
 		now := server.NowUtc().Truncate(time.Millisecond)

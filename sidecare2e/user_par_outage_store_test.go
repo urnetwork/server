@@ -98,13 +98,19 @@ func (self *par15Store) cut(ctx context.Context, t testing.TB, at uint64) {
 	self.run.AddFaults(1)
 }
 
-// Waits until the phone, which nobody waits at, has found the NAS that came back.
-func (self *par15Store) found(ctx context.Context, t testing.TB) {
+// Waits until each device, which nobody waits at, has found the NAS that came back: a fresh read answers from it again.
+func (self *par15Store) found(ctx context.Context, t testing.TB, cores ...*sidecar.Sidecar) {
 	t.Helper()
-	core := self.world.Phone.app.Core()
-	awaitPassiveVaultWithinT3(t, ctx, self.redial(), "the phone to find the NAS again", func(context.Context) (bool, error) {
-		return core.StorageStatus().HolderReachable, nil
-	})
+	for _, core := range cores {
+		repo := core.EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
+		awaitPassiveVaultWithinT3(t, ctx, self.redial(), "a device to find the NAS again", func(ctx context.Context) (bool, error) {
+			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true}, io.Discard)
+			if errors.Is(err, sidecar.ErrEvsHolderOffline) || errors.Is(err, sidecar.ErrSocketReset) || ctx.Err() != nil {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
 }
 
 // Waits until no change of the phone's waits for the NAS, none of them refused since or in conflict.
@@ -217,6 +223,8 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		vaultId := awaitWorldMemberVault(ctx, t, core.ConfigFollower(), world.Network.MemberId())
 		store.landed(ctx, t, 1, monday)
 		store.cut(ctx, t, 0)
+		// both devices' records and the run's first read are taken with the store there
+		store.found(ctx, t, core, store.tablet)
 
 		desk := &userParDesk{settings: defaultUserParDeskSettings(), model: model, vaultId: vaultId}
 		phone := &userParMachine{desk: desk, core: core, app: world.Phone.app, writer: prepareUserBotFileRecord(ctx, t, core)}
@@ -291,8 +299,8 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		agent.settled(t, from)
 		runId := agent.Run().Id()
 		// a phone that first asked the NAS for its store's size while it was off keeps the run's texts until it asks again,
-		// and with chaos the NAS may have been off once more just now
-		store.found(ctx, t)
+		// and with chaos the NAS may have been off once more just now, for the tablet that reads the signed run too
+		store.found(ctx, t, core, store.tablet)
 		userBot4PublishHistory(ctx, t, core, phone.writer)
 		record := desk.recorded(ctx, t, runId, phone.record(ctx, t, runId, modelName))
 		record.checkCalls(t, "plan", "cached", "move", "moved", "again")

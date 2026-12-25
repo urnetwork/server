@@ -339,7 +339,6 @@ func TestE2eUserScope11(t *testing.T) {
 		if after := world.seller.Balance(world.payer.Hotkey()); 1000*(before-after) != userScope11SealedCharge {
 			t.Fatalf("Chutes took %d micro-USD for the call", before-after)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// 2. Engy refuses a call that URnetwork's balance there does not cover. Dana sees capacity and pays nothing.
 		direct := world.attachSettledCaller(ctx, caller)
@@ -363,10 +362,13 @@ func TestE2eUserScope11(t *testing.T) {
 		long := directFixtureTurn()
 		long.Usage = &computetest.FakeInferenceUsage{InputTokens: 1_000, OutputTokens: 1_999_000}
 		world.provider.Script(long)
+		// the broker settled the call and its answer is lost: the device settles it again, and it is charged once
+		settled := qualification.disturb(t, world.World, userLostBrokerAnswer(1, "/v1/infer/settle"))
 		served := callDirect(ctx, direct.directComputeCaller, directFixtureRequest())
 		if served.err != nil || served.usage == nil || served.usage.ChargeNanoUsd != uint64(userScope11OverrunCharge) {
 			t.Fatalf("Dana was shown %v, want the whole %d", served, int64(userScope11OverrunCharge))
 		}
+		settled()
 		_, status := world.directQuestion(ctx, direct)
 		requireDirectQuestion(t, status, "in_use", true, 1, userScope11OverrunCharge-directFixtureReserve)
 		world.book(ctx, networkId, 2)

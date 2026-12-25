@@ -41,6 +41,8 @@ type userImportDesk struct {
 	closing  *caseClose
 	// How many imports Dana said yes to at her terminal and answered on her phone.
 	answered int
+	// What her laptop signed in the network's log beyond the setup, each "<type> by <device>" in the log's order.
+	statements []string
 }
 
 // Runs a case at the desk, with the provider in place of the world's price alone, and ends it with the shared close.

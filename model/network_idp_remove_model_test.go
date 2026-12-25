@@ -37,6 +37,54 @@ func testIdpRemove(t testing.TB, clientSession *session.ClientSession, idpId ser
 	return result
 }
 
+// The IdP's removal planned, which must change nothing.
+func testIdpRemovePlan(t testing.TB, clientSession *session.ClientSession, idpId server.Id) *RemoveNetworkIdpResult {
+	t.Helper()
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	before := len(testAdminEventActions(ctx, networkId))
+	noticeCount := testIdpRemoveNoticeCount(t, ctx, networkId)
+	result, err := testScimTokenTeams().removeIdp(&RemoveNetworkIdpArgs{IdpId: &idpId, Plan: true}, clientSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Removed || GetNetworkIdp(ctx, idpId) == nil || !slices.Contains(testIdpRemoveProviderIds(result), idpId) ||
+		len(testAdminEventActions(ctx, networkId)) != before || testIdpRemoveNoticeCount(t, ctx, networkId) != noticeCount {
+		t.Fatalf("a planned removal changed something: %+v", result)
+	}
+	return result
+}
+
+// The member as an answer names it before the removal.
+func testIdpRemoveNamed(ctx context.Context, memberSession *session.ClientSession, access string) *RemoveNetworkIdpMember {
+	member := GetNetworkMemberOfUser(ctx, memberSession.ByJwt.NetworkId, memberSession.ByJwt.UserId)
+	return &RemoveNetworkIdpMember{MemberId: member.MemberId, Email: member.Email, Role: member.Role, Access: access, ReauthDeadline: *member.ReauthDeadline}
+}
+
+// Checks that the answer names exactly these members in this order, each with its access, email, role and deadline.
+func testIdpRemoveNames(t testing.TB, result *RemoveNetworkIdpResult, want []*RemoveNetworkIdpMember) {
+	t.Helper()
+	if len(result.Members) != len(want) {
+		t.Fatalf("the answer names %d members, want %d", len(result.Members), len(want))
+	}
+	for i, member := range result.Members {
+		if member.MemberId != want[i].MemberId || member.Access != want[i].Access || member.Role != want[i].Role || !member.ReauthDeadline.Equal(want[i].ReauthDeadline) ||
+			(member.Email == nil) != (want[i].Email == nil) || member.Email != nil && *member.Email != *want[i].Email {
+			t.Errorf("member %d of the answer is %+v, want %+v", i, member, want[i])
+		}
+	}
+}
+
+// The targets of the team's member.reauth_clear events, in the log's order.
+func testIdpRemoveClearedMemberIds(ctx context.Context, networkId server.Id) (memberIds []server.Id) {
+	for _, event := range GetNetworkAdminEvents(ctx, networkId, 0, 0) {
+		if event.Action == AdminEventActionMemberReauthClear && event.TargetKind == AdminEventTargetMember {
+			memberIds = append(memberIds, *event.TargetId)
+		}
+	}
+	return
+}
+
 // Removes the IdP and fails the test on a refusal.
 func testIdpRemoved(t testing.TB, clientSession *session.ClientSession, idpId server.Id) *RemoveNetworkIdpResult {
 	t.Helper()
@@ -128,7 +176,17 @@ func TestRemoveNetworkIdpLeadsTheDomainToTheNext(t *testing.T) {
 			t.Fatal("listing the IdPs changed something")
 		}
 
+		names := []*RemoveNetworkIdpMember{
+			testIdpRemoveNamed(ctx, member, NetworkIdpRemoveAccessBounded),
+			testIdpRemoveNamed(ctx, lapsed, NetworkIdpRemoveAccessOver),
+		}
+		plan := testIdpRemovePlan(t, ownerSession, firstId)
+		if !plan.ScimRemoved || testScimTokenColumn(ctx, networkId) == nil || !testIdpRemoveLinked(ctx, firstId, member.ByJwt.UserId) {
+			t.Fatalf("the planned removal: %+v", plan)
+		}
+		testIdpRemoveNames(t, plan, names)
 		result := testIdpRemoved(t, ownerSession, firstId)
+		testIdpRemoveNames(t, result, names)
 		if !slices.Equal(testIdpRemoveProviderIds(result), []server.Id{nextId}) || result.SsoRequired || !result.ScimRemoved ||
 			result.FreedMemberCount != 0 || result.UnlinkedMemberCount != 1 || result.LapsedMemberCount != 1 {
 			t.Fatalf("the removal answered %+v", result)
@@ -196,6 +254,10 @@ func TestRemoveNetworkIdpUnderTheRule(t *testing.T) {
 		before := len(testAdminEventActions(ctx, networkId))
 		refuse := func(idpId server.Id, want string) {
 			t.Helper()
+			// a plan says before what the removal answers
+			if plan := testIdpRemovePlan(t, ownerSession, idpId); plan.Error == nil || plan.Error.Message != want {
+				t.Fatalf("the planned removal answered %+v, want %q", plan, want)
+			}
 			result := testIdpRemove(t, ownerSession, idpId)
 			if result.Removed || result.Error == nil || result.Error.Message != want || !result.SsoRequired {
 				t.Fatalf("the removal answered %+v, want %q", result, want)
@@ -268,8 +330,10 @@ func TestRemoveNetworkIdpNoDomainLeadsTo(t *testing.T) {
 }
 
 // With the last IdP no sign-in is left that could move a deadline, so whoever stands stays in for good. A deadline that
-// has passed stays, an Owner's too, since the IdP may have ended that person; the answer counts both. A person waiting
-// for admission waits still, and no old deadline shuts them out once an admin's device has admitted them.
+// has passed stays, an Owner's too, since the IdP may have ended that person. The IdP may as well have ended one whose
+// deadline is still ahead, so the plan and the answer name each one, and the log keeps them for an Owner whose answer was
+// lost. A person waiting for admission waits still, and no old deadline shuts them out once an admin's device has
+// admitted them.
 func TestRemoveTheLastNetworkIdpFreesWhoStands(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -282,12 +346,51 @@ func TestRemoveTheLastNetworkIdpFreesWhoStands(t *testing.T) {
 		lapsedMember := testIdpRemoveMember(t, ctx, networkId, NetworkMemberRoleMember, false, idpId, past)
 		lapsedOwner := testIdpRemoveMember(t, ctx, networkId, NetworkMemberRoleOwner, false, idpId, past)
 		waiting := testIdpRemoveMember(t, ctx, networkId, NetworkMemberRoleMember, true, idpId, past)
-
+		// the IdP ended this one a day before anybody else's newest sign-in there
+		endedDeadline, endedEmail := now.Add(time.Hour), "ended@team.example"
+		ended := testIdpRemoveMember(t, ctx, networkId, NetworkMemberRoleAdmin, false, idpId, endedDeadline)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `UPDATE network_member SET email = $2 WHERE member_id = $1`, ended.ByJwt.MemberId, endedEmail))
+		})
+		// whose newest sign-in is the longest ago is named first
+		open := []*RemoveNetworkIdpMember{
+			testIdpRemoveNamed(ctx, ownerSession, NetworkIdpRemoveAccessOpen),
+			testIdpRemoveNamed(ctx, member, NetworkIdpRemoveAccessOpen),
+		}
+		over := []*RemoveNetworkIdpMember{
+			testIdpRemoveNamed(ctx, lapsedMember, NetworkIdpRemoveAccessOver),
+			testIdpRemoveNamed(ctx, lapsedOwner, NetworkIdpRemoveAccessOver),
+		}
+		for _, members := range [][]*RemoveNetworkIdpMember{open, over} {
+			slices.SortFunc(members, func(a *RemoveNetworkIdpMember, b *RemoveNetworkIdpMember) int { return a.MemberId.Cmp(b.MemberId) })
+		}
+		open = slices.Insert(open, 0, testIdpRemoveNamed(ctx, ended, NetworkIdpRemoveAccessOpen))
+		if open[0].Email == nil || *open[0].Email != endedEmail {
+			t.Fatalf("the ended member has no email: %+v", open[0])
+		}
+		names := slices.Concat(open, over)
+		plan := testIdpRemovePlan(t, ownerSession, idpId)
+		testIdpRemoveNames(t, plan, names)
+		testIdpRemoveDeadlineIs(t, ctx, networkId, member, &ahead)
+		// an answer has room for so many names, and says that there are more
+		short := testScimTokenTeams()
+		short.settings.IdpRemoveMemberReadLimit = 2
+		if first, err := short.removeIdp(&RemoveNetworkIdpArgs{IdpId: &idpId, Plan: true}, ownerSession); err != nil || !first.MoreMembers || first.FreedMemberCount != 3 || first.LapsedMemberCount != 2 {
+			t.Fatalf("a short plan: %+v %v", first, err)
+		} else {
+			testIdpRemoveNames(t, first, names[:2])
+		}
 		result := testIdpRemoved(t, ownerSession, idpId)
-		if result.FreedMemberCount != 2 || result.LapsedMemberCount != 2 || result.UnlinkedMemberCount != 0 || result.ScimRemoved || len(result.Providers) != 0 {
+		testIdpRemoveNames(t, result, names)
+		openMemberIds := []server.Id{}
+		for _, named := range open {
+			openMemberIds = append(openMemberIds, named.MemberId)
+		}
+		connect.AssertEqual(t, testIdpRemoveClearedMemberIds(ctx, networkId), openMemberIds)
+		if result.MoreMembers || result.FreedMemberCount != 3 || result.LapsedMemberCount != 2 || result.UnlinkedMemberCount != 0 || result.ScimRemoved || len(result.Providers) != 0 {
 			t.Fatalf("the removal answered %+v", result)
 		}
-		for _, freed := range []*session.ClientSession{ownerSession, member, waiting} {
+		for _, freed := range []*session.ClientSession{ownerSession, member, ended, waiting} {
 			testIdpRemoveDeadlineIs(t, ctx, networkId, freed, nil)
 		}
 		for _, lapsed := range []*session.ClientSession{lapsedMember, lapsedOwner} {
@@ -299,7 +402,9 @@ func TestRemoveTheLastNetworkIdpFreesWhoStands(t *testing.T) {
 				t.Errorf("a sign-in a month later answered %+v, want one: %t", signIn, want)
 			}
 		}
-		connect.AssertEqual(t, testAdminEventActions(ctx, networkId), []string{AdminEventActionIdpRemove, AdminEventActionMemberReauthClear})
+		connect.AssertEqual(t, testAdminEventActions(ctx, networkId), []string{
+			AdminEventActionIdpRemove, AdminEventActionMemberReauthClear, AdminEventActionMemberReauthClear, AdminEventActionMemberReauthClear,
+		})
 	})
 }
 
@@ -360,7 +465,7 @@ func TestRemoveNetworkIdpIsTheOwnersAlone(t *testing.T) {
 			"a token without the all scope": testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, narrowJti),
 			"an Admin's token":              testAdminCommandSession(t, ctx, adminSession, []string{"all"}, adminJti),
 		} {
-			for _, args := range []*RemoveNetworkIdpArgs{{}, {IdpId: &idpId}} {
+			for _, args := range []*RemoveNetworkIdpArgs{{}, {IdpId: &idpId, Plan: true}, {IdpId: &idpId}} {
 				if result, err := teams.removeIdp(args, refusedSession); err == nil {
 					t.Errorf("%s was answered %+v", name, result)
 				}

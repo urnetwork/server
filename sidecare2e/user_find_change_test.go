@@ -410,7 +410,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		repo.searchAway(ctx, t, older[repo], search...)
 	}
 
-	self.Ingress.SetOffline(userVariantPhone, false)
+	self.returnOnline()
 	self.awaitOnline(ctx, t, self.docs)
 	for _, repo := range []*userFindRepo{docs, code} {
 		if notices := repo.searchOn(ctx, t, self.phone, nil, nil, search); len(notices) != 0 {
@@ -531,10 +531,11 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	// a file that still stands, whose words are in the laptop's part of the index and which the phone erases
 	docs.write(ctx, t, userFindSparePath, "A spare "+userFindRollout+" is closed.\n")
 	if err := waitUserFind(ctx, t, func() error {
-		if indexed := self.indexedPaths(ctx, t); !slices.Contains(indexed, userFindSparePath) {
-			return fmt.Errorf("the repo's index holds only %q", indexed)
+		indexed, err := self.indexedPaths(ctx)
+		if err == nil && !slices.Contains(indexed, userFindSparePath) {
+			err = fmt.Errorf("the repo's index holds only %q", indexed)
 		}
-		return nil
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +562,11 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	docs.written[userFindSparePath] = append(docs.written[userFindSparePath], &caseFileWrite{deviceName: self.phone.device})
 	// the index itself, in no file of which a row or a posting of the erased versions stays, masked or not
 	if err := waitUserFind(ctx, t, func() error {
-		for _, path := range self.indexedPaths(ctx, t) {
+		indexed, err := self.indexedPaths(ctx)
+		if err != nil {
+			return err
+		}
+		for _, path := range indexed {
 			if slices.Contains(erasedPaths, path) {
 				return fmt.Errorf("the repo's index still holds %s", path)
 			}
@@ -590,14 +595,14 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The file paths the docs repo's index holds a row of, in every slot and shard at its head.
-func (self *userFind4Journey) indexedPaths(ctx context.Context, t testing.TB) []string {
-	t.Helper()
+// The file paths the docs repo's index holds a row of, in every slot and shard at its head. A device that writes the index
+// meanwhile takes the files of the head being read away, and the caller then reads the next one.
+func (self *userFind4Journey) indexedPaths(ctx context.Context) ([]string, error) {
 	paths, err := sidecar.ReadSearchTestEvsIndexPaths(ctx, self.desk.core.EvsClient().Repo(self.docs.id))
 	if err != nil {
-		t.Fatalf("read the repo's index: %v", err)
+		return nil, fmt.Errorf("read the repo's index: %w", err)
 	}
-	return paths
+	return paths, nil
 }
 
 // Runs act while the store answers the dry runs it files for the docs repo: taskworker's job for the hosted store, and

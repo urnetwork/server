@@ -560,6 +560,7 @@ func TestStripeLegacyInvoiceEmailMatchIsNotCredited(t *testing.T) {
 func TestStripePartialRefundKeepsTheWindow(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		newStripeRefundTestEnv(t)
 
 		networkId := server.NewId()

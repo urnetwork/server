@@ -244,7 +244,15 @@ func (self *userTierStore) race(ctx context.Context, person *userTierPerson, dev
 	}
 }
 
-// What a move up credits (D-BAL-8): the new plan's month less the old one's for the part of its period given back.
+// What a move up on Stripe credits (§48.6): it keeps the month and charges the plans' difference for the rest of it, so
+// the difference of their credits for the same part.
+func userTierRestOfMonthGrant(plans *sidecar.ComputeTiers, from, to sidecar.ComputeTier, startMs, endMs, movedMs int64) int64 {
+	rest := new(big.Int).Mul(big.NewInt(userTierGrant(plans, to)-userTierGrant(plans, from)), big.NewInt(endMs-movedMs))
+	return rest.Quo(rest, big.NewInt(endMs-startMs)).Int64()
+}
+
+// What a move up in a store credits (D-BAL-8): a new month of the new plan, less the old one's for the part of its
+// period given back.
 func userTierUpgradeGrant(plans *sidecar.ComputeTiers, from, to sidecar.ComputeTier, startMs, endMs, movedMs int64) int64 {
 	back := new(big.Int).Mul(big.NewInt(userTierGrant(plans, from)), big.NewInt(endMs-movedMs))
 	return userTierGrant(plans, to) - back.Quo(back, big.NewInt(endMs-startMs)).Int64()

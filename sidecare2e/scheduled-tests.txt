@@ -385,6 +385,7 @@ user stack hosted sidecare2e TestE2eUserStart4DevicesAgreeAtEachStart
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Terminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
@@ -711,6 +712,7 @@ user stack hosted sidecare2e TestE2eUserTeam8HostedSharedSessionReceipts
 user stack hosted sidecare2e TestE2eUserTeam9
 user stack hosted sidecare2e TestE2eUserTeam9EnclavesEnd
 user stack hosted sidecare2e TestE2eUserTeam9MailEnds
+user stack hosted sidecare2e TestE2eUserTeam9OwnerThroughIdp
 user stack hosted sidecare2e TestE2eUserTeam9SchedulesEnd
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17

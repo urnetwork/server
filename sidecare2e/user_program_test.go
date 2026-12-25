@@ -121,10 +121,11 @@ func TestE2eUserProg1(t *testing.T) {
 			return len(view.Favorites) == 1 && view.Favorites[0].Id == program.Id && view.Favorites[0].Favorite, nil
 		})
 		prog1Export(ctx, t, desktop, program)
-		qualification.checkpoint(t, world)
 
-		// the piece for one goal, from the terminal, approved on Dana's phone
+		// the piece for one goal, from the terminal, approved on Dana's phone, whose one yes stands though its answer is lost
+		approved := qualification.disturb(t, world, userLostPushBy(shares.desk.app.Core().Identity().ClientId, shares.desk.vault))
 		piece, review := prog1Share(ctx, t, shares, desktop, engine, program)
+		approved()
 		closing.Plant(closing.currentCapture(), "the share id", review.ShareId)
 		shares.serve(ctx, t, world, first)
 		shares.serve(ctx, t, world, second)
@@ -146,13 +147,14 @@ func TestE2eUserProg1(t *testing.T) {
 		}
 		visitor := shares.browser(t, world, credential)
 		file := prog1SignedIn(ctx, t, shares, visitor, review)
+		took := qualification.disturb(t, world, userLostPush(1, cleo.vault))
 		imported := cleo.importPiece(ctx, t, file)
+		took()
 		cleo.runUntrusted(ctx, t, imported)
 		cleo.trust(ctx, t, imported)
 		cleo.runTrusted(ctx, t, imported)
 		cleo.refuseHostile(ctx, t, file)
 		cleo.importChanged(ctx, t, file, imported)
-		qualification.checkpoint(t, world)
 
 		// the desktop sleeps, and the laptop serves the same page and bytes
 		shares.stop(t, first)
@@ -165,7 +167,8 @@ func TestE2eUserProg1(t *testing.T) {
 			t.Fatal("the laptop served another file than the desktop")
 		}
 
-		// Dana revokes it on the laptop, and nobody sees anything
+		// Dana revokes it on the laptop, and nobody sees anything, though the answer to the revocation is lost
+		withdrawn := qualification.disturb(t, world, userLostPushBy(second.device.Sidecar().Identity().ClientId, shares.desk.vault))
 		revoked := laptop.run(t, ctx, "program", "unshare", review.ShareId)
 		if !strings.Contains(revoked, "Revoked share "+review.ShareId) {
 			t.Fatalf("the terminal's revocation answered: %s", revoked)
@@ -201,7 +204,7 @@ func TestE2eUserProg1(t *testing.T) {
 		if err := shares.desk.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		qualification.checkpoint(t, world)
+		withdrawn()
 		cleo.readsMail(ctx, t, prog1BeforeTrust, prog1AfterTrust)
 		prog1Closes(t, closing, shares, cleo, laptop, piece)
 		closing.finish(ctx, t)
@@ -1207,15 +1210,17 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 
 		// the budget covers the first call's worst case, and what that call left of it not a second one's
 		sam.schedule(ctx, t, prog2PaidNarrowNanoUsd, acknowledges(1), "Budget $0.02 a run and $1.00 a month")
+		// the lb refuses the run's first authorization: his laptop asks again, and the run makes one call within its budget
+		authorized := qualification.disturb(t, sam.world.World, userRefusedAuthorization())
 		sam.script(t, "narrow", 1)
 		sam.morning(ctx, t, 0, sidecar.ProgramScheduleStopped, 1)
+		authorized()
 		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopError+": ") || !strings.Contains(stops[0], "the run's budget has") {
 			t.Fatalf("the run ended as %q, want it to stop at its budget", stops)
 		}
 		if spent := uint64(sam.world.provider.Calls()[0].ChargeMicro) * 1000; spent == 0 || prog2PaidNarrowNanoUsd < spent {
 			t.Fatalf("the run spent %d nano-USD of its %d", spent, prog2PaidNarrowNanoUsd)
 		}
-		qualification.checkpoint(t, sam.world.World)
 
 		// Sam gives it more, and the next one ends its work
 		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(1), "Budget $0.20 a run and $1.00 a month")
@@ -1234,10 +1239,11 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		if stops := sam.stopped(); 1 < len(stops) || len(stops) == 1 && !strings.HasPrefix(stops[0], sidecar.HarnessStopDisclosureRequired+":") {
 			t.Fatalf("the run ended as %q, want it to stop at the disclosure", stops)
 		}
-		qualification.checkpoint(t, sam.world.World)
 
-		// he approves the schedule with what the provider says now, and it runs again
+		// he approves the schedule with what the provider says now, and it runs again, though the answer to his yes is lost
+		accepted := qualification.disturb(t, sam.world.World, userLostPushBy(sam.phone.Sidecar().Identity().ClientId, sam.vault))
 		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(2))
+		accepted()
 		sam.script(t, "acknowledged", 2)
 		sam.morning(ctx, t, 3, sidecar.ProgramScheduleCompleted, 2)
 		if refused := sam.world.provider.Refusals(); len(refused) != 0 {

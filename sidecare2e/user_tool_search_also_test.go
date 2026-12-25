@@ -427,6 +427,11 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 			}
 			return true, nil
 		})
+		// the signer's day counts what Base settled, though no authorization of it is left
+		if counted, err := search.signerClient().Day(ctx, &protocol.SearchSignerDayRequest{DayS: day.Unix()}); err != nil ||
+			counted.GetSettledCount() != 2 || counted.GetAttributedCount() != 1 || counted.GetUnattributedCount() != 1 {
+			t.Fatalf("three days on, the signer counts the day as %+v, %v", counted, err)
+		}
 		if left := userTool1Charges(t, desk); len(left) != 0 {
 			t.Fatalf("the app still shows %d searches", len(left))
 		}

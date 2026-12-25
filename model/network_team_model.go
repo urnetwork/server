@@ -117,6 +117,10 @@ type NetworkTeamSettings struct {
 	// The most members one GET /network/members answers. Non-positive answers
 	// one.
 	MemberReadLimit int
+	// The most members one POST /network/idp-remove names. Its counts count
+	// them all, and the team's log names each one it frees. Non-positive names
+	// one.
+	IdpRemoveMemberReadLimit int
 	// The random bytes in a team's SCIM bearer: 32, which is 256 bits, as an
 	// invite's. Non-positive issues no bearer: POST /network/scim-token
 	// answers 503, and only removal works.
@@ -128,6 +132,7 @@ func DefaultNetworkTeamSettings() *NetworkTeamSettings {
 		CreateLimit:               5,
 		CreateWindow:              24 * time.Hour,
 		MemberReadLimit:           1000,
+		IdpRemoveMemberReadLimit:  100,
 		ScimBearerSecretByteCount: 32,
 	}
 }
