@@ -218,8 +218,9 @@ func ReadNetworkTier(ctx context.Context, networkId server.Id, query server.PgCa
 }
 
 // Billing facts for a network credential without a membership. Community says
-// the network keeps its own storage, its log with it, as Community does and Pro
-// without a compute plan (ReadNetworkKeepsOwnStorage; §11.13.1): only such a
+// the network keeps its own storage, its log with it, as Community does, Pro
+// without a compute plan, and a compute plan whose log api has not adopted
+// (ReadNetworkKeepsOwnStorage; §11.13.1): only such a
 // personal network names a payer, since api holds no projection to name one. A
 // lapsed Team is both Community and a Team. Tier names the plan, whatever the
 // storage.

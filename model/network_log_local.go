@@ -4,8 +4,8 @@ package model
 // handoff rows; D-TEAM-36; D-EVS-80; owner decision 816; storage-log-adopt-server). A network that keeps its own
 // storage, Community's or Pro's without a compute plan (§11.13.1; NetworkKeepsOwnStorage), keeps its log in its own
 // storage service, so api appends nothing to it: the log's POSTs answer 409 local_store from NetworkDowngradeTime on,
-// and a read answers api's copy only through a downgrade's grace, while network_acl_head stands. A hosted network, a
-// compute plan's or a Team's, whose sidecars enrolled while it kept its own storage also keeps its log locally until
+// and a read answers api's copy only through a downgrade's grace, while network_acl_head stands. A network on a
+// compute plan or a Team whose sidecars enrolled while it kept its own storage also keeps its log locally until
 // the upgrade's first migration adopts it (POST /network/config/adopt, config_log_adopt.go), which brings entry 0 with
 // it (question storage-plan-upgrade-before-adoption, QD-1578), so api takes no base 1 for it meanwhile.
 //
@@ -148,7 +148,7 @@ func NetworkHasCommunityEnrolledSidecar(ctx context.Context, networkId server.Id
 		server.Db(ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(
 				ctx,
-				networkCommunityEnrolledSidecarSql(proHosted),
+				`SELECT `+networkCommunityEnrolledSidecarSql(proHosted),
 				networkId,
 			).Scan(&enrolled))
 		})
@@ -158,7 +158,7 @@ func NetworkHasCommunityEnrolledSidecar(ctx context.Context, networkId server.Id
 	return
 }
 
-// NetworkHasCommunityEnrolledSidecar's read, whose $1 is the network: every Pro balance's window covers an enrollment
+// NetworkHasCommunityEnrolledSidecar's read as an SQL expression, whose $1 is the network: every Pro balance's window covers an enrollment
 // where proHosted, else a Team's and a compute plan's alone.
 func networkCommunityEnrolledSidecarSql(proHosted bool) string {
 	covers := []string{}
@@ -197,7 +197,7 @@ func networkCommunityEnrolledSidecarSql(proHosted bool) string {
 		where += " AND\n\t\tNOT EXISTS (" + cover + "\n\t\t)"
 	}
 	return `
-		SELECT EXISTS (
+		EXISTS (
 			SELECT 1
 			FROM sidecar_identity
 			WHERE

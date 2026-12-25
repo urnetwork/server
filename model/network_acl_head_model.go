@@ -272,8 +272,9 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 // The gates' own fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
 // storage-community-gates, D-ACL-26, §8.9), as a gate host that holds Postgres reads
 // it, connect's and dns's: whether the network keeps its own storage
-// (NetworkKeepsOwnStorage, its caches first), as Community does and Pro without a
-// compute plan (§11.13.1). So such a network's load ends as a local store, and a
+// (NetworkKeepsOwnStorage, its caches first), as Community does, Pro without a
+// compute plan (§11.13.1), and a compute plan whose log is still with its own
+// devices. So such a network's load ends as a local store, and a
 // marker for a hosted network fails the load as before. A read that fails answers an
 // error, which fails the load too, the closed direction.
 func AclGateCommunityTier(ctx context.Context, networkId server.Id) (community bool, returnErr error) {
