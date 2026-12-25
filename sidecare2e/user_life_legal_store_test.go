@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -89,18 +90,20 @@ func runUserLife3Store(t *testing.T, run *userVariantRun) {
 			staff.call(ctx, t, staff.legal, map[string]any{"kind": "produce", "request_id": requestId, field: true}, http.StatusBadRequest, nil)
 		}
 		production := &model.AbuseProduction{}
+		copied := life3ContractsCopied(ctx, t, networkId, caseId)
 		staff.call(ctx, t, staff.legal, produce, http.StatusOK, production)
 		if production.LegalSignoffId != staff.legalId || production.EngineeringSignoffId != staff.engineerId {
 			t.Fatal("the production names other signers")
 		}
-		journey.requireProduction(t, production, caseId.String())
+		journey.requireProduction(ctx, t, production, caseId, copied)
 		journey.cut(ctx, t, 1)
 
 		// Dana goes on writing under the hold, and a second production has nothing more of her store than the first
 		journey.write(ctx, t, life3StoreLaterPath, laterBody)
 		later := &model.AbuseProduction{}
+		copied = life3ContractsCopied(ctx, t, networkId, caseId)
 		staff.call(ctx, t, staff.legal, produce, http.StatusOK, later)
-		journey.requireProduction(t, later, caseId.String())
+		journey.requireProduction(ctx, t, later, caseId, copied)
 		staff.call(ctx, t, staff.legal, map[string]any{"kind": "close_legal_request", "request_id": requestId}, http.StatusOK, nil)
 		staff.call(ctx, t, staff.legal, produce, http.StatusConflict, nil)
 		holds.expire(ctx, t, hold)
@@ -171,9 +174,24 @@ var life3StoreFields = map[string][]string{
 	},
 }
 
+// Whether the case's hold keeps copies of the network's contract rows, by the hold's own parts.
+func life3ContractsCopied(ctx context.Context, t testing.TB, networkId server.Id, caseId server.Id) bool {
+	t.Helper()
+	for _, part := range userLife3HoldParts(t, ctx, networkId, caseId) {
+		header, rows, err := model.ReadHoldCopyPart(part, model.DefaultAbuseHoldCopySettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Table == "transfer_contract" && len(rows) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Requires the production of a Community network: every section of the metadata list once, the store's five empty with
 // the reason, and the others with allowed fields alone, of Dana's account, her two devices and her NAS's listener.
-func (self *life3Store) requireProduction(t testing.TB, production *model.AbuseProduction, caseId string) {
+func (self *life3Store) requireProduction(ctx context.Context, t testing.TB, production *model.AbuseProduction, caseId server.Id, contractsCopied bool) {
 	t.Helper()
 	nasId, phoneId := self.world.Nas.Binding.SidecarId.String(), self.world.Phone.app.Core().Identity().SidecarId.String()
 	kindCounts := map[string]int{}
@@ -191,7 +209,15 @@ func (self *life3Store) requireProduction(t testing.TB, production *model.AbuseP
 			}
 			continue
 		}
-		if section.State != model.AbuseProductionStateExported || section.Reason != "" {
+		if section.State != model.AbuseProductionStateExported {
+			t.Errorf("section %s says %s: %s", section.Name, section.State, section.Reason)
+		}
+		if section.Name == "contracts" && (contractsCopied || section.Reason != "" && life3ContractsCopied(ctx, t, section.NetworkId, caseId)) {
+			// the hold keeps copies of contract rows, from before this production or since, and the section says so
+			if !strings.HasPrefix(section.Reason, "a hold of the network keeps copies of these rows") {
+				t.Errorf("section %s says %q, though the hold keeps copies of its rows", section.Name, section.Reason)
+			}
+		} else if section.Reason != "" {
 			t.Errorf("section %s says %s: %s", section.Name, section.State, section.Reason)
 		}
 		for _, record := range section.Records {
@@ -216,7 +242,7 @@ func (self *life3Store) requireProduction(t testing.TB, production *model.AbuseP
 				sidecarId, _ := fields["sidecar_id"].(string)
 				sidecarIds = append(sidecarIds, sidecarId)
 			case "case":
-				if fields["case_id"] != caseId {
+				if fields["case_id"] != caseId.String() {
 					t.Errorf("the production names case %v", fields["case_id"])
 				}
 			case "socket_registration":
