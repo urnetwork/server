@@ -23,7 +23,6 @@ package model
 //	{vhead_<clientId>}<window> egress-IP-hash a provider's hops record in one scoring window (§8.1)
 //	{vtr_<trailId>}window   the scoring window the trail was seeded in
 //	verify_eligible_v2      set of currently eligible provider clientIds (§5.1)
-//	{velig_<clientId>}      eligibility token spend counter (INCR+EXPIRE, §5.3)
 //	{vstat_<clientId>}p<t>  per-period stats hash: assignments, confirmations,
 //	                        log-spaced latency buckets lb_<i> (§7)
 //	verify_stat_clients     set of clientIds with stats pending rollup
@@ -105,30 +104,16 @@ const verifyEgressAmbiguous = "!"
 
 func DefaultVerifySettings() *VerifySettings {
 	return &VerifySettings{
-		StepTimeout:      30 * time.Second,
-		StepTimeoutGrace: 5 * time.Second,
-		TrailTtlGrace:    60 * time.Second,
-		TrailLockTtl:     35 * time.Second,
-		// D26 (guardrails off): the §5.3 eligibility token bucket defaults OFF
-		// — interval 0 means "always has a token" in SpendVerifyEligibilityToken
-		// / CheckVerifyEligibilityToken, so each validator drives its own
-		// measurement rate (UR is the largest validator). A positive interval
-		// re-enables coverage spreading.
-		EligibilityInterval:   0,
-		EligibilityBurst:      2,
+		StepTimeout:           30 * time.Second,
+		StepTimeoutGrace:      5 * time.Second,
+		TrailTtlGrace:         60 * time.Second,
+		TrailLockTtl:          35 * time.Second,
 		EgressTtl:             10 * time.Minute,
 		EgressRefreshInterval: 2 * time.Minute,
 		SeedRateWindow:        60 * time.Second,
-		// D26 (guardrails off): the §9 SOFT seed / concurrent-trail limits gate
-		// the soft→poison path only when SoftLimitsEnabled; default off. The
-		// HARD limits and the per-source-ip EXTEND meter stay ON as the DoS
-		// backstop — poison trails cost server state, so the state-creating
-		// path keeps a hard cap regardless.
-		SoftLimitsEnabled:      false,
-		SeedRateSoftLimit:      10,
+		// the DoS backstop (§9): a caller over one of these is refused
 		SeedRateHardLimit:      40,
 		ExtendRateHardLimit:    240,
-		ActiveTrailsSoftLimit:  8,
 		ActiveTrailsHardLimit:  32,
 		StatsPeriod:            15 * time.Minute,
 		ReliabilityAMin:        8,
@@ -159,15 +144,14 @@ func DefaultVerifySettings() *VerifySettings {
 }
 
 // VerifySettings are the protocol parameters of VALIDATOR.md §5.5 and §9.
-// `TrailTtl(m)` = m×StepTimeout + TrailTtlGrace. The seed rate and
-// concurrent-trail limits are two-tier: over the soft limit the caller gets an
-// indistinguishable poisoned trail (§9); over the hard limit the request is
-// refused outright (the DoS bound — poison trails cost server state, so the
-// state-creating path must have a hard cap). D26: the soft tier + the §5.3
-// eligibility bucket are validator-configurable and default off (see
-// DefaultVerifySettings); the hard tier is always on. The per-source seed and
-// EXTEND limits also apply per resolved provider, so a provider's source ips
-// in the two families share one budget.
+// `TrailTtl(m)` = m×StepTimeout + TrailTtlGrace. A caller over the seed rate or
+// the concurrent-trail limit is refused outright, never answered with a
+// poisoned trail: those cost server state, so the state-creating path has a
+// hard cap, and a validator that asks often gets a clear refusal instead of
+// data it can't trust. Nothing limits how often a provider is measured (§5.3,
+// D26): each validator sets its own pace under these limits. The per-source
+// seed and EXTEND limits also apply per resolved provider, so a provider's
+// source ips in the two families share one budget.
 type VerifySettings struct {
 	StepTimeout      time.Duration
 	StepTimeoutGrace time.Duration
@@ -177,25 +161,16 @@ type VerifySettings struct {
 	// loaded mutation remains fenced from the expiry sweeper; Redis expiry still
 	// self-heals a holder crash.
 	TrailLockTtl          time.Duration
-	EligibilityInterval   time.Duration
-	EligibilityBurst      int
 	EgressTtl             time.Duration
 	EgressRefreshInterval time.Duration
 	SeedRateWindow        time.Duration
-	// SoftLimitsEnabled gates the §9 soft→poison path (SeedRateSoftLimit +
-	// ActiveTrailsSoftLimit). D26: default false so validators set their own
-	// rate; the hard limits stay on regardless.
-	SoftLimitsEnabled bool
-	SeedRateSoftLimit int64
-	SeedRateHardLimit int64
+	SeedRateHardLimit     int64
 	// ExtendRateHardLimit is the per-source-ip EXTEND cap over one
 	// SeedRateWindow (V4), also applied per resolved provider (§9).
-	// Legitimate per-provider EXTEND volume is bounded by the eligibility
-	// burst (a provider is the confirming hop only for trails it was assigned
-	// to), so this is set generously — it exists to shed a single-ip flood of
-	// the mutating path, not to shape normal traffic.
+	// A provider is the confirming hop only for trails it was assigned to, so
+	// this is set generously — it exists to shed a single-ip flood of the
+	// mutating path, not to shape normal traffic.
 	ExtendRateHardLimit   int64
-	ActiveTrailsSoftLimit int64
 	ActiveTrailsHardLimit int64
 	StatsPeriod           time.Duration
 	// ReliabilityAMin is the Wilson denominator floor published with audit
@@ -569,10 +544,6 @@ const verifyEligibleKey = "verify_eligible_v2"
 // refreshed on every eligibility grant; see updateVerifyEligibleMembership
 const verifyEligibleKeyTtl = 30 * 24 * time.Hour
 
-func verifyEligibilityTokenKey(clientId server.Id) string {
-	return fmt.Sprintf("{velig_%s}", clientId)
-}
-
 func verifyStatsKey(clientId server.Id, periodStart time.Time) string {
 	return fmt.Sprintf("{vstat_%s}p%d", clientId, periodStart.UTC().Unix())
 }
@@ -941,19 +912,16 @@ func resolveVerifyEgressAt(
 
 // SampleVerifyNextHop draws the next hop uniformly at random from the
 // eligible set, excluding `excludeClientIds` (the hops already in the trail
-// and the validator's own client id), per §5.1. It validates each candidate
-// (still a provider; spends an eligibility token §5.3) and returns the drawn
-// hop plus `n`, the candidate-set size at the draw (recorded with the
-// assignment so the assignment probability 1/n is known, §7.4).
+// and the validator's own client id), per §5.1. It checks that each candidate
+// is still a provider and returns the drawn hop plus `n`, the candidate-set
+// size at the draw (recorded with the assignment so the assignment probability
+// 1/n is known, §7.4).
 //
-// v1 approximation: `n` counts eligible-set members minus exclusions; members
-// that fail token validation at the draw are still counted in `n` (tokens
-// refill passively so set membership cannot track them). Members with no
-// provide modes and removed ones are lazily evicted from the set.
+// v1 approximation: `n` counts eligible-set members minus exclusions. Members
+// with no provide modes and removed ones are lazily evicted from the set.
 //
 // Either draw skips providers on the dead-hop bench, except for a due probe
-// (verify_dead_hop.go). `n` still counts them, as it counts members without a
-// token.
+// (verify_dead_hop.go). `n` still counts them.
 //
 // With a configured cohort (CohortSize > 0) every draw comes from the bounded
 // settlement-epoch cohort instead, and nothing falls back to this uniform draw.
@@ -1020,11 +988,6 @@ func SampleVerifyNextHop(
 				excluded[candidate] = true
 				continue
 			}
-			if !SpendVerifyEligibilityToken(ctx, candidateId, settings) {
-				// token exhausted: temporarily unassignable, try another
-				excluded[candidate] = true
-				continue
-			}
 			if probes[candidate] && !claimVerifyDeadHopProbe(ctx, r, candidate, settings) {
 				// another draw took this probe first
 				excluded[candidate] = true
@@ -1041,8 +1004,8 @@ func SampleVerifyNextHop(
 // assigned: a parseable id, live attributable egresses with at most one per
 // family, an active provide mode, and a client that was not removed. A failed
 // candidate is lazily evicted from the eligible set, which may outlive an
-// address lease or race a disconnect; it must never spend a token or be
-// assigned as an unattributable source.
+// address lease or race a disconnect; it must never be assigned as an
+// unattributable source.
 func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string, space *VerifySettings) (server.Id, bool) {
 	candidateId, err := server.ParseId(candidate)
 	if err != nil {
@@ -1091,8 +1054,8 @@ func verifyClientRemoved(ctx context.Context, clientId server.Id) (removed bool)
 }
 
 // PadVerifySample performs the read/write pattern of `SampleVerifyNextHop`
-// against scratch keys, without touching any real provider's tokens, stats,
-// or set membership. Poison trails call this instead of sampling so the
+// against scratch keys, without touching any real provider's stats or set
+// membership. Poison trails call this instead of sampling so the
 // response latency of the two paths stays close (§9 indistinguishability).
 // Returns the eligible-set size, which poison trails record as `assign_n` for
 // state realism.
@@ -1107,21 +1070,10 @@ func PadVerifySample(
 		}
 		n = int(total)
 		r.SRandMemberN(ctx, verifyEligibleKey, int64(settings.SampleCandidateCount)).Result()
-		// mimic the candidate provide-mode and removal reads and token spend
+		// mimic the candidate provide-mode and removal reads
 		var zeroId server.Id
 		r.Get(ctx, provideModesKey(zeroId)).Result()
 		verifyClientRemoved(ctx, zeroId)
-		if 0 < settings.EligibilityInterval {
-			// only when the bucket is on (D26) does the real path
-			// (SpendVerifyEligibilityToken) write a token — keep the poison pad
-			// shaped like the real path so the two stay timing-close (§9)
-			_, err = r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.Incr(ctx, verifyEligibilityTokenKey(zeroId))
-				pipe.Expire(ctx, verifyEligibilityTokenKey(zeroId), settings.EligibilityInterval)
-				return nil
-			})
-			server.Raise(err)
-		}
 	})
 	return
 }
@@ -1144,66 +1096,9 @@ func IncrVerifyPoisonCounter(
 	})
 }
 
-// SpendVerifyEligibilityToken spends one eligibility token for the provider
-// (§5.3): at most `EligibilityBurst` assignments per `EligibilityInterval`,
-// implemented with the INCR+EXPIRE window idiom (connect/transport_rate_limit).
-func SpendVerifyEligibilityToken(
-	ctx context.Context,
-	clientId server.Id,
-	settings *VerifySettings,
-) (spent bool) {
-	// D26: EligibilityInterval <= 0 turns the token bucket OFF — every provider
-	// is always assignable (no gating), so each validator drives its own
-	// measurement rate. A positive interval restores the §5.3 bucket.
-	if settings.EligibilityInterval <= 0 {
-		return true
-	}
-	server.Redis(ctx, func(r server.RedisClient) {
-		var countCmd *redis.IntCmd
-		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			countCmd = pipe.Incr(ctx, verifyEligibilityTokenKey(clientId))
-			pipe.Expire(ctx, verifyEligibilityTokenKey(clientId), settings.EligibilityInterval)
-			return nil
-		})
-		server.Raise(err)
-		count, err := countCmd.Result()
-		server.Raise(err)
-		spent = count <= int64(settings.EligibilityBurst)
-	})
-	return
-}
-
-// CheckVerifyEligibilityToken reports whether the provider currently holds a
-// token, without spending one. Used for the seed hop (§4.1 step 4), which is
-// validator-chosen and not an assignment.
-func CheckVerifyEligibilityToken(
-	ctx context.Context,
-	clientId server.Id,
-	settings *VerifySettings,
-) (held bool) {
-	// D26: interval <= 0 disables the bucket — the seed hop always holds a token.
-	if settings.EligibilityInterval <= 0 {
-		return true
-	}
-	server.Redis(ctx, func(r server.RedisClient) {
-		countStr, err := r.Get(ctx, verifyEligibilityTokenKey(clientId)).Result()
-		if err != nil {
-			if errors.Is(err, redis.Nil) {
-				held = true
-				return
-			}
-			server.Raise(err)
-		}
-		var count int64
-		fmt.Sscanf(countStr, "%d", &count)
-		held = count < int64(settings.EligibilityBurst)
-	})
-	return
-}
-
 // IncrVerifySeedRates bumps and returns the per-source-ip and per-vpk seed
-// counters for the current rate window (§9). The caller compares against the
-// soft (poison) and hard (refuse) limits.
+// counters for the current rate window (§9). The caller refuses a request over
+// the limit.
 func IncrVerifySeedRates(
 	ctx context.Context,
 	clientIp string,

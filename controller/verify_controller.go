@@ -15,7 +15,7 @@ package controller
 // (§8.1).
 //
 // Poisoning (§9): a SEED whose source ip does not resolve to a provider, or
-// whose caller is unknown/ineligible/softly-over-limit, still creates a
+// whose caller is unknown/ineligible, still creates a
 // normal-looking trail with valid ASSIGNs, carried all the way to depth M
 // with server-stamped times, then a normal-looking signed proof — but the
 // trail is never written to `verify_trail`. Its pending hops are selected
@@ -265,6 +265,11 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 			panic(fmt.Errorf("verify.yml egress_hash_key must be base64 32 bytes"))
 		}
 	}
+	// the signed policy's verify section names it, and this server has no soft
+	// limits: only a policy without them can be followed
+	if v.SoftGuardrailsEnabled {
+		panic(fmt.Errorf("verify.yml soft_guardrails_enabled is not supported: over a limit, a request is refused"))
+	}
 	s := model.DefaultVerifySettings()
 	if v.StepTimeoutSeconds <= 0 || v.StepTimeoutGraceSeconds < 0 || v.TrailTtlGraceSeconds <= 0 ||
 		v.EgressTtlSeconds <= 0 || v.EgressRefreshSeconds <= 0 || v.StatsPeriodSeconds <= 0 || v.ReliabilityAMin <= 0 ||
@@ -287,7 +292,6 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 		s.EgressEpochKeysFromEpoch, s.EgressEpochKeySchemeId = &from, v.EgressEpochKeySchemeId
 		glog.Infof("[verify]egress keys per window from settlement epoch %d, scheme %s\n", from, v.EgressEpochKeySchemeId)
 	}
-	s.SoftLimitsEnabled = v.SoftGuardrailsEnabled
 	s.HopLatencyFromAttributedAttempt = v.HopLatencyFromAttributedAttempt
 	s.SeedRateHardLimit, s.ExtendRateHardLimit, s.ActiveTrailsHardLimit = v.HardSeedPerMinutePerSource, v.HardExtendPerMinutePerSource, v.HardActiveTrailsPerSource
 	if s.CohortSize, s.CohortLifetimeLimit, err = verifyCohortSettings(conf.Profile, v.CohortSize, v.CohortLifetimeLimit); err != nil {
@@ -567,9 +571,7 @@ func verifySeedWithAdmission(
 	// per-source-ip/vpk hard rate limit is the DoS bound on trail-state
 	// creation, so its increment + hard-limit early-reject run first, right
 	// after the input-shape checks — ahead of the Ed25519 verify and the
-	// egress / public-key Redis lookups. only the HARD-limit reject moves up;
-	// the soft-limit (poison) `rateOver` is computed later where it feeds
-	// `poison`.
+	// egress / public-key Redis lookups.
 	//
 	// the source ip is the nginx-forced `$remote_addr` (V11): see
 	// session.NewClientSessionFromRequest. §8 attribution and these per-ip
@@ -628,9 +630,8 @@ func verifySeedWithAdmission(
 	// retryable while the step allows (IPV6.md C7: the validator resends on
 	// the other family), then poisoned. Any other caller is poisoned as
 	// always, through a synthetic seed hop below.
-	var providerCount int64
 	if keyOk && seedClientId != nil {
-		providerCount = model.IncrVerifySeedProviderRate(ctx, sourceIpStr, *seedClientId, settings)
+		providerCount := model.IncrVerifySeedProviderRate(ctx, sourceIpStr, *seedClientId, settings)
 		if settings.SeedRateHardLimit < providerCount {
 			return nil, fmt.Errorf("429 rate limit exceeded")
 		}
@@ -650,36 +651,23 @@ func verifySeedWithAdmission(
 		}
 	}
 
-	// §9: over the soft rate limit → poison (computed from the early counters).
-	// per-vpk is best-effort (unauthenticated input); per-source-ip is the real
-	// control (V4). D26: the soft tier is validator-configurable and default off
-	// (SoftLimitsEnabled=false) so each validator drives its own trail rate; the
-	// hard per-source-ip reject above stays as the DoS backstop.
-	rateOver := settings.SoftLimitsEnabled &&
-		(settings.SeedRateSoftLimit < ipCount || settings.SeedRateSoftLimit < vpkCount || settings.SeedRateSoftLimit < providerCount)
-
-	// §9: concurrent active trail cap per vpk (soft → poison, hard → refuse).
-	// The hard cap always applies; D26 gates only the soft → poison tier.
+	// §9: concurrent active trail cap per vpk
 	activeTrails := model.IncrVerifyActiveTrails(ctx, verify.Vpk, settings)
 	if settings.ActiveTrailsHardLimit < activeTrails {
 		model.DecrVerifyActiveTrails(ctx, verify.Vpk)
 		return nil, fmt.Errorf("429 rate limit exceeded")
 	}
-	capOver := settings.SoftLimitsEnabled && settings.ActiveTrailsSoftLimit < activeTrails
 
 	// §4.1 steps 3-4: the validator may not seed through itself, and the
-	// seed hop must be an eligible provider (active provide mode + holds an
-	// eligibility token; resolution itself already enforced the §8.2
-	// bijection)
+	// seed hop must be an eligible provider (active provide mode; resolution
+	// itself already enforced the §8.2 bijection)
 	seedEligible := false
 	if seedClientId != nil && *seedClientId != verify.ClientId {
 		provideModes, err := model.GetProvideModes(ctx, *seedClientId)
-		if err == nil && 0 < len(provideModes) {
-			seedEligible = model.CheckVerifyEligibilityToken(ctx, *seedClientId, settings)
-		}
+		seedEligible = err == nil && 0 < len(provideModes)
 	}
 
-	poison := seedClientId == nil || !keyOk || !seedEligible || rateOver || capOver
+	poison := seedClientId == nil || !keyOk || !seedEligible
 
 	// §4.1 step 5: create the trail. the seed hop is the validator-chosen
 	// entry — excluded from statistics (§7.6): AssignedMs/AssignN stay zero

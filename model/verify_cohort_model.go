@@ -753,11 +753,6 @@ func sampleVerifyCohortNextHop(
 			if newToCensus {
 				entered, enteredRolling = &candidateId, rolling
 			}
-			if !SpendVerifyEligibilityToken(ctx, candidateId, settings) {
-				// token exhausted: temporarily unassignable, try another
-				excluded[candidate] = true
-				continue
-			}
 			if probe && !claimVerifyDeadHopProbe(ctx, r, candidate, settings) {
 				// another draw took this probe first
 				excluded[candidate] = true

@@ -56,6 +56,14 @@ var removedNames = []removedName{
 	{name: "quality_speed_modern_provider_start"},
 	{name: "provider_modern_gate_shadow"},
 	{name: "NewModernGateReadinessSignal"},
+	// a validator that asked often got false data past the soft limits, and a
+	// provider could be measured only so often per interval; both were always
+	// off, and a request over the hard limits is refused
+	{name: "SoftLimitsEnabled"},
+	{name: "SeedRateSoftLimit"},
+	{name: "ActiveTrailsSoftLimit"},
+	{name: "EligibilityInterval"},
+	{name: "EligibilityBurst"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in
