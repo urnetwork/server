@@ -15,7 +15,10 @@ import (
 //
 //   - ur-cli's command administers the network, so it asks for a recent sign-in;
 //   - an application asks for one the first time, and when it wants more than the
-//     person approved before. An approval that is remembered goes through;
+//     person approved before or acts in another network than the one it was last
+//     approved for. An approval that is remembered goes through;
+//   - mcp:enclave asks for one every time: its bearer starts the network's MCP
+//     enclave, which is a device of the network;
 //   - a visitor's sign-in at a published site goes through, unless it accepts a
 //     charge that the person has not accepted at that site before.
 //
@@ -38,7 +41,12 @@ func limitedSignInMustSignInAgain(ctx context.Context, clientAddress string, req
 		if err != nil {
 			return false, err
 		}
-		return !ConsentSatisfies(ctx, byJwt.UserId, client.ClientId, FilterSupportedScopes(request.Scopes)), nil
+		scopes := FilterSupportedScopes(request.Scopes)
+		if HasScope(scopes, ScopeMcpEnclave) {
+			return true, nil
+		}
+		consent := GetConsent(ctx, byJwt.UserId, client.ClientId)
+		return consent == nil || consent.NetworkId != byJwt.NetworkId || !consent.covers(scopes), nil
 	}
 	if request.AcceptCharge == nil || !*request.AcceptCharge {
 		return false, nil
