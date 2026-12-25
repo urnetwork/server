@@ -634,6 +634,7 @@ func TestAuditWebhookDeliversAfterItsLogAgedOut(t *testing.T) {
 			t.Fatalf("before the log aged out: %+v", webhook)
 		}
 		sender.err = nil
+		sender.taken()
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_admin_event WHERE network_id = $1`, networkId))
 		})
