@@ -54,6 +54,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,8 +124,8 @@ type payinSweepCoinYaml struct {
 	// there
 	Enabled *bool `yaml:"enabled"`
 	// the most a live week commits of the coin, whole USD; absent: CapMultiple
-	// times the shadow week
-	WeeklyCapUsd           *int64             `yaml:"weekly_cap_usd"`
+	// times the shadow week. As written: the decoder would cut a fraction off
+	WeeklyCapUsd           *string            `yaml:"weekly_cap_usd"`
 	CoinbaseDepositAddress string             `yaml:"coinbase_deposit_address"`
 	Wallet                 *payinSweepRpcYaml `yaml:"wallet"`
 	Venue                  *struct {
@@ -238,10 +239,11 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 		}
 		cfg.Enabled[name] = true
 		if coin.WeeklyCapUsd != nil {
-			if *coin.WeeklyCapUsd <= 0 || payinSweepMaxWeeklyCapUsd < *coin.WeeklyCapUsd {
-				return nil, fmt.Errorf("%s: payins.coins.%s.weekly_cap_usd is not between 1 and %d", payinSweepVaultResource, name, payinSweepMaxWeeklyCapUsd)
+			weeklyCapUsd, err := strconv.ParseInt(*coin.WeeklyCapUsd, 10, 64)
+			if err != nil || weeklyCapUsd <= 0 || payinSweepMaxWeeklyCapUsd < weeklyCapUsd {
+				return nil, fmt.Errorf("%s: payins.coins.%s.weekly_cap_usd is not a whole number between 1 and %d", payinSweepVaultResource, name, payinSweepMaxWeeklyCapUsd)
 			}
-			cfg.WeeklyCapMicro[name] = *coin.WeeklyCapUsd * 1_000_000
+			cfg.WeeklyCapMicro[name] = weeklyCapUsd * 1_000_000
 		}
 		rpc := func(field string, r *payinSweepRpcYaml) (*payinSweepRpc, error) {
 			if r == nil {
