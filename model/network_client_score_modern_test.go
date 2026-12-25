@@ -386,7 +386,7 @@ func TestDecideProviderEgressSetsTheModernFlag(t *testing.T) {
 		{facts: providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true, modernOutcome: ProviderModernOutcomeStaleEvidence}, modern: false},
 		{facts: providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}, modern: false},
 	} {
-		connect.AssertEqual(t, decideProviderEgress(&c.facts, false).modern, c.modern)
+		connect.AssertEqual(t, decideProviderEgress(&c.facts).modern, c.modern)
 	}
 }
 
@@ -786,7 +786,7 @@ func TestProviderStatusNotModernUnderPriorityAndGate(t *testing.T) {
 	statusOf := func(gate bool, rankModernFirst bool, filter providerCountFilter) *ProviderStatus {
 		settings := modernGateTestSettings(gate)
 		settings.RankModernFirst = rankModernFirst
-		evaluation := evaluateProviderStatus(facts, filter, settings, false, testingProviderStatusMinimums)
+		evaluation := evaluateProviderStatus(facts, filter, settings, testingProviderStatusMinimums)
 		return newProviderStatus(facts, evaluation, filter, settings, testingProviderStatusMinimums, testingProviderStatusNow)
 	}
 	for _, c := range []struct {

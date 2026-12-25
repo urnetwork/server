@@ -311,8 +311,8 @@ func TestClassifiedDecisionAppliesTheStrictGuard(t *testing.T) {
 		counts := filter.healthCounts[clientId]
 		classification := classifyProviderCapability(counts, false, filter.now, settings)
 		connect.AssertEqual(t, classification.class, providerCapabilityClassD)
-		strict = decideProviderEgress(filter.egressFacts(clientId, &countryCode, nil, nil, settings), false)
-		classified = decideProviderEgress(filter.classifiedEgressFacts(clientId, &countryCode, nil, nil, settings, classification), false)
+		strict = decideProviderEgress(filter.egressFacts(clientId, &countryCode, nil, nil, settings))
+		classified = decideProviderEgress(filter.classifiedEgressFacts(clientId, &countryCode, nil, nil, settings, classification))
 		return
 	}
 	// under the ratio where it applies: the strict decision takes the

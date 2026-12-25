@@ -20,15 +20,13 @@ import (
 // choice's. The caller reads it; the key itself does no I/O.
 func ProviderEgressCountsPolicyKey(arinServingEpoch int64) string {
 	return providerEgressCountsPolicyKey(
-		egressIndexSettings(), providerEgressTestEnabled(),
-		providerReliabilityMinimums(), SelectedProviderUrlProbePolicyVersion(),
+		egressIndexSettings(), providerReliabilityMinimums(), SelectedProviderUrlProbePolicyVersion(),
 		server.NowUtc(), arinServingEpoch,
 	)
 }
 
 func providerEgressCountsPolicyKey(
 	settings *EgressIndexSettings,
-	enabled bool,
 	minimums map[int]float64,
 	probePolicyVersion int,
 	now time.Time,
@@ -53,7 +51,6 @@ func providerEgressCountsPolicyKey(
 		QualityNumerator                   int
 		QualityDenominator                 int
 		CountryGate                        bool
-		EgressEnabled                      bool
 		ReliabilityMinimum                 [3]float64
 		ProbePolicyVersion                 int
 		OnlineRequiresUrlSuccess           bool
@@ -83,7 +80,7 @@ func providerEgressCountsPolicyKey(
 		Schema: 8, MaxIndex: settings.MaxIndex(),
 		EvidenceMaxAge:   min(settings.EvidenceMaxAge, ProviderEgressHealthMaxAge),
 		QualityNumerator: settings.QualityOkNumerator, QualityDenominator: settings.QualityOkDenominator,
-		CountryGate: settings.CountryGate, EgressEnabled: enabled,
+		CountryGate:                        settings.CountryGate,
 		ReliabilityMinimum:                 [3]float64{minimums[1], minimums[2], minimums[3]},
 		ProbePolicyVersion:                 probePolicyVersion,
 		OnlineUrlSuccessRatio:              settings.OnlineUrlSuccessRatio,

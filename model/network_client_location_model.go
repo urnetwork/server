@@ -4042,28 +4042,6 @@ func distinctIds(ids ...*server.Id) []server.Id {
 
 const providerConfigResourceName = "provider.yml"
 
-// Retains the old rollout setting for diagnostics; it no longer changes admission.
-func providerEgressTestEnabled() bool {
-	return providerEgressTestEnabledFromResource(
-		server.Config.SimpleResource(providerConfigResourceName),
-	)
-}
-
-func providerEgressTestEnabledFromResource(resource *server.SimpleResource, err error) bool {
-	if err != nil || resource == nil {
-		return false
-	}
-	// Bool parses with Parse, which panics on a file that is not yaml or that
-	// gives a key twice, and every pass that applies the egress rules reads
-	// this flag. ParseE reports that instead, and once it has succeeded, Bool
-	// reads its result.
-	if _, err := resource.ParseE(); err != nil {
-		return false
-	}
-	enabled := resource.Bool("enable_egress_test")
-	return len(enabled) == 1 && enabled[0]
-}
-
 // Bulk evidence for the shared provider decision. Publications load their own
 // cohort; request paths read through for candidates outside the cached cohort.
 type providerCountFilter struct {
@@ -4266,7 +4244,6 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	initialClientLocations := &InitialClientLocations{}
 
 	// Counts and score export use the same common gates for their captured clients.
-	egressTestEnabled := providerEgressTestEnabled()
 	egressSettings := egressIndexSettings()
 	providerCountRows := []providerCountRow{}
 	clientIds := []server.Id{}
@@ -4412,7 +4389,6 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 							row.egressQuality,
 							egressSettings,
 						),
-						egressTestEnabled,
 					)
 					if !decision.counted {
 						continue
@@ -5846,7 +5822,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 
 	// Capture both actual source populations before loading their common gates.
 	// A client added between the two queries must receive evidence as well.
-	egressTestEnabled := providerEgressTestEnabled()
 	egressSettings := egressIndexSettings()
 	// one format for every page of the pass (network_client_score_page_codec.go)
 	pageFormat := egressSettings.scorePageFormat()
@@ -6054,7 +6029,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		pendingScores,
 		&countFilter,
 		egressSettings,
-		egressTestEnabled,
 		minIndependentReliabilityWeights,
 	)
 	if err != nil {
@@ -6093,10 +6067,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 			egress.egressQuality,
 			egressSettings,
 		)
-		decision := decideProviderEgress(facts, egressTestEnabled)
+		decision := decideProviderEgress(facts)
 		countProviderModernOnline(modernOnlineCounts, facts, decision)
 		clientIdEgressDecisions[clientId] = decision
-		if providerEgressBarredFromOnline(facts, decision, egressTestEnabled) {
+		if providerEgressBarredFromOnline(facts, decision) {
 			clientIdBarredFromOnline[clientId] = true
 		}
 		if decision.reason != "" {
@@ -6137,7 +6111,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	downgradedCount := 0
 	postQuantumPositiveCount := 0
 	for clientId, egress := range clientIdEgresses {
-		capability := newClientScoreCapability(clientId, clientIdIpFamilies[clientId], egress, countFilter, egressSettings, egressTestEnabled)
+		capability := newClientScoreCapability(clientId, clientIdIpFamilies[clientId], egress, countFilter, egressSettings)
 		clientIdCapabilities[clientId] = capability
 		capabilityClassCounts[capability.classification.class] += 1
 		if capability.classification.downgraded() {

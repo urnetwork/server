@@ -56,8 +56,8 @@ import (
 // read the decisions alone.
 
 // The weights of the index and the bounds of its evidence, with the other
-// tunables of the egress rules. The `egress_index` block of provider.yml,
-// beside the rollout flag, overrides any of the index's (egressIndexSettings).
+// tunables of the egress rules. The `egress_index` block of provider.yml
+// overrides any of the index's (egressIndexSettings).
 type EgressIndexSettings struct {
 	// Explicit reader activation after complete native publication is attested.
 	// False keeps union-cache reads while receipt writers and publishers roll out.
@@ -512,13 +512,13 @@ type egressIndexSettingsBlock struct {
 // pass and request refresh, so the notice is logged once per process.
 var modernProviderStartIgnoredLogged atomic.Bool
 
-// The defaults with the overrides of provider.yml, read on every call like the
-// rollout flag, so a process applies a changed file at its next pass. A warp
-// container sees only the config version it was created with, so a config
-// release reaches a running service with its restart (capprobe/README.md,
-// "Switching it on"). A missing provider.yml is the defaults, as it is for the
-// rollout flag; an unreadable value, or one out of range, keeps the default and says
-// so, since a typo in one weight must not take the index away from the whole
+// The defaults with the overrides of provider.yml, read on every call, so a
+// process applies a changed file at its next pass. A warp container sees only
+// the config version it was created with, so a config release reaches a
+// running service with its restart (capprobe/README.md, "Switching it on"). A
+// missing provider.yml is the defaults; an unreadable value, or one out of
+// range, keeps the default and says so, since a typo in one weight must not
+// take the index away from the whole
 // fleet. The file is parsed once, and each top-level key read here is decoded
 // on its own: the egress_index block, the URL-success rule's keys and the
 // modern provider gate's switch beside subscriber_quality_policy_version. A
@@ -1193,9 +1193,9 @@ func (self providerCountFilter) onlineUrlIndex(clientId server.Id, settings *Egr
 	return online, ComputeEgressIndex(&EgressHealthRun{MeasuredAt: online.MeasuredAt, OkCount: online.OKCount, Total: online.Total}, self.now, settings)
 }
 
-// Decides bucket membership once. The historical rollout flag has no authority
-// to admit unmeasured rows or bypass common gates.
-func decideProviderEgress(facts *providerEgressFacts, egressTestEnabled bool) providerEgressDecision {
+// Decides bucket membership once. No setting admits an unmeasured row or
+// bypasses a common gate.
+func decideProviderEgress(facts *providerEgressFacts) providerEgressDecision {
 	switch {
 	case facts.reliabilityFailed:
 		return providerEgressDecision{
@@ -1903,10 +1903,9 @@ func (self *ProviderEgressCounts) addCapability(decision providerEgressDecision,
 
 // Decides every connected, valid, active, top-level provider with a Public
 // provide key -- the population the online provider gauge counts -- as the
-// client-score job would, with the rollout flag as it is now.
+// client-score job would.
 func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 	settings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 
 	counts := &ProviderEgressCounts{
 		BucketIndexCounts:      map[string]map[string]int64{},
@@ -1982,7 +1981,7 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(rows), providerCountRowNetworkIds(rows), settings, readProviderOnlineSuccessPreviousBaseline(ctx, "the dashboard counts"))
 	for _, row := range rows {
 		facts := countFilter.egressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings)
-		decision := decideProviderEgress(facts, egressTestEnabled)
+		decision := decideProviderEgress(facts)
 		countProviderModernOnline(counts.ModernOnlineCounts, facts, decision)
 		// the index as the dashboard labels it
 		indexLabel := ProviderEgressIndexNone
@@ -2010,7 +2009,7 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 		classifiedDecision := decision
 		if classification.downgraded() {
 			classifiedFacts := countFilter.classifiedEgressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings, classification)
-			classifiedDecision = decideProviderEgress(classifiedFacts, egressTestEnabled)
+			classifiedDecision = decideProviderEgress(classifiedFacts)
 		}
 		signal := providerPostQuantumSignal(healthCounts)
 		counts.addCapability(classifiedDecision, classification, signal)
@@ -2125,12 +2124,11 @@ type ProviderEgressInspection struct {
 	// one, the outcome it gives now, and whether the gate holds Quality and
 	// Speed under Settings at ModernGateTime, the instant this inspection
 	// decided at; the decision below applies the outcome when it does
-	ModernEvidence    *ProviderModernEvidenceRecord
-	ModernOutcome     string
-	ModernGate        bool
-	ModernGateTime    time.Time
-	EgressTestEnabled bool
-	Settings          *EgressIndexSettings
+	ModernEvidence *ProviderModernEvidenceRecord
+	ModernOutcome  string
+	ModernGate     bool
+	ModernGateTime time.Time
+	Settings       *EgressIndexSettings
 	// the decision, as the client-score job makes it
 	Reason       string
 	HardExcluded bool
@@ -2188,7 +2186,6 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 	}
 
 	inspection.Settings = egressIndexSettings()
-	inspection.EgressTestEnabled = providerEgressTestEnabled()
 	countFilter := newProviderQualityFilterForClients(ctx, []server.Id{clientId})
 	// one provider cannot measure its country, so the guard, its kill switch
 	// and floor included, is the score export's
@@ -2202,7 +2199,7 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 		inspection.EgressQuality,
 		inspection.Settings,
 	)
-	decision := decideProviderEgress(facts, inspection.EgressTestEnabled)
+	decision := decideProviderEgress(facts)
 	inspection.PublishedCountryCode = normalizeCountryCode(publishedCountryCode)
 	if baseline != nil {
 		inspection.OnlineSuccessBaselineKnown = true

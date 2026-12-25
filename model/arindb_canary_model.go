@@ -1057,7 +1057,6 @@ func arindbCanaryProvidersFromRows(rows []clientScoreSourceRow) (providers []*ar
 func arindbCanaryMembershipRule(
 	countFilter *providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	egressTestEnabled bool,
 	minIndependentReliabilityWeights map[int]float64,
 ) func(provider *arindbCanaryProvider, risk bool, nonQuality bool) arindbCanaryMembership {
 	return func(provider *arindbCanaryProvider, risk bool, nonQuality bool) arindbCanaryMembership {
@@ -1070,7 +1069,7 @@ func arindbCanaryMembershipRule(
 		)
 		facts.arinRisk = risk
 		facts.arinNonQuality = nonQuality
-		decision := decideProviderEgress(facts, egressTestEnabled)
+		decision := decideProviderEgress(facts)
 		passes := providerReliabilityPasses(provider.weights, minIndependentReliabilityWeights)
 		return arindbCanaryMembership{
 			quality: decision.quality && passes,
@@ -1092,7 +1091,6 @@ func decideArindbCanaryForPublication(
 	rows []clientScoreSourceRow,
 	countFilter *providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	egressTestEnabled bool,
 	minIndependentReliabilityWeights map[int]float64,
 ) (*ArindbCanaryDecision, error) {
 	previous, err := readPreviousArindbCanaryDecision(ctx)
@@ -1113,7 +1111,7 @@ func decideArindbCanaryForPublication(
 	for _, provider := range providers {
 		provider.slots = slots[provider.clientId]
 	}
-	membership := arindbCanaryMembershipRule(countFilter, egressSettings, egressTestEnabled, minIndependentReliabilityWeights)
+	membership := arindbCanaryMembershipRule(countFilter, egressSettings, minIndependentReliabilityWeights)
 	decision := decideArindbCanary(pair, providers, membership, arindbCanarySettings(), previous, sourceStartedAt, server.NowUtc())
 	// names are best effort; a failed read leaves the ids and counts standing
 	if r := server.HandleError(func() {

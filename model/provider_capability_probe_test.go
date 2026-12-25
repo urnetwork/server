@@ -45,7 +45,7 @@ func TestCapabilityProbeEligibilityIsTheOnlinePopulation(t *testing.T) {
 	filter.tlsAuthenticationFailed[insecure] = true
 	clientIds := []server.Id{modern, legacy, stale, noEvidence, nonQuality, failing, unprobed, unreliable, risky, insecure}
 	for _, gate := range []bool{false, true} {
-		eligible := providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, modernGateTestSettings(gate), false)
+		eligible := providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, modernGateTestSettings(gate))
 		connect.AssertEqual(t, eligible, []server.Id{modern, legacy, stale, noEvidence, nonQuality, failing, unprobed})
 		// the gate takes the providers without modern evidence out of the
 		// native buckets, and the probe still measures them
@@ -59,8 +59,8 @@ func TestCapabilityProbeEligibilityIsTheOnlinePopulation(t *testing.T) {
 		}
 	}
 	// the order is the caller's, and an empty cohort is empty
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{unprobed, modern}, modernGateTestSettings(false), false), []server.Id{unprobed, modern})
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, nil, modernGateTestSettings(false), false), []server.Id{})
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{unprobed, modern}, modernGateTestSettings(false)), []server.Id{unprobed, modern})
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, nil, modernGateTestSettings(false)), []server.Id{})
 }
 
 // The native URL-run minimums decide only Quality and Speed: a provider with
@@ -74,7 +74,7 @@ func TestCapabilityProbeMeasuresProvidersShortOfTheRunMinimums(t *testing.T) {
 	filter.healthCounts[once] = ProviderEgressHealthCounts{MeasuredAt: measuredAt, FirstMeasuredAt: measuredAt, OKCount: 1, Total: 1}
 	filter.healthCounts[twice] = ProviderEgressHealthCounts{MeasuredAt: measuredAt, FirstMeasuredAt: measuredAt.Add(-20 * time.Minute), OKCount: 2, Total: 2}
 	for _, gate := range []bool{false, true} {
-		connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{once, twice}, modernGateTestSettings(gate), false), []server.Id{once, twice})
+		connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{once, twice}, modernGateTestSettings(gate)), []server.Id{once, twice})
 	}
 }
 
@@ -135,17 +135,17 @@ func TestCapabilityProbeEligibilityFollowsTheGuardInThePublishedCountry(t *testi
 
 	connect.AssertEqual(
 		t,
-		providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings, false),
+		providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings),
 		[]server.Id{usFailing, usUnprobed, vnDead, vnLow, unknownDead},
 	)
 	// the export's reasons for the two the probe leaves out
-	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usDead, &us, nil, nil, settings), false).reason, ProviderExcludedNoSuccess)
-	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usLow, &us, nil, nil, settings), false).reason, ProviderExcludedLowSuccess)
+	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usDead, &us, nil, nil, settings)).reason, ProviderExcludedNoSuccess)
+	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usLow, &us, nil, nil, settings)).reason, ProviderExcludedLowSuccess)
 
 	everyOnline := []server.Id{usDead, usLow, usFailing, usUnprobed, vnDead, vnLow, unknownDead}
 	// without the published countries
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, settings, false), everyOnline)
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, settings), everyOnline)
 	// without a guard
 	filter.onlineSuccessBaseline = nil
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings, false), everyOnline)
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings), everyOnline)
 }

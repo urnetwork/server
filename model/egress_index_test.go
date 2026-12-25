@@ -214,7 +214,6 @@ func TestEgressIndexSettingsOverrides(t *testing.T) {
 	}
 
 	overridden := load(`
-enable_egress_test: true
 egress_index:
   class_weights:
     dns: 3
@@ -275,7 +274,7 @@ egress_index:
 	// defaults too, except that the online url-success rule is disabled and
 	// the modern provider gate switched off, since neither switch can be read
 	assert.Equal(t, load(""), defaults)
-	assert.Equal(t, load("enable_egress_test: true\n"), defaults)
+	assert.Equal(t, load("{}\n"), defaults)
 	unreadable := DefaultEgressIndexSettings()
 	unreadable.OnlineRequiresUrlSuccess = false
 	modernGateOff := false

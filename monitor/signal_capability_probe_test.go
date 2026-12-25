@@ -237,11 +237,11 @@ func TestCapabilityProbeStallPagesOnTheEffectiveGate(t *testing.T) {
 		now  time.Time
 		tier string
 	}{
-		{name: "switch absent", provider: "enable_egress_test: false\n", tier: tierWarn},
+		{name: "switch absent", provider: "{}\n", tier: tierWarn},
 		{name: "switch absent, a second before the retired start", provider: "quality_speed_modern_provider_start: 2026-11-02T12:30:00Z\n", now: start.Add(-time.Second), tier: tierWarn},
 		{name: "switch absent, at the retired start", provider: "quality_speed_modern_provider_start: 2026-11-02T12:30:00Z\n", now: start, tier: tierWarn},
-		{name: "switch and start absent, before the former default start", provider: "enable_egress_test: false\n", now: defaultStart.Add(-time.Second), tier: tierWarn},
-		{name: "switch and start absent, at the former default start", provider: "enable_egress_test: false\n", now: defaultStart, tier: tierWarn},
+		{name: "switch and start absent, before the former default start", provider: "{}\n", now: defaultStart.Add(-time.Second), tier: tierWarn},
+		{name: "switch and start absent, at the former default start", provider: "{}\n", now: defaultStart, tier: tierWarn},
 		{name: "true, a day before the start", provider: "quality_speed_requires_modern_provider: true\nquality_speed_modern_provider_start: 2026-11-02T12:30:00Z\n", now: start.Add(-24 * time.Hour), tier: tierPage},
 		{name: "false, a day after the start", provider: "quality_speed_requires_modern_provider: false\nquality_speed_modern_provider_start: 2026-11-02T12:30:00Z\n", now: start.Add(24 * time.Hour), tier: tierWarn},
 		{name: "unreadable switch, after the start", provider: "quality_speed_requires_modern_provider: maybe\nquality_speed_modern_provider_start: 2026-11-02T12:30:00Z\n", now: start.Add(time.Hour), tier: tierWarn},

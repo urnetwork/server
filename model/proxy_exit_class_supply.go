@@ -343,11 +343,10 @@ var uniqueExitSupplyDecisions = func(ctx context.Context, cohort []*uniqueExitRe
 	countFilter := newProviderQualityFilterForClients(ctx, clientIds)
 	countFilter.onlineSuccessBaseline = getProviderOnlineSuccessBaseline(ctx)
 	settings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 	decisions := map[server.Id]providerEgressDecision{}
 	for _, provider := range cohort {
 		facts := countFilter.egressFacts(provider.clientId, provider.rollupCountryCode, provider.egressIndex, provider.egressQuality, settings)
-		decisions[provider.clientId] = decideProviderEgress(facts, egressTestEnabled)
+		decisions[provider.clientId] = decideProviderEgress(facts)
 	}
 	return decisions
 }

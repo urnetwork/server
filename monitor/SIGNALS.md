@@ -12416,11 +12416,8 @@ rank, location, sampled provider, or API release.
   the migration before deploying either schema-dependent artifact. This is a
   software integrity boundary plus provider/network remediation, not a
   hardware-capacity alert.
-- EGRESS-CONFIG DISCRIMINATOR: locate `provider.yml` in the DEPLOYED taskworker
-  with `find /srv/warp/config -maxdepth 2 -type f -name provider.yml -print`
-  (normally `/srv/warp/config/<version>/provider.yml`) and inspect the newest
-  resolver-visible file. Missing or `enable_egress_test: false` means egress
-  health/location evidence MUST NOT gate the export. When true, compare the two
+- EGRESS-EVIDENCE DISCRIMINATOR: a provider without health or location evidence
+  stays in the export's online bucket; no setting changes that. Compare the two
   egress table counts above; zero rows means the pipeline is uninitialized, not
   that every connected provider independently failed a test.
 - UPSTREAM EMPTY: normal and ForceMinimum both decode to 0. Investigate the

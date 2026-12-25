@@ -768,7 +768,6 @@ func evaluateProviderStatus(
 	facts *providerStatusFacts,
 	countFilter providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	egressTestEnabled bool,
 	minIndependentReliabilityWeights map[int]float64,
 ) *providerStatusEvaluation {
 	clientScore := &ClientScore{
@@ -814,7 +813,7 @@ func evaluateProviderStatus(
 		facts.egressQuality,
 		egressSettings,
 	)
-	decision := decideProviderEgress(egressFacts, egressTestEnabled)
+	decision := decideProviderEgress(egressFacts)
 	rankClientScore(clientScore, decision, countFilter, egressSettings, minIndependentReliabilityWeights)
 
 	evaluation := &providerStatusEvaluation{
@@ -1151,7 +1150,6 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	}
 
 	egressSettings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 	minimums := providerReliabilityMinimums()
 	// Quality as the score export's published ARIN decision serves it
 	countFilter := newProviderQualityFilterForClients(ctx, factClientIds)
@@ -1161,7 +1159,7 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	countFilter.onlineSuccessBaseline = getProviderOnlineSuccessBaseline(ctx)
 	now := server.NowUtc()
 	for _, facts := range allFacts {
-		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, egressTestEnabled, minimums)
+		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, minimums)
 		statuses = append(statuses, newProviderStatus(facts, evaluation, countFilter, egressSettings, minimums, now))
 	}
 	return statuses

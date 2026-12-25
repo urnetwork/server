@@ -121,7 +121,6 @@ func egressValidityTestExport(
 		egress := targetMaps.clientIdEgresses[clientId]
 		decision := decideProviderEgress(
 			countFilter.egressFacts(clientId, egress.publishedCountryCode, egress.egressIndex, egress.egressQuality, settings),
-			false,
 		)
 		rankClientScore(clientScore, decision, countFilter, settings, minimums)
 	}

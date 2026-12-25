@@ -313,7 +313,7 @@ func TestNativeMinRunsComeBeforeTheModernProviderGate(t *testing.T) {
 // population, until a pass gathers runs that meet a minimum.
 func TestNativeMinRunsFailClosedWithoutRuns(t *testing.T) {
 	passing := true
-	decision := decideProviderEgress(&providerEgressFacts{egressQuality: &passing}, false)
+	decision := decideProviderEgress(&providerEgressFacts{egressQuality: &passing})
 	if decision.quality || decision.speed || decision.qualityBeforeModernGate || decision.speedBeforeModernGate || decision.modernOutcome != "" {
 		t.Fatalf("a passing ratio with no runs stated was admitted: %+v", decision)
 	}
@@ -326,11 +326,11 @@ func TestNativeMinRunsFailClosedWithoutRuns(t *testing.T) {
 // the provider out of Quality as unprobed, and both met admit both.
 func TestNativeMinRunsEachMinimumAdmitsItsBucket(t *testing.T) {
 	passing := true
-	speedOnly := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, speedRunsMet: true}, false)
+	speedOnly := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, speedRunsMet: true})
 	if speedOnly.quality || !speedOnly.speed || speedOnly.reason != ProviderExcludedUnprobed || !speedOnly.online || !speedOnly.counted {
 		t.Fatalf("the Speed minimum met: %+v, want Speed alone, unprobed", speedOnly)
 	}
-	both := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}, false)
+	both := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true})
 	if !both.quality || !both.speed || both.reason != "" || !both.online || !both.counted {
 		t.Fatalf("both minimums met: %+v, want Quality and Speed", both)
 	}

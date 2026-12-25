@@ -450,7 +450,7 @@ func TestUpdateClientScoresClearsALocationWhoseProvidersAllLeft(t *testing.T) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		city := &Location{

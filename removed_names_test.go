@@ -31,6 +31,9 @@ var removedNames = []removedName{
 	// still send them and the search ignores them
 	{name: "max_distance_fraction"},
 	{name: "enable_max_distance_fraction"},
+	// provider.yml's old rollout switch of the provider tests, which no
+	// decision read any more; its false read as if the tests were off
+	{name: "enable_egress_test"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

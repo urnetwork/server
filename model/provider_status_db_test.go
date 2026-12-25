@@ -86,9 +86,8 @@ func TestProviderStatusMatchesBulkDecision(t *testing.T) {
 		fleet := newProviderStatusTestFleet(ctx, t)
 
 		settings := egressIndexSettings()
-		egressTestEnabled := providerEgressTestEnabled()
 		minimums := providerReliabilityMinimums()
-		bulkFilter := newProviderCountFilter(ctx, egressTestEnabled)
+		bulkFilter := newProviderCountFilter(ctx, true)
 		cachedScores := map[RankMode]map[server.Id]*ClientScore{
 			RankModeQuality: egressTestCachedScores(ctx, t, fleet.city, RankModeQuality, false),
 			RankModeSpeed:   egressTestCachedScores(ctx, t, fleet.city, RankModeSpeed, false),
@@ -102,11 +101,10 @@ func TestProviderStatusMatchesBulkDecision(t *testing.T) {
 			}
 			facts := allFacts[0]
 			scopedFilter := newProviderCountFilterForClients(ctx, clientIds)
-			evaluation := evaluateProviderStatus(facts, scopedFilter, settings, egressTestEnabled, minimums)
+			evaluation := evaluateProviderStatus(facts, scopedFilter, settings, minimums)
 
 			bulkDecision := decideProviderEgress(
 				bulkFilter.egressFacts(provider.clientId, facts.publishedCountryCode, facts.egressIndex, facts.egressQuality, settings),
-				egressTestEnabled,
 			)
 			if evaluation.decision != bulkDecision {
 				t.Errorf("%s: decision %+v, bulk %+v", name, evaluation.decision, bulkDecision)

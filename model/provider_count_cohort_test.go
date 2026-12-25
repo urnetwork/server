@@ -131,7 +131,7 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 			index := 0
 			quality := true
 			facts := fleet.egressFacts(id, &code, &index, &quality, settings)
-			d := decideProviderEgress(facts, providerEgressTestEnabled())
+			d := decideProviderEgress(facts)
 			countProviderModernOnline(wantCounts.ModernOnlineCounts, facts, d)
 			if d.quality {
 				wantCounts.BucketIndexCounts[RankModeQuality]["0"]++

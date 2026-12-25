@@ -97,7 +97,7 @@ func modernGateTestRecordAt(at time.Time, postQuantum bool, windowResizable bool
 // The provider's decision as every pass makes it.
 func modernGateTestDecide(filter providerCountFilter, clientId server.Id, settings *EgressIndexSettings) providerEgressDecision {
 	countryCode := "us"
-	return decideProviderEgress(filter.egressFacts(clientId, &countryCode, nil, nil, settings), false)
+	return decideProviderEgress(filter.egressFacts(clientId, &countryCode, nil, nil, settings))
 }
 
 // Every outcome from the latest observation: none, each capability missing,
@@ -258,7 +258,7 @@ func TestModernProviderGateOnKeepsOnlyModernProvidersInQualityAndSpeed(t *testin
 	// facts gathered without the evidence know no evidence (the URL runs
 	// behind the passing ratio meet both native minimums)
 	quality := true
-	decision := decideProviderEgress(&providerEgressFacts{egressQuality: &quality, qualityRunsMet: true, speedRunsMet: true, modernGate: true}, false)
+	decision := decideProviderEgress(&providerEgressFacts{egressQuality: &quality, qualityRunsMet: true, speedRunsMet: true, modernGate: true})
 	if decision.reason != ProviderExcludedNotModern || decision.modernOutcome != ProviderModernOutcomeNoEvidence {
 		t.Errorf("facts without evidence decided %+v, want not_modern for no evidence", decision)
 	}
@@ -683,7 +683,7 @@ func TestProviderStatusExplainsNotModern(t *testing.T) {
 	facts := testingProviderStatusFacts()
 	filter := testingProviderStatusFilter(facts)
 	statusOf := func(settings *EgressIndexSettings, filter providerCountFilter) *ProviderStatus {
-		evaluation := evaluateProviderStatus(facts, filter, settings, false, testingProviderStatusMinimums)
+		evaluation := evaluateProviderStatus(facts, filter, settings, testingProviderStatusMinimums)
 		return newProviderStatus(facts, evaluation, filter, settings, testingProviderStatusMinimums, testingProviderStatusNow)
 	}
 
@@ -740,7 +740,7 @@ func TestProviderStatusReadsAnAbsentModernGateSwitchAsOff(t *testing.T) {
 		settings.QualitySpeedRequiresModernProvider = modernSwitch
 		settings.RankModernFirst = false
 		filter := filterAt(now)
-		evaluation := evaluateProviderStatus(facts, filter, settings, false, testingProviderStatusMinimums)
+		evaluation := evaluateProviderStatus(facts, filter, settings, testingProviderStatusMinimums)
 		return newProviderStatus(facts, evaluation, filter, settings, testingProviderStatusMinimums, now)
 	}
 	on := true

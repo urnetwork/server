@@ -184,8 +184,8 @@ func TestCountryFloorBarredFromOnlineIsTheBarAlone(t *testing.T) {
 		clientId := nameClientIds[provider.name]
 		countryCode := "us"
 		facts := filter.egressFacts(clientId, &countryCode, nil, nil, settings)
-		decision := decideProviderEgress(facts, false)
-		if got := providerEgressBarredFromOnline(facts, decision, false); got != barred[provider.name] {
+		decision := decideProviderEgress(facts)
+		if got := providerEgressBarredFromOnline(facts, decision); got != barred[provider.name] {
 			t.Errorf("%s (%s): barred from Online %t, want %t", provider.name, decision.reason, got, barred[provider.name])
 		}
 	}
@@ -198,9 +198,9 @@ func TestCountryFloorBarredFromOnlineIsTheBarAlone(t *testing.T) {
 		clientId := nameClientIds[provider.name]
 		countryCode := "us"
 		facts := filter.egressFacts(clientId, &countryCode, nil, nil, settings)
-		decision := decideProviderEgress(facts, false)
+		decision := decideProviderEgress(facts)
 		want := provider.name == "us 0 of 5"
-		if got := providerEgressBarredFromOnline(facts, decision, false); got != want {
+		if got := providerEgressBarredFromOnline(facts, decision); got != want {
 			t.Errorf("ratio off, %s (%s): barred from Online %t, want %t", provider.name, decision.reason, got, want)
 		}
 	}

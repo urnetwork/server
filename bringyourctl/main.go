@@ -3282,7 +3282,7 @@ func providerInspect(opts docopt.Opts) {
 	fmt.Printf("  modern provider evidence %s; outcome %s (evidence is stale at %s); gate %t at %s (this host's provider.yml: %s)\n", modernEvidence, optionalString(inspection.ModernOutcome), model.ProviderModernEvidenceMaxAge, inspection.ModernGate, inspection.ModernGateTime.UTC().Format(time.RFC3339), providerInspectModernSettings(inspection.Settings))
 	fmt.Printf("  fresh probe country %s\n", optionalString(inspection.ObservedCountryCode))
 	fmt.Printf("  blackholed %t, tls authentication failure %t\n", inspection.Blackholed, inspection.TlsAuthenticationFailed)
-	fmt.Printf("  rollout flag (enable_egress_test, rows before the index only) %t, country gate %t\n", inspection.EgressTestEnabled, inspection.Settings.CountryGate)
+	fmt.Printf("  country gate %t\n", inspection.Settings.CountryGate)
 	// the ARIN canary's published choice (arindbctl/ARINDB.md); risk is
 	// always the latest database's
 	fmt.Printf("  arin quality follows serving epoch %d (0 is the provider's latest database)\n", inspection.ArinServingEpoch)

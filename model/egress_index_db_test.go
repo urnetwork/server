@@ -506,7 +506,7 @@ func TestEgressIndexNullRowsRemainOnlineWithoutEvidence(t *testing.T) {
 
 		// under the flag the old row keeps the old rule: never measured within
 		// 24 hours, it is out of both buckets; the indexed twin is not touched
-		testing_enableProviderEgressTest(t)
+		testing_useDefaultProviderConfig(t)
 		connect.AssertEqual(t, UpdateClientScores(ctx, time.Hour, 1), nil)
 		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
 			clientScores := egressTestCachedScores(ctx, t, city, rankMode, false)
@@ -771,10 +771,9 @@ func TestFindProviders2ObservationDoesNotAddCountryGate(t *testing.T) {
 	})
 }
 
-// An unprobed provider is in the online bucket whatever the flag says, never
-// in quality or speed's natives, borrowed last at twice the offset, and always
-// counted.
-func TestFindProviders2UnprobedIsOnlineWhateverTheFlag(t *testing.T) {
+// An unprobed provider is in the online bucket, never in quality or speed's
+// natives, borrowed last at twice the offset, and always counted.
+func TestFindProviders2UnprobedIsOnline(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
@@ -784,26 +783,22 @@ func TestFindProviders2UnprobedIsOnlineWhateverTheFlag(t *testing.T) {
 		unprobed := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
 		offset := DefaultEgressIndexSettings().BackfillTierOffset
 
-		for _, flag := range []bool{false, true} {
-			config := fmt.Sprintf("enable_egress_test: %t\n", flag)
-			pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(config))
-			egressTestPasses(ctx, t)
+		t.Cleanup(server.Config.PushSimpleResource(providerConfigResourceName, []byte("{}\n")))
+		egressTestPasses(ctx, t)
 
-			for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
-				score, ok := egressTestCachedScores(ctx, t, city, rankMode, false)[unprobed.clientId]
-				if !ok {
-					t.Fatalf("flag %t %s: the online provider is not in the sample", flag, rankMode)
-				}
-				connect.AssertEqual(t, score.Online, true)
-				connect.AssertEqual(t, score.PassesMinimums[rankMode], false)
-
-				providers := egressTestFind(ctx, t, egressTestLocationSpec(city), rankMode, 10, false, server.NewId())
-				connect.AssertEqual(t, egressTestIds(providers), []server.Id{healthy.clientId, unprobed.clientId})
-				connect.AssertEqual(t, providers[1].Tier, 2*offset)
+		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
+			score, ok := egressTestCachedScores(ctx, t, city, rankMode, false)[unprobed.clientId]
+			if !ok {
+				t.Fatalf("%s: the online provider is not in the sample", rankMode)
 			}
-			connect.AssertEqual(t, egressTestLocationCount(ctx, t, city), 2)
-			pop()
+			connect.AssertEqual(t, score.Online, true)
+			connect.AssertEqual(t, score.PassesMinimums[rankMode], false)
+
+			providers := egressTestFind(ctx, t, egressTestLocationSpec(city), rankMode, 10, false, server.NewId())
+			connect.AssertEqual(t, egressTestIds(providers), []server.Id{healthy.clientId, unprobed.clientId})
+			connect.AssertEqual(t, providers[1].Tier, 2*offset)
 		}
+		connect.AssertEqual(t, egressTestLocationCount(ctx, t, city), 2)
 	})
 }
 

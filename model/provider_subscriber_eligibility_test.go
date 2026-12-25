@@ -200,7 +200,7 @@ func TestSubscriberQualityActivationRejectsInvalidPolicy(t *testing.T) {
 		enabled, invalid bool
 	}{
 		{name: "absent", config: "{}"},
-		{name: "unrelated", config: "enable_egress_test: true"},
+		{name: "unrelated", config: "unrelated: true"},
 		{name: "zero", config: "subscriber_quality_policy_version: 0"},
 		{name: "two", config: "subscriber_quality_policy_version: 2", enabled: true},
 		{name: "one", config: "subscriber_quality_policy_version: 1", invalid: true},

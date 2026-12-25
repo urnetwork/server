@@ -144,7 +144,6 @@ func FilterProviderCapabilityProbeEligible(ctx context.Context, clientIds []serv
 			clientIdPublishedCountryCodes,
 			clientIds,
 			egressIndexSettings(),
-			providerEgressTestEnabled(),
 		),
 		Unguarded: onlineSuccessBaseline == nil,
 	}
@@ -194,13 +193,11 @@ func providerCapabilityProbeEligible(
 	clientIdPublishedCountryCodes map[server.Id]*string,
 	clientIds []server.Id,
 	settings *EgressIndexSettings,
-	egressTestEnabled bool,
 ) []server.Id {
 	eligibleClientIds := []server.Id{}
 	for _, clientId := range clientIds {
 		decision := decideProviderEgress(
 			filter.egressFacts(clientId, clientIdPublishedCountryCodes[clientId], nil, nil, settings),
-			egressTestEnabled,
 		)
 		if decision.online {
 			eligibleClientIds = append(eligibleClientIds, clientId)

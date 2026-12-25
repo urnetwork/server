@@ -1240,9 +1240,9 @@ func statsRefreshProviderCountries(ctx context.Context) {
 	))
 }
 
-// Publishes the pool as the egress rules decide it, with the rollout flag as
-// it is now (model.CountProviderEgress), and the modern provider gate first,
-// so it stays current while a refresh is unavailable.
+// Publishes the pool as the egress rules decide it
+// (model.CountProviderEgress), and the modern provider gate first, so it stays
+// current while a refresh is unavailable.
 func statsRefreshProviderEgress(ctx context.Context) {
 	statsPublishProviderModernGate(server.NowUtc())
 	statsProviderEgressAvailableGauge.set(0)
