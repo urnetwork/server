@@ -256,51 +256,6 @@ func TestDecideAbuseAppealGrantAgainLeavesALaterAction(t *testing.T) {
 	})
 }
 
-// A network that fixed what an action was for, whose action was lifted and still counts, and whose appeal then finds
-// the action wrong, is left with nothing of it: the action leaves every count and the network is restricted no more. A
-// denied appeal leaves the action counted.
-func TestDecideAbuseAppealGrantClearsALiftedAction(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		settings := DefaultAbuseSettings()
-		now := server.NowUtc().Truncate(time.Millisecond)
-		for _, c := range []struct {
-			state       AbuseAppealState
-			reviewState AbuseReviewState
-			restricted  bool
-		}{
-			{state: AbuseAppealStateGranted, reviewState: AbuseReviewStateLiftedWrong, restricted: false},
-			{state: AbuseAppealStateDenied, reviewState: AbuseReviewStateLifted, restricted: true},
-		} {
-			networkId := testAbuseCustomerNetwork(t, ctx)
-			host := "shop." + string(c.state) + ".example"
-			caseId, killId := testNoticedAbuseCase(t, ctx, networkId, host, now.Add(-4*time.Hour))
-			reviewerId := server.NewId()
-			if _, _, _, err := testRecordAbuseLift(t, ctx, &AbuseLiftArgs{ActionId: server.NewId(), CaseId: caseId, LiftedActionId: killId, ReviewState: AbuseReviewStateLifted, ReviewerId: &reviewerId}, now.Add(-3*time.Hour)); err != nil {
-				t.Fatal(err)
-			}
-			if restricted, _ := ReevaluateNetworkAbuseState(ctx, networkId, now); !restricted {
-				t.Fatalf("%s: a lifted kill no longer restricts its network", c.state)
-			}
-			appeal, _, err := CreateAbuseAppeal(ctx, networkId, server.NewId(), &AbuseAppealArgs{CaseId: caseId, Reason: "it was never ours"}, now.Add(-2*time.Hour), DefaultAbuseCustomerSettings())
-			if err != nil {
-				t.Fatal(err)
-			}
-			decision, err := DecideAbuseAppeal(ctx, &AbuseAppealDecisionArgs{AppealId: appeal.AppealId, ReviewerId: server.NewId(), State: c.state, Reason: "decided"}, now, settings)
-			if err != nil || !decision.Recorded || len(decision.LiftActionIds) != 0 || decision.Case.State != AbuseCaseStateClosed {
-				t.Fatalf("%s: the decision: %+v, %v", c.state, decision, err)
-			}
-			if action := GetAbuseAction(ctx, killId); action.ReviewState != c.reviewState {
-				t.Errorf("%s: the lifted action reads %s, want %s", c.state, action.ReviewState, c.reviewState)
-			}
-			standing, found := GetNetworkAbuseStanding(ctx, networkId, now.Add(settings.ProbationAge+time.Hour))
-			if !found || (standing.Standing == AbuseStandingRestricted) != c.restricted {
-				t.Errorf("%s: the network's standing reads %+v", c.state, standing)
-			}
-		}
-	})
-}
-
 // Another reviewer lifts an action as an ordinary lift between a grant and the grant's own lift of it: the grant decided
 // again takes the action out of every count and restricts the network no more. An action taken after the grant, and
 // lifted, stays counted.
@@ -355,6 +310,51 @@ func TestDecideAbuseAppealGrantAgainClearsWhatAnotherLifted(t *testing.T) {
 			standing, found := GetNetworkAbuseStanding(ctx, networkId, now.Add(settings.ProbationAge+time.Hour))
 			if !found || (standing.Standing == AbuseStandingRestricted) != later {
 				t.Errorf("with a later action %t the network's standing reads %+v", later, standing)
+			}
+		}
+	})
+}
+
+// A network that fixed what an action was for, whose action was lifted and still counts, and whose appeal then finds
+// the action wrong, is left with nothing of it: the action leaves every count and the network is restricted no more. A
+// denied appeal leaves the action counted.
+func TestDecideAbuseAppealGrantClearsALiftedAction(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := DefaultAbuseSettings()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		for _, c := range []struct {
+			state       AbuseAppealState
+			reviewState AbuseReviewState
+			restricted  bool
+		}{
+			{state: AbuseAppealStateGranted, reviewState: AbuseReviewStateLiftedWrong, restricted: false},
+			{state: AbuseAppealStateDenied, reviewState: AbuseReviewStateLifted, restricted: true},
+		} {
+			networkId := testAbuseCustomerNetwork(t, ctx)
+			host := "shop." + string(c.state) + ".example"
+			caseId, killId := testNoticedAbuseCase(t, ctx, networkId, host, now.Add(-4*time.Hour))
+			reviewerId := server.NewId()
+			if _, _, _, err := testRecordAbuseLift(t, ctx, &AbuseLiftArgs{ActionId: server.NewId(), CaseId: caseId, LiftedActionId: killId, ReviewState: AbuseReviewStateLifted, ReviewerId: &reviewerId}, now.Add(-3*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if restricted, _ := ReevaluateNetworkAbuseState(ctx, networkId, now); !restricted {
+				t.Fatalf("%s: a lifted kill no longer restricts its network", c.state)
+			}
+			appeal, _, err := CreateAbuseAppeal(ctx, networkId, server.NewId(), &AbuseAppealArgs{CaseId: caseId, Reason: "it was never ours"}, now.Add(-2*time.Hour), DefaultAbuseCustomerSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			decision, err := DecideAbuseAppeal(ctx, &AbuseAppealDecisionArgs{AppealId: appeal.AppealId, ReviewerId: server.NewId(), State: c.state, Reason: "decided"}, now, settings)
+			if err != nil || !decision.Recorded || len(decision.LiftActionIds) != 0 || decision.Case.State != AbuseCaseStateClosed {
+				t.Fatalf("%s: the decision: %+v, %v", c.state, decision, err)
+			}
+			if action := GetAbuseAction(ctx, killId); action.ReviewState != c.reviewState {
+				t.Errorf("%s: the lifted action reads %s, want %s", c.state, action.ReviewState, c.reviewState)
+			}
+			standing, found := GetNetworkAbuseStanding(ctx, networkId, now.Add(settings.ProbationAge+time.Hour))
+			if !found || (standing.Standing == AbuseStandingRestricted) != c.restricted {
+				t.Errorf("%s: the network's standing reads %+v", c.state, standing)
 			}
 		}
 	})
