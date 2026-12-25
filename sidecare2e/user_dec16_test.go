@@ -2,7 +2,8 @@
 
 // DEC-16 (QD-1785, as §42.6 and CO-96 changed it): a run's strength is fixed when it starts, and its own record says
 // which it is. A model's new measurement is for the runs that start after it. The records of earlier releases, whose
-// runs did change strength, still reopen in the harness they name.
+// runs did change strength, still reopen in the harness they name. Each run goes on in its own folder, with the files it
+// had when the laptop stopped (§7.5, §24.7).
 package sidecare2e
 
 import (
@@ -13,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +36,8 @@ const (
 	userDec16BeforeStop = "before the laptop stops"
 	userDec16AfterStart = "after the laptop's runs reopened"
 	userDec16Effect     = "a question in a run's record"
+	// The file each run's folder holds as the laptop stops.
+	userDec16File = "chairs.txt"
 )
 
 // The members a model_change has of the run's strength, by the release that wrote it. A current one names it in
@@ -65,6 +70,8 @@ type userDec16Run struct {
 	agent    sidecar.HarnessAgent
 	agentId  sidecar.Id
 	runId    sidecar.Id
+	// its private folder on the laptop
+	folder string
 	// what the model last read, and what it answered
 	last      *sidecar.InferRequest
 	answer    string
@@ -169,10 +176,12 @@ func TestE2eUserDec16(t *testing.T) {
 		}
 		schedule.at(ctx, t, dana.World, userDec16BeforeStop, self.reread(stopped))
 
+		self.keepFiles(t)
 		self.restart(ctx, t)
 		checkUserBot7Catalog(ctx, t, dana, listed)
 		moved.strength = sidecar.HarnessStrengthStrong
 		self.reopened(ctx, t)
+		self.checkFiles(t)
 		self.ask(ctx, t, weekly, "Who counted the chairs?", userDec16Continues(weekly, checkUserBot8Weak))
 		self.ask(ctx, t, first, "Who wrote the first list?", userDec16Continues(first, checkUserBot8Strong))
 		self.ask(ctx, t, stopped, "Who has the stopped list?", userDec16Continues(stopped, checkUserBot8Weak))
@@ -199,8 +208,8 @@ func TestE2eUserDec16(t *testing.T) {
 // Opens a run in the app and asks it a first question, which its model reads in a harness of strength.
 func (self *userDec16) open(ctx context.Context, t testing.TB, name, model string, strength sidecar.HarnessStrength) *userDec16Run {
 	t.Helper()
-	agent, _ := self.userBot7Dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff})
-	run := &userDec16Run{name: name, model: model, strength: strength, agent: agent, agentId: agent.Id(), runId: agent.Run().Id()}
+	agent, folder := self.userBot7Dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff})
+	run := &userDec16Run{name: name, model: model, strength: strength, agent: agent, agentId: agent.Id(), runId: agent.Run().Id(), folder: folder}
 	self.runs = append(self.runs, run)
 	check := checkUserBot8Weak
 	if strength == sidecar.HarnessStrengthStrong {
@@ -308,6 +317,9 @@ func (self *userDec16) askMoved(ctx context.Context, t testing.TB, run, strong *
 		}
 		if failed {
 			t.Errorf("%s failed in the run that has both harnesses' tools: %s", id, event.Field("result"))
+		}
+		if id == "strong-tool" && !strings.Contains(string(event.Field("result")), userDec16File) {
+			t.Errorf("the run lists its folder after the restart without the file it had: %s", event.Field("result"))
 		}
 		answered = append(answered, id)
 	}
@@ -524,6 +536,32 @@ func (self *userDec16) move(ctx context.Context, t testing.TB, run *userDec16Run
 	self.journal(ctx, t, run, entries...)
 	for _, entry := range entries {
 		run.change = append(run.change, entry.Id())
+	}
+}
+
+// What a run's file says, which stays on the laptop.
+func userDec16Chairs(run *userDec16Run) string {
+	return "Counted by " + run.name + ": four of oak, two of pine.\n"
+}
+
+// Leaves a file in each run's folder, as a run that is cut off at its work does.
+func (self *userDec16) keepFiles(t testing.TB) {
+	t.Helper()
+	for _, run := range self.runs {
+		self.closing.Plant(self.closing.currentCapture(), "a run's file", userDec16Chairs(run))
+		if err := os.WriteFile(filepath.Join(run.folder, userDec16File), []byte(userDec16Chairs(run)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Holds each run's folder to the file it had.
+func (self *userDec16) checkFiles(t testing.TB) {
+	t.Helper()
+	for _, run := range self.runs {
+		if had, err := os.ReadFile(filepath.Join(run.folder, userDec16File)); err != nil || string(had) != userDec16Chairs(run) {
+			t.Errorf("%s was taken up again without its file: %q, %v", run.name, had, err)
+		}
 	}
 }
 
