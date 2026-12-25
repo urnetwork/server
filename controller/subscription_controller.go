@@ -551,13 +551,16 @@ type CoinbaseEventDataPaymentAmount struct {
 }
 
 // coinbasePurchaseRecord is what a balance code keeps of the charge it was
-// bought with (purchase_record): what was bought and for how much. The code's
-// purchase event id is the charge's id, and the address the code is sent to is
-// its purchase email.
+// bought with (purchase_record): what was bought, the payment's local amount
+// after Coinbase's fee, which is not the price paid, and the network the
+// purchase was made for, when it names one, so a purchase whose data did not
+// land there can still be delivered. The code's purchase event id is the
+// charge's id, and the address the code is sent to is its purchase email.
 type coinbasePurchaseRecord struct {
-	Name     string `json:"name"`
-	Amount   string `json:"amount"`
-	Currency string `json:"currency"`
+	Name      string     `json:"name"`
+	Amount    string     `json:"amount"`
+	Currency  string     `json:"currency"`
+	NetworkId *server.Id `json:"network_id,omitempty"`
 }
 
 type CoinbaseWebhookResult struct {
@@ -605,9 +608,10 @@ func CoinbaseWebhook(
 			}
 
 			purchaseRecordJsonBytes, err := json.Marshal(&coinbasePurchaseRecord{
-				Name:     skuName,
-				Amount:   paymentAmount.Amount,
-				Currency: paymentAmount.Currency,
+				Name:      skuName,
+				Amount:    paymentAmount.Amount,
+				Currency:  paymentAmount.Currency,
+				NetworkId: redeemNetworkId,
 			})
 			if err != nil {
 				return nil, err
