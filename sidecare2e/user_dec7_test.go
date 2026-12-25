@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -354,10 +355,12 @@ func TestE2eUserDec7(t *testing.T) {
 			t.Errorf("the signed list does not name the company the notice calls %s: %+v, %v", dec7ModelReads, line, err)
 		}
 		refuse("with the second version shown and not accepted")
+		// evs takes her yes to the second version and the phone hears nothing of it: she is not asked again
+		accepted := qualification.disturb(t, world, userLostPush(1))
 		cleo.acknowledge(t, ctx, second.summary)
+		accepted()
 		cleo.requireUserDec7Notice(t, second, 2, true)
 		messages = append(messages, cleo.awaitUserDec7(ctx, t, cleo.userDec7Compose(ctx, t, userHelpEntry, dec7Second, nil), dec7Second, 2))
-		qualification.checkpoint(t, world)
 
 		// 2. Her phone's own logs, as the app zips them for the feedback form. No composer takes them, under any name.
 		useUserDec7LogFolder(t, closing.logDir)
@@ -488,6 +491,10 @@ func TestE2eUserDec7(t *testing.T) {
 		if count, _ := userDec7Texts(t, userDec7Record(ctx, t, cleo.phoneRecord, cleo.vault)); count != liveCount {
 			t.Fatalf("a refused erasure left %d of %d entries", count, liveCount)
 		}
+		// the first piece of the erasure is done and the phone hears nothing of it: the erasure goes on to its end
+		erased := qualification.disturb(t, world, sidecart3.T3ApiFault{
+			Service: WorldBlockEvs, Method: http.MethodPost, PathPrefix: "/evs/v1/repos/" + sidecar.EvsKeyId(cleo.vault) + "/slots/delete", Count: 1,
+		})
 		erasure := userDec7Erasure(t, func() (string, error) { return support.EraseRecord(userHelpEntry) })
 		if erasure.EntryCount != liveCount || erasure.LogId != cleo.vault || !erasure.TeamKeepsRow || erasure.UnreadCount != 0 {
 			t.Fatalf("the erasure of %d entries answered %+v", liveCount, erasure)
@@ -496,6 +503,7 @@ func TestE2eUserDec7(t *testing.T) {
 			erasure = userDec7Erasure(t, func() (string, error) { return support.EraseRecordProgress(erasure.ErasureId.String()) })
 			return erasure.State == sidecar.SupportEraseStateDone
 		})
+		erased()
 		if erasure.ErasedCount != erasure.EntryCount || !erasure.TeamKeepsRow || erasure.Error != "" {
 			t.Errorf("the finished erasure says %+v", erasure)
 		}
@@ -506,7 +514,6 @@ func TestE2eUserDec7(t *testing.T) {
 				t.Errorf("after the erasure her %s still reads %d entries, with %q", name, count, texts)
 			}
 		}
-		qualification.checkpoint(t, world)
 
 		// The Team's rows stand as they were. Cleo cannot erase one, and Ana, who administers the Team, can.
 		kept := ingest()

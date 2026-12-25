@@ -70,7 +70,7 @@ type merge5Contract struct {
 
 // See the file's comment.
 func TestE2eUserMerge5(t *testing.T) {
-	qualification := qualifyUserReview(t, "MERGE-5", 3)
+	qualification := qualifyUserReview(t, "MERGE-5", 2)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MERGE-5", nil)
 	closing.leaveOut("the case counts each session and origin row in the step that moves it, and sends no file", sidecartest.CaseCheckOnce)
@@ -112,10 +112,11 @@ func TestE2eUserMerge5(t *testing.T) {
 		if _, refusal := network.apiKeyClient(ctx, t, apiKey, "one too many", false); refusal != "session_limit_reached" {
 			t.Errorf("a fourth session under a cap of three was answered %q", refusal)
 		}
-		qualification.checkpoint(t, world)
 		// the sensor's job is done, and its process has ended
 		sensorSidecar.Close()
-		network.remove(ctx, t, sensor)
+		network.removeLosing(ctx, t, sensor, func() func() {
+			return qualification.disturb(t, world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/remove-client", Count: 1})
+		})
 		network.requireSessions(ctx, t, "with the auth key's client removed", 1, 1, 0)
 		// and its place among the network's connected sidecars at once, not once its connection's entry lapses
 		if connected, err := worldSidecarConnectedCount(ctx, network.networkId); err != nil || connected != 0 {
@@ -163,7 +164,6 @@ func TestE2eUserMerge5(t *testing.T) {
 			t.Errorf("a second no-egress client past sidecar_clients 1 was answered %v", err)
 		}
 		network.requireSessions(ctx, t, "after the refused client", 1, 1, 1)
-		qualification.checkpoint(t, world)
 
 		// one of two early closes passes its deadline
 		peer, refusal := network.apiKeyClient(ctx, t, apiKey, "peer", true)
@@ -179,6 +179,9 @@ func TestE2eUserMerge5(t *testing.T) {
 		for _, contract := range []*merge5Contract{due, early} {
 			if network.hasOrigin(ctx, contract) {
 				t.Errorf("the open contract %s has an origin row", contract.name)
+			}
+			if contract == due {
+				network.closeLosing(ctx, t, qualification, contract)
 			}
 			network.closeContract(ctx, t, contract)
 			if err := controlPlaneAwait(ctx, 30*time.Second, 100*time.Millisecond, func() (bool, error) {
@@ -210,7 +213,6 @@ func TestE2eUserMerge5(t *testing.T) {
 			}
 		}
 		network.requireSessions(ctx, t, "at the end", 1, 2, 2)
-		qualification.checkpoint(t, world)
 
 		qualification.finish(t)
 		closing.finish(ctx, t)
@@ -424,6 +426,13 @@ func (self *merge5Network) apiKeyClient(ctx context.Context, t testing.TB, apiKe
 // Cleo removes client from the devices her app lists.
 func (self *merge5Network) remove(ctx context.Context, t testing.TB, client *merge5Client) {
 	t.Helper()
+	self.removeLosing(ctx, t, client, nil)
+}
+
+// remove at a point of the case, whose fault loses puts on the removal: where api's answer to it is lost, Cleo's app says
+// that it failed and lists the client still. She taps again, and the client, which the first tap ended, leaves the list.
+func (self *merge5Network) removeLosing(ctx context.Context, t testing.TB, client *merge5Client, loses func() (over func())) {
+	t.Helper()
 	clientId, err := sdk.ParseId(client.clientId.String())
 	if err != nil {
 		t.Fatal(err)
@@ -434,7 +443,8 @@ func (self *merge5Network) remove(ctx context.Context, t testing.TB, client *mer
 		t.Helper()
 		if err := controlPlaneAwait(ctx, merge5ScreenTimeout, 20*time.Millisecond, func() (bool, error) {
 			snapshot := devices.GetSnapshot()
-			if snapshot.ErrorId != sdk.ManageDevicesErrorNone {
+			// the screen says what the last try came to until this one ends
+			if snapshot.ErrorId != sdk.ManageDevicesErrorNone && snapshot.RemovingClientId == nil {
 				return false, fmt.Errorf("the screen says %q", snapshot.ErrorId)
 			}
 			found := false
@@ -448,6 +458,24 @@ func (self *merge5Network) remove(ctx context.Context, t testing.TB, client *mer
 	}
 	devices.Start()
 	await("Cleo's devices do not list the client", true)
+	if loses != nil {
+		over := loses()
+		devices.RemoveDevice(clientId)
+		if err := controlPlaneAwait(ctx, merge5ScreenTimeout, 20*time.Millisecond, func() (bool, error) {
+			return devices.GetSnapshot().RemovingClientId == nil, nil
+		}); err != nil {
+			t.Fatalf("Cleo's removal of a client never ended: %v", err)
+		}
+		over()
+		if devices.GetSnapshot().ErrorId == sdk.ManageDevicesErrorNone {
+			await("Cleo's devices still list the client she removed", false)
+			return
+		}
+		snapshot := devices.GetSnapshot()
+		if snapshot.ErrorId != sdk.ManageDevicesErrorRemoveFailed || model.GetNetworkClient(ctx, client.clientId) != nil {
+			t.Fatalf("Cleo's removal, whose answer was lost, says %q", snapshot.ErrorId)
+		}
+	}
 	devices.RemoveDevice(clientId)
 	await("Cleo's devices still list the client she removed", false)
 	if model.GetNetworkClient(ctx, client.clientId) != nil {
@@ -458,17 +486,10 @@ func (self *merge5Network) remove(ctx context.Context, t testing.TB, client *mer
 // Sends one control message as client, and answers its frames.
 func (self *merge5Network) control(ctx context.Context, t testing.TB, client *merge5Client, message proto.Message) []*connectprotocol.Frame {
 	t.Helper()
-	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pack, err := proto.Marshal(&connectprotocol.Pack{Frames: []*connectprotocol.Frame{frame}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var result controller.ConnectControlResult
-	site1LoginCall(t, ctx, self.world.T3().Api(), http.MethodPost, "/connect/control", client.bearer,
-		&controller.ConnectControlArgs{Pack: base64.StdEncoding.EncodeToString(pack)}, &result)
+	if status, err := self.send(ctx, t, client, message, &result); err != nil || status != http.StatusOK {
+		t.Fatalf("POST /connect/control returned status %d: %v", status, err)
+	}
 	if result.Error != nil {
 		t.Fatalf("the client's %T was refused: %+v", message, result.Error)
 	}
@@ -526,6 +547,43 @@ func (self *merge5Network) closeContract(ctx context.Context, t testing.TB, cont
 	t.Helper()
 	for _, client := range []*merge5Client{contract.from, contract.to} {
 		self.control(ctx, t, client, &connectprotocol.CloseContract{ContractId: contract.contractId.Bytes(), AckedByteCount: merge5ContractBytes})
+	}
+}
+
+// Sends one message of client to the platform, and reads the answer into result unless that is nil.
+func (self *merge5Network) send(ctx context.Context, t testing.TB, client *merge5Client, message proto.Message, result *controller.ConnectControlResult) (int, error) {
+	t.Helper()
+	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := proto.Marshal(&connectprotocol.Pack{Frames: []*connectprotocol.Frame{frame}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/connect/control", client.bearer,
+		&controller.ConnectControlArgs{Pack: base64.StdEncoding.EncodeToString(pack)})
+	if err != nil || result == nil {
+		return status, err
+	}
+	return status, json.Unmarshal(body, result)
+}
+
+// The next point of the case, the first end's report that the contract closed. Where a chaos run loses the answer to it,
+// that end reports the same close again with closeContract, and the contract settles by the two reports of one close.
+func (self *merge5Network) closeLosing(ctx context.Context, t testing.TB, qualification *userReviewQualification, contract *merge5Contract) {
+	t.Helper()
+	if !qualification.falls() {
+		return
+	}
+	over := qualification.put(t, self.world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/connect/control", Count: 1})
+	status, err := self.send(ctx, t, contract.from, &connectprotocol.CloseContract{ContractId: contract.contractId.Bytes(), AckedByteCount: merge5ContractBytes}, nil)
+	over()
+	if err == nil {
+		t.Fatalf("the lost answer to the close of %s arrived: HTTP %d", contract.name, status)
+	}
+	if self.hasOrigin(ctx, contract) || self.settled(ctx, contract) {
+		t.Fatalf("one end's report alone settled %s", contract.name)
 	}
 }
 

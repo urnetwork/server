@@ -124,9 +124,16 @@ func TestResidentRecordAbsent(t *testing.T) {
 		if ResidentRecordAbsent(ctx, clientId) {
 			t.Fatal("a record that is there reads as absent")
 		}
+		// the look leaves the record as it was, whoever holds it: it renews nothing
+		expireTimeMillis := Testing_ResidentRecordExpireTimeMillis(ctx, clientId)
+		ResidentRecordAbsent(ctx, clientId)
+		if after := Testing_ResidentRecordExpireTimeMillis(ctx, clientId); after != expireTimeMillis {
+			t.Fatalf("a look moved the record's expiry from %d to %d", expireTimeMillis, after)
+		}
+		// a read that ended with its caller raises, as every read here does, and connect takes it for no answer
 		endedCtx, end := context.WithCancel(ctx)
 		end()
-		if ResidentRecordAbsent(endedCtx, server.NewId()) {
+		if server.HandleErrorWithReturn(func() bool { return ResidentRecordAbsent(endedCtx, server.NewId()) }) {
 			t.Fatal("a read without an answer reads as absent")
 		}
 	})

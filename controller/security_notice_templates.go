@@ -866,7 +866,8 @@ func securityNetworkAuthorityAction(action string) string {
 	case model.SecurityNetworkAuthorityIdp:
 		return "A sign-in provider was added"
 	case model.SecurityNetworkAuthorityIdpRemoved:
-		return "A sign-in provider was removed. People who signed in through it now use the network's next provider, or their own account if there is none"
+		return "A sign-in provider was removed. People who signed in through it now use the network's next provider, or their own account if there is none. " +
+			"If that provider had ended somebody's access, remove them: the network's admin events name whose access stays open without it"
 	case model.SecurityNetworkAuthorityDomain:
 		return "A domain was added for verification"
 	case model.SecurityNetworkAuthorityDomainVerified:

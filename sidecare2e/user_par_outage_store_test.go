@@ -299,8 +299,8 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		agent.settled(t, from)
 		runId := agent.Run().Id()
 		// a phone that first asked the NAS for its store's size while it was off keeps the run's texts until it asks again,
-		// and with chaos the NAS may have been off once more just now
-		store.found(ctx, t, core)
+		// and with chaos the NAS may have been off once more just now, for the tablet that reads the signed run too
+		store.found(ctx, t, core, store.tablet)
 		userBot4PublishHistory(ctx, t, core, phone.writer)
 		record := desk.recorded(ctx, t, runId, phone.record(ctx, t, runId, modelName))
 		record.checkCalls(t, "plan", "cached", "move", "moved", "again")

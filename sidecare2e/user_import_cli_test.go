@@ -385,6 +385,7 @@ func TestE2eUserImp19Terminal(t *testing.T) {
 
 		// the console's own list: move, read one card as text, and back to the prompt
 		agent := desk.desk.newAgent(ctx, "build-helper", "read")
+		desk.statements = append(desk.statements, "repo_create(agents) by "+userToolLaptop, "repo_create(agent) by "+userToolLaptop)
 		console := openUserImportTerminal(ctx, t, desk.desk.cli.withKeys(), "harness", "--agent="+agent.Name())
 		console.expect(agent.Name())
 		console.expect("> ")

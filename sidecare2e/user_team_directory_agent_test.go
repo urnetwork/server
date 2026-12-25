@@ -99,19 +99,20 @@ func TestE2eUserTeam6AgentAsks(t *testing.T) {
 		agents := &userTeam6Agents{closing: closing, world: world}
 		defer agents.open(ctx, t, space)()
 		agents.openWorker(ctx, t)
-		qualification.checkpoint(t, world, WorldBlockEvs)
 
 		session, runs, runId, closeMcp := userCalendarMcp(ctx, t, agents.ben.device)
 		defer closeMcp()
+		// api's answer to the grant Ana signs on her phone is lost: the phone posts it again, and the agent is let in once
+		granting := qualification.disturb(t, world, userLostStatement(agents.anaPhone.app.Core().Identity().ClientId))
 		agents.askToRead(ctx, t, session)
+		granting()
+		userPostAgain(ctx, t, agents.anaPhone.app.Core())
 		agents.askToDial(ctx, t, session)
 		if run, err := runs.Get(runId); err != nil || run == nil || run.Tainted {
 			t.Fatalf("reading stubs and filing requests tainted Ben's run: %+v, %v", run, err)
 		}
 		agents.askTainted(ctx, t, session, runs, runId)
-		qualification.checkpoint(t, world, WorldBlockEvs)
-
-		agents.takeNameBack(ctx, t, session)
+		agents.takeNameBack(ctx, t, session, qualification)
 		agents.forge(ctx, t)
 
 		closing.finish(ctx, t)
@@ -665,7 +666,7 @@ func (self *userTeam6Agents) announcedRepo(ctx context.Context, t testing.TB, se
 
 // Ana names her repo on her phone and takes the name back. The team's directory keeps the id alone, and no version of
 // the name's file opens for Ben any more.
-func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
+func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, qualification *userTeamQualification) {
 	t.Helper()
 	directory, repoId := self.anaPhone.app.GetDirectory(), userTeam6SdkId(t, self.repo.RepoId())
 	named := func(stub *sidecar.DirectoryStub) bool {
@@ -710,6 +711,8 @@ func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, ses
 		t.Fatalf("Ben's laptop does not find the name it was shown: %v, %v", versions, err)
 	}
 	answer := make(chan *sdk.SidecarResult, 1)
+	// evs's answer to the withdrawal is lost: her phone pushes the same one again and says hidden once evs has it
+	withdrawing := qualification.disturb(t, self.world, userLostPushBy(self.anaPhone.app.Core().Identity().ClientId, self.team.DirectoryId()))
 	s12SdkResult(ctx, t, "take the repo's name back", func(callback sdk.SidecarResultCallback) {
 		directory.RevokeRepo(repoId, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 			answer <- result
@@ -719,6 +722,7 @@ func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, ses
 	if result := <-answer; result.Value != sdk.SidecarDirectoryRevokeHidden {
 		t.Fatalf("Ana's phone says %+v of a name that is hidden and not yet erased", result)
 	}
+	withdrawing()
 	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, "the name to leave the agent's listing", func(wait context.Context) (bool, error) {
 		return self.announcedRepo(wait, t, session) == nil, nil
 	})

@@ -312,7 +312,7 @@ func checkUserReviewSettings(t testing.TB, ctx context.Context, desk *userReview
 
 // One finished run of that agent: the worker is offered its mentor as a
 // tool and never its reviewer, which checks the work once at the end.
-func checkUserReviewTools(t testing.TB, ctx context.Context, stack *userBot7Stack, desk *userReviewTerminal, name string) {
+func checkUserReviewTools(t testing.TB, ctx context.Context, stack *userBot7Stack, desk *userReviewTerminal, name string, qualification *userReviewQualification) {
 	t.Helper()
 	// the app shows the turns of the agents opened in it
 	agent := desk.open(t, name, irevWorker)
@@ -322,6 +322,13 @@ func checkUserReviewTools(t testing.TB, ctx context.Context, stack *userBot7Stac
 			t.Errorf("close %s: %v", name, err)
 		}
 	}()
+	// what its reviewer said of the first ask is lost, and its mentor does not judge in its place
+	qualification.losesVerdict(t, stack.model, userReviewSays(irevJudge, irevPass), 0, []*computetest.ScriptedTurn{userReviewSays(irevWorker, "total 42")}, func() *userReviewTurn {
+		if err := desk.view.Prompt(id, irevGoal); err != nil {
+			t.Fatal(err)
+		}
+		return desk.turn(t, ctx, agent)
+	})
 	turns := []*computetest.ScriptedTurn{
 		{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevGoal}, Text: []string{"total 42"}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}},
 		{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}},

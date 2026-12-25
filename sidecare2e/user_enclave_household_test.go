@@ -102,6 +102,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Helper()
 			return fmt.Sprintf("Cross with run %x ", phone.run(t, agentId).Id().Bytes())
 		}
+		// how many programs were started with a command, bash's own check of its syntax among them
 		ran := func(command string) int {
 			count := 0
 			for _, run := range room.system.started() {
@@ -204,6 +205,43 @@ func TestE2eUserEnc3(t *testing.T) {
 		turn = phone.awaitLongTurn(ctx, t, mixer, userEncAnswerTimeout)
 		if hour := readUserEncShell(t, turn, "hour"); hour.Stdout != "ten-of-the-clock\n" || turn.answer != wrote {
 			t.Errorf("the approved command answered %+v, and then %q", hour, turn.answer)
+		}
+
+		// So does one that works beside its run: her yes comes before it is a job (section 34.6), so it counts, and the
+		// agent hears what the command gave. The command waits for the test's bell, so the agent has ended its turn.
+		const beside, listening, heard = "Read my week, then listen for the bell there while I sew.", "I am listening.", "The bell rang."
+		const command, rang = "echo by-the-bell >>post; until [ -e bell ]; do sleep 0.2; done; echo rang-at-noon", "rang-at-noon"
+		listener := phone.launch(ctx, t, "listener")
+		think(userToolPlanned(t,
+			parDeskCalls(&computetest.ScriptedMatch{UserText: beside}, parDeskCall(t, "sewing", sidecar.CalendarToolList, week)),
+			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "sewing"}, parDeskCall(t, "bell", "bash", map[string]any{"command": command, "background": true})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "bell"}, listening),
+			parDeskText(&computetest.ScriptedMatch{UserText: "Job result\n"}, heard),
+		)...)
+		phone.tell(t, listener, beside)
+		card = world.awaitAsked(ctx, t, userEncSendCard, crosses(listener))
+		if ran(rang) != 0 {
+			t.Error("the private run's background command did not wait")
+		}
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
+		turn = phone.awaitLongTurn(ctx, t, listener, userEncAnswerTimeout)
+		if bell := turn.call(t, "bell"); bell.failed || !strings.Contains(bell.text, `"status":"running"`) || turn.answer != listening {
+			t.Fatalf("the approved background command answered %s, and then %q", bell.text, turn.answer)
+		}
+		var posts []string
+		awaitPassiveVaultT3(t, ctx, "the background command to start", func(context.Context) (bool, error) {
+			posts = slices.DeleteFunc(room.holding(t, "by-the-bell"), func(name string) bool { return filepath.Base(name) != "post" })
+			return len(posts) == 1, nil
+		})
+		if err := os.WriteFile(filepath.Join(filepath.Dir(room.path(posts[0])), "bell"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		turn = phone.awaitLongTurn(ctx, t, listener, userEncAnswerTimeout)
+		if post, err := os.ReadFile(room.path(posts[0])); err != nil || string(post) != "by-the-bell\n" {
+			t.Errorf("the background command, which Dana agreed to once, left %q: %v", post, err)
+		}
+		if result := phone.promptOf("Job result\n"); !strings.Contains(result, rang) || !strings.Contains(result, `\"exit_code\":0`) || turn.answer != heard {
+			t.Errorf("the agent heard of its background command %q, and said %q", result, turn.answer)
 		}
 
 		// Nothing of hers is in the container: not in its files, nor in what its programs are given.

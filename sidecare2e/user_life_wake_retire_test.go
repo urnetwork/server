@@ -253,6 +253,17 @@ func (self userLifeRevokePlanCallback) Result(plan *sdk.SidecarRevokePlan, err e
 
 func userLifeRevokePhone(ctx context.Context, t testing.TB, app *sdk.Sidecar, lostSidecarId sidecar.Id) uint64 {
 	t.Helper()
+	result := askUserLifeRevocation(ctx, t, app, lostSidecarId)
+	position, err := strconv.ParseUint(result.Value, 10, 64)
+	if err != nil || position == 0 {
+		t.Fatalf("the SDK did not return the committed revocation position: %v", err)
+	}
+	return position
+}
+
+// userLifeRevokePhone's act with what the app says of it once it is decided.
+func askUserLifeRevocation(ctx context.Context, t testing.TB, app *sdk.Sidecar, lostSidecarId sidecar.Id) *sdk.SidecarResult {
+	t.Helper()
 	id, err := sdk.IdFromBytes(lostSidecarId.Bytes())
 	if err != nil {
 		t.Fatal(err)
@@ -293,14 +304,10 @@ func userLifeRevokePhone(ctx context.Context, t testing.TB, app *sdk.Sidecar, lo
 		if answer.err != nil || answer.result == nil || !answer.result.Ok {
 			t.Fatalf("the SDK did not sign and commit the displayed revocation: %+v, %v", answer.result, answer.err)
 		}
-		position, err := strconv.ParseUint(answer.result.Value, 10, 64)
-		if err != nil || position == 0 {
-			t.Fatalf("the SDK did not return the committed revocation position: %v", err)
-		}
-		return position
+		return answer.result
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
-		return 0
+		return nil
 	}
 }
 
