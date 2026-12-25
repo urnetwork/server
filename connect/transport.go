@@ -1942,6 +1942,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		if authStatus == http.StatusServiceUnavailable {
 			h1Observation.result = connectH1ResultAuthDependency
 		}
+		countConnectOldToken(byJwt, authStatus)
 		rejectAuth(authStatus, authErr)
 		return
 	}
@@ -2000,9 +2001,11 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 			h1Observation.result = connectH1ResultAuthDependency
 		}
+		countConnectOldToken(byJwt, status)
 		rejectAuth(status, leaseErr)
 		return
 	}
+	countConnectOldToken(byJwt, 0)
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
@@ -3126,6 +3129,14 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			return responseErr
 		},
 	)
+	switch {
+	case lease != nil:
+		countConnectOldToken(byJwt, 0)
+	case refusalErr != nil:
+		countConnectOldToken(byJwt, http.StatusUnauthorized)
+	default:
+		countConnectOldToken(byJwt, http.StatusServiceUnavailable)
+	}
 	if err != nil {
 		// a refusal past the auth deadline is a deadline, as on h1
 		if refusalErr != nil && authCtx.Err() == nil {

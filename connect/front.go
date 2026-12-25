@@ -207,6 +207,7 @@ func (self *frontRequestIdentifier) identify(r *http.Request, upstream nginx.Nam
 	if err != nil {
 		return nginx.LimitIdentity{}, false
 	}
+	session.CountOldToken(byJwt, session.OldTokenPlaceFront, session.OldTokenUnchecked)
 	if byJwt.ClientId != nil {
 		identity := nginx.LimitIdentity{
 			Id: *byJwt.ClientId,

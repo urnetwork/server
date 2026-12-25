@@ -298,23 +298,31 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 				if err != nil {
 					return false, err
 				}
+				// a reply before the client check, or a panic in it, leaves the
+				// token unchecked
+				oldOutcome := OldTokenUnchecked
+				defer func() { CountOldToken(byJwt, OldTokenPlaceApi, oldOutcome) }()
 				stateCtx := WithStateQuerySource(ctx, sessionStateQuerySource(req))
 				if answer != nil && byJwt.ClientId != nil {
 					// the checks ValidateByJwtState makes before its query,
 					// then the answer, then only the query
 					markerUnchecked, err := validateByJwtStateBeforeQuery(stateCtx, byJwt, false)
 					if err != nil {
+						oldOutcome = oldTokenOutcome(err)
 						return false, err
 					}
 					if answer(stateCtx, *byJwt.ClientId) {
 						return true, nil
 					}
 					if err := validateByJwtStateAfterBeforeQuery(stateCtx, byJwt, markerUnchecked); err != nil {
+						oldOutcome = oldTokenOutcome(err)
 						return false, err
 					}
 				} else if err := ValidateByJwtState(stateCtx, byJwt, false); err != nil {
+					oldOutcome = oldTokenOutcome(err)
 					return false, err
 				}
+				oldOutcome = OldTokenAccepted
 				if glog.V(2) {
 					// the network by id only, as above
 					glog.Infof("[session]authed as %s (%s)\n", byJwt.UserId, byJwt.NetworkId)
