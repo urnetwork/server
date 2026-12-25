@@ -1,3 +1,5 @@
+// compute payout record's tests, over compute_payout in memory.
+
 package main
 
 import (
@@ -22,10 +24,12 @@ type payoutRecordTestStore struct {
 	statements []string
 }
 
+// A read on the store itself.
 func (self *payoutRecordTestStore) Db(_ context.Context, read func(operator.DbConn) error, _ ...operator.DbOption) error {
 	return read(self)
 }
 
+// A write with no rollback: a test that fails a statement reads what was sent.
 func (self *payoutRecordTestStore) Tx(_ context.Context, write func(operator.DbTx) error, _ ...operator.DbOption) error {
 	return write(&payoutRecordTestTx{store: self})
 }
@@ -40,6 +44,7 @@ func (self *payoutRecordTestStore) byId(id any) *model.ComputePayment {
 	return nil
 }
 
+// The rows of the model's reads, by the statement's words.
 func (self *payoutRecordTestStore) Query(_ context.Context, sql string, args ...any) (operator.DbRows, error) {
 	sql = strings.Join(strings.Fields(sql), " ")
 	self.statements = append(self.statements, sql)
@@ -78,6 +83,7 @@ type payoutRecordTestTx struct {
 	store *payoutRecordTestStore
 }
 
+// The insert and the credit, as the table answers them.
 func (self *payoutRecordTestTx) Exec(_ context.Context, sql string, args ...any) (operator.DbResult, error) {
 	sql = strings.Join(strings.Fields(sql), " ")
 	self.store.statements = append(self.store.statements, sql)
@@ -106,6 +112,7 @@ func (self *payoutRecordTestTx) Exec(_ context.Context, sql string, args ...any)
 	return operator.DbResult{}, errors.New("unexpected statement")
 }
 
+// The rows of the model's reads, by the statement's words.
 func (self *payoutRecordTestTx) Query(ctx context.Context, sql string, args ...any) (operator.DbRows, error) {
 	return self.store.Query(ctx, sql, args...)
 }
@@ -147,6 +154,7 @@ type payoutRecordTestWorld struct {
 	opened int
 }
 
+// An empty table, the tests' config and a clock that stands.
 func newPayoutRecordTestWorld(t *testing.T) *payoutRecordTestWorld {
 	return &payoutRecordTestWorld{
 		store:  &payoutRecordTestStore{},

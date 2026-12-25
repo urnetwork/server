@@ -58,6 +58,7 @@ func defaultNetworkCheckLogsSettings() *networkCheckLogsSettings {
 	}
 }
 
+// The deps of a run against the env WARP_ENV names, which must be env, and what closes them.
 func openNetworkCheckLogsDeps(ctx context.Context, env string) (*sidecarrestore.CheckLogsDeps, func(), error) {
 	processEnv, err := sidecarctlProcessEnv()
 	if err != nil {

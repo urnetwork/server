@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// The command's registration.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy review-skills",
@@ -80,6 +81,7 @@ type featuredReviewItem struct {
 	Reason         string   `json:"reason,omitempty"`
 }
 
+// Reads the daily scan reports on standard input and prints what a maintainer has to review.
 func runComputePolicyReviewSkills(args []string, out io.Writer) error {
 	if len(args) != 0 {
 		return sidecarctlUsageErrorf("review-skills reads the public scan bundle on standard input")
@@ -140,6 +142,7 @@ func reviewFeaturedSkills(input io.Reader, out io.Writer, pins []sidecar.Program
 	return json.NewEncoder(out).Encode(queue)
 }
 
+// Whether value is a lowercase hex digest of size bytes and not all zeros.
 func featuredEvidenceDigest(value string, size int) bool {
 	data, err := hex.DecodeString(value)
 	return err == nil && len(data) == size && hex.EncodeToString(data) == value && strings.Trim(value, "0") != ""

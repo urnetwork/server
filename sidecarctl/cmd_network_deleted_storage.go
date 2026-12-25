@@ -78,6 +78,7 @@ func defaultNetworkDeletedStorageSettings() *networkDeletedStorageSettings {
 	}
 }
 
+// The deps of a run against the env WARP_ENV names, which must be env, and what closes them.
 func openNetworkDeletedStorageDeps(ctx context.Context, env string) (*sidecarrestore.DeletedNetworkStorageDeps, func(), error) {
 	processEnv, err := sidecarctlProcessEnv()
 	if err != nil {

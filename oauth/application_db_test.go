@@ -295,7 +295,7 @@ func TestRevokeApplicationNamesWhatRemains(t *testing.T) {
 		client := createTestClient(t, ctx, ApplicationTypeWeb, []string{testRedirectUri})
 		user := testAuthorizingUser(t, ctx)
 		request := testAuthorizationRequest(client, []string{ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
-		request.Resource = "https://mcp.example.ur.network"
+		request.Resource = "https://mcp.example.user.example"
 		code, err := Authorize(ctx, request, user)
 		connect.AssertEqual(t, err, nil)
 		_, err = ExchangeCode(ctx, testExchangeArgs(client, request, code))
@@ -307,7 +307,7 @@ func TestRevokeApplicationNamesWhatRemains(t *testing.T) {
 			t.Fatalf("the answer names %+v", result.Remains)
 		}
 		connect.AssertEqual(t, result.Remains.McpEnclave, true)
-		connect.AssertEqual(t, result.Remains.Resources[0].Resource, "https://mcp.example.ur.network")
+		connect.AssertEqual(t, result.Remains.Resources[0].Resource, "https://mcp.example.user.example")
 		left := time.Until(result.Remains.Resources[0].UntilTime)
 		connect.AssertEqual(t, 50*time.Minute < left && left <= time.Hour, true)
 	})

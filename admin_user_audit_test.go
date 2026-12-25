@@ -90,7 +90,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"NetworkRefreshToken": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id; a token minted before its network converted into a team reaches here adopted as the first Owner's membership (session's convertedOwnerMemberSql), so it takes the member branch and is re-minted naming the member"},
 	},
 	"controller/config_log_controller.go": {
-		"configGenesisOwner": {count: 2, class: adminUserIdMember, why: "base 1's owner: a team's live Owner membership, never its owner of record, else the personal network's owner"},
+		"configOwnerMember": {count: 2, class: adminUserIdMember, why: "the owner a genesis names, base 1's and a moved log's, and who may give a move up: a team's live Owner membership, never its owner of record, else the personal network's owner"},
 	},
 	"controller/email_unsubscribe.go": {
 		"emailUnsubscribePost": {count: 1, class: adminUserIdOwner, why: "unsubscribe uses the account's current mail address and schedules the account's product update sync"},
@@ -178,7 +178,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"lockRemoveClientSignedNetworkInTx": {count: 1, class: adminUserIdMember, why: "a signed client removal's caller: a personal network's owner acts as its Owner, and a team answers no owner, its caller's role read from network_member"},
 	},
 	"model/network_domain_model.go": {
-		"domainOwnerInTx": {count: 1, class: adminUserIdMember, why: "only a personal network accepts its owner of record, a team requires a current Owner membership"},
+		"personalNetworkOwnerInTx": {count: 1, class: adminUserIdMember, why: "only a personal network accepts its owner of record. A team answers no owner here, and its domains and mail routes ask its live membership's role beside it"},
 	},
 	"model/network_grant_target_model.go": {
 		"LiveNetworkRefusal": {count: 1, class: adminUserIdNetwork, why: "a rejected user id can suggest the network it owns, never one it joined as a member"},
@@ -222,8 +222,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"planNetworkSignOutInTx": {count: 3, class: adminUserIdOwner, why: "the account's sign-out of every session"},
 	},
 	"model/network_team_model.go": {
-		"networkTeams.convert":      {count: 2, class: adminUserIdOwner, why: "the conversion's read of the network's owner under its lock and its one move of admin_user_id from that person to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
-		"networkTeams.createBeside": {count: 1, class: adminUserIdOwner, why: "a fixture's team beside a personal network, made with its synthetic owner of record (D-TEAM-2)"},
+		"networkTeams.convert":           {count: 1, class: adminUserIdOwner, why: "the conversion's read of the network's owner under its lock (D-TEAM-2; owner decision 854)"},
+		"convertNetworkToTeamWritesInTx": {count: 1, class: adminUserIdOwner, why: "the conversion's one move of admin_user_id from the network's person to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
+		"networkTeams.createBeside":      {count: 1, class: adminUserIdOwner, why: "a fixture's team beside a personal network, made with its synthetic owner of record (D-TEAM-2)"},
 	},
 	"model/network_user_model.go": {
 		"FindNetworkIdByWalletAddress": {count: 1, class: adminUserIdNetwork, why: "the network a wallet sign-in owns; no route reads it, and it finds no network converted into a team, which its first Owner no longer owns"},
@@ -280,6 +281,15 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/stripe_invoice_payment_failure_model.go": {
 		"GetAccountEmailInTx": {count: 2, class: adminUserIdOwner, why: "the account's billing mail"},
+	},
+	"model/oauth_application_model.go": {
+		"OauthApproverStandsInTx": {count: 1, class: adminUserIdMember, why: "who may have an application act for the network: a team's live membership with the permission, asked first, else the personal network's owner"},
+	},
+	"model/team_x402_model.go": {
+		"teamX402RequireTeamInTx": {count: 1, class: adminUserIdOwner, why: "an agent's network, no team yet, read under its lock before its conversion, whose first Owner the account becomes"},
+	},
+	"model/tls_charge_grant_model.go": {
+		"HoldTlsChargePayerInTx": {count: 1, class: adminUserIdMember, why: "who pays a visitor's charge: a team's live membership, asked first, else the personal network's owner"},
 	},
 	"model/test_balance_drain_model.go": {
 		"<decl>": {count: 2, class: adminUserIdOwner, why: "the account's balance"},
