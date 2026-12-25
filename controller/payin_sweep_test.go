@@ -415,7 +415,7 @@ func newPayinTestHarness(t *testing.T, payinsYaml string, withKey bool) *payinTe
 	return &payinTestHarness{
 		t: t, cfg: cfg, settings: defaultPayinSweepSettings(), store: store, ex: newFakePayinExchange(store),
 		zec: &fakePayinWallet{store: store}, xmr: &fakePayinWallet{store: store},
-		rates:        &fakePayinRates{rates: map[string]float64{model.CryptoAssetXmr: 150}},
+		rates:        &fakePayinRates{rates: map[string]float64{model.CryptoAssetXmr: 150, model.CryptoAssetBtc: 50000, model.CryptoAssetZec: 40}},
 		usdcReceiver: payinTestUsdcReceiver,
 	}
 }
@@ -754,6 +754,64 @@ func TestPayinSweepLiveMakerThenIoc(t *testing.T) {
 	final := h.state(model.PayinSweepModeLive)
 	if final.Slices[0].Stage != payinSweepSliceSold || final.ProceedsMicro != 49_750_000 || final.PendingBase8["btc"] != 0 {
 		t.Fatalf("slice %+v, proceeds %d, pending %d", final.Slices[0], final.ProceedsMicro, final.PendingBase8["btc"])
+	}
+}
+
+// The sale follows the market, not a broken book. While the bid is far below
+// the rate several sources agree on, or there is no such rate, no order goes
+// out, neither the maker nor the IOC after it, and the ledger says so once. A
+// market that fell everywhere is sold at pace.
+func TestPayinSweepSellsOnlyNearTheRate(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, shadowEnd := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	now := shadowEnd
+	step := func() *payinSweepSlice {
+		t.Helper()
+		now = now.Add(time.Minute)
+		h.run(now)
+		return h.state(model.PayinSweepModeLive).Slices[0]
+	}
+	book := func(bid string, ask string) {
+		h.ex.books["BTC-USDC"].Bid, h.ex.books["BTC-USDC"].Ask = bid, ask
+	}
+	waits := func() int {
+		return strings.Count(strings.Join(h.store.kinds(), ","), "price_waits")
+	}
+	// the batch is planned and due at once; the bid is 4% under the rate
+	book("48000", "50000.10")
+	step()
+	if slice := step(); len(h.ex.created) != 0 || slice.Stage != payinSweepSlicePlanned || slice.PriceWait == "" || waits() != 1 {
+		t.Fatalf("a thin book: %d orders, %+v, %d waits", len(h.ex.created), slice, waits())
+	}
+	book("50000", "50000.10")
+	delete(h.rates.rates, model.CryptoAssetBtc)
+	if step(); len(h.ex.created) != 0 {
+		t.Fatalf("%d orders without a rate", len(h.ex.created))
+	}
+	// near the rate the maker goes out, and does not follow the book down
+	h.rates.rates[model.CryptoAssetBtc] = 50000
+	if slice := step(); len(h.ex.created) != 1 || slice.PriceWait != "" {
+		t.Fatalf("near the rate: %d orders, %+v", len(h.ex.created), slice)
+	}
+	book("30000", "30000.10")
+	if step(); len(h.ex.edits) != 0 {
+		t.Fatalf("repriced into a broken book: %v", h.ex.edits)
+	}
+	// nor does the IOC after its timeout
+	now = now.Add(h.settings.MakerTimeout)
+	step()
+	h.ex.orders["order-1"].Status = "CANCELLED"
+	step()
+	if slice := step(); len(h.ex.cancels) != 1 || len(h.ex.created) != 1 || slice.IocAttempts != 0 {
+		t.Fatalf("an ioc into a broken book: %d orders, %+v", len(h.ex.created), slice)
+	}
+	// the other sources fell too: this is the price
+	h.rates.rates[model.CryptoAssetBtc] = 30000
+	if step(); len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" || h.ex.created[1].price != "29910" {
+		t.Fatalf("a fallen market: %+v", h.ex.created[1:])
 	}
 }
 

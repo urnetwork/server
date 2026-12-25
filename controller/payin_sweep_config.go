@@ -401,6 +401,9 @@ type payinSweepSettings struct {
 	MakerTimeout time.Duration
 	// an IOC's limit is the bid less this fraction
 	TakerTolerance float64
+	// nothing is offered while the bid is further than this fraction below the
+	// rail's rate for the coin
+	MaxRateGap float64
 	// IOCs per slice; what they leave waits for the next week
 	MaxIocAttempts int
 	// maker orders of a slice the exchange may refuse before the slice waits
@@ -436,6 +439,7 @@ func defaultPayinSweepSettings() *payinSweepSettings {
 		// half the even interval of 14 slices a week
 		MinSliceGap:     6 * time.Hour,
 		RepriceInterval: 30 * time.Second,
+		MaxRateGap:      0.03,
 		MakerTimeout:    15 * time.Minute,
 		TakerTolerance:  0.003,
 		MaxIocAttempts:  3,

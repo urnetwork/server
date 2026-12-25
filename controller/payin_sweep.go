@@ -28,7 +28,10 @@ package controller
 //     crypto/rand, rests as a post-only limit one tick inside the ask, repriced
 //     as the ask moves, and after the maker timeout at most a few IOCs at the
 //     bid less a tolerance take the rest; what they leave waits for the next
-//     week.
+//     week. There is no price floor: a falling market is sold at pace. But an
+//     order goes out only while the exchange's bid is near the rail's rate for
+//     the coin, which takes several sources that agree, so a thin or broken
+//     book waits.
 //   - The week's USDC goes out in one send keyed by the week, so an unknown
 //     outcome is looked up and never sent twice. A wallet coin's send whose
 //     outcome is unknown is looked up in the wallet's own history the same
@@ -277,7 +280,9 @@ type payinSweepSlice struct {
 	Orders      []*payinSweepOrderRecord `json:"orders,omitempty"`
 	IocAttempts int                      `json:"ioc_attempts,omitempty"`
 	// maker orders the exchange refused
-	Refusals    int       `json:"refusals,omitempty"`
+	Refusals int `json:"refusals,omitempty"`
+	// why its next order waits: the price is not one to sell at (fairBid)
+	PriceWait   string    `json:"price_wait,omitempty"`
 	SoldBase8   uint64    `json:"sold_base8,omitempty"`
 	GrossMicro  int64     `json:"gross_micro,omitempty"`
 	FeesMicro   int64     `json:"fees_micro,omitempty"`
@@ -1116,11 +1121,58 @@ func (self *payinSweepJob) advance(ctx context.Context, coin payinSweepCoin, now
 	return false, nil
 }
 
+// fairBid is whether the book is one to sell into now: its bid is at most
+// MaxRateGap below the rail's rate for what is sold. Without a rate it is not.
+// The slice says why it waits, and the ledger says so once; the next run looks
+// again.
+func (self *payinSweepJob) fairBid(ctx context.Context, slice *payinSweepSlice, book *payinSweepBook, now time.Time) bool {
+	bid, err := payinSweepPrice8(book.Bid)
+	rate := float64(0)
+	if err == nil {
+		rate, err = self.saleRate(ctx, slice)
+	}
+	wait := ""
+	if err != nil {
+		wait = err.Error()
+	} else if bidUsd, _ := new(big.Float).SetInt(bid).Float64(); bidUsd < rate*(1-self.settings.MaxRateGap)*1e8 {
+		wait = "the bid is too far below the rate"
+	}
+	if wait != "" && slice.PriceWait == "" {
+		self.event(ctx, now, "price_waits", map[string]any{"slice": slice.Id, "bid": book.Bid, "rate_usd": rate, "why": wait})
+	}
+	slice.PriceWait = wait
+	return wait == ""
+}
+
+// saleRate is the rail's rate in USD of what a slice sells: its coin, or the
+// BTC that XMR became.
+func (self *payinSweepJob) saleRate(ctx context.Context, slice *payinSweepSlice) (float64, error) {
+	coin, ok := payinSweepCoinNamed(slice.Coin)
+	if !ok || self.deps.rates == nil {
+		return 0, errors.New("no rate source")
+	}
+	asset := coin.Asset
+	if coin.Name == "xmr" {
+		asset = model.CryptoAssetBtc
+	}
+	rate, err := self.deps.rates.UsdPerUnit(ctx, asset)
+	if err != nil {
+		return 0, err
+	}
+	if !(0 < rate) || math.IsInf(rate, 0) {
+		return 0, errors.New("unusable rate")
+	}
+	return rate, nil
+}
+
 // shadowSell takes the whole slice at the bid, with no fee and no write.
 func (self *payinSweepJob) shadowSell(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	book, err := self.ex.Book(ctx, slice.Product)
 	if err != nil {
 		return err
+	}
+	if !self.fairBid(ctx, slice, book, now) {
+		return nil
 	}
 	bid, err := payinSweepPrice8(book.Bid)
 	if err != nil {
@@ -1144,6 +1196,9 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 	book, err := self.ex.Book(ctx, slice.Product)
 	if err != nil {
 		return err
+	}
+	if !self.fairBid(ctx, slice, book, now) {
+		return nil
 	}
 	price, err := payinSweepMakerPrice(book, product.PriceIncrement)
 	if err != nil {
@@ -1260,7 +1315,8 @@ func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, n
 	}
 	ours, err1 := payinSweepPrice8(record.LimitPrice)
 	ask, err2 := payinSweepPrice8(book.Ask)
-	if errors.Join(err1, err2) != nil || ask.Cmp(ours) >= 0 {
+	// a resting order does not follow a broken book down
+	if errors.Join(err1, err2) != nil || ask.Cmp(ours) >= 0 || !self.fairBid(ctx, slice, book, now) {
 		return nil
 	}
 	price, err := payinSweepMakerPrice(book, product.PriceIncrement)
@@ -1332,6 +1388,9 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 	bid, err := payinSweepPrice8(book.Bid)
 	if err != nil {
 		return err
+	}
+	if !self.fairBid(ctx, slice, book, now) {
+		return nil
 	}
 	floor := new(big.Int).Mul(bid, big.NewInt(int64(math.Round((1-self.settings.TakerTolerance)*1_000_000))))
 	floor.Quo(floor, big.NewInt(1_000_000))
