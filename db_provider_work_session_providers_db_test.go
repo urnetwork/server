@@ -44,6 +44,7 @@ func testProviderWorkSessionRemoveProvideKeys(t testing.TB, ctx context.Context,
 // Closes a connection by deleting its row through the real row trigger.
 func testProviderWorkSessionDeleteConnection(t testing.TB, ctx context.Context, connectionId Id) {
 	Tx(ctx, func(tx PgTx) {
+		RaisePgResult(tx.Exec(ctx, testProviderWorkSessionJournalSql))
 		RaisePgResult(tx.Exec(ctx, `DELETE FROM network_client_connection WHERE connection_id = $1`, connectionId))
 	}, TxReadCommitted)
 }

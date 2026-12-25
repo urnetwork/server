@@ -23,12 +23,10 @@ func TestSubscriberGuardQueryPlan(t *testing.T) {
 		server.Db(ctx, func(conn server.PgConn) {
 			server.RaisePgResult(conn.Exec(ctx, `INSERT INTO network_client_handler (handler_id,heartbeat_time)
 				SELECT md5('subscriber-benchmark-handler-'||n)::uuid, $1::timestamp FROM generate_series(0,127) AS n`, server.NowUtc()))
-			// The providers provide publicly, so the journal (provider clients
-			// only) admits their connections.
+			// The providers provide publicly.
 			server.RaisePgResult(conn.Exec(ctx, `INSERT INTO provide_key (client_id,provide_mode,secret_key)
 				SELECT md5('subscriber-benchmark-client-'||n)::uuid, $1, '\x01'::bytea FROM generate_series(1,20000) AS n`, ProvideModePublic))
-			// Preserve one fixture timestamp. Each batch commits before the next,
-			// releasing the real session trigger's endpoint fences.
+			// Preserve one fixture timestamp. Each batch commits before the next.
 			connectionTime := server.NowUtc()
 			insertPopulationFixture(t, ctx, conn, 240000, `INSERT INTO network_client_connection
 				(client_id,connection_id,connected,connect_time,disconnect_time,connection_host,connection_service,connection_block,handler_id)
@@ -47,19 +45,18 @@ func TestSubscriberGuardQueryPlan(t *testing.T) {
 			server.RaisePgResult(conn.Exec(ctx, `ANALYZE network_client_connection`))
 			server.RaisePgResult(conn.Exec(ctx, `ANALYZE network_client_location`))
 			server.RaisePgResult(conn.Exec(ctx, `ANALYZE network_client_handler`))
-			var providers, connections, connected, locations, heads, admitted, transactions, maximumClients, maximumAdmits int64
+			var providers, connections, connected, locations, admitted, transactions, maximumClients, maximumAdmits int64
 			server.Raise(conn.QueryRow(ctx, `WITH admission_batches AS (
- SELECT e.transaction_id,count(*) AS admits,count(DISTINCT e.client_id) AS clients
- FROM provider_work_session_event e JOIN network_client_connection c USING(client_id,connection_id)
- WHERE c.connected AND e.kind='admit' GROUP BY e.transaction_id
+ SELECT xmin::text AS transaction_id,count(*) AS admits,count(DISTINCT client_id) AS clients
+ FROM network_client_connection WHERE connected GROUP BY xmin::text
 )
 SELECT count(DISTINCT client_id),count(*),count(*) FILTER(WHERE connected),
- (SELECT count(*) FROM network_client_location),(SELECT count(*) FROM provider_work_session_head),
+ (SELECT count(*) FROM network_client_location),
  (SELECT COALESCE(sum(admits),0)::bigint FROM admission_batches),(SELECT count(*) FROM admission_batches),
  (SELECT COALESCE(max(clients),0) FROM admission_batches),(SELECT COALESCE(max(admits),0) FROM admission_batches)
-FROM network_client_connection`).Scan(&providers, &connections, &connected, &locations, &heads, &admitted, &transactions, &maximumClients, &maximumAdmits))
-			if providers != 20000 || connections != 240000 || connected != 40000 || locations != 239000 || heads != 20000 || admitted != 40000 || transactions != 469 || maximumClients > 512 || maximumAdmits > 512 {
-				t.Fatalf("subscriber guard fixture lost complete bounded session population: providers=%d connections=%d connected=%d locations=%d heads=%d admitted=%d transactions=%d maximum_clients=%d maximum_admits=%d", providers, connections, connected, locations, heads, admitted, transactions, maximumClients, maximumAdmits)
+FROM network_client_connection`).Scan(&providers, &connections, &connected, &locations, &admitted, &transactions, &maximumClients, &maximumAdmits))
+			if providers != 20000 || connections != 240000 || connected != 40000 || locations != 239000 || admitted != 40000 || transactions != 469 || maximumClients > 512 || maximumAdmits > 512 {
+				t.Fatalf("subscriber guard fixture lost complete bounded session population: providers=%d connections=%d connected=%d locations=%d admitted=%d transactions=%d maximum_clients=%d maximum_admits=%d", providers, connections, connected, locations, admitted, transactions, maximumClients, maximumAdmits)
 			}
 		})
 		server.Redis(ctx, func(r server.RedisClient) {

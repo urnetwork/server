@@ -18,7 +18,8 @@ import (
 // raise rather than return to the caller.
 func TestProviderWorkSessionMutationRaisesOwnerFailure(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
+		// the fences are the signer's
+		ctx := WithProviderWorkSessionSource(context.Background(), newProviderWorkSessionTestSource(t))
 
 		// whether the error, or an error it wraps, is the database error with
 		// the code

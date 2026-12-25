@@ -1,6 +1,7 @@
-// Orphan repair takes one endpoint fence for a bounded primary-key page. The
-// minute task rediscovers deferred rows; foreground owners never wait for a
-// cleanup that is itself waiting for another endpoint or connection row.
+// Orphan repair takes one client's bounded primary-key page, under its endpoint
+// fence when a session signer is configured. The minute task rediscovers
+// deferred rows; foreground owners never wait for a cleanup that is itself
+// waiting for another endpoint or connection row.
 //
 // Handler expiry deletes a handler only on evidence that its process ended,
 // not merely that its heartbeat stopped. A heartbeat is a database write, so
@@ -24,7 +25,6 @@ package model
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -174,8 +174,10 @@ func CloseExpiredNetworkClientHandlers(ctx context.Context, minTime time.Time) {
 	}
 }
 
-// A busy fence is a successful deferral, never permission to run unfenced.
-// Connection state and available original receipts commit in the same page.
+// With a session signer, a busy fence is a successful deferral, never permission
+// to run unfenced; without one there is no fence, and a row held elsewhere is
+// the deferral. Connection state and available original receipts commit in the
+// same page.
 func retireNetworkClientHandlerPage(ctx context.Context, clientId server.Id, connectionIds []server.Id, disconnectTime time.Time) {
 	if len(connectionIds) == 0 {
 		return
@@ -192,28 +194,9 @@ func retireNetworkClientHandlerPage(ctx context.Context, clientId server.Id, con
 // objects are migration prerequisites; their SQL failures abort this owner.
 func retireNetworkClientHandlerPageInTx(ctx context.Context, tx server.PgTx, clientId server.Id, connectionIds []server.Id, disconnectTime time.Time) {
 	server.Raise(ctx.Err())
-	var acquired bool
-	err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(-776::bigint)`).Scan(&acquired)
-	server.Raise(errors.Join(err, ctx.Err()))
-	if !acquired {
+	if !providerWorkTryLockSessionMutationInTx(ctx, tx, clientId) {
 		return
 	}
-	err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(776,('x'||substr(md5($1::uuid::text),1,8))::bit(32)::int)`, clientId).Scan(&acquired)
-	server.Raise(errors.Join(err, ctx.Err()))
-	if !acquired {
-		return
-	}
-	var busy bool
-	err = tx.QueryRow(ctx, `WITH owned AS (
-		 SELECT client_id FROM provider_work_session_head WHERE client_id=$1 FOR UPDATE SKIP LOCKED)
-		 SELECT EXISTS(SELECT 1 FROM provider_work_session_head WHERE client_id=$1)
-		 AND NOT EXISTS(SELECT 1 FROM owned)`, clientId).Scan(&busy)
-	server.Raise(errors.Join(err, ctx.Err()))
-	if busy {
-		return
-	}
-	_, err = tx.Exec(ctx, `SELECT set_config('urnetwork.provider_work_cooperating','1',true)`)
-	server.Raise(errors.Join(err, ctx.Err()))
 	var ownedAddresses []string
 	rows, err := tx.Query(ctx, networkClientOrphanConnectionLockSql, connectionIds, clientId)
 	server.Raise(err)

@@ -59,10 +59,15 @@ const testProviderWorkSessionConnectSql = `INSERT INTO network_client_connection
 	 client_address_hash, client_address_port, handler_id)
 	VALUES ($1, $2, $3, 'synthetic.example', 'test', 'test', $4, 10001, $5)`
 
+// Opts the transaction into the journal, as a connection owner with a signer
+// does (db_provider_work_session_opt_in.go).
+const testProviderWorkSessionJournalSql = `SELECT set_config('urnetwork.provider_work_cooperating', '1', true)`
+
 // Opens a connection through the real row trigger, which appends its admit.
 func testProviderWorkSessionConnect(t testing.TB, ctx context.Context, clientId Id) (connectionId Id) {
 	connectionId = NewId()
 	Tx(ctx, func(tx PgTx) {
+		RaisePgResult(tx.Exec(ctx, testProviderWorkSessionJournalSql))
 		RaisePgResult(tx.Exec(ctx, testProviderWorkSessionConnectSql, clientId, connectionId, NowUtc(), make([]byte, 32), NewId()))
 	}, TxReadCommitted)
 	return
@@ -71,6 +76,7 @@ func testProviderWorkSessionConnect(t testing.TB, ctx context.Context, clientId 
 // Closes a connection through the real row trigger, which appends its retire.
 func testProviderWorkSessionDisconnect(t testing.TB, ctx context.Context, connectionId Id) {
 	Tx(ctx, func(tx PgTx) {
+		RaisePgResult(tx.Exec(ctx, testProviderWorkSessionJournalSql))
 		RaisePgResult(tx.Exec(ctx, `UPDATE network_client_connection SET connected = false, disconnect_time = $2 WHERE connection_id = $1`, connectionId, NowUtc()))
 	}, TxReadCommitted)
 }
@@ -633,6 +639,7 @@ func testProviderWorkSessionStartWriter(t testing.TB, ctx context.Context, worke
 	go func() {
 		defer workers.Done()
 		writer.done <- contractPartitionTx(ctx, func(tx PgTx) {
+			RaisePgResult(tx.Exec(ctx, testProviderWorkSessionJournalSql))
 			RaisePgResult(tx.Exec(ctx, testProviderWorkSessionConnectSql, clientId, NewId(), NowUtc(), make([]byte, 32), NewId()))
 			writer.ready <- tx.Conn().PgConn().PID()
 			select {

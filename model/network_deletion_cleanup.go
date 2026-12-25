@@ -1342,7 +1342,8 @@ func removeDeletedNetworkClients(
 		lockedIdStrings := idStrings(lockedClientIds)
 
 		// the provider work journal's endpoint fences, before the connection
-		// rows its trigger journals (as the prober shard reap)
+		// rows its trigger journals (as the prober shard reap); none without a
+		// session signer
 		providerWorkLockCurrentSessionMutationInTx(ctx, tx, lockedClientIds...)
 
 		statements := []*deletedNetworkStatement{

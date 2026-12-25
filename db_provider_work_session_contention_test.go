@@ -12,8 +12,9 @@ import (
 
 // Real statement and row triggers for a second client must commit while the
 // first client's actual connection insertion remains uncommitted. Both clients
-// provide publicly, so the journal holds their events at every version.
-func assertProviderWorkSessionIndependentClients(t testing.TB, ctx context.Context) {
+// provide publicly, and neither writer opts in: the trigger journals the
+// committed one before the opt-in's version and nothing after it.
+func assertProviderWorkSessionIndependentClients(t testing.TB, ctx context.Context, wantCommitted int) {
 	t.Helper()
 	clientIds := []Id{NewId(), NewId()}
 	Tx(ctx, func(tx PgTx) {
@@ -48,7 +49,7 @@ func assertProviderWorkSessionIndependentClients(t testing.TB, ctx context.Conte
 		Raise(conn.QueryRow(ctx, `SELECT
 		 (SELECT count(*) FROM provider_work_session_event WHERE client_id=$1),
 		 (SELECT count(*) FROM provider_work_session_event WHERE client_id=$2)`, clientIds[0], clientIds[1]).Scan(&rolledBack, &committed))
-		if rolledBack != 0 || committed != 1 {
+		if rolledBack != 0 || committed != wantCommitted {
 			t.Fatal("independent commits changed journal atomicity", rolledBack, committed)
 		}
 	})
@@ -60,7 +61,7 @@ func TestProviderWorkSessionFreshMigrationAvoidsGlobalWriterFence(t *testing.T) 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		ApplyDbMigrationsUpTo(ctx, 776)
-		assertProviderWorkSessionIndependentClients(t, ctx)
+		assertProviderWorkSessionIndependentClients(t, ctx, 1)
 	})
 }
 
@@ -93,7 +94,7 @@ func TestProviderWorkSessionMigrationRepairsInstalledGlobalFence(t *testing.T) {
 			}
 		})
 		ApplyDbMigrations(ctx)
-		assertProviderWorkSessionIndependentClients(t, ctx)
+		assertProviderWorkSessionIndependentClients(t, ctx, 0)
 		// Function replacement is safe to replay without changing history.
 		MaintenanceTx(ctx, func(tx PgTx) { RaisePgResult(tx.Exec(ctx, providerWorkSessionContentionRepairSql)) })
 		Db(ctx, func(conn PgConn) {
