@@ -88,6 +88,12 @@ var removedNames = []removedName{
 	{name: "admin/reengagement/results"},
 	{name: "admin_bearers"},
 	{name: "EffectiveMinExposures"},
+	// a tool that recorded the actual fee of an operator transaction by hand,
+	// from a signed conversion policy that was never set up
+	{name: "SettleStTransactionNativeFee"},
+	{name: "SettleNativeTransactionFee"},
+	{name: "native-fee-denomination-policy.yml"},
+	{name: "native-fee-denomination-authority.yml"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

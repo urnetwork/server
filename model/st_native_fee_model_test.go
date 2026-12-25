@@ -1,0 +1,78 @@
+package model
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/server"
+)
+
+// The rows of a recorded actual fee and of a recorded conflict keep their
+// effect on the operator's gas allowance, though nothing writes them any more:
+// a recorded fee takes the place of its nonce's full ceiling and closes the
+// nonce, and a conflict restores the ceiling and holds the whole scope.
+func TestStNativeFeeRecordedRowsKeepTheirEffect(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		gas, gasRoot, key, gasApprover := stGasModelApproval(tb)
+		gas.MaximumIntentLiabilityWei, gas.MaximumLifetimeLiabilityWei = "1800000", "2400000"
+		stGasModelSeal(tb, gas, gasRoot, gasApprover, false)
+		if err := AdmitStOperatorGasPolicy(ctx, gas, gasRoot); err != nil {
+			tb.Fatal(err)
+		}
+		intent := stGasModelIntent(gas, "synthetic-native-fee-row", []byte{1})
+		unsigned := stGasModelTransaction(intent, 60_000, 10)
+		if _, err := ReserveStTransactionGasAttempt(ctx, gas, gasRoot, intent.IntentId, 1, StTxAttemptExecution, unsigned); err != nil {
+			tb.Fatal(err)
+		}
+		attempt := stGasModelCommit(tb, intent, 1, unsigned, key)
+		requireBudget := func(charge string, paid string, outstanding string, settled int64, held int64) {
+			tb.Helper()
+			budget, err := GetStOperatorGasBudgetSnapshot(ctx, gas.Scope())
+			if err != nil || budget == nil {
+				tb.Fatalf("budget = %+v, %v", budget, err)
+			}
+			if budget.MaximumLiabilityWei != "600000" || budget.BudgetChargeWei != charge || budget.PaidFeesWei != paid || budget.OutstandingWei != outstanding || budget.SettledNonces != settled || budget.HeldNonces != held {
+				tb.Fatalf("budget = %+v, want charge %s paid %s outstanding %s settled %d held %d", budget, charge, paid, outstanding, settled, held)
+			}
+		}
+		requireBudget("600000", "0", "600000", 0, 0)
+		if err := RequireStTransactionGasUnsettled(ctx, intent.IntentId); err != nil {
+			tb.Fatalf("a nonce without a recorded fee: %v", err)
+		}
+
+		policySha256 := strings.Repeat("d", 64)
+		statementSha256 := strings.Repeat("e", 64)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO st_operator_native_fee_policy(policy_sha256,scope_key,policy_json,authority_json,create_time)
+				VALUES($1,$2,'{}','{}',$3)
+			`, policySha256, gas.Scope(), server.NowUtc()))
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO st_operator_native_fee_settlement(intent_id,attempt,scope_key,logical_key,policy_sha256,transaction_hash,statement_sha256,statement_json,debit_rao,debit_wei,original_ceiling_wei,create_time)
+				SELECT intent_id,attempt,scope_key,logical_key,$2,$3,$4,'{}',100,1000,maximum_liability_wei,$5
+				FROM st_operator_gas_reservation WHERE intent_id=$1 AND attempt=1
+			`, intent.IntentId, policySha256, attempt.TxHash, statementSha256, server.NowUtc()))
+		})
+		requireBudget("1000", "1000", "0", 1, 0)
+		if err := RequireStTransactionGasUnsettled(ctx, intent.IntentId); !errors.Is(err, ErrStOperatorGasAllowance) {
+			tb.Fatalf("a nonce with a recorded fee: %v, want a refusal", err)
+		}
+		if err := AdmitStOperatorGasPolicy(ctx, gas, gasRoot); err != nil {
+			tb.Fatalf("a recorded fee closed the scope: %v", err)
+		}
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO st_operator_native_fee_hold(intent_id,scope_key,logical_key,first_policy_sha256,first_statement_sha256,first_statement_json,first_reason,maximum_policy_sha256,maximum_statement_sha256,maximum_statement_json,create_time,update_time)
+				SELECT intent_id,scope_key,logical_key,$2,$3,'{}','synthetic conflict',$2,$3,'{}',$4,$4
+				FROM st_operator_gas_reservation WHERE intent_id=$1 AND attempt=1
+			`, intent.IntentId, policySha256, statementSha256, server.NowUtc()))
+		})
+		requireBudget("600000", "0", "600000", 0, 1)
+		if err := AdmitStOperatorGasPolicy(ctx, gas, gasRoot); !errors.Is(err, ErrStNativeFeeConflict) {
+			tb.Fatalf("a recorded conflict: %v, want %v", err, ErrStNativeFeeConflict)
+		}
+	})
+}

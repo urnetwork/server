@@ -327,7 +327,7 @@ func stGasEnsureLogical(ctx context.Context, tx server.PgTx, policy *server.StOp
 	}
 }
 
-// Only an admitted original native settlement replaces a nonce's full ceiling.
+// Only a recorded native settlement replaces a nonce's full ceiling.
 // Terminal labels, receipt gas products and policy revisions change no charge.
 // A reverted generation has its own nonce and remains part of the same total.
 func stGasCheckTotals(ctx context.Context, tx server.PgTx, policy *server.StOperatorGasPolicy) {

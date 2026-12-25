@@ -59,7 +59,6 @@ func unscrubbedMains() map[string]string {
 		"echctl":                           mainReasonOperator,
 		"usagearchivectl":                  mainReasonOperator,
 		"platformauthctl":                  mainReasonOperator,
-		"cli/stnativefees":                 mainReasonOperator,
 		"cli/strecovery":                   mainReasonOperator,
 		"cli/competitionhost":              mainReasonOperator,
 		"cli/competitionreevaluate":        mainReasonOperator,
