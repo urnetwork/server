@@ -741,7 +741,8 @@ func (self *userStart3World) checkInterceptor(ctx context.Context, t testing.TB)
 	}
 	issuer := fmt.Sprintf("(issuer %q)", userStart3InterceptorName)
 	for _, entry := range table.Hosts {
-		if entry.Requirement != sidecar.SidecarHostRequired {
+		// the network is on Team, so the hosted store's hosts are as needed as the ones every network needs
+		if entry.Requirement != sidecar.SidecarHostRequired && entry.Requirement != sidecar.SidecarHostWithHostedStore {
 			continue
 		}
 		if !slices.ContainsFunc(strings.Split(status, "\n"), func(line string) bool {
