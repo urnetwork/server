@@ -263,8 +263,9 @@ func servedProviderEgressDestinationNames(ctx context.Context) (map[string]bool,
 //
 // The host is a catalog URL's, or a redirect hop's that a site served over a
 // verified session, and it is dialed only at a public address a probe target
-// may have (egresshealth.PublicAddress): a name that resolves only inward is
-// inconclusive, never a handshake from the taskworker into its own network.
+// may have, none of our own hosts' (egressDirectAddressAllowed): a name that
+// resolves only inward is inconclusive, never a handshake from the taskworker
+// into its own network.
 func observeProviderEgressTlsDirect(ctx context.Context, host string) model.ProviderEgressTlsDirectOutcome {
 	addr, ok := providerEgressTlsDirectAddress(ctx, host)
 	if !ok {
@@ -279,7 +280,7 @@ func providerEgressTlsDirectAddress(ctx context.Context, host string) (netip.Add
 		return netip.Addr{}, false
 	}
 	if literal, err := netip.ParseAddr(host); err == nil {
-		return literal, egresshealth.PublicAddress(literal)
+		return literal, egressDirectAddressAllowed(literal)
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, providerEgressTlsDirectDialTimeout)
 	defer cancel()
@@ -288,7 +289,7 @@ func providerEgressTlsDirectAddress(ctx context.Context, host string) (netip.Add
 		return netip.Addr{}, false
 	}
 	for _, addr := range addrs {
-		if addr = addr.Unmap(); egresshealth.PublicAddress(addr) {
+		if addr = addr.Unmap(); egressDirectAddressAllowed(addr) {
 			return addr, true
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -252,6 +253,8 @@ func installTestRegistrationConfig(t testing.TB, hello *testRegistrationHello) {
 // loopback, and returns the url an extender posts to.
 func newTestRegistrationApi(t testing.TB, ctx context.Context) string {
 	t.Helper()
+	// the extenders of these tests are on loopback
+	t.Cleanup(controller.Testing_SetExtenderActivateAddresses(func(netip.Addr) bool { return true }))
 	routes := []*router.Route{
 		router.NewRoute("POST", connect.ExtenderActivatePath, handlers.ExtenderActivate),
 		router.NewRoute("GET", connectextender.ExtenderMeasurementCertPath, handlers.ExtenderMeasurementCert),

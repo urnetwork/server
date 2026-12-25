@@ -1567,6 +1567,9 @@ func (self *extenderActivateService) activate(
 	if ipVersion != 4 && ipVersion != 6 {
 		return refuse("the caller address has no known family")
 	}
+	if !extenderActivateAddressAllowed(clientIp) {
+		return refuse(extenderActivateAddressRefusal)
+	}
 	// an activation posted to a family api host is for that family (C2), and
 	// the probe dials the family the request arrived on. One that arrived on
 	// the other family -- an alt or proxy path that crossed families -- would

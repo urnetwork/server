@@ -59,6 +59,9 @@ type ServicesLbInventory struct {
 	Interfaces map[string][]ServicesLbInterface
 	// inventory host -> its configured move weight, for the hosts that set one
 	MoveWeights map[string]float64
+	// the public addresses of every configured host, one that is not an edge
+	// included: an ipv4 address, and the /64 of an ipv6 one
+	HostPrefixes []netip.Prefix
 	// the sources whose new tcp flows an edge splits over its connect blocks by
 	// port as well as address
 	PortHashSources []netip.Prefix
@@ -75,6 +78,11 @@ func (self *ServicesLbInventory) IsPortHashSource(addr netip.Addr) bool {
 // Whether connect's per-address limits exempt addr.
 func (self *ServicesLbInventory) IsConnectRateLimitExempt(addr netip.Addr) bool {
 	return servicesLbPrefixesContain(self.ConnectRateLimitExcludes, addr)
+}
+
+// Whether addr is a configured host's.
+func (self *ServicesLbInventory) IsHostAddr(addr netip.Addr) bool {
+	return servicesLbPrefixesContain(self.HostPrefixes, addr)
 }
 
 func servicesLbPrefixesContain(prefixes []netip.Prefix, addr netip.Addr) bool {
@@ -121,6 +129,32 @@ func parseServicesLbPrefixes(entries []string) []netip.Prefix {
 		}
 	}
 	return prefixes
+}
+
+// The prefixes of every configured host's addresses, sorted. An entry that is
+// not an address is left out.
+func servicesLbHostPrefixes(configured map[string]map[string]ServicesLbInterfaceConfig) []netip.Prefix {
+	prefixes := []netip.Prefix{}
+	for _, interfaces := range configured {
+		for _, interfaceConfig := range interfaces {
+			for _, address := range []string{interfaceConfig.Ipv4, interfaceConfig.Ipv6} {
+				addr, err := netip.ParseAddr(strings.TrimSpace(address))
+				if err != nil {
+					continue
+				}
+				addr = addr.Unmap()
+				bits := addr.BitLen()
+				if addr.Is6() {
+					bits = 64
+				}
+				prefixes = append(prefixes, netip.PrefixFrom(addr, bits).Masked())
+			}
+		}
+	}
+	slices.SortFunc(prefixes, func(a netip.Prefix, b netip.Prefix) int {
+		return a.Addr().Compare(b.Addr())
+	})
+	return slices.Compact(prefixes)
 }
 
 // The inventory name of a configured lb host: the configured name without the
@@ -193,9 +227,10 @@ func ParseServicesLbInventory(servicesYamlBytes []byte) (*ServicesLbInventory, e
 		moveWeights[ServicesLbHostName(services.Domain, configuredHost)] = moveWeight
 	}
 	inventory := &ServicesLbInventory{
-		Domain:      strings.TrimSpace(services.Domain),
-		Interfaces:  interfaces,
-		MoveWeights: moveWeights,
+		Domain:       strings.TrimSpace(services.Domain),
+		Interfaces:   interfaces,
+		MoveWeights:  moveWeights,
+		HostPrefixes: servicesLbHostPrefixes(active.Interfaces),
 	}
 	// apart from the document above, so a list of another shape leaves the
 	// lists empty and the inventory whole
