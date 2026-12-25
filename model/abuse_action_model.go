@@ -399,7 +399,8 @@ func RecordAbuseActionInTx(
 // lifted or upheld, the case closes (plan-ABUSE-small-readings #9). A second
 // call with the lift's id adds nothing and returns what is there. A machine's
 // lift leaves the action the person who took or reviewed it, whom an appeal of
-// its case may not have as its second reviewer.
+// its case may not have as its second reviewer, and that person's reason, which
+// the second reviewer reads; the machine's own words are in the lift's row.
 func RecordAbuseLiftInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -468,7 +469,10 @@ func RecordAbuseLiftInTx(
 			SET
 				review_state = $2,
 				reviewer_id = COALESCE($3, abuse_action.reviewer_id),
-				review_reason = NULLIF($4, ''),
+				review_reason = CASE
+					WHEN $3::uuid IS NULL AND abuse_action.reviewer_id IS NOT NULL THEN abuse_action.review_reason
+					ELSE NULLIF($4, '')
+				END,
 				review_time = $5
 			WHERE abuse_action.action_id = $1
 		`,
