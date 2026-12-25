@@ -401,18 +401,18 @@ func TestPlayReplacementFindsTheMonthItFallsIn(t *testing.T) {
 			want  int64
 		}{
 			{name: "in a month that ends on the 31st", plans: []plan{
-				{testComputeMini, day(time.January, 31), day(time.March, 17)},
-				{testComputeUltra, day(time.March, 17), day(time.March, 31)},
+				{productId: testComputeMini, start: day(time.January, 31), end: day(time.March, 17)},
+				{productId: testComputeUltra, start: day(time.March, 17), end: day(time.March, 31)},
 			}, want: (ultra - mini) * 14 / 31},
 			{name: "that is the second in a first month of 28 days", plans: []plan{
-				{testComputeMini, day(time.January, 31), day(time.February, 7)},
-				{testComputePro, day(time.February, 7), day(time.February, 14)},
-				{testComputeUltra, day(time.February, 14), day(time.February, 28)},
+				{productId: testComputeMini, start: day(time.January, 31), end: day(time.February, 7)},
+				{productId: testComputePro, start: day(time.February, 7), end: day(time.February, 14)},
+				{productId: testComputeUltra, start: day(time.February, 14), end: day(time.February, 28)},
 			}, want: (ultra - pro) / 2},
 			{name: "of a plan that began its own month on the 31st", plans: []plan{
-				{testComputeMini, day(time.January, 10), day(time.January, 31)},
-				{testComputePro, day(time.January, 31), day(time.February, 14)},
-				{testComputeUltra, day(time.February, 14), day(time.February, 28)},
+				{productId: testComputeMini, start: day(time.January, 10), end: day(time.January, 31)},
+				{productId: testComputePro, start: day(time.January, 31), end: day(time.February, 14)},
+				{productId: testComputeUltra, start: day(time.February, 14), end: day(time.February, 28)},
 			}, want: (ultra - pro) / 2},
 		} {
 			token, orderId := "", ""
