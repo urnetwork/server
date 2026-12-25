@@ -294,6 +294,10 @@ func AddAuth(
 	} else if authArgs.AuthJwt != nil && authArgs.AuthJwtType != nil {
 		// user is adding a social login auth method
 
+		if message := ssoAuthOffMessage(AuthType(*authArgs.AuthJwtType)); message != "" {
+			return &AddAuthMethodResult{Error: &AddAuthMethodError{Message: message}}, nil
+		}
+
 		parsedAuthJwt, err := ParseAuthJwt(*authArgs.AuthJwt, AuthType(*authArgs.AuthJwtType))
 
 		if err != nil {

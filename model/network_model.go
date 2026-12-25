@@ -777,6 +777,10 @@ func networkCreateWithSeedphraseSettings(
 	} else if networkCreate.AuthJwt != nil && networkCreate.AuthJwtType != nil {
 		// user is creating a network via social login
 
+		if message := ssoAuthOffMessage(AuthType(*networkCreate.AuthJwtType)); message != "" {
+			return &NetworkCreateResult{Error: &NetworkCreateResultError{Message: message}}, nil
+		}
+
 		authJwt := parseSsoAuthJwt("network create", *networkCreate.AuthJwt, AuthType(*networkCreate.AuthJwtType))
 
 		if authJwt != nil {
