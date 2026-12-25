@@ -170,7 +170,7 @@ func (self *userPay1Pricing) Line(context.Context) (*sidecar.WebSearchPolicyLine
 
 func (self *userPay1Pricing) Price(ctx context.Context, _ string, _ string) (*sidecar.WebSearchPrice, error) {
 	catalog := &protocol.InferCatalogAnswer{}
-	if err := self.client.Get(ctx, "/v1/catalog", catalog, 1<<20); err != nil {
+	if err := self.client.Get(ctx, "/v1/catalog", catalog, 1024*1024); err != nil {
 		return nil, err
 	}
 	return &sidecar.WebSearchPrice{CatalogVersion: catalog.Version, NanoUsdPerSearch: userPay7SearchPrice}, nil

@@ -287,7 +287,9 @@ func (self *userTeePerson) awaitEntry(ctx context.Context, name string, what str
 	t := self.world.t
 	t.Helper()
 	var entry *sidecar.InferModelsEntry
-	for {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for ; ; <-tick.C {
 		output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "models", "--json"))
 		if ctx.Err() != nil {
 			t.Fatalf("ur models never showed %s %s, at last %+v", name, what, entry)

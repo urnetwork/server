@@ -546,7 +546,7 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 
 // The stacks of this process's goroutines that name one of parts, for a wait that did not end.
 func userVariantStacks(parts ...string) string {
-	all := make([]byte, 16<<20)
+	all := make([]byte, 16*1024*1024)
 	all = all[:runtime.Stack(all, true)]
 	named := []string{}
 	for _, stack := range strings.Split(string(all), "\n\n") {

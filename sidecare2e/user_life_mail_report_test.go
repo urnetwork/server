@@ -174,17 +174,17 @@ func TestE2eUserLife2(t *testing.T) {
 		// Before the operator's correction, an ordinary recheck keeps the active halt. Only the affected owner may
 		// recheck it, and the signed correction cancels the first complaint including its duplicate delivery.
 		request := &handlers.SmtpAppealArgs{HaltId: &haltId}
-		life2JSON(t, ctx, world, http.MethodPost, "/smtp/appeal", sender.Owner().Bearer(), http.StatusForbidden, request, nil)
-		life2JSON(t, ctx, world, http.MethodPost, "/smtp/appeal", life2OwnerCredential(neighbor), http.StatusNotFound, request, nil)
+		life2Json(t, ctx, world, http.MethodPost, "/smtp/appeal", sender.Owner().Bearer(), http.StatusForbidden, request, nil)
+		life2Json(t, ctx, world, http.MethodPost, "/smtp/appeal", life2OwnerCredential(neighbor), http.StatusNotFound, request, nil)
 		var appeal handlers.SmtpAppealResult
 		ownerCredential := life2OwnerCredential(sender)
-		life2JSON(t, ctx, world, http.MethodPost, "/smtp/appeal", ownerCredential, http.StatusOK, request, &appeal)
+		life2Json(t, ctx, world, http.MethodPost, "/smtp/appeal", ownerCredential, http.StatusOK, request, &appeal)
 		if len(appeal.Halts) != 1 || appeal.Halts[0].HaltId != haltId || appeal.Halts[0].Lifted {
 			t.Fatalf("the recheck took an uncorrected halt away: %+v", appeal.Halts)
 		}
 		deliver(life2Feedback(ctx, t, world, first, smtpedgeservice.SmtpComplaintTypeNotSpam, true))
 		appeal = handlers.SmtpAppealResult{}
-		life2JSON(t, ctx, world, http.MethodPost, "/smtp/appeal", ownerCredential, http.StatusOK, request, &appeal)
+		life2Json(t, ctx, world, http.MethodPost, "/smtp/appeal", ownerCredential, http.StatusOK, request, &appeal)
 		if len(appeal.Halts) != 1 || appeal.Halts[0].HaltId != haltId || !appeal.Halts[0].Lifted {
 			t.Fatalf("the affected owner could not lift the corrected halt: %+v", appeal.Halts)
 		}
@@ -833,11 +833,11 @@ func life2OwnerCredential(network *mailNetwork) string {
 func life2Status(ctx context.Context, t testing.TB, world *World, network *mailNetwork) *model.SmtpStatusResult {
 	t.Helper()
 	var status model.SmtpStatusResult
-	life2JSON(t, ctx, world, http.MethodGet, "/smtp/status", network.Owner().Bearer(), http.StatusOK, nil, &status)
+	life2Json(t, ctx, world, http.MethodGet, "/smtp/status", network.Owner().Bearer(), http.StatusOK, nil, &status)
 	return &status
 }
 
-func life2JSON(t testing.TB, ctx context.Context, world *World, method string, path string, bearer string, wantStatus int, request any, result any) {
+func life2Json(t testing.TB, ctx context.Context, world *World, method string, path string, bearer string, wantStatus int, request any, result any) {
 	t.Helper()
 	status, body, err := world.T3().Api().Call(ctx, method, path, bearer, request)
 	if err != nil || status != wantStatus {

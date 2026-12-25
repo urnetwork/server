@@ -331,7 +331,7 @@ func merge14Gone(ctx context.Context, t testing.TB, visitor *programShareBrowser
 		return
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4*1024*1024))
 	if err != nil {
 		t.Fatal(err)
 	}

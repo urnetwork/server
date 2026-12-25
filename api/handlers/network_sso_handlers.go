@@ -16,9 +16,9 @@ func CreateNetworkIdp(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.CreateNetworkIdp, w, r)
 }
 
-// POST /network/idp-remove {idp_id?} (§7.6): takes an IdP away from the caller's
-// team, or without one lists the team's. Network class, the Owner's by the role
-// gate.
+// POST /network/idp-remove {idp_id?, plan?} (§7.6): takes an IdP away from the
+// caller's team, or says with plan what that would do, or without an IdP lists
+// the team's. Network class, the Owner's by the role gate.
 func RemoveNetworkIdp(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RemoveNetworkIdp, w, r)
 }
