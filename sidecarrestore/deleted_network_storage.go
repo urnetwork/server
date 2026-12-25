@@ -17,6 +17,8 @@ package sidecarrestore
 //	log       deletes the Redis keys api kept for the log, the network's delegation keys, projrows/ and proj/ on the
 //	          first cluster, then the rows the nightly count may have written since the deletion
 //	sidecars  deletes the gkm objects of the devices its args name
+//	arrival   for a network that lives: deletes the half written log of a move that ended (model/network_log_arrival.go),
+//	          the move read again before each page. A log with an entry or a Genesis that the move never wrote stays
 //
 // A preservation hold blocks and delays none of what the person asked for (owner decisions 133, 184): it is not read
 // before a repo moves or its shred is queued, so the keys go on the day they go without one, whenever it was placed. It
@@ -43,9 +45,12 @@ package sidecarrestore
 // Every run is idempotent: it rereads what it changes and moves each repo once by If-Match.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -458,6 +463,17 @@ func (self *deletedNetworkStorageRun) arrival(arrival *model.NetworkLogArrival) 
 	mayClear := func(ctx context.Context) (bool, error) {
 		return model.NetworkLogArrivalMayClear(ctx, self.args.NetworkId, arrival.MoveId)
 	}
+	if may, err := mayClear(self.ctx); err != nil || !may {
+		return err
+	}
+	if alone, err := self.arrivalAlone(arrival); err != nil {
+		return err
+	} else if !alone {
+		// Postgres knows of no log here, as after a restore whose head was refused. What lies there may be the only log of
+		// a network that lives, so it stays, and no other comes in until somebody looked
+		glog.Errorf("[dnc][storage]%s's log holds more than its ended move wrote: it stays\n", self.args.NetworkId)
+		return self.again(self.now.Add(self.settings.StuckRecheckInterval))
+	}
 	if done, err := self.deleteLog(nil, mayClear); err != nil || !done {
 		return err
 	}
@@ -466,6 +482,36 @@ func (self *deletedNetworkStorageRun) arrival(arrival *model.NetworkLogArrival) 
 	}
 	glog.Infof("[dnc][storage]what an ended move left of %s's log is gone\n", self.args.NetworkId)
 	return nil
+}
+
+// Whether the network's log here holds nothing but what the ended move wrote: no entry past the tip that api reserved for
+// it, and no Genesis but its own.
+func (self *deletedNetworkStorageRun) arrivalAlone(arrival *model.NetworkLogArrival) (bool, error) {
+	networkId := sidecar.Id(self.args.NetworkId)
+	past, _, err := self.firstCluster.List(
+		self.ctx,
+		sidecar.ConfigEntryKeyPrefix(networkId),
+		sidecar.ConfigEntryKey(networkId, arrival.Tip.GetVersion()),
+		1,
+	)
+	if err != nil || 0 < len(past) {
+		return false, err
+	}
+	genesis, err := self.firstCluster.Get(self.ctx, sidecar.ConfigEntryKey(networkId, 0))
+	if errors.Is(err, sidecar.ErrBlobNotFound) {
+		// a write puts it last, and a deletion takes it first
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer genesis.Body.Close()
+	signedGenesis, err := io.ReadAll(genesis.Body)
+	if err != nil {
+		return false, err
+	}
+	genesisSha256 := sha256.Sum256(signedGenesis)
+	return bytes.Equal(genesisSha256[:], arrival.GenesisSha256), nil
 }
 
 // Deletes the objects of the network's log, first running first, which says when to look again where a hold keeps what
