@@ -238,7 +238,15 @@ func (self *tierDesk) openLaptop(ctx context.Context, device *sidecart3.T3Device
 				"state": status.State, "reason": status.Reason, "generation": status.Generation,
 			}}}, nil
 		},
+	}, &sidecar.DaemonMethod{
+		// What ur uninstall-daemon retires.
+		Name: "indexer.designations",
+		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+			standing, err := running.IndexerDesignations()
+			return map[string]any{"count": len(standing)}, err
+		},
 	})
+	methods = append(methods, sidecar.DaemonEnclavesKeptMethods(daemon)...)
 	for _, method := range append(methods, further...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)

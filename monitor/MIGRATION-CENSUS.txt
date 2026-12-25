@@ -37,8 +37,15 @@ wrong scalar shape, truncation, child failure or ended caller refuse publication
 Neither an artifact row nor identity rows escape before the complete child has
 successfully joined and the owner remains live. No retry is added.
 
-SignalSource keeps its existing logical-query interface. Custom sources retain
-responsibility for their own execution/snapshot semantics. The native real-PG
+SignalSource keeps its existing logical-query interface. The marker that asks for
+parts is private to this package, so a source from another package cannot split the
+census: sourceRunner refuses to hand it a census over the statement bound, and the
+check is told as cannot-observe. A source of this package that reads in parts, or
+answers from canned rows, says so with readsMigrationCensusInParts. Before this, on
+2026-12-22 and 2026-12-24, sources of two server-package tests sent the whole census
+(over 4 MB) to a shared PostgreSQL: one backend held 11 GB for up to half an hour,
+answered no cancel or timeout while it planned, and every DROP DATABASE waited for
+it. Those sources retain responsibility for their own snapshot. The native real-PG
 test adapters detect the private observation marker and execute every production
 batch on their already-owned repeatable-read transaction, without reacquiring or
 nesting transactions. Fault transactions stay read-write only because the test

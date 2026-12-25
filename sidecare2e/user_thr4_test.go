@@ -415,10 +415,13 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		}
 		asked := len(desk.host.Requests())
 
+		// the laptop hears no answer to the first push of what its scan filed, and pushes it again
+		disturbed := desk.qualification.disturb(t, desk.World, userLostPush(1, desk.vaultId))
 		work.start(ctx, t)
 		work.turn(ctx, t, "Tidy the shop.")
 		review := work.check(ctx, t, "the first turn's end", thr4Fetched)
 		work.sameElsewhere(ctx, t, review, "remote refs read 3d ago")
+		disturbed()
 		if requests := desk.host.Requests(); len(requests) != asked {
 			t.Errorf("with no connection the scan asked the host %s %s", requests[asked].Method, requests[asked].Path)
 		}
