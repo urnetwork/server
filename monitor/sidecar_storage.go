@@ -191,6 +191,9 @@ type SidecarStorageSettings struct {
 	// The span drop jobs' moves between states are counted over, which a refused job's page stays open for and a
 	// stalled job's entries and exits are compared across: 7 d, past a `--now` drop's 26 h and a 7-day drop's start.
 	DropJobLookback time.Duration
+	// A read of a repo's drop list files that met a corrupt one keeps its page open this long, a day: past the longest
+	// a repo's job waits between two reads of them, so the page stays until the files are written again.
+	DropIndexCorruptLookback time.Duration
 	// A drop job executing with no scan or delete progress over this, an hour, warns.
 	DropProgressWindow time.Duration
 	// §19.8's turn-on row (QD-855): how long the env's sidecar.yml must have read format2.purge on, at every read of
@@ -248,6 +251,7 @@ func DefaultSidecarStorageSettings() *SidecarStorageSettings {
 		SweepDeletedShareWarn:       0.01,
 		SweepShareWindow:            24 * time.Hour,
 		DropJobLookback:             7 * 24 * time.Hour,
+		DropIndexCorruptLookback:    24 * time.Hour,
 		DropProgressWindow:          1 * time.Hour,
 		PurgeTurnOnGrace:            24 * time.Hour,
 		PurgeTurnOnLookback:         14 * 24 * time.Hour,
@@ -378,6 +382,21 @@ func sidecarStorageFresh(selector string, freshness time.Duration) string {
 // A PromQL range of span, in whole seconds.
 func sidecarStorageRange(span time.Duration) string {
 	return "[" + strconv.FormatInt(int64(span/time.Second), 10) + "s]"
+}
+
+// A rare counter's count over window, summed across processes, or summed by label: each process pushes its own series
+// (its instance label), which never resets, so a series' count in the window is its largest value there less its value
+// at the window's start, or less zero for a series born inside it. increase() reads a series born at its total as flat,
+// and a counter whose events are rare is born by the first of them, so an alarm on one is never read with increase().
+func sidecarStorageCounted(environment string, metric string, window time.Duration, by string, matchers ...string) string {
+	selector := sidecarStorageSelector(environment, metric, matchers...)
+	inWindow := "max_over_time(" + selector + sidecarStorageRange(window) + ")"
+	atStart := selector + " offset " + strings.Trim(sidecarStorageRange(window), "[]")
+	sum := "sum"
+	if by != "" {
+		sum = "sum by (" + by + ") "
+	}
+	return sum + "(" + inWindow + " - (" + atStart + " or " + inWindow + " * 0))"
 }
 
 // The queries joined into one.
