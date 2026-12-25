@@ -1541,8 +1541,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					OpenVpnProfile: proxyClient.createdOpenVpnProfile,
 				}
 				if uniqueExitAssignment != nil {
-					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
+					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignmentInTx(
 						clientSession.Ctx,
+						tx,
 						uniqueExitAssignment,
 						uniqueExitPlan.replaceMode,
 						uniqueExitPlan.exitClass,

@@ -489,16 +489,17 @@ func TestRunNamesItsUsage(t *testing.T) {
 	}
 }
 
-// A pending step may have no contract with the monitor and a registered one must, so the promotion says how many the
-// group needs now.
-func TestPromoteSaysHowManyContractsTheMonitorNeeds(t *testing.T) {
+// Each registered version needs one contract with the monitor, which reads it from the step wherever its group stands, so
+// the promotion says for how many it does and asks for none by hand.
+func TestPromoteSaysWhereTheMonitorsContractsComeFrom(t *testing.T) {
 	directory := writePromoteFixture(t, strings.Replace(fixturePending, "PENDING_SQL", "`CREATE TABLE t (id uuid)`", 1))
 	var out, errOut bytes.Buffer
 	if code := run([]string{"promote", "-server", directory, "MG1"}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	if !strings.Contains(out.String(), "MG1 is registered at versions 2-3.") ||
-		!strings.Contains(out.String(), "Each of its 2 versions now needs an artifact contract in monitor/migration_current_suffix.go.") {
+		!strings.Contains(out.String(), "the artifact contract of each of its 2 versions from the step itself (monitor/migration_sidecar_steps.go), so write none.") ||
+		strings.Contains(out.String(), "migration_current_suffix.go") {
 		t.Fatalf("the promotion says %q", out.String())
 	}
 }

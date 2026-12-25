@@ -55,6 +55,8 @@ func (self *testNetworkLogLocalQuota) Limits(ctx context.Context, networkId conn
 	return self.limits, nil
 }
 
+// Whether a network's log is its own devices' or api's follows its plan, and api's log takes an entry only where it is
+// api's.
 func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

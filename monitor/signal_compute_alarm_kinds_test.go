@@ -102,6 +102,8 @@ func computeAlarmKindsIn(file *ast.File) []string {
 	return kinds
 }
 
+// Every alarm kind that the compute sources raise is one that a rule of the monitor selects, and no rule waits for a kind
+// that nothing raises.
 func TestEveryComputeAlarmKindHasItsRule(t *testing.T) {
 	raised := map[string]string{}
 	for _, directory := range computeAlarmSourceDirectories {

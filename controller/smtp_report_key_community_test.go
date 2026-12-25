@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// A network's report key is unavailable while its log is api's and not loaded, and none, with no error, on Community.
 func TestSmtpReportKeySourceSealsACommunityNetworksReportsToNone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

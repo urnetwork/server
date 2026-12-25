@@ -190,9 +190,10 @@ func TestNetworkBridgeSharePutReplacesOwnSideAtAHigherVersion(t *testing.T) {
 	})
 }
 
-// Each accept status round-trips, and the share's refusals hold: a second
-// accept, a network accepting its own share, an empty or oversized table, a
-// version below 1, an unknown status, and a status from the sharing side.
+// Each accept status round-trips and an active one alone binds the networks,
+// and the share's refusals hold: a second accept, a network accepting its own
+// share, an empty or oversized table, a version below 1, an unknown status, and
+// a status from the sharing side.
 func TestNetworkBridgeShareStatusesAndRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -208,6 +209,9 @@ func TestNetworkBridgeShareStatusesAndRefusals(t *testing.T) {
 			share, err := GetNetworkBridgeShare(ctx, shareId)
 			if err != nil || share.AcceptStatus != status {
 				t.Fatalf("status %s came back %+v %v", status, share, err)
+			}
+			if binds := NetworkBridgeShareBinds(ctx, x.networkId, y.networkId); binds != (status == NetworkBridgeShareAcceptStatusActive) {
+				t.Fatalf("status %s: the share binds y to x: %t", status, binds)
 			}
 		}
 

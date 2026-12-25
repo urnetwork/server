@@ -442,10 +442,12 @@ func RemoveNetworkBridgeShareInTx(ctx context.Context, tx server.PgTx, shareId s
 	return tag.RowsAffected() == 1
 }
 
-// Ends a share networkId is a side of: its row goes, and with it the invite that
-// filed it, should uses of its code be left, since a claim binds a share of that
-// row's targets. Any network that is no side finds no such share. The invite's
-// row is locked first, as a claim locks the two.
+// Ends a share networkId is a side of: its row goes, and with it the invite of
+// the code it was claimed with, since the network would claim it again with the
+// uses left. The invite names the share it filed, the first claim's; a later
+// claim's share is known by the target table it copied from that one, whose seal
+// no other invite repeats. Any network that is no side finds no such share. The
+// invite's row is locked first, as a claim locks the two.
 func EndNetworkBridgeShare(ctx context.Context, shareId server.Id, networkId server.Id) error {
 	if !server.SidecarMg6Linked() {
 		return ErrNetworkBridgeShareUnavailable
@@ -456,15 +458,16 @@ func EndNetworkBridgeShare(ctx context.Context, shareId server.Id, networkId ser
 			ctx,
 			`
 				DELETE FROM network_acl_share
+				USING
+					network_bridge_share AS ended,
+					network_bridge_share AS filed
 				WHERE
-					share_id = $1 AND
-					network_id = (
-						SELECT network_id
-						FROM network_bridge_share
-						WHERE
-							share_id = $1 AND
-							(network_id = $2 OR invited_network_id = $2)
-					)
+					ended.share_id = $1 AND
+					(ended.network_id = $2 OR ended.invited_network_id = $2) AND
+					filed.network_id = ended.network_id AND
+					filed.target_table = ended.target_table AND
+					network_acl_share.network_id = filed.network_id AND
+					network_acl_share.share_id = filed.share_id
 			`,
 			shareId,
 			networkId,

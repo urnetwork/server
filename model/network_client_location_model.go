@@ -3473,17 +3473,24 @@ func GetLocations(ctx context.Context, locationIds []server.Id) map[server.Id]*L
 		return locations
 	}
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			locationHierarchySelect+" WHERE location.location_id = ANY($1)",
-			locationIds,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				location := scanLocationHierarchy(result)
-				locations[location.LocationId] = location
-			}
-		})
+		locations = getLocationsWithQuery(ctx, conn, locationIds)
+	})
+	return locations
+}
+
+// GetLocations on a connection or transaction the caller holds.
+func getLocationsWithQuery(ctx context.Context, query server.PgCanQuery, locationIds []server.Id) map[server.Id]*Location {
+	locations := map[server.Id]*Location{}
+	result, err := query.Query(
+		ctx,
+		locationHierarchySelect+" WHERE location.location_id = ANY($1)",
+		locationIds,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			location := scanLocationHierarchy(result)
+			locations[location.LocationId] = location
+		}
 	})
 	return locations
 }

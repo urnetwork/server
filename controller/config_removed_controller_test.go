@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// A removed device reads the signed entry that removed it, whichever way it was removed, and nothing past it.
 func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
