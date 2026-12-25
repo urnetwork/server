@@ -16,6 +16,7 @@ package model
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/urnetwork/server"
 )
@@ -65,4 +66,50 @@ func networkPlanSaleCheckWithQuery(ctx context.Context, query server.PgCanQuery,
 		return ErrNetworkPlanSaleOwnStorage
 	}
 	return nil
+}
+
+// Whether the network is a team that nothing pays for at now and that has no log yet: none was ever here, and none can
+// be at home, since such a network becomes no team. It starts none before it is paid. A device let in now would begin the
+// log at home, by the rule of a network that pays nothing, and the team could not be bought any more, nor taken back. A
+// team whose log is here takes devices as ever, one that fell to Community included.
+//
+// It takes its turn with the network's conversion, which locks the network's row first.
+func networkAwaitsTeamPaymentInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (awaits bool) {
+	if !server.SidecarMg6Linked() || !server.SidecarMg2Linked() {
+		return false
+	}
+	server.RaisePgResult(tx.Exec(ctx, `SELECT 1 FROM network WHERE network_id = $1 FOR KEY SHARE`, networkId))
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT
+				EXISTS (SELECT 1 FROM network_team WHERE network_id = $1) AND
+				NOT EXISTS (
+					SELECT 1
+					FROM transfer_balance
+					WHERE network_id = $1 AND pro = true AND tier = 'team' AND start_time <= $2 AND $2 < end_time
+				) AND
+				NOT EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1) AND
+				NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1)
+		`,
+		networkId,
+		now.UTC(),
+	).Scan(&awaits))
+	return
+}
+
+// Whether the network's log and files stay with its own devices after it buys a compute plan: the plan's hosted storage
+// is not used then, which the buyer is told before paying.
+func NetworkPlanStorageStaysHome(ctx context.Context, networkId server.Id) (stays bool, returnErr error) {
+	if !GetNetworkLogLocalSettings().CommunityLocal {
+		return false, nil
+	}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT $1::uuid IS NOT NULL AND `+networkLogAtHomeSql(), networkId).Scan(&stays))
+		})
+	}); r != nil {
+		return false, errors.New("who holds the network's log did not read")
+	}
+	return
 }

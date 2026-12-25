@@ -393,6 +393,10 @@ func TestComputePlanSaleFollowsWhoHoldsTheLog(t *testing.T) {
 		string(read["not_for_sale"]) != `"own_storage"` || string(read["may_buy"]) != "true" || string(read["plans"]) != `[{"plan":"mini","month_nano_usd":9007199254740993}]` {
 		t.Errorf("the sheet: %d %s, %v", sheet.Status, sheet.Body, err)
 	}
+	home := computeApiSheetWith(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":true}`)}, map[string]any{"storage_stays": true})
+	if string(home.Body) != `{"sales_open":true,"storage_stays":true}` {
+		t.Errorf("the sheet of a network whose storage stays home: %s", home.Body)
+	}
 	if broken := computeApiPlansNotForSale(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`[]`)}, "own_storage"); broken.Status != http.StatusInternalServerError {
 		t.Errorf("a sheet that does not read: %d %s", broken.Status, broken.Body)
 	}

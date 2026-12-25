@@ -87,6 +87,9 @@ const (
 	// The client is another member's than the one the sidecar is bound to now,
 	// or one of the two is tagged and the other is not.
 	SidecarBindOtherMember SidecarBindOutcome = "other_member"
+	// The first device of a network that was made a team and is not paid for
+	// (networkAwaitsTeamPaymentInTx).
+	SidecarBindTeamUnpaid SidecarBindOutcome = "team_unpaid"
 )
 
 // The re-registration seam (§5.6, §19.10): after a Postgres restore lost a
@@ -203,6 +206,9 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 	if identity == nil {
 		if record.Generation != 1 && !sidecarReregistrationAdmits(ctx, record.NetworkId, record.SidecarId, record.IdentityPublicKey) {
 			return SidecarBindGenerationConflict, 0
+		}
+		if record.Generation == 1 && networkAwaitsTeamPaymentInTx(ctx, tx, record.NetworkId, now) {
+			return SidecarBindTeamUnpaid, 0
 		}
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
