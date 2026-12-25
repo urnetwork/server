@@ -13,12 +13,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -639,15 +643,125 @@ func TestE2eUserScrub13(t *testing.T) {
 	})
 }
 
-// SCRUB-14 has the Team's admins and Sam told of the entries Dana's string stands in.
+// SCRUB-14: Dana redacts a string that stands in two entries of the Team's record, hers and Sam's. Her laptop finds both
+// by itself and tells the Team: the Admin's own list names both with the command that erases each, Sam's names his alone,
+// and Dana's says that the Team was told of two. Each flag closes with its entry. Nobody is shown the string or anything
+// of Dana's list, and the network's log, where the flags travel, says neither which entries they are nor of what.
 func TestE2eUserScrub14(t *testing.T) {
-	t.Skip("SCRUB-14 requires the Admin's and Sam's own lists to show each flag and lose it with its entry: the flags travel now (DESIGN-COMPUTE " +
-		"37.21), and no step reads them where they arrive yet; TestE2eUserScrub14Lists holds the rest")
+	closing := newUserScrubDeskClose(t, "SCRUB-14")
+	closing.settings.Privacy.UnshownKindReasons["a private title"] = "a deposit leaves a run's title out of the Team's record, and no step opens the run"
+	closing.settings.Privacy.UnshownKindReasons["the project's code name"] = "its first half is the project's name, which each step reads itself"
+	const name = "acme-notes"
+	args := &userParDeskArgs{Who: "dana", Close: closing, Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+		Device: userRedactTelling}
+	withUserParDesk(t, "SCRUB-14", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
+		laptop, side := desk.laptop, desk.team
+		app := shareUserRedact(t, laptop)
+		record := newUserRedactTeam(ctx, t, desk)
+		project := "Heron-" + desk.stores.CanaryText("the project's code name")[:20]
+		forms := newUserRedactForms(t, project)
+		desk.stores.Forbid("the project's code name", []byte(project))
+
+		// the string in Dana's vault, and in one entry each of hers and Sam's in the Team's record
+		notes := laptop.open(ctx, t, "notes", userParDeskModelName(name))
+		prompt := "We call the new building " + project + ". Remember it for the minutes."
+		notes.redactScript(t, desk, prompt, "I have it.")
+		notes.redactWork(t, prompt)
+		userBot4Flush(ctx, t, laptop.writer)
+		danaEntry := record.deposit(ctx, t, laptop.core, laptop.writer, laptop.device, project)
+		samEntry := record.deposit(ctx, t, record.sam.core, record.sam.writer, record.sam.device, project)
+
+		// each on a device of their own, as ur daemon runs it
+		ben := &userRedactFlagged{who: "Ben", machine: record.serveBen(ctx, t), erases: true}
+		sam := &userRedactFlagged{who: "Sam", machine: record.sam}
+		for _, person := range []*userRedactFlagged{ben, sam} {
+			person.app = shareUserRedact(t, person.machine)
+		}
+		if _, err := record.gilDevice.Sidecar().AddComponent(sidecar.NewRecordComponent(record.gil)); err != nil {
+			t.Fatalf("run the record's component on Gil's device: %v", err)
+		}
+		told := record.watchDeliveries(t)
+		check := func(person *userRedactFlagged, entryIds ...sidecar.Id) {
+			t.Helper()
+			record.checkFlags(ctx, t, forms, person, entryIds...)
+		}
+		check(ben)
+		check(sam)
+
+		// 1. and 2. Dana's laptop reads the Team's record by itself for this. Under chaos api's answer to the first notice
+		// it takes is lost
+		run := &userVariantRun{Case: desk.stock.name, Seed: desk.stock.seed, Chaos: desk.stock.chaos}
+		lost := run.Disturb(t, desk.world, 0, 1, userLostStatement(laptop.core.Identity().ClientId))
+		userRedactValue(ctx, t, laptop.cli, project)
+		check(ben, danaEntry, samEntry)
+		check(sam, samEntry)
+		awaitTold := func(count int) {
+			t.Helper()
+			awaitPassiveVaultWithinT3(t, ctx, userRedactShareWait, fmt.Sprintf("the Team told of %d entries", count), func(context.Context) (bool, error) {
+				listed, encoded := userRedactList(t, app)
+				if listed.TeamNoticeCount != count || listed.TeamDeliveryPending {
+					return false, nil
+				}
+				shown := userRedactTerminal(ctx, t, laptop.cli, "redactions")
+				if held := forms.in(encoded + shown); len(held) != 0 || len(listed.TeamFlags) != 0 || len(listed.Entries) != 1 {
+					return false, fmt.Errorf("Dana's list holds the string %v, %d flags and %d values", held, len(listed.TeamFlags), len(listed.Entries))
+				}
+				if count == 0 {
+					return !strings.Contains(shown, "The Team was told of ") && !strings.Contains(shown, "Team notices are pending"), nil
+				}
+				return strings.Contains(shown, fmt.Sprintf("The Team was told of %d entries of its record that hold a value you redacted", count)), nil
+			})
+		}
+		awaitTold(2)
+		lost()
+		desk.stock.cuts += run.faults
+
+		// 3. the Admin erases what his list names, one by one, and each flag closes with its entry: Sam's stands until his
+		// own is gone
+		first := record.erase(ctx, t, danaEntry)
+		check(ben, samEntry)
+		awaitTold(1)
+		check(sam, samEntry)
+		last := record.erase(ctx, t, samEntry)
+		check(ben)
+		awaitTold(0)
+		check(sam)
+
+		// Holds: the Auditor sees both erased, by whom and when, and was told of no flag
+		record.checkAudit(ctx, t, forms, map[sidecar.Id]*sidecar.RecordEraseResult{danaEntry: first, samEntry: last})
+		if view, err := record.gilDevice.Sidecar().RedactionsView(); err != nil || len(view.TeamFlags) != 0 || len(view.Entries) != 0 {
+			t.Errorf("the Auditor's own list shows %+v, %v", view, err)
+		}
+		record.checkDeliveries(t, forms, told(), danaEntry, samEntry)
+		if view, err := side.admin.Sidecar().RedactionsView(); err != nil || len(view.Entries) != 0 {
+			t.Errorf("the Admin's list holds %+v after two erasures: %v", view, err)
+		}
+		forms.checkMasked(t, "Dana's run after the redaction", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", notes.redactRunId().String()))
+		notes.finish(t)
+	})
 }
 
-// What the case holds without a look at the flags where they arrive: Dana's vault is rewritten without the string, ur
-// says how many entries of the Team's record are flagged, the Admin erases both, which an Auditor sees with who and
-// when, and no list, key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
+// userRedactSharing, and a device that tells the Team of a flag a second after it found one, in place of half a minute.
+func userRedactTelling(settings *sidecar.SidecarSettings) {
+	userRedactSharing(settings)
+	mcp := *settings.Mcp
+	mcp.ApprovalPollInterval, mcp.ApprovalActivateRetryWait = time.Second, 2*time.Second
+	settings.Mcp = &mcp
+}
+
+// A person whom Dana's devices tell of entries of the Team's record, on their own computer.
+type userRedactFlagged struct {
+	who     string
+	machine *userParMachine
+	app     *sdk.Sidecar
+	// an Admin, whose list has the command that erases each entry
+	erases bool
+}
+
+// The rest of the case, on Dana's side: her vault is rewritten without the string on all her devices, ur says how many
+// entries of the Team's record are flagged, the Admin erases both, which an Auditor sees with who and when, and no list,
+// key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it. A shared write that
+// holds a value she never kept is refused.
 func TestE2eUserScrub14Lists(t *testing.T) {
 	closing := newUserScrubDeskClose(t, "SCRUB-14")
 	closing.settings.Privacy.UnshownKindReasons["a private title"] = "a deposit leaves a run's title out of the Team's record, and no step opens the run"
@@ -835,6 +949,8 @@ type userRedactTeam struct {
 	ben   *sidecar.SidecarRecord
 	sam   *userParMachine
 	gil   *sidecar.SidecarRecord
+
+	gilDevice *sidecart3.T3Device
 }
 
 // The Team's record, with Sam who writes to it, Gil who audits it, and who else may read it.
@@ -910,11 +1026,135 @@ func newUserRedactTeam(ctx context.Context, t testing.TB, desk *userParDesk) *us
 	}
 	record.sam.serve(ctx, t, gitBinary, desk.laptop.cli.executable)
 	t.Cleanup(record.sam.app.Close)
-	record.gil = userBot4Record(t, gilDevice.Sidecar())
+	record.gil, record.gilDevice = userBot4Record(t, gilDevice.Sidecar()), gilDevice
 	if err := record.gil.BindMemberReplica(gilDevice.Follower().Client(), evsFileModeEvs(t, gilDevice)); err != nil {
 		t.Fatalf("Gil's device reads the Team's record: %v", err)
 	}
 	return record
+}
+
+// Ben's own computer, whose daemon his ur and his app ask, over the record that takes in what members deposit.
+func (self *userRedactTeam) serveBen(ctx context.Context, t testing.TB) *userParMachine {
+	t.Helper()
+	device := self.desk.team.admin
+	gitBinary, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.MkdirTemp("", "ur-ben-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	executable := self.desk.laptop.cli.executable
+	ben := &userParMachine{desk: self.desk, device: device, core: device.Sidecar(), writer: self.ben}
+	ben.serveOver(t, openUserStoreGitDeviceNamed(ctx, t, device, gitBinary, filepath.Dir(executable), state, ""), executable)
+	t.Cleanup(ben.app.Close)
+	return ben
+}
+
+// Waits until a person's list flags as many entries as entryIds names, and holds the app's list and `ur redactions` to
+// exactly those: the entry, the field that holds the string, that Dana redacted it, and who can erase it. The list has
+// no value, question or count of anyone's beside them.
+func (self *userRedactTeam) checkFlags(ctx context.Context, t testing.TB, forms *userRedactForms, person *userRedactFlagged, entryIds ...sidecar.Id) {
+	t.Helper()
+	awaitUserRedactList(ctx, t, person.app, fmt.Sprintf("%d flags in %s's list", len(entryIds), person.who), func(listed *sidecar.RedactionListView) bool {
+		return len(listed.TeamFlags) == len(entryIds)
+	})
+	listed, encoded := userRedactList(t, person.app)
+	shown := userRedactTerminal(ctx, t, person.machine.cli, "redactions")
+	if held := forms.in(encoded + shown); len(held) != 0 {
+		t.Errorf("%s's list holds the string %v", person.who, held)
+	}
+	if len(listed.Entries) != 0 || len(listed.Asks) != 0 || listed.TeamNoticeCount != 0 || listed.TeamDeliveryPending || listed.TeamFlagMoreCount != 0 {
+		t.Errorf("%s's list holds more than the flags: %s", person.who, encoded)
+	}
+	if count := strings.Count(shown, "Team record entry "); len(listed.TeamFlags) != len(entryIds) || count != len(entryIds) {
+		t.Errorf("%s's list flags %d entries in the app and %d at the terminal, want %d:\n%s", person.who, len(listed.TeamFlags), count, len(entryIds), shown)
+	}
+	danaId := self.desk.team.person.MemberId
+	for _, entryId := range entryIds {
+		at := slices.IndexFunc(listed.TeamFlags, func(flag *sidecar.RedactionTeamFlag) bool { return flag.EntryId == entryId })
+		if at < 0 {
+			t.Errorf("%s's list does not flag the entry %s: %s", person.who, entryId, encoded)
+			continue
+		}
+		if flag := listed.TeamFlags[at]; flag.LogId != self.logId || !slices.Equal(flag.Fields, []string{"ContextBody.project"}) ||
+			!slices.Equal(flag.MemberIds, []sidecar.Id{danaId}) || flag.Erases != person.erases {
+			t.Errorf("%s's flag on the entry %s: %+v", person.who, entryId, flag)
+		}
+		act := "An Owner or Admin of the Team can erase it."
+		if person.erases {
+			act = fmt.Sprintf("Erase it with ur record erase --log=%s --entry=%s.", self.logId, entryId)
+		}
+		if want := fmt.Sprintf("Team record entry %s holds a value that %s redacted, in ContextBody.project. %s", entryId, danaId, act); !strings.Contains(shown, want) {
+			t.Errorf("%s's ur redactions does not say %q:\n%s", person.who, want, shown)
+		}
+	}
+}
+
+// Collects each statement that a device seals to another from now on, as the Owner's device reads the network's log.
+func (self *userRedactTeam) watchDeliveries(t testing.TB) (delivered func() []*bridge.Signed) {
+	t.Helper()
+	var stateLock sync.Mutex
+	statements := []*bridge.Signed{}
+	remove := self.desk.team.team.Owner.Devices()[0].Follower().Client().AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
+		if entry.Applied && entry.Signed.GetType() == uint32(bridge.SignedType_SIGNED_APPROVAL_DELIVERY) {
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			statements = append(statements, entry.Signed)
+		}
+	})
+	t.Cleanup(remove)
+	return func() []*bridge.Signed {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		return slices.Clone(statements)
+	}
+}
+
+// What the network's log says of the flags: that a device of Dana's had something for one of the Owner's, Ben's or Sam's,
+// in whole blocks, and neither an entry nor a field, let alone the string. Gil's device was sent nothing.
+func (self *userRedactTeam) checkDeliveries(t testing.TB, forms *userRedactForms, statements []*bridge.Signed, entryIds ...sidecar.Id) {
+	t.Helper()
+	// what HPKE adds to a delivery, and the blocks one is filled up to (acl.proto's ApprovalDelivery)
+	const sealByteCount, blockByteCount = 1120 + 16, 1024
+	benId, samId := self.desk.team.admin.Sidecar().Identity().SidecarId, self.sam.core.Identity().SidecarId
+	counts := map[sidecar.Id]int{benId: 0, samId: 0}
+	for _, device := range self.desk.team.team.Owner.Devices() {
+		counts[device.Sidecar().Identity().SidecarId] = 0
+	}
+	for _, signed := range statements {
+		delivery := &protocol.ApprovalDelivery{}
+		if err := proto.Unmarshal(signed.GetBody(), delivery); err != nil {
+			t.Fatal(err)
+		}
+		requesterId, err := sidecar.IdFromBytes(delivery.GetRequesterSidecarId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := counts[requesterId]; !ok {
+			t.Errorf("a flag was sent to the device %s, which is none of the Owner's, Ben's or Sam's", requesterId)
+		}
+		counts[requesterId]++
+		if length := len(delivery.GetSealed()) - sealByteCount; length < blockByteCount || length%blockByteCount != 0 {
+			t.Errorf("the log says that a flag has %d bytes, want whole blocks of %d", length, blockByteCount)
+		}
+		if held := forms.in(string(signed.GetBody())); len(held) != 0 || bytes.Contains(signed.GetBody(), []byte("ContextBody")) {
+			t.Errorf("the log names the field or holds the string %v", held)
+		}
+		for _, entryId := range entryIds {
+			if bytes.Contains(signed.GetBody(), entryId.Bytes()) || bytes.Contains(signed.GetBody(), []byte(entryId.String())) {
+				t.Errorf("the log names the flagged entry %s", entryId)
+			}
+		}
+	}
+	for _, id := range []sidecar.Id{benId, samId} {
+		// both told of an entry, and that it is gone
+		if counts[id] < 2 {
+			t.Errorf("the log carries %d flags to the device %s, want at least two", counts[id], id)
+		}
+	}
 }
 
 // Signs a person up, takes them into the Team by an invite as a member, and admits their one device.

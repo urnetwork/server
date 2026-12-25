@@ -31,6 +31,9 @@ const (
 	// where the shared close has Dana read, and the pages it counts
 	userScope15Laptop = "laptop"
 	userScope15Read   = "page read"
+
+	// what the tab tells her when she picks "local" and there is none
+	userScope15NoLocal = "This device can run no local model now."
 )
 
 // One of Dana's surfaces: her agent there and the way her words reach it.
@@ -268,11 +271,18 @@ func TestE2eUserScope15Fixture(t *testing.T) {
 		tab.agent.idle(ctx, t)
 		tab.prompt(ctx, t, "Read the guide once more.")
 		choice := tab.dialog(ctx, t)
-		for range 2 {
-			if choice.Method != sidecar.HarnessUiSelect || !strings.Contains(choice.Title, string(sidecar.InferErrorModelRefused)) || !slices.Contains(choice.Options, sidecar.HarnessFailureLocal) {
-				t.Fatalf("the tab with no engine asked Dana %+v", choice)
+		// "local" finds none here, so the tab says so and asks again without it. "another model" has none to list and asks again.
+		for index, answer := range []string{sidecar.HarnessFailureLocal, sidecar.HarnessFailureAnotherModel, sidecar.HarnessFailureRetry} {
+			first := index == 0
+			if choice.Method != sidecar.HarnessUiSelect || !strings.Contains(choice.Title, string(sidecar.InferErrorModelRefused)) || !slices.Contains(choice.Options, answer) ||
+				slices.Contains(choice.Options, sidecar.HarnessFailureLocal) != first || strings.Contains(choice.Message, userScope15NoLocal) == first {
+				t.Fatalf("the tab with no engine asked Dana, before she picked %q, %+v", answer, choice)
 			}
-			page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": tab.agent.id, "response": map[string]any{"id": choice.Id, "value": sidecar.HarnessFailureLocal}})
+			if answer == sidecar.HarnessFailureRetry {
+				// hers to pick once the engine is back
+				break
+			}
+			page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": tab.agent.id, "response": map[string]any{"id": choice.Id, "value": answer}})
 			choice = tab.dialog(ctx, t)
 		}
 		if made := len(desk.model.Calls()) - calls; made != 0 {
