@@ -90,15 +90,15 @@ func ListProductUpdatesOnNetworksForEmail(ctx context.Context, email string) (ne
 				FROM (
 					SELECT network.network_id
 					FROM (
-						SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1, lower($1))
+						SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1::text, lower($1::text))
 						UNION
-						SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1, lower($1))
+						SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1::text, lower($1::text))
 					) sign_in
 					INNER JOIN network ON network.admin_user_id = sign_in.user_id
 					UNION
 					SELECT network_id
 					FROM network_product_updates_email
-					WHERE lower(email) = lower($1) AND end_time IS NULL
+					WHERE lower(email) = lower($1::text) AND end_time IS NULL
 				) t
 				INNER JOIN network ON network.network_id = t.network_id
 				LEFT JOIN account_preferences ON account_preferences.network_id = network.network_id
