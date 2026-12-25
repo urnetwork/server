@@ -208,8 +208,8 @@ func mailTriageSign(t testing.TB, ctx context.Context, sender *worldInternetSend
 }
 
 // Saves the message's first file to a folder of the person's, twice: the bytes are the sender's, and the second stands
-// beside the first under a name of its own (DESIGN-UI.md B12).
-func mailTriageSaveAttachment(t testing.TB, ctx context.Context, client *sidecar.MailClient, message *WorldMailMessage, name string, want []byte) {
+// beside the first under a name of its own (DESIGN-UI.md B12). Answers what the file holds.
+func mailTriageSaveAttachment(t testing.TB, ctx context.Context, client *sidecar.MailClient, message *WorldMailMessage, name string, want []byte) []byte {
 	t.Helper()
 	id, err := sidecar.IdFromBytes(message.Entry.Entry.GetId())
 	if err != nil {
@@ -218,6 +218,7 @@ func mailTriageSaveAttachment(t testing.TB, ctx context.Context, client *sidecar
 	folder := t.TempDir()
 	args := &sidecar.MailAttachmentArgs{Month: sidecar.MailYearMonthOf(message.Entry.Entry.GetTime()), Id: id}
 	extension := filepath.Ext(name)
+	var content []byte
 	for _, file := range []string{name, strings.TrimSuffix(name, extension) + " (2)" + extension} {
 		saved, err := client.SaveAttachment(ctx, args, folder)
 		if err != nil {
@@ -226,7 +227,7 @@ func mailTriageSaveAttachment(t testing.TB, ctx context.Context, client *sidecar
 		if saved.Name != file || saved.Path != filepath.Join(folder, file) || saved.Damaged || saved.ByteCount != int64(len(want)) {
 			t.Errorf("the file is saved as %+v, not %s of %d bytes", saved, file, len(want))
 		}
-		if content, err := os.ReadFile(saved.Path); err != nil || !bytes.Equal(content, want) {
+		if content, err = os.ReadFile(saved.Path); err != nil || !bytes.Equal(content, want) {
 			t.Errorf("%s holds %d bytes that are not the sender's %d: %v", file, len(content), len(want), err)
 		}
 	}
@@ -237,8 +238,10 @@ func mailTriageSaveAttachment(t testing.TB, ctx context.Context, client *sidecar
 	if held, err := os.ReadDir(folder); err != nil || len(held) != 2 {
 		t.Errorf("the folder holds %d files after two saves: %v", len(held), err)
 	}
+	return content
 }
 
+// The headers of the message as its store holds them.
 func mailTriageReadHeaders(t testing.TB, ctx context.Context, repo *sidecar.EvsRepo, message *WorldMailMessage) mail.Header {
 	t.Helper()
 	id, err := sidecar.IdFromBytes(message.Entry.Entry.GetId())

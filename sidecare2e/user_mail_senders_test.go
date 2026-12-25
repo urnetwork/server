@@ -248,7 +248,6 @@ func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, 
 	capture := world.T3().Net().Capture()
 	words := func(kind string) string { return capture.CanaryText(kind) }
 	const mailedFile = "a mailed file"
-	closing.settings.Privacy.UnshownKindReasons[mailedFile] = "no surface opens an attached file: each lists its name, type and size, which the case reads"
 	file := []byte("%PDF-1.4 " + words(mailedFile))
 	attachedText := "The signed lease is attached. " + words("a mailed text")
 	attachedHeaders, attachedBody := userMail1AttachedBody(attachedText, "lease.pdf", file)
@@ -369,6 +368,10 @@ func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, 
 			t.Errorf("the %s shows its sender's HTML: %s", mail.name, shown)
 		}
 		closing.Screens().Showed("Sam's phone", mail.name, string(shown))
+		if len(attachments) != 0 {
+			// he saves it, and his phone's own reader opens it
+			closing.Screens().Showed("Sam's phone", mailedFile, string(mailTriageSaveAttachment(t, ctx, phoneMail, got, "lease.pdf", file)))
+		}
 	}
 	if asked := names.count(userMail1Pixel); asked != 0 {
 		t.Errorf("reading the mail asked for the sender's image host %d times", asked)
