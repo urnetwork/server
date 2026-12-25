@@ -38,12 +38,18 @@ type computeT3EnclaveProvider struct {
 	rooms       map[string]computeservice.ComputeVmState
 	createCount int
 	deleteCount int
+	// The next create makes no room and its answer is lost.
+	loseCreate bool
 }
 
 func (self *computeT3EnclaveProvider) CreateVm(ctx context.Context, spec *computeservice.ComputeVmSpec) (*computeservice.ComputeVm, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.createCount++
+	if self.loseCreate {
+		self.loseCreate = false
+		return nil, errors.New("the synthetic create's answer was lost")
+	}
 	roomId := "t3-room-" + server.NewId().String()
 	self.rooms[roomId] = computeservice.ComputeVmRunning
 	return &computeservice.ComputeVm{VmId: roomId, State: computeservice.ComputeVmRunning}, nil
@@ -65,6 +71,16 @@ func (self *computeT3EnclaveProvider) DeleteVm(ctx context.Context, vmId string)
 	self.deleteCount++
 	delete(self.rooms, vmId)
 	return nil
+}
+
+func (self *computeT3EnclaveProvider) ListVms(ctx context.Context) ([]*computeservice.ComputeVm, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	vms := []*computeservice.ComputeVm{}
+	for vmId, state := range self.rooms {
+		vms = append(vms, &computeservice.ComputeVm{VmId: vmId, State: state})
+	}
+	return vms, nil
 }
 
 func (self *computeT3EnclaveProvider) counts() (int, int) {
@@ -455,6 +471,62 @@ func TestComputeEnclaveOrchestratorStopBeforeReadinessOnT3(t *testing.T) {
 		)
 		if got := fixture.journal(ref); got != want {
 			t3.t.Fatalf("journal: got %s, want %s", got, want)
+		}
+	})
+}
+
+// A create whose answer was lost keeps its enclave from starting and counts against the network's limit until the
+// provider's list settles it: never while a room nobody owns is listed, and beside a running enclave whose own room is.
+func TestComputeEnclaveOrchestratorSettlesALostCreateOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		fixture := newComputeT3Enclave(t3, 40_000)
+		fixture.provider.loseCreate = true
+		lostRequest := fixture.launch()
+		lost, err := fixture.orchestrator.Create(t3.ctx, lostRequest)
+		if !errors.Is(err, computeservice.ErrEnclaveRoomUnknown) || lost.State != protocol.EnclaveState_ENCLAVE_STATE_FAILED || lost.VmGone {
+			t3.t.Fatalf("the lost create: %+v, %v", lost, err)
+		}
+		if projection := fixture.read(); projection.HoldsNanoUsd != 0 {
+			t3.t.Fatalf("the lost create still holds: %+v", projection)
+		}
+		ref := computeT3EnclaveRef(lostRequest)
+		read := func() *computeservice.EnclaveRecord {
+			t3.t.Helper()
+			record, err := fixture.store.Read(t3.ctx, ref)
+			if err != nil {
+				t3.t.Fatal(err)
+			}
+			return record
+		}
+		// before the wait has passed
+		if standing, err := fixture.orchestrator.ReconcileRoomList(t3.ctx); err != nil || len(standing) != 0 || read().VmGone {
+			t3.t.Fatalf("a create still on its way was settled: %v, %v, %+v", standing, err, read())
+		}
+
+		later := fixture.newOrchestrator(computeT3LaterClock{offset: fixture.enclaveSettings.LostRoomWait + time.Minute})
+		func() {
+			fixture.provider.stateLock.Lock()
+			defer fixture.provider.stateLock.Unlock()
+			fixture.provider.rooms["t3-unowned-room"] = computeservice.ComputeVmRunning
+		}()
+		if _, err := later.ReconcileRoomList(t3.ctx); err != nil || read().VmGone {
+			t3.t.Fatalf("a create was settled beside a room nobody owns: %v, %+v", err, read())
+		}
+		if err := fixture.provider.DeleteVm(t3.ctx, "t3-unowned-room"); err != nil {
+			t3.t.Fatal(err)
+		}
+		if standing, err := later.ReconcileRoomList(t3.ctx); err != nil || len(standing) != 0 {
+			t3.t.Fatalf("the list: %v, %v", standing, err)
+		}
+		if settled := read(); !settled.VmGone || settled.State != protocol.EnclaveState_ENCLAVE_STATE_FAILED || settled.VmId != "" {
+			t3.t.Fatalf("the lost create is still open: %+v", settled)
+		}
+		removed, err := fixture.orchestrator.Delete(t3.ctx, ref)
+		if err != nil || removed.State != protocol.EnclaveState_ENCLAVE_STATE_DELETED || removed.RemovedTime.IsZero() {
+			t3.t.Fatalf("the removal after it: %+v, %v", removed, err)
+		}
+		if creates, deletes := fixture.provider.counts(); creates != 1 || deletes != 1 {
+			t3.t.Fatalf("provider calls: %d creates, %d deletes", creates, deletes)
 		}
 	})
 }
