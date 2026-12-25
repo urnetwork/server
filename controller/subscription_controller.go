@@ -550,6 +550,16 @@ type CoinbaseEventDataPaymentAmount struct {
 	Currency string `json:"currency"`
 }
 
+// coinbasePurchaseRecord is what a balance code keeps of the charge it was
+// bought with (purchase_record): what was bought and for how much. The code's
+// purchase event id is the charge's id, and the address the code is sent to is
+// its purchase email.
+type coinbasePurchaseRecord struct {
+	Name     string `json:"name"`
+	Amount   string `json:"amount"`
+	Currency string `json:"currency"`
+}
+
 type CoinbaseWebhookResult struct {
 }
 
@@ -583,17 +593,22 @@ func CoinbaseWebhook(
 				return nil, errors.New("Missing purchase email to send balance code.")
 			}
 
-			coinbaseDataJsonBytes, err := json.Marshal(coinbaseWebhook.Event.Data)
-			if err != nil {
-				return nil, err
-			}
-
 			payments := coinbaseWebhook.Event.Data.Payments
 			if len(payments) == 0 || payments[0] == nil || payments[0].Net == nil || payments[0].Net.Local == nil {
 				return nil, errors.New("Coinbase event has no payment amount.")
 			}
+			paymentAmount := payments[0].Net.Local
 
-			paymentUsd, err := strconv.ParseFloat(payments[0].Net.Local.Amount, 64)
+			paymentUsd, err := strconv.ParseFloat(paymentAmount.Amount, 64)
+			if err != nil {
+				return nil, err
+			}
+
+			purchaseRecordJsonBytes, err := json.Marshal(&coinbasePurchaseRecord{
+				Name:     skuName,
+				Amount:   paymentAmount.Amount,
+				Currency: paymentAmount.Currency,
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -606,7 +621,7 @@ func CoinbaseWebhook(
 				model.Pro().DataCodeDuration,
 				netRevenue,
 				chargeId,
-				string(coinbaseDataJsonBytes),
+				string(purchaseRecordJsonBytes),
 				purchaseEmail,
 				// a Coinbase purchase is not tied to a signed-in session: the network is
 				// known only when the buy-data checkout named one (charge metadata),
