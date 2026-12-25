@@ -12,7 +12,9 @@ package model
 //	               unsigned SCIM data, so an admin device invites the email (§7.5's invitations).
 //	               detail holds userName, emails, externalId and displayName as the IdP sent them.
 //	               The IdP keeps the change_id as the person's id, so their join takes it as its
-//	               member_id and ends the change (takeNetworkScimUserIdInTx)
+//	               member_id and ends the change (takeNetworkScimUserIdInTx). The person's
+//	               invitations keep it past the queue, until one is accepted, expires, or the IdP
+//	               ends the person (EndNetworkScimUserInvitesInTx)
 //	group          the IdP created, changed, replaced or deleted a group: groups live in the config repo
 //	               (owner decision 46, §7.7's group:<name>@<domain>), so an admin device applies it.
 //	               detail holds the operation, the group's id, its displayName and the members it adds,
@@ -342,16 +344,14 @@ func networkScimUserCreateOfEmailInTx(ctx context.Context, tx server.PgTx, netwo
 // the join's member_id, nil for a person no IdP provisioned. An IdP keeps the id its POST /Users was answered and names
 // nobody by another (RFC 7643 §3.1), so a member under a new one would be out of the reach of its active=false (§7.6).
 //
-// invitedScimUserId is what the invitation the join accepts kept, for a provisioning the queue holds no longer. A
-// member_id is one join's alone: the id leaves the queue and every invitation here, so a removed person who joins again
-// has another.
-func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, invitedScimUserId *server.Id, now time.Time) *server.Id {
+// A provisioning the queue holds no longer is read from any unexpired invitation to the address, whichever of them the
+// join accepts and also where it accepts none, a first IdP sign-in. A member_id is one join's alone: the id leaves the
+// queue and every invitation here, so a removed person who joins again has another.
+func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) *server.Id {
 	scimUserId := networkScimUserCreateOfEmailInTx(ctx, tx, networkId, email, now)
 	if scimUserId != nil {
 		RemoveNetworkScimChangeInTx(ctx, tx, networkId, *scimUserId)
-	} else if invitedScimUserId != nil {
-		scimUserId = invitedScimUserId
-	} else {
+	} else if scimUserId = networkInviteScimUserIdOfEmailInTx(ctx, tx, networkId, email, now); scimUserId == nil {
 		return nil
 	}
 	if server.SidecarInviteScimUserLinked() {
@@ -378,6 +378,94 @@ func RememberNetworkScimUserInTx(ctx context.Context, tx server.PgTx, networkId 
 		scimUserId,
 		emails,
 	))
+}
+
+// The id the network's unexpired invitations to email keep of the person the IdP provisioned, the newest where they keep
+// several, nil for none, in tx. email is compared lowercase, as an invitation holds it.
+func networkInviteScimUserIdOfEmailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) (scimUserId *server.Id) {
+	if !server.SidecarInviteScimUserLinked() || email == "" {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT scim_user_id
+			FROM network_invite
+			WHERE network_id = $1 AND email = lower($2) AND scim_user_id IS NOT NULL AND $3 < expire_time
+			ORDER BY scim_user_id DESC
+			LIMIT 1
+		`,
+		networkId,
+		email,
+		now.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			scimUserId = &server.Id{}
+			server.Raise(result.Scan(scimUserId))
+		}
+	})
+	return
+}
+
+// An invitation of a person the team's IdP provisioned.
+type NetworkScimUserInvite struct {
+	InviteId server.Id
+	// lowercase
+	Email string
+}
+
+func scanNetworkScimUserInvites(result server.PgResult) []*NetworkScimUserInvite {
+	invites := []*NetworkScimUserInvite{}
+	for result.Next() {
+		invite := &NetworkScimUserInvite{}
+		server.Raise(result.Scan(&invite.InviteId, &invite.Email))
+		invites = append(invites, invite)
+	}
+	return invites
+}
+
+// The network's unexpired invitations of the person the IdP knows by scimUserId, newest first, in tx: how the server
+// knows a person who has not joined once the queue has forgotten their provisioning.
+func GetNetworkScimUserInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id, now time.Time) (invites []*NetworkScimUserInvite) {
+	if !server.SidecarInviteScimUserLinked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT invite_id, email
+			FROM network_invite
+			WHERE network_id = $1 AND scim_user_id = $2 AND $3 < expire_time
+			ORDER BY invite_id DESC
+		`,
+		networkId,
+		scimUserId,
+		now.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		invites = scanNetworkScimUserInvites(result)
+	})
+	return
+}
+
+// Ends the network's invitations of the person the IdP knows by scimUserId, and answers them, in tx: a person the IdP
+// ended before they joined does not come in by an invitation that was on its way. An invitation made after that keeps no
+// such id, and stands.
+func EndNetworkScimUserInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id) (invites []*NetworkScimUserInvite) {
+	if !server.SidecarInviteScimUserLinked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`DELETE FROM network_invite WHERE network_id = $1 AND scim_user_id = $2 RETURNING invite_id, email`,
+		networkId,
+		scimUserId,
+	)
+	server.WithPgResult(result, err, func() {
+		invites = scanNetworkScimUserInvites(result)
+	})
+	return
 }
 
 // Deletes the changes created before minCreateTime, everywhere: what a sweep runs with now less ChangeRetention. A
