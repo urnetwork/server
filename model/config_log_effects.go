@@ -619,20 +619,22 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // membership's user made in the network, owed in the name of entryEvent's
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
 // endNetworkMemberApiKeysInTx, QD-1214), §7.10's chain on the member at the
-// entry's time, and its network_member row where a team has one. Its devices
+// entry's time, and its network_member row where a team has one, with the
+// invitations its person could still accept. Its devices
 // are the entry's revoked sidecars, ended beside it. A membership the server
 // denied before has no row left, its keys having ended with the denial, and a
 // later membership of the same person has a member_id of its own, so its keys
 // stay.
 func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, at time.Time, entryEvent *AdminEvent) error {
-	// the membership's user, nil where the server holds no such membership
+	// the membership's user and its email, nil where the server holds no such membership
 	var userId *server.Id
+	var email *string
 	if server.SidecarMg6Linked() {
 		// its row locked as a denial locks it, so an enrollment's spend or a
 		// key's creation, which reads the row first, waits for the removal
 		result, err := tx.Query(
 			ctx,
-			`SELECT user_id FROM network_member WHERE network_id = $1 AND member_id = $2 FOR UPDATE`,
+			`SELECT user_id, email FROM network_member WHERE network_id = $1 AND member_id = $2 FOR UPDATE`,
 			networkId,
 			memberId,
 		)
@@ -641,7 +643,7 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		}
 		for result.Next() {
 			var rowUserId server.Id
-			if err := result.Scan(&rowUserId); err != nil {
+			if err := result.Scan(&rowUserId, &email); err != nil {
 				result.Close()
 				return err
 			}
@@ -675,6 +677,7 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		return err
 	}
 	if userId != nil {
+		EndNetworkInvitesOfUserInTx(ctx, tx, networkId, *userId, email)
 		// a person left with no network to sign in to is given one (QD-1722)
 		keepNetworkOfLeftUserInTx(ctx, tx, *userId, at)
 	}

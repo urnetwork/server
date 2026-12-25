@@ -36,6 +36,12 @@ package model
 //	         naming the removal's actor and request, after the auth keys'
 //	         events. The network tokens a key minted name it, so they end with
 //	         its row
+//	invites  every invitation the person could still accept, those to the
+//	         membership's email or to an address they sign in with, ends
+//	         (EndNetworkInvitesOfUserInTx): one sent twice, or one they opened
+//	         as a member already, would let them in again after the team
+//	         removed them. An invitation made after the removal stands: it is
+//	         an Owner's or Admin's word
 //	rev/     §7.10's chain on the member itself owes rev/<network>/member/
 //	         <member_id> (TEAM-M1-07), which voids its service tokens at evs and
 //	         gkm within their 15 minutes
@@ -66,8 +72,8 @@ package model
 // no longer lists (sidecar's ConfigState.UnsignedMemberRemovals), and SCIM's
 // queue names its own (network_scim_model.go). When the MemberRevoke lands,
 // config_log_effects.go ends the member again, which is idempotent, its keys
-// included (removeConfigMemberInTx), so a MemberRevoke an admin device signed
-// with no denial before it ends them too.
+// and invitations included (removeConfigMemberInTx), so a MemberRevoke an admin
+// device signed with no denial before it ends them too.
 //
 // Nothing here reads or writes network_member unless the binary links MG6, nor
 // network_auth_key unless it links MG1, nor account_api_key's creators and
@@ -120,6 +126,8 @@ type NetworkMemberDenied struct {
 	// deleted with their auth codes, in api_key_id order, as the key listing
 	// shows them
 	DeletedApiKeys []*PublicAccountApiKey
+	// the invitations the person could still accept, which the denial ended
+	EndedInvites []*NetworkScimUserInvite
 }
 
 // Whether a key the denial ended was pre-approved, so that a copy of its
@@ -137,7 +145,8 @@ var ErrNetworkMemberNotFound = errors.New("No such member of the team.")
 // Ends a member at the server in the caller's transaction (the file header):
 // its untagged clients deactivated, every auth key and API key its user made
 // in the network deleted, §7.10's chain on the member, its network_member row
-// deleted, and the removal's own admin event recorded. ErrNetworkMemberNotFound
+// and the invitations its person could still accept deleted, and the removal's
+// own admin event recorded. ErrNetworkMemberNotFound
 // when the network holds no such membership, which a removal racing this one
 // also answers, after its commit. A binary that does not link MG6 refuses.
 func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkMemberDenial) (*NetworkMemberDenied, error) {
@@ -223,6 +232,7 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 		denial.MemberId,
 		denial.NetworkId,
 	))
+	denied.EndedInvites = EndNetworkInvitesOfUserInTx(ctx, tx, denial.NetworkId, member.UserId, member.Email)
 	keepNetworkOfLeftUserInTx(ctx, tx, member.UserId, denial.Time)
 	// the seat the member held is free for the join that waits longest
 	SettleTeamSeatsInTx(ctx, tx, denial.NetworkId, denial.Time)

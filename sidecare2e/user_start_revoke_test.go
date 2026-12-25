@@ -601,7 +601,7 @@ func newUserRevokeCli(ctx context.Context, t testing.TB, binary string, laptop *
 		cli.close(t)
 		t.Fatal(err)
 	}
-	for _, method := range append(sidecar.DaemonDevicesMethods(daemon), sidecar.DaemonApprovalListMethod(laptop.PendingApprovals)) {
+	for _, method := range append(sidecar.DaemonDevicesMethods(daemon), sidecar.DaemonApprovalListMethod(userPendingApprovals(laptop))) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			cli.close(t)
 			t.Fatal(err)

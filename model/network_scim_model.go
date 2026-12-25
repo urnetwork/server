@@ -504,9 +504,9 @@ func EndNetworkScimUserInvitesInTx(ctx context.Context, tx server.PgTx, networkI
 }
 
 // Ends the network's invitations that userId could accept, those to email, nil for none, or to an address they sign in
-// with (networkInviteEmailOfUserInTx), and answers them, in tx: a member the IdP ended, one whom only a first sign-in made
-// among them, does not come in again by an invitation made before, under an id that no IdP holds. An invitation made after
-// that stands.
+// with (networkInviteEmailOfUserInTx), and answers them, in tx: a member whom the team or its IdP removed, one whom only a
+// first sign-in made among them, does not come in again by an invitation made before, under an id that no IdP holds. An
+// invitation made after that stands.
 func EndNetworkInvitesOfUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email *string) (invites []*NetworkScimUserInvite) {
 	if !server.SidecarMg6Linked() {
 		return nil
