@@ -681,12 +681,14 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		for index, gate := range gates {
 			parDeskAwait(t, ctx, "the lead's turn "+strconv.Itoa(index+3), gate.Reached())
 			if stock.cutsAt(uint64(index), uint64(len(gates))) {
-				// the compute broker restarts, and no call of this run needs it
-				if err := world.Restart(worldBlockComputeLedger); err != nil {
-					t.Fatal(err)
-				}
-				world.awaitBroker(ctx)
-				stock.faults++
+				// the compute broker is away too, and the run goes on to its next turn, whose calls need none of it
+				restartParBroker(t, ctx, world, dana.device, stock, func() {
+					gate.Release()
+					if index+1 < len(gates) {
+						parDeskAwait(t, ctx, "the lead's next turn with the broker away", gates[index+1].Reached())
+					}
+				})
+				continue
 			}
 			gate.Release()
 		}
@@ -860,7 +862,7 @@ func runPar15Scheduled(t *testing.T, stock *parDeskStock) {
 		})
 		parDeskAwait(t, ctx, "the lead's turn after the first dates", changes.Reached())
 		if stock.cutsAt(0, 1) {
-			restartParBroker(t, ctx, world, dana.device, stock)
+			restartParBroker(t, ctx, world, dana.device, stock, nil)
 		}
 		outside.publish(t, ctx, world, dana, 3, par15Search, directFixtureDisclosure)
 		changes.Release()

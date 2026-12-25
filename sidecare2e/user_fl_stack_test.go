@@ -96,7 +96,7 @@ func (self *userFlQualification) at(t testing.TB, ctx context.Context, store use
 		t.Fatalf("%s already took its store away", self.name)
 	}
 	repo := device.Sidecar().EvsClient().Repo(repoId)
-	read := func(version uint64, noWait bool) (*sidecar.EvsFileInfo, string, error) {
+	read := func(version uint64) (*sidecar.EvsFileInfo, string, error) {
 		ctx, cancel := context.WithTimeout(ctx, store.answerLimit())
 		defer cancel()
 		var body strings.Builder
@@ -104,22 +104,21 @@ func (self *userFlQualification) at(t testing.TB, ctx context.Context, store use
 			file, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
 			return file, body.String(), err
 		}
-		file, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Version: version, Fresh: true, NoWait: noWait}, &body)
+		file, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Version: version, Fresh: true, NoWait: true}, &body)
 		return file, body.String(), err
 	}
-	signed, before, err := read(0, true)
+	signed, before, err := read(0)
 	if err != nil || signed == nil || signed.Version == 0 || before == "" {
 		t.Fatalf("read the signed file %s: %v", checkpoint, err)
 	}
 	store.stop(t)
-	file, body, err := read(signed.Version, true)
+	file, body, err := read(signed.Version)
 	if file != nil || body != "" {
 		t.Fatalf("a read with the store away gave %d bytes %s: %v", len(body), checkpoint, err)
 	}
 	store.requireAway(t, err)
 	store.start(t, ctx)
-	// a read that may wait has a device that took its store for away ask for it again (§11.11)
-	file, body, err = read(signed.Version, false)
+	file, body, err = read(signed.Version)
 	if err != nil || file == nil || file.PushId != signed.PushId || file.CommitVersion != signed.CommitVersion ||
 		file.SignerSidecarId != signed.SignerSidecarId || body != before {
 		t.Fatalf("the store came back without the same signed file %s: %v", checkpoint, err)

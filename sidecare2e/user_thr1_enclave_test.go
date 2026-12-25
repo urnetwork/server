@@ -76,6 +76,8 @@ func TestE2eUserThr1Enclave(t *testing.T) {
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: release.answered(1)}, Text: []string{last}}); err != nil {
 			t.Fatal(err)
 		}
+		// the enclave hears no answer to a push of its run, the question or her answer to it, and pushes it again
+		disturbed := qualification.disturb(t, world.World, userLostPush(qualification.nth(3), world.vaultId))
 		if err := phone.view.Prompt(agentId, prompt); err != nil {
 			t.Fatal(err)
 		}
@@ -122,11 +124,11 @@ func TestE2eUserThr1Enclave(t *testing.T) {
 		if closed := shown("the phone", app, "closed"); closed.State != "finished" {
 			t.Errorf("her answer left the question %q", closed.State)
 		}
+		disturbed()
 		if remaining := model.Remaining(); remaining != 0 {
 			t.Errorf("the enclave's model was not asked for %d of its turns", remaining)
 		}
 		userBot4Idle(ctx, t, userBot4Agent(t, harness, agentId))
-		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, last)
 
 		// what she typed, what the agent asked and what it answered are for her devices alone

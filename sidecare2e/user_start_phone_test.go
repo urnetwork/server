@@ -34,7 +34,9 @@ import (
 
 // START-1: Dana signs up in the app and her phone is the network's first device, which signs the genesis and holds the
 // only keys. On hosted api keeps the log and the services keep her sealed content; on Community her phone keeps both on
-// an island of its own. With chaos the answers to both requests of her enrollment are lost once.
+// an island of its own. With chaos the answers to both requests of her enrollment are lost once. The app sends the mint
+// again by itself, as it does each request of a device's to api (connect's HttpSerial), and api answers it with the client
+// it made; the binding fails her tap, and her next one posts the same.
 func runUserStart1(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	cuts := []string{}
@@ -58,10 +60,22 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 			faults = append(faults, world.Ingress.AddFault(userVariantFault{Device: userVariantPhone, Service: "api", Method: http.MethodPost, PathPrefix: path, Count: 1}))
 		}
 		states := watchUserStart1States(phone.app)
-		taps := enrollUserStart1Phone(ctx, t, phone, 1+len(faults))
+		wantTaps := 1
+		if run.Chaos {
+			wantTaps = 2
+		}
+		taps := enrollUserStart1Phone(ctx, t, phone, wantTaps)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
-		if taps != 1+len(faults) {
-			t.Fatalf("Dana had to enroll her phone %d times, not %d", taps, 1+len(faults))
+		if taps != wantTaps {
+			t.Fatalf("Dana had to enroll her phone %d times, not %d:\n%s", taps, wantTaps, world.recentCalls(userVariantPhone))
+		}
+		for _, path := range cuts {
+			// her device's own client was minted as she signed in
+			sent := world.Ingress.Calls(userVariantPhone, "api", path)
+			lost := slices.IndexFunc(sent, func(call userVariantCall) bool { return call.Fault == "lost" })
+			if lost < 0 || len(sent) != lost+2 || sent[lost+1].Status != http.StatusOK {
+				t.Fatalf("the phone did not send %s once more after its answer was lost:\n%s", path, world.recentCalls(userVariantPhone))
+			}
 		}
 		if seen := states.end(); slices.Contains(seen[slices.IndexFunc(seen, userStart1Enrolled)+1:], string(sidecar.SidecarStateUnenrolled)) {
 			t.Fatalf("the phone did not go from unenrolled to online in one pass: %q", seen)

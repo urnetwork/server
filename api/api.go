@@ -565,6 +565,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/team-seat-remove", handlers.RemoveTeamSeats),
 		router.NewRoute("POST", "/network/team-seat-checkout", handlers.CheckoutTeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
+		router.NewRoute("POST", "/network/idp-remove", handlers.RemoveNetworkIdp),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
 		router.NewRoute("POST", "/network/domain-add", handlers.AddNetworkDomain),
