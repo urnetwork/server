@@ -50,40 +50,60 @@ func AccountPreferencesSet(
 	session *session.ClientSession,
 ) (*AccountPreferencesSetResult, error) {
 	server.Tx(session.Ctx, func(tx server.PgTx) {
-		// a network with no preferences row reads as off
-		wasOn := false
-		preferencesResult, err := tx.Query(
-			session.Ctx,
-			`SELECT product_updates FROM account_preferences WHERE network_id = $1 FOR UPDATE`,
-			session.ByJwt.NetworkId,
-		)
-		server.WithPgResult(preferencesResult, err, func() {
-			if preferencesResult.Next() {
-				server.Raise(preferencesResult.Scan(&wasOn))
-			}
-		})
-		if wasOn != preferencesSet.ProductUpdates {
-			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
-				Change:   AccountChangeProductUpdatesEmail,
-				Previous: accountChangeSwitch(wasOn),
-				New:      accountChangeSwitch(preferencesSet.ProductUpdates),
-			})
-		}
-		_, err = tx.Exec(
-			session.Ctx,
-			`
-				INSERT INTO account_preferences (network_id, product_updates)
-				VALUES ($1, $2)
-				ON CONFLICT (network_id) DO UPDATE SET product_updates = $2
-			`,
-			session.ByJwt.NetworkId,
-			preferencesSet.ProductUpdates,
-		)
-		server.Raise(err)
+		AccountPreferencesSetInTx(tx, session.Ctx, session.ByJwt.NetworkId, preferencesSet.ProductUpdates)
 	})
 
 	result := &AccountPreferencesSetResult{}
 	return result, nil
+}
+
+// AccountPreferencesSetInTx is AccountPreferencesSet in the caller's
+// transaction.
+func AccountPreferencesSetInTx(tx server.PgTx, ctx context.Context, networkId server.Id, productUpdates bool) {
+	// a network with no preferences row reads as off
+	wasOn := false
+	result, err := tx.Query(
+		ctx,
+		`SELECT product_updates FROM account_preferences WHERE network_id = $1 FOR UPDATE`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&wasOn))
+		}
+	})
+	if wasOn != productUpdates {
+		recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+			Change:   AccountChangeProductUpdatesEmail,
+			Previous: accountChangeSwitch(wasOn),
+			New:      accountChangeSwitch(productUpdates),
+		})
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_preferences (network_id, product_updates)
+			VALUES ($1, $2)
+			ON CONFLICT (network_id) DO UPDATE SET product_updates = $2
+		`,
+		networkId,
+		productUpdates,
+	))
+}
+
+// AddAccountPreferencesInTx writes the product-updates preference of a network
+// that has none, and leaves any other as it is.
+func AddAccountPreferencesInTx(tx server.PgTx, ctx context.Context, networkId server.Id, productUpdates bool) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_preferences (network_id, product_updates)
+			VALUES ($1, $2)
+			ON CONFLICT (network_id) DO NOTHING
+		`,
+		networkId,
+		productUpdates,
+	))
 }
 
 // AccountPreferencesSetForNetwork writes the product-updates preference for a
