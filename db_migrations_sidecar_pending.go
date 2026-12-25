@@ -378,6 +378,46 @@ func sidecarMg2Migrations() []any {
 				);
 				INSERT INTO network_log_rule (rule_id) VALUES (1)
 			`),
+			// Owner decision 1322: the move of a network's log from the device that holds it to our servers, one row a
+			// network (model/network_log_arrival.go): 1 reserved, 2 writing, 3 adopted, 4 ended. The row of a move
+			// that was given up before its reservation came names no device and no tip. It goes with the head.
+			newSqlMigration(`
+				CREATE TABLE network_log_arrival (
+					network_id uuid PRIMARY KEY,
+					move_id uuid NOT NULL,
+					state smallint NOT NULL CHECK (state BETWEEN 1 AND 4),
+					sidecar_id uuid NULL,
+					genesis_sha256 bytea NULL,
+					version bigint NULL,
+					chain bytea NULL,
+					state_time timestamp NOT NULL
+				)
+			`),
+			// How far the storage of each device has moved, as that device last told it: counts and sizes alone, never a
+			// repo's name or id (model/network_storage_move.go). It goes 30 days after the move is done, or with the
+			// network.
+			newSqlMigration(`
+				CREATE TABLE network_storage_move (
+					network_id uuid NOT NULL,
+					sidecar_id uuid NOT NULL,
+					client_id uuid NOT NULL,
+					move_id uuid NOT NULL,
+					state varchar(16) NOT NULL,
+					waits_for varchar(16) NOT NULL,
+					repo_count bigint NOT NULL,
+					moved_repo_count bigint NOT NULL,
+					byte_count bigint NOT NULL,
+					moved_byte_count bigint NOT NULL,
+					heard_time timestamp NOT NULL,
+					done_time timestamp NULL,
+
+					PRIMARY KEY (network_id, sidecar_id)
+				)
+			`),
+			newSqlMigration(`
+				CREATE INDEX network_storage_move_done_time ON network_storage_move (done_time)
+				WHERE done_time IS NOT NULL
+			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
 		},

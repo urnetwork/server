@@ -615,6 +615,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/mail/enable", handlers.MailEnable),
 		router.NewRoute("POST", "/mail/disable", handlers.MailDisable),
 		router.NewRoute("POST", "/mail/enable-again", handlers.MailEnableAgain),
+		// a deleted Burner address refused in DNS for good (§15.9)
+		router.NewRoute("POST", "/mail/burned", handlers.MailBurned),
 		router.NewRoute("GET", "/mail/records", handlers.GetMailRecords),
 		router.NewRoute("POST", "/mail/records/check", handlers.CheckMailRecords),
 		router.NewRoute("POST", "/mail/records/repair", handlers.RepairMailRecords),

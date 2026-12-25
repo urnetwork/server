@@ -31,13 +31,20 @@ import (
 // One call of the mail routes with authorization, its status and decoded body, a refusal's where it has one.
 func testMailCall(t testing.TB, ctx context.Context, method string, path string, authorization string) (int, map[string]any) {
 	t.Helper()
+	return testMailCallBody(t, ctx, method, path, authorization, "")
+}
+
+// The same with a body.
+func testMailCallBody(t testing.TB, ctx context.Context, method string, path string, authorization string, requestBody string) (int, map[string]any) {
+	t.Helper()
 	apiRouter := router.NewRouter(ctx, []*router.Route{
 		router.NewRoute("POST", "/mail/enable", MailEnable),
 		router.NewRoute("POST", "/mail/disable", MailDisable),
 		router.NewRoute("POST", "/mail/enable-again", MailEnableAgain),
 		router.NewRoute("GET", "/mail/status", GetMailStatus),
+		router.NewRoute("POST", "/mail/burned", MailBurned),
 	})
-	request := httptest.NewRequest(method, path, strings.NewReader(""))
+	request := httptest.NewRequest(method, path, strings.NewReader(requestBody))
 	request.RemoteAddr = "127.0.0.1:54321"
 	if authorization != "" {
 		request.Header.Set("Authorization", authorization)
@@ -256,6 +263,39 @@ func TestMailDisableRoute(t *testing.T) {
 		}
 		if status, body := testMailCall(t, ctx, "GET", "/mail/status", clientBearer); status != http.StatusOK || body["enabled"] != true || body["turned_off_time"] != nil {
 			t.Fatalf("the status a receiver reads once mail is on again: %d %v", status, body)
+		}
+	})
+}
+
+// POST /mail/burned's callers: dark with no dns root, then for a sidecar's own client alone, so neither a sign-in nor a
+// client that is no sidecar writes a record.
+func TestMailBurnedRouteIsASidecars(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := fmt.Sprintf("m%s.example.", strings.ReplaceAll(server.NewId().String()[24:], "-", ""))
+		if err := model.EnsureDnsRoot(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "mail-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "phone", "mail")
+		byJwt := session.NewByJwt(networkId, userId, "mail", false, false)
+		clientBearer := "Bearer " + byJwt.Client(deviceId, clientId).Testing_Sign()
+		body := `{"statement":"AAAA"}`
+
+		restoreRoot := model.Testing_SetDnsUserRoot("")
+		if status, _ := testMailCallBody(t, ctx, "POST", "/mail/burned", clientBearer, body); status != http.StatusServiceUnavailable {
+			t.Errorf("with no root it answered %d", status)
+		}
+		restoreRoot()
+		defer model.Testing_SetDnsUserRoot(root)()
+		if status, _ := testMailCallBody(t, ctx, "POST", "/mail/burned", "", body); status != http.StatusUnauthorized {
+			t.Errorf("no bearer answered %d", status)
+		}
+		for name, bearer := range map[string]string{"a sign-in": "Bearer " + byJwt.Testing_Sign(), "a client that is no sidecar": clientBearer} {
+			if status, _ := testMailCallBody(t, ctx, "POST", "/mail/burned", bearer, body); status == http.StatusOK || http.StatusInternalServerError <= status {
+				t.Errorf("%s answered %d", name, status)
+			}
 		}
 	})
 }
