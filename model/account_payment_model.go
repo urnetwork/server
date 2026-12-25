@@ -12,11 +12,8 @@ import (
 )
 
 // subsidy.yml: the points of an operator block (operator_block_points.go) and
-// the country reliability multipliers. Its revenue and USDC keys
-// (usd_per_active_user, subscription_net_revenue_fraction, min_payout_usd,
-// active_user_byte_count_threshold, reliability_subsidy_per_payout_usd) sized
-// the payout plan's subsidy, which weighed points by revenue until 2026-11-13;
-// nothing reads them since, and parsing ignores them.
+// the country reliability multipliers. A key without a field here, such as an
+// older file's payout amounts in USD, is ignored.
 type SubsidyConfig struct {
 	// the subsidy period, to which the points per payout apply
 	Days                            float64 `yaml:"days"`
