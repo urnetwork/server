@@ -13113,8 +13113,8 @@ installed Main client or explain a particular canceled request. A client
 deadline can also appear only as cancellation at the server. Require the
 owning client attempt's terminal reason and elapsed time, with its API artifact
 and ingress/dependency evidence, to distinguish replacement/closure or a
-successful sibling from giveup after downstream wait. Keep error counts and
-thresholds unchanged; cancellation is neither dependency-failure proof nor a
+successful sibling from giveup after downstream wait. Keep canceled requests
+in the error counts; cancellation is neither dependency-failure proof nor a
 health result.
 
 Picker latency is a distinct boundary from empty results. The owning model
@@ -13209,8 +13209,13 @@ positive-subset findings. Global service-placement configuration remains intact.
 - PAGE `provider-picker-effective-empty`: at least 20 successful initial GET
   outcomes in five minutes, at least 80% with no rendered initial rows.
 - WARN `provider-picker-read-or-request-error`: any positive observed model
-  returned-error or read-error delta; PAGE when at least 20 model error outcomes
-  occur in that window. These counters do not establish delivered HTTP responses
+  returned-error or read-error delta; PAGE when one surface (initial, search or
+  direct) has at least 20 model error outcomes in that window and they are at
+  least 10% of its outcomes. Canceled requests count as errors, so a small share
+  isn't a failure and stays a WARN. The share is of the whole fleet: one failing
+  API process of many only warns, and `api-route-errors` (§25.3)
+  judges the fleet's routes as a whole too.
+  These counters do not establish delivered HTTP responses
   or app failures, typed error, or caller intent. Cancellation is not excluded
   from the counters or thresholds.
   This separate denominator prevents surfaced errors from looking like recovery
@@ -29271,7 +29276,7 @@ Tier-0 (page):
 | log-shipper-journal-read-loss | host | §11.14 bounded Fluent Bit unit journal | any exact `sd_journal_next()` loss event in ten minutes; immediate | privacy-reduced total and errno-74 counts only; live unit state cannot clear it |
 | minio-drive-capacity / minio-drive-offline / minio-bucket-quota / minio-write-errors | Mimir MinIO v3 metrics | §11.6a fresh per-drive free/total/health, erasure-set write tolerance, bucket usage against the hard quota and its five-minute minimum, five-minute write-API 5xx | set free space minus 1 GiB at or under 1% of the set total, immediate; worst drive under 5% free for 2 probes (warn under 15%); any offline drive for 2 probes, immediate once write tolerance is negative (healing warns); usage at or over the quota or its five-minute minimum, immediate (warn at 90%); write 5xx at least 5% and 10 per five minutes for 2 probes (warn at 1%) | per-drive free/total, set floor, offline/healing drives, bucket usage/quota/quota minimum and usage snapshot age, request and error counts |
 | host-cpu-saturation / host-io-saturation | Mimir node metrics | §8.14 fresh normalized load plus five-minute CPU-mode ratios | non-idle/non-I/O-wait execution >=90% or I/O wait >=20%, respectively, with load1/logical CPUs >=1.25 for 2 probes | exact host; load/core, CPU execution, I/O wait, and memory-available ratios |
-| service-runtime-runaway | Mimir process metrics | §8.15 fresh exact host/service/block/instance runtime tuple | 16GiB RSS plus bounded CPU/goroutine/allocation pressure, or a 64GiB/500k-goroutine/1GiB-s hard ceiling for 2 probes | process age, same-block generation count, RSS/heap/objects/goroutines and five-minute CPU/allocation/GC rates |
+| service-runtime-runaway | Mimir process metrics | §8.15 fresh exact host/service/block/instance runtime tuple | 16GiB RSS plus bounded CPU/goroutine/allocation pressure, or a 64GiB/500k-goroutine/1GiB-s hard ceiling for 2 probes; Connect's CPU limit is a quarter of the host and its goroutine limits follow its residents | process age, same-block generation count, RSS/heap/objects/goroutines and five-minute CPU/allocation/GC rates |
 | connect-resident-ingress-capability-unobservable | Mimir process metrics | §8.15 executable-owned lazy resident-forward-ingress gauge joined to each newest fresh Connect process | any configured newest Connect generation is absent/unselectable, lacks the gauge, or reports a value other than exactly one; immediate | fleet counts only; provenance remains independent |
 | connect-resident-cost-unobservable | Mimir process metrics | §8.15 identity-free resident count joined to each newest fresh Connect process | absent/stale, duplicate, invalid, or unselectable newest-generation denominator; immediate WARN | fixed fleet counts; zero residents is valid with undefined ratios; raw runtime PAGE is independent |
 | egress-scheduler-capability-unobservable | Mimir process metrics | §2.19/§8.15 API executable-owned earliest-deadline scheduler gauge joined to each newest fresh API process | absent/unselectable, missing, or non-one gauge; immediate WARN | fixed fleet counts only; unknown does not prove legacy scheduler behavior or clear deadline-prefix findings |
@@ -34144,6 +34149,16 @@ process has:
 - an unconditional alert shape of at least 64 GiB RSS, 500,000 goroutines, or
   1 GiB/s allocation.
 
+Connect has two limits of its own, because one process serves many residents and
+its goroutines grow with them. Its CPU limit is 25% of host CPUs (bounded to 1–24 cores).
+Its goroutine limits are the fixed ones or 80 for each resident, whichever is
+higher; ordinary work holds about 40 for each resident. A missing, mixed or
+invalid resident count leaves the fixed goroutine limits. The memory and
+allocation limits stay the same, so a process that keeps its goroutine ratio but
+holds too much memory or allocates too fast still pages. The ratio can't see
+residents that are never removed: goroutines and residents then grow together,
+and only the memory and allocation limits page.
+
 These are monitor PAGE thresholds, not enforced Go or service ceilings. Do not
 add a process-wide hard limit to Main services to silence this signal: retain
 the alert and diagnose the responsible per-instance work, lifecycle, and host
@@ -35961,8 +35976,11 @@ old generation.
 Probe: `grafana-ingress`
 
 Pin `https://<env>-grafana.<domain>/api/health` to every enabled edge IPv6
-address from the active `services.yml` version. HTTP 200 is the only healthy
-response. Transport refusal/timeout remains owned by `edge-ipv6` (§18.1); this
+address from the active `services.yml` version, on the edges where that version
+places Grafana. An edge without Grafana answers its name with 404 and is not
+asked; with a missing or empty placement every edge is asked. Not covered here:
+DNS that gives out the address of an edge without Grafana. HTTP 200 is the only
+healthy response. Transport refusal/timeout remains owned by `edge-ipv6` (§18.1); this
 signal does not duplicate those interface tickets. Its `grafana-edge-upstream`
 class covers observed 502/503/504 responses; `grafana-edge-response` covers the
 other unsuccessful health-request outcomes, including TLS/SNI failures. Both

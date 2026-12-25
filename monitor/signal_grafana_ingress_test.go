@@ -76,6 +76,50 @@ func TestGrafanaIngressSignalSyntheticEdgeSpecificFailures(t *testing.T) {
 	}
 }
 
+// An edge where services.yml doesn't place Grafana answers its name with 404 by
+// design and isn't asked. With a missing or empty placement every edge is.
+func TestGrafanaIngressSignalAsksOnlyEdgesThatRunGrafana(t *testing.T) {
+	with, without := "2001:db8:5::1", "2001:db8:6::1"
+	for _, test := range []struct {
+		name      string
+		placement map[string][]string
+		frames    []string
+	}{
+		{name: "placed on one edge", placement: map[string][]string{"grafana": {"with.example.test"}}, frames: []string{"eno1/" + with}},
+		{name: "placed on both edges", placement: map[string][]string{"grafana": {"with.example.test", "without.example.test"}}, frames: []string{"eno1/" + with, "eno1/" + without}},
+		{name: "placed nowhere", placement: map[string][]string{"grafana": {}}, frames: []string{"eno1/" + with, "eno1/" + without}},
+		{name: "placement unknown", placement: map[string][]string{"api": {"with.example.test"}}, frames: []string{"eno1/" + with, "eno1/" + without}},
+	} {
+		source := &syntheticSource{localFn: func(name string, args ...string) (string, error) {
+			for _, address := range []string{with, without} {
+				if strings.Contains(strings.Join(args, " "), "["+address+"]") {
+					return edgeHTTPFixture("404", "0", address, "0.080"), nil
+				}
+			}
+			return "", errors.New("unexpected edge address")
+		}}
+		settings := syntheticSettings(source)
+		settings.Environment = "main"
+		settings.PublicDomain = "example.test"
+		settings.LogServiceHosts = test.placement
+		settings.Hosts = []HostSettings{
+			{Name: "with.example.test", EdgeIPv6: []EdgeIPv6InterfaceSettings{{Interface: "eno1", Address: with}}},
+			{Name: "without.example.test", EdgeIPv6: []EdgeIPv6InterfaceSettings{{Interface: "eno1", Address: without}}},
+		}
+		alerts, err := NewGrafanaIngressSignal().Run(context.Background(), settings)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		frames := []string{}
+		for _, alert := range alerts {
+			frames = append(frames, alert.Frame)
+		}
+		if strings.Join(frames, " ") != strings.Join(test.frames, " ") {
+			t.Errorf("%s: asked and paged %v, want %v", test.name, frames, test.frames)
+		}
+	}
+}
+
 func TestGrafanaIngressSignalAttributesSchedulerGridOncePerFailedHost(t *testing.T) {
 	addresses := []string{"2001:db8:4::1", "2001:db8:4::2"}
 	hostCalls := 0
