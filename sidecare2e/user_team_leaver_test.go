@@ -48,7 +48,7 @@ const (
 // her phone whose access stays open without it before she takes it away.
 func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	requireUserSdkFixture(t)
-	qualification := qualifyUserTeam(t, "TEAM-2", 3, "")
+	qualification := qualifyUserTeam(t, "TEAM-2", 4, "")
 	closing := newCaseClose(t, "TEAM-2", nil)
 	closing.leaveOut("the case moves people and reads one small file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads each signature in the network's own log", sidecartest.CaseCheckRecord)
@@ -89,7 +89,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		ed := leaver.startEd(ctx, t)
 		leaver.deleteEd(ctx, t, dee, ed, qualification)
 		leaver.replaceBearer(ctx, t)
-		leaver.leaveProvider(ctx, t, dee)
+		leaver.leaveProvider(ctx, t, dee, qualification)
 
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: leaver.ana.Follower().Client(), deviceNames: map[sidecar.Id]string{
@@ -626,8 +626,8 @@ type userTeam2Removal struct {
 // The company leaves its provider, and no other takes its place. The team requires it, so it stays until Ana stops that,
 // and Dee can't take it away at all. Its removal leaves nothing that would end Dee's access, had the provider ended her
 // unseen: the plan names her to Ana, with the end she had, and changes nothing. The removal names her again, and so does
-// the team's log, for an Owner whose answer was lost. The directory's bearer goes with it.
-func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, dee *userTeam1AppPerson) {
+// the team's log, which is where Ana reads it when the removal's answer is lost. The directory's bearer goes with it.
+func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, qualification *userTeamQualification) {
 	t.Helper()
 	request := fmt.Sprintf(`{"idp_id":%q}`, self.idpId)
 	act := func(what string, run func(requestJson string) (string, error)) *userTeam2Removal {
@@ -672,7 +672,17 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 	if held := model.GetNetworkMember(ctx, deeId); held == nil || held.ReauthDeadline == nil || !held.ReauthDeadline.Equal(*bound.ReauthDeadline) {
 		t.Error("a plan moved the end of Dee's access")
 	}
-	named("Ana's removal", act("Ana's removal", self.phone.Team().RemoveIdp), true)
+	if qualification.falls() {
+		// api takes the provider away and its answer is lost: her phone does not say that it stayed
+		lost := qualification.put(t, self.world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/idp-remove", Count: 1})
+		unanswered := act("Ana's removal nobody answered", self.phone.Team().RemoveIdp)
+		lost()
+		if unanswered.Ok || unanswered.Removed || unanswered.Code != "ambiguous" || !strings.Contains(unanswered.Message, "may be removed already") {
+			t.Fatalf("Ana takes the provider away and no answer comes: %+v", unanswered)
+		}
+	} else {
+		named("Ana's removal", act("Ana's removal", self.phone.Team().RemoveIdp), true)
+	}
 	if _, err := self.scim.Users(ctx); sidecartest.ScimStatusOf(err) != http.StatusUnauthorized {
 		t.Errorf("the directory's bearer after the provider's removal: %v", err)
 	}
