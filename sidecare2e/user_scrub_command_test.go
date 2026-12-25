@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -31,6 +32,7 @@ const (
 	scrubSingleText = "zq9"
 	scrubNotesFile  = "notes/database.txt"
 	scrubDocksFile  = "notes/docks.txt"
+	scrubLogFile    = "notes/opened.log"
 )
 
 // Dana at the terminal of the case, what she typed there and what it showed.
@@ -230,6 +232,7 @@ func TestE2eUserScrub9(t *testing.T) {
 		if notes := agent.ran(t, results, "d-again"); strings.Contains(notes.Text, scrubPassword) || !scrubMarkerPattern.MatchString(notes.Text) {
 			t.Fatal("reading the notes again does not show the password as its marker")
 		}
+		desk.cutAndSendPassword(ctx, t, agent)
 		// the run's earlier turns go to the model once more, now with the marker
 		for _, call := range desk.model.Calls()[calls:] {
 			body, err := json.Marshal(call.Request.Messages)
@@ -294,6 +297,52 @@ func TestE2eUserScrub9(t *testing.T) {
 		}
 	})
 	run.report(t)
+}
+
+// The password stands where the agent's search cuts a long line, and in a message to URnetwork's support: the agent sees no
+// beginning of it, an agent's message with it is refused in whatever form it is written, and Dana is warned of her own.
+func (self *scrubDesk) cutAndSendPassword(ctx context.Context, t testing.TB, agent *scrubAgent) {
+	t.Helper()
+	// grep shows the first 500 characters of a line, of which the password has the last eight
+	agent.write(t, scrubLogFile, "opened "+strings.Repeat("-", 485)+scrubPassword+strings.Repeat(".", 600)+"\n")
+	results := agent.work(ctx, t, "Search the log for what was opened.",
+		safeUserTurn("what was opened", "d-log", "grep", map[string]any{"pattern": "^opened", "path": scrubLogFile}), safeDeskSay("d-log", "One line."))
+	line := agent.ran(t, results, "d-log").Text
+	if strings.Contains(line, scrubPassword[:4]) || !strings.Contains(line, "opened ---") || !strings.Contains(line, "-[REDA") {
+		t.Errorf("the search shows %d characters of the line, and at the cut %q", len(line), line[max(0, min(len(line), 520)-60):min(len(line), 520)])
+	}
+
+	policy, registry := userHelpPolicy(t)
+	support := openWorldSupport(ctx, t, self.world, userHelpHost)
+	support.admitDevice(self.laptop, "fixture-laptop")
+	acks, check := userHelpDisclosure(t, self.laptop, registry)
+	if err := acks.Ack(ctx, &sidecar.ComputeDisclosureAckArgs{Id: sidecar.SupportDisclosureId, Version: 1, Origin: sidecar.SidecarActConfirmed}); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := openUserHelpClient(t, ctx, self.laptop.Sidecar(), policy, check, support.HttpClient(), "laptop")
+	defer client.Close()
+	encoded := base64.StdEncoding.EncodeToString([]byte("the staging database opens with " + scrubPassword + " today"))
+	for _, text := range []string{"It opens with " + scrubPassword + ".", "The settings hold " + encoded} {
+		_, err := client.Send(ctx, &sidecar.SupportSendArgs{Surface: sidecar.SupportSurfaceHarness, Sender: &sidecar.SupportSender{AgentName: "database-helper"},
+			Run: &sidecar.SupportRun{RunId: agent.runId, ToolCallId: "d-support", MarksKnown: true}, Text: text, Kind: "bug"})
+		if sidecar.SupportRefusalOf(err) != sidecar.SupportRefusalSecretInMessage || scrubShows(scrubPassword, []byte(err.Error())) {
+			t.Errorf("an agent's message to support with the password is answered %v", err)
+		}
+		if _, err := client.Send(ctx, &sidecar.SupportSendArgs{Surface: sidecar.SupportSurfacePerson, Text: text, Kind: "bug"}); sidecar.SupportRefusalOf(err) != sidecar.SupportRefusalSecretWarned {
+			t.Errorf("Dana's own message to support with the password is answered %v", err)
+		}
+	}
+	const plain = "The database page stays blank on line 48211."
+	sent, err := client.Send(ctx, &sidecar.SupportSendArgs{Surface: sidecar.SupportSurfacePerson, Text: plain, Kind: "bug"})
+	if err != nil {
+		t.Fatalf("Dana's plain message to support: %v", err)
+	}
+	awaitUserHelp(t, ctx, "bring Dana's plain message to support", func() bool {
+		return client.Wake(ctx) == nil && support.Message(sent.ClientRef) != nil
+	})
+	if messages := support.Messages(); len(messages) != 1 || messages[0].Body.Text != plain {
+		t.Errorf("support holds %d messages and not Dana's plain one alone", len(messages))
+	}
 }
 
 // Dana tells an agent the password to keep in mind: a note of it joins her memory once she says yes, and a thread holds it
