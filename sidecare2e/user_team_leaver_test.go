@@ -83,10 +83,10 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		leaver.connect(ctx, t)
 		dee := leaver.admitDee(ctx, t)
 		defer dee.close()
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, userTeamApi)
 		leaver.moveDee(ctx, t, dee)
 		ed := leaver.startEd(ctx, t)
-		qualification.checkpoint(t, world)
+		qualification.checkpoint(t, world, WorldBlockEvs)
 		leaver.deleteEd(ctx, t, dee, ed)
 		leaver.replaceBearer(ctx, t)
 

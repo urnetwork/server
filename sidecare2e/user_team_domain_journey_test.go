@@ -63,10 +63,10 @@ type userTeam7Ana struct {
 	app     *sdk.Sidecar
 }
 
-func (self *userTeam7Journey) checkpoint(t testing.TB, world *World) {
+func (self *userTeam7Journey) checkpoint(t testing.TB, world *World, service string) {
 	t.Helper()
 	if self.qualification != nil {
-		self.qualification.checkpoint(t, world)
+		self.qualification.checkpoint(t, world, service)
 	}
 }
 
@@ -189,7 +189,8 @@ func runUserTeamDomainLifecycle(t *testing.T, journey *userTeam7Journey) {
 
 		incumbent := publishUserTeamDomainHost(t, ctx, stack, team, domain, host, "ana-host")
 		defer incumbent.close()
-		journey.checkpoint(t, world)
+		// a visitor comes by an edge that has just started, which hears of the host again
+		journey.checkpoint(t, world, WorldBlockTlsedge)
 		incumbent.visit(t, ctx, stack)
 		t.Log("The verified Team domain resolved through its CNAME and served the publishing device's Pebble certificate.")
 
@@ -219,7 +220,8 @@ func runUserTeamDomainLifecycle(t *testing.T, journey *userTeam7Journey) {
 			checkUserTeamDomainDnsAvailability(t, ctx, stack, proof, claim, incumbent, added.Domain.TxtValue)
 			beforeDrop = userTeamDomainAuditSequence(t, ctx, world, team, userTeamDomainAuditCursor{}, false)
 		}
-		journey.checkpoint(t, world)
+		// the edge that starts again serves the domain from its zone, until the domain lapses there
+		journey.checkpoint(t, world, WorldBlockDnsedge)
 		var failing func(since time.Time)
 		if journey.ana != nil {
 			journey.ana.checkMail(ctx, t, proof)

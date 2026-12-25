@@ -55,6 +55,12 @@ func (self *userPlanNasStore) readsOn() bool {
 	return false
 }
 
+// See userPlanStore. A NAS that is switched off ends no stream: a read on one that was open is answered once the NAS was
+// silent for PeerSilenceTimeout (§6.7), and one that found it away asks again after HolderRetryInterval (§11.11).
+func (self *userPlanNasStore) answerLimit() time.Duration {
+	return userParStoreBackLimit()
+}
+
 // See userPlanStore.
 func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	t.Helper()

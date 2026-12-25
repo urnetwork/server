@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -482,8 +483,21 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 	path := self.path(name)
 	heldByteCount := int64(0)
 	for cut := range cutCount {
-		left := self.settings.ReportByteCount - heldByteCount
-		done := self.world.Ingress.CutAfter(self.world.Laptop.Name, left/4+self.random.Int64N(left/2))
+		left, keptByteCount := self.settings.ReportByteCount-heldByteCount, heldByteCount
+		laptopSent := func() int64 { return self.world.Ingress.sentSoFar()[self.world.Laptop.Name] }
+		backAt := laptopSent()
+		var begunAt atomic.Int64
+		// Counted once Cleo has more of the file than before: a laptop back from a cut first sends again what it had on
+		// the way then. What is on its way as the count starts is within the stream's window, 256 KiB, so that and half
+		// of what is left are less than all of it.
+		done := self.world.Ingress.CutAfterBegun(self.world.Laptop.Name, left/4+self.random.Int64N(left/4), func() bool {
+			part, err := os.Stat(path + ".part")
+			if err != nil || part.Size() <= keptByteCount {
+				return false
+			}
+			begunAt.CompareAndSwap(0, laptopSent())
+			return true
+		})
 		type outcome struct {
 			words string
 			err   error
@@ -514,7 +528,7 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 		}
 		each := <-ended
 		if each.err == nil || !strings.Contains(each.words, userWeb5Stopped) || !strings.Contains(each.words, "ur share get again") {
-			t.Fatalf("cut %d: a get from a laptop that went away ended with %v\n%s", cut, each.err, each.words)
+			t.Fatalf("cut %d: a get from a laptop that went away ended with %v\n%s\n%s", cut, each.err, each.words, self.world.Laptop.recentLog())
 		}
 		part, err := os.Stat(path + ".part")
 		if err != nil {
@@ -523,6 +537,7 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 		if part.Size() <= heldByteCount || self.settings.ReportByteCount <= part.Size() {
 			t.Fatalf("cut %d: the get keeps %d bytes, after %d", cut, part.Size(), heldByteCount)
 		}
+		t.Logf("cut %d: the laptop sent %d bytes until the get went on past %d, and Cleo keeps %d", cut, begunAt.Load()-backAt, heldByteCount, part.Size())
 		heldByteCount = part.Size()
 		self.world.Ingress.SetOffline(self.world.Laptop.Name, false)
 	}

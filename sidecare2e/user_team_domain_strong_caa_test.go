@@ -270,6 +270,8 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 			t.Fatalf("the native map has anything but the CAA-approved host: %+v (%v)", m, err)
 		}
 		checkTeam7CaaAudit(t, ctx, world, team, beforeAudit)
+		// an edge that starts again must not bring the worker's canary back
+		qualification.checkpoint(t, world, WorldBlockDnsedge)
 		_, err = world.AwaitDnsAnswer(ctx, goodOwner, dns.TypeCAA, func(response *dns.Msg) bool {
 			if response == nil || !response.Authoritative || response.Rcode != dns.RcodeSuccess || len(response.Answer) != 0 {
 				return false
@@ -289,7 +291,6 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 			t.Fatalf("the worker did not remove its own signed canary from the DNS edge: %v", err)
 		}
 		t.Logf("team7-caa final default %s probe and two authorities; activated=1 refused=1 signed canary removed; map committed", probe.ProbeWindow)
-		qualification.checkpoint(t, world)
 		checkUserTeamDomainEveryEdge(t, ctx, stack, team, team7CaaGood)
 
 		const mapped = "host the edges serve"

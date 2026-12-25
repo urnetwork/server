@@ -297,10 +297,11 @@ func RegisterRestoredSessionInTx(ctx context.Context, tx server.PgTx, credential
 // its own password, code, provider, wallet or seed phrase, as its state check
 // adopts the credential (convertedOwnerMemberSql), and an auth code signs in as
 // its maker's membership; without this each reached a team that takes its IdP
-// alone. A personal network's credential names no member and reads nothing, as
-// does one the IdP's sign-in minted. The refusal is 403 team_sso_required.
+// alone. A personal network's credential names no member and reads nothing. One
+// an IdP's sign-in minted passes while the team has an IdP that knows its user
+// (teamIdpKnowsWithQuery). The refusal is 403 team_sso_required.
 func RefuseOutsideTeamIdpInTx(ctx context.Context, tx server.PgTx, credential *ByJwt) error {
-	if credential.MemberId == nil || credential.TeamSso || !server.SidecarMg6Linked() {
+	if credential.MemberId == nil || !server.SidecarMg6Linked() {
 		return nil
 	}
 	ssoRequired := false
@@ -310,10 +311,33 @@ func RefuseOutsideTeamIdpInTx(ctx context.Context, tx server.PgTx, credential *B
 			server.Raise(result.Scan(&ssoRequired))
 		}
 	})
-	if ssoRequired {
+	if ssoRequired && !(credential.TeamSso && teamIdpKnowsWithQuery(ctx, tx, credential.NetworkId, credential.UserId)) {
 		return sessionError(teamSsoRequiredCode)
 	}
 	return nil
+}
+
+// Whether the user has signed in through an IdP the team still has. An IdP's
+// identities go with it (model's RemoveNetworkIdp), and a session it signed in
+// is from then on no sign-in through the team's IdP: it names no IdP, so without
+// this it would pass for one of whichever the team requires next.
+func teamIdpKnowsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, userId server.Id) (known bool) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT 1
+			FROM network_idp_identity
+			INNER JOIN network_idp ON network_idp.idp_id = network_idp_identity.idp_id
+			WHERE network_idp_identity.user_id = $2 AND network_idp.network_id = $1
+			LIMIT 1
+		`,
+		networkId,
+		userId,
+	)
+	server.WithPgResult(result, err, func() {
+		known = result.Next()
+	})
+	return
 }
 
 // Whether err is RefuseOutsideTeamIdpInTx's refusal.

@@ -124,14 +124,14 @@ func TestE2eUserTee3(t *testing.T) {
 			t.Fatalf("the record holds %d of the seller's calls, wanted 2", sellerCount)
 		}
 
-		// Step 3's machine in her record: what her laptop writes of one is what her other device reads.
-		checkUserTeeOwnCloudRecord(ctx, t, dana)
-
 		// Step 4, and the next version's: the text says what it must and asks nothing on either device.
 		checkUserTeeDisclosure(ctx, world, dana, agent)
 		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		checkUserTeeNoHolder(ctx, world, dana)
+
+		// Step 3's machine in her record: what her laptop writes of one is what her other device reads.
+		checkUserTeeOwnCloudRecord(ctx, t, dana)
 		world.requirePrivate(map[string]string{"TEE-3 prompt": "Juniper canary", "TEE-3 answer": "Maple canary", "TEE-3 prompt with no TEE": "Linden canary"})
 	})
 }

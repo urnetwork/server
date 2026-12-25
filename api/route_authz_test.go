@@ -339,6 +339,8 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 		"POST /network/scim-token": routeAccessNetwork,
 		// whether a team signs in only through its IdP (§7.6)
 		"POST /network/sso-required":       routeAccessNetwork,
+		"POST /network/idp":                routeAccessNetwork,
+		"POST /network/idp-remove":         routeAccessNetwork,
 		"POST /auth/code-create":           routeAccessNetwork,
 		"POST /auth/add-auth":              routeAccessNetwork,
 		"POST /auth/remove-auth":           routeAccessNetwork,

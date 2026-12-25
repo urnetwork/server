@@ -82,7 +82,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		defer cancel()
 		narrow.open(ctx, t)
 
-		qualification.checkpoint(t, narrow.world)
+		qualification.checkpoint(t, narrow.world, WorldBlockEvs)
 
 		// Ben asks whether contractors reach build1's port 22, on his own terminal, over the rules in force.
 		allowed := narrow.ask(ctx, t, true, narrow.portCheck(userTeam4ShellPort))
@@ -155,7 +155,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		flows.requireNoReturn(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.awaitShellPortRefused(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.checkMatrix(ctx, t, false)
-		qualification.checkpoint(t, narrow.world)
+		qualification.checkpoint(t, narrow.world, WorldBlockEvs)
 		narrow.checkLeftSignature(ctx, t)
 		narrow.checkAudit(ctx, t, anaPin.GetVersion(), version)
 		narrow.checkTeamViews(ctx, t)

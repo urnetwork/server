@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,6 +160,21 @@ func (self *due6Record) wantBounds(t testing.TB, name string, want ...due6Bound)
 	}
 	if !same {
 		t.Fatalf("%s's record keeps the deadlines %+v, want %+v", name, self.bounds, want)
+	}
+}
+
+// Fails unless the record keeps the one deadline the person asked for and count steers that hold reminder.
+func (self *due6Record) wantAsked(t testing.TB, name string, due time.Duration, reminder string, count int) {
+	t.Helper()
+	self.wantBounds(t, name, due6Bound{Due: due, Source: sidecar.HarnessDeadlinePerson})
+	held := 0
+	for _, steer := range self.steers {
+		if strings.Contains(steer, reminder) {
+			held++
+		}
+	}
+	if held != count {
+		t.Fatalf("%s's record holds %q in %d of its steers, not in %d: %q", name, reminder, held, count, self.steers)
 	}
 }
 

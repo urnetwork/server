@@ -63,12 +63,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
@@ -343,10 +346,7 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			return
 		}
 		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
-		if answer.Err != nil && clientSession.Ctx.Err() == nil {
-			// the caller hears internal alone, so this line is where anyone learns why
-			glog.Warningf("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, answer.Err)
-		}
+		computeApiNoteFailure(clientSession.Ctx, route, caller, answer)
 		self.writeAnswer(w, answer)
 	}
 }
@@ -455,6 +455,43 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 		caller.Role = role
 	}
 	return caller
+}
+
+// Where computeApiNoteFailure's lines go. Tests replace it.
+var computeApiFailureLog = glog.Warningf
+
+// Logs why route answered caller internal, where it did: the caller hears that code alone, so this line is where anyone
+// learns why.
+func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer) {
+	if answer.Err != nil && ctx.Err() == nil {
+		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, computeApiFailureText(answer.Err))
+	}
+}
+
+// err as the log may hold it. Stripe's own errors print whole, and one of a payment holds the payer's name, address and
+// card: of each only its kind and the id of the request are kept, by which Stripe's dashboard shows the rest.
+func computeApiFailureText(err error) string {
+	text := err.Error()
+	pending := []error{err}
+	for 0 < len(pending) {
+		next := pending[0]
+		pending = pending[1:]
+		if next == nil {
+			continue
+		}
+		if refusal, ok := next.(*stripe.Error); ok {
+			text = strings.ReplaceAll(text, refusal.Error(), fmt.Sprintf("stripe %d %s %s %s %s",
+				refusal.HTTPStatusCode, refusal.Type, refusal.Code, refusal.DeclineCode, refusal.RequestID))
+			continue
+		}
+		switch wrapped := next.(type) {
+		case interface{ Unwrap() error }:
+			pending = append(pending, wrapped.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, wrapped.Unwrap()...)
+		}
+	}
+	return text
 }
 
 // Writes the frame's answer: its JSON, private to the caller, with Retry-After repeating a refusal's retry.

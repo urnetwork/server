@@ -317,8 +317,8 @@ func runUserMail7LargeMailbox(t *testing.T) {
 const userMail7LanAddressEnv = "UR_E2E_LAN_ADDRESS"
 
 // MAIL-7's client on the LAN: Dana's laptop also listens on her home network's address, where her other machine's mail
-// app is served TLS alone, on the laptop's own certificate, post-quantum. An app that has only X25519 reads and signs in
-// to send, and one of TLS 1.2 is refused, and `ur mail status` names both to her (DESIGN 2.6's Algorithms, D-MAIL-11).
+// app is served TLS alone, on the laptop's own certificate, post-quantum. An app that has only X25519 reads and
+// sends, and one of TLS 1.2 is refused, and `ur mail status` names both to her (DESIGN 2.6's Algorithms, D-MAIL-11).
 func runUserMail7Lan(t *testing.T) {
 	t.Helper()
 	lan, err := netip.ParseAddr(os.Getenv(userMail7LanAddressEnv))
@@ -367,6 +367,7 @@ func runUserMail7Lan(t *testing.T) {
 			t.Errorf("an app that has ML-KEM is served TLS %x on %v", state.Version, state.CurveID)
 		}
 		app := home.signInOnLan(t, "Thunderbird", conn)
+		home.agree(ctx, t, "once Dana's letter is in", map[string][]string{"INBOX": {subject}, "Sent": {subject}}, app)
 		app.choose("INBOX")
 		read := strings.Join(app.do(`UID fetch 1:* (UID BODY.PEEK[])`), "")
 		closing.Screens().Showed("Thunderbird", "message", read)
@@ -375,8 +376,11 @@ func runUserMail7Lan(t *testing.T) {
 			t.Errorf("ur mail status tells of an app whose session is post-quantum: %q", told)
 		}
 		sending := netip.AddrPortFrom(lan, netip.MustParseAddrPort(home.Submission).Port()).String()
-		home.checkOlderAppsOnLan(ctx, t, address, sending, subject)
-		home.landed(map[string][]string{"INBOX": {subject}, "Sent": {subject}})
+		const reply = "Spare room again"
+		home.checkOlderAppsOnLan(ctx, t, address, sending, reply, privacy.Canary("message Dana's older mail app sends"))
+		both := map[string][]string{"INBOX": {subject, reply}, "Sent": {subject, reply}}
+		home.agree(ctx, t, "after the older app sent", both, app)
+		home.landed(both)
 		if run.Chaos {
 			run.AddFaults(loseUserMail7Store(ctx, t, home, app))
 		}
@@ -414,8 +418,9 @@ func (self *userMail7Home) toldApps(ctx context.Context, t testing.TB) []string 
 }
 
 // Two older apps on the home network, at the laptop's IMAP and submission there: one whose TLS has no ML-KEM is served
-// over X25519, one of TLS 1.2 is refused, and `ur mail status` names each, for each service, with what is wrong.
-func (self *userMail7Home) checkOlderAppsOnLan(ctx context.Context, t testing.TB, reading string, sending string, subject string) {
+// over X25519, sends Dana a letter of subject and body and reads it, one of TLS 1.2 is refused, and `ur mail status`
+// names each, for each service, with what is wrong.
+func (self *userMail7Home) checkOlderAppsOnLan(ctx context.Context, t testing.TB, reading string, sending string, subject string, body string) {
 	t.Helper()
 	dial := func(address string, config *tls.Config) (*tls.Conn, error) {
 		config.InsecureSkipVerify = true
@@ -433,10 +438,6 @@ func (self *userMail7Home) checkOlderAppsOnLan(ctx context.Context, t testing.TB
 	// where the app comes from, as the laptop sees it
 	computer := conn.LocalAddr().(*net.TCPAddr).IP.String()
 	app := self.signInOnLan(t, "the older app", conn)
-	app.choose("INBOX")
-	if read := strings.Join(app.do(`UID fetch 1:* (UID BODY.PEEK[])`), ""); !strings.Contains(read, subject) {
-		t.Errorf("the older app reads %d bytes and no %q", len(read), subject)
-	}
 	if conn, err = dial(sending, &tls.Config{CurvePreferences: groups}); err != nil {
 		t.Fatalf("an app that has no ML-KEM, to send: %v", err)
 	}
@@ -449,9 +450,20 @@ func (self *userMail7Home) checkOlderAppsOnLan(ctx context.Context, t testing.TB
 	if err := client.Auth(smtp.PlainAuth("", sidecar.MailLocalCredentialUser, self.Password, host)); err != nil {
 		t.Fatalf("the older app signs in to send: %v", err)
 	}
+	if err := submitMailAppMessage(t, client, self.Address, self.Address, self.message(app.name, self.Address, self.Address, subject, body)); err != nil {
+		t.Fatalf("the older app sends: %v", err)
+	}
 	if err := client.Quit(); err != nil {
 		t.Errorf("the older app ends its session: %v", err)
 	}
+	app.choose("INBOX")
+	read := ""
+	userRecoveryWait(ctx, t, "the older app to read the letter it sent", func() (bool, error) {
+		read = strings.Join(app.do(`UID fetch 1:* (UID BODY.PEEK[])`), "")
+		return strings.Contains(read, body), nil
+	})
+	self.Closing.Screens().Showed(app.name, "message", read)
+	self.Closing.Screens().Says(app.name, "message", body, subject)
 	for _, address := range []string{reading, sending} {
 		if _, err := dial(address, &tls.Config{MaxVersion: tls.VersionTLS12}); err == nil || !strings.Contains(err.Error(), "protocol version") {
 			t.Errorf("an app of TLS 1.2 at %s: %v", address, err)

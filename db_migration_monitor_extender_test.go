@@ -28,7 +28,7 @@ var extenderMigrationMonitorRemovedArtifacts = map[int]int{
 func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		if head := server.MigrationCount(); head < extenderMigrationMonitorLastVersion {
+		if head := server.RegisteredMigrationCount(); head < extenderMigrationMonitorLastVersion {
 			t.Fatalf("extender migration test requires head %d or newer, got %d", extenderMigrationMonitorLastVersion, head)
 		}
 		for version := 661; version <= extenderMigrationMonitorLastVersion; version++ {
@@ -43,7 +43,8 @@ func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 			}, server.OptReadOnly(), server.OptNoRetry())
 		}
 
-		server.ApplyDbMigrations(ctx)
+		// a pending build links groups after these that the monitor has no contract of
+		server.ApplyDbMigrationsUpTo(ctx, server.RegisteredMigrationCount())
 		// A missing relation also removes every artifact appended to that relation.
 		for _, fault := range []struct {
 			name    string
@@ -131,13 +132,13 @@ func TestPublishedMigrationMonitorExtenderArtifacts(t *testing.T) {
 				if _, err := tx.Exec(ctx, fault.sql); err != nil {
 					t.Fatalf("apply %s: %v", fault.name, err)
 				}
-				checkPublishedMigrationMonitor(t, ctx, tx, server.MigrationCount(), fault.missing)
+				checkPublishedMigrationMonitor(t, ctx, tx, server.RegisteredMigrationCount(), fault.missing)
 			}, server.OptReadWrite(), server.OptNoRetry())
 		}
 
 		// Every schema fault above is rolled back, including dependent indexes.
 		server.MaintenanceTx(ctx, func(tx server.PgTx) {
-			checkPublishedMigrationMonitor(t, ctx, tx, server.MigrationCount(), nil)
+			checkPublishedMigrationMonitor(t, ctx, tx, server.RegisteredMigrationCount(), nil)
 		}, server.OptReadOnly(), server.OptNoRetry())
 	})
 }
