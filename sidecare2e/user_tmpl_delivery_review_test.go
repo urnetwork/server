@@ -119,7 +119,7 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		}
 		// Of the three answers Dana gives below, a chaos run loses evs' answer to one: her phone sends it again, and it
 		// counts once.
-		phone := world.phone.app.Core().Identity().ClientId
+		phone := world.phone.core.Identity().ClientId
 
 		// work that passes goes to her tap as before
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)

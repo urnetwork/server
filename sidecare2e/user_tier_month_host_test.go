@@ -407,7 +407,7 @@ func (self *tierMonthHost) startNext(ctx context.Context, target sidecar.Enclave
 	if err := self.broker.PostIdempotent(ctx, "/v1/enclaves/"+sidecar.EvsKeyId(target.EnclaveId)+"/start", base64.RawURLEncoding.EncodeToString(key[:]), &protocol.EnclaveCreateRequest{
 		StartAuthority: sidecar.EnclaveStartKeeper, Role: role, Shape: room.Spec.ShapeId, ProviderPreference: []string{read.File.Provider},
 		Bootstrap: room.Spec.Bootstrap, BootstrapSha256: room.Spec.BootstrapSha256,
-	}, view, 1<<20); err != nil {
+	}, view, 1024*1024); err != nil {
 		return err
 	}
 	if !bytes.Equal(view.EnclaveId, target.EnclaveId.Bytes()) || view.Incarnation != next.Incarnation {

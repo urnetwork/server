@@ -36,7 +36,7 @@ const (
 	// The aggregates of a flood. Each eighth is another's again.
 	maildns11Flood = 40
 	// What the attachment of a report built to exhaust the intake inflates to, past the 8 MiB it reads.
-	maildns11Bomb = 9 << 20
+	maildns11Bomb = 9 * 1024 * 1024
 	// A minute between two checks that signals ask for, and the most a case waits for one.
 	maildns11Gap  = time.Minute
 	maildns11Wait = 90 * time.Second
@@ -497,7 +497,7 @@ func maildns11AwaitPolicy(ctx context.Context, t testing.TB, fix *maildnsFix, ro
 			return false, err
 		}
 		defer response.Body.Close()
-		text, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		text, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
 		return err == nil && response.StatusCode == http.StatusOK && strings.Contains(string(text), "mode: enforce"),
 			fmt.Errorf("it answers %d %q, %v", response.StatusCode, text, err)
 	})
