@@ -288,7 +288,7 @@ func (self *tierX402Agent) topUp(ctx context.Context, count int, payment string)
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024))
 	if err != nil {
 		t.Fatal(err)
 	}

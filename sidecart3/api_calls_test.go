@@ -29,7 +29,7 @@ func TestT3ApiClosesWithTheCallsItServes(t *testing.T) {
 		serving <- request.URL.Path
 		// still at work once the api refuses a new call, which is where it waits for this one
 		for ctx.Err() == nil {
-			end, err := t3Api.calls.begin(request)
+			end, err := t3Api.calls.begin(t3ApiCallName(request))
 			if err != nil {
 				break
 			}
@@ -83,24 +83,21 @@ func TestT3ApiClosesWithTheCallsItServes(t *testing.T) {
 	}
 }
 
-// A close names what the api still serves once its time is up, and has nothing to say once that has ended.
-func TestT3ApiNamesTheCallsItsCloseLeft(t *testing.T) {
-	calls := &t3ApiCalls{}
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://api.example/connect/control", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	end, err := calls.begin(request)
+// A close names what is still served once its time is up, and has nothing to say once that has ended.
+func TestT3CallsNameWhatTheirCloseLeft(t *testing.T) {
+	calls := &t3Calls{}
+	const name = "POST /connect/control"
+	end, err := calls.begin(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	late, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := calls.close(late); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "POST /connect/control") {
+	if err := calls.close(late); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), name) {
 		t.Errorf("the close with a call left says %v", err)
 	}
-	if _, err := calls.begin(request); err == nil {
-		t.Error("a closed api took a call")
+	if _, err := calls.begin(name); err == nil {
+		t.Error("a closed server took a call")
 	}
 	end()
 	end()

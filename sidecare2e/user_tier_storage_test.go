@@ -82,7 +82,7 @@ type userTierStorageSettings struct {
 
 func defaultUserTierStorageSettings() *userTierStorageSettings {
 	return &userTierStorageSettings{
-		FileByteCount:   8 << 20,
+		FileByteCount:   8 * 1024 * 1024,
 		GrantNanoUsd:    10 * computemodel.ComputeCreditNanoUsd,
 		PurchaseNanoUsd: 20 * computemodel.ComputeCreditNanoUsd,
 		CaseTimeout:     5 * time.Minute,

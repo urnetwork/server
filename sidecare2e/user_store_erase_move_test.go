@@ -42,7 +42,7 @@ const (
 	eraseMoveAfterPath = "archive/after.txt"
 	// inline in the push's record, and past what a record holds
 	eraseMoveSmallByteCount = 900
-	eraseMoveLargeByteCount = 150 << 10
+	eraseMoveLargeByteCount = 150 * 1024
 )
 
 // The files before the erasure: two versions of the small one and of the large one, and one of the one that stays.

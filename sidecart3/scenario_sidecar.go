@@ -141,7 +141,7 @@ type T3Api struct {
 	handler  http.Handler
 	capture  *sidecartest.PrivacyCapture
 	// what it and its services are serving, which its world waits for as it closes
-	calls t3ApiCalls
+	calls t3Calls
 
 	stateLock sync.Mutex
 	// each credential handed to the capture, so each is added once
@@ -384,7 +384,7 @@ func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error)
 	}
 	serve := func() (*http.Response, error) {
 		// counted here rather than around the hook, which may hold a call that api never sees
-		end, err := self.api.calls.begin(request)
+		end, err := self.api.calls.begin(t3ApiCallName(request))
 		if err != nil {
 			return nil, err
 		}
@@ -514,6 +514,7 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 			ctx:                     self.exchange.ctx,
 			clientId:                server.Id(args.ClientId),
 			contractManagerSettings: clientSettings.ContractManagerSettings,
+			calls:                   &self.exchange.calls,
 		},
 		&clientSettings,
 	)

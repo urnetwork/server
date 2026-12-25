@@ -33,12 +33,12 @@ const (
 	userStore5MachineCount = 3
 	userStore5OfflineTime  = time.Minute
 	// a file whose push is stopped half way: past what a commit carries inline
-	userStore5HalfFileByteCount = 1 << 20
+	userStore5HalfFileByteCount = 1024 * 1024
 	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
 	// branch and on main, and every device fetches both refs from the NAS: 420 to 600 MiB in two runs, past the usual bound.
-	userStore5RelayMostByteCount = 1 << 30
+	userStore5RelayMostByteCount = 1024 * 1024 * 1024
 	// what another program leaves of the NAS's disk, under the 1 GiB a store keeps free
-	userStore5DiskLeftByteCount = 512 << 20
+	userStore5DiskLeftByteCount = 512 * 1024 * 1024
 	// how long a device that lost its store may take to find it again and send what waited
 	userStore5ReturnLimit = 90 * time.Second
 )
@@ -612,7 +612,7 @@ func fillUserStoreDisk(t testing.TB, directory string, left int64) (free func())
 	t.Helper()
 	const tmpfsMagic = 0x01021994
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs(directory, &stat); err != nil || int64(stat.Type) != tmpfsMagic || 16<<30 < int64(stat.Blocks)*stat.Bsize {
+	if err := syscall.Statfs(directory, &stat); err != nil || int64(stat.Type) != tmpfsMagic || 16*1024*1024*1024 < int64(stat.Blocks)*stat.Bsize {
 		t.Fatalf("the case fills only a container's own small disk, and %s is on %+v: %v", directory, stat, err)
 	}
 	file, err := os.CreateTemp(directory, "another-program-")
