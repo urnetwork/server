@@ -52,7 +52,8 @@ type networkStorageHosting struct {
 	// (networkLocalEnrolledSql), so its log is theirs until an upgrade's first migration brings it (D-EVS-80)
 	localEnrolled bool
 	// a hand-back of the log api holds waits (network_config_handback): the network's own store took it over, or a
-	// payment inside a grace found it, and api appends nothing to it
+	// payment inside a grace found it, and api appends nothing to it. Read of a paid network, it is true too while a
+	// fall's grace still stands, its paid window having opened with no write (networkFallGraceSql)
 	handedBack bool
 }
 
@@ -110,7 +111,7 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 	}
 	handedBack := `false`
 	if server.SidecarMg2Linked() {
-		handedBack = `EXISTS (SELECT 1 FROM network_config_handback WHERE network_id = $1 AND adopted_version IS NULL)`
+		handedBack = networkConfigHandbackWaitsSql + ` OR ` + networkFallGraceSql
 	}
 	hosting := &networkStorageHosting{}
 	result, err := query.Query(
