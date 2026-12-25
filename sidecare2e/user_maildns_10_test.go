@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-10: the platform's database comes back older than the selectors a laptop posted.
+
 package sidecare2e
 
 import (

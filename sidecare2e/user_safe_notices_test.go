@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// Every notice of the signed policy, as each surface Dana has shows it.
+
 package sidecare2e
 
 import (

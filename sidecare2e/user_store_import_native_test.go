@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-3: a stock ur imports a repository over a connection that drops.
+
 package sidecare2e
 
 import (

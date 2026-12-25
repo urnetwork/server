@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-3 in the browser: the bot tab, its page Worker's requests and events, and Dana's one yes to the provider's
+// text.
+
 package sidecare2e
 
 import (

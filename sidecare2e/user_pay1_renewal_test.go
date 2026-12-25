@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-1's renewal, told by the app and by the store at the same time.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// MAIL-2 between two islands, a phone and a laptop that each keep a store of their own.
+
 package sidecare2e
 
 import (

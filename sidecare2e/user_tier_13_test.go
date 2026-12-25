@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-13: one balance for a Team, each member under a budget of their own.
+
 package sidecare2e
 
 import (

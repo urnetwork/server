@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The desk the SCOPE cases share: a laptop with a harness through the gateway, a phone, and a mailbox with a sign-in
+// code in it.
+
 package sidecare2e
 
 import (

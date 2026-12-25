@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// START-1: a phone is a network's first device, on hosted and on Community.
+
 package sidecare2e
 
 import (

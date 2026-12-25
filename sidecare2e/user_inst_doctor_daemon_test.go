@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// INST-23: ur doctor where ur was updated and moved while the daemon of the release before still runs. The app that
+// looks for the daemon runs in a process of its own.
+
 package sidecare2e
 
 import (

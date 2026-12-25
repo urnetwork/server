@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MODEL-1's interruptions: a full phone, an app put away halfway through an answer, and an engine that crashes.
+
 package sidecare2e
 
 import (

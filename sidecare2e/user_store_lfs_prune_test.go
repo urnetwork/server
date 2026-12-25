@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-3's large files that no commit needs any more, and the daily prune that gives their room back.
+
 package sidecare2e
 
 import (

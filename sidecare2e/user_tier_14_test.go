@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-14: what the gateway has a harness tell its person where the balance covers no remote model. This test binary
+// plays the harness.
+
 package sidecare2e
 
 import (

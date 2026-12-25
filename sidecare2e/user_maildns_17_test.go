@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-17: ur mail records at the terminal, for a key that the zone lost and the laptop could not post again.
+
 package sidecare2e
 
 import (

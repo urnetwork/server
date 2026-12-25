@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// One scheduled run of a TIER sheet case, whose work a Stripe child does and whose line its parent prints.
+
 package sidecare2e
 
 import (

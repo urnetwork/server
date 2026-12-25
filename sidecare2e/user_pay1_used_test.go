@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-1's statement: two calls of a paid model and a web search, read on two devices.
+
 package sidecare2e
 
 import (

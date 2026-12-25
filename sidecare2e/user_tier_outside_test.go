@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What the TIER cases have beyond URnetwork: a search gateway, its chain, and models that ask for a search.
+
 package sidecare2e
 
 import (

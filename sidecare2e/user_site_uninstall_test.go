@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// INST-20: ur.io's uninstall guide in a real browser, for each language a visitor asks for.
+
 package sidecare2e
 
 import (

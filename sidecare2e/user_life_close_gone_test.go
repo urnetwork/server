@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// LIFE-4: an account's hosted data once it is deleted, by the jobs the deletion queued, each run at the time it asked
+// for.
+
 package sidecare2e
 
 import (

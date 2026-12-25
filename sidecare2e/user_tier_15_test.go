@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-15: no plan and no price before Burner or Bot was used, and what the first screens suggest instead.
+
 package sidecare2e
 
 import (

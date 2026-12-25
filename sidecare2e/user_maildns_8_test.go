@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-8: what Burner settings show of a network's mail records on each device, and who can fix what.
+
 package sidecare2e
 
 import (

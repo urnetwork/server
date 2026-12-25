@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// PAY-1 on Dana's laptop: the desktop app, ur, an MCP client and her Bot on the stock daemon.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-5 on Community: many agents push to one repo on a NAS that fills, while machines lose their network and their
+// power.
+
 package sidecare2e
 
 import (

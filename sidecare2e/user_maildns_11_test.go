@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-11: what makes the platform check a network's mail records out of turn, and how often it may.
+
 package sidecare2e
 
 import (

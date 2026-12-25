@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// PAY-3 on Dana's laptop: pay as you go, a failed invoice, an empty balance and a purchase.
+
 package sidecare2e
 
 import (

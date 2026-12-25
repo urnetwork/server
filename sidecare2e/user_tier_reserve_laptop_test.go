@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// The laptop of the storage reserve's cases: stock git and ur at a terminal, on the person's own device.
+
 package sidecare2e
 
 import (

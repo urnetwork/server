@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-2: one folder kept in step on two machines by a stock ur and stock git.
+
 package sidecare2e
 
 import (

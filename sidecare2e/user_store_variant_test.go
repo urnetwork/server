@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-1 on every variant, with a stock ur and stock git on both devices.
+
 package sidecare2e
 
 import (

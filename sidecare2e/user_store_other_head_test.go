@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-1: two devices were shown different heads of one ref, and say so.
+
 package sidecare2e
 
 import (

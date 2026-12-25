@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-1's senders: how each names, signs and builds its message, and what Sam reads of it.
+
 package sidecare2e
 
 import (

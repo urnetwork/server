@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-11: what a plan sets aside for the mail enclave's month, and what it leaves to spend.
+
 package sidecare2e
 
 import (

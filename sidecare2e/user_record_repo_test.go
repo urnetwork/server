@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-4: an agent works in a git repo and in a file repo, and is told nothing of either by the case.
+
 package sidecare2e
 
 import (
