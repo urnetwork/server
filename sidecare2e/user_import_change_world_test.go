@@ -809,9 +809,13 @@ func (self *userImportRoomWorld) requireErased(ctx context.Context, t testing.TB
 func (self *userImportRoom) holding(t testing.TB, values ...string) []string {
 	t.Helper()
 	found := []string{}
-	for _, folder := range []string{"home", "work", "etc", "trust", "state", "config", "run"} {
-		root := self.path(folder)
+	// "" is the container's root itself, where an agent's commands run, without the folders that are named or the host's
+	for _, folder := range []string{"", "home", "work", "etc", "trust", "state", "config", "run"} {
+		root := filepath.Clean(self.path(folder))
 		if err := filepath.Walk(root, func(name string, info os.FileInfo, err error) error {
+			if err == nil && folder == "" && info.IsDir() && name != root {
+				return filepath.SkipDir
+			}
 			if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
 				return nil
 			}

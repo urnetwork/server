@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -35,7 +37,7 @@ const (
 // links yet, and nothing signs a visitor in to them. Cleo, on another network, imports the file Dana exported, reads it
 // and trusts it, and its history stays in the file. No service holds a store of either, nor a word of the program.
 func TestE2eUserScope10Island(t *testing.T) {
-	qualification := qualifyUserReview(t, "SCOPE-10 island", 3)
+	qualification := qualifyUserReview(t, "SCOPE-10 island", 1)
 	closing := newCaseClose(t, "SCOPE-10", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -62,13 +64,13 @@ func TestE2eUserScope10Island(t *testing.T) {
 		id := dana.prompt(ctx, t)
 		dana.edit(ctx, t, id)
 		// the definition alone needs no word of the run, so she shares it before her store has taken the history
+		// Her island is her own computer: while api refuses every device, she shares, exports and approves as ever.
+		refused := qualification.disturb(t, home.World, sidecart3.T3ApiFault{Status: http.StatusServiceUnavailable})
 		definition := dana.shareFromIsland(ctx, t, id, false)
-		qualification.checkpoint(t, home.World)
-
 		path := filepath.Join(t.TempDir(), "stage.agentx")
 		dana.exportInApp(ctx, t, id, path)
 		whole := dana.shareFromIsland(ctx, t, id, true)
-		qualification.checkpoint(t, home.World)
+		refused()
 
 		file, err := os.ReadFile(path)
 		if err != nil {
@@ -78,7 +80,6 @@ func TestE2eUserScope10Island(t *testing.T) {
 		if engine.Remaining() != 0 {
 			t.Fatalf("%d scripted turns were not asked for", engine.Remaining())
 		}
-		qualification.checkpoint(t, home.World)
 
 		if calls := append(home.Ingress.Calls("", "evs", ""), home.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Fatalf("a Community network's program went to the hosted services: %+v", calls)

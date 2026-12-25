@@ -168,17 +168,15 @@ func TestE2eUserTeam8GilReadsEveryAct(t *testing.T) {
 		defer cancel()
 
 		defer people.open(ctx, t, base)()
-		qualification.checkpoint(t, people.world, WorldBlockEvs)
 
 		clock := sidecartest.NewFakeClock(server.NowUtc())
 		sink := openWorldAuditSink(t, clock)
 		webhookId := people.changeRoles(ctx, t, sink)
 		people.startCheckout(ctx, t)
-		people.openWaysIn(ctx, t)
+		people.openWaysIn(ctx, t, qualification)
 		rules, settings := people.changeWhatIsSigned(ctx, t)
 		people.readSignedAsGil(ctx, t, rules, settings)
-		people.revokeSpare(ctx, t)
-		qualification.checkpoint(t, people.world, userTeamApi)
+		people.revokeSpare(ctx, t, qualification)
 
 		events := people.readAsGil(ctx, t)
 		people.checkSink(ctx, t, clock, sink, webhookId, events)
@@ -370,7 +368,7 @@ func (self *userTeam8People) startCheckout(ctx context.Context, t testing.TB) {
 }
 
 // Every kind of way in: a provider, a domain, a delegation, a key and a person.
-func (self *userTeam8People) openWaysIn(ctx context.Context, t testing.TB) {
+func (self *userTeam8People) openWaysIn(ctx context.Context, t testing.TB, qualification *userTeamQualification) {
 	t.Helper()
 	idp := newUserTeamIdp(t, self.world)
 	request, err := json.Marshal(&model.CreateNetworkIdpArgs{
@@ -418,6 +416,16 @@ func (self *userTeam8People) openWaysIn(ctx context.Context, t testing.TB) {
 	}
 	self.did(ctx, t, self.byAna("Ana adds the domain", model.AdminEventActionDomainAdd, nil))
 	proof.publish(txt)
+	// api verifies the domain and its answer is lost: her app says that it does not know, and verifying it again writes no
+	// second event
+	if qualification.falls() {
+		lost := qualification.put(t, self.world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/domain-verify", Count: 1})
+		answer, err := self.anaPhone.Team().VerifyDomain(name)
+		lost()
+		if unanswered := userDecTeamAct(t, "the domain nobody answered for", answer, err); unanswered.Ok || unanswered.Message == "" {
+			t.Fatalf("Ana's app verifies the domain and no answer comes: %s", answer)
+		}
+	}
 	answer, err = self.anaPhone.Team().VerifyDomain(name)
 	if _, verified := domain("verifies the domain", answer, err); !verified {
 		t.Fatalf("the published domain is not verified: %s", answer)
@@ -506,7 +514,7 @@ func (self *userTeam8People) changeWhatIsSigned(ctx context.Context, t testing.T
 }
 
 // Ben revokes the laptop he lost at his terminal, which takes no other member's device: ur admin removes a member.
-func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB) {
+func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB, qualification *userTeamQualification) {
 	t.Helper()
 	spare := self.benSpare.Sidecar().Identity()
 	spareId := spare.SidecarId
@@ -515,8 +523,18 @@ func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB) {
 	revoking := self.benTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
 	revoking.Await("Revoke it?")
 	revoking.Await("[y/N] ")
+	// or api's answer to his signature is lost: his terminal posts it again, and the log has one event of it
+	done, lost := "device "+spareId.String()+" revoked at entry ", func() {}
+	if qualification.falls() {
+		done = "signed: the network's answer was lost, so the same statements are sent again until they land"
+		lost = qualification.put(t, self.world, userLostStatement(self.benTerminal.Binding.ClientId))
+	}
 	revoking.Answer("yes")
-	revoking.Finish()
+	words := revoking.Finish()
+	lost()
+	if !strings.Contains(words, done) {
+		t.Fatalf("ur devices revoke does not say %q: %q", done, words)
+	}
 	self.did(ctx, t, self.signedBy("Ben revokes his lost laptop", "config.sidecar_revoke", self.benTerminal.Binding.SidecarId, server.Id(spareId)))
 }
 

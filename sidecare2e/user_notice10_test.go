@@ -146,9 +146,12 @@ func TestE2eUserNotice10(t *testing.T) {
 		requireNotice10Company(t, cleo)
 
 		cleo.acknowledge(t, ctx, first.summary)
+		// support took her first message and its answer is lost: her phone sends it again, and support holds it once
+		lost := qualification.loseOutsideAnswer(t, cleo.service.Party())
 		messages := []*sidecartest.FakeSupportMessage{
 			cleo.awaitUserDec7(ctx, t, cleo.userDec7Compose(ctx, t, "", notice10First, nil), notice10First, first.version),
 		}
+		lost()
 		// A newer policy with the same notice asks nothing again and moves no word of it.
 		policy.publish(t, first)
 		cleo.requireUserDec7Notice(t, first, first.version, true)
@@ -156,7 +159,6 @@ func TestE2eUserNotice10(t *testing.T) {
 		requireNotice10Company(t, cleo)
 		messages = append(messages, cleo.awaitUserDec7(ctx, t, cleo.userDec7Compose(ctx, t, userHelpEntry, notice10Second, nil), notice10Second, first.version))
 		t.Log("Cleo's tap counted for the first version's whole text alone, and its wording stayed above the composer.")
-		qualification.checkpoint(t, world)
 
 		// 2. The second version is published while her phone still shows the first.
 		policy.publish(t, second)
@@ -184,7 +186,10 @@ func TestE2eUserNotice10(t *testing.T) {
 		screens.Showed(notice10Phone, "the second notice", replaced)
 		screens.Says(notice10Phone, "the second notice", dec7DailyReview, dec7ModelReads)
 
+		// her yes to it is one entry of her vault, which her laptop reads though the answer to the push of it is lost
+		accepted := qualification.disturb(t, world, userLostPushBy(phone.Sidecar().Identity().ClientId, cleo.vault))
 		cleo.acknowledge(t, ctx, second.summary)
+		accepted()
 		cleo.requireUserDec7Notice(t, second, second.version, true)
 		requireLine("after she accepted the second version", second)
 		if view := safetySupportView(t, cleo.laptop.app); view.Version != second.version || view.Acknowledged != second.version || view.Summary != second.summary {
@@ -198,7 +203,6 @@ func TestE2eUserNotice10(t *testing.T) {
 		}
 		cleo.requireDelivered(t, "at the end")
 		t.Log("The second version stopped every message until its whole text was accepted. It says who reads, and its policy names the company.")
-		qualification.checkpoint(t, world)
 
 		conversation, err := cleo.phone.app.Support().Conversation("")
 		if err != nil {

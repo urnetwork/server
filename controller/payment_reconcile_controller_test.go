@@ -1152,6 +1152,7 @@ func TestPaymentReconcilePerObjectErrorDoesNotAdvanceStoreWatermark(t *testing.T
 func TestPaymentReconcileStripeCreditsMissedInvoice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
@@ -1452,6 +1453,7 @@ func TestPaymentReconcileStripeDeletedDestinationAuditFailurePinsWatermark(t *te
 func TestPaymentReconcileCompletedCreditAuditFailureRemainsBestEffort(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
@@ -2237,6 +2239,7 @@ func TestPaymentReconcileStripePastDueVersusUnpaid(t *testing.T) {
 func TestPaymentReconcileAppleCreditsMissedRenewal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		appleEnv := newAppleReconcileTestEnv(t, []string{"supporter_monthly"})
 
@@ -2589,6 +2592,7 @@ func TestPaymentReconcileAppleEndsRevoked(t *testing.T) {
 func TestPaymentReconcileGoogleCreditsMissedRenewal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		playEnv := newPlayWebhookTestEnv(t, map[string]*Sku{
 			"supporter_monthly": {
@@ -2766,6 +2770,7 @@ func TestPaymentReconcileGoogleRepairsMissingProMetadata(t *testing.T) {
 func TestPaymentReconcileGoogleEndsExpiredNotCancelWithTimeRemaining(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		playEnv := newPlayWebhookTestEnv(t, map[string]*Sku{
 			"supporter_monthly": {
@@ -2836,6 +2841,7 @@ func TestPaymentReconcileGoogleEndsExpiredNotCancelWithTimeRemaining(t *testing.
 func TestPaymentReconcileSolanaCreditsResolvedUnfulfilled(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		newSolanaReconcileTestEnv(t)
 
@@ -3193,6 +3199,7 @@ func TestPaymentReconcileRunLockExcludesConcurrentRuns(t *testing.T) {
 func TestPaymentReconcileSolanaEndsVanishedPayment(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
 

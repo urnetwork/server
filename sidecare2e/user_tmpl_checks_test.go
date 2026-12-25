@@ -60,7 +60,10 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 	runTmplChecksClosed(t, closing, "dana-gate", map[string]map[string]string{"web": tmplChecksWeb()}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		const repository = "acme/web"
 		guardrails, _ := world.install(ctx, t, "guardrails", repository)
+		// a chaos run loses evs's answer to Dana's yes to the gate, which her phone sends again and which installs once
+		answered := qualification.disturb(t, world.World, world.lostWrite(world.phone.core))
 		world.install(ctx, t, "ci-gate", repository)
+		answered()
 		// its pull request says how Dana can make it hold, and that nothing here will
 		if pulls := world.host.opened(); len(pulls) != 2 || !strings.Contains(pulls[1].Body, "add `ur-gate` to the required status checks in your own branch protection. This program never changes it.") {
 			t.Fatalf("the CI gate's pull request, one of %d, does not say how to require it", len(pulls))
@@ -78,7 +81,6 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 		if required := requires(); required != nil {
 			t.Fatalf("an install made %v required", required)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// an any and an export nothing uses, each on a line of hers; what main already had is not hers
 		cart := world.files(ctx, t, repository)["src/cart.ts"]
@@ -114,11 +116,13 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 			t.Fatalf("the mended change's jobs: %v", tmplChecksConclusions(jobs))
 		}
 		world.merge(ctx, t, repository, pull.Number, tmplChecksCleo)
-		qualification.checkpoint(t, world.World)
 
 		// a surviving mutant is a note on Cleo's change, whose check passes, until the team writes the line its install named
 		const settings, hold = ".ur/mutation/env", "UR_HOLD=1"
+		// or its answer to build1's claim of this install, which then runs once
+		claimed := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 		world.install(ctx, t, "mutation", repository)
+		claimed()
 		if pulls := world.host.opened(); len(pulls) != 3 || !strings.Contains(pulls[2].Body, "until you add the line `"+hold+"` to `"+settings+"`") {
 			t.Fatalf("mutation testing's pull request, one of %d, does not say how to make it hold", len(pulls))
 		}
@@ -151,9 +155,11 @@ func TestE2eUserTmpl6Notes(t *testing.T) {
 			return tree, nil
 		}
 		pushes, pulls := len(world.git.Pushes()), tmplChecksPulls(t, world, repository)
-		qualification.checkpoint(t, world.World)
+		// or evs turns build1 away as the three are due, and each still runs once
+		due := qualification.disturb(t, world.World, world.turnedAway(world.room.Sidecar(), 6))
 		world.runDue(ctx, t, tmplChecksTrigger, 3)
 		world.awaitOutcome(ctx, t, guardrails.Program, sidecar.ProgramScheduleCompleted)
+		due()
 		if after := tmplChecksPulls(t, world, repository); len(world.git.Pushes()) != pushes || !slices.Equal(after, pulls) || !slices.Equal(requires(), []string{"ur-gate"}) {
 			t.Fatalf("the programs' runs moved %v to %v, pushed %d times, or changed what is required to %v", pulls, after, len(world.git.Pushes())-pushes, requires())
 		}
@@ -219,11 +225,13 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		if ran := world.host.ran("acme/web", ""); len(ran) != 0 || len(world.git.Pushes()) != 0 || len(tmplChecksPulls(t, world, "acme/web")) != 0 {
 			t.Fatalf("a tampered Biome still ran %d checks, pushed %d times or opened a pull request", len(ran), len(world.git.Pushes()))
 		}
-		qualification.checkpoint(t, world.World)
 
 		// with the lockfile's own build Dana installs it again, each tool verified before the first command
 		world.host.serve(biome.Tool, biome.Version, genuine)
+		// a chaos run loses evs's answer to her word that starts it again, which stands and asks her once
+		filed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		request, preview = world.again(ctx, t, "guardrails", "acme/web")
+		filed()
 		web := world.finish(ctx, t, request, preview)
 		_, engine := world.install(ctx, t, "guardrails", "acme/engine")
 		for repository, preview := range map[string]*sidecar.ProgramTemplatePreview{"acme/web": preview, "acme/engine": engine} {
@@ -263,8 +271,10 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 
 		// the eval suite's Vitest starts with the template's env file; the proxy sees nobody but the git host
 		guarded := len(world.host.ran("acme/web", "install"))
-		qualification.checkpoint(t, world.World)
+		// or its answer to build1's claim of this install, which then runs once
+		claimed := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 		_, evals := world.install(ctx, t, "evals", "acme/web")
+		claimed()
 		env := map[string]string{}
 		for line := range strings.Lines(world.files(ctx, t, "acme/web")[".ur/evals/env"]) {
 			name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
@@ -321,7 +331,6 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		if result.Findings != 1 {
 			t.Fatalf("the first run recorded %d findings", result.Findings)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// the first attempt renames the variable, which Ruff finds again; the second removes it
 		world.host.fix = func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error) {
@@ -332,8 +341,11 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			}
 			return tree, nil
 		}
+		// a chaos run loses evs's answer to build1's claim of the run, which then runs once
+		claimed := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 		world.runDue(ctx, t, tmplChecksTrigger, 1)
 		world.awaitOutcome(ctx, t, result.Program, sidecar.ProgramScheduleCompleted)
+		claimed()
 		asked, kept := world.host.asked(), world.host.kept()
 		if len(asked) != 2 || len(kept) != 1 || kept[0].Review.Attempts != 2 || kept[0].Review.Fixed != 1 || kept[0].Review.Left != 0 || strings.Contains(kept[0].Review.Candidate[file], "len(items)") {
 			t.Fatalf("the run asked %d times and kept %d results", len(asked), len(kept))
@@ -403,7 +415,6 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 				t.Fatalf("attempt %d of 3 had %d nano dollars left and was given:\n%s\nwith the instructions:\n%s", request.Attempt, request.RemainingNanoUsd, request.Failure, request.Instructions)
 			}
 		}
-		qualification.checkpoint(t, world.World)
 
 		// build1 without uv: the scheduled run stops for that and asks nobody for anything
 		const reason = "Tests can't run: uv isn't installed in " + tmplChecksRunner
@@ -414,6 +425,8 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		}
 		without(true)
 		pushes := len(world.git.Pushes())
+		// or its answer to the problem that the laptop files from the run's result, which is one thread of hers
+		filed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		world.runDue(ctx, t, tmplChecksTrigger, 3)
 		world.reports.awaitStopped(ctx, t, reason)
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
@@ -423,6 +436,10 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		if row := world.thread(ctx, t, "problem", reason); row.State != "open" || row.WaitsOn != "person" || !row.Blocks {
 			t.Fatalf("Dana's threads show the run that couldn't run as %+v", row)
 		}
+		if err := world.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		filed()
 		// and an install's first run tells Dana why, changing nothing until uv is there and she installs it again
 		request, gate := world.approve(ctx, t, "ci-gate", repository)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), reason) {
@@ -432,8 +449,10 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatal("a run with no uv pushed something")
 		}
 		without(false)
-		qualification.checkpoint(t, world.World)
+		// or its answer to Dana's yes to the next try, which her phone sends again and which installs once
+		answered := qualification.disturb(t, world.World, world.lostWrite(world.phone.core))
 		request, gate = world.again(ctx, t, "ci-gate", repository)
+		answered()
 		world.finish(ctx, t, request, gate)
 		world.unshown("finding")
 		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 3), map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
@@ -558,20 +577,25 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if _, critic := row(); critic.Health.NotUseful != 2 || critic.Health.Paused || critic.CanResume || critic.State != "findings" {
 			t.Fatalf("two marks in twenty: %+v", critic.Health)
 		}
-		qualification.checkpoint(t, world.World)
 
 		world.commit(ctx, t, repository, "One more gate", map[string]string{"more.go": tmplChecksCritic(21, 1)})
-		if second := run(2); second.Review.Fixed != 1 || len(second.Review.Paused) != 0 {
+		// a chaos run has evs turn build1 away as the run is due, which then runs once
+		due := qualification.disturb(t, world.World, world.turnedAway(world.room.Sidecar(), 6))
+		second := run(2)
+		due()
+		if second.Review.Fixed != 1 || len(second.Review.Paused) != 0 {
 			t.Fatalf("the second run: %+v", second.Review)
 		}
+		// or loses evs's answer to her third mark, which counts once
+		marked := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		mark(0)
+		marked()
 		if _, critic := row(); critic.Health.NotUseful != 3 || critic.Health.Reported != 21 || !critic.Health.Paused || critic.State != "paused" || !critic.CanResume {
 			t.Fatalf("three marks in twenty-one: %s %+v", critic.State, critic.Health)
 		}
 		if shown := world.laptop.run(t, ctx, "program", "checks", "guardrails"); !strings.Contains(shown, rule+"  Paused: 3 of 21 not useful  ") {
 			t.Fatalf("ur program checks shows:\n%s", shown)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// four more of gocritic's and one of errcheck's: the paused check is neither fixed nor told of, the other is
 		world.commit(ctx, t, repository, "Clean up", map[string]string{"clean.go": strings.Replace(tmplChecksCritic(22, 4), "package api\n", "package api\n\nimport \"os\"\n\nfunc clean() {\n\tos.Remove(\"old\")\n}\n", 1)})
@@ -589,13 +613,15 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if _, critic := row(); !critic.Health.Paused {
 			t.Fatal("the refused resume took effect")
 		}
-		qualification.checkpoint(t, world.World)
+		// or its answer to her word at the terminal, which starts the check again for the next run
+		resumed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		if said := world.laptop.confirm(t, ctx, "Start "+rule+" again? Its marks stay.", "y", "program", "checks", "guardrails", "--resume=gocritic"); !strings.Contains(said, rule+" runs again.") {
 			t.Fatalf("the resume said %s", said)
 		}
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
+		resumed()
 		if _, critic := row(); critic.Health.Paused || critic.Health.NotUseful != 3 {
 			t.Fatalf("the resumed check: %+v", critic.Health)
 		}
@@ -798,13 +824,16 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 		const baseline = ".ur/guardrails/baseline.json"
 		programs := map[string]sidecar.Id{}
 		for i, row := range guarded {
+			// a chaos run loses evs's answer to build1's claim of an install in the middle, which then runs once
+			claimed := func() {}
 			if i == len(guarded)/2 {
-				qualification.checkpoint(t, world.World)
+				claimed = qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 			}
 			repository := "acme/" + row.name
 			programs[repository] = guardTmplRepository(ctx, t, world, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
 				return world.finish(ctx, t, world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: repository}, preview), preview)
 			}).Program
+			claimed()
 		}
 
 		// cargo-deny names no line, so what it bans fails the whole job
@@ -852,11 +881,13 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 			return tree, nil
 		}
 		pushes := len(world.git.Pushes())
-		qualification.checkpoint(t, world.World)
+		// or evs turns build1 away as all six are due, and each still runs once
+		due := qualification.disturb(t, world.World, world.turnedAway(world.room.Sidecar(), 12))
 		world.runDue(ctx, t, tmplChecksTrigger, len(guarded))
 		for _, row := range guarded {
 			world.awaitOutcome(ctx, t, programs["acme/"+row.name], sidecar.ProgramScheduleCompleted)
 		}
+		due()
 		refused, refusals := map[string]int{}, map[string]int{}
 		for _, row := range guarded {
 			refusals[cmp.Or(row.refusal, "Refused: your change edits the check configuration at "+baseline+". Propose it separately.")]++

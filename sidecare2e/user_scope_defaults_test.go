@@ -90,9 +90,12 @@ func TestE2eUserScope12(t *testing.T) {
 		// where his devices keep what waits for him
 		awaitWorldMemberVault(ctx, t, phone.app.Core().ConfigFollower(), sam.MemberId)
 		desktop := side.openNative(ctx, t, "desktop")
+		// Sam's yes is signed and the answer to it is lost: his phone posts it again, and the log holds one admission
+		admitted := qualification.disturb(t, world.World, userLostStatement(phoneIdentity.ClientId))
 		admitUserScope12Desktop(ctx, t, closing, phone.app, sam, desktop)
+		admitted()
+		userPostAgain(ctx, t, phone.app.Core())
 		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		qualification.checkpoint(t, world.World)
 
 		screens := closing.Screens()
 		requireUserScope12Head(t, ana)
@@ -143,6 +146,16 @@ func TestE2eUserScope12(t *testing.T) {
 		if _, err := phone.app.TurnOnAuthFeature(userScope12Format); err == nil {
 			t.Error("a Member turned the later format on")
 		}
+		if qualification.falls() {
+			// api turned it on and its answer is lost: Ben's phone either finds it on or tells him no, and he asks again
+			base := userLostConfigBase()
+			base.Match = userAskedBy(ben.app.Core().Identity().ClientId)
+			lost := qualification.put(t, world.World, base)
+			if unheard, err := ben.app.TurnOnAuthFeature(userScope12Format); err == nil && !unheard.On {
+				t.Errorf("Ben's phone says of %s, whose answer was lost: %+v", userScope12Format, unheard)
+			}
+			lost()
+		}
 		on, err := ben.app.TurnOnAuthFeature(userScope12Format)
 		if err != nil || !on.On {
 			t.Fatalf("Ben turns %s on: %+v, %v", userScope12Format, on, err)
@@ -169,7 +182,6 @@ func TestE2eUserScope12(t *testing.T) {
 		desktop.Stop()
 		desktop.Start(ctx, t)
 		holds("after a restart")
-		qualification.checkpoint(t, world.World)
 
 		// the devices that have the format go on
 		later := world.World.T3().Net().Capture().CanaryText("a plan made after the format")

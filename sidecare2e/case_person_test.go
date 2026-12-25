@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +49,17 @@ type casePerson struct {
 	log      *sidecartest.CaseLog
 	// nil outside a case with a close
 	screens *sidecartest.CaseScreens
+
+	stateLock sync.Mutex
+	// what a device told them beside a done, such as that nobody answered yet and their yes goes again
+	told []string
+}
+
+// What the person's devices told them beside a done, in the order they did.
+func (self *casePerson) heard() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.told)
 }
 
 // closing nil keeps the person's log to itself; settings nil takes the defaults.
@@ -158,6 +170,11 @@ func (self *casePerson) decide(ctx context.Context, device string, app *sdk.Side
 			}
 			if err == nil && !result.Ok {
 				err = fmt.Errorf("the device said %s: %s", result.Code, result.Message)
+			}
+			if err == nil && result.Message != "" {
+				self.stateLock.Lock()
+				self.told = append(self.told, result.Message)
+				self.stateLock.Unlock()
 			}
 			answers <- err
 		}))

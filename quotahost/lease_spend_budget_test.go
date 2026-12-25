@@ -1,35 +1,15 @@
 package quotahost
 
-// budgets.yml's quota-spend row (§22.5's §20 row): an edge spends from a live lease for each packet it carries, so Spend
-// is an atomic add that allocates nothing. The inline path's reach to Redis and PostgreSQL is quota-spend-inline's.
+// Holds BenchmarkQuotaLeaseSpend (lease_bench_test.go) to budgets.yml's quota-spend row.
 
 import (
-	"math"
 	"slices"
 	"testing"
 
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Spend on a live lease with bytes reserved.
-func BenchmarkQuotaLeaseSpend(b *testing.B) {
-	entry := &quotaLeaseEntry{wake: make(chan struct{}, 1)}
-	entry.available.Store(math.MaxInt64)
-	lease := &quotaLeaseHandle{entry: entry}
-	b.ReportAllocs()
-	spent := int64(0)
-	for b.Loop() {
-		if !lease.Spend(1400) {
-			b.Fatal("a live lease with bytes reserved refused to be spent from")
-		}
-		spent += 1400
-	}
-	if entry.spent.Load() != spent {
-		b.Fatalf("the lease counts %d bytes of the %d spent", entry.spent.Load(), spent)
-	}
-}
-
-// Holds the benchmark to the row, which sidecar's own check of the ledger does for its module alone.
+// Sidecar's own check of the ledger runs the benchmarks of its module alone, and this one is server's.
 func TestQuotaLeaseSpendHoldsItsBudget(t *testing.T) {
 	ledger, err := sidecartest.LoadBudgets()
 	if err != nil {

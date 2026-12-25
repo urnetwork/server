@@ -68,22 +68,19 @@ func TestE2eUserMerge13(t *testing.T) {
 		}
 		dana := merge13Dana(ctx, t, world, shares, engine)
 		dana.closing = closing
-		program := merge13Launched(ctx, t, dana, shares)
-		qualification.checkpoint(t, world)
+		program := merge13Launched(ctx, t, qualification, dana, shares)
 
 		sam := tmpl18Sam(ctx, t, world, engine, dana.directory)
 		sam.closing = closing
-		merge13Import(ctx, t, dana, sam, program)
-		qualification.checkpoint(t, world)
+		merge13Import(ctx, t, qualification, dana, sam, program)
 
-		merge13Pruned(ctx, t, world, dana, sam, shares, program)
+		merge13Pruned(ctx, t, world, qualification, dana, sam, shares, program)
 		if waiting := dana.pending(ctx, t); len(waiting) != 0 {
 			t.Errorf("%d approvals are left waiting", len(waiting))
 		}
 		if remaining := engine.Remaining(); remaining != 0 {
 			t.Errorf("%d scripted turns were not asked for", remaining)
 		}
-		qualification.checkpoint(t, world)
 		merge13Closes(ctx, t, closing, dana, sam, program)
 		qualification.finish(t)
 	}, closing.join)
@@ -229,7 +226,7 @@ func (self *merge13Failures) all() []string {
 // Step 1. Dana types one prompt in `ur harness`, whose agent launches two helpers, and stars the program. Her list and
 // the program's page show the three agents in one run, each run's signed root names the program on her other desktop, and
 // the vault holds the version her prompt started and the one her star wrote. Answers the program's id.
-func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld) sidecar.Id {
+func merge13Launched(ctx context.Context, t testing.TB, qualification *userReviewQualification, dana *tmplWorld, shares *programShareWorld) sidecar.Id {
 	t.Helper()
 	launch := func(name, instructions string) map[string]any {
 		return map[string]any{"name": name, "model": tmplModel, "instructions": instructions}
@@ -269,10 +266,13 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 		t.Fatalf("Dana's list of one program: %s", raw)
 	}
 	program := list.All[0].Id
+	// evs takes the star's version and its answer is lost: the laptop pushes it again, and the vault holds it once
+	starred := qualification.disturb(t, dana.World, userLostPush(1, dana.vault))
 	if output := dana.laptop.run(t, ctx, "program", "favorite", program.String()); !strings.Contains(output, "is in your favorites") {
 		t.Fatalf("ur program favorite: %s", output)
 	}
 	dana.pushed(ctx, t)
+	starred()
 	if output := dana.laptop.run(t, ctx, "program", "ls", "--favorites"); output != program.String()+"  prompt  "+merge13Prompt+"\n" {
 		t.Errorf("Dana's favorites: %s", output)
 	}
@@ -333,7 +333,7 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 
 // Step 2. Dana's terminal exports the program with its history, and Sam reviews and imports the file: nothing starts
 // from his review, and his vault takes the three agents and their instructions, no session and no run.
-func merge13Import(ctx context.Context, t testing.TB, dana, sam *tmplWorld, program sidecar.Id) {
+func merge13Import(ctx context.Context, t testing.TB, qualification *userReviewQualification, dana, sam *tmplWorld, program sidecar.Id) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "rehearsal.agentx")
 	exported := dana.laptop.confirm(t, ctx, "History: included", "y", "program", "export", program.String(), "-o", path, "--history")
@@ -378,9 +378,12 @@ func merge13Import(ctx context.Context, t testing.TB, dana, sam *tmplWorld, prog
 	}
 	idle("the review", versions)
 
+	// as with Dana's star: Sam's copy is his once
+	copied := qualification.disturb(t, sam.World, userLostPush(1, sam.vault))
 	output := sam.laptop.confirm(t, ctx, "untrusted, stay in the file and are not imported", "y", "program", "import", path)
 	imported := tmpl18Imported(t, output)
 	sam.pushed(ctx, t)
+	copied()
 	idle("the import", versions+1)
 	row := sam.page(t, imported)
 	if row.Program.Source != digest || row.Program.Kind != sidecar.ProgramKindImported || row.Program.Trusted || row.Program.Favorite || imported == program ||
@@ -438,9 +441,12 @@ func merge13File(t testing.TB, file []byte) {
 
 // Step 3. Dana shares the program and Sam downloads the file at its link. She removes one piece of the frozen file from
 // her vault: her list then shows the share unavailable, and the link's page and download answer 404.
-func merge13Pruned(ctx context.Context, t testing.TB, world *World, dana, sam *tmplWorld, shares *programShareWorld, program sidecar.Id) {
+func merge13Pruned(ctx context.Context, t testing.TB, world *World, qualification *userReviewQualification, dana, sam *tmplWorld, shares *programShareWorld, program sidecar.Id) {
 	t.Helper()
+	// the share asks for Dana's yes and is published by it: whichever answer of evs is lost, she is asked and it is shared once
+	published := qualification.disturb(t, world, userLostPush(1, dana.vault))
 	review := tmpl18Share(ctx, t, dana, shares, dana.version(ctx, t, program).Program)
+	published()
 	if len(review.Agents) != 3 {
 		t.Errorf("the share holds %d agents", len(review.Agents))
 	}

@@ -253,7 +253,7 @@ func TestE2eUserInst8(t *testing.T) {
 		awaitWorldMemberVault(ctx, t, world.Owner.Follower(), world.Network.MemberId())
 		record := world.Record(ctx, t, laptop)
 		script := userDocScript(privacy, "what Dana asked Claude Code")
-		disturbed := world.run.DisturbDevice(t, world.userVariantWorld, 0, 1, userVariantFault{Device: laptop.Name, Service: "evs"})
+		disturbed := world.run.DisturbDevice(t, world.userVariantWorld, 0, 1, userVariantPushOf(laptop.Name))
 		laptop.Session(ctx, t, inst1Claude, script)
 		// Holds: from a fresh computer to the first recorded run Dana typed two commands, and then her harness's own.
 		if typed, want := laptop.typed(), []string{"sh -c curl -fsSL " + computetest.FakeReleaseScriptUrl + "/install.sh | sh", "ur setup", inst1Claude}; !slices.Equal(typed, want) {

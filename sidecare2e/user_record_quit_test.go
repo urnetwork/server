@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -105,7 +104,7 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			desk.quit(t, waits.how)
 			mend()
 			// and the first push of what waited is refused, or its answer lost
-			disturbed := run.DisturbDevice(t, desk.userVariantWorld, uint64(index), 3, userVariantFault{Device: laptop.Name, Service: "evs", Method: http.MethodPost})
+			disturbed := run.DisturbDevice(t, desk.userVariantWorld, uint64(index), 3, userVariantPushOf(laptop.Name))
 			desk.awaitRun(ctx, t, laptop, sessionId, func(run *userRecRun) error {
 				if !slices.Equal(run.prompts(), []string{asked}) {
 					return fmt.Errorf("the laptop's record has the prompts %q", run.prompts())

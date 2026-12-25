@@ -149,8 +149,23 @@ func TestSyncDnsEdgeRecordsWritesEachTransitionOnce(t *testing.T) {
 	})
 }
 
+// Takes back the verification of the network's only sign-in, its admin's password, so that no verified network's
+// sharing holds a wildcard and its edge records are its grants' alone.
+func testDnsEndNetworkVerification(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	var adminUserId server.Id
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT admin_user_id FROM network WHERE network_id = $1`, networkId).Scan(&adminUserId))
+	})
+	testDnsSetPasswordAuthVerified(t, ctx, adminUserId, false)
+	if UpdateNetworkVerified(ctx, networkId) {
+		t.Fatal("verified with its only sign-in's verification taken back")
+	}
+}
+
 // api's sync reads the state its sequencer holds: before base 1 a network publishes nothing and gets no zone; a base
-// that publishes nothing takes away the * records a lost sync left; and a sync of the same state writes nothing.
+// that publishes no host keeps a verified network's * records, which its sharing holds, and none at the apex; once
+// the network is not verified the sync takes the * records away; and a sync of the same state writes nothing.
 func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -183,8 +198,13 @@ func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 			t.Fatal(err)
 		}
 		SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
+		if state := testDnsEdgeState(ctx, root, networkId); state == nil || !state.EdgeWildcard || state.EdgeApex {
+			t.Fatalf("after a verified network's base that publishes no host the zone reads %+v", state)
+		}
+		testDnsEndNetworkVerification(t, ctx, networkId)
+		SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
 		if state := testDnsEdgeState(ctx, root, networkId); state == nil || state.EdgeWildcard || state.EdgeApex {
-			t.Fatalf("after a base that publishes nothing the zone reads %+v", state)
+			t.Fatalf("after an unverified network's base that publishes nothing the zone reads %+v", state)
 		}
 		testDnsEdgeServed(t, testDnsSnapshotRows(t, ctx, root), "*."+GetNetworkLabel(ctx, networkId, root)+"."+root, false)
 		serial := testDnsRootSerial(t, ctx, root)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/urnetwork/server"
 )
 
@@ -180,7 +181,10 @@ func TestMigrationCensusPartOutOfTimeIsToldAsNotChecked(t *testing.T) {
 			}
 			settings := syntheticSettings(&snMainnetMigrationTxSource{tx: tx})
 			alerts, err := newPublishedMigrationsSignal().Run(t.Context(), settings)
-			if err == nil || !strings.Contains(err.Error(), "statement timeout") {
+			// a timer that fires between two statements is told as a user's
+			// request, with the same code
+			var canceled *pgconn.PgError
+			if !errors.As(err, &canceled) || canceled.Code != "57014" {
 				t.Fatalf("a part out of time passed: alerts %+v, error %v", alerts, err)
 			}
 			if len(alerts) != 0 {

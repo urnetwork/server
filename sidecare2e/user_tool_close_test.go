@@ -76,6 +76,15 @@ func (self *userToolClose) begin(ctx context.Context, t testing.TB, world *userT
 		self.signed("repo_create(mailcfg) by "+userToolLaptop, "repo_create(mailbox) by "+userToolLaptop)
 	}
 	self.signed("sidecar_admit by " + userToolLaptop)
+	self.signed(userToolVaultStatements(ctx, t, world, self.deviceNames)...)
+	world.desk.printed = func(text string) { self.shows(userToolLaptop, userToolTerminalShown, text) }
+	world.desk.carded = func(text string) { self.shows(userToolPhone, userToolCardShown, text) }
+	world.desk.decided = self.decided
+}
+
+// What the devices of a tool world's person signed for the one vault that stands, once one does, by deviceNames.
+func userToolVaultStatements(ctx context.Context, t testing.TB, world *userToolWorld, deviceNames map[sidecar.Id]string) []string {
+	t.Helper()
 	owner := world.network.Owner()
 	config := owner.Follower().Client()
 	later := ""
@@ -101,7 +110,7 @@ func (self *userToolClose) begin(ctx context.Context, t testing.TB, world *userT
 			if err != nil {
 				return false, err
 			}
-			later = self.deviceNames[signerId]
+			later = deviceNames[signerId]
 		}
 		return standing == 1, nil
 	})
@@ -109,15 +118,12 @@ func (self *userToolClose) begin(ctx context.Context, t testing.TB, world *userT
 	// (createUserToolVault)
 	switch later {
 	case "":
-		self.signed("repo_create(vault) by " + userToolLaptop)
+		return []string{"repo_create(vault) by " + userToolLaptop}
 	case userToolPhone:
-		self.signed("repo_create(vault) by "+userToolLaptop, "repo_create(vault) by "+userToolPhone, "repo_delete by "+userToolPhone)
+		return []string{"repo_create(vault) by " + userToolLaptop, "repo_create(vault) by " + userToolPhone, "repo_delete by " + userToolPhone}
 	default:
-		self.signed("repo_create(vault) by "+userToolPhone, "repo_create(vault) by "+userToolLaptop, "repo_delete by "+userToolLaptop)
+		return []string{"repo_create(vault) by " + userToolPhone, "repo_create(vault) by " + userToolLaptop, "repo_delete by " + userToolLaptop}
 	}
-	world.desk.printed = func(text string) { self.shows(userToolLaptop, userToolTerminalShown, text) }
-	world.desk.carded = func(text string) { self.shows(userToolPhone, userToolCardShown, text) }
-	world.desk.decided = self.decided
 }
 
 // Another person of the case may have filed a vault from two devices at once. The later one deletes its own before

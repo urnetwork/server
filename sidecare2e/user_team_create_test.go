@@ -778,6 +778,12 @@ func issueUserTeam1Invite(ctx context.Context, t testing.TB, world *World, team 
 // Ana's yes on the laptop that made the link, once it asks her about the new phone by the number that phone shows.
 func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, number string, sidecarId sidecar.Id) {
 	t.Helper()
+	decideUserTeam1OnLaptop(ctx, t, laptop, number, sidecarId, nil)
+}
+
+// approveUserTeam1OnLaptop where the laptop then says told.
+func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, number string, sidecarId sidecar.Id, told error) {
+	t.Helper()
 	var item *sidecar.SidecarApprovalItem
 	userRecoveryWait(ctx, t, "the invited phone on the laptop that made its link", func() (bool, error) {
 		pending, err := laptop.PendingApprovals()
@@ -795,8 +801,8 @@ func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar
 	if item.SafetyNumber != number || item.JoinsAs != "member" {
 		t.Fatalf("the laptop asks about the number %q joining as %q, and the phone shows %q", item.SafetyNumber, item.JoinsAs, number)
 	}
-	if err := laptop.DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("Ana lets the invited phone in: %v", err)
+	if err := laptop.DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
+		t.Fatalf("Ana lets the invited phone in: %v, want %v", err, told)
 	}
 }
 

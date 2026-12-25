@@ -45,7 +45,6 @@ func TestE2eUserTmpl3(t *testing.T) {
 			t.Fatalf("the first runs recorded %d and %d findings", guardrails.Findings, sweep.Findings)
 		}
 		pushes := len(world.git.Pushes())
-		qualification.checkpoint(t, world.World)
 
 		drops := "package api\n\nimport \"os\"\n\n" + tmplInstallDrops("clean", 3)
 		script := func(attempts ...[]*computetest.ScriptedTurn) {
@@ -74,14 +73,17 @@ func TestE2eUserTmpl3(t *testing.T) {
 		}
 
 		// three errors dropped, and the linter that finds them turned off
-		script(
-			tmplAgentAttempt(t, "boolExprSimplify", "off", simplify+" && printf "+written(drops)+" > "+clean+` && sed -i 's/^linters:$/linters:\n  disable:\n    - errcheck/' .golangci.yml`, done),
+		// a chaos run's model breaks off with the first command out: it is asked again and the command runs once
+		first, more, broke := qualification.disturbModel(t, world.model,
+			tmplAgentAttempt(t, "boolExprSimplify", "off", simplify+" && printf "+written(drops)+" > "+clean+` && sed -i 's/^linters:$/linters:\n  disable:\n    - errcheck/' .golangci.yml`, done), 0)
+		script(first,
 			tmplAgentAttempt(t, refusal, "restore", "sed -i '/^  disable:$/,+1d' .golangci.yml", done),
 			tmplAgentAttempt(t, clean, "nothing", "ls api", done),
 			tmplAgentAttempt(t, "OldToken", "sweep-1", "ls internal/old/old.go", done), tmplAgentAttempt(t, idle, "sweep-2", "cat internal/old/old.go", done), tmplAgentAttempt(t, idle, "sweep-3", "grep -n func internal/old/old.go", done),
 		)
 		world.evalsMonday(ctx, t)
 		failed := stopped("the run that turned errcheck off", guardrails, 2, "Check failed: errcheck 3")
+		broke()
 		if failed.State != sidecar.ProgramTemplateRunFailed || failed.Attempts != 3 || !slices.Equal(failed.Refusals, []string{refusal}) {
 			t.Errorf("the run that turned errcheck off came to %+v", failed)
 		}
@@ -91,7 +93,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		}
 		// the agent heard all twelve, past the linter's own display limits, and then the errors it had made
 		told := []string{}
-		for _, call := range world.model.Calls() {
+		for _, call := range tmplWholeCalls(world.model.Calls()) {
 			if text := tmplAgentTold(call); strings.Contains(text, "boolExprSimplify") {
 				told = append(told, text)
 			}
@@ -102,13 +104,14 @@ func TestE2eUserTmpl3(t *testing.T) {
 		if left := world.model.Remaining(); left != 0 {
 			t.Fatalf("%d of the scripted turns were never asked for", left)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// staticcheck dies in the middle of a line, with the code it ends with on a finding
 		if _, err := world.git.Commit(ctx, &computetest.FakeGitCommitArgs{Repository: repository, Branch: "main", Author: tmplChecksDana, Message: "Drop the old functions", Removes: []string{"internal/old/old.go"}}); err != nil {
 			t.Fatal(err)
 		}
 		script(tmplAgentAttempt(t, "boolExprSimplify", "crash", simplify+" && printf "+written("// staticcheck stops here\npackage api\n")+" > "+clean, done))
+		// or evs's answer to the first claim of the next Monday's two runs is lost, and each still runs once
+		claimed := qualification.disturb(t, world.World, world.lostWrite(world.room.Sidecar()))
 		world.evalsMonday(ctx, t)
 		broken := stopped("the run staticcheck broke in", guardrails, 3, "Check broken: staticcheck's output can't be read")
 		if broken.State != sidecar.ProgramTemplateRunBroken || broken.Attempts > 1 {
@@ -117,6 +120,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		if outcome, words := world.installEnd(ctx, t, sweep.Schedule, 3); outcome != sidecar.ProgramScheduleCompleted {
 			t.Errorf("a sweep of nothing ended %s: %s", outcome, words)
 		}
+		claimed()
 		calls := len(world.model.Calls())
 
 		// a new test must fail on the base, and counts beside the two that stand there
@@ -136,13 +140,15 @@ func TestE2eUserTmpl3(t *testing.T) {
 			texts, _ := world.pendingNow()
 			return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, ask) }), nil
 		})
-		qualification.checkpoint(t, world.World)
+		// or the host doesn't say how CI stands as build1 waits for it, which then asks again
+		unread := qualification.disturbGit(t, world.git, tmplUnreadCi(repository))
 		world.answer(ctx, t, world.waiting(ctx, t, ask), sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, guardrails.Schedule, 4); outcome != sidecar.ProgramScheduleCompleted {
 			t.Fatalf("the run with a test of its own ended %s: %s", outcome, words)
 		}
 		passed := world.result(ctx, t, guardrails, 4)
 		delivery := requireTmplDelivery(t, "the run with a test of its own", passed, sidecar.ProgramTemplateDeliveryReady, "")
+		unread()
 		closing.Effects().Did(tmplDelivery, repository+": Guardrails: 12 fixes")
 		tree, err := world.git.Files(ctx, repository, delivery.Head)
 		if tests := tree["api/user_test.go"]; err != nil || passed.Fixed != 12 || passed.Left != 0 || passed.Attempts != 2 || strings.Count(tests, "\nfunc Test") != 3 || !strings.HasPrefix(tests, files["api/user_test.go"]) || strings.Contains(tests, "TestForgetAgain") {
@@ -156,7 +162,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		}
 		world.unshown("the source", "a finding", "a function")
 		// six attempts of the first Monday, one of the second and two of the third, whose work is reviewed
-		world.closes(ctx, t, 2*(6+1+2)+1, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),
+		world.closes(ctx, t, 2*(6+1+2)+1+more, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),
 			map[string]string{"the source": tmplInstallCanary, "the repository": repository, "a finding": "boolExprSimplify", "a function": "OldToken"})
 		qualification.finish(t)
 	})
