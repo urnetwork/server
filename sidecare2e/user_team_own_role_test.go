@@ -2,9 +2,9 @@
 
 // TEAM-3's address ranges: a role of the team's own (DESIGN.md 7.5, 8.5, 17.4; owner decisions 909 and 911), which Ana,
 // the Owner, makes at a stock `ur`, whose people get their devices' addresses in its range and reach what its rule
-// allows. Her phone adds the second person, and the role goes at the terminal again.
-//
-// A device keeps the address it holds when its role goes: no held address moves yet (DESIGN.md 17.4).
+// allows. Her phone adds the second person. She then puts herself and a third person in it, whose devices stand outside
+// its range: each moves into it by itself, and what was open to the old address ends. The role goes at the terminal
+// again, and the devices keep the addresses they hold then, since no range is left for them to stand in.
 package sidecare2e
 
 import (
@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		ana, build1 := team.Owner.Devices()[0], team.Owner.Devices()[1]
 		cleo, cleoLaptop := enrollUserTeam4Member(ctx, t, world, team, ana, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		eli, eliLaptop := enrollUserTeam4Member(ctx, t, world, team, ana, "eli", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-		_, fayLaptop := enrollUserTeam4Member(ctx, t, world, team, ana, "fay", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		fay, fayLaptop := enrollUserTeam4Member(ctx, t, world, team, ana, "fay", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		phone, closePhone := openUserDecTeamPhone(ctx, t, world, strings.TrimPrefix(team.Owner.Root, "Bearer "))
 		defer closePhone()
 		userFindAdmitPhone(ctx, t, ana, phone.app)
@@ -154,19 +155,40 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		open, reader := role.dial(ctx, t, "cleo", userTeam3RolePort)
 		defer open.Close()
 
-		// 5. The role goes: the open connection ends, the port is shut to both, and no device's address moves.
+		// 5. Ana puts herself and Fay in the role: build1 and Fay's laptop, which stood outside its range, move into it by
+		// themselves. The connection open to build1 ends, nothing answers at its old address, and all of them reach it at
+		// its new one. Cleo's and Eli's laptops stay where they stood.
+		if words, err = role.change(ctx, t, "set", userTeam3RoleName, "--person="+fay.Email, "--person="+team.Owner.Email); err != nil {
+			t.Fatalf("ur admin roles set: %v\n%s", err, words)
+		}
+		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
+		left := role.addresses[role.wires["build1"]]
+		role.awaitMoved(ctx, t, ranged, "build1", "fay")
+		role.requireEnded(t, "cleo", open, reader, userTeam3RolePort)
+		attempt, stop := context.WithTimeout(ctx, role.bridges.settings.AttemptTimeout)
+		if conn, err := role.wires["cleo"].currentWire().DialTcp(attempt, netip.AddrPortFrom(left, userTeam3RolePort)); err == nil {
+			conn.Close()
+			t.Errorf("build1 answers at %s still, which it left", left)
+		}
+		stop()
+		for _, name := range []string{"eli", "fay"} {
+			role.requireReach(ctx, t, name, userTeam3RolePort, true)
+			role.requireReach(ctx, t, name, userTeam3PrivatePort, false)
+		}
+		role.awaitOnPhone(ctx, t, phone, ranged, 4, 4)
+		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Contains(listed, "from before the role") || strings.Contains(listed, "keeps the address") {
+			t.Errorf("ur admin roles after the moves: %q", listed)
+		}
+		moved, movedReader := role.dial(ctx, t, "cleo", userTeam3RolePort)
+		defer moved.Close()
+
+		// 6. The role goes: the open connection ends, the port is shut to all, and no device's address moves.
 		if words, err = role.change(ctx, t, "rm", userTeam3RoleName); err != nil {
 			t.Fatalf("ur admin roles rm: %v\n%s", err, words)
 		}
 		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
-		if err := open.SetReadDeadline(time.Now().Add(35 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		var timeout net.Error
-		if _, err := reader.ReadByte(); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
-			t.Errorf("Cleo's open connection outlives her role: %v", err)
-		}
-		for _, name := range []string{"cleo", "eli"} {
+		role.requireEnded(t, "cleo", moved, movedReader, userTeam3RolePort)
+		for _, name := range []string{"cleo", "eli", "fay"} {
 			role.requireReach(ctx, t, name, userTeam3RolePort, false)
 		}
 		role.requireAddresses(ctx, t)
@@ -233,10 +255,22 @@ func (self *userTeam3Role) openBridges(ctx context.Context, t testing.TB, device
 		t.Fatal(err)
 	}
 	self.bridges.block = block
+	// each computer keeps its address in its first role's range, as `ur daemon` does beside its bridge
+	followCtx, stop := context.WithCancel(context.Background())
+	followers := sync.WaitGroup{}
+	t.Cleanup(func() {
+		stop()
+		followers.Wait()
+	})
 	for _, device := range self.bridges.devices {
 		if device.filer, err = self.bridges.newFiler(device); err != nil {
 			t.Fatal(err)
 		}
+		followers.Add(1)
+		go func() {
+			defer followers.Done()
+			device.filer.FollowAddress(followCtx)
+		}()
 	}
 }
 
@@ -252,11 +286,53 @@ func (self *userTeam3Role) claim(ctx context.Context, t testing.TB, name string)
 	return claimed.Address
 }
 
-// Every device holds the address it claimed, as Ana's laptop reads the team's signed log.
+// Every device holds the address it claimed or moved to last, as Ana's computer reads the team's signed log.
 func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.awaitLedger(ctx, t, "every device at the address it holds", func(ledger *sidecar.BridgeLedger) error {
+		for device, address := range self.addresses {
+			held, bytes := ledger.Address(device.SidecarId()), address.As4()
+			if held == nil || held.HostBits != uint32(binary.BigEndian.Uint16(bytes[2:])) {
+				return fmt.Errorf("%s stands at %s and the log holds %+v", device.name, address, held)
+			}
+		}
+		return nil
+	})
+}
+
+// The devices of names move into ranged by themselves, no other device's address changing, and every device takes the
+// log past the last move.
+func (self *userTeam3Role) awaitMoved(ctx context.Context, t testing.TB, ranged netip.Prefix, names ...string) {
+	t.Helper()
+	block := self.bridges.block.Addr().As4()
+	self.awaitLedger(ctx, t, "the devices in their role's range", func(ledger *sidecar.BridgeLedger) error {
+		for _, name := range names {
+			device := self.wires[name]
+			held := ledger.Address(device.SidecarId())
+			if held == nil {
+				return fmt.Errorf("%s holds no address", name)
+			}
+			address := netip.AddrFrom4([4]byte{block[0], block[1], byte(held.HostBits >> 8), byte(held.HostBits)})
+			if !ranged.Contains(address) {
+				return fmt.Errorf("%s stands at %s, outside %s", name, address, ranged)
+			}
+			self.addresses[device] = address
+		}
+		return nil
+	})
+	self.requireAddresses(ctx, t)
+	version := self.standing(ctx, t)
+	if err := self.bridges.AwaitAdopted(ctx, version); err != nil {
+		self.bridges.FailProgress(t, "the devices take the moves", err, nil)
+	}
+	self.laptop.AwaitConfig(ctx, t, version)
+}
+
+// Waits until check passes on the ledger Ana's computer reads from the team's signed log.
+func (self *userTeam3Role) awaitLedger(ctx context.Context, t testing.TB, phase string, check func(ledger *sidecar.BridgeLedger) error) {
+	t.Helper()
 	follower := self.ana.Follower()
-	userRecoveryWait(ctx, t, "every device at the address it claimed", func() (bool, error) {
+	userRecoveryWait(ctx, t, phase, func() (bool, error) {
 		state, head, _, err := follower.Client().ReadMemberView(ctx)
 		if err != nil {
 			return false, err
@@ -269,11 +345,8 @@ func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 		if err != nil {
 			return false, err
 		}
-		for device, address := range self.addresses {
-			held, bytes := ledger.Address(device.SidecarId()), address.As4()
-			if held == nil || held.HostBits != uint32(binary.BigEndian.Uint16(bytes[2:])) {
-				return false, fmt.Errorf("%s claimed %s and the log holds %+v", device.name, address, held)
-			}
+		if err := check(ledger); err != nil {
+			return false, err
 		}
 		return true, nil
 	})

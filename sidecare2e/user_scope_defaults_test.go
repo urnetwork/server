@@ -36,8 +36,8 @@ import (
 const (
 	// the later release's format, and what a release without its name calls its bit
 	userScope12Format = "berth_plans"
-	userScope12Bit    = sidecar.AuthFeature(1 << 5)
-	userScope12Lacks  = "bit5"
+	userScope12Bit    = sidecar.AuthFeature(1 << 6)
+	userScope12Lacks  = "bit6"
 
 	userScope12PlanPath  = "plan.md"
 	userScope12LaterPath = "later.md"
