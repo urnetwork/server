@@ -8,7 +8,8 @@ package model
 //	               (DenyNetworkMemberInTx), and its MemberRevoke waits for an admin device, or for the
 //	               indexer ServiceSettings.scim_signer names when the member is outside the AdminSet
 //	               (D-TEAM-25). member_id names it; detail holds its email for the console, and
-//	               whether the IdP deleted the person, whom it then reads no longer
+//	               whether the IdP deleted the person, whom it then reads no longer. The invitations the
+//	               person could still accept end with the membership (EndNetworkInvitesOfUserInTx)
 //	user_create    the IdP provisioned a person who is no member: the server adds no member from
 //	               unsigned SCIM data, so an admin device invites the email (§7.5's invitations).
 //	               detail holds userName, emails, externalId and displayName as the IdP sent them.
@@ -442,7 +443,7 @@ func networkInviteScimUserIdOfEmailInTx(ctx context.Context, tx server.PgTx, net
 	return
 }
 
-// An invitation of a person the team's IdP provisioned.
+// An invitation of a person the team's IdP provisioned or ended.
 type NetworkScimUserInvite struct {
 	InviteId server.Id
 	// lowercase
@@ -495,6 +496,44 @@ func EndNetworkScimUserInvitesInTx(ctx context.Context, tx server.PgTx, networkI
 		`DELETE FROM network_invite WHERE network_id = $1 AND scim_user_id = $2 RETURNING invite_id, email`,
 		networkId,
 		scimUserId,
+	)
+	server.WithPgResult(result, err, func() {
+		invites = scanNetworkScimUserInvites(result)
+	})
+	return
+}
+
+// Ends the network's invitations that userId could accept, those to email, nil for none, or to an address they sign in
+// with (networkInviteEmailOfUserInTx), and answers them, in tx: a member the IdP ended, one whom only a first sign-in made
+// among them, does not come in again by an invitation made before, under an id that no IdP holds. An invitation made after
+// that stands.
+func EndNetworkInvitesOfUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email *string) (invites []*NetworkScimUserInvite) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			DELETE FROM network_invite
+			WHERE
+				network_id = $1 AND (
+					email = lower($3::varchar) OR
+					email IN (
+						SELECT lower(user_auth)
+						FROM network_user_auth_password
+						WHERE user_id = $2 AND auth_type = $4 AND verified
+						UNION ALL
+						SELECT lower(user_auth)
+						FROM network_user_auth_sso
+						WHERE user_id = $2
+					)
+				)
+			RETURNING invite_id, email
+		`,
+		networkId,
+		userId,
+		email,
+		string(UserAuthTypeEmail),
 	)
 	server.WithPgResult(result, err, func() {
 		invites = scanNetworkScimUserInvites(result)

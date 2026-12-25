@@ -105,7 +105,8 @@ func (self *scimFixture) deactivate(t testing.TB, person *scimPerson, scimUserId
 }
 
 // The person the IdP provisioned joins by the Owner's invite: the membership has the id the IdP holds, reads as the same
-// user, and that id's active=false ends it. The person asked in again has another id, as every join does.
+// user, and that id's active=false ends it, and with it the invitation that was sent to them twice. The person asked in
+// again after that has another id, as every join does.
 func TestScimDeactivationEndsThePersonItProvisioned(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-join")
@@ -128,8 +129,11 @@ func TestScimDeactivationEndsThePersonItProvisioned(t *testing.T) {
 		connect.AssertEqual(t, answer["totalResults"], float64(2))
 		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
 
-		// an invitation is an Owner's word on the address, so it stands; its membership is a new one
-		again := self.accept(t, person, spare)
+		// the IdP's word ended the invitation made before it; the Owner's word after it stands, and its membership is a new one
+		if self.accepts(t, person, spare) {
+			t.Fatal("a person the IdP ended came in again by an invitation made before")
+		}
+		again := self.accept(t, person, self.invite(t, person, 7))
 		if again.MemberId == scimUserId {
 			t.Fatal("a person who joins again has the id of the membership that ended")
 		}
@@ -260,6 +264,35 @@ func TestScimInvitationMadeAfterTheQueueKeepsTheId(t *testing.T) {
 		member := self.accept(t, late, lateBearer)
 		connect.AssertEqual(t, member.MemberId, lateScimUserId)
 		self.deactivate(t, late, lateScimUserId, member.MemberId, self.addClient(t, member))
+	})
+}
+
+// A first IdP sign-in leaves the person pending while the Owner's invitation is on its way. The IdP that ends them then,
+// by the id it holds or by the one its list shows, ends that invitation too, whether or not it vouched for the address;
+// the Owner's invitation after that lets them in.
+func TestScimDeactivationEndsTheInvitationAPendingPersonWaitsFor(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for _, emailVerified := range []bool{true, false} {
+			self := newScimFixture(t, "scim-waits")
+			person := self.newPerson(t, fmt.Sprintf("scim-waits-%t", emailVerified))
+			bystander := self.newPerson(t, fmt.Sprintf("scim-waits-%t-bystander", emailVerified))
+			bystanderBearer := self.invite(t, bystander, 30)
+			if emailVerified {
+				self.provision(t, person)
+			}
+			inviteBearer := self.invite(t, person, 30)
+			login := self.signInThroughIdp(t, person, emailVerified)
+
+			status, answer, _ := self.setActive(t, login.MemberId, false)
+			if status != http.StatusOK || answer["active"] != false {
+				t.Fatalf("verified %t: the deactivation: %d %v", emailVerified, status, answer)
+			}
+			if self.accepts(t, person, inviteBearer) || model.GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, person.userId) != nil {
+				t.Fatalf("verified %t: the person came in after the IdP ended them", emailVerified)
+			}
+			connect.AssertEqual(t, self.accepts(t, bystander, bystanderBearer), true)
+			connect.AssertEqual(t, self.accepts(t, person, self.invite(t, person, 7)), true)
+		}
 	})
 }
 
