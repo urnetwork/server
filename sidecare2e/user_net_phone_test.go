@@ -338,6 +338,8 @@ func TestE2eUserNet1Phone(t *testing.T) {
 		// its page (DESIGN.md 12.9).
 		zone := net1Zone(ctx, t, world.Phone)
 		expectUserNetUnsent(t, closing, "the server once removed", server)
+		// the removal saves the configuration again, and the phone lets go of the entries before the save it had
+		hearUserNetLog(ctx, t, closing, world.Phone.app.Core().ConfigFollower().Client())
 		removeUserHomeDevice(ctx, t, world.Phone.app, server.Binding.SidecarId)
 		awaitNet1NameGone(ctx, t, path, networkId, server.Name+"."+zone, address)
 		goneCtx, cancelGone := context.WithTimeout(ctx, defaultUserNetSettings().DialTimeout)
