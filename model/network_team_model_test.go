@@ -373,7 +373,8 @@ func TestTeamCreateRefusesAClientToken(t *testing.T) {
 
 // Every Team route refuses a network outside the team tier with a QuotaRefusal
 // whose upgrade is set (402): a personal network, and a team before its checkout,
-// whose tier is still free. team-create is no Team route, so it needs no tier.
+// whose tier is still free, where the route gives access. A team reads what it
+// holds on every tier. team-create is no Team route, so it needs no tier.
 func TestTeamRoutesRefusedOutsideTheTier(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -410,17 +411,23 @@ func TestTeamRoutesRefusedOutsideTheTier(t *testing.T) {
 			t.Fatalf("the team tier is refused: %v", err)
 		}
 
-		// the member list, through the real tier, refuses the team's own Owner
+		// an invitation, through the real tier, is refused the team's own Owner,
+		// who still reads whom the team holds
 		ownerSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
 			NetworkId: teamNetworkId,
 			UserId:    clientSession.ByJwt.UserId,
+			MemberId:  created.MemberId,
 		})
-		result, err := GetNetworkMembers(&GetNetworkMembersArgs{}, ownerSession)
-		if result != nil {
-			t.Fatalf("the member list answered %+v", result)
+		invited, err := CreateNetworkMemberInvite(&CreateNetworkMemberInviteArgs{Email: "newcomer@example.com", Role: NetworkMemberRoleMember, ExpireDays: 7}, ownerSession)
+		if invited != nil {
+			t.Fatalf("the invitation answered %+v", invited)
 		}
 		requireTierRefusal(err)
-		// and a personal network, whose own owner calls it
+		result, err := GetNetworkMembers(&GetNetworkMembersArgs{}, ownerSession)
+		if err != nil || len(result.Members) != 1 || result.Members[0].MemberId != *created.MemberId {
+			t.Fatalf("the member list answered its Owner %+v %v", result, err)
+		}
+		// the member list is refused a personal network, whose own owner calls it
 		result, err = GetNetworkMembers(&GetNetworkMembersArgs{}, clientSession)
 		if result != nil {
 			t.Fatalf("the member list answered %+v", result)
@@ -756,6 +763,12 @@ func TestScimTokenRefusals(t *testing.T) {
 		// nothing changed: the issued bearer's hash stands, and the issue is the only event
 		connect.AssertEqual(t, testScimTokenColumn(ctx, networkId), issuedSha256[:])
 		connect.AssertEqual(t, testScimTokenEventActions(ctx, networkId), []string{AdminEventActionScimTokenIssue})
+
+		// a team whose plan lapsed still takes the bearer back, or it would deny members again once the plan is paid
+		removed, err := outside.setScimToken(&NetworkScimTokenArgs{Remove: true}, ownerSession)
+		if err != nil || !removed.Removed || removed.ScimOn || testScimTokenColumn(ctx, networkId) != nil {
+			t.Fatalf("a lapsed team's bearer stays: %v %+v", err, removed)
+		}
 	})
 }
 

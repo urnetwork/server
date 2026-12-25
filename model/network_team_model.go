@@ -197,6 +197,24 @@ func (self *networkTeams) requireTeamTier(ctx context.Context, networkId server.
 	return requireTeamTierOf(self.tierOf(ctx, networkId))
 }
 
+// Nil for a team on any tier, else tierErr, what the tier check answered of the
+// network. A route that ends an access or reads what the team holds asks this
+// instead of the tier: a team whose plan lapsed keeps its members and their
+// sign-ins (§20.7's downgrade row), so its Owners and Admins still see them and
+// take them away. A route that gives access asks the tier alone.
+func allowTeamOffTier(ctx context.Context, networkId server.Id, tierErr error) error {
+	if tierErr != nil && NetworkIsTeam(ctx, networkId) {
+		return nil
+	}
+	return tierErr
+}
+
+// Nil for a team on any tier, else what RequireTeamTier answers of the network
+// (allowTeamOffTier).
+func RequireTeam(ctx context.Context, networkId server.Id) error {
+	return allowTeamOffTier(ctx, networkId, RequireTeamTier(ctx, networkId))
+}
+
 func requireTeamTierOf(tier NetworkTier) error {
 	if tier == NetworkTierTeam {
 		return nil
@@ -849,7 +867,8 @@ func (self *NetworkScimTokenResult) GoString() string {
 // Owner's: the route's role gate asks the Owner's permission, and the update's
 // transaction checks it again. A one-command admin token with the all scope
 // runs it once (`ur admin scim-token`), its use spent in the update's
-// transaction and a replay answering the first without the bearer.
+// transaction and a replay answering the first without the bearer. Turning SCIM
+// off needs no team tier.
 func SetNetworkScimToken(args *NetworkScimTokenArgs, clientSession *session.ClientSession) (*NetworkScimTokenResult, error) {
 	return newNetworkTeams().setScimToken(args, clientSession)
 }
@@ -888,8 +907,12 @@ func (self *networkTeams) setScimToken(args *NetworkScimTokenArgs, clientSession
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkScimTokenRefusedMessage)
 	}
 	networkId := byJwt.NetworkId
-	if err := self.requireTeamTier(ctx, networkId); err != nil {
-		return nil, err
+	tierErr := self.requireTeamTier(ctx, networkId)
+	if args.Remove {
+		tierErr = allowTeamOffTier(ctx, networkId, tierErr)
+	}
+	if tierErr != nil {
+		return nil, tierErr
 	}
 
 	bearer := ""

@@ -13,7 +13,8 @@ package model
 //	        client owes the network authority notice and an admin event
 //	list    GET /network/oauth-clients: the team's clients, never a secret
 //	revoke  POST /network/oauth-client-revoke {oauth_client_id}: the row goes, and its live tokens stop at their next
-//	        request, since each request checks the client still stands
+//	        request, since each request checks the client still stands. Neither it nor the list needs the team tier: a
+//	        lapsed team's clients act again once it pays, so a leaked one is ended meanwhile
 //
 // The server cannot admit (D-TEAM-6): a client mints auth keys of at most an hour (NetworkAuthKeySettings'
 // OauthClientMaxLifetime), and CI's own Delegation, which only a person's device signs, admits its sidecars. A
@@ -214,8 +215,8 @@ func newNetworkOauthClients() *networkOauthClients {
 }
 
 // The caller checks every OAuth client route makes before its transaction: MG6, no client token or API key, an admin
-// token's all scope, and the team tier.
-func (self *networkOauthClients) checkCaller(clientSession *session.ClientSession) error {
+// token's all scope, and a team, on the team tier where the route gives a credential.
+func (self *networkOauthClients) checkCaller(clientSession *session.ClientSession, gives bool) error {
 	if !server.SidecarMg6Linked() {
 		return fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
@@ -230,7 +231,11 @@ func (self *networkOauthClients) checkCaller(clientSession *session.ClientSessio
 	if clientSession.UnsignedIdentity && adminCommand == nil {
 		return fmt.Errorf("%d %s", http.StatusForbidden, networkOauthClientRefusedMessage)
 	}
-	return requireTeamTierOf(self.tierOf(clientSession.Ctx, byJwt.NetworkId))
+	tierErr := requireTeamTierOf(self.tierOf(clientSession.Ctx, byJwt.NetworkId))
+	if gives {
+		return tierErr
+	}
+	return allowTeamOffTier(clientSession.Ctx, byJwt.NetworkId, tierErr)
 }
 
 // Runs a route's work in one transaction as an Owner or Admin: the caller's role first, so a refused caller writes
@@ -276,7 +281,7 @@ func CreateNetworkOauthClient(args *CreateNetworkOauthClientArgs, clientSession 
 }
 
 func (self *networkOauthClients) create(args *CreateNetworkOauthClientArgs, clientSession *session.ClientSession) (*CreateNetworkOauthClientResult, error) {
-	if err := self.checkCaller(clientSession); err != nil {
+	if err := self.checkCaller(clientSession, true); err != nil {
 		return nil, err
 	}
 	scopes := []string{}
@@ -370,7 +375,7 @@ func GetNetworkOauthClients(clientSession *session.ClientSession) (*GetNetworkOa
 }
 
 func (self *networkOauthClients) list(clientSession *session.ClientSession) (*GetNetworkOauthClientsResult, error) {
-	if err := self.checkCaller(clientSession); err != nil {
+	if err := self.checkCaller(clientSession, false); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
@@ -420,7 +425,7 @@ func RevokeNetworkOauthClient(args *RevokeNetworkOauthClientArgs, clientSession 
 }
 
 func (self *networkOauthClients) revoke(args *RevokeNetworkOauthClientArgs, clientSession *session.ClientSession) (*RevokeNetworkOauthClientResult, error) {
-	if err := self.checkCaller(clientSession); err != nil {
+	if err := self.checkCaller(clientSession, false); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
