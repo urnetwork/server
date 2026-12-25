@@ -34,11 +34,11 @@ const (
 	// past the 30 seconds between a device's dials of a holder that was away, and the dial after them
 	userHome5RedialLimit = 90 * time.Second
 	// the reserve a store keeps free on its disk (D-EVS-75)
-	userHome5ReserveByteCount = 1 << 30
+	userHome5ReserveByteCount = 1024 * 1024 * 1024
 	// how far under the reserve the full disk goes
-	userHome5PastReserveByteCount = 48 << 20
+	userHome5PastReserveByteCount = 48 * 1024 * 1024
 	// a test disk is smaller than this: a larger one is a person's, which the case must not fill
-	userHome5DiskMaxByteCount = 4 << 30
+	userHome5DiskMaxByteCount = 4 * 1024 * 1024 * 1024
 	// the writes a full store refused, as the close reads them
 	userHome5RefusedEffect = "write to a full store"
 )
@@ -338,7 +338,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		nas, laptop, app := world.Nas, world.Laptop, world.Phone.app
 		world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas")
 		journey := newUserHome5Journey(world, run, closing)
-		if status := journey.status(ctx, t); status.CacheCapByteCount != 2<<30 || status.CapByteCount != 0 || status.Full {
+		if status := journey.status(ctx, t); status.CacheCapByteCount != 2*1024*1024*1024 || status.CapByteCount != 0 || status.Full {
 			t.Fatalf("a new phone shows %+v, not a 2 GiB cache of a store with no cap", status)
 		}
 		photos := journey.makeRepo(ctx, t, privacy.Capture.CanaryText("photos repo name"))
@@ -531,7 +531,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		store.delivered(ctx, t)
 		journey.awaitFull(ctx, t, false, "nas")
 		userVariantResult(ctx, t, "the phone's default cache", func(callback sdk.SidecarResultCallback) { app.Storage().SetCacheCap(-1, callback) })
-		if status := journey.status(ctx, t); status.CacheCapByteCount != 2<<30 || status.CapByteCount != 0 {
+		if status := journey.status(ctx, t); status.CacheCapByteCount != 2*1024*1024*1024 || status.CapByteCount != 0 {
 			t.Fatalf("with both caps lifted the phone shows %+v", status)
 		}
 		journey.saved(ctx, t, photos, "after.bin")

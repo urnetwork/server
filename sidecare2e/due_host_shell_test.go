@@ -305,7 +305,7 @@ func (self *dueHostShell) state() (*dueShellState, <-chan struct{}, error) {
 // The goroutines inside the Harness now, equal ones counted together, so that
 // a queue that stands still shows which of its calls holds it up.
 func dueHarnessStacks() string {
-	const width = 48 << 10
+	const width = 48 * 1024
 	var all strings.Builder
 	if err := pprof.Lookup("goroutine").WriteTo(&all, 1); err != nil {
 		return err.Error()

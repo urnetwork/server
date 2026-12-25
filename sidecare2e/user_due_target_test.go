@@ -66,7 +66,7 @@ func TestE2eUserDue22Target(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	settings.Hosts = append(settings.Hosts, defaultDueHostSettings("desktop"))
 	settings.Configure = func(_ string, settings *sidecar.SidecarSettings) {
 		if err := report.Apply(&settings.Harness.Hosts); err != nil {

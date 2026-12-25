@@ -24,11 +24,11 @@ import (
 
 const (
 	due21Cores = 16
-	due21Gib   = int64(1) << 30
+	due21Gib   = int64(1024 * 1024 * 1024)
 	// The build cache: Go names an object's directory for its first byte.
 	due21Shards      = 256
 	due21ShardFiles  = 6
-	due21ObjectBytes = 32 << 10
+	due21ObjectBytes = 32 * 1024
 	// The most the Harness may warm for one build, less than one directory.
 	due21WarmBytes = 4 * due21ObjectBytes
 )
@@ -258,7 +258,7 @@ func TestE2eUserDue21(t *testing.T) {
 	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
-	settings.ContextWindow = 1 << 20
+	settings.ContextWindow = 1024 * 1024
 	for i := range 3 {
 		host := defaultDueHostSettings(fmt.Sprintf("build%d", i+1))
 		host.Physical, host.Logical = due21Cores, due21Cores

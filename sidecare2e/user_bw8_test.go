@@ -509,7 +509,7 @@ func (self *bw8CountedSession) DialPinned(ctx context.Context, host string, port
 // 100 MB, of which her phone reads 64 KiB. The exits are the list servers' own, so what a request reads can be counted,
 // and a request waits 3 seconds for its answer in place of 20.
 func TestE2eUserBw8BadServers(t *testing.T) {
-	const answerByteCount, readByteCount = 100 << 20, 64 << 10
+	const answerByteCount, readByteCount = 100 * 1024 * 1024, 64 * 1024
 	clocks := newBw8Clocks()
 	runBwCase(t, "BW-8", adjustBw5Home("BW-8", func(settings *bwHomeSettings) {
 		settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {

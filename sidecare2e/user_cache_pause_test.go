@@ -348,7 +348,7 @@ func runUserCache15(t *testing.T) {
 		// the clock moves by minutes at once, and an open run's session would lapse as on a device left asleep
 		harness.SessionClaimDuration, harness.SessionClaimMaxDuration, harness.SessionClaimRenewAfter = 24*time.Hour, 24*time.Hour, 12*time.Hour
 		harness.RetryCount = 1
-		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
+		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1024*1024, 2*1024*1024
 	}
 	settings.Laptop = func(device *sidecar.SidecarSettings) {
 		if err := device.Harness.SetContainerForTest(container); err != nil {

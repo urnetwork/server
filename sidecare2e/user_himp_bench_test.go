@@ -722,7 +722,7 @@ func (self *himpBench) row(files map[string]string) (*sidecar.InferManifestModel
 		return nil, err
 	}
 	served := computetest.ScriptedManifestModel(self.pins.Model)
-	served.ContextWindow, served.MaxOutput = 1<<20, 1<<16
+	served.ContextWindow, served.MaxOutput = 1024*1024, 64*1024
 	served.HarnessStrength, served.HarnessSettings, served.Amplifiers = sidecar.HarnessStrengthStrong, settings, row.Amplifiers
 	return served, nil
 }
@@ -1048,7 +1048,7 @@ func (self *himpBench) Draft(ctx context.Context, input search.Session) (search.
 	}
 	if self.improver == nil {
 		served := computetest.ScriptedManifestModel(himpFrontier)
-		served.ContextWindow, served.MaxOutput, served.HarnessStrength = 1<<20, 1<<16, sidecar.HarnessStrengthStrong
+		served.ContextWindow, served.MaxOutput, served.HarnessStrength = 1024*1024, 64*1024, sidecar.HarnessStrengthStrong
 		self.improver = newPar16Host(self.t, ctx, par16Strong, harnessbench.ProfileLocal, served, computetest.ScriptedManifestModel("spare"))
 	}
 	host := self.improver

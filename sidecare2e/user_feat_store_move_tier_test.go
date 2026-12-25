@@ -36,7 +36,7 @@ const (
 const featMoveRepoMaxCount = 100
 
 // What the session Dana keeps weighs, which no compression makes smaller.
-const featTierSessionByteCount = 8 << 20
+const featTierSessionByteCount = 8 * 1024 * 1024
 
 // Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
 // ledger that charges for it.

@@ -371,7 +371,7 @@ func (self *userHome8Journey) openPhone(ctx context.Context, space *sdk.NetworkS
 // The network's Pro, which no store sold, ends at fell.
 func (self *userHome8Journey) endUnexplained(ctx context.Context, network *userHome8Network, fell time.Time) {
 	self.t.Helper()
-	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1<<30, 100_000_000, 30*24*time.Hour); err != nil {
+	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, 30*24*time.Hour); err != nil {
 		self.t.Fatal(err)
 	}
 	network.fell = fell.Truncate(time.Millisecond)

@@ -57,8 +57,8 @@ func (self *due13Meter) Measure(ctx context.Context, sample *sidecar.HarnessHost
 		return self.searching
 	}()
 	sample.Model, sample.Physical, sample.Logical = "due13", 8, 8
-	sample.Total, sample.Available = 64<<30, 48<<30
-	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 900 << 30, BytesPerSecond: 1 << 30}}
+	sample.Total, sample.Available = 64*1024*1024*1024, 48*1024*1024*1024
+	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1024 * 1024 * 1024 * 1024, Free: 900 * 1024 * 1024 * 1024, BytesPerSecond: 1024 * 1024 * 1024}}
 	sample.Battery, sample.Thermal, sample.Load = 1, "nominal", 0
 	if searching != nil && searching() {
 		sample.Load = 1

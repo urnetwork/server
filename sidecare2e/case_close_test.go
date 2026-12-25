@@ -165,13 +165,13 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		},
 		RedisFamilies:      defaultCaseRedisFamilies(),
 		Leases:             defaultCaseLeases(),
-		RelayMostByteCount: 256 << 20,
+		RelayMostByteCount: 256 * 1024 * 1024,
 		// measured with the Hello and the lists of small cases: 38 KB in START-4, 48 KB in STORE-4 and 68,448 bytes in
 		// BW-12, with room for longer lists
-		WitnessExchangeByteCount: 80 << 10,
-		WitnessMostByteCount:     4 << 20,
+		WitnessExchangeByteCount: 80 * 1024,
+		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
-		CarriedMostByteCount: 256 << 20,
+		CarriedMostByteCount: 256 * 1024 * 1024,
 	}
 }
 
@@ -860,7 +860,7 @@ func (self *caseClose) leaveOut(reason string, checks ...sidecartest.CaseCheck) 
 
 // From how much memory on the collector runs early while a case closes: under half of a test container's 9 GB, whose
 // stores and commands need the rest.
-const caseCloseMemoryByteCount = 4 << 30
+const caseCloseMemoryByteCount = 4 * 1024 * 1024 * 1024
 
 // The case's last step: turns on every check it has not left out, and reads its world. What it said of its effects,
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.

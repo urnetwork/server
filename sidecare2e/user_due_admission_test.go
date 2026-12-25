@@ -29,8 +29,8 @@ import (
 )
 
 const (
-	due23Gib = int64(1) << 30
-	due23Mib = int64(1) << 20
+	due23Gib = int64(1024 * 1024 * 1024)
+	due23Mib = int64(1024 * 1024)
 	// The cores of each host, of which fewer than three quarters may be writers.
 	due23Cores = 8
 	due23Repo  = "app"
@@ -319,7 +319,7 @@ func TestE2eUserDue23(t *testing.T) {
 	settings := defaultDueHostWorldSettings("dana-due23")
 	settings.Closing = closing
 	settings.Hosts = append(settings.Hosts, build, depot, defaultDueHostSettings("studio"))
-	settings.ContextWindow = 1 << 18
+	settings.ContextWindow = 256 * 1024
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
 		// Git names a hosted repo by the network's label below this root.
 		settings.UserRoot = userStoreLabelRoot
@@ -701,7 +701,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		self.world.settings.Closing.Screens().Says("studio", name, readme)
 		return remote
 	}
-	remote := seed("site", 10*due23Mib-128<<10)
+	remote := seed("site", 10*due23Mib-128*1024)
 
 	writers, launches := self.writers(t, "writer", 3)
 	plan, clone := due23Plan(t, "Write the three pages"), due23Git(t, "clone", remote, due23Repo)
@@ -817,7 +817,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		t.Fatalf("close the writers' agent: %v", err)
 	}
 	awaitPassiveVaultT3(t, ctx, "every copy gone with the run", func(context.Context) (bool, error) { return len(self.workspaces(t)) == 0, nil })
-	self.checkWriterCap(ctx, t, seed("notes", 4<<10))
+	self.checkWriterCap(ctx, t, seed("notes", 4*1024))
 }
 
 // Also: writers with copies of their own stay fewer than three quarters of

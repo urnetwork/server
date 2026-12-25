@@ -1167,7 +1167,7 @@ func userEncUsers(room *userImportRoom, text string) []string {
 // Prints the goroutines whose stacks hold one of texts, for a wait whose parts log nothing.
 func tellUserEncStacks(t testing.TB, texts ...string) {
 	t.Helper()
-	stacks := make([]byte, 64<<20)
+	stacks := make([]byte, 64*1024*1024)
 	stacks = stacks[:runtime.Stack(stacks, true)]
 	for _, stack := range strings.Split(string(stacks), "\n\n") {
 		if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(stack, text) }) {

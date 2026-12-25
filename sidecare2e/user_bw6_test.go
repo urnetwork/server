@@ -447,7 +447,7 @@ func TestE2eUserBw6Limits(t *testing.T) {
 		// the sender whose block is refused, whom only her own card names
 		bw.closing.Plant(bw.World.T3().Net().Capture(), "sender", "late2@"+domainName)
 		// each of the 5,000 is a record of its own, and on Community the relay carries them to the store and back
-		bw.closing.settings.RelayMostByteCount = 1 << 30
+		bw.closing.settings.RelayMostByteCount = 1024 * 1024 * 1024
 		subjects := []string{"One sender more", "One sender too many"}
 		for index, subject := range subjects {
 			delivery := newBw5Delivery(domain, fmt.Sprintf("late%d", index+1), "", bw.Address, subject, "What the message says.")

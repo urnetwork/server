@@ -280,7 +280,7 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 		graces.SnapshotTtl = 0
 		defer model.Testing_SetNetworkDowngradeGraceSettings(graces)()
 		settings := defaultUserTierStorageSettings()
-		settings.FileByteCount = 2 << 20
+		settings.FileByteCount = 2 * 1024 * 1024
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: on}")

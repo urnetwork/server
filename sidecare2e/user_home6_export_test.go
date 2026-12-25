@@ -28,7 +28,7 @@ const (
 	// the container's own memory volume, small enough for a case to fill, stands for Sam's USB disk
 	userHome6Volume = "/dev/shm"
 	// a volume past this size is a person's, which the case must not fill
-	userHome6VolumeMaxByteCount = 2 << 30
+	userHome6VolumeMaxByteCount = 2 * 1024 * 1024 * 1024
 	// what the disk has free at first, less than the store, and what each later try adds while it is still too little
 	userHome6SmallRoomByteCount = 900 * 1024
 	// the photos Sam's store holds, of userHome5FileByteCount each
