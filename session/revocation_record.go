@@ -689,9 +689,20 @@ if ttl<tonumber(ARGV[3]) then redis.call('PEXPIRE',KEYS[1],tonumber(ARGV[3])) en
 return 1
 `
 
+// A record write the store did not take, under the store's name: the route
+// whose transaction it rolls back is answered 503 with a retry hint
+// (router.ServeHTTP). The caller's own stop stays as it is.
+func revocationRecordWriteError(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return errors.Join(ErrSessionStoreUnavailable, err)
+}
+
 // Writes tombstones for the given fields of each key, every call before any
 // result is trusted. One failure fails the whole write.
-func writeRevocationTombstones(ctx context.Context, keyFields map[string][]string) error {
+func writeRevocationTombstones(ctx context.Context, keyFields map[string][]string) (returnErr error) {
+	defer func() { returnErr = revocationRecordWriteError(ctx, returnErr) }()
 	if len(keyFields) == 0 {
 		return nil
 	}
@@ -981,10 +992,13 @@ func RotateCredentialRecordsInTx(ctx context.Context, tx server.PgCanQuery, user
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return writeRevocationNetworkFields(ctx, networkIds, "cred", strconv.FormatInt(cutoff.UnixMicro(), 10))
+	return revocationRecordWriteError(ctx, writeRevocationNetworkFields(ctx, networkIds, "cred", strconv.FormatInt(cutoff.UnixMicro(), 10)))
 }
 
-// Marks every record of a network deleted, before the deletion commits.
+// Marks every record of a network deleted, before the deletion commits. A
+// failure is not named as the store's (revocationRecordWriteError): an account
+// deletion has ended the network's store subscriptions by then
+// (controller.networkRemoveWithSteps), which its rollback does not restore.
 func RetireNetworkRecords(ctx context.Context, networkId server.Id) (returnErr error) {
 	defer func() { observeRevocationRecordWrite("network", returnErr) }()
 	return writeRevocationNetworkFields(ctx, []server.Id{networkId}, "del", "1")

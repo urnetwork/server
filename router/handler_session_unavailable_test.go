@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,6 +46,28 @@ func TestRaiseHttpErrorAnswersAnUnavailableSessionStoreAsRetryable(t *testing.T)
 		RaiseHttpError(c.err, w)
 		if w.Code != c.status || w.Header().Get("Retry-After") != "" {
 			t.Errorf("%v: answered %d with Retry-After %q, want %d without one", c.err, w.Code, w.Header().Get("Retry-After"), c.status)
+		}
+	}
+}
+
+// The same outage raised out of a handler's transaction, by any kind of
+// handler, is answered as a returned one: the router's recover answered 500,
+// and PrivateErrors an error with the store's name alone 503 without a hint.
+func TestRouterAnswersARaisedUnavailableSessionStoreAsRetryable(t *testing.T) {
+	want := lockTimeoutTestResponse{
+		code:        http.StatusServiceUnavailable,
+		body:        "{\"error\":\"Authentication temporarily unavailable.\"}\n",
+		contentType: "application/json",
+		retryAfter:  "1",
+	}
+	for _, err := range []error{
+		errors.Join(session.ErrSessionStoreUnavailable, context.DeadlineExceeded),
+		fmt.Errorf("deactivate: %w", session.ErrSessionStoreUnavailable),
+	} {
+		for _, handler := range lockTimeoutTestHandlers(err, true) {
+			if response := lockTimeoutTestServe(handler.handler); response != want {
+				t.Errorf("%s raised %q: answered %+v, want %+v", handler.name, err, response, want)
+			}
 		}
 	}
 }
