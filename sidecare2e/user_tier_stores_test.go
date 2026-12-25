@@ -253,8 +253,15 @@ func (self *tierDesk) lots(ctx context.Context, device *sidecart3.T3Device, sinc
 	return lots
 }
 
-// What an upgrade adds: the new plan's grant less the old one's for the part
-// of its month still unused.
+// What an upgrade that keeps the month adds, on Stripe and in Play: the two
+// plans' difference for the part of the month it is charged for.
+func tierStoresRest(grant int64, oldGrant int64, period time.Duration, unused time.Duration) int64 {
+	rest := new(big.Int).Mul(big.NewInt(grant-oldGrant), big.NewInt(int64(unused)))
+	return rest.Quo(rest, big.NewInt(int64(period))).Int64()
+}
+
+// What an upgrade that begins a new month adds, in the App Store: the new
+// plan's grant less the old one's for the part of its month still unused.
 func tierStoresUpgrade(grant int64, oldGrant int64, period time.Duration, unused time.Duration) int64 {
 	back := new(big.Int).Mul(big.NewInt(oldGrant), big.NewInt(int64(unused)))
 	return grant - back.Quo(back, big.NewInt(int64(period))).Int64()
@@ -529,7 +536,8 @@ func TestE2eUserTier7(t *testing.T) {
 		stores.notify(ctx, apple.Notifications(), "DID_CHANGE_RENEWAL_PREF/DOWNGRADE")
 		requirePeriod("Sam's phone", phone.app.Compute().Tiers, "ultra", "active", "app_store")
 
-		// Ivo climbs the same three in Play.
+		// Ivo climbs the same three in Play, in the app's mode between two tiers: the billing date stays, and he is
+		// charged and credited the difference up to it.
 		play := stores.markets.Play
 		ivoApp := &tierStoresApp{stores: stores, network: ivo, compute: tablet.compute}
 		purchaseToken, bought := "", time.Time{}
@@ -541,6 +549,7 @@ func TestE2eUserTier7(t *testing.T) {
 			if index == 0 {
 				purchaseToken, err = play.Subscribe(purchase)
 			} else {
+				purchase.KeepsBillingDate = true
 				purchaseToken, err = play.Replace(purchaseToken, purchase)
 			}
 			if err != nil {
@@ -551,12 +560,13 @@ func TestE2eUserTier7(t *testing.T) {
 			})
 			stores.notify(ctx, play.Notifications(), fmt.Sprintf("subscriptionNotification.%d", computetest.FakePlaySubscriptionPurchased))
 			grant, now := plan.grantNanoUsd, world.stripeClock.Now()
-			if 0 < index {
+			if index == 0 {
+				bought = now
+			} else {
 				end := bought.AddDate(0, 1, 0)
-				grant = tierStoresUpgrade(grant, plans[index-1].grantNanoUsd, end.Sub(end.AddDate(0, -1, 0)), end.Sub(now))
+				grant = tierStoresRest(grant, plans[index-1].grantNanoUsd, end.Sub(end.AddDate(0, -1, 0)), end.Sub(now))
 			}
 			wantLots[ivo] = append(wantLots[ivo], grant)
-			bought = now
 			requirePeriod("Ivo's tablet", tablet.compute.Tiers, plan.tier, "active", "google_play")
 		}
 
@@ -601,8 +611,9 @@ func TestE2eUserTier7(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the move to %s records no time: %v", plan.name, err)
 				}
-				end := time.Unix(item.CurrentPeriodEnd, 0)
-				grant = tierStoresUpgrade(grant, plans[index-1].grantNanoUsd, end.Sub(end.UTC().AddDate(0, -1, 0)), end.Sub(time.UnixMilli(changedMs)))
+				// Stripe keeps the month and charges the difference for the rest of it, and that is what is credited
+				start, end := time.Unix(item.CurrentPeriodStart, 0), time.Unix(item.CurrentPeriodEnd, 0)
+				grant = tierStoresRest(grant, plans[index-1].grantNanoUsd, end.Sub(start), end.Sub(time.UnixMilli(changedMs)))
 			}
 			wantLots[dana] = append(wantLots[dana], grant)
 			requirePeriod("Dana's laptop", laptop.compute.Tiers, plan.tier, "active", "stripe")
