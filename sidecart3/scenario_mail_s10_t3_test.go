@@ -148,7 +148,7 @@ func mailS10T3Burned(ctx context.Context, t testing.TB, run *sidecartest.Scenari
 		}, nil
 	}
 	return func(ctx context.Context, labels []string) ([]string, error) {
-		statement, err := sidecar.SignMailBurned(networkId, device.SidecarId, labels, sign)
+		statement, err := sidecar.SignMailBurned(networkId, device.SidecarId, labels, false, sign)
 		if err != nil {
 			return nil, err
 		}
