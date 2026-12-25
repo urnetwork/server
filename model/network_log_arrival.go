@@ -149,10 +149,33 @@ func GetNetworkLogArrival(ctx context.Context, networkId server.Id) (arrival *Ne
 	return
 }
 
-// Whether the network's log is on its way here and not here yet: api takes nothing of it and serves nothing of it.
+// Whether the move keeps every other log of the network out: its own comes, or what it left here is not deleted yet.
+func (self *NetworkLogArrival) Stands() bool {
+	return self != nil && (self.State == NetworkLogArrivalReserved || self.State == NetworkLogArrivalWriting) || self.Clearing()
+}
+
+// Whether the network's log is on its way here and not here yet: api takes nothing of it and serves nothing of it. A
+// removed device's move ends as it is asked, so a new device of the network waits for no more than its deletion.
 func networkLogArriving(ctx context.Context, networkId server.Id) (bool, error) {
 	arrival, err := GetNetworkLogArrival(ctx, networkId)
-	return arrival != nil && (arrival.State == NetworkLogArrivalReserved || arrival.State == NetworkLogArrivalWriting || arrival.Clearing()), err
+	if err != nil || !arrival.Stands() {
+		return false, err
+	}
+	arrival, err = NetworkLogArrivalNow(ctx, networkId)
+	return arrival.Stands(), err
+}
+
+// Whether a move stands as tx sees it, the network's row locked before the move's as each step locks them: what tx
+// writes and any step of a move take turns.
+func networkLogArrivalStandsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	server.RaisePgResult(tx.Exec(ctx, `SELECT 1 FROM network WHERE network_id = $1 FOR NO KEY UPDATE`, networkId))
+	arrival, err := scanNetworkLogArrival(tx.QueryRow(
+		ctx,
+		`SELECT `+networkLogArrivalColumns+` FROM network_log_arrival WHERE network_id = $1 FOR UPDATE`,
+		networkId,
+	), networkId)
+	server.Raise(err)
+	return networkLogArrivalOfLivingDeviceInTx(ctx, tx, arrival).Stands()
 }
 
 // Refuses an adoption that names no move while one stands: the device of the move stops at its own tip, and two logs
@@ -165,7 +188,7 @@ func NetworkLogMoveStands(ctx context.Context, networkId server.Id) error {
 		switch {
 		case arrival.Clearing():
 			return networkLogArrivalClearing()
-		case arrival != nil && (arrival.State == NetworkLogArrivalReserved || arrival.State == NetworkLogArrivalWriting):
+		case arrival.Stands():
 			return networkLogArrivalConflict(ConfigLogCodeMoveOther, nil, "a move of the network's log stands")
 		}
 		return nil
@@ -455,6 +478,71 @@ func NetworkLogArrivalClearRequest(arrival *NetworkLogArrival) *sidecar.TaskRequ
 	startTime := arrival.StateTime.Add(networkLogArrivalClearAfter)
 	args := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageArrival, NetworkId: arrival.NetworkId, StartMs: startTime.UnixMilli()}
 	return args.Request(startTime, DefaultDeletedNetworkStorageSettings().RunMaxTime)
+}
+
+// The deletions that half written moves still need, for the hourly look: a move whose device was removed ends here even
+// where nobody asks for it again.
+func NetworkLogArrivalClearRequests(ctx context.Context, limit int) (requests []*sidecar.TaskRequest, returnErr error) {
+	if !server.SidecarMg2Linked() {
+		return nil, nil
+	}
+	networkIds := []server.Id{}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT network_id FROM network_log_arrival
+					WHERE state = $1 OR state = $2 AND version IS NOT NULL
+					ORDER BY state_time
+					LIMIT $3
+				`,
+				int16(NetworkLogArrivalWriting),
+				int16(NetworkLogArrivalEnded),
+				limit,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var networkId server.Id
+					server.Raise(result.Scan(&networkId))
+					networkIds = append(networkIds, networkId)
+				}
+			})
+		})
+	}); r != nil {
+		return nil, errors.New("network log arrival: the moves did not read")
+	}
+	for _, networkId := range networkIds {
+		arrival, err := NetworkLogArrivalNow(ctx, networkId)
+		if err != nil {
+			// its next hour
+			returnErr = err
+			continue
+		}
+		if request := NetworkLogArrivalClearRequest(arrival); request != nil {
+			requests = append(requests, request)
+		}
+	}
+	return
+}
+
+// Whether what the ended move moveId left here may be deleted now, asked before every page of it. Where our servers
+// hold a log of the network it may not, since that log lies under the same keys: then nothing is left of the move, and
+// its row says so.
+func NetworkLogArrivalMayClear(ctx context.Context, networkId server.Id, moveId server.Id) (may bool, returnErr error) {
+	returnErr = networkLogArrivalStep(ctx, networkId, func(tx server.PgTx, arrival *NetworkLogArrival, hosted bool) error {
+		may = false
+		if !arrival.Clearing() || arrival.MoveId != moveId {
+			return nil
+		}
+		if hosted {
+			writeNetworkLogArrivalInTx(ctx, tx, &NetworkLogArrival{NetworkId: networkId, MoveId: moveId, State: NetworkLogArrivalEnded})
+			return nil
+		}
+		may = true
+		return nil
+	})
+	return
 }
 
 // Says that nothing of the ended move moveId lies here any more, so another log may come.

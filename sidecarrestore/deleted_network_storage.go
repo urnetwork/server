@@ -442,7 +442,7 @@ func (self *deletedNetworkStorageRun) log() error {
 			return time.Time{}, false, err
 		}
 		return result.LookAgainAt, result.Held, nil
-	}); err != nil || !done {
+	}, nil); err != nil || !done {
 		return err
 	}
 	if err := model.RemoveDeletedNetworkStorageRows(self.ctx, networkId, self.now); err != nil {
@@ -455,7 +455,10 @@ func (self *deletedNetworkStorageRun) log() error {
 // The arrival stage: the half written log of a move that ended, so that another log of the network may come. No repo,
 // key or gate ever knew it.
 func (self *deletedNetworkStorageRun) arrival(arrival *model.NetworkLogArrival) error {
-	if done, err := self.deleteLog(nil); err != nil || !done {
+	mayClear := func(ctx context.Context) (bool, error) {
+		return model.NetworkLogArrivalMayClear(ctx, self.args.NetworkId, arrival.MoveId)
+	}
+	if done, err := self.deleteLog(nil, mayClear); err != nil || !done {
 		return err
 	}
 	if err := model.NetworkLogArrivalCleared(self.ctx, self.args.NetworkId, arrival.MoveId); err != nil {
@@ -466,8 +469,12 @@ func (self *deletedNetworkStorageRun) arrival(arrival *model.NetworkLogArrival) 
 }
 
 // Deletes the objects of the network's log, first running first, which says when to look again where a hold keeps what
-// it deletes. false once this run queued itself again instead.
-func (self *deletedNetworkStorageRun) deleteLog(first func() (lookAgainAt time.Time, held bool, returnErr error)) (done bool, returnErr error) {
+// it deletes. may is asked before each page where it is given, and its no ends the run for good. false once this run
+// queued itself again instead, or was ended.
+func (self *deletedNetworkStorageRun) deleteLog(
+	first func() (lookAgainAt time.Time, held bool, returnErr error),
+	may func(ctx context.Context) (bool, error),
+) (done bool, returnErr error) {
 	networkId := self.args.NetworkId
 	var cover *sidecar.HoldCover
 	beforeDelete := func(ctx context.Context, key string) (bool, error) {
@@ -478,10 +485,17 @@ func (self *deletedNetworkStorageRun) deleteLog(first func() (lookAgainAt time.T
 		cover = next
 		return !cover.Covered(), nil
 	}
-	paused := false
+	paused, ended := false, false
 	beforePage := func(ctx context.Context) (bool, error) {
-		paused = self.paused()
-		return !paused, nil
+		if paused = self.paused(); paused {
+			return false, nil
+		}
+		if may != nil {
+			ok, err := may(ctx)
+			ended = !ok
+			return ok, err
+		}
+		return true, nil
 	}
 	if ok, err := beforeDelete(self.ctx, ""); err != nil {
 		return false, err
@@ -514,6 +528,9 @@ func (self *deletedNetworkStorageRun) deleteLog(first func() (lookAgainAt time.T
 		done, err := DeleteFirstClusterPrefix(self.ctx, how, self.firstCluster, prefix)
 		if err != nil {
 			return false, err
+		}
+		if ended {
+			return false, nil
 		}
 		if paused {
 			return false, self.again(self.now.Add(self.settings.PausedRecheckInterval))

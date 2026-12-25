@@ -99,15 +99,14 @@ func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGr
 		}
 		return true, head != nil, nil
 	}
-	hasGenesis, err := networkLogHasGenesis(ctx, networkId)
-	if err != nil {
-		return false, false, err
-	}
-	if hasGenesis {
-		// a log on its way here from a device may have its first objects written already: it is the device's until the
-		// whole of it is here (network_log_arrival.go)
-		arriving, err := networkLogArriving(ctx, networkId)
+	// a log on its way here from a device is the device's until the whole of it is here, whatever of it lies here already
+	// (network_log_arrival.go)
+	if arriving, err := networkLogArriving(ctx, networkId); err != nil || arriving {
 		return arriving, false, err
+	}
+	hasGenesis, err := networkLogHasGenesis(ctx, networkId)
+	if err != nil || hasGenesis {
+		return false, false, err
 	}
 	enrolled, err := NetworkHasCommunityEnrolledSidecar(ctx, networkId)
 	if err != nil {
@@ -272,6 +271,11 @@ func ConfigLogBaseOneLocalCheck(ctx context.Context, networkId server.Id) error 
 		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	} else if stays {
 		return nil
+	}
+	if arriving, err := networkLogArriving(ctx, networkId); err != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	} else if arriving {
+		return NewConfigLogLocalStoreError("a move of the network's log stands")
 	}
 	enrolled, err := NetworkHasCommunityEnrolledSidecar(ctx, networkId)
 	if err != nil {

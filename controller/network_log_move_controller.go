@@ -73,10 +73,13 @@ func networkLogMoveUnavailable(err error) error {
 	return &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 }
 
-// Queues the deletion of what a half written move left, where one ended so: its device was removed. Asked again after
-// each call that such a move is in the way of, so a queue that failed once is made up for.
+// Ends a removed device's move, and queues the deletion of what it left half written. Asked again after each call that
+// such a move may be in the way of, and each hour by taskworker, so a queue that failed once is made up for.
 func networkLogMoveClear(ctx context.Context, networkId server.Id) {
 	arrival, err := model.GetNetworkLogArrival(ctx, networkId)
+	if err == nil && arrival.Stands() {
+		arrival, err = model.NetworkLogArrivalNow(ctx, networkId)
+	}
 	if err != nil {
 		glog.Warningf("[config]%s: the move did not read: %v\n", networkId, err)
 		return
@@ -94,14 +97,8 @@ func networkLogMoveClear(ctx context.Context, networkId server.Id) {
 	}
 }
 
-func networkLogMoveStep(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (result *NetworkConfigAdoptResult, returnErr error) {
-	if args.Step != NetworkLogMoveStepState {
-		defer func() {
-			if returnErr != nil || args.Step == NetworkLogMoveStepCancel {
-				networkLogMoveClear(clientSession.Ctx, clientSession.ByJwt.NetworkId)
-			}
-		}()
-	}
+func networkLogMoveStep(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigAdoptResult, error) {
+	defer networkLogMoveClear(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 	switch args.Step {
 	case NetworkLogMoveStepCheck:
 		return networkLogMoveCheck(args, clientSession)

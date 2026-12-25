@@ -243,9 +243,18 @@ func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.Cli
 
 // POST /network/config/projection: a config writer's base, base 1 with its
 // genesis from the network's first device.
-func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, clientSession *session.ClientSession) (result *NetworkConfigPinResult, returnErr error) {
 	if args == nil || len(args.SignedHeader) == 0 {
 		return nil, fmt.Errorf("%d A signed header is required.", http.StatusBadRequest)
+	}
+	if args.Genesis != nil {
+		// a new device whose first base a removed device's move keeps out
+		defer func() {
+			refusal := &model.ConfigLogError{}
+			if errors.As(returnErr, &refusal) && refusal.Code == model.ConfigLogCodeLocalStore {
+				networkLogMoveClear(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+			}
+		}()
 	}
 	sequencer, err := model.CurrentConfigLogSequencer()
 	if err != nil {
