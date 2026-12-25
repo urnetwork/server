@@ -73,6 +73,8 @@ func TestE2eUserPay2NativeRefundTerms(t *testing.T) {
 	run.qualify(t, child, true)
 }
 
+// Redeems a code in the app, agrees to the search terms at the stock terminal, and spends and refunds there: what a
+// search left of the first pack goes back to its card, and a pack at its 30th day stays.
 func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, binary string, clientSettings *sidecar.SidecarSettings,
 	closing *caseClose) {
 	t := world.t

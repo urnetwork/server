@@ -10,8 +10,9 @@
 // functions from the pending file. It refuses a group while an earlier one is
 // still pending, and prints the versions the group now holds, which never change
 // again. It edits text and compiles nothing: build both legs and run the tests
-// after it, and move the group's release-test names (db_migrations_sidecar_
-// release_test.go) with it.
+// after it, move the group's release-test names (db_migrations_sidecar_
+// release_test.go) with it, and give each of its versions the monitor's artifact
+// contract, which a pending step may lack and a registered one may not.
 //
 // check-tables compares the tables the groups create, pending or registered,
 // with xops's sidecar-tables.conf, the one list behind D-OPS-18's dumps, and
@@ -68,6 +69,9 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		}
 		fmt.Fprintf(out, "%s is registered at versions %d-%d. Build both legs, run the tests, and move its names out of db_migrations_sidecar_release_test.go.\n",
 			result.groupName, result.firstVersion, result.lastVersion)
+		// a pending step may have none, a registered one may not
+		fmt.Fprintf(out, "Each of its %d versions now needs an artifact contract in monitor/migration_current_suffix.go. The monitor's tests refuse the first one without.\n",
+			result.lastVersion-result.firstVersion+1)
 		return 0
 	case "check-tables":
 		flags := flag.NewFlagSet("check-tables", flag.ContinueOnError)

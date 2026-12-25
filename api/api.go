@@ -668,6 +668,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §17.16's cross-network share tables, sealed (BRIDGE-M6-02)
 		router.NewRoute("GET", "/network/bridge/share/([^/]+)", handlers.GetNetworkBridgeShare),
 		router.NewRoute("PUT", "/network/bridge/share/([^/]+)", handlers.PutNetworkBridgeShare),
+		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.DeleteNetworkBridgeShare),
 		// §7.9's authorization log (TEAM-M2-13)
 		router.NewRoute("POST", "/network/config/delta", handlers.NetworkConfigDelta),
 		router.NewRoute("POST", "/network/config/projection", handlers.NetworkConfigProjectionPublish),

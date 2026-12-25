@@ -1,7 +1,9 @@
 //go:build sidecar_pending
 
-// The mail records check's fault-free twin on private stores (FS-151): networks whose records were lost and whose
-// authorities lagged end in the same check state as networks that met no fault.
+// FS-151's twin on real stores (DESIGN.md §22.8): two networks alike in everything but what goes wrong, checked by the
+// same passes at the same times. One loses a row of its zone, then a record's change reaches one name server and one
+// resolver an hour late, then nothing answers for a while. The other has none of it. Once the faults are over both
+// networks' checks and zones say the same.
 package model
 
 import (
@@ -15,139 +17,214 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/urnetwork/sidecar/dnsservice"
-
 	"github.com/urnetwork/server"
 )
 
-// Three networks on a root of their own, and the mail records job that keeps them.
+// The world's name servers and resolvers as the checks read them: each answers what the zone says, but where a fault
+// stands.
+type mailDnsTwinHost struct {
+	// "owner type" to the value the second name server and the second resolver still answer
+	late map[string]string
+	// apexes under which nothing answers
+	silent map[string]bool
+}
+
+// See MailDnsReader.
+func (self *mailDnsTwinHost) ReadMailRecord(ctx context.Context, q MailDnsQuestion) MailDnsEvidence {
+	right := MailDnsObservation{State: "ok", Have: q.Want}
+	evidence := MailDnsEvidence{Authorities: []MailDnsObservation{right, right}, Validators: [2]MailDnsObservation{right, right}}
+	if old, held := self.late[q.Owner+" "+q.Type]; held {
+		stale := MailDnsObservation{State: "wrong", Reason: "unexpected_value", Have: old, ReplacedTtl: time.Hour}
+		evidence.Authorities[1], evidence.Validators[1] = stale, stale
+	}
+	for apex := range self.silent {
+		if strings.HasSuffix("."+q.Owner, "."+apex) {
+			none := MailDnsObservation{State: "unreachable", Reason: "transport"}
+			evidence = MailDnsEvidence{Authorities: []MailDnsObservation{none, none}, Validators: [2]MailDnsObservation{none, none}}
+		}
+	}
+	return evidence
+}
+
+// One of the two networks.
 type mailDnsTwin struct {
-	root   string
-	apexes []string
-	host   *fakeMailDnsHost
-	job    *MailDnsJob
-	alarms []string
+	id   server.Id
+	apex string
 }
 
-func newMailDnsTwin(t testing.TB, ctx context.Context) *mailDnsTwin {
+// What the checks say of the network now, by record with its own apex left out: how it stands, and whether it still
+// counts a failure. When each was last looked at and what was repaired are its history, which only one of the two has.
+func (self *mailDnsTwin) checks(t testing.TB, ctx context.Context) map[string]string {
 	t.Helper()
-	self := &mailDnsTwin{root: testDnsRoot(t, ctx), host: &fakeMailDnsHost{values: map[string]string{}}}
-	for range 3 {
-		_, apex := testDnsNetwork(t, ctx, self.root)
-		self.apexes = append(self.apexes, apex)
-	}
-	self.job = NewMailDnsJob(self.host)
-	self.job.Alarm = func(reason string, page bool) { self.alarms = append(self.alarms, reason) }
-	return self
-}
-
-// One whole pass at now, with every network due.
-func (self *mailDnsTwin) pass(t testing.TB, ctx context.Context, now time.Time) {
-	t.Helper()
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, "UPDATE network_dns_zone SET mail_records_due=$2 WHERE root=$1", self.root, now))
-	})
-	var pass *MailDnsPass
-	// a backfill, a check and a repair of every network, with the phases' boundaries
-	for range 3*(len(self.apexes)+1) + 2 {
-		next, err := self.job.Run(ctx, self.root, pass, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if next == nil {
-			return
-		}
-		pass = next
-	}
-	t.Fatal("the mail records pass did not finish")
-}
-
-// What the root serves, by owner and type.
-func (self *mailDnsTwin) serves(t testing.TB, ctx context.Context) map[dnsservice.DnsRecordKey]string {
-	t.Helper()
-	served := map[dnsservice.DnsRecordKey]string{}
-	for key, set := range testDnsSnapshotRows(t, ctx, self.root) {
-		served[key] = fmt.Sprintf("%d %s", set.Ttl, strings.Join(set.Rdata, " "))
-	}
-	return served
-}
-
-// What each check says, its network named by its place, so two roots' networks compare.
-func (self *mailDnsTwin) checks(t testing.TB, ctx context.Context) []string {
-	t.Helper()
-	places := []string{}
-	for i, apex := range self.apexes {
-		places = append(places, apex, fmt.Sprintf("network-%d.", i))
-	}
-	neutral := strings.NewReplacer(append(places, self.root, "root.")...)
-	checks := []string{}
+	checks := map[string]string{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(ctx, `
-			SELECT c.owner, c.rrtype, c.kind, c.state, c.reason, c.fail_count, c.first_fail_time IS NOT NULL
-			FROM mail_dns_check c JOIN network_dns_zone z USING (network_id) WHERE z.root=$1
-		`, self.root)
+			SELECT owner, rrtype, kind, state, reason, want, have, fail_count, first_fail_time IS NULL, repair_kind IS NULL
+			FROM mail_dns_check WHERE network_id = $1
+		`, self.id)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				var owner, rrtype, kind, state, reason string
+				var owner, recordType, kind, state, reason, want, have string
 				var failCount int
-				var failing bool
-				server.Raise(result.Scan(&owner, &rrtype, &kind, &state, &reason, &failCount, &failing))
-				checks = append(checks, fmt.Sprintf("%s %s %s %s %s %d %t", neutral.Replace(owner), rrtype, kind, state, reason, failCount, failing))
+				var unfailed, unrepaired bool
+				server.Raise(result.Scan(&owner, &recordType, &kind, &state, &reason, &want, &have, &failCount, &unfailed, &unrepaired))
+				checks[self.plain(owner+" "+recordType)] = self.plain(fmt.Sprintf("%s %s %s want %q have %q failures %d %t %t",
+					kind, state, reason, want, have, failCount, unfailed, unrepaired))
 			}
 		})
 	})
-	slices.Sort(checks)
 	return checks
 }
 
-// One root's networks lose their wildcard text records and a mail exchanger, and its authorities still answer an old
-// exchanger for an hour. The job repairs the rows and waits the lag out. Its networks then serve what they served before,
-// and their checks stand as those of a root that met no fault.
+// What the zone serves of the network now, its own apex left out.
+func (self *mailDnsTwin) zone(t testing.TB, ctx context.Context, root string) map[string]string {
+	t.Helper()
+	zone := map[string]string{}
+	for key, row := range testDnsSnapshotRows(t, ctx, root) {
+		if key.Owner == self.apex || strings.HasSuffix(key.Owner, "."+self.apex) {
+			zone[self.plain(fmt.Sprintf("%s %d", key.Owner, key.Type))] = self.plain(strings.Join(row.Rdata, "\n"))
+		}
+	}
+	return zone
+}
+
+// text with the network's own apex, which no two networks share, as one word.
+func (self *mailDnsTwin) plain(text string) string {
+	return strings.ReplaceAll(text, strings.TrimSuffix(self.apex, "."), "APEX")
+}
+
+// The state of one record, "" where it is not checked.
+func (self *mailDnsTwin) state(t testing.TB, ctx context.Context, owner string, recordType string) string {
+	t.Helper()
+	state := ""
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, "SELECT state FROM mail_dns_check WHERE network_id = $1 AND owner = $2 AND rrtype = $3", self.id, owner, recordType)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&state))
+			}
+		})
+	})
+	return state
+}
+
+// FS-151 with its fault-free twin, for a network that serves no mail and for one that does.
 func TestMailDnsScheduleTwin(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		faulted, twin := newMailDnsTwin(t, ctx), newMailDnsTwin(t, ctx)
-		now := server.NowUtc().Truncate(time.Microsecond)
-		both := func(at time.Time) {
-			t.Helper()
-			faulted.pass(t, ctx, at)
-			twin.pass(t, ctx, at)
-		}
-		both(now)
-		if have, want := faulted.checks(t, ctx), twin.checks(t, ctx); len(want) == 0 || !slices.Equal(have, want) {
-			t.Fatalf("two healthy roots differ:\n%s\n\n%s", strings.Join(have, "\n"), strings.Join(want, "\n"))
-		}
-		before := faulted.serves(t, ctx)
-
-		var removed int64
-		server.Tx(ctx, func(tx server.PgTx) {
-			removed = server.RaisePgResult(tx.Exec(ctx, `
-				DELETE FROM network_dns_record WHERE root=$1 AND
-				  ((owner LIKE '*.%' AND rrtype=$2) OR (owner=$3 AND rrtype=$4))
-			`, faulted.root, dns.TypeTXT, faulted.apexes[0], dns.TypeMX)).RowsAffected()
-		})
-		if want := int64(len(faulted.apexes) + 1); removed != want {
-			t.Fatalf("the fault removed %d records, not %d", removed, want)
-		}
-		lagging := faulted.apexes[1] + " MX"
-		faulted.host.values[lagging] = "10 old.example."
-		both(now.Add(time.Hour))
-		if slices.Equal(faulted.checks(t, ctx), twin.checks(t, ctx)) {
-			t.Fatal("the faults left no mark on the checks")
-		}
-
-		delete(faulted.host.values, lagging)
-		// past the retries and what a resolver may still hold of the old records
-		both(now.Add(2 * time.Hour))
-		both(now.Add(2*time.Hour + faulted.job.Settings.GraceLimit + faulted.job.Settings.Daily))
-		if have, want := faulted.checks(t, ctx), twin.checks(t, ctx); !slices.Equal(have, want) {
-			t.Errorf("after the repairs the checks are\n%s\n\nand the twin's\n%s", strings.Join(have, "\n"), strings.Join(want, "\n"))
-		}
-		if after := faulted.serves(t, ctx); !maps.Equal(after, before) {
-			t.Errorf("after the repairs the root serves\n%v\n\nand served\n%v", after, before)
-		}
-		if len(twin.alarms) != 0 || slices.ContainsFunc(faulted.alarms, func(reason string) bool { return strings.HasPrefix(reason, "repair_breaker") }) {
-			t.Errorf("the twin raised %v, the faulted root %v", twin.alarms, faulted.alarms)
+		for _, mail := range []bool{false, true} {
+			checkMailDnsTwins(t, mail)
 		}
 	})
+}
+
+// The schedule with both networks' mail off, or on.
+func checkMailDnsTwins(t testing.TB, mail bool) {
+	t.Helper()
+	ctx := t.Context()
+	root := testDnsRoot(t, ctx)
+	open := func() *mailDnsTwin {
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		if mail {
+			if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return &mailDnsTwin{id: networkId, apex: apex}
+	}
+	faulted, twin := open(), open()
+	host := &mailDnsTwinHost{late: map[string]string{}, silent: map[string]bool{}}
+	job := NewMailDnsJob(host)
+	// no device of either network is enrolled to be told of a key record
+	job.KeyHint = func(context.Context, server.Id, time.Time) error { return nil }
+	pages := []string{}
+	job.Alarm = func(reason string, page bool) {
+		if page {
+			pages = append(pages, reason)
+		}
+	}
+	// one whole pass over both networks at now
+	pass := func(now time.Time) {
+		t.Helper()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, "UPDATE network_dns_zone SET mail_records_due = $2 WHERE root = $1", root, now))
+		})
+		var at *MailDnsPass
+		for range 10 {
+			next, err := job.Run(ctx, root, at, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at = next; at == nil {
+				return
+			}
+		}
+		t.Fatal("a pass over two networks did not end")
+	}
+	alike := func(when string) {
+		t.Helper()
+		had, want := faulted.checks(t, ctx), twin.checks(t, ctx)
+		if len(want) == 0 {
+			t.Fatalf("%s: the twin has no checks", when)
+		}
+		for _, record := range slices.Sorted(maps.Keys(want)) {
+			if had[record] != want[record] {
+				t.Errorf("%s, mail %t: %s stands as %q, and with no fault as %q", when, mail, record, had[record], want[record])
+			}
+		}
+		if len(had) != len(want) {
+			t.Errorf("%s, mail %t: %d checks, and with no fault %d", when, mail, len(had), len(want))
+		}
+		if had, want := faulted.zone(t, ctx, root), twin.zone(t, ctx, root); len(want) == 0 || !maps.Equal(had, want) {
+			t.Errorf("%s, mail %t: the zone serves %v, and with no fault %v", when, mail, had, want)
+		}
+	}
+
+	start := server.NowUtc().Truncate(time.Microsecond)
+	pass(start)
+	alike("before any fault")
+
+	// a row of the zone is lost, and the same pass that finds it writes it again
+	wildcard := "*." + faulted.apex
+	server.Tx(ctx, func(tx server.PgTx) {
+		if removed := server.RaisePgResult(tx.Exec(ctx, "DELETE FROM network_dns_record WHERE root = $1 AND owner = $2 AND rrtype = $3",
+			root, wildcard, dns.TypeTXT)).RowsAffected(); removed != 1 {
+			t.Fatalf("the fault removed %d rows", removed)
+		}
+	})
+	if maps.Equal(faulted.zone(t, ctx, root), twin.zone(t, ctx, root)) {
+		t.Fatal("CONTROL FAILED: the zone without its row serves what the twin's does")
+	}
+	at := start.Add(time.Hour)
+	pass(at)
+	if zone := faulted.zone(t, ctx, root); !maps.Equal(zone, twin.zone(t, ctx, root)) {
+		t.Errorf("mail %t: the pass left the zone as %v", mail, zone)
+	}
+
+	// one name server a serial behind and one resolver with the old answer: the record waits, and nobody is told
+	host.late[faulted.apex+" MX"] = "10 mx.old.example."
+	at = at.Add(30 * time.Minute)
+	pass(at)
+	if state := faulted.state(t, ctx, faulted.apex, "MX"); state == "ok" || state == "" {
+		t.Fatalf("CONTROL FAILED: a name server that is behind leaves the record %q", state)
+	}
+	if state := twin.state(t, ctx, twin.apex, "MX"); state != "ok" {
+		t.Errorf("the twin's record is %q", state)
+	}
+	delete(host.late, faulted.apex+" MX")
+
+	// then nothing answers for the network
+	host.silent[faulted.apex] = true
+	at = at.Add(30 * time.Minute)
+	pass(at)
+	if maps.Equal(faulted.checks(t, ctx), twin.checks(t, ctx)) {
+		t.Fatal("CONTROL FAILED: a network that no name server answers for stands as its twin")
+	}
+	delete(host.silent, faulted.apex)
+
+	// the faults are over, and a day's pass finds both alike
+	pass(at.Add(25 * time.Hour))
+	alike("after the faults")
+	if len(pages) != 0 {
+		t.Errorf("mail %t: one network's faults page the operators: %q", mail, pages)
+	}
 }

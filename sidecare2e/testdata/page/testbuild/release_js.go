@@ -10,6 +10,7 @@ package main
 import (
 	"encoding/json"
 	"syscall/js"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -24,6 +25,8 @@ type testPageRelease struct {
 	Signature []byte `json:"signature"`
 	// Whether a person signs in to the plans that policy names, which a release turns on (PlanSettings.SignInOn).
 	PlanSignIn bool `json:"plan_sign_in"`
+	// How often the page asks its own origin for a newer policy, in place of every 6 hours; none asks for no other.
+	FetchIntervalMs int64 `json:"fetch_interval_ms"`
 	// featured.json, and what its names are reserved for.
 	Featured   []byte                                            `json:"featured"`
 	Identities map[string]sidecar.ProgramFeaturedIdentityForTest `json:"identities"`
@@ -55,7 +58,8 @@ func init() {
 	}
 }
 
-// Has the network's Sidecar take the case's policy as its release's copy, and fetch no other.
+// Has the network's Sidecar take the case's policy as its release's copy, and fetch a newer one where the case publishes
+// them, from where the page's build does.
 func (self *testPageRelease) configure(settings *sidecar.SidecarSettings) error {
 	key, err := ssh.ParsePublicKey(self.Key)
 	if err != nil {
@@ -65,7 +69,12 @@ func (self *testPageRelease) configure(settings *sidecar.SidecarSettings) error 
 	if settings.Attest != nil {
 		attest = *settings.Attest
 	}
-	attest.FetchBaseUrls = nil
+	if 0 < self.FetchIntervalMs {
+		attest.FetchInterval = time.Duration(self.FetchIntervalMs) * time.Millisecond
+		attest.FetchMinInterval = attest.FetchInterval
+	} else {
+		attest.FetchBaseUrls = nil
+	}
 	attest.SetTestReleaseForTest([]ssh.PublicKey{key}, false, self.Policy, self.Signature)
 	settings.Attest = &attest
 	if self.PlanSignIn {

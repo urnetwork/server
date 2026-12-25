@@ -12,6 +12,11 @@ import (
 // as the ipv4 address it carries.
 func PublicInternetAddress(address netip.Addr) bool {
 	address = address.Unmap()
+	// a zone names an interface of this host, so no public host has one, and
+	// a prefix contains no address that has one
+	if address.Zone() != "" {
+		return false
+	}
 	// global unicast leaves out loopback, link-local, multicast, unspecified
 	// and the ipv4 broadcast address
 	if !address.IsGlobalUnicast() || address.IsPrivate() {

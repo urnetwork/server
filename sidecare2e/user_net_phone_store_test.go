@@ -25,6 +25,7 @@ func net1PhoneEnforces(path *net1PhonePath, networkId sidecar.Id) error {
 	return nil
 }
 
+// NET-1 with a phone whose network moves its store to another computer: what this file's head tells.
 func TestE2eUserNet1PhoneJoinsAnotherStore(t *testing.T) {
 	run := newUserVariantRun(t, "NET-1", userVariantStore)
 	closing := newCaseClose(t, "NET-1", nil)
