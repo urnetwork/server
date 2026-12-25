@@ -355,8 +355,9 @@ func TestE2eUserDec7(t *testing.T) {
 			t.Errorf("the signed list does not name the company the notice calls %s: %+v, %v", dec7ModelReads, line, err)
 		}
 		refuse("with the second version shown and not accepted")
-		// evs takes her yes to the second version and the phone hears nothing of it: she is not asked again
-		accepted := qualification.disturb(t, world, userLostPush(1))
+		// evs takes her yes to the second version and the phone hears nothing of it: she is not asked again. The yes is her
+		// phone's push to her vault; another device's push must not take the fault in its place.
+		accepted := qualification.disturb(t, world, userLostPushBy(cleo.phone.device.Sidecar().Identity().ClientId, cleo.vault))
 		cleo.acknowledge(t, ctx, second.summary)
 		accepted()
 		cleo.requireUserDec7Notice(t, second, 2, true)
