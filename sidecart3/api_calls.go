@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/urnetwork/glog"
 )
 
 // The calls T3Api and its services are serving. The zero value serves none and takes more. Safe for concurrent use.
@@ -62,6 +64,8 @@ func (self *t3ApiCalls) close(ctx context.Context) error {
 			self.ended = make(chan struct{})
 			if len(self.routes) == 0 {
 				close(self.ended)
+			} else {
+				glog.Infof("[t3]the api ends with the calls it still serves: %s\n", self.routesWithLock())
 			}
 		}
 		return self.ended
@@ -76,7 +80,12 @@ func (self *t3ApiCalls) close(ctx context.Context) error {
 	if len(self.routes) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the api still serves %s: %w", strings.Join(slices.Sorted(maps.Values(self.routes)), ", "), ctx.Err())
+	return fmt.Errorf("the api still serves %s: %w", self.routesWithLock(), ctx.Err())
+}
+
+// What is being served, in one line. Called with the lock.
+func (self *t3ApiCalls) routesWithLock() string {
+	return strings.Join(slices.Sorted(maps.Values(self.routes)), ", ")
 }
 
 // Has the calls count each request that handler serves for as long as it does. A service's request ends with the api too,
