@@ -1354,6 +1354,10 @@ func (self *TlsCustomStore) accountOpInTx(ctx context.Context, tx server.PgTx, c
 // GET /tls/certs?work=1 (17.2.5, 17.2.8): the caller's accounts, the domains it is an ordering desktop of, and the
 // work list in plan order, each row with its CSR, attestation and wait. The poll stamps the caller in each
 // account's orderer_seen when its stamp is older than OrdererSeenStamp.
+//
+// An admin's device that may make a domain's account (accountMakerInTx) sees the account too, with no work and no
+// stamp: while the domain's first host waits for the CAA set that names the account, that admin reads the account's
+// URI here, and a second creation learns that the account is its own.
 func (self *TlsCustomStore) Work(ctx context.Context, caller *TlsCustomCaller) (result *sidecar.TlsCertsResult, returnErr error) {
 	if !dnsCustomHostLinked() {
 		return nil, ErrDnsUnlinked
@@ -1372,16 +1376,21 @@ func (self *TlsCustomStore) Work(ctx context.Context, caller *TlsCustomCaller) (
 				}
 			})
 			for _, domain := range domains {
-				if !self.ordererInTx(ctx, tx, caller, domain, false) {
+				orderer := self.ordererInTx(ctx, tx, caller, domain, false)
+				if !orderer && !self.accountMakerInTx(ctx, tx, caller, domain) {
 					continue
 				}
-				account := getTlsCustomAccountInTx(ctx, tx, caller.NetworkId, domain, true)
+				account := getTlsCustomAccountInTx(ctx, tx, caller.NetworkId, domain, orderer)
 				if account == nil {
 					continue
 				}
-				self.stampOrdererInTx(ctx, tx, account, caller.SidecarId, now)
+				if orderer {
+					self.stampOrdererInTx(ctx, tx, account, caller.SidecarId, now)
+				}
 				result.Accounts = append(result.Accounts, self.accountView(ctx, tx, account, now))
-				result.QueuedCsrs = append(result.QueuedCsrs, self.workRowsInTx(ctx, tx, account, caller, now)...)
+				if orderer {
+					result.QueuedCsrs = append(result.QueuedCsrs, self.workRowsInTx(ctx, tx, account, caller, now)...)
+				}
 			}
 		})
 	})
