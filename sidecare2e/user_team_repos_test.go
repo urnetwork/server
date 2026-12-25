@@ -68,6 +68,9 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// filed by the laptop's own act, as `ur evs delete` files it, and not by the world's poster, which keeps nothing it
+		// heard no answer to
+		record = record.FiledBy(ana.Sidecar().ConfirmedStatements(nil))
 		// or its answer to the deletion, which the laptop then calls pending. The log holds it once, and evs follows it once
 		// Ana asks again
 		if qualification.falls() {
@@ -77,6 +80,8 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 			}
 			lost()
 			userPostAgain(ctx, t, ana.Sidecar())
+			// the laptop has read its deletion in the log by the time she asks, so it files no second one
+			userTeamTip(ctx, t, ana)
 		}
 		if err := record.Delete(ctx, false); err != nil {
 			t.Fatalf("Ana deletes the team record: %v", err)
