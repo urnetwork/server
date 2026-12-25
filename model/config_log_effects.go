@@ -55,7 +55,8 @@ package model
 //	            so it owes none (QD-647)
 //	          and one admin event naming the entry (§7.11), beside the
 //	          auth_key.revoke and api_key.delete events of the keys a removal
-//	          ended
+//	          ended, and one more for each suspended subject it does not
+//	          target, as when a tick activates two Suspends
 //	contracts what an entry's subjects still hold open is closed
 //	          (CloseAclSubjectContracts) once its transaction commits, and
 //	          again ContractCloseAgainDelay later by a task the transaction
@@ -194,6 +195,14 @@ type configLogEntryEffect struct {
 type configLogSuspendedSubject struct {
 	kind      sidecar.RevocationKind
 	subjectId server.Id
+}
+
+// The subject as an admin event's target.
+func (self configLogSuspendedSubject) eventTarget() (targetKind string, targetId *server.Id) {
+	if self.kind == sidecar.RevocationKindSidecar {
+		return AdminEventTargetSidecar, &self.subjectId
+	}
+	return AdminEventTargetClient, &self.subjectId
 }
 
 // Whether the entry does anything here.
@@ -752,11 +761,7 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 		sidecarId := effect.revokedSidecarIds[0]
 		event.TargetKind, event.TargetId = AdminEventTargetSidecar, &sidecarId
 	case 0 < len(effect.suspendedSubjects):
-		subject := effect.suspendedSubjects[0]
-		event.TargetKind, event.TargetId = AdminEventTargetClient, &subject.subjectId
-		if subject.kind == sidecar.RevocationKindSidecar {
-			event.TargetKind = AdminEventTargetSidecar
-		}
+		event.TargetKind, event.TargetId = effect.suspendedSubjects[0].eventTarget()
 	}
 	for _, sidecarId := range effect.revokedSidecarIds {
 		if err := removeConfigSidecarInTx(ctx, tx, networkId, sidecarId, effect.reason, at); err != nil {
@@ -780,6 +785,15 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 	}
 	if effect.adminSetChanged {
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{ChangeTime: at, Action: SecurityNetworkAuthorityAdminSet})
+	}
+	for _, subject := range effect.suspendedSubjects {
+		// an event names one target, and a restore reads from the events whom a
+		// Suspend named (RecreateRecentRevocations)
+		if targetKind, targetId := subject.eventTarget(); *targetId != *event.TargetId {
+			suspended := *event
+			suspended.TargetKind, suspended.TargetId = targetKind, targetId
+			AddAdminEventInTx(ctx, tx, &suspended)
+		}
 	}
 	AddAdminEventInTx(ctx, tx, event)
 	return true, nil
