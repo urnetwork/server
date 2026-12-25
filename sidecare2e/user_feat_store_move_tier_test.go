@@ -331,7 +331,7 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 		"buy        closed: credits go on sale once something your network may use can spend them")
 	// while the store was hosted, evs took at least the session that no compression made smaller
 	closing.expect(&caseNetwork{
-		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store",
+		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store", home: true,
 		draws: map[string]int64{sidecar.QuotaMeterEvs: featTierSessionByteCount},
 	})
 	closing.leaveOut("the store and its log ended on the laptop's `ur` alone, which verified them, and HOME-7's moves home are read from a second device",
