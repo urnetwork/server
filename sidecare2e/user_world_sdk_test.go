@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -69,28 +68,6 @@ func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) 
 func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) *sdk.DeviceLocal {
 	t.Helper()
 	return signInUserSdkDeviceWith(ctx, t, space, root, sdk.DefaultDeviceLocalSettings())
-}
-
-// Signs an app in to root's account as a person does, and answers the parent client that api registered for it. space's
-// api is left with the token it had.
-func signUserSdkClientIn(ctx context.Context, space *sdk.NetworkSpace, root, description, spec string) (*sdk.AuthNetworkClientResult, error) {
-	api := space.GetApi()
-	signedIn := api.GetByJwt() != ""
-	if signedIn {
-		// The space already serves a device. Its api refreshes a token put back after another's at once, and a refresh
-		// that lands while the next device opens ends that open. So the person signs in through an app of their own.
-		strategy := connect.DefaultClientStrategySettings()
-		strategy.EnableResilient = false
-		own := sdk.NewNetworkSpaceWithUrls(ctx, space.GetApiUrl(), space.GetPlatformUrl(), strategy)
-		defer own.Close()
-		api = own.GetApi()
-	}
-	api.SetByJwt(root)
-	parent, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: description, DeviceSpec: spec})
-	if !signedIn {
-		api.SetByJwt("")
-	}
-	return parent, err
 }
 
 // signInUserSdkDevice with a phone's own device settings.
