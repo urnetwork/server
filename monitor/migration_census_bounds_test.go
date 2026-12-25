@@ -75,6 +75,58 @@ func TestMigrationCensusIsNotSentWholeToASourceThatCannotSplitIt(t *testing.T) {
 	if told.Class != "cannot-observe" || told.Severity != SeverityWarn {
 		t.Fatalf("a check that was not made is told as %s %s", told.Severity, told.Class)
 	}
+	requireMigrationCensusBoundTold(t, told, "undivided-statement")
+}
+
+func requireMigrationCensusBoundTold(t testing.TB, told Alert, bound string) {
+	t.Helper()
+	if want := "error_class=" + observationErrorClassBoundExceeded + " migration_census_bound=" + bound; !strings.HasPrefix(told.Observed, want) {
+		t.Fatalf("a census over its %s bound is told as %q, want %q", bound, told.Observed, want)
+	}
+	if !strings.Contains(told.Action, "until the monitor changes") {
+		t.Fatalf("a census over its %s bound sends its reader to %q", bound, told.Action)
+	}
+}
+
+// A census that outgrew a bound fails on every run until the monitor changes.
+// Its alert names the bound: told as an unreachable source, it would send its
+// reader to a database that is well, for as long as it stands.
+func TestMigrationCensusOverABoundNamesTheBound(t *testing.T) {
+	const query = "WITH version AS (SELECT (1) AS value) SELECT version.value, true, 'private' FROM version;"
+	onePerPart := DefaultMigrationCensusSettings()
+	onePerPart.MaximumColumnsPerStatement = 1
+	well, err := planMigrationCensus(query, onePerPart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := len(well.beginQuery())
+	outgrown := map[string]func(*MigrationCensusSettings){
+		"input-bytes":     func(settings *MigrationCensusSettings) { settings.MaximumInputBytes = len(query) - 1 },
+		"nesting":         func(settings *MigrationCensusSettings) { settings.MaximumNesting = 1 },
+		"columns":         func(settings *MigrationCensusSettings) { settings.MaximumColumns = well.columns - 1 },
+		"batches":         func(settings *MigrationCensusSettings) { settings.MaximumBatches = len(well.batches) - 1 },
+		"statement-bytes": func(settings *MigrationCensusSettings) { settings.MaximumStatementBytes = begin - 1 },
+		"program-bytes":   func(settings *MigrationCensusSettings) { settings.MaximumProgramBytes = begin },
+		"response-bytes":  func(settings *MigrationCensusSettings) { settings.MaximumResponseBytes = 64 },
+		"frame-bytes":     func(settings *MigrationCensusSettings) { settings.MaximumFrameBytes = 64 },
+		"catalog-rows":    func(settings *MigrationCensusSettings) { settings.MaximumCatalogRows = 1 },
+	}
+	for bound, outgrow := range outgrown {
+		observation := &migrationCensusObservation{settings: well.settings}
+		outgrow(&observation.settings)
+		rows, err := runMigrationCensus(t.Context(), query, observation, func(plan *migrationCensusPlan, _ string) (string, error) {
+			// a database that is well: it answers every part, and two identities
+			frames := migrationCensusTestFrames(plan)
+			end := len(frames) - 1
+			second := strings.Replace(frames[end-1], `"ordinal":0`, `"ordinal":1`, 1)
+			frames[end-2] = strings.Replace(frames[end-2], `"count":1`, `"count":2`, 1)
+			return migrationCensusTestCsv(append(frames[:end:end], second, frames[end])), nil
+		})
+		if err == nil || rows != nil || observation.catalogComplete {
+			t.Fatalf("a census over its %s bound was published: %+v", bound, rows)
+		}
+		requireMigrationCensusBoundTold(t, visibilityAlert(syntheticSettings(nil), newPublishedMigrationsSignal(), err), bound)
+	}
 }
 
 // The registered contracts and 400 more of their size, on a schema with every
