@@ -14,13 +14,11 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// One experiment id's rows for the cohort days [from, to], read as the
-// admin results endpoint reads them, with no volume floor, summed by variant
+// One experiment id's rows for the cohort days [from, to], summed by variant
 // and platform.
 func resultsFunnelTestRows(ctx context.Context, experiment string, from time.Time, to time.Time) map[string]*model.OnboardingResultsRow {
 	sums := map[string]*model.OnboardingResultsRow{}
-	rows, _ := model.ListOnboardingResults(ctx, model.OnboardingResultsFilter{Experiment: experiment, From: from, To: to, Limit: 1000})
-	for _, r := range rows {
+	for _, r := range model.ListOnboardingResultsForGuardrails(ctx, experiment, from, to) {
 		key := r.Variant + "/" + r.Platform
 		sum, ok := sums[key]
 		if !ok {
@@ -44,7 +42,7 @@ func resultsFunnelTestTotal(sums map[string]*model.OnboardingResultsRow) int {
 }
 
 // The nightly rollup end to end, from the stored campaign rows and events to
-// the rows GET /admin/onboarding/results serves: _all is the app and web
+// the stored rows: _all is the app and web
 // sign-ups, _api the networks that entered with no platform (here a hosted
 // proxy that connects every day), the in-app offer experiment's own rows count
 // both kinds as before, and its "@exposed" rows count the networks whose app

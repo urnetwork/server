@@ -2,13 +2,10 @@ package controller
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"maps"
-	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -33,9 +30,6 @@ import (
 //     `results.rollup_days` cohort days one day at a time with the retention
 //     events each day's networks are due, the guardrail check with
 //     auto-pause, and the event retention prune
-//   - the admin endpoints GET /admin/onboarding/results,
-//     GET /admin/onboarding/email-tracker, and
-//     GET /admin/onboarding/experiments behind the vault admin bearers
 //   - the experiment-state overlay commands behind bringyourctl
 
 // ----- metrics -----
@@ -89,13 +83,6 @@ var onboardingTrialBackstopTotal = prometheus.NewCounterVec(prometheus.CounterOp
 	Help:      "Trial outcomes decided by the daily backstop rather than a store notification, by outcome.",
 }, []string{"outcome"})
 
-var onboardingAdminRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-	Namespace: "urnetwork",
-	Subsystem: "onboarding",
-	Name:      "admin_requests_total",
-	Help:      "Requests to the admin onboarding endpoints by endpoint and result: ok, unauthorized, forbidden, bad_request.",
-}, []string{"endpoint", "result"})
-
 func init() {
 	prometheus.MustRegister(
 		onboardingResultsRollupTotal,
@@ -105,7 +92,6 @@ func init() {
 		onboardingExperimentVariantsPaused,
 		onboardingOutcomeEventsTotal,
 		onboardingTrialBackstopTotal,
-		onboardingAdminRequestsTotal,
 	)
 }
 
@@ -604,7 +590,7 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 // Every row is also written once more under its sign-up cohort, as
 // "<experiment>@<cohort>" (onboarding.CohortExperimentId) with the same
 // dimensions, so a readout can decide on the likely human cohort (owner,
-// 2026-11-15) from the same endpoint.
+// 2026-11-15) from the same table.
 //
 // The funnel rows are _all for the app and web sign-ups and _api for the
 // networks with no platform; an in-app offer experiment's networks that
@@ -790,150 +776,11 @@ func checkOnboardingGuardrails(ctx context.Context, config *model.OnboardingConf
 	return paused
 }
 
-// ----- admin endpoints -----
+// ----- the registry as bringyourctl prints it -----
 
-// onboardingAdminBearers are the tokens of vault onboarding.yml
-// `onboarding.admin_bearers`. The vault file is optional: without it every
-// admin request is 401 (the endpoints are never open by default).
-var onboardingAdminBearers = sync.OnceValue(func() []string {
-	res, err := server.Vault.SimpleResource("onboarding.yml")
-	if err != nil {
-		glog.Warningf("[onboarding]no vault onboarding.yml: the admin results endpoints are closed\n")
-		return []string{}
-	}
-	bearers := []string{}
-	for _, b := range res.StringList("onboarding", "admin_bearers") {
-		if b = strings.TrimSpace(b); b != "" {
-			bearers = append(bearers, b)
-		}
-	}
-	if len(bearers) == 0 {
-		glog.Warningf("[onboarding]vault onboarding.yml has no admin_bearers: the admin results endpoints are closed\n")
-	}
-	return bearers
-})
-
-// requireOnboardingAdmin checks `Authorization: Bearer <token>` against the
-// vault admin bearers in constant time. A missing or unknown token is 401; a
-// network JWT (three dot-separated parts) is 403, so a misdirected app token
-// is told apart from a missing one.
-func requireOnboardingAdmin(clientSession *session.ClientSession, endpoint string) error {
-	token := ""
-	if clientSession != nil {
-		for _, auth := range clientSession.Header["Authorization"] {
-			if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-				token = strings.TrimSpace(auth[7:])
-				break
-			}
-		}
-	}
-	if token == "" {
-		onboardingAdminRequestsTotal.WithLabelValues(endpoint, "unauthorized").Inc()
-		return fmt.Errorf("%d Not authorized.", http.StatusUnauthorized)
-	}
-	for _, b := range onboardingAdminBearers() {
-		if len(b) == len(token) && subtle.ConstantTimeCompare([]byte(b), []byte(token)) == 1 {
-			return nil
-		}
-	}
-	if strings.Count(token, ".") == 2 {
-		onboardingAdminRequestsTotal.WithLabelValues(endpoint, "forbidden").Inc()
-		return fmt.Errorf("%d Forbidden: a network token is not an admin bearer.", http.StatusForbidden)
-	}
-	onboardingAdminRequestsTotal.WithLabelValues(endpoint, "unauthorized").Inc()
-	return fmt.Errorf("%d Not authorized.", http.StatusUnauthorized)
-}
-
-// AdminOnboardingResultsArgs are the query parameters of GET /admin/onboarding/results.
-type AdminOnboardingResultsArgs struct {
-	Experiment string
-	From       string
-	To         string
-	Surface    string
-	Platform   string
-	Tier       string
-	Path       string
-	Cursor     string
-	Limit      int
-}
-
-// AdminOnboardingResultsResult is OnboardingResultsPage in the spec.
-type AdminOnboardingResultsResult struct {
-	Rows       []*model.OnboardingResultsRow `json:"rows"`
-	NextCursor *string                       `json:"next_cursor"`
-	// MinExposures is the volume floor applied to this page: the least
-	// exposures a variant has in total over the request's cohort days and
-	// filters for its rows to be returned.
-	MinExposures int `json:"min_exposures"`
-}
-
-func parseCohortDay(value string, name string) (time.Time, error) {
-	t, err := time.Parse("2006-01-02", strings.TrimSpace(value))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%d %s must be YYYY-MM-DD.", http.StatusBadRequest, name)
-	}
-	return t.UTC(), nil
-}
-
-// AdminOnboardingResults pages onboarding_results_daily for one experiment.
-func AdminOnboardingResults(args *AdminOnboardingResultsArgs, clientSession *session.ClientSession) (*AdminOnboardingResultsResult, error) {
-	const endpoint = "results"
-	if err := requireOnboardingAdmin(clientSession, endpoint); err != nil {
-		return nil, err
-	}
-	bad := func(err error) (*AdminOnboardingResultsResult, error) {
-		onboardingAdminRequestsTotal.WithLabelValues(endpoint, "bad_request").Inc()
-		return nil, err
-	}
-	experiment := strings.TrimSpace(args.Experiment)
-	if experiment == "" {
-		return bad(fmt.Errorf("%d experiment is required.", http.StatusBadRequest))
-	}
-	from, err := parseCohortDay(args.From, "from")
-	if err != nil {
-		return bad(err)
-	}
-	to, err := parseCohortDay(args.To, "to")
-	if err != nil {
-		return bad(err)
-	}
-	if to.Before(from) {
-		return bad(fmt.Errorf("%d to is before from.", http.StatusBadRequest))
-	}
-	filter := model.OnboardingResultsFilter{
-		Experiment:   experiment,
-		From:         from,
-		To:           to,
-		Surface:      strings.TrimSpace(args.Surface),
-		Platform:     strings.TrimSpace(args.Platform),
-		Tier:         strings.TrimSpace(args.Tier),
-		Path:         strings.TrimSpace(args.Path),
-		MinExposures: model.Onboarding().EffectiveMinExposures(),
-		Limit:        args.Limit,
-	}
-	if cursor := strings.TrimSpace(args.Cursor); cursor != "" {
-		key, err := onboarding.DecodeResultsCursor(cursor)
-		if err != nil {
-			return bad(fmt.Errorf("%d cursor is not valid.", http.StatusBadRequest))
-		}
-		filter.After = &key
-	}
-	rows, next := model.ListOnboardingResults(clientSession.Ctx, filter)
-	result := &AdminOnboardingResultsResult{
-		Rows:         rows,
-		MinExposures: filter.MinExposures,
-	}
-	if next != nil {
-		cursor := onboarding.EncodeResultsCursor(*next)
-		result.NextCursor = &cursor
-	}
-	onboardingAdminRequestsTotal.WithLabelValues(endpoint, "ok").Inc()
-	return result, nil
-}
-
-// AdminOnboardingExperiment is OnboardingExperiment in the spec: a registry
-// entry as loaded, with the live overlay state of its variants.
-type AdminOnboardingExperiment struct {
+// OnboardingExperimentState is a registry entry as loaded, with the live
+// overlay state of its variants.
+type OnboardingExperimentState struct {
 	Id            string                          `json:"id"`
 	Surface       string                          `json:"surface"`
 	Status        string                          `json:"status"`
@@ -949,36 +796,33 @@ type AdminOnboardingExperiment struct {
 	VariantStates []*model.ExperimentVariantState `json:"variant_states"`
 }
 
-type AdminOnboardingExperimentsResult struct {
-	Experiments []*AdminOnboardingExperiment `json:"experiments"`
-	// Results is the results configuration the rollup and the results
-	// endpoint apply, so the analysis script judges with the same floors.
-	Results AdminOnboardingResultsConfig `json:"results"`
+type OnboardingExperimentsStateResult struct {
+	Experiments []*OnboardingExperimentState `json:"experiments"`
+	// Results is the results configuration the rollup applies
+	Results OnboardingExperimentsResultsConfig `json:"results"`
 	// StreamStops are the re-engagement streams' stops in the same overlay
 	// (reengagement.StreamStopExperimentId: stream N's hard-bounce stop),
 	// paused while a stream is stopped
 	StreamStops []*model.ExperimentVariantState `json:"stream_stops,omitempty"`
 }
 
-type AdminOnboardingResultsConfig struct {
-	MinExposures  int `json:"min_exposures"`
+type OnboardingExperimentsResultsConfig struct {
 	RollupDays    int `json:"rollup_days"`
 	GuardrailDays int `json:"guardrail_days"`
 }
 
-// OnboardingExperimentsState is the registry with the overlay applied, as the
-// admin endpoint and bringyourctl print it.
-func OnboardingExperimentsState(ctx context.Context) *AdminOnboardingExperimentsResult {
+// OnboardingExperimentsState is the registry with the overlay applied, as
+// bringyourctl prints it.
+func OnboardingExperimentsState(ctx context.Context) *OnboardingExperimentsStateResult {
 	now := server.NowUtc()
 	config := model.Onboarding()
 	states := map[string][]*model.ExperimentVariantState{}
 	for _, s := range model.ListExperimentVariantStates(ctx) {
 		states[s.ExperimentId] = append(states[s.ExperimentId], s)
 	}
-	result := &AdminOnboardingExperimentsResult{
-		Experiments: []*AdminOnboardingExperiment{},
-		Results: AdminOnboardingResultsConfig{
-			MinExposures:  config.EffectiveMinExposures(),
+	result := &OnboardingExperimentsStateResult{
+		Experiments: []*OnboardingExperimentState{},
+		Results: OnboardingExperimentsResultsConfig{
 			RollupDays:    config.EffectiveRollupDays(),
 			GuardrailDays: config.EffectiveGuardrailDays(),
 		},
@@ -999,7 +843,7 @@ func OnboardingExperimentsState(ctx context.Context) *AdminOnboardingExperiments
 		sort.Slice(variantStates, func(i, j int) bool {
 			return variantStates[i].Variant < variantStates[j].Variant
 		})
-		result.Experiments = append(result.Experiments, &AdminOnboardingExperiment{
+		result.Experiments = append(result.Experiments, &OnboardingExperimentState{
 			Id:            e.Id,
 			Surface:       e.Surface,
 			Status:        e.Status,
@@ -1016,16 +860,6 @@ func OnboardingExperimentsState(ctx context.Context) *AdminOnboardingExperiments
 		})
 	}
 	return result
-}
-
-// AdminOnboardingExperiments is GET /admin/onboarding/experiments.
-func AdminOnboardingExperiments(clientSession *session.ClientSession) (*AdminOnboardingExperimentsResult, error) {
-	const endpoint = "experiments"
-	if err := requireOnboardingAdmin(clientSession, endpoint); err != nil {
-		return nil, err
-	}
-	onboardingAdminRequestsTotal.WithLabelValues(endpoint, "ok").Inc()
-	return OnboardingExperimentsState(clientSession.Ctx), nil
 }
 
 // ----- the overlay commands (bringyourctl) -----

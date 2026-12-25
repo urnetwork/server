@@ -193,8 +193,7 @@ func resultsRollupTestStoredRows(t testing.TB, want []*model.OnboardingResultsRo
 		experimentIds[r.Experiment] = true
 	}
 	for experimentId := range experimentIds {
-		rows, _ := model.ListOnboardingResults(t.Context(), model.OnboardingResultsFilter{Experiment: experimentId, From: from, To: to, Limit: 1000})
-		for _, r := range rows {
+		for _, r := range model.ListOnboardingResultsForGuardrails(t.Context(), experimentId, from, to) {
 			key, value := encode(r)
 			stored[key] = value
 		}

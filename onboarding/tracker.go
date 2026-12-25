@@ -1,23 +1,14 @@
 package onboarding
 
-import (
-	"encoding/base64"
-	"encoding/json"
-	"errors"
-	"strings"
-	"time"
-)
-
 // EmailTrackerWindowDays is the rolling send-cohort window exported to
-// Prometheus. Detailed daily rows remain available for a longer bounded range
-// through the admin API.
+// Prometheus. The detailed daily rows of onboarding_email_tracker_daily stay
+// after a day leaves it.
 const EmailTrackerWindowDays = 28
 
-// EmailTrackerEngagementWindowDays bounds product engagement attribution after
-// a send. EmailTrackerDeliveryCorrectionDays is longer because provider
-// delivery webhooks can arrive or be corrected after product attribution has
-// closed.
-const EmailTrackerEngagementWindowDays = 14
+// EmailTrackerDeliveryCorrectionDays is how long after a send a provider's
+// delivery webhook can still arrive or be corrected. It is longer than the 14
+// days in which product engagement is attributed to the send (the rebuild's
+// SQL in model/onboarding_email_tracker_model.go).
 const EmailTrackerDeliveryCorrectionDays = 30
 
 // EmailTrackerRebuildDays includes today. Rebuilding the preceding 30 send
@@ -25,9 +16,6 @@ const EmailTrackerDeliveryCorrectionDays = 30
 // can still replace its send-day aggregate; this is intentionally wider than
 // the 28-day Prometheus projection.
 const EmailTrackerRebuildDays = EmailTrackerDeliveryCorrectionDays + 1
-
-// EmailTrackerMaxRangeDays bounds one research API request.
-const EmailTrackerMaxRangeDays = 93
 
 // Email tracker outcomes are a closed metric-label vocabulary. Adding an
 // outcome requires its database count, exporter and dashboard panel together.
@@ -69,53 +57,4 @@ var emailTrackerOutcomes = []string{
 
 func EmailTrackerOutcomes() []string {
 	return append([]string(nil), emailTrackerOutcomes...)
-}
-
-// EmailTrackerKey is the stable ordering tuple used by the research API's
-// keyset cursor. It contains aggregate dimensions only, never an identifier.
-type EmailTrackerKey struct {
-	SendDay           string `json:"d"`
-	Step              string `json:"s"`
-	Template          string `json:"t"`
-	Variant           string `json:"v"`
-	Experiment        string `json:"e"`
-	ExperimentVariant string `json:"x"`
-	Platform          string `json:"p"`
-	Path              string `json:"h"`
-}
-
-func EncodeEmailTrackerCursor(key EmailTrackerKey) string {
-	body, _ := json.Marshal(key)
-	return base64.RawURLEncoding.EncodeToString(body)
-}
-
-func DecodeEmailTrackerCursor(cursor string) (EmailTrackerKey, error) {
-	var key EmailTrackerKey
-	body, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
-	if err != nil || len(body) == 0 || 1024 < len(body) {
-		return key, errors.New("invalid onboarding email tracker cursor")
-	}
-	if err := json.Unmarshal(body, &key); err != nil || !validEmailTrackerKey(key) {
-		return EmailTrackerKey{}, errors.New("invalid onboarding email tracker cursor")
-	}
-	return key, nil
-}
-
-func validEmailTrackerKey(key EmailTrackerKey) bool {
-	day, err := time.Parse("2006-01-02", key.SendDay)
-	if err != nil || day.Format("2006-01-02") != key.SendDay || !IsFlowStep(key.Step) {
-		return false
-	}
-	for _, field := range []struct {
-		value     string
-		maxLength int
-	}{
-		{key.Template, 32}, {key.Variant, 32}, {key.Experiment, 64},
-		{key.ExperimentVariant, 64}, {key.Platform, 16}, {key.Path, 8},
-	} {
-		if field.maxLength < len(field.value) || strings.ContainsRune(field.value, '\x00') {
-			return false
-		}
-	}
-	return true
 }

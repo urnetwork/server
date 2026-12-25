@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,7 +64,7 @@ type OnboardingResultsRow struct {
 	ConnectD7To21d  int `json:"connect_d7_21d"`
 }
 
-// Key is the ordering tuple, the admin endpoint's keyset cursor.
+// Key is the ordering tuple.
 func (r *OnboardingResultsRow) Key() onboarding.ResultsKey {
 	return onboarding.ResultsKey{
 		CohortDay:  r.CohortDayStr,
@@ -175,26 +174,6 @@ func ReplaceOnboardingResults(ctx context.Context, from time.Time, to time.Time,
 	return
 }
 
-// OnboardingResultsFilter selects rows for the admin endpoint.
-type OnboardingResultsFilter struct {
-	Experiment string
-	From       time.Time
-	To         time.Time
-	Surface    string
-	Platform   string
-	Tier       string
-	Path       string
-	// After is the keyset cursor: rows strictly after this key in
-	// (cohort_day, experiment, variant, surface, platform, tier, path) order.
-	After *onboarding.ResultsKey
-	// MinExposures is the volume floor, held on the totals the readout sums:
-	// a variant with fewer exposures than this over every row the filter
-	// selects (cohort days and dimensions; the cursor aside) has none of its
-	// rows returned, and one at or over it has all of them.
-	MinExposures int
-	Limit        int
-}
-
 const onboardingResultsColumns = `
 	cohort_day, experiment, variant, surface, platform, tier, path,
 	exposures, sent, delivered, opened, clicked, landing_clicked,
@@ -220,70 +199,8 @@ func scanOnboardingResultsRow(result pgx.Rows) *OnboardingResultsRow {
 	return r
 }
 
-// ListOnboardingResults pages the aggregate. The volume floor
-// (filter.MinExposures) holds on each variant's totals over the selected
-// rows, the sums the readout compares, never on a single row: the arms are
-// made of a day's surface, platform, tier and path cells, most of them under
-// the floor alone, and a per-row floor left the readout a fraction of each
-// arm (as ListReengagementResults did). The totals are taken before the
-// cursor, so every page applies the same floor. Returns the rows and, when
-// more remain, the key of the last row returned (the caller encodes it).
-func ListOnboardingResults(ctx context.Context, filter OnboardingResultsFilter) (rows []*OnboardingResultsRow, next *onboarding.ResultsKey) {
-	limit := filter.Limit
-	if limit <= 0 || 1000 < limit {
-		limit = 500
-	}
-	rows = []*OnboardingResultsRow{}
-	server.Db(ctx, func(conn server.PgConn) {
-		args := []any{filter.Experiment, onboarding.CohortDay(filter.From), onboarding.CohortDay(filter.To)}
-		where := []string{"experiment = $1", "cohort_day >= $2", "cohort_day <= $3"}
-		add := func(column string, value string) {
-			if value == "" {
-				return
-			}
-			args = append(args, value)
-			where = append(where, column+" = $"+itoa(len(args)))
-		}
-		add("surface", filter.Surface)
-		add("platform", filter.Platform)
-		add("tier", filter.Tier)
-		add("path", filter.Path)
-		args = append(args, filter.MinExposures)
-		outer := []string{"$" + itoa(len(args)) + " <= selected.arm_exposures"}
-		if filter.After != nil {
-			cohortDay, err := time.Parse(cohortDayLayout, filter.After.CohortDay)
-			server.Raise(err)
-			args = append(args, cohortDay, filter.After.Experiment, filter.After.Variant, filter.After.Surface, filter.After.Platform, filter.After.Tier, filter.After.Path)
-			n := len(args)
-			outer = append(outer, "(cohort_day, experiment, variant, surface, platform, tier, path) > ($"+itoa(n-6)+", $"+itoa(n-5)+", $"+itoa(n-4)+", $"+itoa(n-3)+", $"+itoa(n-2)+", $"+itoa(n-1)+", $"+itoa(n)+")")
-		}
-		args = append(args, limit+1)
-		query := "SELECT " + onboardingResultsColumns +
-			" FROM (" +
-			"SELECT *, SUM(exposures) OVER (PARTITION BY experiment, variant) AS arm_exposures" +
-			" FROM onboarding_results_daily" +
-			" WHERE " + strings.Join(where, " AND ") +
-			") selected" +
-			" WHERE " + strings.Join(outer, " AND ") +
-			" ORDER BY cohort_day, experiment, variant, surface, platform, tier, path" +
-			" LIMIT $" + itoa(len(args))
-		result, err := conn.Query(ctx, query, args...)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				rows = append(rows, scanOnboardingResultsRow(result))
-			}
-		})
-	})
-	if limit < len(rows) {
-		rows = rows[:limit]
-		key := rows[len(rows)-1].Key()
-		next = &key
-	}
-	return
-}
-
 // ListOnboardingResultsForGuardrails is every row of an experiment whose cohort
-// day is in [from, to], unfiltered by volume (the guardrail check sums them).
+// day is in [from, to] (the guardrail check sums them).
 func ListOnboardingResultsForGuardrails(ctx context.Context, experiment string, from time.Time, to time.Time) (rows []*OnboardingResultsRow) {
 	rows = []*OnboardingResultsRow{}
 	server.Db(ctx, func(conn server.PgConn) {
@@ -301,10 +218,6 @@ func ListOnboardingResultsForGuardrails(ctx context.Context, experiment string, 
 		})
 	})
 	return
-}
-
-func itoa(n int) string {
-	return strconv.Itoa(n)
 }
 
 // ----- cohort facts -----

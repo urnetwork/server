@@ -12,7 +12,7 @@ import (
 )
 
 // TestOnboardingResultsPurchaseStarted follows purchase_started_7d from the
-// events to the results endpoint's rows: the cohort facts carry a network's
+// events to the stored results rows: the cohort facts carry a network's
 // first purchase.started, the outcome counts it inside the 7 days after the
 // cohort time, and the count round-trips through onboarding_results_daily and
 // is replaced, not added to, when the rollup recomputes the day.
@@ -68,8 +68,7 @@ func TestOnboardingResultsPurchaseStarted(t *testing.T) {
 		connect.AssertEqual(t, 0, row.ProStart14d)
 
 		connect.AssertEqual(t, nil, ReplaceOnboardingResults(ctx, day, day, []*OnboardingResultsRow{row}, now))
-		listed, next := ListOnboardingResults(ctx, OnboardingResultsFilter{Experiment: "offer_screen_2", From: day, To: day, Limit: 10})
-		connect.AssertEqual(t, true, next == nil)
+		listed := ListOnboardingResultsForGuardrails(ctx, "offer_screen_2", day, day)
 		connect.AssertEqual(t, 1, len(listed))
 		connect.AssertEqual(t, 4, listed[0].Exposures)
 		connect.AssertEqual(t, 2, listed[0].PurchaseStarted7d)

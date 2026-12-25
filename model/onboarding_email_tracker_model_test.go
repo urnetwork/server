@@ -116,12 +116,30 @@ func TestOnboardingEmailTrackerAttribution(t *testing.T) {
 		connect.AssertEqual(t, nil, err)
 		connect.AssertEqual(t, int64(1), SumOnboardingEmailTracker(ctx, day, day.Add(9*24*time.Hour))[onboarding.StepE1].Sent)
 
-		page, next := ListOnboardingEmailTracker(ctx, OnboardingEmailTrackerFilter{From: day, To: day.Add(9 * 24 * time.Hour), Limit: 1})
-		connect.AssertEqual(t, 1, len(page))
-		connect.AssertEqual(t, true, next != nil)
-		page2, _ := ListOnboardingEmailTracker(ctx, OnboardingEmailTrackerFilter{From: day, To: day.Add(9 * 24 * time.Hour), After: next, Limit: 10})
-		connect.AssertEqual(t, 5, len(page2))
+		connect.AssertEqual(t, 6, len(onboardingEmailTrackerTestLines(ctx, day, day.Add(9*24*time.Hour))))
 	})
+}
+
+// Every stored row of the send days [from, to] in key order, one comparable
+// line of all its columns each.
+func onboardingEmailTrackerTestLines(ctx context.Context, from time.Time, to time.Time) (lines []string) {
+	lines = []string{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `
+			SELECT tracker::text
+			FROM onboarding_email_tracker_daily AS tracker
+			WHERE send_day >= $1 AND send_day <= $2
+			ORDER BY send_day, step, template, variant, experiment, experiment_variant, platform, path
+		`, onboarding.CohortDay(from), onboarding.CohortDay(to))
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var line string
+				server.Raise(result.Scan(&line))
+				lines = append(lines, line)
+			}
+		})
+	})
+	return
 }
 
 // The rebuild as it was before feedback and subscription starts moved to semi
@@ -487,28 +505,6 @@ func addOnboardingEmailTrackerFixture(t testing.TB, ctx context.Context, seed ui
 func TestOnboardingEmailTrackerRebuildMatchesReference(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		// every stored row of the window in key order, one comparable line each
-		trackerLines := func(fixture *onboardingEmailTrackerFixture) []string {
-			rows, next := ListOnboardingEmailTracker(ctx, OnboardingEmailTrackerFilter{
-				From:  fixture.from,
-				To:    fixture.to,
-				Limit: 2000,
-			})
-			connect.AssertEqual(t, true, next == nil)
-			lines := []string{}
-			for _, row := range rows {
-				lines = append(lines, fmt.Sprintf(
-					"%s %s %s %s %q %q %q %q sent=%d delivered=%d opened=%d clicked=%d landing=%d app=%d connected=%d widget=%d feedback=%d pro=%d engaged=%d bounced=%d unsubscribed=%d complained=%d ambiguous=%d computed=%s",
-					row.SendDayStr, row.Step, row.Template, row.Variant, row.Experiment,
-					row.ExperimentVariant, row.Platform, row.Path, row.Sent, row.Delivered,
-					row.Opened, row.Clicked, row.LandingClicked, row.AppOpened, row.Connected,
-					row.WidgetAdded, row.FeedbackSubmitted, row.ProStarted, row.Engaged,
-					row.Bounced, row.Unsubscribed, row.Complained, row.AttributionAmbiguous,
-					row.ComputedAt.UTC().Format(time.RFC3339Nano),
-				))
-			}
-			return lines
-		}
 		outcomeCounts := map[string]int64{}
 		for _, seed := range []uint64{1, 2, 3} {
 			// windows 200 days apart share no network, send or event
@@ -525,11 +521,11 @@ func TestOnboardingEmailTrackerRebuildMatchesReference(t *testing.T) {
 					fixture.from, fixture.to.Add(24*time.Hour), fixture.computedAt,
 				))
 			}, server.TxReadCommitted)
-			referenceLines := trackerLines(fixture)
+			referenceLines := onboardingEmailTrackerTestLines(ctx, fixture.from, fixture.to)
 
 			rowCount, err := RebuildOnboardingEmailTracker(ctx, fixture.from, fixture.to, fixture.computedAt)
 			connect.AssertEqual(t, nil, err)
-			lines := trackerLines(fixture)
+			lines := onboardingEmailTrackerTestLines(ctx, fixture.from, fixture.to)
 			connect.AssertEqual(t, int64(len(referenceLines)), rowCount)
 			t.Logf("seed %d: %d sends, %d feedback rows, %d renewals, %d tracker rows", seed, fixture.emailCount, fixture.feedbackCount, fixture.renewalCount, rowCount)
 			if strings.Join(referenceLines, "\n") != strings.Join(lines, "\n") {

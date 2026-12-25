@@ -12,9 +12,6 @@ package controller
 //     one transaction per cohort day.
 //   - RunReengagementResultsRollup, shared with `bringyourctl reengagement
 //     rollup` for a backfill
-//   - GET /admin/reengagement/results behind the onboarding admin bearers, with
-//     the volume floor, keyset paging and envelope of
-//     GET /admin/onboarding/results
 //
 // The rollup only reads the program's events and writes the aggregate, so it
 // runs whether or not reengagement.yml enables the program: with no episodes it
@@ -23,10 +20,8 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -298,88 +293,4 @@ func buildReengagementResultsRows(cohortDay time.Time, episodes []*model.Reengag
 		return rows[i].Key().Less(rows[j].Key())
 	})
 	return rows
-}
-
-// ----- admin endpoint -----
-
-// AdminReengagementResultsArgs are the query parameters of
-// GET /admin/reengagement/results.
-type AdminReengagementResultsArgs struct {
-	// one registry experiment; empty returns every row, the episodes no
-	// experiment covered included (their experiment and variant are "")
-	Experiment string
-	From       string
-	To         string
-	Stream     string
-	Platform   string
-	Tier       string
-	Cursor     string
-	Limit      int
-}
-
-// AdminReengagementResultsResult is ReengagementResultsPage in the spec, the
-// envelope of GET /admin/onboarding/results.
-type AdminReengagementResultsResult struct {
-	Rows       []*model.ReengagementResultsRow `json:"rows"`
-	NextCursor *string                         `json:"next_cursor"`
-	// MinExposures is the volume floor applied to this page: the least
-	// exposures an experiment's variant has in total over the request's
-	// cohort days and filters for its rows to be returned.
-	MinExposures int `json:"min_exposures"`
-}
-
-// AdminReengagementResults pages reengagement_results_daily. The admin
-// bearers, the volume floor (onboarding.yml `results.min_exposures`) and the
-// paging are GET /admin/onboarding/results's.
-func AdminReengagementResults(args *AdminReengagementResultsArgs, clientSession *session.ClientSession) (*AdminReengagementResultsResult, error) {
-	const endpoint = "reengagement_results"
-	if err := requireOnboardingAdmin(clientSession, endpoint); err != nil {
-		return nil, err
-	}
-	bad := func(err error) (*AdminReengagementResultsResult, error) {
-		onboardingAdminRequestsTotal.WithLabelValues(endpoint, "bad_request").Inc()
-		return nil, err
-	}
-	if args == nil {
-		return bad(fmt.Errorf("%d from and to are required.", http.StatusBadRequest))
-	}
-	from, err := parseCohortDay(args.From, "from")
-	if err != nil {
-		return bad(err)
-	}
-	to, err := parseCohortDay(args.To, "to")
-	if err != nil {
-		return bad(err)
-	}
-	if to.Before(from) {
-		return bad(fmt.Errorf("%d to is before from.", http.StatusBadRequest))
-	}
-	filter := model.ReengagementResultsFilter{
-		Experiment:   strings.TrimSpace(args.Experiment),
-		From:         from,
-		To:           to,
-		Stream:       strings.TrimSpace(args.Stream),
-		Platform:     strings.TrimSpace(args.Platform),
-		Tier:         strings.TrimSpace(args.Tier),
-		MinExposures: model.Onboarding().EffectiveMinExposures(),
-		Limit:        args.Limit,
-	}
-	if cursor := strings.TrimSpace(args.Cursor); cursor != "" {
-		key, err := reengagement.DecodeResultsCursor(cursor)
-		if err != nil {
-			return bad(fmt.Errorf("%d cursor is not valid.", http.StatusBadRequest))
-		}
-		filter.After = &key
-	}
-	rows, next := model.ListReengagementResults(clientSession.Ctx, filter)
-	result := &AdminReengagementResultsResult{
-		Rows:         rows,
-		MinExposures: filter.MinExposures,
-	}
-	if next != nil {
-		cursor := reengagement.EncodeResultsCursor(*next)
-		result.NextCursor = &cursor
-	}
-	onboardingAdminRequestsTotal.WithLabelValues(endpoint, "ok").Inc()
-	return result, nil
 }

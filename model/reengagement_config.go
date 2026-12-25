@@ -92,9 +92,7 @@ type ReengagementScanConfig struct {
 }
 
 // ReengagementResultsConfig tunes the nightly results rollup
-// (controller/reengagement_results_controller.go). The admin endpoint's
-// volume floor is onboarding.yml `results.min_exposures`, shared with
-// GET /admin/onboarding/results.
+// (controller/reengagement_results_controller.go).
 type ReengagementResultsConfig struct {
 	// how many cohort days back the nightly rollup recomputes, so the
 	// windows (up to 90 days after the first step) mature in place

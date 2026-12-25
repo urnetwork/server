@@ -262,20 +262,8 @@ func TestAssignmentStopped(t *testing.T) {
 	}
 }
 
-func TestResultsCursorRoundTrip(t *testing.T) {
+func TestResultsRowOrder(t *testing.T) {
 	key := ResultsKey{CohortDay: "2026-09-01", Experiment: "offer_screen", Variant: "control", Surface: "offer.in_app", Platform: "ios", Tier: "standard", Path: "A"}
-	got, err := DecodeResultsCursor(EncodeResultsCursor(key))
-	if err != nil || got != key {
-		t.Fatalf("round trip = %+v, %v", got, err)
-	}
-	if k, err := DecodeResultsCursor(""); err != nil || k != (ResultsKey{}) {
-		t.Fatalf("empty cursor = %+v, %v", k, err)
-	}
-	for _, bad := range []string{"!!!", "e30", "bm90IGpzb24"} {
-		if _, err := DecodeResultsCursor(bad); err == nil {
-			t.Fatalf("accepted cursor %q", bad)
-		}
-	}
 	// ordering follows the tuple
 	if !key.Less(ResultsKey{CohortDay: "2026-09-02"}) || key.Less(key) {
 		t.Fatalf("Less is not the tuple order")

@@ -80,6 +80,14 @@ var removedNames = []removedName{
 	// waited for files uploaded by hand
 	{name: "yandex_webmaster"},
 	{name: "baidu_search_resource_platform"},
+	// the pages of the nightly results behind a token of their own, which no
+	// deployment had set up: the results are read from their tables
+	{name: "admin/onboarding/results"},
+	{name: "admin/onboarding/email-tracker"},
+	{name: "admin/onboarding/experiments"},
+	{name: "admin/reengagement/results"},
+	{name: "admin_bearers"},
+	{name: "EffectiveMinExposures"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

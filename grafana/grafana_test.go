@@ -690,7 +690,7 @@ func TestOnboardingDashboardUsesFreshPrivacySafeEmailTracker(t *testing.T) {
 	for _, required := range []string{
 		"urnetwork_onboarding_email_tracker_networks",
 		"urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds",
-		"/admin/onboarding/email-tracker",
+		"onboarding_email_tracker_daily",
 		"attribution_ambiguous",
 		"landing_clicked", "app_opened", "connected", "widget_added",
 		"feedback_submitted", "pro_started", "bounced", "unsubscribed", "complained",

@@ -1,18 +1,14 @@
 // The results side of the onboarding program (mmm/onboarding/PLAN.md
 // "OPTIMIZATION LOOP" §3-§5): the fixed-window outcome definitions the nightly
 // rollup applies to one network, the guardrail decision the rollup makes per
-// experiment variant, the keyset cursor of the admin results endpoint and the
-// precedence rule that overlays a paused variant on the registry's assignment.
+// experiment variant, the order of the results rows and the precedence rule that overlays a paused variant on the registry's assignment.
 // Pure functions, unit tested without a database.
 package onboarding
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -143,7 +139,7 @@ type Outcomes struct {
 }
 
 // ComputeOutcomes applies the fixed windows to one network at `now`. The exact
-// definitions (also documented on GET /admin/onboarding/results):
+// definitions:
 //   - sent, delivered, opened, clicked, unsubscribe, complaint: at least one
 //     email.* event of that name, any step, any time
 //   - landing_clicked: at least one landing.clicked
@@ -429,9 +425,9 @@ func AssignmentStopped(experimentId string, variant string) bool {
 	return experimentId != "" && variant == ""
 }
 
-// ----- admin results cursor -----
+// ----- results row order -----
 
-// ResultsKey is the ordering tuple of a results row and the keyset cursor.
+// ResultsKey is the ordering tuple of a results row.
 type ResultsKey struct {
 	CohortDay  string `json:"d"`
 	Experiment string `json:"e"`
@@ -442,7 +438,6 @@ type ResultsKey struct {
 	Path       string `json:"a"`
 }
 
-// EncodeResultsCursor is the opaque page cursor for a key.
 // Less orders keys as the results table does: the dimension tuple in order.
 func (k ResultsKey) Less(o ResultsKey) bool {
 	if k.CohortDay != o.CohortDay {
@@ -464,31 +459,6 @@ func (k ResultsKey) Less(o ResultsKey) bool {
 		return k.Tier < o.Tier
 	}
 	return k.Path < o.Path
-}
-
-func EncodeResultsCursor(key ResultsKey) string {
-	b, _ := json.Marshal(key)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-// DecodeResultsCursor parses a cursor; an empty cursor is the first page.
-func DecodeResultsCursor(cursor string) (ResultsKey, error) {
-	cursor = strings.TrimSpace(cursor)
-	if cursor == "" {
-		return ResultsKey{}, nil
-	}
-	b, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return ResultsKey{}, fmt.Errorf("invalid cursor")
-	}
-	var key ResultsKey
-	if err := json.Unmarshal(b, &key); err != nil {
-		return ResultsKey{}, fmt.Errorf("invalid cursor")
-	}
-	if key.CohortDay == "" {
-		return ResultsKey{}, fmt.Errorf("invalid cursor")
-	}
-	return key, nil
 }
 
 // Rate is numerator/denominator, or 0 when the denominator is 0 (for the ctl

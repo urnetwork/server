@@ -606,11 +606,9 @@ func TestAssignExperimentsPausedOverlay(t *testing.T) {
 
 	// the results defaults
 	zero := &OnboardingConfig{}
-	connect.AssertEqual(t, OnboardingResultsMinExposuresDefault, zero.EffectiveMinExposures())
 	connect.AssertEqual(t, OnboardingResultsRollupDaysDefault, zero.EffectiveRollupDays())
 	connect.AssertEqual(t, OnboardingResultsGuardrailDaysDefault, zero.EffectiveGuardrailDays())
-	tuned := &OnboardingConfig{Results: OnboardingResultsConfig{MinExposures: 25, RollupDays: 90, GuardrailDays: 7}}
-	connect.AssertEqual(t, 25, tuned.EffectiveMinExposures())
+	tuned := &OnboardingConfig{Results: OnboardingResultsConfig{RollupDays: 90, GuardrailDays: 7}}
 	connect.AssertEqual(t, 90, tuned.EffectiveRollupDays())
 	connect.AssertEqual(t, 7, tuned.EffectiveGuardrailDays())
 }

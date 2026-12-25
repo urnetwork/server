@@ -415,16 +415,9 @@ func (c *OnboardingConfig) MailPolicy() onboarding.MailPolicy {
 	return p
 }
 
-// OnboardingResultsConfig tunes the nightly results rollup and the admin
-// results endpoint (PLAN.md "OPTIMIZATION LOOP" §3-§5).
+// OnboardingResultsConfig tunes the nightly results rollup (PLAN.md
+// "OPTIMIZATION LOOP" §3-§5).
 type OnboardingResultsConfig struct {
-	// MinExposures is the volume floor of /admin/onboarding/results and
-	// /admin/reengagement/results: an experiment's variant with fewer
-	// exposures in total over the request's cohort days and filters has none
-	// of its rows returned (a handful of networks would be identifiable by
-	// dimension alone). Held on the variant totals the readout sums, not per
-	// row, which would drop most of each arm. Default 10.
-	MinExposures int `yaml:"min_exposures"`
 	// RollupDays is how many cohort days back the nightly rollup recomputes so
 	// the fixed-window outcomes (up to 60 days) mature in place. Default 60.
 	RollupDays int `yaml:"rollup_days"`
@@ -435,18 +428,9 @@ type OnboardingResultsConfig struct {
 
 // Defaults of OnboardingResultsConfig.
 const (
-	OnboardingResultsMinExposuresDefault  = 10
 	OnboardingResultsRollupDaysDefault    = 60
 	OnboardingResultsGuardrailDaysDefault = 14
 )
-
-// EffectiveMinExposures is results.min_exposures or the default.
-func (c *OnboardingConfig) EffectiveMinExposures() int {
-	if 0 < c.Results.MinExposures {
-		return c.Results.MinExposures
-	}
-	return OnboardingResultsMinExposuresDefault
-}
 
 // EffectiveRollupDays is results.rollup_days or the default.
 func (c *OnboardingConfig) EffectiveRollupDays() int {
