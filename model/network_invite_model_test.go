@@ -492,3 +492,67 @@ func TestMemberInviteAdminTokenWorksOnce(t *testing.T) {
 		}
 	})
 }
+
+// A member whom the team removed does not come in again by an invitation made before, whether the server denied them or an
+// admin device's MemberRevoke landed with no denial before it: each that the person could still accept ends with the
+// membership, one they opened as a member already among them. Another person's stands, and so does one made after the
+// removal, by which the person joins under a new member_id.
+func TestARemovalEndsTheInvitationsThePersonCouldStillAccept(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		for _, removal := range []struct {
+			name   string
+			remove func(memberId server.Id)
+		}{
+			{name: "denied", remove: func(memberId server.Id) {
+				denied := denyTestMember(t, self.ctx, self.teamNetworkId, memberId, newTestMemberRemovalEvent(self.teamNetworkId, memberId))
+				connect.AssertEqual(t, len(denied.EndedInvites), 2)
+			}},
+			{name: "revoked", remove: func(memberId server.Id) {
+				server.Tx(self.ctx, func(tx server.PgTx) {
+					server.Raise(removeConfigMemberInTx(self.ctx, tx, self.teamNetworkId, memberId, server.NowUtc(), newTestMemberRemovalEvent(self.teamNetworkId, memberId)))
+				})
+			}},
+		} {
+			_, personUserId, personEmail, person := testTeamPersonalNetwork(t, self.ctx, "invite-"+removal.name)
+			_, _, otherEmail, _ := testTeamPersonalNetwork(t, self.ctx, "invite-beside")
+			accept := func(invite *CreateNetworkMemberInviteResult) *AcceptNetworkMemberInviteResult {
+				accepted, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: invite.InviteBearer}, person)
+				if err != nil {
+					t.Fatalf("%s: the accept: %v", removal.name, err)
+				}
+				return accepted
+			}
+			first := self.invite(t, personEmail, NetworkMemberRoleMember)
+			opened := self.invite(t, personEmail, NetworkMemberRoleMember)
+			unopened := self.invite(t, personEmail, NetworkMemberRoleAdmin)
+			beside := self.invite(t, otherEmail, NetworkMemberRoleMember)
+			joined := accept(first)
+			if joined.Error != nil || joined.MemberId == nil {
+				t.Fatalf("%s: the first join: %+v", removal.name, joined.Error)
+			}
+			if again := accept(opened); again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage {
+				t.Fatalf("%s: a member's accept of a second invitation: %+v", removal.name, again)
+			}
+
+			removal.remove(*joined.MemberId)
+			for _, before := range []*CreateNetworkMemberInviteResult{opened, unopened} {
+				if refused := accept(before); refused.Error == nil || refused.Error.Message != networkInviteInvalidMessage {
+					t.Errorf("%s: an invitation made before the removal: %+v", removal.name, refused)
+				}
+				found, _, _, _ := self.inviteRow(t, *before.InviteId)
+				connect.AssertEqual(t, found, false)
+			}
+			if member := GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, personUserId); member != nil {
+				t.Fatalf("%s: the removed person is a member again: %+v", removal.name, member)
+			}
+			found, _, _, _ := self.inviteRow(t, *beside.InviteId)
+			connect.AssertEqual(t, found, true)
+
+			rejoined := accept(self.invite(t, personEmail, NetworkMemberRoleMember))
+			if rejoined.Error != nil || rejoined.MemberId == nil || *rejoined.MemberId == *joined.MemberId {
+				t.Fatalf("%s: the join by an invitation made after the removal: %+v", removal.name, rejoined)
+			}
+		}
+	})
+}
