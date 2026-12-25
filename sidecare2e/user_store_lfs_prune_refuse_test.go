@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -35,8 +34,8 @@ const (
 func TestE2eUserStore3LfsPruneRefuses(t *testing.T) {
 	run := newUserVariantRun(t, "STORE-3", userVariantHosted)
 	runUserStore3Prune(t, run, userStore3RefuseWindow, func(ctx context.Context, t testing.TB, journey *userStore3Prune) {
-		// one of the laptop's first writes of the recordings is refused, or its answer lost
-		disturbed := run.DisturbDevice(t, journey.world, 0, 1, userVariantFault{Device: journey.world.Laptop.Name, Service: "evs", Method: http.MethodPost})
+		// the laptop's first push of the recordings is refused, or its answer lost
+		disturbed := run.DisturbDevice(t, journey.world, 0, 1, userVariantPushOf(journey.world.Laptop.Name))
 		journey.record(ctx, t)
 		disturbed()
 		journey.waitOutTheWindow(ctx, t)

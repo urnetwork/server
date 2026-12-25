@@ -318,8 +318,8 @@ func runNet7Tun(t *testing.T, strict bool, steps func(ctx context.Context, t tes
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-7"))
 		defer cancel()
 		home := newNet7Home(ctx, t, world, closing)
-		// the services lose or refuse one call of the server on which Ana asks for it
-		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: home.exit.Name, Method: http.MethodPost})
+		// api refuses the statement that the server on which Ana asks for it files, or its answer is lost
+		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: home.exit.Name, Service: "api", Method: http.MethodPost, PathPrefix: "/network/config/delta"})
 		words := home.setLaptopEgress(ctx, t, "exit", true, "and require its devices to keep default egress on")
 		showUserNet(closing, home.exit.Name, "the laptop's egress", words, "device     "+home.laptop.Name, "required   default egress stays on")
 		home.awaitListing(ctx, t, home.laptop, "  egress     exits")

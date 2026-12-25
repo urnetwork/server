@@ -382,6 +382,8 @@ func TestE2eUserDec4(t *testing.T) {
 		hearUserNetLog(ctx, t, closing, laptop.Follower().Client())
 		// 1. She names her inbox and quiets it on the phone, and the laptop has it. The laptop's change comes back.
 		const inboxName = "Workshop desk, second floor"
+		// evs takes the phone's settings and the phone hears nothing: they are in the mailbox once, under the laptop's own
+		set := qualification.disturb(t, world, mergeLostPushBy(phone.app.Core().Identity().ClientId))
 		answer, err := phone.app.GetMail().Book().SetInboxSettings(`{"address":"` + address + `","display_name":"` + inboxName + `","in_all_inboxes":false,"notify":false}`)
 		if changed := readUserDecInbox(t, "the inbox's settings", answer, err); !changed.Ok {
 			t.Fatalf("the phone did not change the inbox: %s %s", changed.Code, changed.Message)
@@ -394,6 +396,7 @@ func TestE2eUserDec4(t *testing.T) {
 			inbox := settings[address]
 			return inbox != nil && inbox.DisplayName == inboxName && !inbox.InAllInboxes && !inbox.Notify, nil
 		})
+		set()
 		loud := true
 		if err := laptopMail.SetInboxSettings(ctx, &sidecar.MailInboxPreferenceUpdate{Address: address, Notify: &loud}); err != nil {
 			t.Fatalf("turn the inbox's notifications on, on the laptop: %v", err)
@@ -445,7 +448,6 @@ func TestE2eUserDec4(t *testing.T) {
 		if _, err := benEvs.Repo(mailboxId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MailInboxPreferencesPath, Fresh: true}, &read); err == nil || read.Len() != 0 {
 			t.Errorf("Ben's laptop read %d bytes of Ana's inbox settings: %v", read.Len(), err)
 		}
-		qualification.checkpoint(t, world)
 
 		hearUserNetLog(ctx, t, closing, laptop.Follower().Client())
 		// 2. Each list's fields as its sender signed them, or did not. None of these taps leaves the phone.
@@ -504,6 +506,8 @@ func TestE2eUserDec4(t *testing.T) {
 			t.Fatalf("before Ana approved anything the phone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
 		}
 		enrolledAsks := face.askedCount()
+		// evs takes her yes and the phone hears nothing of it: it is one yes, and it sends one request
+		decided := qualification.disturb(t, world, mergeLostPushBy(phone.app.Core().Identity().ClientId))
 		card := ana.approve(ctx, t, "phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest", "Approving sends this request."},
 		})
@@ -517,6 +521,7 @@ func TestE2eUserDec4(t *testing.T) {
 		if sent := tapped.answer(ctx, t, "the approved Unsubscribe"); !sent.Ok || sent.Value != sidecar.MailUnsubscribeStateSent {
 			t.Fatalf("the approved Unsubscribe answered %+v", sent)
 		}
+		decided()
 		_, dials, requests := exit.used()
 		if dials != 1 || len(requests) != 1 {
 			t.Fatalf("the approved Unsubscribe made %d connections and %d requests", dials, len(requests))
@@ -538,7 +543,6 @@ func TestE2eUserDec4(t *testing.T) {
 		if _, dials, requests := exit.used(); dials != 1 || len(requests) != 1 {
 			t.Errorf("one approval made %d connections and %d requests", dials, len(requests))
 		}
-		qualification.checkpoint(t, world)
 
 		// 3. She marks a message as spam. It moves on her devices, and nobody is told: not URnetwork and not the sender.
 		reports := &userDecReports{}

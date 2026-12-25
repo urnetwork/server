@@ -11,14 +11,13 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// TMPL-7, its Also. A release whose Guardrails names jqwik or qlty reads without Guardrails. Its other templates stay.
+// TMPL-7, its Also. A release whose Guardrails names jqwik or qlty reads without Guardrails, which nobody can install
+// then, not even by a preview read before. Its other templates stay, and the true release's installs once.
 func TestE2eUserTmpl7Refused(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-7 refused", 1)
 	closing := closeTmpl(t, "TMPL-7", nil)
-	closing.leaveOut("a release is only read, and the case reads what the gallery and the preview answer for each", sidecartest.CaseCheckOnce)
 	runTmplChecksClosed(t, closing, "dana-terms", map[string]map[string]string{"web": tmplChecksWeb()}, false, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		gallery := func() []string {
 			raw, err := world.laptop.app.Programs().Templates()
@@ -33,7 +32,9 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 			t.Fatalf("the release has %v", whole)
 		}
 		request := tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/web"})
-		qualification.checkpoint(t, world.World)
+		// what she looked at before each of these releases came
+		seen := tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/web", PreviewSha256: world.preview(t, "guardrails", "acme/web").PreviewSha256})
+		before := world.installCounts(ctx, t)
 		for _, edit := range []func(check map[string]any){
 			func(check map[string]any) { check["tool"] = "jqwik" },
 			func(check map[string]any) { check["command"] = append(check["command"].([]any), "qlty@1.0") },
@@ -52,6 +53,12 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 				if raw, err := world.laptop.app.Programs().Preview(request); err == nil {
 					t.Fatalf("a refused Guardrails has a preview: %s", raw)
 				}
+				if raw, err := world.laptop.app.Programs().Install(seen); err == nil {
+					t.Fatalf("a refused Guardrails installs by an earlier preview: %s", raw)
+				}
+				if after := world.installCounts(ctx, t); after.programs != before.programs || after.requests != before.requests || after.writes != before.writes {
+					t.Fatalf("a refused Guardrails changed %+v to %+v", before, after)
+				}
 			}()
 		}
 		raw, err := world.laptop.app.Programs().Preview(request)
@@ -59,8 +66,15 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 			t.Fatalf("the true release's Guardrails: %s %v", raw, err)
 		}
 		world.shows(tmplLaptop, "the app's preview", raw, "acme/web")
+		// a chaos run loses evs's answer to what she files then, which asks her once and installs once
+		filed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
+		world.install(ctx, t, "guardrails", "acme/web")
+		filed()
+		if after := world.installCounts(ctx, t); after.programs != before.programs+1 || after.requests != before.requests+1 {
+			t.Fatalf("one install changed %+v to %+v", before, after)
+		}
 		world.unshown("finding")
-		world.closes(ctx, t, 0, nil, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
+		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplChecksCanary, "repository": "acme/web", "finding": "noExplicitAny"})
 		qualification.finish(t)
 	})
 }
@@ -119,8 +133,10 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 			}
 		})
 		defer sidecar.SetProgramTemplateReleaseForTest(release, nil)()
-		qualification.checkpoint(t, world.World)
+		// a chaos run loses evs's answer to the update that her laptop files, which moves the one program once
+		filed := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		moved := world.update(ctx, t, "guardrails", repository)
+		filed()
 		if moved.Program != result.Program {
 			t.Fatalf("the update made another program: %+v", moved)
 		}
