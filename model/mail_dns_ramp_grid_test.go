@@ -14,6 +14,7 @@ type mailDmarcRampCase struct {
 	window mailDmarcWindow
 }
 
+// The input in words, for the failure that names it.
 func (self mailDmarcRampCase) String() string {
 	return fmt.Sprintf("from %q at %q, day %d, %d reporters on %d days, %d of %d messages failing",
 		self.own, self.step, self.age, self.window.reporters, self.window.days, self.window.failingCount, self.window.messages)

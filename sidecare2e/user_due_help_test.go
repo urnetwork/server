@@ -13,6 +13,8 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // What one helper may read, and the size of each file it finds, more than it
@@ -93,17 +95,21 @@ func TestE2eUserDue22Helps(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		run.checkpoint(ctx, t, sellers.parStack, func() {
-			ask("warm", func() {
-				read(func(sample *sidecar.HarnessHostSample) { sample.Thermal = "serious" })
-				due22AwaitNone(ctx, t, "serious heat")
-				if !agent.Running() {
-					t.Fatal("the model had answered before the helper stopped")
-				}
-				read(func(sample *sidecar.HarnessHostSample) { sample.Thermal = "nominal" })
-			})
+		// Under chaos the call the helper works beside is first turned away, so it is asked for again.
+		allowed := run.meets(t, sellers.world, userRefusedAuthorization())
+		ask("warm", func() {
+			read(func(sample *sidecar.HarnessHostSample) { sample.Thermal = "serious" })
+			due22AwaitNone(ctx, t, "serious heat")
+			if !agent.Running() {
+				t.Fatal("the model had answered before the helper stopped")
+			}
+			read(func(sample *sidecar.HarnessHostSample) { sample.Thermal = "nominal" })
 		})
-		run.checkpoint(ctx, t, sellers.parStack, func() { ask("cool", func() {}) })
+		allowed()
+		// Or the answer to its settlement is lost, and it is settled once however often it is asked for.
+		settled := run.meets(t, sellers.world, userLostBrokerAnswer(1, "/v1/infer/settle"))
+		ask("cool", func() {})
+		settled()
 		sellers.checkServices(t)
 		sellers.finishCase(ctx, t, closing, nil)
 		if run != nil {
@@ -118,4 +124,25 @@ func TestE2eUserDue22Helps(t *testing.T) {
 			settings.Harness.Hosts.PrefetchBytes = due22AheadBytes
 		}
 	})
+}
+
+// The next point of the case, as checkpoint, where the run's fault meets a request of the case's own instead of cutting
+// EVS. The func it returns ends the fault, which must have acted by then.
+func (self *parStockRun) meets(t testing.TB, world *World, fault sidecart3.T3ApiFault) (over func()) {
+	t.Helper()
+	if self == nil {
+		return func() {}
+	}
+	index := self.reached
+	self.reached++
+	if !self.chaos || self.seed%uint64(self.checkpoints) != uint64(index) {
+		return func() {}
+	}
+	run := &userVariantRun{Case: self.caseName, Chaos: true}
+	ended := run.Disturb(t, world, 0, 1, fault)
+	return func() {
+		t.Helper()
+		ended()
+		self.cuts++
+	}
 }

@@ -62,6 +62,7 @@ const (
 	userVariantNas    = "nas"
 )
 
+// What a case sets of a variant's world.
 type userVariantSettings struct {
 	// hosted, store or island
 	Variant string
@@ -107,6 +108,7 @@ type userVariantSettings struct {
 	CollectorTraced []string
 }
 
+// The world of a case on variant, with a phone and, but on an island, a laptop.
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
 	return &userVariantSettings{
 		Variant:           variant,
@@ -147,6 +149,7 @@ type userVariantNative struct {
 	profile *s5NativeUr
 }
 
+// Dana's network on one variant: hosted, or with its store on a device of hers.
 type userVariantWorld struct {
 	World    *World
 	Space    *sdk.NetworkSpace
@@ -452,6 +455,7 @@ func (self *userVariantWorld) hearAppsLog(t testing.TB) {
 	})
 }
 
+// Opens an app of Dana's on a new device, with the components the settings ask for.
 func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdkPhone {
 	t.Helper()
 	openApp := self.Settings.OpenApp
@@ -487,6 +491,7 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	return phone
 }
 
+// Has the app join the network as the variant has it.
 func (self *userVariantWorld) settleApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	enrollUserSdkPhone(ctx, t, phone)
@@ -505,6 +510,7 @@ func (self *userVariantWorld) StandPhone(ctx context.Context, t testing.TB) {
 	self.standApp(ctx, t, self.Phone)
 }
 
+// Has the app stand as the world's own mode has it. See standAppOn.
 func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	self.standAppOn(ctx, t, phone, self.mode())
@@ -546,7 +552,7 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 
 // The stacks of this process's goroutines that name one of parts, for a wait that did not end.
 func userVariantStacks(parts ...string) string {
-	all := make([]byte, 16<<20)
+	all := make([]byte, 16*1024*1024)
 	all = all[:runtime.Stack(all, true)]
 	named := []string{}
 	for _, stack := range strings.Split(string(all), "\n\n") {
@@ -900,6 +906,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 	return terminal
 }
 
+// Keeps the terminal's output until its command ends.
 func (self *userVariantTerminal) read() {
 	defer close(self.done)
 	buffer := make([]byte, 4096)
@@ -925,6 +932,7 @@ func (self *userVariantTerminal) read() {
 	}
 }
 
+// What the terminal has shown.
 func (self *userVariantTerminal) screen() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

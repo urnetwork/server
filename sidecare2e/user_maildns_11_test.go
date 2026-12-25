@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-11: what makes the platform check a network's mail records out of turn, and how often it may.
+
 package sidecare2e
 
 import (
@@ -36,12 +38,9 @@ const (
 	// The aggregates of a flood. Each eighth is another's again.
 	maildns11Flood = 40
 	// What the attachment of a report built to exhaust the intake inflates to, past the 8 MiB it reads.
-	maildns11Bomb = 9 << 20
-	// A minute between two checks that signals ask for, and the most a case waits for one.
-	maildns11Gap  = time.Minute
-	maildns11Wait = 90 * time.Second
-	// How often the taskworker's stand-in passes.
-	maildns11Pass = 2 * time.Second
+	maildns11Bomb = 9 * 1024 * 1024
+	// the minute between two checks that signals ask for
+	maildns11Gap = time.Minute
 )
 
 // MAILDNS-11 (INTEGRATION.md section 7.14). A receiver's report of failed signatures, a TLS report and a refusal for
@@ -148,7 +147,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 		}
 
 		reports := openMaildns11Reports(ctx, t, fix, sam, selector.Selector)
-		checks := &maildns11Checks{fix: fix, networkId: samId}
+		checks := &maildns11Checks{settings: defaultMaildns11Settings(), fix: fix, networkId: samId}
 		counted := func(kind smtpedgeservice.SmtpReportOutcome) int { return world.PlatformReportOutcomes()[kind] }
 		// the network's mailbox takes a sealed copy of each report once its key is served
 		userRecoveryWait(ctx, t, "the first report of Sam's mail", func() (bool, error) {
@@ -379,6 +378,7 @@ type maildns11Dials struct {
 	trail []string
 }
 
+// Opens the connection of a check, and notes it where it goes to a mail host or a policy host.
 func (self *maildns11Dials) open(ctx context.Context, network string, address string) (net.Conn, error) {
 	conn, err := self.dial(ctx, network, address)
 	_, port, _ := net.SplitHostPort(address)
@@ -405,6 +405,7 @@ func (self *maildns11Dials) open(ctx context.Context, network string, address st
 	return &maildns11Conn{Conn: conn, dials: self, port: port}, nil
 }
 
+// Adds a line to the trail of what each port did.
 func (self *maildns11Dials) note(port string, format string, args ...any) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -425,6 +426,7 @@ type maildns11Conn struct {
 	port  string
 }
 
+// Keeps the first bytes of what was read in the trail.
 func (self *maildns11Conn) Read(b []byte) (int, error) {
 	n, err := self.Conn.Read(b)
 	// a TLS record's type and an alert's own two bytes are its first
@@ -432,12 +434,14 @@ func (self *maildns11Conn) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// How often port was dialed.
 func (self *maildns11Dials) count(port string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.counts[port]
 }
 
+// Counts from zero again.
 func (self *maildns11Dials) reset() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -450,6 +454,7 @@ type maildns11Calls struct {
 	asked     int
 }
 
+// Counts the checks of mail records that api answered.
 func (self *maildns11Calls) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	response, err := serve()
 	if request.URL.Path == "/mail/records/check" && err == nil && response.StatusCode == http.StatusOK {
@@ -460,6 +465,7 @@ func (self *maildns11Calls) hook(request *http.Request, serve func() (*http.Resp
 	return response, err
 }
 
+// The checks counted so far.
 func (self *maildns11Calls) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -497,20 +503,35 @@ func maildns11AwaitPolicy(ctx context.Context, t testing.TB, fix *maildnsFix, ro
 			return false, err
 		}
 		defer response.Body.Close()
-		text, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		text, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
 		return err == nil && response.StatusCode == http.StatusOK && strings.Contains(string(text), "mode: enforce"),
 			fmt.Errorf("it answers %d %q, %v", response.StatusCode, text, err)
 	})
 }
 
+// How the case waits for a check of the network's records.
+type maildns11Settings struct {
+	// The most it waits for one, past the minute between two that signals ask for.
+	CheckTimeout time.Duration
+	// How often the taskworker's stand-in passes.
+	PassInterval time.Duration
+}
+
+// The values the case runs with.
+func defaultMaildns11Settings() *maildns11Settings {
+	return &maildns11Settings{CheckTimeout: 90 * time.Second, PassInterval: 2 * time.Second}
+}
+
 // Production's check of the network's records as the taskworker runs it, every few seconds here, and each time it
 // checked them.
 type maildns11Checks struct {
+	settings  *maildns11Settings
 	fix       *maildnsFix
 	networkId server.Id
 	times     []time.Time
 }
 
+// When the last check ran.
 func (self *maildns11Checks) last() time.Time {
 	return self.times[len(self.times)-1]
 }
@@ -536,14 +557,14 @@ func (self *maildns11Checks) pass(ctx context.Context, t testing.TB) {
 // Passes until the network is checked again.
 func (self *maildns11Checks) await(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, maildns11Wait)
+	wait, cancel := context.WithTimeout(ctx, self.settings.CheckTimeout)
 	defer cancel()
 	count := len(self.times)
 	for self.pass(ctx, t); len(self.times) == count; self.pass(ctx, t) {
 		select {
 		case <-wait.Done():
 			t.Fatalf("%s never came: the last was at %v, and the next is due at %v", what, self.last(), self.due(ctx, t))
-		case <-time.After(maildns11Pass):
+		case <-time.After(self.settings.PassInterval):
 		}
 	}
 }
@@ -571,6 +592,7 @@ type maildns11Reports struct {
 	begin    time.Time
 }
 
+// The reports about Sam's domain, sent to the address his network is given for them.
 func openMaildns11Reports(ctx context.Context, t testing.TB, fix *maildnsFix, sam *maildnsFixNetwork, selector string) *maildns11Reports {
 	t.Helper()
 	token, err := worldNetworkReportToken(ctx, sam.network.NetworkId, sam.zone.Root)
@@ -594,6 +616,7 @@ func (self *maildns11Reports) stranger(count int) *sidecartest.SmtpFixtureDmarcR
 	return sidecartest.DmarcRecordOf(self.domain, maildns11Stranger, "news", count, "fail")
 }
 
+// A DMARC report on Sam's domain with these records.
 func (self *maildns11Reports) build(ctx context.Context, reportId string, records ...*sidecartest.SmtpFixtureDmarcRecord) (*sidecartest.MailReport, error) {
 	return self.feed.Dmarc(ctx, &sidecartest.DmarcReportArgs{Recipient: self.recipient, ReportId: reportId, Begin: self.begin, Records: records})
 }
@@ -640,6 +663,7 @@ type maildns11Stored struct {
 	signed   int
 }
 
+// What is stored of the network's reports.
 func (self *maildns11Reports) stored(ctx context.Context, t testing.TB) maildns11Stored {
 	t.Helper()
 	read := func(what string) int {

@@ -48,6 +48,7 @@ const (
 	userOffDataQuestion   = "Also delete ur's data on this computer? [y/N] "
 )
 
+// A variant's world with a release of ur beside it, from which the person's computers install and remove it.
 type userOffWorld struct {
 	*userVariantWorld
 	kit     *releaseKit
@@ -235,6 +236,7 @@ func (self *userOffComputer) At(ctx context.Context, t testing.TB, exit int, arg
 	return self.Finish(ctx, t, terminal, exit)
 }
 
+// Opens a terminal that runs argv. The test's end closes it.
 func (self *userOffComputer) Open(ctx context.Context, t testing.TB, argv ...string) *computer.Terminal {
 	t.Helper()
 	terminal, err := self.OpenTerminal(&computer.Command{Argv: argv, Env: self.Env})
@@ -245,6 +247,7 @@ func (self *userOffComputer) Open(ctx context.Context, t testing.TB, argv ...str
 	return terminal
 }
 
+// Waits until the terminal shows words.
 func (self *userOffComputer) Expect(ctx context.Context, t testing.TB, terminal *computer.Terminal, words string) {
 	t.Helper()
 	ctx, cancel := userOffStep(ctx)
@@ -254,6 +257,7 @@ func (self *userOffComputer) Expect(ctx context.Context, t testing.TB, terminal 
 	}
 }
 
+// Types a line.
 func (self *userOffComputer) Type(t testing.TB, terminal *computer.Terminal, text string) {
 	t.Helper()
 	if err := terminal.Type(text + "\n"); err != nil {
@@ -293,6 +297,7 @@ func (self *userOffComputer) dial(ctx context.Context) (*sidecar.DaemonClient, e
 	})
 }
 
+// Calls the computer's daemon once.
 func (self *userOffComputer) call(ctx context.Context, method string, params any, result any) error {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

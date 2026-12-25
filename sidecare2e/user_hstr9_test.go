@@ -35,6 +35,7 @@ const (
 	userHstr9Refused         = "the first pass is due: deliver it before later work"
 )
 
+// Weak models, each measured to gain from one kind of help and set to have it.
 func userHstr9Models() []*sidecar.InferManifestModel {
 	const measuredOn = "2026-12-14"
 	weak := func(name string, settings *sidecar.HarnessModelSettings) *sidecar.InferManifestModel {
@@ -84,6 +85,7 @@ type userHstr9Run struct {
 	fix, early *dueTurn
 }
 
+// Starts a weak model on the login bug with 20 minutes, up to its written plan.
 func openUserHstr9Run(ctx context.Context, t testing.TB, stack *dueStack, desktop *dueDesktop, name, model string) (*userHstr9Run, func()) {
 	t.Helper()
 	agent, closeAgent := desktop.openAgent(ctx, t, name, model, "read", "edit", "write", "work_plan")

@@ -8,8 +8,11 @@ package model
 // -tags sidecar_pending through .stack/server-test.sh, since network_quota_state is MG2's.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -252,6 +255,130 @@ func TestDowngradeGraceLateFirstWarningMovesEndOnce(t *testing.T) {
 		connect.AssertEqual(t, step.warned, 1)
 		connect.AssertEqual(t, step.moved, 0)
 		connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime.Equal(moved), true)
+	})
+}
+
+// The warning of leadDays the network's billing contact was sent.
+func testingGraceWarning(t testing.TB, ctx context.Context, networkId server.Id, downgradeTime time.Time, leadDays int) *StorageGraceWarning {
+	t.Helper()
+	recipients := []string{}
+	server.Tx(ctx, func(tx server.PgTx) {
+		recipients = securityNoticeBillingRecipientsInTx(ctx, tx, networkId)
+	})
+	if len(recipients) == 0 {
+		t.Fatalf("no recipient")
+	}
+	message := GetAccountMessageByKey(ctx, StorageGraceWarningTemplateName, StorageGraceWarningKey(networkId, downgradeTime, leadDays, recipients[0]))
+	if message == nil {
+		t.Fatalf("no %d-day warning", leadDays)
+	}
+	warning := &StorageGraceWarning{}
+	connect.AssertEqual(t, json.Unmarshal([]byte(message.TemplateJson), warning), nil)
+	return warning
+}
+
+// Every warning says when the copies really go. The first, late, moves the end and gives its whole lead. A later one
+// that goes out late moves nothing, so it names the days left to the unmoved end; and one that goes out past the end
+// names the day after it, the earliest the deletion can run, never a day already gone.
+func TestDowngradeGraceLateWarningNamesTheTimeLeft(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		networkId, downgradeTime := testingFallenNetwork(t, ctx)
+		deps := &testingGraceDeps{reason: DowngradeGraceEndReasonUnknown, mode: server.SidecarDowngradeGraceOn}
+		end := testingLapseGrace(t, ctx, networkId, downgradeTime, deps)
+
+		// late and first: the end moves, and the warning's lead and day are the moved end's
+		sent := end.Add(-10 * testGraceDay)
+		connect.AssertEqual(t, testingGraceStep(ctx, sent, networkId, deps).warned, 1)
+		end = *testingGraceRow(t, ctx, networkId).endTime
+		warning := testingGraceWarning(t, ctx, networkId, downgradeTime, 30)
+		connect.AssertEqual(t, warning.LeadDays, 30)
+		connect.AssertEqual(t, warning.DaysLeft, 0)
+		connect.AssertEqual(t, warning.DeletionTime.Equal(end), true)
+
+		// three days late: three and a half days are left
+		sent = end.Add(-3*testGraceDay - 12*time.Hour)
+		connect.AssertEqual(t, testingGraceStep(ctx, sent, networkId, deps).warned, 1)
+		warning = testingGraceWarning(t, ctx, networkId, downgradeTime, 7)
+		connect.AssertEqual(t, warning.DaysLeft, 4)
+		connect.AssertEqual(t, warning.DeletionTime.Equal(end), true)
+
+		// two days past the end: the deletion waits a day from this warning
+		sent = end.Add(2 * testGraceDay)
+		step := testingGraceStep(ctx, sent, networkId, deps)
+		connect.AssertEqual(t, step.warned, 1)
+		connect.AssertEqual(t, step.queued, 0)
+		warning = testingGraceWarning(t, ctx, networkId, downgradeTime, 1)
+		connect.AssertEqual(t, warning.DaysLeft, 1)
+		connect.AssertEqual(t, warning.DeletionTime.Equal(sent.Add(testGraceDay)), true)
+		connect.AssertEqual(t, testingGraceStep(ctx, warning.DeletionTime.Add(-time.Hour), networkId, deps).queued, 0)
+		connect.AssertEqual(t, testingGraceStep(ctx, warning.DeletionTime, networkId, deps).queued, 1)
+	})
+}
+
+// A network whose step fails costs only itself its run: the networks after it still get their kind and warnings. A
+// run from the start whose every step fails answers the error, so its task tries again. One of a later page does not,
+// or its task would try that page again for ever and never come to the first.
+func TestDowngradeGracePassGoesOnPastANetworkThatFails(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		first, _ := testingFallenNetwork(t, ctx)
+		second, _ := testingFallenNetwork(t, ctx)
+		if 0 < bytes.Compare(first[:], second[:]) {
+			first, second = second, first
+		}
+		failing := map[server.Id]bool{first: true}
+		deps := (&testingGraceDeps{mode: server.SidecarDowngradeGraceWarn}).deps()
+		deps.ReadEndReason = func(ctx context.Context, networkId server.Id) (string, error) {
+			if failing[networkId] {
+				panic(errors.New("synthetic: the network's row does not read"))
+			}
+			return DowngradeGraceEndReasonCustomerCancel, nil
+		}
+		result, err := RunDowngradeGracePass(ctx, server.NowUtc(), nil, DefaultDowngradeGraceSettings(), deps)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.LookedCount, 2)
+		connect.AssertEqual(t, result.FailedCount, 1)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, first).kind, "")
+		connect.AssertEqual(t, testingGraceRow(t, ctx, second).kind, NetworkDowngradeGraceKindChosen)
+
+		delete(failing, first)
+		result, err = RunDowngradeGracePass(ctx, server.NowUtc(), nil, DefaultDowngradeGraceSettings(), deps)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.FailedCount, 0)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, first).kind, NetworkDowngradeGraceKindChosen)
+
+		third, _ := testingFallenNetwork(t, ctx)
+		failing = map[server.Id]bool{third: true}
+		after := third
+		for index := len(after) - 1; 0 <= index; index -= 1 {
+			after[index] -= 1
+			if after[index] != 0xff {
+				break
+			}
+		}
+		settings := DefaultDowngradeGraceSettings()
+		settings.PageSize = 1
+		result, err = RunDowngradeGracePass(ctx, server.NowUtc(), &after, settings, deps)
+		connect.AssertEqual(t, result.LookedCount, 1)
+		connect.AssertEqual(t, result.FailedCount, 1)
+		connect.AssertEqual(t, err, nil)
+
+		failing = map[server.Id]bool{first: true, second: true, third: true}
+		for _, networkId := range []server.Id{first, second} {
+			// a grace whose kind is known asks the market nothing more
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_quota_state SET grace_kind = NULL, grace_end_time = NULL WHERE network_id = $1
+				`, networkId))
+			})
+		}
+		result, err = RunDowngradeGracePass(ctx, server.NowUtc(), nil, DefaultDowngradeGraceSettings(), deps)
+		connect.AssertEqual(t, result.LookedCount, 3)
+		connect.AssertEqual(t, result.FailedCount, 3)
+		connect.AssertEqual(t, err == nil, false)
 	})
 }
 

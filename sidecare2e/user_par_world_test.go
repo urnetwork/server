@@ -157,26 +157,31 @@ type parClockTimer struct {
 
 var _ sidecar.Clock = (*parClock)(nil)
 
+// A clock at the machine's time, with no timer.
 func newParClock() *parClock {
 	return &parClock{timers: map[*parClockTimer]bool{}}
 }
 
+// See sidecar.Clock.
 func (self *parClock) Now() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.nowWithLock()
 }
 
+// The machine's time moved by the offset. The caller holds the state lock.
 func (self *parClock) nowWithLock() time.Time {
 	return sidecar.RealClock{}.Now().Add(self.offset)
 }
 
+// See sidecar.Clock.
 func (self *parClock) After(timeout time.Duration) <-chan time.Time {
 	fired := make(chan time.Time, 1)
 	self.AfterFunc(timeout, func() { fired <- self.Now() })
 	return fired
 }
 
+// Calls call after timeout on this clock, unless stop comes first.
 func (self *parClock) AfterFunc(timeout time.Duration, call func()) (stop func() bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -261,6 +266,7 @@ type parPhoneView struct {
 	laptop string
 }
 
+// Opens the laptop's Harness on the phone over the network's own SSH, and watches it.
 func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPhoneView {
 	t.Helper()
 	desk, phone := stack.laptop.Sidecar(), stack.phone.app.Core()

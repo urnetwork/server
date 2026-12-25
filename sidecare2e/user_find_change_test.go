@@ -45,6 +45,7 @@ const (
 	userFindGuideCount = 12
 )
 
+// FIND-4 for each kind of change: files, git's, a worktree's and an erasure.
 func runUserFind4(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-4", nil)
@@ -68,6 +69,7 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// FIND-4 for changes made while a device was away from the store, or the store from every device.
 func runUserFind4Away(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-4", nil)
@@ -97,6 +99,8 @@ func (self *userFind4Journey) searchWithStoreLost(ctx context.Context, t testing
 	self.loseStore(ctx, t, self.docs, func() { self.docs.searchAway(ctx, t, older, search...) })
 }
 
+// FIND-4 for what an index holds and leaves out: large and binary files, a git push once its index has landed, a push
+// that brings the index nothing, and a repo whose index is off.
 func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-4", nil)
@@ -136,6 +140,7 @@ func (self *userFind4Journey) finishChanges(ctx context.Context, t testing.TB, c
 	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.docs}, statements: self.statements(repos...)})
 }
 
+// What the case changes, and where it looks for it.
 type userFind4Journey struct {
 	*userFindWorld
 	// acme/docs, a file-mode repo, and a repo git pushes to

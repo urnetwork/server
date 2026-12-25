@@ -13,7 +13,8 @@ package model
 //     the key of a logged leaf naming the name, over ("urnetwork-sidecar-v1/label-reclaim", name, network_id,
 //     incident id) (sidecar.VerifyDnsReclaimProof), re-binds an ownerless retiring row to the caller's network, as its
 //     label when the network holds none in the root, else as its alias when it holds no live one; the zone comes to be
-//     with it (EnsureNetworkZoneInTx), whose write moves the label map's cursor so tlsedge routes the name again.
+//     with it (EnsureNetworkZoneInTx), an alias's own row written in it besides, and the write moves the label map's
+//     cursor so tlsedge routes the name again.
 //   - TombstoneUnclaimedDnsLabels tombstones each ownerless retiring row nobody re-bound within D-DNS-10's 90 days,
 //     and PurgeDnsRestoreIncidents drops the incident record past dns-1's 400 days; both run in dns_maintenance.
 //
@@ -30,6 +31,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
 )
@@ -317,9 +319,25 @@ func reclaimDnsLabelInTx(ctx context.Context, tx server.PgTx, root string, label
 		DnsLabelStateLive,
 		server.NowUtc(),
 	))
-	// the zone with its name, whose write moves the label map's cursor for the network's names
+	// the zone with its name, whose first write moves the label map's cursor for the network's names
 	if _, err := EnsureNetworkZoneInTx(ctx, tx, networkId, root, nil); err != nil && !errors.Is(err, ErrDnsZoneSuspended) {
 		return nil, err
+	}
+	if kind == DnsLabelKindAlias {
+		// a zone that stood already takes no write above: the alias's own row, as a claim writes it
+		// (claimDnsAliasInTx), takes the serial that brings the name into the label map, by which tlsedge and
+		// mxedge route it. A suspended zone takes none, and its Restore moves the map for all the network's names
+		result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
+			Root:      root,
+			NetworkId: networkId,
+			Upserts:   []dnsservice.DnsRecordSet{dnsAliasRecordSet(root, label, "")},
+		})
+		switch {
+		case err == nil:
+			touchDnsLabelMapInTx(ctx, tx, root, networkId, result.Serial)
+		case !errors.Is(err, ErrDnsZoneSuspended):
+			return nil, err
+		}
 	}
 	targetId := networkId
 	AddAdminEventInTx(ctx, tx, &AdminEvent{

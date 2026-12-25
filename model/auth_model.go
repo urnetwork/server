@@ -1521,7 +1521,7 @@ func AuthVerify(
 	if server.SidecarMg5Linked() {
 		// IsProFresh above read the network before this verification committed, and what it cached would keep the
 		// network unverified for NetworkVerifiedSettings.CacheTtl
-		UpdateNetworkVerified(clientSession.Ctx, networkId)
+		refreshCommittedNetworkVerified(clientSession.Ctx, networkId)
 	}
 
 	clientSession.WithByJwt(signedCredential).ObserveAuthenticatedUse()

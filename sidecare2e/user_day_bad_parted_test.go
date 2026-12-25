@@ -99,15 +99,19 @@ func loseUserDay4Device(ctx context.Context, t testing.TB, churn *churnLoadCase,
 	t.Helper()
 	lost, path, repoId := loser.device, churn.evsPath(loser.device), churn.team.evs.repoId
 	lostId := lost.device.Sidecar().Identity()
-	lost.stateLock.Lock()
-	lost.departed = true
-	lost.stateLock.Unlock()
+	func() {
+		lost.stateLock.Lock()
+		defer lost.stateLock.Unlock()
+		lost.departed = true
+	}()
 	if _, err := team.RevokeDevice(ctx, owner, lost.device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
 		t.Fatalf("the owner revokes %s's lost device: %v", loser.member.Name, err)
 	}
-	churn.team.stateLock.Lock()
-	churn.team.revoked = append(churn.team.revoked, lost)
-	churn.team.stateLock.Unlock()
+	func() {
+		churn.team.stateLock.Lock()
+		defer churn.team.stateLock.Unlock()
+		churn.team.revoked = append(churn.team.revoked, lost)
+	}()
 	if state := owner.Follower().VerifiedState(); state.Member(loser.member.MemberId) == nil || state.SidecarRow(lostId.SidecarId).GetRevokedAt() == 0 {
 		t.Fatalf("%s's lost device took the person with it, or stayed", loser.member.Name)
 	}
@@ -127,10 +131,12 @@ func loseUserDay4Device(ctx context.Context, t testing.TB, churn *churnLoadCase,
 		t.Fatalf("%s's new device did not receive the shared files' key: %v", loser.member.Name, err)
 	}
 	fresh := &churnLoadDevice{device: devices[0], member: loser.member, network: churn.team, restartable: true}
-	churn.team.stateLock.Lock()
-	churn.team.devices = append(churn.team.devices, fresh)
-	churn.team.enrolled = append(churn.team.enrolled, fresh)
-	churn.team.stateLock.Unlock()
+	func() {
+		churn.team.stateLock.Lock()
+		defer churn.team.stateLock.Unlock()
+		churn.team.devices = append(churn.team.devices, fresh)
+		churn.team.enrolled = append(churn.team.enrolled, fresh)
+	}()
 	fresh.watch()
 	index := slices.IndexFunc(baseline, func(commit *evsConcurrencyCommit) bool { return commit.path == path })
 	evs, err := fresh.device.EvsClient()
@@ -153,6 +159,7 @@ type userDay4Room struct {
 	repoId  sidecar.Id
 }
 
+// Admits an enclave of sponsor's and waits until it holds the shared files' key.
 func openUserDay4Room(ctx context.Context, t testing.TB, churn *churnLoadCase, team *WorldTeam, sponsor *userDay4Person) *userDay4Room {
 	t.Helper()
 	// an enclave's settings live in its sponsor's vault, and its access comes with it (DESIGN-COMPUTE §11.4)

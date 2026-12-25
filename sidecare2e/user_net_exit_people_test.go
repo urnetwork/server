@@ -92,13 +92,19 @@ func (self *net7Home) awaitListing(ctx context.Context, t testing.TB, native *us
 // Dana sets her laptop's egress on its terminal and approves it on her phone, whose card says what changes.
 func (self *net7Home) setEgress(ctx context.Context, t testing.TB, spec string, reads ...string) string {
 	t.Helper()
-	return self.changeEgress(ctx, t, self.dana, "dana's phone", self.laptop,
-		fmt.Sprintf("Set this device's default route to %s? [y/N] ", spec), []string{"bridge", "egress", spec}, reads)
+	return self.askEgress(ctx, t, self.dana, "dana's phone", self.laptop,
+		fmt.Sprintf("Set this device's default route to %s? [y/N] ", spec), []string{"bridge", "egress", spec}, reads).Finish()
 }
 
 // Ana, who administers the Team, sets the egress of Dana's laptop from her own server, by its name, and approves it on
 // her phone, whose card names the laptop.
 func (self *net7Home) setLaptopEgress(ctx context.Context, t testing.TB, spec string, required bool, reads ...string) string {
+	t.Helper()
+	return self.askLaptopEgress(ctx, t, spec, required, reads...).Finish()
+}
+
+// setLaptopEgress up to Ana's yes, for a caller who reads how the command ends.
+func (self *net7Home) askLaptopEgress(ctx context.Context, t testing.TB, spec string, required bool, reads ...string) *userVariantTerminal {
 	t.Helper()
 	arguments := []string{"bridge", "egress", spec, "--device=" + self.laptop.Name}
 	question := fmt.Sprintf("Set %s's default route to %s? [y/N] ", self.laptop.Name, spec)
@@ -107,12 +113,12 @@ func (self *net7Home) setLaptopEgress(ctx context.Context, t testing.TB, spec st
 		question = fmt.Sprintf("Set %s's default route to %s, and require its devices to keep default egress on? [y/N] ", self.laptop.Name, spec)
 	}
 	laptopId := self.laptop.Binding.SidecarId
-	return self.changeEgress(ctx, t, self.ana, "ana's phone", self.exit, question, arguments, append(reads, hex.EncodeToString(laptopId.Bytes())))
+	return self.askEgress(ctx, t, self.ana, "ana's phone", self.exit, question, arguments, append(reads, hex.EncodeToString(laptopId.Bytes())))
 }
 
 // person answers what native's terminal asks about the egress and approves the change on their phone.
-func (self *net7Home) changeEgress(ctx context.Context, t testing.TB, person *userNetPerson, phone string, native *userVariantNative,
-	question string, arguments []string, reads []string) string {
+func (self *net7Home) askEgress(ctx context.Context, t testing.TB, person *userNetPerson, phone string, native *userVariantNative,
+	question string, arguments []string, reads []string) *userVariantTerminal {
 	t.Helper()
 	terminal := native.Terminal(ctx, t, arguments...)
 	terminal.Await(question)
@@ -121,7 +127,7 @@ func (self *net7Home) changeEgress(ctx context.Context, t testing.TB, person *us
 	reads = append(reads, "asked by sidecar "+native.Binding.SidecarId.String())
 	person.approve(ctx, t, phone, person.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "egress_change", Reads: reads})
 	self.team.closing.Screens().Says(phone, "approval", reads...)
-	return terminal.Finish()
+	return terminal
 }
 
 // `ur tun` turning default egress off while the network requires it, which it refuses before it looks for a tun.
@@ -320,8 +326,17 @@ func runNet7Tun(t *testing.T, strict bool, steps func(ctx context.Context, t tes
 		home := newNet7Home(ctx, t, world, closing)
 		// api refuses the statement that the server on which Ana asks for it files, or its answer is lost
 		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: home.exit.Name, Service: "api", Method: http.MethodPost, PathPrefix: "/network/config/delta"})
-		words := home.setLaptopEgress(ctx, t, "exit", true, "and require its devices to keep default egress on")
-		showUserNet(closing, home.exit.Name, "the laptop's egress", words, "device     "+home.laptop.Name, "required   default egress stays on")
+		words, err := home.askLaptopEgress(ctx, t, "exit", true, "and require its devices to keep default egress on").End()
+		says := []string{"device     " + home.laptop.Name, "required   default egress stays on"}
+		if run.Chaos {
+			// the command says that its statement is signed and goes again, and the server's daemon files it by itself:
+			// nobody asks, approves or runs anything more
+			says = []string{"their post goes again"}
+		}
+		if (err != nil) != run.Chaos {
+			t.Fatalf("Ana sets the laptop's egress: %v %q\n%s", err, words, home.exit.recentLogs())
+		}
+		showUserNet(closing, home.exit.Name, "the laptop's egress", words, says...)
 		home.awaitListing(ctx, t, home.laptop, "  egress     exits")
 		disturbed()
 		steps(ctx, t, home)

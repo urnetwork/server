@@ -223,7 +223,7 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(answer), &created) != nil || !created.Ok || created.NetworkId != networkId {
 			t.Fatalf("Sam makes his network a Team in the app: %s, %v", answer, err)
 		}
-		userVariantCleanup(t, worldInstallTeamData(1<<30))
+		userVariantCleanup(t, worldInstallTeamData(1024*1024*1024))
 		if err := worldGrantTeamTier(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}

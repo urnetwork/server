@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// MAIL-2's setup of the network's store on Community, between the phone's app and a stock ur on the laptop.
+
 package sidecare2e
 
 import (

@@ -93,12 +93,14 @@ func (self *userTeeHeardRoute) Session(ctx context.Context, args *sidecar.Servic
 	return &userTeeHeardSession{userTeeVendorRoute: self.userTeeVendorRoute, route: self}, nil
 }
 
+// Whether the route has reached host.
 func (self *userTeeHeardRoute) heard(host string) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Contains(self.hosts, host)
 }
 
+// One connection of that route, which adds each host it looks up to the route's.
 type userTeeHeardSession struct {
 	userTeeVendorRoute
 	route *userTeeHeardRoute

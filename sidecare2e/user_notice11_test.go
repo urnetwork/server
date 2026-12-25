@@ -171,10 +171,12 @@ func (self *notice11Viewer) tap(t testing.TB, message *notice11Message, part str
 	return nil
 }
 
+// Copies the question's address to the clipboard.
 func (self *notice11Viewer) copy(question *notice11Question) {
 	self.clipboard = question.Address
 }
 
+// Opens the question's address in the viewer's browser.
 func (self *notice11Viewer) openLink(ctx context.Context, question *notice11Question) error {
 	return self.web.browse(ctx, question.Address)
 }

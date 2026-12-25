@@ -24,6 +24,7 @@ type due21Host struct{}
 
 func (due21Host) WatchPressure(func()) func() { return func() {} }
 
+// An idle machine with build1's cores.
 func (due21Host) Measure(ctx context.Context, sample *sidecar.HarnessHostSample) error {
 	if err := (dueIdleHost{}).Measure(ctx, sample); err != nil {
 		return err

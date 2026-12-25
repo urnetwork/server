@@ -43,6 +43,7 @@ type userRedactLog struct {
 	last      string
 }
 
+// Prints each new line about redaction for the case to read.
 func (self *userRedactLog) Infof(format string, args ...any) {
 	self.Logger.Infof(format, args...)
 	if !strings.HasPrefix(format, "[redaction]") {
@@ -65,8 +66,10 @@ func (self *userRedactLog) V(level int32) sidecar.Verbose {
 	return self.Logger.V(level)
 }
 
+// The level the pass gives its reason at, which is on whatever the log is set to.
 type userRedactVerbose struct{ sidecar.Verbose }
 
+// Every level is logged.
 func (self userRedactVerbose) Enabled() bool { return true }
 
 // Has a device look at the vault again within seconds where no push woke it, in place of the product's minutes.
@@ -115,6 +118,7 @@ func userRedactAsked(t testing.TB, app *sdk.Sidecar) *sidecar.RedactionEntry {
 	return userRedactEntry(listed, open[0].EntryIds[0])
 }
 
+// The entry of that id, nil without one.
 func userRedactEntry(listed *sidecar.RedactionListView, entryId string) *sidecar.RedactionEntry {
 	index := slices.IndexFunc(listed.Entries, func(entry *sidecar.RedactionEntry) bool { return entry.Id == entryId })
 	if index < 0 {

@@ -29,6 +29,7 @@ type computeEnclaveDyingHold struct {
 	die context.CancelFunc
 }
 
+// Holds the enclave's money as the ledger does, and then the broker dies.
 func (self *computeEnclaveDyingHold) Hold(ctx context.Context, record *computeservice.EnclaveRecord) error {
 	defer self.die()
 	return self.EnclaveFirstHold.Hold(ctx, record)
@@ -151,8 +152,8 @@ func TestComputeEnclaveStateTimeouts(t *testing.T) {
 			after  time.Duration
 			states []protocol.EnclaveState
 		}{
-			{rooms.settings.Enclave.AttestingTimeout, steps},
-			{rooms.settings.Enclave.CreatingTimeout, []protocol.EnclaveState{
+			{after: rooms.settings.Enclave.AttestingTimeout, states: steps},
+			{after: rooms.settings.Enclave.CreatingTimeout, states: []protocol.EnclaveState{
 				protocol.EnclaveState_ENCLAVE_STATE_CREATING, protocol.EnclaveState_ENCLAVE_STATE_REQUESTED,
 			}},
 		} {

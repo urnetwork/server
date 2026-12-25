@@ -96,7 +96,7 @@ func userBot11Release() *sidecar.PickerRelease {
 	for _, row := range []struct {
 		combination string
 		successPpm  int64
-	}{{userBot11Baseline, 830_000}, {userBot11Worker, 500_000}, {userBot11Auditor, 850_000}, {userBot11AuditorPair, 750_000}} {
+	}{{combination: userBot11Baseline, successPpm: 830_000}, {combination: userBot11Worker, successPpm: 500_000}, {combination: userBot11Auditor, successPpm: 850_000}, {combination: userBot11AuditorPair, successPpm: 750_000}} {
 		estimate := sidecar.PickerEstimate{SuccessPpm: row.successPpm, Counts: userBot11Counts(row.combination == userBot11AuditorPair, true)}
 		release.Projections = append(release.Projections, sidecar.PickerProjection{Task: sidecar.PickerQuickFix, Combination: row.combination, Source: "bot-11",
 			Low: estimate, Central: estimate, High: estimate})
@@ -119,7 +119,7 @@ func userBot11Results() *sidecar.PickerResults {
 	for _, row := range []struct {
 		combination, provider string
 		passCount             int
-	}{{userBot11Baseline, "frontier", 20}, {userBot11Worker, userTeeProvider, 12}, {userBot11Pair, userTeeProvider, 18}} {
+	}{{combination: userBot11Baseline, provider: "frontier", passCount: 20}, {combination: userBot11Worker, provider: userTeeProvider, passCount: 12}, {combination: userBot11Pair, provider: userTeeProvider, passCount: 18}} {
 		cell := sidecar.PickerMeasurement{Task: sidecar.PickerHardBug, Combination: row.combination, Bench: userBot11Bench, Date: "2026-12-14", Worker: userBot11Setup(row.provider)}
 		mentored := row.combination == userBot11Pair
 		if mentored {
@@ -191,6 +191,7 @@ type userBot11Args struct {
 	Close *userParDeskClose
 }
 
+// Opens Sam's desk with the release's models and one scripted model behind all of them, runs the case, and closes it.
 func withUserBot11Args(t *testing.T, which *userBot11Args, run func(ctx context.Context, t testing.TB, sam *userBot11Desk)) {
 	t.Helper()
 	args := &userParDeskArgs{Who: which.Who, Variant: which.Variant, Compute: true, Close: which.Close, Device: func(settings *sidecar.SidecarSettings) {
@@ -469,7 +470,7 @@ func (self *userBot11Desk) testPicks(ctx context.Context, t testing.TB, phone *u
 	for _, row := range []struct {
 		name, mentor string
 		task         sidecar.PickerTask
-	}{{"sam-why", userBot11Mentor, sidecar.PickerHardBug}, {"sam-quick", userBot11Auditor, sidecar.PickerQuickFix}} {
+	}{{name: "sam-why", mentor: userBot11Mentor, task: sidecar.PickerHardBug}, {name: "sam-quick", mentor: userBot11Auditor, task: sidecar.PickerQuickFix}} {
 		id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":"","task":%q}`, row.name, row.task))
 		if err != nil {
 			t.Fatalf("open %s on the phone: %v", row.name, err)

@@ -77,12 +77,21 @@ func TestE2eUserTier16(t *testing.T) {
 		computeledger.RegisterComputeSpendableService("tier-16", computeLedgerStripeBuyer{networkId: networkId})
 		controller.InstallComputeAutoRenew()
 		world.publishCatalog(ctx, 1)
-		world.dropFixturePlan(ctx, dana.NetworkId)
-		laptop := world.openLaptop(ctx, dana.Owner())
+		// The phone joins under the fixture's plan, as Dana's other devices did: the network's store is api's hosted one,
+		// and a phone that hears of no plan first takes the store for one at home, which nothing in this world serves.
 		phone := openUserSdkPhone(ctx, t, world.space, dana.NetworkId, dana.OwnerUserId)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, dana.Owner(), phone.app)
+		awaitPassiveVaultT3(t, ctx, "api's word to the phone on where the network's store is", func(context.Context) (bool, error) {
+			_, known := phone.app.Core().StorageLimits()
+			return known, nil
+		})
+		if mode := phone.app.Core().StorageMode(); mode != sidecar.StorageModeHosted {
+			t.Fatalf("the phone joined a network whose store it takes for %q", mode)
+		}
 		world.awaitApiProjection(ctx, dana.Owner())
+		world.dropFixturePlan(ctx, dana.NetworkId)
+		laptop := world.openLaptop(ctx, dana.Owner())
 		web := tierWebBearer(dana.NetworkId, dana.OwnerUserId, dana.Name)
 
 		// She takes Compute Mini in the desktop app and pays on the processor's page.

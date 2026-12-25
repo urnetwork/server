@@ -140,6 +140,7 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, closing *caseClos
 	}
 }
 
+// Holds the network's tier as the database has it.
 func (self *userTierPlanHarness) checkTier(ctx context.Context, t testing.TB, want model.NetworkTier) {
 	t.Helper()
 	if tier := model.NetworkTierOfFresh(ctx, self.Network.NetworkId); tier != want {
@@ -211,6 +212,7 @@ func buyUserTierPlanPro(ctx context.Context, t testing.TB, network *userVariantW
 	}
 }
 
+// See the file's comment.
 func runUserTier22Harness(t testing.TB, closing *caseClose, executable, git string, run *userTierStorageQualification) {
 	t.Helper()
 	privacy := newUserVariantPrivacy(t)

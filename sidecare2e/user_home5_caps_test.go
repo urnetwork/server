@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-5 (INTEGRATION.md): a store at its cap, a phone's full cache and a full disk, and what the person is told of
+// each.
+
 package sidecare2e
 
 import (
@@ -34,11 +37,11 @@ const (
 	// past the 30 seconds between a device's dials of a holder that was away, and the dial after them
 	userHome5RedialLimit = 90 * time.Second
 	// the reserve a store keeps free on its disk (D-EVS-75)
-	userHome5ReserveByteCount = 1 << 30
+	userHome5ReserveByteCount = 1024 * 1024 * 1024
 	// how far under the reserve the full disk goes
-	userHome5PastReserveByteCount = 48 << 20
+	userHome5PastReserveByteCount = 48 * 1024 * 1024
 	// a test disk is smaller than this: a larger one is a person's, which the case must not fill
-	userHome5DiskMaxByteCount = 4 << 30
+	userHome5DiskMaxByteCount = 4 * 1024 * 1024 * 1024
 	// the writes a full store refused, as the close reads them
 	userHome5RefusedEffect = "write to a full store"
 )
@@ -156,7 +159,7 @@ func (self *userHome5Journey) awaitReached(ctx context.Context, t testing.TB, wh
 	})
 }
 
-// Bytes no other content of the case holds.
+// Bytes no other content of the case holds, made from the name and the run's seed, so that a run can be made again.
 func userHome5Content(seed uint64, name string) []byte {
 	content := make([]byte, userHome5FileByteCount)
 	random := rand.NewChaCha8([32]byte([]byte(name + strings.Repeat(" ", 32))[:32]))
@@ -312,6 +315,7 @@ func capUserHome5Nas(ctx context.Context, t testing.TB, nas *userVariantNative, 
 	}
 }
 
+// HOME-5 with the store on Sam's NAS, whose cap and disk both fill.
 func runUserHome5Store(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "HOME-5", nil)
@@ -338,7 +342,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		nas, laptop, app := world.Nas, world.Laptop, world.Phone.app
 		world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas")
 		journey := newUserHome5Journey(world, run, closing)
-		if status := journey.status(ctx, t); status.CacheCapByteCount != 2<<30 || status.CapByteCount != 0 || status.Full {
+		if status := journey.status(ctx, t); status.CacheCapByteCount != 2*1024*1024*1024 || status.CapByteCount != 0 || status.Full {
 			t.Fatalf("a new phone shows %+v, not a 2 GiB cache of a store with no cap", status)
 		}
 		photos := journey.makeRepo(ctx, t, privacy.Capture.CanaryText("photos repo name"))
@@ -531,7 +535,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		store.delivered(ctx, t)
 		journey.awaitFull(ctx, t, false, "nas")
 		userVariantResult(ctx, t, "the phone's default cache", func(callback sdk.SidecarResultCallback) { app.Storage().SetCacheCap(-1, callback) })
-		if status := journey.status(ctx, t); status.CacheCapByteCount != 2<<30 || status.CapByteCount != 0 {
+		if status := journey.status(ctx, t); status.CacheCapByteCount != 2*1024*1024*1024 || status.CapByteCount != 0 {
 			t.Fatalf("with both caps lifted the phone shows %+v", status)
 		}
 		journey.saved(ctx, t, photos, "after.bin")
@@ -614,6 +618,7 @@ func requireUserHome5Local(ctx context.Context, t testing.TB, world *userVariant
 	}
 }
 
+// HOME-5 with the store on the phone itself.
 func runUserHome5Island(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "HOME-5", nil)

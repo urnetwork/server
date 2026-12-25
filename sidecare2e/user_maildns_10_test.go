@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-10: the platform's database comes back older than the selectors a laptop posted.
+
 package sidecare2e
 
 import (
@@ -332,6 +334,7 @@ type maildns10RestoreStore struct {
 	listed func()
 }
 
+// Tells the case once a list was made.
 func (self *maildns10RestoreStore) ListRestoreChanges(ctx context.Context, root string, incidentId sidecar.Id, keys []dnsservice.DnsRecordKey) (*dnsservice.DnsRestoreListing, error) {
 	listing, err := self.RestoreStore.ListRestoreChanges(ctx, root, incidentId, keys)
 	if err == nil && self.listed != nil {
@@ -420,6 +423,7 @@ type maildns10Calls struct {
 	taken []int
 }
 
+// Notes each call of the laptop's for its session, its binding and its keys, with how api answered it.
 func (self *maildns10Calls) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	response, err := serve()
 	switch request.URL.Path {

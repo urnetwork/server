@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-8 (INTEGRATION.md): permissions answered from the phone, sends that only their person approves, and how an
+// idle session hears of its next task.
+
 package sidecare2e
 
 import (
@@ -311,6 +314,7 @@ type userAttach8Plan struct {
 
 var _ sidecar.GooglePlanLink = (*userAttach8Plan)(nil)
 
+// Notes a call to the managed plan, which the case makes no use of.
 func (self *userAttach8Plan) called(name string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -53,6 +53,7 @@ type tierStoresPlan struct {
 	prices map[string]int64
 }
 
+// What each plan costs in the stores.
 func tierStoresPlans() []tierStoresPlan {
 	return []tierStoresPlan{
 		{tier: "mini", name: "Compute Mini", productId: "compute.mini.monthly", cents: 1499, credits: 5,
@@ -210,6 +211,7 @@ func (self *tierStoresApp) report(ctx context.Context, market string, proof any)
 	return tierDeskDecode[tierStoresReport](t, "the purchase's report", word, nil), nil
 }
 
+// Reports a purchase as the app does once Apple has answered.
 func (self *tierStoresApp) reportApple(ctx context.Context, transaction *computetest.FakeAppleTransaction) (*tierStoresReport, error) {
 	signed, err := self.stores.markets.AppStore.SignedTransaction(transaction.TransactionId)
 	if err != nil {
@@ -218,6 +220,7 @@ func (self *tierStoresApp) reportApple(ctx context.Context, transaction *compute
 	return self.report(ctx, "app_store", &controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
 }
 
+// Reports a purchase as the app does once Google has answered.
 func (self *tierStoresApp) reportPlay(ctx context.Context, productId string, purchaseToken string) (*tierStoresReport, error) {
 	return self.report(ctx, "google_play", &controller.VerifyPlayPurchaseArgs{
 		PackageName: self.stores.settings.Play.PackageName, ProductId: productId, PurchaseToken: purchaseToken,
@@ -289,6 +292,7 @@ type tierStripePlan struct {
 	} `json:"items"`
 }
 
+// The subscription as Stripe has it.
 func (self *tierDesk) stripePlan(subscriptionId string) *tierStripePlan {
 	t := self.t
 	t.Helper()
@@ -343,6 +347,7 @@ func tierStoresSheet() []*sidecar.ComputePlan {
 	return append(sheet, &sidecar.ComputePlan{Plan: "team", Name: "Team", MonthNanoUsd: 10 * computeLedgerCredit, YearNanoUsd: 80 * computeLedgerCredit})
 }
 
+// Holds the plans to the sheet the stores sell by.
 func requireTierStoresSheet(t testing.TB, label string, plans []*sidecar.ComputePlan) {
 	t.Helper()
 	if want := tierStoresSheet(); !reflect.DeepEqual(plans, want) {

@@ -138,6 +138,7 @@ func (self *userWeb2World) open(ctx context.Context, t testing.TB, host, audienc
 	return self.publishAt(ctx, t, service, address, host, audience, flags...)
 }
 
+// Publishes what listens at address as host from the laptop, and tells service whom it may trust for its visitors.
 func (self *userWeb2World) publishAt(ctx context.Context, t testing.TB, service *mergeTlsService, address, host, audience string, flags ...string) *userWeb2Site {
 	t.Helper()
 	_, target, err := net.SplitHostPort(address)
@@ -312,6 +313,7 @@ type userWeb2Visitor struct {
 	account *mergeTlsVisitor
 }
 
+// A visitor's browser, with the account they sign in by.
 func (self *userWeb2World) visitor(t testing.TB, name string, account *mergeTlsVisitor, address string) *userWeb2Visitor {
 	t.Helper()
 	return &userWeb2Visitor{userWeb1Browser: self.browserAt(t, name, netip.MustParseAddr(address)), world: self, account: account}
@@ -425,6 +427,7 @@ func (self *userWeb2Page) byteCount() int64 {
 	return int64(len(up) + len(down))
 }
 
+// Opens the site over a connection that stays the page's own.
 func (self *userWeb2Visitor) page(ctx context.Context, t testing.TB, site *userWeb2Site) *userWeb2Page {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, self.world.settings.VisitTimeout)
@@ -651,6 +654,7 @@ type userWeb2Account struct {
 	apps *sdk.SidecarConnectedApps
 }
 
+// The visitor's account in an app, on a phone of its own where the variant is hosted.
 func (self *userWeb2World) openAccount(ctx context.Context, t testing.TB, visitor *mergeTlsVisitor) *userWeb2Account {
 	t.Helper()
 	phone := self.Phone
@@ -663,6 +667,7 @@ func (self *userWeb2World) openAccount(ctx context.Context, t testing.TB, visito
 	return &userWeb2Account{apps: apps}
 }
 
+// Waits until the visitor's app shows the site at origin as done asks, and answers it.
 func (self *userWeb2Account) site(ctx context.Context, t testing.TB, origin, when string, done func(site *merge12Site) bool) *merge12Site {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

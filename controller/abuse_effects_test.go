@@ -14,6 +14,8 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -542,6 +544,273 @@ func TestAbuseEffectLiftKeepsWhatAnotherActionHolds(t *testing.T) {
 	}
 }
 
+// A kill that ends by itself does not end one that holds until its review: the kill switch and the zone keep one end a
+// host, so the longer one is written, whichever action came last.
+func TestAbuseEffectATimedKillKeepsTheLongerEnd(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name  string
+		kind  model.AbuseActionKind
+		other time.Duration
+		// zero for no end
+		want time.Duration
+	}{
+		{name: "one with no end", kind: model.AbuseActionKindHostKill},
+		{name: "one that ends later", kind: model.AbuseActionKindHostKill, other: 72 * time.Hour, want: 72 * time.Hour},
+		{name: "one that ends sooner", kind: model.AbuseActionKindHostKill, other: time.Hour, want: 24 * time.Hour},
+		{name: "a suspension with no end", kind: model.AbuseActionKindLabelKill},
+	} {
+		owners := newTestAbuseOwners()
+		effects := NewAbuseEffects(owners.deps(), nil)
+		standing := owners.action(c.kind, "shop")
+		host := "shop"
+		if c.kind == model.AbuseActionKindLabelKill {
+			host = sidecar.TlsKillAllHosts
+		}
+		if 0 < c.other {
+			untilTime := owners.now.Add(c.other)
+			standing.UntilTime = &untilTime
+		}
+		timed := owners.action(c.kind, "shop")
+		untilTime := owners.now.Add(24 * time.Hour)
+		timed.UntilTime = &untilTime
+		owners.standing = []*model.AbuseAction{standing, timed}
+		for _, action := range []*model.AbuseAction{standing, timed} {
+			if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: action}); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+		}
+		want := time.Time{}
+		if 0 < c.want {
+			want = owners.now.Add(c.want)
+		}
+		if !owners.tlsUntils[host].Equal(want) {
+			t.Errorf("%s: the kill ends at %s, want %s", c.name, owners.tlsUntils[host], want)
+		}
+	}
+}
+
+// A lift that cannot tell what another standing action holds returns nothing and stays owed; one whose neighbour can
+// never be placed goes on, since that one's effect never applied.
+func TestAbuseEffectLiftWaitsForAReadThatFailed(t *testing.T) {
+	ctx := context.Background()
+	owners := newTestAbuseOwners()
+	deps := owners.deps()
+	resolve := deps.ResolveLabel
+	readErr := errors.New("the label map did not answer")
+	failed := true
+	deps.ResolveLabel = func(ctx context.Context, root string, label string) (server.Id, error) {
+		if failed {
+			return server.Id{}, readErr
+		}
+		return resolve(ctx, root, label)
+	}
+	effects := NewAbuseEffects(deps, nil)
+	lifted := owners.action(model.AbuseActionKindHostKill, "shop")
+	standing := owners.action(model.AbuseActionKindHostKill, testAbuseHostName(owners, "shop"))
+	elsewhere := owners.action(model.AbuseActionKindHostKill, "shop.customer.example")
+	if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: lifted}); err != nil {
+		t.Fatal(err)
+	}
+	owners.standing = []*model.AbuseAction{elsewhere, standing}
+	owners.takeOps()
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(lifted, model.AbuseReviewStateLifted)); !errors.Is(err, readErr) {
+		t.Fatalf("a lift beside an action it could not read answered %v", err)
+	}
+	if ops := owners.takeOps(); len(ops) != 0 {
+		t.Fatalf("the lift that failed called %v", ops)
+	}
+	failed = false
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(lifted, model.AbuseReviewStateLifted)); err != nil {
+		t.Fatal(err)
+	}
+	if _, killed := owners.tlsKills["shop"]; !killed || !owners.dnsHosts["shop"] {
+		t.Fatalf("the lift freed a host another action holds: %s", owners.held())
+	}
+}
+
+// An action taken while a lift of the same host runs keeps its host: the lift read the network's actions before this one
+// was recorded, and returned the host after this one had killed it.
+func TestAbuseEffectLiftKeepsAnActionTakenMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	owners := newTestAbuseOwners()
+	effects := NewAbuseEffects(owners.deps(), nil)
+	first := owners.action(model.AbuseActionKindHostKill, "shop")
+	second := owners.action(model.AbuseActionKindHostKill, testAbuseHostName(owners, "shop"))
+	if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: first}); err != nil {
+		t.Fatal(err)
+	}
+	taken := false
+	owners.step = func(step string, detail string) {
+		if step != AbuseEffectStepTls || taken {
+			return
+		}
+		// after the lift read what stands and before it returns the kill
+		taken = true
+		owners.stateLock.Lock()
+		owners.standing = []*model.AbuseAction{second}
+		owners.stateLock.Unlock()
+		if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: second}); err != nil {
+			t.Errorf("the second kill: %v", err)
+		}
+	}
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(first, model.AbuseReviewStateLiftedWrong)); err != nil || !taken {
+		t.Fatalf("the lift: taken %t, %v", taken, err)
+	}
+	if owners.tlsKills["shop"] != "abuse:"+second.CaseId.String() || !owners.dnsHosts["shop"] {
+		t.Fatalf("the action taken meanwhile holds nothing: %s", owners.held())
+	}
+}
+
+// An action that a lift applies again, and that was itself lifted just before that, withholds nothing after: its own lift
+// had already returned the host, and no other lift would come.
+func TestAbuseEffectLiftReturnsAnActionLiftedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	owners := newTestAbuseOwners()
+	deps := owners.deps()
+	first := owners.action(model.AbuseActionKindHostKill, "shop")
+	second := owners.action(model.AbuseActionKindHostKill, "shop")
+	var effects AbuseEffects
+	taken, lifted := false, false
+	standingActions := deps.StandingActions
+	deps.StandingActions = func(ctx context.Context, networkId server.Id, now time.Time) []*model.AbuseAction {
+		standing := standingActions(ctx, networkId, now)
+		if taken && !lifted {
+			// after the first lift read that the second kill stands, and before it applies that one again
+			lifted = true
+			owners.stateLock.Lock()
+			owners.standing = nil
+			owners.stateLock.Unlock()
+			if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(second, model.AbuseReviewStateLiftedWrong)); err != nil {
+				t.Errorf("the second kill's lift: %v", err)
+			}
+		}
+		return standing
+	}
+	effects = NewAbuseEffects(deps, nil)
+	if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: first}); err != nil {
+		t.Fatal(err)
+	}
+	owners.step = func(step string, detail string) {
+		if step != AbuseEffectStepTls || taken {
+			return
+		}
+		// after the lift read what stands and before it returns the kill
+		taken = true
+		owners.stateLock.Lock()
+		owners.standing = []*model.AbuseAction{second}
+		owners.stateLock.Unlock()
+		if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: second}); err != nil {
+			t.Errorf("the second kill: %v", err)
+		}
+	}
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(first, model.AbuseReviewStateLiftedWrong)); err != nil || !lifted {
+		t.Fatalf("the first kill's lift: the second lifted %t, %v", lifted, err)
+	}
+	if len(owners.tlsKills) != 0 || len(owners.dnsHosts) != 0 {
+		t.Fatalf("with both kills lifted the owners hold %s", owners.held())
+	}
+}
+
+// A suspension's lift that names another one in the network's row, just as that one is lifted, leaves the network free.
+func TestAbuseEffectSuspensionLiftedAsAnotherNamesItEnds(t *testing.T) {
+	ctx := context.Background()
+	owners := newTestAbuseOwners()
+	deps := owners.deps()
+	first := owners.action(model.AbuseActionKindNetworkSuspend, owners.networkId.String())
+	second := owners.action(model.AbuseActionKindNetworkSuspend, owners.networkId.String())
+	var effects AbuseEffects
+	armed := false
+	standingActions := deps.StandingActions
+	deps.StandingActions = func(ctx context.Context, networkId server.Id, now time.Time) []*model.AbuseAction {
+		standing := standingActions(ctx, networkId, now)
+		if armed {
+			// after the first lift read that the second suspension stands
+			armed = false
+			owners.stateLock.Lock()
+			owners.standing = nil
+			owners.stateLock.Unlock()
+			if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(second, model.AbuseReviewStateLiftedWrong)); err != nil {
+				t.Errorf("the second suspension's lift: %v", err)
+			}
+		}
+		return standing
+	}
+	effects = NewAbuseEffects(deps, nil)
+	for _, action := range []*model.AbuseAction{first, second} {
+		if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owners.standing = []*model.AbuseAction{second}
+	armed = true
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(first, model.AbuseReviewStateLiftedWrong)); err != nil || armed {
+		t.Fatalf("the first suspension's lift: %v", err)
+	}
+	if owners.state == "suspended" || len(owners.tlsKills) != 0 || owners.zoneSuspended {
+		t.Fatalf("with both suspensions lifted the owners hold %s", owners.held())
+	}
+}
+
+// The queues of a network that a suspension holds are not released on topic mail: not by the lift of an earlier
+// suspension that ran as the new one was taken, and not by a mail halt's.
+func TestAbuseEffectLiftReleasesNoQueueOfASuspendedNetwork(t *testing.T) {
+	ctx := context.Background()
+	owners := newTestAbuseOwners()
+	deps := owners.deps()
+	kinds := []protocol.SmtpStatusKind{}
+	deps.SmtpStatusHint = func(ctx context.Context, networkId server.Id, kind protocol.SmtpStatusKind, retryAfter time.Duration, since time.Time, now time.Time) error {
+		kinds = append(kinds, kind)
+		return nil
+	}
+	deps.EnsureSmtpHalt = func(ctx context.Context, halt *smtpedgeservice.SmtpHalt, now time.Time) (bool, error) {
+		return false, nil
+	}
+	deps.DeleteSmtpHalt = func(ctx context.Context, haltId server.Id) error { return nil }
+	effects := NewAbuseEffects(deps, nil)
+	first := owners.action(model.AbuseActionKindNetworkSuspend, owners.networkId.String())
+	second := owners.action(model.AbuseActionKindNetworkSuspend, owners.networkId.String())
+	if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: first}); err != nil {
+		t.Fatal(err)
+	}
+	taken := false
+	owners.step = func(step string, detail string) {
+		if step != AbuseEffectStepTls || taken {
+			return
+		}
+		// after the lift read what stands and before it returns the kill
+		taken = true
+		owners.stateLock.Lock()
+		owners.standing = []*model.AbuseAction{second}
+		owners.stateLock.Unlock()
+		if err := effects.ApplyAbuseEffect(ctx, &AbuseEffect{Action: second}); err != nil {
+			t.Errorf("the second suspension: %v", err)
+		}
+	}
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(first, model.AbuseReviewStateLifted)); err != nil || !taken {
+		t.Fatalf("the lift: taken %t, %v", taken, err)
+	}
+	if owners.state != "suspended" || !owners.zoneSuspended {
+		t.Fatalf("the suspension taken meanwhile holds %s", owners.held())
+	}
+	halt := owners.action(model.AbuseActionKindMailHalt, owners.label+"."+testAbuseEffectRoot)
+	untilTime := owners.now.Add(12 * time.Hour)
+	halt.UntilTime = &untilTime
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(halt, model.AbuseReviewStateLiftedWrong)); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(kinds, protocol.SmtpStatusKind_SMTP_STATUS_CLEAR) {
+		t.Fatalf("a suspended network's queues were released: %v", kinds)
+	}
+	owners.standing = nil
+	if err := effects.ApplyAbuseEffect(ctx, testAbuseLiftEffect(second, model.AbuseReviewStateLifted)); err != nil {
+		t.Fatal(err)
+	}
+	if kinds[len(kinds)-1] != protocol.SmtpStatusKind_SMTP_STATUS_CLEAR {
+		t.Fatalf("the last suspension's lift released nothing: %v", kinds)
+	}
+}
+
 // n subject ids in id order.
 func testAbuseSubjectIds(n int) []server.Id {
 	subjectIds := []server.Id{}
@@ -1062,6 +1331,72 @@ func TestAbuseEffectsOnTheRealModels(t *testing.T) {
 	})
 }
 
+// A kill of a host reported under the network's alias is lifted after the alias was released and has retired for good,
+// and until then another kill's lift frees nothing of it.
+func TestAbuseEffectsLiftAKillUnderATombstonedAlias(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+
+		id := server.NewId().String()
+		rootName := fmt.Sprintf("t%s.example", strings.ReplaceAll(id[len(id)-12:], "-", ""))
+		root := rootName + "."
+		if err := model.EnsureDnsRoot(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		if _, err := model.EnsureNetworkLabel(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		alias := "past-" + id[len(id)-6:]
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO dns_label (root, label, network_id, kind, state, state_time) VALUES ($1, $2, $3, $4, $5, now())`,
+				root, alias, networkId, model.DnsLabelKindAlias, model.DnsLabelStateLive,
+			))
+		})
+		deps := DefaultAbuseEffectsDeps()
+		deps.RootNames = func() []string { return []string{rootName} }
+		defer SetAbuseEffects(NewAbuseEffects(deps, nil))()
+
+		take := func(target string) *model.AbuseActionArgs {
+			t.Helper()
+			args := &model.AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: model.AbuseActionKindHostKill, Target: target}
+			if result, err := ApplyAbuseAction(ctx, args); err != nil || !result.Applied {
+				t.Fatalf("the kill: %+v, %v", result, err)
+			}
+			return args
+		}
+		lift := func(args *model.AbuseActionArgs) *AbuseActionResult {
+			t.Helper()
+			result, err := LiftAbuseAction(ctx, &model.AbuseLiftArgs{
+				ActionId: server.NewId(), CaseId: caseId, LiftedActionId: args.ActionId, ReviewState: model.AbuseReviewStateLiftedWrong,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		aliasKill := take("shop." + alias + "." + rootName)
+		otherKill := take("shop")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE dns_label SET state = $3 WHERE root = $1 AND label = $2`,
+				root, alias, model.DnsLabelStateTombstoned,
+			))
+		})
+		if result := lift(otherKill); !result.Applied || len(testAbuseTlsKills(t, ctx, networkId)) != 1 {
+			t.Fatalf("the other kill's lift: %+v, and the kills are %v", result, testAbuseTlsKills(t, ctx, networkId))
+		}
+		if result := lift(aliasKill); !result.Applied || len(testAbuseTlsKills(t, ctx, networkId)) != 0 {
+			t.Fatalf("the lift under the alias: %+v, and the kills are %v", result, testAbuseTlsKills(t, ctx, networkId))
+		}
+	})
+}
+
 // A lift of a revocation tells the reviewer that the revocation stands.
 func TestLiftAbuseActionSaysARevocationStands(t *testing.T) {
 	requireAbuseTables(t)
@@ -1088,6 +1423,40 @@ func TestLiftAbuseActionSaysARevocationStands(t *testing.T) {
 		})
 		if err != nil || lift.RevocationStands {
 			t.Fatalf("a kill's lift: %+v, %v", lift, err)
+		}
+	})
+}
+
+// A revocation still owed when it is lifted never runs, so the reviewer is not told that it stands, nor once the pass has
+// marked it.
+func TestLiftOfAnOwedRevocationLeavesNoneStanding(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		effects, _ := newTestAbuseDeps(t)
+		effects.err = errors.New("synthetic effect failure")
+		_, _, caseId := newTestAbuseCase(t, ctx, false)
+		revoke := &model.AbuseActionArgs{ActionId: server.NewId(), CaseId: caseId, Kind: model.AbuseActionKindCertRevoke, Target: "shop.root.example"}
+		if result, err := ApplyAbuseAction(ctx, revoke); err != nil || result.Applied {
+			t.Fatalf("the revocation: %+v, %v", result, err)
+		}
+		effects.err = nil
+		args := &model.AbuseLiftArgs{
+			ActionId: server.NewId(), CaseId: caseId, LiftedActionId: revoke.ActionId, ReviewState: model.AbuseReviewStateLiftedWrong,
+		}
+		if lift, err := LiftAbuseAction(ctx, args); err != nil || lift.RevocationStands {
+			t.Fatalf("the lift: %+v, %v", lift, err)
+		}
+		if pass := testRunAbuseActionPass(ctx); pass.OwedCount != 0 || model.GetAbuseAction(ctx, revoke.ActionId).AppliedTime == nil {
+			t.Fatalf("the pass: %+v", pass)
+		}
+		if lift, err := LiftAbuseAction(ctx, args); err != nil || lift.Inserted || lift.RevocationStands {
+			t.Fatalf("the lift sent again: %+v, %v", lift, err)
+		}
+		for _, effect := range effects.effects {
+			if effect.Action.Kind == model.AbuseActionKindCertRevoke {
+				t.Fatal("the lifted revocation ran")
+			}
 		}
 	})
 }

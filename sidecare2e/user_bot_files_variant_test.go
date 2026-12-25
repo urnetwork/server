@@ -237,8 +237,9 @@ func (self *userBot1VariantJourney) checkpoint(ctx context.Context, t testing.TB
 			if shown, err := self.laptop.try(ctx, "ls-remote", "origin", "refs/heads/main"); err == nil && strings.TrimSpace(shown) != held+"\trefs/heads/main" {
 				return false, fmt.Errorf("with the NAS off git on the laptop is served main at %q, which held %s", shown, held)
 			}
+			// what the laptop itself wrote meanwhile may follow on that line, as waiting for the NAS
 			words, err := self.world.Laptop.run(ctx, "status")
-			return err == nil && strings.HasSuffix(userBot1StorageLine(words), ", offline"), nil
+			return err == nil && strings.Contains(userBot1StorageLine(words), ", offline"), nil
 		})
 		self.laptop.run(ctx, t, "pull", "--quiet", "--ff-only", "origin", "main")
 		if head := self.laptop.head(ctx, t); head != held {

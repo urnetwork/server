@@ -41,6 +41,7 @@ type userTeepCodenames struct {
 	list     *sidecar.ComputePolicyProductionDenyList
 }
 
+// The names no public text may hold, and the list the policy keeps of them.
 func newUserTeepCodenames(t testing.TB) *userTeepCodenames {
 	t.Helper()
 	self := &userTeepCodenames{t: t, registry: []string{userTeepCodename, userTeepStagingSlug}}
@@ -336,9 +337,13 @@ func (self *userTeePerson) awaitCatalog(ctx context.Context) {
 	self.world.t.Helper()
 	// the first of them may have left before the change
 	read := func() int64 { return self.world.ingress.count("GET", "/v1/catalog") }
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
 	for before := read(); read() < before+int64(1+len(self.network.Clients)); {
 		self.urListing(ctx)
-		if ctx.Err() != nil {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
 			self.world.t.Fatalf("her device never read the catalog again: %v", ctx.Err())
 		}
 	}

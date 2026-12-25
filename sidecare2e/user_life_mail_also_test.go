@@ -55,6 +55,7 @@ func life2AdjustWorld(settings *mailReportSealSettings) func(*WorldSettings) {
 	}
 }
 
+// The mail world of LIFE-2's reports, with its networks set up. The test's end closes it.
 func newLife2ReportWorld(t testing.TB, configure ...func(*WorldSettings)) *life2ReportWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
@@ -225,17 +226,18 @@ func TestE2eUserLife2ForgedReport(t *testing.T) {
 
 // The sends an app heard about, each time it heard.
 type life2SendEvents struct {
-	lock    sync.Mutex
-	sendIds []string
-	changed chan struct{}
+	stateLock sync.Mutex
+	sendIds   []string
+	changed   chan struct{}
 }
 
+// Keeps the id of each send, and wakes who waits for one.
 func (self *life2SendEvents) add(event *sdk.SidecarEvent) {
 	if event.Kind != string(sidecar.SidecarEventMailSend) || event.SendId == nil {
 		return
 	}
-	self.lock.Lock()
-	defer self.lock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	self.sendIds = append(self.sendIds, event.SendId.String())
 	close(self.changed)
 	self.changed = make(chan struct{})
@@ -248,8 +250,8 @@ func (self *life2SendEvents) await(ctx context.Context, t testing.TB, sendId sid
 	defer cancel()
 	for {
 		heard, changed := func() (bool, chan struct{}) {
-			self.lock.Lock()
-			defer self.lock.Unlock()
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
 			return slices.Contains(self.sendIds, sendId.String()), self.changed
 		}()
 		if heard {
@@ -394,7 +396,7 @@ func TestE2eUserLife2BurnerReported(t *testing.T) {
 
 		mail.deliver(t, route, life2Feedback(ctx, t, world, reply, smtpedgeservice.SmtpComplaintTypeNotSpam, true), smtpedgeservice.SmtpReportOutcomeComplaint)
 		var appeal handlers.SmtpAppealResult
-		life2JSON(t, ctx, world, http.MethodPost, "/smtp/appeal", life2OwnerCredential(sender), http.StatusOK, &handlers.SmtpAppealArgs{HaltId: &halt.HaltId}, &appeal)
+		life2Json(t, ctx, world, http.MethodPost, "/smtp/appeal", life2OwnerCredential(sender), http.StatusOK, &handlers.SmtpAppealArgs{HaltId: &halt.HaltId}, &appeal)
 		if len(appeal.Halts) != 1 || appeal.Halts[0].HaltId != halt.HaltId || !appeal.Halts[0].Lifted {
 			t.Fatalf("the corrected report still holds the burner: %+v", appeal.Halts)
 		}

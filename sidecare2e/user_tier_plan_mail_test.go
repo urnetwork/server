@@ -68,6 +68,7 @@ type userTierPlanMail struct {
 	close func()
 }
 
+// A world with a mail edge and no network in it yet.
 func newUserTierPlanMailWorld(t testing.TB, closing *caseClose) (*World, *sdk.NetworkSpace, *WorldDnsHosts) {
 	t.Helper()
 	world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
@@ -349,6 +350,7 @@ func (self *userTierPlanMail) status(ctx context.Context, t testing.TB) *model.S
 	return status
 }
 
+// Waits until today's connections are count, and fails past it.
 func (self *userTierPlanMail) awaitConnectionCount(ctx context.Context, t testing.TB, count int64) *model.SmtpStatusResult {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.settings.Timeout)
@@ -369,6 +371,7 @@ func (self *userTierPlanMail) awaitConnectionCount(ctx context.Context, t testin
 	}
 }
 
+// Holds that no message is left to send.
 func (self *userTierPlanMail) checkOutboxEmpty(ctx context.Context, t testing.TB) {
 	t.Helper()
 	mailbox, err := self.client.SmtpMailbox()
@@ -474,6 +477,7 @@ func userTierPlanQuotaRefusals(t testing.TB, reason string) float64 {
 	return count
 }
 
+// See the file's comment.
 func runUserTier22Mail(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
 	world, space, hosts := newUserTierPlanMailWorld(t, closing)
 	defer world.Close()

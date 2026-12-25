@@ -62,6 +62,12 @@ import (
 // a pending or recovery marker, and none of this runs Postgres on a host (I-12): balances come from the
 // BalanceSource, reservations from the QuotaRateRedis the host passes. No log line or metric names a
 // network, balance or lease (13.3's I-13 row): they carry the meter alone.
+//
+// A set that drains (Drain) opens nothing more and answers a Lease with errQuotaLeaseDrained, an error and never a
+// refusal: a process that stops says nothing about what its networks have left, so it marks none of them spent.
+
+// Refused: the lease set drains or has drained, and a Lease found no entry it could open or draw on.
+var errQuotaLeaseDrained = errors.New("quota lease: the lease set is drained")
 
 type LeaseSettings struct {
 	// Bytes a draw reserves: §20.6's 64 MiB.
@@ -202,6 +208,8 @@ type quotaLeaseSet struct {
 	lanes        map[quotaLeaseKey]*quotaLeaseLane
 	balanceReads map[server.Id]*leaseBalanceRead
 	plans        map[server.Id]*leaseBatchPlan
+	// Drain began: nothing opens any more
+	draining bool
 	// the entries' goroutines, for Drain
 	entryGroup sync.WaitGroup
 	// a test drives each entry's rounds itself (tick), so no goroutine races it. False in production.
@@ -499,13 +507,14 @@ func (self *quotaLeaseSet) Lease(ctx context.Context, networkId connect.Id, mete
 		return nil, nil, fmt.Errorf("quota lease: no lease spends meter %q", meter)
 	}
 	key := quotaLeaseKey{networkId: server.Id(networkId), meter: meter}
+	tierlessDrawByteCount := min(self.settings.DrawByteCount, self.settings.CommunityDrawByteCount)
 	var entry *quotaLeaseEntry
 	opened := false
 	err := func() error {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if self.ctx.Err() != nil {
-			return errors.New("quota lease: the lease set is drained")
+		if self.draining || self.ctx.Err() != nil {
+			return errQuotaLeaseDrained
 		}
 		lane := self.laneWithLock(key)
 		entry = lane.open
@@ -516,9 +525,17 @@ func (self *quotaLeaseSet) Lease(ctx context.Context, networkId connect.Id, mete
 				key:     key,
 				leaseId: newQuotaLeaseId(),
 				wake:    make(chan struct{}, 1),
+				// the smaller size until the tier is read below: a second Lease of the key meanwhile draws it, never
+				// a byte
+				baseDrawByteCount: tierlessDrawByteCount,
+				lastDrawByteCount: tierlessDrawByteCount,
 			}
 			lane.open = entry
 			opened = true
+			if !self.manualTicks {
+				// under the lock Drain sets draining in, so Drain waits for every goroutine an entry was given
+				self.entryGroup.Add(1)
+			}
 		}
 		func() {
 			entry.stateLock.Lock()
@@ -544,7 +561,6 @@ func (self *quotaLeaseSet) Lease(ctx context.Context, networkId connect.Id, mete
 			entry.lastDrawByteCount = baseDrawByteCount
 		}()
 		if !self.manualTicks {
-			self.entryGroup.Add(1)
 			go func() {
 				defer self.entryGroup.Done()
 				entry.run()
@@ -617,7 +633,9 @@ func (self *quotaLeaseEntry) updateRenewMarkWithLock() {
 // One draw of up to drawByteCount: the payer's balances in draw order, one reservation a balance, each
 // granted against a reading no older than MaxCreditAge. answered is whether Redis answered every call it
 // was asked: a draw that reserved nothing while answered means the payer has nothing left. onlyIfEmpty
-// draws nothing when another draw filled available while this one waited for the lane.
+// draws nothing when another draw filled available while this one waited for the lane, and answers the bytes it
+// found: whoever spends them before the caller looks again, the payer had something left. An entry closed while the
+// draw waited has nothing to draw for, which is an error, since it says nothing of the payer.
 func (self *quotaLeaseEntry) drawNow(ctx context.Context, drawByteCount int64, onlyIfEmpty bool) (drawn int64, answered bool, returnErr error) {
 	set := self.set
 	settings := set.settings
@@ -633,8 +651,13 @@ func (self *quotaLeaseEntry) drawNow(ctx context.Context, drawByteCount int64, o
 		defer self.stateLock.Unlock()
 		closed = self.closed
 	}()
-	if closed || (onlyIfEmpty && 0 < self.available.Load()) {
-		return 0, true, nil
+	if closed {
+		return 0, false, errQuotaLeaseDrained
+	}
+	if onlyIfEmpty {
+		if available := self.available.Load(); 0 < available {
+			return available, true, nil
+		}
 	}
 	answered = true
 	for _, balance := range balances {
@@ -1098,12 +1121,14 @@ func (self *quotaLeaseEntry) forgetIfDone(now time.Time) bool {
 }
 
 // Closes every entry, as the last handle's Close would, settles them, and stops the entries' goroutines.
-// The engine's batcher drains first, so the batches it sends carve what was spent.
+// The engine's batcher drains first, so the batches it sends carve what was spent. From its first step no Lease opens
+// an entry, whose bytes nothing here would return before their token lapsed.
 func (self *quotaLeaseSet) Drain(ctx context.Context) {
 	var entries []*quotaLeaseEntry
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		self.draining = true
 		for _, lane := range self.lanes {
 			if lane.open != nil {
 				entry := lane.open

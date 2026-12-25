@@ -51,21 +51,25 @@ type siteVisited struct {
 	Hops []siteHop
 }
 
+// One answer on the way to a page: its status, and where it sent the browser.
 type siteHop struct {
 	Status int
 	To     string
 }
 
+// One request the page made of another site.
 type siteOutside struct {
 	Url  string
 	Type string
 }
 
+// One link of a page.
 type siteLink struct {
 	Href string
 	Text string
 }
 
+// What the browser's script says of ur.io's old addresses and of the page for the app.
 type siteVisit struct {
 	// by the address asked for, then by computer or phone
 	Old map[string]map[string]*siteVisited
@@ -410,7 +414,7 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 // The most a network's devices may draw of the store's meter while nobody keeps a file there. The meter charges about 7 KB
 // a request, most of it for the request itself, so this is some 300 requests. SITE-1's devices make 110 to 180, about 25
 // of them for each entry of the config repo, which every device reads.
-const siteQuietByteCount = 2 << 20
+const siteQuietByteCount = 2 * 1024 * 1024
 
 var errSiteNotShown = errors.New("it is not on the screen")
 

@@ -817,11 +817,13 @@ func (self *userEnc5Sam) awaitStartup(ctx context.Context, t testing.TB, cloud s
 	}
 	for {
 		if text := self.startup(cloud, stackId); text != "" && text != already {
-			self.stateLock.Lock()
-			if !slices.Contains(self.invites, text) {
-				self.invites = append(self.invites, text)
-			}
-			self.stateLock.Unlock()
+			func() {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				if !slices.Contains(self.invites, text) {
+					self.invites = append(self.invites, text)
+				}
+			}()
 			return text
 		}
 		select {
@@ -1042,9 +1044,11 @@ func (self *userEnc5Sam) requirePrivate(t testing.TB, devices ...*userEnc5Device
 	places := map[string]string{"an app's or a control session's answer": answers}
 	for _, device := range devices {
 		if device.phone != nil {
-			device.phone.keyStore.mu.Lock()
-			places["the phone's keychain"] = fmt.Sprint(device.phone.keyStore.values)
-			device.phone.keyStore.mu.Unlock()
+			func() {
+				device.phone.keyStore.mu.Lock()
+				defer device.phone.keyStore.mu.Unlock()
+				places["the phone's keychain"] = fmt.Sprint(device.phone.keyStore.values)
+			}()
 		}
 	}
 	for _, client := range self.network.Clients {

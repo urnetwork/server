@@ -237,6 +237,7 @@ func TestE2eUserBot5Page(t *testing.T) {
 	run.Complete()
 }
 
+// BOT-5's step 2, from the page's first look at the desktop to the case's close.
 func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	desk, err := computetest.NewScriptedModel(nil)
 	if err != nil {

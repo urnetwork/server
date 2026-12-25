@@ -315,12 +315,15 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 		requireUserDecidedOnce(ctx, t, self.record, self.recordId, id, map[bool]int{false: 1, true: 2}[row.admin])
 		if host == "till" && self.world.qualification.falls() {
 			// the publish the approval lets through is in the network's log, and the laptop, which hears nothing of it, asks
-			// Cleo to publish again: that sends the statements she signed once more, and uses no second approval
+			// Cleo to publish again: once the laptop has read the log, that finds the grant there and uses no second approval
 			published := self.world.qualification.put(t, self.world.World, userLostConfigDelta())
 			if result, err := self.laptop.publishTls(ctx, row.settings); !errors.Is(err, sidecar.ErrSidecarActPending) {
 				t.Fatalf("a publish that had no answer: %+v, %v", result, err)
 			}
 			published()
+			if err := self.laptop.device.Follower().Client().CatchUp(ctx); err != nil {
+				t.Fatalf("the laptop reads the network's log: %v", err)
+			}
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {
@@ -459,9 +462,12 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 		{args: table(cafe.host, "/api=public"), closed: true},
 		{args: guests},
 	} {
-		output := ""
+		output, rules := "", "saved in the network's config"
 		if row.closed {
-			self.world.qualification.savesOnce(ctx, t, self.world.World, self.dana.device, func() error {
+			self.world.qualification.savesOnce(ctx, t, self.world.World, self.dana.device, func(again bool) error {
+				if again {
+					rules = "the network's config holds them already"
+				}
 				printed, err := answerUserCliPrompt(t, terminal.terminal.command(ctx, terminal.terminal.executable, row.args...), question, "[y/N] ", "y", nil)
 				output = string(printed)
 				return err
@@ -470,7 +476,7 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 			output = terminal.confirm(t, ctx, question, "y", row.args...)
 		}
 		self.world.closing.Screens().Showed("Dana's terminal", "the rules", output)
-		if !strings.Contains(output, "saved in the network's config") || strings.Contains(output, "carries no open routes") != row.closed {
+		if !strings.Contains(output, rules) || strings.Contains(output, "carries no open routes") != row.closed {
 			t.Errorf("ur %s: %s", strings.Join(row.args, " "), output)
 		}
 	}

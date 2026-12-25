@@ -192,6 +192,7 @@ type userImportDrivenDrivers struct {
 	started   map[*userImportRoom]sidecar.ProgramImportDriven
 }
 
+// A driver of these for one room.
 func (self *userImportDrivenDrivers) of(room *userImportRoom) sidecar.ProgramImportDriver {
 	return &userImportDrivenDriver{drivers: self, room: room}
 }
@@ -506,7 +507,7 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		began = time.Now()
 		waits := make(chan string, 1)
 		slow := time.AfterFunc(20*time.Second, func() {
-			waits <- bloggerGoroutineStacks(64<<20, "harnessRemoteControl", "HarnessManagement", "HarnessRemoteSession", "programImport", "SidecarHarness")
+			waits <- bloggerGoroutineStacks(64*1024*1024, "harnessRemoteControl", "HarnessManagement", "HarnessRemoteSession", "programImport", "SidecarHarness")
 		})
 		err := talk.Prompt(agentId, userImportDrivenPaged)
 		slow.Stop()

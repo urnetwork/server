@@ -37,7 +37,7 @@ const (
 	userParClaim = time.Hour
 )
 
-// userParClock is the laptop's clock: the machine's own time plus what the case
+// The laptop's clock: the machine's own time plus what the case
 // moved it by, so the platform's connections go on as usual while a person's
 // four minutes pass at once. A move fires every timer it passes, as a laptop
 // that slept through them does.
@@ -57,10 +57,12 @@ type userParTimer struct {
 	real *time.Timer
 }
 
+// A clock at the machine's time, with no timer.
 func newUserParClock() *userParClock {
 	return &userParClock{timers: map[*userParTimer]bool{}}
 }
 
+// The time it is held at, or the machine's moved by the offset. The caller holds the state lock.
 func (self *userParClock) nowWithLock() time.Time {
 	if !self.held.IsZero() {
 		return self.held
@@ -68,26 +70,31 @@ func (self *userParClock) nowWithLock() time.Time {
 	return time.Now().Add(self.offset)
 }
 
+// See sidecar.Clock.
 func (self *userParClock) Now() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.nowWithLock()
 }
 
+// See sidecar.Clock.
 func (self *userParClock) After(timeout time.Duration) <-chan time.Time {
 	return self.AfterAt(self.Now().Add(timeout))
 }
 
+// See sidecar.Clock.
 func (self *userParClock) AfterFunc(timeout time.Duration, call func()) func() bool {
 	return self.AfterFuncAt(self.Now().Add(timeout), call)
 }
 
+// Fires once the clock reaches at.
 func (self *userParClock) AfterAt(at time.Time) <-chan time.Time {
 	fired := make(chan time.Time, 1)
 	self.AfterFuncAt(at, func() { fired <- self.Now() })
 	return fired
 }
 
+// Calls call once the clock reaches at, unless the func it answers stops it first.
 func (self *userParClock) AfterFuncAt(at time.Time, call func()) func() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -156,7 +163,7 @@ func (self *userParClock) Hold() (resume func()) {
 	})
 }
 
-// userParRule is one answer of the model: the calls it is for, by what they ask,
+// One answer of the model: the calls it is for, by what they ask,
 // and the turn it plays for one.
 type userParRule struct {
 	match func(call *sidecar.InferCall) bool
@@ -165,7 +172,7 @@ type userParRule struct {
 	count int
 }
 
-// userParModel answers each call by the first rule that takes it. Two agents of
+// Answers each call by the first rule that takes it. Two agents of
 // one run call in no fixed order, and a pushed result can resume either, so a
 // script played in order would be a race.
 type userParModel struct {
@@ -363,13 +370,14 @@ func userParPlan(t testing.TB, callId, goal string) *computetest.ScriptedToolCal
 	}))}
 }
 
-// userParWaits is every wait event a Harness emitted, in order.
+// Every wait event a Harness emitted, in order.
 type userParWaits struct {
 	stateLock sync.Mutex
 	records   []*sidecar.HarnessWaitRecord
 	changed   chan struct{}
 }
 
+// A log of waits that has heard none yet.
 func newUserParWaits() *userParWaits {
 	return &userParWaits{changed: make(chan struct{})}
 }
@@ -387,6 +395,7 @@ func (self *userParWaits) take(event *sidecar.HarnessEvent) {
 	self.changed = make(chan struct{})
 }
 
+// Every wait so far.
 func (self *userParWaits) all() []*sidecar.HarnessWaitRecord {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -498,7 +507,7 @@ const userParPrivateMinByteCount = 20
 // Where an Also case's chaos run loses EVS.
 const userParBeforeRun = "before the case's first prompt"
 
-// userParQualification is a scheduled run of a case: its variant and seed, and
+// A scheduled run of a case: its variant and seed, and
 // the added fault of a chaos run, one EVS outage at a checkpoint the seed picks.
 type userParQualification struct {
 	caseName   string
@@ -571,7 +580,7 @@ func (self *userParQualification) report(t testing.TB) {
 		self.caseName, self.variant, self.seed, self.chaos, self.faults)
 }
 
-// userParStack is Dana at work: a laptop whose Harness runs her agents, a phone
+// Dana at work: a laptop whose Harness runs her agents, a phone
 // that approves for them, and the `ur` command over the laptop's own daemon.
 type userParStack struct {
 	world       *World

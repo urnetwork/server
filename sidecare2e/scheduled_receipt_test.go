@@ -1,5 +1,8 @@
 //go:build !sidecar_e2e
 
+// Reads the suite's own source to hold that every scheduled case prints the qualification line that run.py takes as
+// its proof. It builds without the end-to-end tags, so it runs with the ordinary tests.
+
 package sidecare2e
 
 import (
@@ -40,6 +43,7 @@ type receiptSourceSettings struct {
 	CaseName *regexp.Regexp
 }
 
+// The suite as the Linux image builds it, with every tag of its user phases.
 func defaultReceiptSourceSettings() *receiptSourceSettings {
 	return &receiptSourceSettings{
 		Folder:   ".",
@@ -63,12 +67,14 @@ func receiptText(texts ...string) receiptValue {
 	return receiptValue{texts: slices.Compact(slices.Sorted(slices.Values(texts)))}
 }
 
+// The texts of both.
 func (self receiptValue) or(other receiptValue) receiptValue {
 	value := receiptText(slices.Concat(self.texts, other.texts)...)
 	value.unknown = self.unknown || other.unknown
 	return value
 }
 
+// The texts after change, as unknown as before.
 func (self receiptValue) each(change func(text string) string) receiptValue {
 	texts := []string{}
 	for _, text := range self.texts {
@@ -92,6 +98,7 @@ func (self receiptValue) none() bool {
 	return len(self.texts) == 0 && !self.unknown
 }
 
+// The texts as a failure prints them.
 func (self receiptValue) String() string {
 	names := []string{}
 	for _, text := range self.texts {
@@ -370,6 +377,7 @@ func receiptBase(kind types.Type) types.Type {
 	return kind
 }
 
+// The field a selector names, or nil where it names something else.
 func (self *receiptSource) fieldOf(selector *ast.SelectorExpr) *types.Var {
 	if selection := self.info.Selections[selector]; selection != nil && selection.Kind() == types.FieldVal {
 		return selection.Obj().(*types.Var).Origin()
@@ -566,6 +574,8 @@ func (self *receiptWalk) held(field *types.Var, element string) receiptValue {
 	return self.given(field, element)
 }
 
+// The texts a value may stand for, followed through calls, fields and variables. A place that is being read already
+// adds nothing.
 func (self *receiptWalk) read(place receiptPlace) receiptValue {
 	unit, value := self.source.units[place.unit], place.value
 	if value.expr == nil || unit == nil {

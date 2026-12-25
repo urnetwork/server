@@ -12,8 +12,9 @@ import (
 
 // §21's action pass (ABUSE-M5-05): each minute, finishes the actions and lifts
 // whose effect or off-site record is owed, after a crash between commit and
-// either step or a step that failed (controller.RetryOwedAbuseActions). A
-// binary that does not link MG5 neither schedules it nor, should an older row
+// either step or a step that failed (controller.RetryOwedAbuseActions), then
+// lifts the actions whose own end has passed (controller.LiftEndedAbuseActions).
+// A binary that does not link MG5 neither schedules it nor, should an older row
 // run, does anything.
 
 type AbuseActionPassArgs struct {
@@ -23,6 +24,8 @@ type AbuseActionPassResult struct {
 	AppliedCount int `json:"applied_count"`
 	MailedCount  int `json:"mailed_count"`
 	OwedCount    int `json:"owed_count"`
+	// actions lifted because the end a person gave them has passed
+	EndedCount int `json:"ended_count"`
 }
 
 // Schedules the next pass one ActionPassInterval from now, once. A binary that
@@ -44,19 +47,23 @@ func ScheduleAbuseActionPass(clientSession *session.ClientSession, tx server.PgT
 	)
 }
 
-// One pass, bounded by ActionPassMaxTime.
+// One pass, each of its halves bounded by ActionPassMaxTime.
 func AbuseActionPass(
 	abuseActionPass *AbuseActionPassArgs,
 	clientSession *session.ClientSession,
 ) (*AbuseActionPassResult, error) {
-	result := controller.RetryOwedAbuseActions(clientSession.Ctx, server.NowUtc(), model.DefaultAbuseSettings())
-	if 0 < result.AppliedCount || 0 < result.MailedCount {
-		glog.Infof("[abuse]the action pass applied %d effects and mailed %d records\n", result.AppliedCount, result.MailedCount)
+	now := server.NowUtc()
+	settings := model.DefaultAbuseSettings()
+	result := controller.RetryOwedAbuseActions(clientSession.Ctx, now, settings)
+	endedCount := controller.LiftEndedAbuseActions(clientSession.Ctx, now, settings)
+	if 0 < result.AppliedCount || 0 < result.MailedCount || 0 < endedCount {
+		glog.Infof("[abuse]the action pass applied %d effects, mailed %d records and ended %d actions\n", result.AppliedCount, result.MailedCount, endedCount)
 	}
 	return &AbuseActionPassResult{
 		AppliedCount: result.AppliedCount,
 		MailedCount:  result.MailedCount,
 		OwedCount:    result.OwedCount,
+		EndedCount:   endedCount,
 	}, nil
 }
 

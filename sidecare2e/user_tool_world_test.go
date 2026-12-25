@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// What a case sets of the TOOL world.
 type userToolWorldSettings struct {
 	// The person's network name.
 	Name string
@@ -85,6 +86,7 @@ func createUserToolVault(ctx context.Context, network *WorldNetwork) (sidecar.Id
 	return vaultId, nil
 }
 
+// What a case runs with unless it says otherwise.
 func defaultUserToolWorldSettings() *userToolWorldSettings {
 	return &userToolWorldSettings{
 		Name:            "dana-tool",
@@ -94,6 +96,7 @@ func defaultUserToolWorldSettings() *userToolWorldSettings {
 	}
 }
 
+// The TOOL cases' world: compute's own, with the person's desk and phone in it.
 type userToolWorld struct {
 	*computeLedgerWorld
 	space       *sdk.NetworkSpace

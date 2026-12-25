@@ -48,10 +48,12 @@ func answerUserPickPlan(t testing.TB, company *computetest.FakePlanApi, model st
 	}
 }
 
+// A turn that calls one tool.
 func userPick12Call(id, tool, arguments string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: tool, Arguments: arguments}}}
 }
 
+// A turn that only speaks.
 func userPick12Says(text string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Text: []string{text}}
 }

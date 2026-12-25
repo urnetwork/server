@@ -273,7 +273,7 @@ func (self *dnsCertsKeyFiles) ReadKeyFile(ctx context.Context, repoId sidecar.Id
 	defer self.stateLock.Unlock()
 	data, ok := self.files[repoId][domain]
 	if !ok {
-		return nil, sidecar.ErrTlsCustomKeyUnavailable
+		return nil, sidecar.ErrTlsCustomKeyFileAbsent
 	}
 	return append([]byte{}, data...), nil
 }

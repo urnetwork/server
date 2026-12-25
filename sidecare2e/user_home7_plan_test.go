@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-7 (INTEGRATION.md): a plan bought, added to and refunded moves no storage that is at home, and offers to move
+// none.
+
 package sidecare2e
 
 import (

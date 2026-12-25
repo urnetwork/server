@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// A call from Codex to a direct model through the loopback gateway, from the disclosure's stop to the one charge.
+
 package sidecare2e
 
 import (

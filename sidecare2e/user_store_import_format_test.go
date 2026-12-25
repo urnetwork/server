@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-3: an import with large files into a store that has no place for them yet.
+
 package sidecare2e
 
 import (
@@ -60,6 +62,7 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 		source.commit(ctx, t, notes, text+"\n", "Start the notes")
 		source.run(ctx, t, "branch", "plain")
 		body := make([]byte, 300_000)
+		// seeded, so a run repeats byte for byte, and no compression shrinks it
 		if _, err := rand.NewChaCha8([32]byte{33, byte(run.Seed)}).Read(body); err != nil {
 			t.Fatal(err)
 		}

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// REC-3: an agent's edits are put back, beside those its person made by hand meanwhile.
+
 package sidecare2e
 
 import (
@@ -44,8 +46,8 @@ const (
 	userRec3Small = "notes.txt"
 	userRec3Large = "plan.txt"
 
-	userRec3LargeByteCount = 4 << 20
-	userRec3RoomByteCount  = 1 << 20
+	userRec3LargeByteCount = 4 * 1024 * 1024
+	userRec3RoomByteCount  = 1024 * 1024
 
 	userRec3ShellRefusal = "shell paths, which are restored only when paths names each of them"
 	userRec3HeldRefusal  = "this restore needs an approval, and none could be spent"

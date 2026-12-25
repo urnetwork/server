@@ -54,6 +54,7 @@ func (self *userImportRoom) requireWaits(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The answer to the harness's open call. failed says that it came back as a refusal or an error.
 func (self *userImportRoom) awaitAnswer(ctx context.Context, t testing.TB) (reply *userFlHarnessReply, failed bool) {
 	t.Helper()
 	reply, err := self.turn(ctx, &userFlHarnessCall{Op: "answer"})
@@ -72,6 +73,7 @@ func (self *userImportRoom) awaitAnswer(ctx context.Context, t testing.TB) (repl
 	return reply, result.IsError
 }
 
+// The harness's answer, which must be no refusal.
 func (self *userImportRoom) requireAnswered(ctx context.Context, t testing.TB) *userFlHarnessReply {
 	t.Helper()
 	reply, failed := self.awaitAnswer(ctx, t)
@@ -203,6 +205,7 @@ func (self *userImportRoomWorld) told(ctx context.Context) string {
 	return text.String()
 }
 
+// Decides a card on the phone.
 func (self *userImportRoomWorld) answerCard(ctx context.Context, t testing.TB, card *sdk.SidecarApprovalItem, verdict string) {
 	t.Helper()
 	id, err := sidecar.ParseId(card.ApprovalId.String())
@@ -333,6 +336,7 @@ func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, 
 	return name
 }
 
+// Requires that none of the named agents has a message to read.
 func requireNoMessages(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, names ...string) {
 	t.Helper()
 	for _, name := range names {

@@ -96,6 +96,7 @@ func scrubApiUrl(path, marker string) string {
 	return "https://" + scrubGitApiHost + path + "?access_token=" + marker + "&page=1"
 }
 
+// The arguments of a fetch of address.
 func scrubFetch(address string) map[string]any { return map[string]any{"url": address} }
 
 // Dana's agent reads a config that holds a token she redacted, and works with its marker: GitHub gets the token, any

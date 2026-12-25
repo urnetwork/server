@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// CACHE-18 (INTEGRATION.md): what a compaction's summary reads from the cache of the agent's own instance.
+
 package sidecare2e
 
 import (

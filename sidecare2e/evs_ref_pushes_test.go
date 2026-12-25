@@ -40,14 +40,16 @@ type evsRefPush struct {
 
 // A ref's pushes as read so far, oldest first from version 1. Safe for concurrent use.
 type evsRefPushLog struct {
-	stateLock sync.Mutex
-	pushes    []*evsRefPush
+	// guards the pushes, and is held while the store is read, so devices that ask at once read it once. Nothing that
+	// reading the store waits for asks the log
+	readLock sync.Mutex
+	pushes   []*evsRefPush
 }
 
 // The ref's pushes from version 1 through at least version through, read again where the last read ended before it.
 func (self *evsRefPushLog) through(ctx context.Context, world *World, repoId sidecar.Id, refId sidecar.Id, through uint64) ([]*evsRefPush, error) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
+	self.readLock.Lock()
+	defer self.readLock.Unlock()
 	if uint64(len(self.pushes)) < through {
 		pushes, err := readEvsRefPushes(ctx, world, repoId, refId)
 		if err != nil {

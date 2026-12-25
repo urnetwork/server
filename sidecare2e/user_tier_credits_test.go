@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// How the TIER cases read a plan sheet, a balance and the credits on sale: through the SDK, as the person's app does.
+
 package sidecare2e
 
 import (

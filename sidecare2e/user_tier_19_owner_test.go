@@ -82,11 +82,13 @@ func routeTier19Stripe(t testing.TB, stripe *computetest.FakeStripe) {
 	})
 }
 
+// Takes what api asks of Stripe to the test's Stripe, and every other request on its usual way.
 type tier19StripeRoute struct {
 	processor *computeStripeRoute
 	other     http.RoundTripper
 }
 
+// Sends Stripe's calls to the processor, and the rest on.
 func (self *tier19StripeRoute) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.URL.Scheme == self.processor.api.Scheme && request.URL.Host == self.processor.api.Host {
 		return self.processor.RoundTrip(request)

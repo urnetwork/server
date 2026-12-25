@@ -24,6 +24,9 @@ import (
 // The form of an automatic report's sender, which names nobody (QD-2080).
 var help1AgentRef = regexp.MustCompile(`^a_[0-9a-f]{32}$`)
 
+// The version the harness of an agent of Sam's gives of itself.
+const help1HarnessVersion = "2.1.334"
+
 // Registers Sam's touch at his laptop, which signs that computer's own requests as ur approve asks for it.
 func (self *help1Desk) touchLaptop(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -152,7 +155,7 @@ func (self *help1Desk) checkAutomatic(ctx context.Context, t testing.TB, agentNa
 	}
 	report := func(client *sidecar.SupportClient, name string, id *sidecar.Id) (*sidecar.SupportSendResult, error) {
 		return client.Report(ctx, &sidecar.SupportReportArgs{Surface: sidecar.SupportSurfaceHarness, Sender: &sidecar.SupportSender{AgentName: name, AgentId: id},
-			Code: "daemon.started"})
+			Code: "daemon.started", Run: &sidecar.RunFile{Harness: "claude", HarnessVersion: help1HarnessVersion}})
 	}
 	if view := help1Automatic(t, phone); view.On || len(view.Agents) != 0 || !view.Network {
 		t.Fatalf("automatic reports before Sam turned them on: %+v", view)
@@ -200,6 +203,10 @@ func (self *help1Desk) checkAutomatic(ctx context.Context, t testing.TB, agentNa
 	if message := self.arrived(ctx, t, queued.ClientRef); message.Report == nil || !help1AgentRef.MatchString(message.Report.Sender.Agent) ||
 		message.Report.Sender.Agent == left.Sender.Agent || strings.Contains(string(message.Raw), agentName) {
 		t.Fatalf("the workspace holds the agent's report as %s", message.Raw)
+	}
+	if named := self.arrived(ctx, t, queued.ClientRef).Report.Client; named.Harness != "claude" || named.HarnessVersion != help1HarnessVersion ||
+		left.Client.Harness != "" || left.Client.HarnessVersion != "" {
+		t.Fatalf("the agent's report names the harness as %+v, and sidecar's own as %+v", named, left.Client)
 	}
 	guest, err := enclave.Support()
 	if err != nil {

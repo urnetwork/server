@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What the money side of a direct provider does when calls cost more than was reserved or come all at once: the
+// question to the administrators and the pause, the budgets as caps, and the ledger after a broker's restart.
+
 package sidecare2e
 
 import (

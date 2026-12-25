@@ -60,8 +60,9 @@ type userWeb4DevicesSettings struct {
 	RequestTimeout time.Duration
 	// How long the services' Redis answers nothing before it is back empty.
 	RedisPause time.Duration
-	// How long connect may take to know every connected device again after Redis lost it: a resident looks for its own
-	// record every 75 s, a quarter of ExchangeResidentTtl, and its device then connects again.
+	// How long connect may take to know every connected device again after Redis lost it: a process has all its residents
+	// look for their records soon after the first sign of it, or each looks at its own refresh, every 75 s, and the
+	// device of one whose record is gone then connects again.
 	ResidentTimeout time.Duration
 	// How long the network's own store may stay out of the phone's reach then: a session the store's holder began before
 	// the phone's key was listed again ends after a minute, and connect begins the next one or two minutes later.
@@ -486,6 +487,8 @@ func (self *userWeb4Journey) give(t testing.TB, conn io.ReadWriteCloser) *userWe
 		name: fmt.Sprintf("job %d", self.jobCount), conn: conn, reader: bufio.NewReader(conn), laptopLog: self.world.Laptop.recentLog,
 	}
 	self.jobCount += 1
+	// a test that failed with the job open ends it here, or close would wait for the worker that serves it
+	self.closes = append(self.closes, func() { conn.Close() })
 	self.closing.Effects().Did("job taken", job.name)
 	if _, err := io.WriteString(conn, job.name+"\n"); err != nil {
 		t.Fatalf("give out %s: %v", job.name, err)

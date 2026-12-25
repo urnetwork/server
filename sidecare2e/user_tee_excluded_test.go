@@ -34,6 +34,7 @@ type userTeeOffer struct {
 	model   *computetest.FakeInferenceModel
 }
 
+// The offer's name for its model.
 func (self *userTeeOffer) name() string {
 	return userTeeSlug + "-" + self.part + "-off"
 }
@@ -221,6 +222,8 @@ func (self *userTeeWorld) hourlyPrices(ctx context.Context) []string {
 // and reads the next one beside.
 func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed bool) {
 	self.world.t.Helper()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		listing := &sidecar.InferModelsListing{}
 		if err := json.Unmarshal([]byte(self.ur(ctx, "models", "--json")), listing); err != nil {
@@ -229,7 +232,9 @@ func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed 
 		if slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == name }) == listed {
 			return
 		}
-		if ctx.Err() != nil {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
 			self.world.t.Fatalf("ur models lists %s %t: %v", name, !listed, ctx.Err())
 		}
 	}

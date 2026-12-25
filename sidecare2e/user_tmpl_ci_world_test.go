@@ -65,6 +65,7 @@ var tmplCiReports = map[string]string{
 	"Gremlins": "mutants.json", "cargo-mutants": "mutants.out/outcomes.json", "PIT": "build/reports/pitest/mutations.xml", "StrykerJS": "reports/mutation/mutation.json",
 }
 
+// The world of the templates that work in a CI enclave: Dana's laptop and phone, the git host and the enclave.
 type tmplCiWorld struct {
 	*computeEnclaveWorld
 	laptop, phone *enclaveSponsor
@@ -152,6 +153,7 @@ func (self *tmplCiWorld) closes(ctx context.Context, private map[string]string) 
 	self.closing.finish(ctx, t)
 }
 
+// Dana's laptop and phone, the git host and the enclave her templates run in.
 func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, directory string) *tmplCiWorld {
 	t := enclaves.t
 	t.Helper()
@@ -395,6 +397,10 @@ type tmplCiEnclave struct {
 	world  *tmplCiWorld
 	client *computetest.FakeGitClient
 
+	// One delivery at a time, whole for whoever asks for its receipt. It is taken before stateLock, which nothing holds
+	// while git runs.
+	deliveryLock sync.Mutex
+
 	stateLock  sync.Mutex
 	receipts   map[sidecar.Id]*sidecar.ProgramTemplateResult
 	deliveries map[string]*sidecar.ProgramTemplateDelivery
@@ -419,6 +425,17 @@ func (self *tmplCiEnclave) receiptOf(program sidecar.Id) *sidecar.ProgramTemplat
 			result := *receipt
 			return &result
 		}
+	}
+	return nil
+}
+
+// The delivery of the install that entry started, or nil.
+func (self *tmplCiEnclave) receiptOfInstall(entry sidecar.Id) *sidecar.ProgramTemplateResult {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if receipt := self.receipts[entry]; receipt != nil {
+		result := *receipt
+		return &result
 	}
 	return nil
 }
@@ -535,6 +552,7 @@ func (self *tmplCiInstaller) Current(ctx context.Context, checkout sidecar.Progr
 	return ctx.Err()
 }
 
+// A stand-in for the tool, if the inventory has it.
 func (self *tmplCiInstaller) Tool(ctx context.Context, tool, version string) (io.ReadCloser, sidecar.ProgramSha256, error) {
 	key := tool + "@" + version
 	if !slices.Contains(tmplCiInventory, key) {
@@ -544,6 +562,7 @@ func (self *tmplCiInstaller) Tool(ctx context.Context, tool, version string) (io
 	return io.NopCloser(bytes.NewReader(data)), sha256.Sum256(data), ctx.Err()
 }
 
+// The tree stays for the case to read.
 func (self *tmplCiInstaller) Close() error {
 	self.closed = true
 	return nil
@@ -551,15 +570,12 @@ func (self *tmplCiInstaller) Close() error {
 
 // See sidecar.ProgramTemplateInstaller.
 func (self *tmplCiInstaller) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
-	self.enclave.stateLock.Lock()
-	defer self.enclave.stateLock.Unlock()
-	if receipt := self.enclave.receipts[self.checkout.InstallEntryId]; receipt != nil {
-		result := *receipt
-		return &result, ctx.Err()
-	}
-	return nil, ctx.Err()
+	self.enclave.deliveryLock.Lock()
+	defer self.enclave.deliveryLock.Unlock()
+	return self.enclave.receiptOfInstall(self.checkout.InstallEntryId), ctx.Err()
 }
 
+// Writes the files into the install's tree.
 func (self *tmplCiInstaller) Prepare(ctx context.Context, files map[string]string) error {
 	for name, content := range files {
 		path := filepath.Join(self.tree, filepath.FromSlash(name))
@@ -619,6 +635,7 @@ func (self *tmplCiInstaller) Check(ctx context.Context, check sidecar.ProgramTem
 	return output, command.ProcessState.ExitCode(), nil
 }
 
+// The files the installer changed in its tree, with their text.
 func (self *tmplCiInstaller) Changes(ctx context.Context) (map[string]string, error) {
 	output, err := self.enclave.client.Git(ctx, self.tree, "status", "--porcelain", "--untracked-files=all", "--no-renames")
 	if err != nil {
@@ -642,9 +659,9 @@ func (self *tmplCiInstaller) Changes(ctx context.Context) (map[string]string, er
 
 // Pushes the delivery's branch with Dana's connection and opens its pull request, once for an entry.
 func (self *tmplCiInstaller) Commit(ctx context.Context, checkout sidecar.ProgramTemplateCheckout, delivery *sidecar.ProgramTemplateDelivery) error {
-	self.enclave.stateLock.Lock()
-	defer self.enclave.stateLock.Unlock()
-	if checkout != self.checkout || self.enclave.receipts[checkout.InstallEntryId] != nil {
+	self.enclave.deliveryLock.Lock()
+	defer self.enclave.deliveryLock.Unlock()
+	if checkout != self.checkout || self.enclave.receiptOfInstall(checkout.InstallEntryId) != nil {
 		return sidecar.ErrProgramTemplateUnavailable
 	}
 	if !delivery.Parked {
@@ -661,6 +678,8 @@ func (self *tmplCiInstaller) Commit(ctx context.Context, checkout sidecar.Progra
 	}
 	result, held := delivery.Result, *delivery
 	held.Files = maps.Clone(delivery.Files)
+	self.enclave.stateLock.Lock()
+	defer self.enclave.stateLock.Unlock()
 	self.enclave.receipts[checkout.InstallEntryId] = &result
 	self.enclave.deliveries[checkout.Scope.Repository+" "+delivery.Branch] = &held
 	return nil

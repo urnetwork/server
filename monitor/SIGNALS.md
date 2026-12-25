@@ -29879,6 +29879,13 @@ health. The owning controls compare every dynamically emitted column against
 the unshared query at prepublication, publication, faults, restoration and the
 current compiled head; they do not freeze a migration count or row width.
 
+The query is read in bounded parts (MIGRATION-CENSUS.txt). A census over one of
+those bounds has no verdict: `monitor/visibility` tells `cannot-observe` for target
+`pg/migration-coherence`, with `error_class=observation-bound-exceeded` and
+`migration_census_bound=<name>`. It is neither a passed check nor a database fault:
+it clears no incident, it is told once (and again by each new watcher), and it
+stands until a monitor with a qualified larger bound is deployed.
+
 Owning-parent completion: an already-ended `Run` enters no source. If a parent
 ends before successful artifact/catalog reduction returns, late valid rows
 cannot certify schema health: a healthy-only result returns the parent's
@@ -52316,6 +52323,14 @@ none with a network or repo label, in these partitions:
   toward the share.
 - `drop_refused`, `drop_entered` and `drop_left`: drop jobs' moves between
   states over 7 days, `urnetwork_evs_drop_jobs{state}`.
+- `drop_late_mark`: candidates a version came to name after a round's mark,
+  over 7 days, `urnetwork_evs_drop_late_marks_total{bound}`, those whose bound
+  the round's horizon had passed (`passed`) or whose object did not read to show
+  it (`unread`). `open`, an honest adopter's inside its bound, stays out.
+- `drop_index_corrupt`: reads that met a drop job's list file failing its
+  trailer or layout, over the last day,
+  `urnetwork_evs_drop_index_corrupt_total`, by evs's reads of an older version
+  and by the jobs' mark.
 - `drop_scanned` and `drop_deleted`: the jobs' scan and delete progress over the
   last hour, `urnetwork_evs_drop_scan_bytes_total` and
   `urnetwork_evs_drop_deletes_total`.
@@ -52328,13 +52343,13 @@ none with a network or repo label, in these partitions:
   `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
   result, since a rerun finds what an earlier one deleted absent.
 
-The other partitions take `increase()` over their window. `observed` and
-`turn_on` are counted per process series instead: each process pushes its own
-(its `instance` label), which never resets, so its count in the window is its
-largest value there less its value at the window's start, or less zero for a
-series born inside it. `increase()` reads a series born at its total as flat,
-and a turn-on pass short enough for one 15 s push to carry whole is one, so it
-would read as never run.
+Every partition is counted per process series: each process pushes its own (its
+`instance` label), which never resets, so its count in the window is its largest
+value there less its value at the window's start, or less zero for a series born
+inside it. `increase()` reads a series born at its total as flat, and these
+events are rare enough to be their series' first: a refused job, a late mark or
+a corrupt list would never page, and a turn-on pass short enough for one 15 s
+push to carry whole would read as never run.
 
 A series no process has counted reads as zero, which is every series before
 format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does.
@@ -52360,6 +52375,17 @@ Classes:
 
 - `evs-drop-refused` **PAGE**: a drop job ended refused {verify} or {mismatch},
   storage integrity, in the last 7 days; §19.10's drop rows.
+- `evs-drop-late-mark` **PAGE**: a version came to name a drop job's candidate
+  after the horizon had passed its bound, or one whose object did not read, in
+  the last 7 days: a broken fence, storage integrity (§19.8's drop_late_mark).
+  The candidate is marked and stays. taskworker's log names the repo and job;
+  set format2's drop to observe (§19.11).
+- `evs-drop-index-corrupt` **PAGE**: a drop job's list file fails its trailer or
+  layout (§19.8's drop_index_corrupt). evs answers 503 for the repo's older
+  versions and the repo's drop jobs stop. The log of the process that met it
+  names the repo and job: `sidecarctl evs drop-reindex <repo_id> <job_id>`
+  writes the job's list files again. It clears a day after the last read that
+  met it.
 - `evs-sweep-deleted-share` **WARN**, sustained 2 runs: evacuation's sweep
   `deleted` share of its DELETEs past 1% in a day.
 - `evs-drop-stalled` **WARN**, sustained 2 runs: more drops moved into executing
@@ -52605,7 +52631,9 @@ liveness series is not current reads its `compute-<family>-unobservable`
 visibility class, which holds its pages open, and a rule whose own series is
 absent reads unobservable too. A job's alarm, which `sidecar/work` cannot raise
 through the pager, reaches its page as `urnetwork_compute_alarms_total{kind}`,
-which the family reads over its alarm window (10 min). Every line below is a
+which the family counts over its alarm window (10 min) from zero for a series
+born inside it, as §30.8 does, since an alarm's series is born by its first
+alarm; a provider's disputes are counted so too. Every line below is a
 field of `ComputeMonitorSettings`, §14.7's figure its default. Each page's
 first action is the compute runbook's (xops' `COMPUTE-OPERATIONS.md`, the
 pages), on the two-person out-of-hours rota at any hour, the realized margin's
@@ -52649,7 +52677,8 @@ The metrics:
 - `urnetwork_compute_search_unattributed_nano_usd`,
   `urnetwork_compute_search_settled_nano_usd` and
   `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
-  day before does not balance.
+  day before does not balance. Every broker instance reads the day at 04:00 UTC
+  and each hour after, until the next day's turn.
 - `urnetwork_compute_signer_unsettled_nano_usd` and
   `urnetwork_compute_signer_max_unsettled_nano_usd`;
   `urnetwork_compute_search_float_days`;
@@ -52891,8 +52920,9 @@ Classes:
   given back at once. Each ends by itself: the claim and the ticket at their ttl,
   the hold through `compute_search_tickets`, the rate with its day.
 - `compute-search-report-pull` **WARN** (`search_report_pull`): the broker could
-  not pull or answer the signer's reports, and asks again every 10 seconds. A
-  hold left open by it pages as `compute-op-stale`.
+  not pull or answer the signer's reports, or read its totals of the day before,
+  and asks again every 10 seconds. A hold left open by it pages as
+  `compute-op-stale`.
 - `compute-search-outcomes-lost` **WARN** (`search_outcomes`,
   `search_outcomes_lost`, `search_outcomes_dropped`): outcome counts are missing
   from the failure rate. Nothing is charged by them. A dropped count is a
@@ -52903,11 +52933,20 @@ Classes:
 
 Probe: `compute-enclaves`
 
-Liveness: `urnetwork_compute_enclaves`. §14.7 names no enclave page, so the
-family reports only whether the orchestrator publishes its states.
+Liveness: `urnetwork_compute_enclaves`, which the orchestrator publishes by
+state.
 
 Classes:
 
+- `compute-enclave-room-unknown` **PAGE** (`enclave_room_unknown`): a room at
+  the enclave provider that no enclave owns has stood for 10 minutes (§10.5).
+  The broker's log names it. A create whose answer was lost made it, or
+  somebody with the account's key did. It is on URnetwork's account and guest,
+  and is billed to it. Compare its creation time with the failed rows of
+  `compute_enclave` that have no `provider_vm_id`, and with who used the key.
+  Delete it at the provider once nobody claims it, and rotate the key if
+  nobody can say who made it. The broker never deletes it. An enclave whose
+  create was lost starts again by itself after that.
 - `compute-enclaves-unobservable` (visibility).
 
 ## 34. Sidecar DNS — §12.6's monitor
@@ -53085,8 +53124,9 @@ Classes:
   end stays here: it errs toward warning. The pass's gauge says why,
   `urnetwork_downgrade_grace_overdue{reason}`: `warnings` (a lead unsent, or
   the last lead's day not yet over), `mode` (taskworker reads a
-  `downgrade_grace` other than `on`) or `queue` (the deletion did not queue);
-  with none the deletion is queued, waits its metadata cluster's turn or is
+  `downgrade_grace` other than `on`), `queue` (the deletion did not queue) or
+  `failed` (the network's own step raised, so the pass went on without it and
+  takes it again at its next run; its log line names why); with none the deletion is queued, waits its metadata cluster's turn or is
   shredding. Never delete by hand.
 - `downgrade-grace-warning-late` **WARN**, sustained 2 runs: a grace still owes
   a warning a day past its mark, `grace_end_time` less the longest lead below

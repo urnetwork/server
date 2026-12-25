@@ -678,6 +678,7 @@ tables:
       inviter_user_id: api-3
       network_id: api-3
       role: api-3
+      scim_user_id: api-3
       token_sha256: api-3
   network_idp:
     group: MG6

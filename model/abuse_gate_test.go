@@ -440,6 +440,76 @@ func TestAbuseGateUnloadedRefusesThenLoads(t *testing.T) {
 	}
 }
 
+// A request that waits for a network gets the standing of the load it caused, a suspension as well as a pass, also
+// where the first load failed and where the entry had passed MaxAge. A network that does not exist is answered by the
+// load that did not find it, and a load that does not end leaves the wait to its context.
+func TestAbuseGateAwaitsANetworkItHasNotLoaded(t *testing.T) {
+	clock := newTestAbuseClock()
+	source := &testAbuseHardDenySource{}
+	suspendedNetworkId := server.NewId()
+	source.set(map[server.Id]AbuseStanding{suspendedNetworkId: AbuseStandingSuspended}, nil)
+	snapshot := testAbuseHardDenySnapshot(t, source, clock)
+	load := newTestAbuseGateLoad()
+	networkId, absentNetworkId := server.NewId(), server.NewId()
+	load.put(networkId, testAbuseFacts(clock.Now(), 30*testAbuseDay, nil, true))
+	gate, _ := testAbuseGate(t, snapshot, load, clock, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	await := func(phase string, networkId server.Id, want AbuseStanding, wantOk bool) {
+		t.Helper()
+		standing, ok := gate.AwaitStanding(ctx, connect.Id(networkId))
+		if standing != want || ok != wantOk {
+			t.Fatalf("%s: %q %t, want %q %t", phase, standing, ok, want, wantOk)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("%s: answered only as the wait ended", phase)
+		}
+	}
+	await("never loaded", networkId, AbuseStandingStandard, true)
+	await("suspended", suspendedNetworkId, AbuseStandingSuspended, true)
+	await("no network", absentNetworkId, "", false)
+	await("no network, read a moment ago", absentNetworkId, "", false)
+
+	// away for longer than an entry lives, though not than the set does
+	func() {
+		gate.stateLock.Lock()
+		defer gate.stateLock.Unlock()
+		gate.networkIdEntries[networkId] = &abuseGateEntry{found: true, loadTime: clock.Now().Add(-gate.settings.MaxAge)}
+	}()
+	if _, ok := gate.Standing(connect.Id(networkId)); ok {
+		t.Fatal("an entry past its age passed")
+	}
+	await("past its age", networkId, AbuseStandingStandard, true)
+
+	// the first load fails, and the next, which the wait asks for, does not
+	laterNetworkId := server.NewId()
+	load.put(laterNetworkId, testAbuseFacts(clock.Now(), 30*testAbuseDay, nil, false))
+	load.fail(errors.New("synthetic outage"))
+	failed := make(chan struct{})
+	go func() {
+		defer close(failed)
+		for load.loadCount(laterNetworkId) == 0 && ctx.Err() == nil {
+			select {
+			case <-gate.loads.NotifyChannel():
+			case <-time.After(time.Millisecond):
+			}
+		}
+		load.fail(nil)
+	}()
+	await("after a failed load", laterNetworkId, AbuseStandingStandard, true)
+	<-failed
+
+	// a load that does not end holds the request no longer than its own time
+	release := load.holdLoads()
+	defer release()
+	shortCtx, shortCancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer shortCancel()
+	if standing, ok := gate.AwaitStanding(shortCtx, connect.Id(server.NewId())); ok || shortCtx.Err() == nil {
+		t.Fatalf("a load that did not end: %q %t", standing, ok)
+	}
+}
+
 // Probation's end and a restriction's end take effect at the moment asked, with no load.
 func TestAbuseGateDerivesAtTheMomentAsked(t *testing.T) {
 	clock := newTestAbuseClock()

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAR-15's ssh_exec: a laptop that holds no ssh runs a command in its enclave.
+
 package sidecare2e
 
 import (

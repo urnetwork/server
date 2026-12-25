@@ -302,6 +302,7 @@ func userModel4Settings(count int) *teeComputeWorldSettings {
 	return settings
 }
 
+// Runs MODEL-4 with Dana at her laptop, and closes it.
 func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -347,6 +348,7 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 	})
 }
 
+// Opens a chat with the TEE model in the laptop's app.
 func (self *userModel4Person) chat(ctx context.Context, name string) *userModelPhoneChat {
 	t := self.world.t
 	t.Helper()
@@ -396,6 +398,7 @@ func (self *userModel4Person) answered(ctx context.Context, chat *userModelPhone
 	self.checkAttestation("the app's badge", shown, calls[len(calls)-1].InstanceId)
 }
 
+// Holds an attestation that surface shows to the instance's own key and provider.
 func (self *userModel4Person) checkAttestation(surface string, attestation *protocol.AttestationResult, instanceId string) {
 	t := self.world.t
 	t.Helper()
@@ -430,6 +433,7 @@ func (self *userModel4Person) refused(ctx context.Context, chat *userModelPhoneC
 	self.world.requireNothingSent(ctx, self.caller, sent, what)
 }
 
+// Holds that the terminal refuses the model for reason, with no call sent past the sent ones.
 func (self *userModel4Person) refusedInTerminal(ctx context.Context, model string, sent int, reason string) {
 	t := self.world.t
 	t.Helper()
@@ -493,7 +497,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	if len(entries) != sent {
 		t.Fatalf("Dana's other device reads %d model calls, want %d.\n%s", len(entries), sent, self.describeRecord())
 	}
-	machines := map[uint64]string{}
+	machines, requested := map[uint64]string{}, map[string]bool{}
 	for _, call := range self.world.chutes.Calls() {
 		machines[call.Usage.OutputTokens] = call.InstanceId
 	}
@@ -509,6 +513,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 		}
 		self.checkAttestation("the record", body.GetAttestation(), machine)
 		delete(machines, body.GetOutputTokens())
+		requested[body.GetRequestId()] = true
 	}
 
 	networkId := self.caller.device.Sidecar().Identity().NetworkId
@@ -522,6 +527,12 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 		want = append(want, int64(usage.InputTokens*1000+usage.OutputTokens*2000))
 	}
 	for _, row := range charges.Charges {
+		// each charge names the request her record names, so either leads her to the other
+		if id := row.Charge.SubjectRef.String(); !requested[id] {
+			t.Errorf("the charge for request %s is of no call in Dana's record: %v", id, requested)
+		} else {
+			delete(requested, id)
+		}
 		booked = append(booked, row.Charge.AmountNanoUsd)
 		self.spentNanoUsd += row.Charge.AmountNanoUsd
 	}
@@ -536,6 +547,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	}
 }
 
+// One scheduled run of MODEL-4, and the faults it added.
 type userModel4Qualification struct {
 	seed      string
 	chaos     bool
@@ -543,6 +555,7 @@ type userModel4Qualification struct {
 	completed bool
 }
 
+// The run the schedule's environment names, nil for one no schedule started.
 func readUserModel4Qualification(t *testing.T) *userModel4Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -560,9 +573,9 @@ func readUserModel4Qualification(t *testing.T) *userModel4Qualification {
 }
 
 // Restarts the broker between two of Dana's chats, under chaos.
-func (run *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
+func (self *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 	t.Helper()
-	if run == nil || !run.chaos {
+	if self == nil || !self.chaos {
 		return
 	}
 	if err := world.Restart(worldBlockComputeLedger); err != nil {
@@ -570,24 +583,26 @@ func (run *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context,
 	}
 	world.awaitBroker(ctx)
 	world.awaitCaller(ctx, dana.caller.device)
-	run.faults += 1
+	self.faults += 1
 }
 
-func (run *userModel4Qualification) finish() {
-	if run != nil {
-		run.completed = true
+// Marks the run as complete. A run by itself has nothing to mark.
+func (self *userModel4Qualification) finish() {
+	if self != nil {
+		self.completed = true
 	}
 }
 
-func (run *userModel4Qualification) report(t *testing.T) {
+// Prints the line the schedule reads, once the run has passed.
+func (self *userModel4Qualification) report(t *testing.T) {
 	t.Helper()
-	if run == nil || t.Failed() || t.Skipped() {
+	if self == nil || t.Failed() || t.Skipped() {
 		return
 	}
-	if !run.completed || (run.chaos && run.faults != 1) {
+	if !self.completed || (self.chaos && self.faults != 1) {
 		t.Fatal("MODEL-4 did not complete its scheduled journey")
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, run.seed, run.chaos, run.faults)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, self.seed, self.chaos, self.faults)
 }
 
 // Says how the first chats were recorded, for a case whose calls are missing from the

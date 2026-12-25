@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What the TIER cases have beyond URnetwork: a search gateway, its chain, and models that ask for a search.
+
 package sidecare2e
 
 import (
@@ -46,6 +48,7 @@ type userTierSearch struct {
 	section  *protocol.InferCatalogSection
 }
 
+// Stands up the search gateway and its chain, and lists the search in the policy.
 func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	t := self.t
 	t.Helper()
@@ -113,6 +116,7 @@ func userTierSearchTurns(model, question string) []*computetest.ScriptedTurn {
 	}
 }
 
+// The web search line as the policy has it.
 func (self *userTierSearch) policyLine() json.RawMessage {
 	self.world.t.Helper()
 	line, err := sidecar.WebSearchPolicyLineJson(self.line)
@@ -163,18 +167,22 @@ type userTierNoSigner struct{}
 
 var errUserTierNoSigner = errors.New("no search in this case is paid for")
 
+// No signer is there to sign.
 func (userTierNoSigner) Sign(context.Context, *protocol.SearchSignRequest) (*protocol.SearchSignResponse, error) {
 	return nil, errUserTierNoSigner
 }
 
+// No signer is there to ask.
 func (userTierNoSigner) Reports(context.Context) (*protocol.SearchSignerReports, error) {
 	return nil, errUserTierNoSigner
 }
 
+// No signer is there to answer.
 func (userTierNoSigner) Answer(context.Context, *protocol.SearchSignerAnswers) error {
 	return errUserTierNoSigner
 }
 
+// No signer is there to ask.
 func (userTierNoSigner) Day(context.Context, *protocol.SearchSignerDayRequest) (*protocol.SearchSignerDay, error) {
 	return nil, errUserTierNoSigner
 }
@@ -182,14 +190,16 @@ func (userTierNoSigner) Day(context.Context, *protocol.SearchSignerDayRequest) (
 // The device's broker calls, over the transport its model calls take.
 type userTierSearchBroker struct{ device *userTierDevice }
 
+// Asks the broker as the device does.
 func (self *userTierSearchBroker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
-	if err := self.device.caller.Broker.Post(ctx, "/v1/search/authorize", request, answer, 64<<10); err != nil {
+	if err := self.device.caller.Broker.Post(ctx, "/v1/search/authorize", request, answer, 64*1024); err != nil {
 		return nil, err
 	}
 	return answer, nil
 }
 
+// Nothing here reads how a search came out.
 func (self *userTierSearchBroker) ReportOutcomes(context.Context, *protocol.ComputeSearchOutcomesRequest) error {
 	return nil
 }
@@ -197,23 +207,27 @@ func (self *userTierSearchBroker) ReportOutcomes(context.Context, *protocol.Comp
 // The catalog's price as the device's own calls read it.
 type userTierSearchPricing struct{ device *userTierDevice }
 
+// The device reads the line from its verified policy, so this is never asked.
 func (self *userTierSearchPricing) Line(context.Context) (*sidecar.WebSearchPolicyLine, error) {
 	return nil, errors.New("the device reads the line from its verified policy")
 }
 
+// The price in the broker's catalog.
 func (self *userTierSearchPricing) Price(ctx context.Context, _ string, _ string) (*sidecar.WebSearchPrice, error) {
 	catalog := &protocol.InferCatalogAnswer{}
-	if err := self.device.caller.Broker.Get(ctx, "/v1/catalog", catalog, 1<<20); err != nil {
+	if err := self.device.caller.Broker.Get(ctx, "/v1/catalog", catalog, 1024*1024); err != nil {
 		return nil, err
 	}
 	return &sidecar.WebSearchPrice{CatalogVersion: catalog.Version, NanoUsdPerSearch: userTierSearchPrice}, nil
 }
 
+// Each price reads the catalog anew.
 func (self *userTierSearchPricing) RefreshCatalog(context.Context) error { return nil }
 
 // One exit to the gateway's host alone.
 type userTierSearchEgress struct{ parallel *computetest.FakeParallel }
 
+// One session for every search, which must ask for the automatic egress.
 func (self *userTierSearchEgress) Session(_ context.Context, args *sidecar.WebSearchSessionArgs) (sidecar.WebSearchSession, error) {
 	if args.Egress != sidecar.AclComputeEgressAuto {
 		return nil, fmt.Errorf("a search asked for the egress %v", args.Egress)
@@ -221,12 +235,15 @@ func (self *userTierSearchEgress) Session(_ context.Context, args *sidecar.WebSe
 	return self, nil
 }
 
+// The one exit's name.
 func (self *userTierSearchEgress) Exit() string { return "synthetic-exit" }
 
+// Every address leads to the stand-in for the search's seller.
 func (self *userTierSearchEgress) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return self.parallel.DialContext(ctx, network, address)
 }
 
+// Nothing is held open.
 func (self *userTierSearchEgress) Close() error { return nil }
 
 // Dana's enclaves: the Mac asks, her phone approves, and the broker's own routes keep the month and make the machine
@@ -259,6 +276,7 @@ func userTierGroupLinked(group computeservice.ComputeMigrationGroup) bool {
 	return false
 }
 
+// Has the broker launch enclaves for the person: their Mac asks, and their iPhone hears of it.
 func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPerson) *userTierEnclaves {
 	t := self.t
 	t.Helper()
@@ -347,6 +365,7 @@ func (self *userTierEnclaves) running(ctx context.Context, role protocol.Enclave
 	self.ready(ctx, record)
 }
 
+// Holds how many machines the provider runs.
 func (self *userTierEnclaves) requireMachines(ctx context.Context, want int) {
 	t := self.sheets.t
 	t.Helper()
@@ -361,6 +380,7 @@ func (self *userTierEnclaves) AuthorizeEnclave(ctx context.Context, caller *comp
 	return self.authority.AuthorizeEnclave(ctx, caller, check)
 }
 
+// Offers the case's one shape at its price.
 func (self *userTierEnclaves) EnclaveOffer(context.Context, *computeservice.ComputeCaller, computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
 	return &computeservice.EnclaveBrokerOffer{
 		Shape:               &computeservice.ComputeProviderShape{ShapeId: payRoomShape, Label: sidecar.ComputeLabelNone},
@@ -442,13 +462,14 @@ func (self *userTierEnclaves) Run(ctx context.Context, review sidecar.EnclaveLau
 	if err := self.mac.caller.Broker.PostIdempotent(ctx, "/v1/enclaves", base64.RawURLEncoding.EncodeToString(effectKey), &protocol.EnclaveCreateRequest{
 		Action: canonical, Decisions: spend.Decisions, Shape: review.Shape, ProviderPreference: []string{review.Provider},
 		Role: protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS, Bootstrap: bootstrap, BootstrapSha256: digest[:],
-	}, view, 1<<20); err != nil {
+	}, view, 1024*1024); err != nil {
 		return nil, err
 	}
 	self.created = review.EnclaveId
 	return review.EnclaveId.Bytes(), nil
 }
 
+// No outcome is ever certain.
 func (self *userTierEnclaves) Lookup(context.Context, []byte, []byte) (*sidecar.SidecarOutcome, error) {
 	return &sidecar.SidecarOutcome{State: sidecar.ApprovalOutcomeUncertain}, nil
 }

@@ -80,9 +80,10 @@ type userTierStorageSettings struct {
 	Configure func(*WorldSettings)
 }
 
+// The values the cases run with.
 func defaultUserTierStorageSettings() *userTierStorageSettings {
 	return &userTierStorageSettings{
-		FileByteCount:   8 << 20,
+		FileByteCount:   8 * 1024 * 1024,
 		GrantNanoUsd:    10 * computemodel.ComputeCreditNanoUsd,
 		PurchaseNanoUsd: 20 * computemodel.ComputeCreditNanoUsd,
 		CaseTimeout:     5 * time.Minute,
@@ -140,6 +141,7 @@ func (self *userTierStorageWorld) close() {
 // The hourly sample as taskworker reads it for compute_storage, over the same statement of server's quota model.
 type userTierStorageSampler struct{}
 
+// One page of what the networks store, those past after.
 func (userTierStorageSampler) StorageSample(ctx context.Context, after *operator.Id, limit int) (samples []*computeledger.ComputeStorageSample, returnErr error) {
 	server.HandleError(func() {
 		var serverAfter *server.Id
@@ -309,6 +311,7 @@ func (self *userTierStorageWorld) writeFile(ctx context.Context, device *sidecar
 		self.t.Fatal(err)
 	}
 	body := make([]byte, self.storage.FileByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{seed, index}).Read(body); err != nil {
 		self.t.Fatal(err)
 	}
@@ -440,6 +443,7 @@ func (self *userTierStorageWorld) hourPrice(bytes int64) int64 {
 	return userTierStorageNanoUsd(bytes, self.settings.StorageGbByteCount, 1)
 }
 
+// What keeping that many bytes costs for the hours that are set aside.
 func (self *userTierStorageWorld) reservePrice(bytes int64) int64 {
 	return userTierStorageNanoUsd(bytes, self.settings.StorageGbByteCount, userTierStorageReserveHours)
 }

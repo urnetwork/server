@@ -136,7 +136,7 @@ func TestE2eUserUpd1(t *testing.T) {
 			tb.Errorf("sudo ran %q, and the preview named %q", ran, preview.Steps)
 		}
 		folder := updFolder + updRelease3
-		for _, step := range []string{"install -m 0644 " + on.Home() + "/.cache/ur/update/" + releaseKitArchive(updRelease3) + " " + updIncoming(updRelease3),
+		for _, step := range []string{"cp -P " + on.Home() + "/.cache/ur/update/" + releaseKitArchive(updRelease3) + " " + updIncoming(updRelease3), "chmod 0644 " + updIncoming(updRelease3),
 			"tar -xzf " + updIncoming(updRelease3) + " -C " + folder + " --no-same-owner", "mv -f /usr/local/bin/.ur.new " + updLink} {
 			if !slices.Contains(preview.Steps, step) {
 				tb.Errorf("no step is %q: %q", step, preview.Steps)
@@ -270,7 +270,7 @@ func TestE2eUserUpd2(t *testing.T) {
 		updLosesFile(ctx, tb, world, on, 0, 1, updReads(good.Version)...)
 		steps, changed := len(on.RootSteps()), make(chan error, 1)
 		on.OnExec(1, func(exec *computer.Exec) bool {
-			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "0644")
+			return exec.Path == "/usr/bin/sudo" && slices.Contains(exec.Argv, "-P")
 		}, func(exec *computer.Exec) computer.Action {
 			cached := exec.Argv[len(exec.Argv)-2]
 			data, err := on.ReadFile(cached)

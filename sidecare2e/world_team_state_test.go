@@ -100,16 +100,20 @@ func worldInstallTeamData(byteCount int64) func() {
 }
 
 // taskworker's part for the log's effects (taskworker.go's model.ApplyConfigLogEffectsTask): a task worker claiming
-// that task alone, composed as taskworker composes it, over the world's stores and api's sequencer, which the
-// sequencer's Effects hook schedules a network at a time after each append. The world runs no taskworker, and what a
-// team reads from the effects needs them: network_member's role mirrored from AdminSet and MemberAdmit (TEAM-M6-03),
-// on which api's role gate reads each member's permissions. Runs until the returned stop.
+// that task and the close of contracts it schedules alone, composed as taskworker composes it, over the world's stores
+// and api's sequencer, which the sequencer's Effects hook schedules a network at a time after each append. The world
+// runs no taskworker, and what a team reads from the effects needs them: network_member's role mirrored from AdminSet
+// and MemberAdmit (TEAM-M6-03), on which api's role gate reads each member's permissions. Runs until the returned stop.
 func worldRunConfigLogEffects(ctx context.Context) func() {
 	settings := task.DefaultTaskWorkerSettings()
 	settings.ClaimRegisteredTargetsOnly = true
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	worker := task.NewTaskWorker(workerCtx, settings)
-	worker.AddTargets(task.NewTaskTargetWithPost(model.ApplyConfigLogEffectsTask, model.ApplyConfigLogEffectsTaskPost))
+	worker.AddTargets(
+		task.NewTaskTargetWithPost(model.ApplyConfigLogEffectsTask, model.ApplyConfigLogEffectsTaskPost),
+		// the effects' second close of a suspended, parked or revoked subject's contracts (§8.6)
+		task.NewTaskTarget(model.CloseConfigLogSubjectContractsTask),
+	)
 	var lifetime sync.WaitGroup
 	lifetime.Go(func() {
 		// as taskworker's own supervision: an error ends a pass, and the next starts after the worker's retry wait

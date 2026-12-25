@@ -133,14 +133,19 @@ func userBot5Stream(ctx context.Context) (net.Conn, net.Conn, error) {
 
 // Cuts the devices' streams and refuses new ones until restore.
 func (self *userBot5Link) cut(deviceIds ...sidecar.Id) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	for _, deviceId := range deviceIds {
-		self.down[deviceId] = true
-		for _, conn := range self.conns[deviceId] {
-			conn.Close()
+	conns := func() []net.Conn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		conns := []net.Conn{}
+		for _, deviceId := range deviceIds {
+			self.down[deviceId] = true
+			conns = append(conns, self.conns[deviceId]...)
+			delete(self.conns, deviceId)
 		}
-		delete(self.conns, deviceId)
+		return conns
+	}()
+	for _, conn := range conns {
+		conn.Close()
 	}
 }
 

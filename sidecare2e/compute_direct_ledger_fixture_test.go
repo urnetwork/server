@@ -84,12 +84,15 @@ func (self *directFixtureLedger) setLines(resolve func(subjects *computeledger.C
 
 // The lines a case gave the call's subjects, nil for none.
 func (self *directFixtureLedger) caseLines(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.resolveLines != nil {
-		return self.resolveLines(subjects)
+	resolve, lines := func() (func(*computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine, []*computemodel.ComputeBudgetLine) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.resolveLines, self.budgetLines[subjects.NetworkId]
+	}()
+	if resolve != nil {
+		return resolve(subjects)
 	}
-	return self.budgetLines[subjects.NetworkId]
+	return lines
 }
 
 func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {

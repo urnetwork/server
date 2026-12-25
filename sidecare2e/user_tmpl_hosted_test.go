@@ -103,7 +103,8 @@ func TestE2eUserTmpl2(t *testing.T) {
 		if pulls := tmplChecksPulls(t, world.tmplChecksWorld, jobs); len(pulls) != 0 || len(world.git.Pushes()) != pushes {
 			t.Fatalf("a run with a change nobody was shown reached %s: %v and %d pushes", jobs, pulls, len(world.git.Pushes())-pushes)
 		}
-		// or its answer to the draft that Dana's own yes opened, which is spent once
+		// or its answer to the draft that Dana's own yes opened, which is spent once and sent once: build1 finds it there
+		lost, drafts := qualification.faults, len(world.git.Calls("pulls.create"))
 		drafted = qualification.disturbGit(t, world.git, tmplLostGit("pulls.create", jobs))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		parked := world.installed(ctx, t, request, "guardrails", jobs, "ur/guardrails/install", 1)
@@ -112,8 +113,17 @@ func TestE2eUserTmpl2(t *testing.T) {
 		if files, err := world.git.Files(ctx, jobs, pull.HeadCommit); err != nil || !parked.Parked || parked.Draft || files["api/generated.go"] != "package api\n" {
 			t.Fatalf("Dana's yes brought %+v and api/generated.go %q: %v", parked, files["api/generated.go"], err)
 		}
-		if raw, err := programs.Install(request); err != nil || len(world.git.Pushes()) != pushes+1 {
-			t.Fatalf("asking again pushed %d branches: %s %v", len(world.git.Pushes())-pushes, raw, err)
+		if raw, err := programs.Install(request); err != nil || len(world.git.Pushes()) != pushes+1 || len(world.git.Calls("pulls.create")) != drafts+1 {
+			t.Fatalf("asking again pushed %d branches and sent %d drafts: %s %v", len(world.git.Pushes())-pushes, len(world.git.Calls("pulls.create"))-drafts, raw, err)
+		}
+		// where the answer was lost her vault first says that nobody knew what her yes came to, then that it was used
+		// (DESIGN §16.6, step 6 and AU3)
+		used, states := progApproval(tmplChecksRunner), []uint32{tmplUseDone}
+		if lost != qualification.faults {
+			used, states = append(used, used[len(used)-1]), []uint32{tmplUseUnknown, tmplUseDone}
+		}
+		if uses := tmplUses(ctx, t, world.answers, world.vault, shown.ApprovalId.String()); !slices.Equal(uses, states) {
+			t.Fatalf("the uses of Dana's one yes ended %v, want %v", uses, states)
 		}
 
 		// the third repository's run leaves such a file with a key in it, past what a card shows
@@ -147,12 +157,12 @@ func TestE2eUserTmpl2(t *testing.T) {
 			t.Fatalf("one install at the terminal asks Dana %q", waiting)
 		}
 		world.allow(ctx, t, shown)
-		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, "File this template, its schedule and first run for approval?", "y", command...), "branch ur/guardrails/install\n", "Pull request #1\n",
+		requireTmplInstallSays(t, "ur program new", world.installedAtTerminal(ctx, t, "File this template, its schedule and first run for approval?", command...), "branch ur/guardrails/install\n", "Pull request #1\n",
 			"Guardrails: installed in pull request #1, 0 findings recorded\n")
 		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails 1.0")
 		refuseTmplInstallAgent(ctx, t, world.tmplChecksWorld, edge)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
-		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner), tmplApproved, tmplApproved),
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, used, tmplApproved, tmplApproved),
 			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked"})
 		qualification.finish(t)
 	})

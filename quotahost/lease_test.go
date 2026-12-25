@@ -35,6 +35,8 @@ type testingBalanceSource struct {
 	failing         bool
 	readCount       int
 	spentNetworkIds []server.Id
+	// called before each read, outside the lock: what a test runs while a lease waits for its balances
+	onRead func(networkId server.Id)
 }
 
 func newTestingBalanceSource() *testingBalanceSource {
@@ -48,6 +50,9 @@ func (self *testingBalanceSource) set(networkId server.Id, balances ...*LeaseBal
 }
 
 func (self *testingBalanceSource) DrawOrder(ctx context.Context, networkId server.Id) ([]*LeaseBalance, error) {
+	if self.onRead != nil {
+		self.onRead(networkId)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.readCount += 1
@@ -88,6 +93,8 @@ type testingLeaseRedis struct {
 	failing     atomic.Bool
 	failExtends atomic.Bool
 	dropReplies atomic.Int32
+	// called before each call, outside the lock: what a test runs while a lease set works
+	onCall func(operation string)
 
 	stateLock      sync.Mutex
 	operationCalls []string
@@ -111,6 +118,9 @@ func (self *testingLeaseRedis) RunScript(ctx context.Context, script *sidecar.Re
 		}
 		self.operationCalls = append(self.operationCalls, operation+" "+token)
 	}()
+	if self.onCall != nil {
+		self.onCall(operation)
+	}
 	if self.failing.Load() || (operation == "extend" && self.failExtends.Load()) {
 		return nil, errors.New("redis is failing")
 	}
@@ -457,6 +467,51 @@ func TestLeaseOpensWithinItsInlinePathRow(t *testing.T) {
 	})
 }
 
+// A second lease of a network and meter asked for while the first one's tier is still being read draws the smaller of the
+// two sizes, never a single byte that no spend fits in and that never renews.
+func TestLeaseSecondHandleBeforeTheTierIsReadDrawsARealSize(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		balances := newTestingBalanceSource()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		settings := testingLeaseSettings()
+		networkId := server.NewId()
+		balance := testingLeaseBalance(5000, false, time.Now().Add(time.Hour))
+		balances.set(networkId, balance)
+
+		var set *quotaLeaseSet
+		var second sidecar.QuotaLease
+		set, err := newQuotaLeaseSet(ctx, newTestingLeaseRedis(), balances, func(ctx context.Context, tierNetworkId server.Id) (string, error) {
+			// the second caller, while the first waits for the tier
+			lease, refusal, err := set.Lease(ctx, connect.Id(networkId), sidecar.QuotaMeterTls)
+			if err != nil || refusal != nil {
+				t.Errorf("the second lease: %+v, %v", refusal, err)
+			}
+			second = lease
+			return string(model.NetworkTierPro), nil
+		}, clock, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.manualTicks = true
+		t.Cleanup(func() {
+			set.cancel()
+			set.entryGroup.Wait()
+		})
+		first, refusal, err := set.Lease(ctx, connect.Id(networkId), sidecar.QuotaMeterTls)
+		if err != nil || refusal != nil || second == nil {
+			t.Fatalf("the first lease: %+v, %v", refusal, err)
+		}
+		defer first.Close()
+		defer second.Close()
+		connect.AssertEqual(t, testingLeaseReserved(ctx, balance.BalanceId), settings.CommunityDrawByteCount)
+		connect.AssertEqual(t, second.Spend(settings.CommunityDrawByteCount/2), true)
+		connect.AssertEqual(t, first.Spend(settings.CommunityDrawByteCount/2), true)
+	})
+}
+
 // Draws made out of order are attributed by rank: a lease that drew on the credit line, then on a data pack
 // once it had room, debits the pack first, and at close the unspent rest returns from the line (E-a, E-b).
 func TestLeaseAttributesByRankAcrossDraws(t *testing.T) {
@@ -735,6 +790,86 @@ func TestLeaseRefusalMarksSpentAndHandlesShareTheLease(t *testing.T) {
 		if _, _, err := fixture.set.Lease(ctx, connect.Id(networkId), sidecar.QuotaMeterEvs); err == nil {
 			t.Fatal("a lease on evs's meter")
 		}
+	})
+}
+
+// A process that stops while a request waits for its first draw answers an error: the network holds bytes, so the
+// request is no refusal, nothing marks the network spent on every other host, and no token stays behind.
+func TestLeaseWaitingWhileTheSetDrainsMarksNothingSpent(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := newTestingLeaseFixture(t, nil)
+		networkId := server.NewId()
+		balance := testingLeaseBalance(5000, false, time.Now().Add(time.Hour))
+		fixture.balances.set(networkId, balance)
+		drained := false
+		fixture.balances.onRead = func(server.Id) {
+			if !drained {
+				drained = true
+				fixture.set.Drain(ctx)
+			}
+		}
+		lease, refusal, err := fixture.set.Lease(ctx, connect.Id(networkId), sidecar.QuotaMeterTls)
+		if !drained || lease != nil || refusal != nil || !errors.Is(err, errQuotaLeaseDrained) {
+			t.Fatalf("a lease the drain overtook: drained %t, %v, %+v, %v", drained, lease, refusal, err)
+		}
+		connect.AssertEqual(t, len(fixture.balances.spentMarks()), 0)
+		connect.AssertEqual(t, testingLeaseReserved(ctx, balance.BalanceId), int64(0))
+	})
+}
+
+// A set that has begun to drain opens nothing: a request that arrives while it settles what it held is an error, and
+// takes no token that nothing would return.
+func TestLeaseOpensNothingOnceTheSetDrains(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := newTestingLeaseFixture(t, nil)
+		networkId := server.NewId()
+		fixture.balances.set(networkId, testingLeaseBalance(5000, false, time.Now().Add(time.Hour)))
+		testingOpenLease(t, fixture, networkId)
+		lateId := server.NewId()
+		lateBalance := testingLeaseBalance(5000, false, time.Now().Add(time.Hour))
+		fixture.balances.set(lateId, lateBalance)
+		asked := false
+		fixture.redis.onCall = func(string) {
+			if asked {
+				return
+			}
+			asked = true
+			if lease, refusal, err := fixture.set.Lease(ctx, connect.Id(lateId), sidecar.QuotaMeterTls); lease != nil || refusal != nil || !errors.Is(err, errQuotaLeaseDrained) {
+				t.Errorf("a lease on a set that drains: %v, %+v, %v", lease, refusal, err)
+			}
+		}
+		fixture.set.Drain(ctx)
+		if !asked {
+			t.Fatal("the drain settled nothing, so no lease was asked for during it")
+		}
+		connect.AssertEqual(t, testingLeaseReserved(ctx, lateBalance.BalanceId), int64(0))
+		connect.AssertEqual(t, len(fixture.balances.spentMarks()), 0)
+	})
+}
+
+// A caller that waited while another's draw filled the lease is answered with what it found, whoever spends it next:
+// a payer whose draw just landed is not out of data.
+func TestLeaseFilledByAnotherDrawIsNotEmpty(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		fixture := newTestingLeaseFixture(t, nil)
+		networkId := server.NewId()
+		fixture.balances.set(networkId, testingLeaseBalance(5000, false, time.Now().Add(time.Hour)))
+		handle := testingOpenLease(t, fixture, networkId)
+		defer handle.Close()
+		calls := fixture.redis.callCount()
+		found, answered, err := handle.entry.drawNow(t.Context(), 1000, true)
+		if err != nil || !answered || found != 1000 {
+			t.Fatalf("a draw on a filled lease: %d, %t, %v", found, answered, err)
+		}
+		connect.AssertEqual(t, fixture.redis.callCount(), calls)
 	})
 }
 

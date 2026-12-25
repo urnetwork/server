@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-14: what the gateway has a harness tell its person where the balance covers no remote model. This test binary
+// plays the harness.
+
 package sidecare2e
 
 import (
@@ -240,6 +243,7 @@ func TestE2eUserTier14Open(t *testing.T) {
 	run.report(t)
 }
 
+// The gateway's answer to a harness's request, as the harness got it.
 type tier14Answer struct {
 	Status int    `json:"status"`
 	Body   string `json:"body"`
