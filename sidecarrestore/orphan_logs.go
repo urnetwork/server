@@ -18,7 +18,10 @@ package sidecarrestore
 //	         own, to shredding{deletion_id = the incident id} by If-Match, which needs no signer, as DELETE with now
 //	         does, and queues §11.12's shred for each repo shredding under the incident. A repo shredding or
 //	         shredded under another deletion is left to that deletion's shred. It looks again on an interval until
-//	         every repo is shredded, and only then deletes the log's projrows/ and then its proj/ objects
+//	         every repo is shredded, and only then deletes the log's projrows/ and then its proj/ objects. A hold
+//	         covering the network keeps the log to its end, read at the bound before each DELETE, as it keeps the
+//	         repos at their shreds' own step; and nothing runs while sidecar.yml's reseed or restore_hold is on,
+//	         when the network's rows may only not have been loaded yet
 //
 // The incident's time is the step's first run under it: the list keeps when the orphans' repos go shredding
 // (orphan-shred-at), so a rerun lists every row as the first did and queues the same job, which the queue coalesces.
@@ -39,6 +42,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -96,7 +100,8 @@ type OrphanLogSettings struct {
 	// How many times a repo/ write is tried again after its If-Match lost or its answer was lost: 8, as evs's own
 	// transitions retry.
 	RepoTransitionRetryCount int
-	// How long the job waits before it looks again while a repo's shred has not ended: 1 h.
+	// How long the job waits before it looks again while a repo's shred has not ended, a restore or a re-seed is
+	// under way, or a hold has no trusted end: 1 h.
 	RecheckInterval time.Duration
 	// The most repos one job carries in its args. A log naming more is held for the operator, rather than carried
 	// in pending_task's row.
@@ -131,6 +136,10 @@ type OrphanLogDeps struct {
 	Budget sidecar.WriteBudget
 	// the clock the incident and the job are timed by
 	Now func() time.Time
+	// the clock the job's holds are read on; nil is real time
+	Clock sidecar.Clock
+	// whether sidecar.yml's reseed or restore_hold is on, which the job waits out; nil reads as off
+	Paused func() bool
 	// nil for the defaults
 	Settings *OrphanLogSettings
 }
@@ -141,6 +150,11 @@ func (self *OrphanLogDeps) settings() *OrphanLogSettings {
 		return DefaultOrphanLogSettings()
 	}
 	return self.Settings
+}
+
+// Whether a restore or a re-seed is under way.
+func (self *OrphanLogDeps) paused() bool {
+	return self.Paused != nil && self.Paused()
 }
 
 // The networks whose logs the first cluster holds, in key order: one LIST each, skipping past every network's entries
@@ -358,8 +372,8 @@ func runOrphanLog(ctx context.Context, deps *OrphanLogDeps, settings *OrphanLogS
 	})
 }
 
-// One run of the job (see the file header). Before its time, or with the network's rows back, it changes nothing. It
-// is idempotent: a run after a crash finds what is left and does it.
+// One run of the job (see the file header). Before its time, during a restore, or with the network's rows back, it
+// changes nothing. It is idempotent: a run after a crash finds what is left and does it.
 func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) error {
 	settings := deps.settings()
 	jobArgs := &orphanLogJobArgs{}
@@ -369,18 +383,25 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 	if jobArgs.IncidentId == (server.Id{}) || jobArgs.NetworkId == (server.Id{}) || jobArgs.ShredAt.IsZero() {
 		return fmt.Errorf("%w: no incident, network or shred time", ErrOrphanLogJobArgs)
 	}
-	restored, err := restoredNetworkIds(ctx, []server.Id{jobArgs.NetworkId})
-	if err != nil {
+	now := deps.Now()
+	again := func(runAt time.Time) error {
+		return deps.Tasks.Schedule(ctx, orphanLogJobRequest(jobArgs.IncidentId, jobArgs.NetworkId, args, runAt))
+	}
+	if deps.paused() {
+		// a later restore is loading the rows: the network's, come back since, may only not be there yet
+		return again(now.Add(settings.RecheckInterval))
+	}
+	networkRestored := func() (bool, error) {
+		restored, err := restoredNetworkIds(ctx, []server.Id{jobArgs.NetworkId})
+		return restored[jobArgs.NetworkId], err
+	}
+	if restored, err := networkRestored(); err != nil || restored {
+		// the network's rows came back: its log and its repos are its own again, and the job ends
 		return err
 	}
-	if restored[jobArgs.NetworkId] {
-		// the network's rows came back: its log and its repos are its own again, and the job ends
-		return nil
-	}
-	now := deps.Now()
 	if now.Before(jobArgs.ShredAt) {
 		// early, as a run the queue gave sooner: nothing changes before the week is out
-		return deps.Tasks.Schedule(ctx, orphanLogJobRequest(jobArgs.IncidentId, jobArgs.NetworkId, args, jobArgs.ShredAt))
+		return again(jobArgs.ShredAt)
 	}
 	firstCluster, err := deps.Blobs.FirstCluster()
 	if err != nil {
@@ -418,7 +439,8 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 		switch {
 		case read.Left != "":
 			return fmt.Errorf("%w: repo %s: %s", ErrOrphanRepoLeft, repoId, read.Left)
-		case read.Shredded():
+		case read.Shredded(), read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED:
+			// nothing of it is left here to shred
 		case read.MovedUnder(incidentId):
 			// moved now or by a run before, which may have ended before it queued the shred: queued again, it
 			// coalesces with one already queued
@@ -432,19 +454,53 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 		}
 	}
 	if shredding {
-		return deps.Tasks.Schedule(ctx, orphanLogJobRequest(jobArgs.IncidentId, jobArgs.NetworkId, args, now.Add(settings.RecheckInterval)))
+		return again(now.Add(settings.RecheckInterval))
 	}
 	deletePrice, err := priceTable.Price(evsservice.WriteOperation{Kind: evsservice.WriteOperationDelete, Count: 1})
 	if err != nil {
 		return err
 	}
+	holds := sidecar.NewHoldSet(deps.Blobs, deps.Clock, nil)
+	// why the deletes stopped, when they did
+	var cover *sidecar.HoldCover
+	restored := false
+	how := &PrefixDelete{
+		Budget:    deps.Budget,
+		Kind:      sidecar.WriteP0KindLog,
+		Price:     deletePrice,
+		PageCount: settings.ListPageCount,
+		BeforePage: func(ctx context.Context) (bool, error) {
+			if deps.paused() {
+				return false, nil
+			}
+			var err error
+			restored, err = networkRestored()
+			return !restored, err
+		},
+		BeforeDelete: func(ctx context.Context, key string) (bool, error) {
+			next, err := holds.CoveringAtDelete(ctx, cover, sidecar.Id(jobArgs.NetworkId), sidecar.Id{})
+			if err != nil {
+				return false, err
+			}
+			cover = next
+			return !cover.Covered(), nil
+		},
+	}
 	for _, prefix := range []string{
 		fmt.Sprintf("projrows/%s/", sidecar.Id(jobArgs.NetworkId)),
 		sidecar.ConfigEntryKeyPrefix(sidecar.Id(jobArgs.NetworkId)),
 	} {
-		how := &PrefixDelete{Budget: deps.Budget, Kind: sidecar.WriteP0KindLog, Price: deletePrice, PageCount: settings.ListPageCount}
-		if _, err := DeleteFirstClusterPrefix(ctx, how, firstCluster, prefix); err != nil {
+		done, err := DeleteFirstClusterPrefix(ctx, how, firstCluster, prefix)
+		switch {
+		case err != nil:
 			return err
+		case done:
+		case restored:
+			return nil
+		case cover != nil && cover.Covered():
+			return again(holdLookAgainAt(cover, now, settings.RecheckInterval))
+		default:
+			return again(now.Add(settings.RecheckInterval))
 		}
 	}
 	return nil

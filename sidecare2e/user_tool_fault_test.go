@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/sidecart3"
@@ -105,6 +106,36 @@ func (self *userReviewQualification) losesWrite(ctx context.Context, sam *userTo
 		lost()
 		self.faults++
 	}
+}
+
+// The next point of TOOL-3's saved links, where a chaos run loses evs' answer to the push that puts the first link in its
+// repo, the device's first to a secret repo of its person's.
+func (self *userReviewQualification) losesLink(t testing.TB, world *World, device *sidecart3.T3Device) (over func()) {
+	t.Helper()
+	engine := device.Follower().AclEngine()
+	fault := userLostPush(1)
+	fault.Match = func(request *http.Request) bool {
+		state := engine.State()
+		return slices.ContainsFunc(state.RepoIds(), func(repoId sidecar.Id) bool {
+			return state.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_SECRET &&
+				request.URL.Path == "/evs/v1/repos/"+sidecar.EvsKeyId(repoId)+"/push"
+		})
+	}
+	return self.disturb(t, world, fault)
+}
+
+// The next point of the same, where evs' answer to the app's reading of one link is lost while it lists them. The app
+// says that it could not, and shows no list that leaves the link out.
+func (self *userReviewQualification) losesLinks(t testing.TB, world *World, repoId sidecar.Id, list func() (string, error)) {
+	t.Helper()
+	if !self.falls() {
+		return
+	}
+	over := self.put(t, world, userLostRead(1, repoId))
+	if got, err := list(); err == nil {
+		t.Fatalf("one link's answer was lost, and the app listed %s", got)
+	}
+	over()
 }
 
 // Loses a provider's answer to the first request of method, whatever the provider said: it has done or refused it, and

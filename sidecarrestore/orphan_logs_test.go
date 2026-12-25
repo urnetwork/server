@@ -192,6 +192,7 @@ func (self *testOrphanWorld) jobDeps() *OrphanLogDeps {
 		Tasks:  self.host.Tasks,
 		Budget: self.host.Budget,
 		Now:    self.clock.Now,
+		Clock:  self.clock,
 	}
 }
 
@@ -599,6 +600,81 @@ func TestOrphanLogJobDeletesTheLogAfterTheLastShredAndNotBefore(t *testing.T) {
 		connect.AssertEqual(t, self.repoEtags(), etags)
 		connect.AssertEqual(t, len(self.host.Tasks.AllRequests()), offeredCount)
 		assertLog(false)
+	})
+}
+
+// A hold covering a lost network keeps its log to the hold's end, though none of its repos is left to shred; and
+// while a later restore holds the env, when the network's rows may only not be loaded yet, the job takes nothing.
+func TestOrphanLogJobKeepsTheLogUnderAHoldAndDuringARestore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestOrphanWorld(t, ctx)
+		incidentId := server.NewId()
+		networkId := self.orphan.networkId
+		args, err := json.Marshal(&orphanLogJobArgs{IncidentId: incidentId, NetworkId: networkId, ShredAt: self.clock.Now()})
+		connect.AssertEqual(t, err, nil)
+		entryCount, rowCount, _ := self.logKeyCounts()
+		connect.AssertEqual(t, 0 < entryCount && 0 < rowCount, true)
+		assertKept := func(runAt time.Time) {
+			t.Helper()
+			keptEntryCount, keptRowCount, _ := self.logKeyCounts()
+			connect.AssertEqual(t, keptEntryCount, entryCount)
+			connect.AssertEqual(t, keptRowCount, rowCount)
+			jobs := self.pending(OrphanLogJobName)
+			connect.AssertEqual(t, len(jobs), 1)
+			connect.AssertEqual(t, jobs[0].RunAt.Equal(runAt), true)
+		}
+
+		// the queue as taskworker's, whose request once run is no longer pending
+		paused := true
+		deps := self.jobDeps()
+		deps.Paused = func() bool { return paused }
+		self.host.Tasks.Register(OrphanLogJobName, func(ctx context.Context, args []byte) error {
+			err := RunOrphanLogJob(ctx, deps, args)
+			connect.AssertEqual(t, err, nil)
+			return err
+		})
+		connect.AssertEqual(t, self.host.Tasks.Schedule(ctx, orphanLogJobRequest(incidentId, networkId, args, self.clock.Now())), nil)
+		_, err = self.host.Tasks.RunDue(ctx)
+		connect.AssertEqual(t, err, nil)
+		assertKept(self.clock.Now().Add(DefaultOrphanLogSettings().RecheckInterval))
+
+		// the restore over, under a hold
+		paused = false
+		caseId := sidecar.NewId()
+		holdEnd := self.clock.Now().Add(6 * time.Hour).Truncate(time.Millisecond)
+		holdBytes, err := sidecar.EncodeHoldRecord(&sidecar.HoldRecord{
+			NetworkId:  sidecar.Id(networkId),
+			CaseId:     caseId,
+			Kind:       sidecar.HoldKindPreserve2703f,
+			Scope:      sidecar.HoldScopeNetwork(),
+			PlaceTime:  self.clock.Now().Add(-time.Hour),
+			ExpireTime: holdEnd,
+		})
+		connect.AssertEqual(t, err, nil)
+		first, err := self.host.Blobs.FirstCluster()
+		connect.AssertEqual(t, err, nil)
+		_, err = first.PutIfNoneMatch(ctx, sidecar.HoldObjectKey(sidecar.Id(networkId), caseId), holdBytes, nil)
+		connect.AssertEqual(t, err, nil)
+		self.clock.Advance(DefaultOrphanLogSettings().RecheckInterval)
+		_, err = self.host.Tasks.RunDue(ctx)
+		connect.AssertEqual(t, err, nil)
+		keptEntryCount, keptRowCount, _ := self.logKeyCounts()
+		connect.AssertEqual(t, keptEntryCount, entryCount)
+		connect.AssertEqual(t, keptRowCount, rowCount)
+		connect.AssertEqual(t, len(self.pending(OrphanLogJobName)), 1)
+
+		// the hold over, the log goes and the job ends
+		self.clock.AdvanceTo(holdEnd.Add(time.Second))
+		for range 3 {
+			_, err = self.host.Tasks.RunDue(ctx)
+			connect.AssertEqual(t, err, nil)
+			self.clock.Advance(DefaultOrphanLogSettings().RecheckInterval)
+		}
+		keptEntryCount, keptRowCount, _ = self.logKeyCounts()
+		connect.AssertEqual(t, keptEntryCount, 0)
+		connect.AssertEqual(t, keptRowCount, 0)
+		connect.AssertEqual(t, len(self.pending(OrphanLogJobName)), 0)
 	})
 }
 

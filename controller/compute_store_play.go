@@ -356,12 +356,37 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if err != nil {
 		return 0, fmt.Errorf("compute play: the replacement's expiry: %w", err)
 	}
-	if month := end.AddDate(0, -1, 0); month.Before(start) {
+	if end.Before(computePlayMonthEnd(start)) {
 		// Play keeps the old plan's billing date and charges the prices' difference up to it (CHARGE_PRORATED_PRICE,
 		// the app's mode between two tiers): the credits are that part's too, whatever the old plan's expiry now says
+		month := computePlayMonthStart(old, end)
 		return sidecarcontroller.ComputeTierRestOfMonth(full, oldGrant, int64(end.Sub(month)), int64(end.Sub(start))), nil
 	}
-	return computeStorePlanChange(full, oldGrant, oldEnd.AddDate(0, -1, 0), oldEnd, start), nil
+	return computeStorePlanChange(full, oldGrant, computePlayMonthStart(old, oldEnd), oldEnd, start), nil
+}
+
+// The end of the month a plan bought at start is billed for: the same day a month on, or that month's last where it has
+// none such.
+func computePlayMonthEnd(start time.Time) time.Time {
+	end := start.AddDate(0, 1, 0)
+	if end.Day() != start.Day() {
+		end = end.AddDate(0, 0, -end.Day())
+	}
+	return end
+}
+
+// The start of old's month that ends at end: a calendar month before it, or old's own start where that is later, as of a
+// plan bought on the 31st in the first month, which a short one ends. A plan that replaced another keeps the month it was
+// bought in, which its own start says nothing of.
+func computePlayMonthStart(old *computePlaySubscription, end time.Time) time.Time {
+	month := end.AddDate(0, -1, 0)
+	if old.LinkedPurchaseToken != "" {
+		return month
+	}
+	if start, err := time.Parse(time.RFC3339, old.StartTime); err == nil && month.Before(start) && start.Before(end) {
+		return start
+	}
+	return month
 }
 
 // The paid period of sub's current line item: from a month before its expiry, or the subscription's start where that

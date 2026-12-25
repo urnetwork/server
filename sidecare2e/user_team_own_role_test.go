@@ -138,8 +138,10 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 
 		// 3. A device's first address is in its first role's range, and one in no role's stays out of it.
 		for _, name := range []string{"cleo", "eli"} {
+			before := role.seenBy(ctx, name)
 			if address := role.claim(ctx, t, name); !ranged.Contains(address) {
-				t.Fatalf("%s's laptop stands at %s, outside %s", name, address, ranged)
+				t.Fatalf("%s's laptop stands at %s, outside %s; it read %s before its claim and reads %s", name, address, ranged,
+					before, role.seenBy(ctx, name))
 			}
 		}
 		if address := role.claim(ctx, t, "fay"); ranged.Contains(address) {
@@ -286,6 +288,21 @@ func (self *userTeam3Role) claim(ctx context.Context, t testing.TB, name string)
 	}
 	self.addresses[device] = claimed.Address
 	return claimed.Address
+}
+
+// The team's roles as name's own device reads them, and the log's version it reads them at, for a failure's words.
+func (self *userTeam3Role) seenBy(ctx context.Context, name string) string {
+	device := self.wires[name].t3
+	version := device.Follower().Client().Pin().GetVersion()
+	views, err := device.Sidecar().TeamRoles(ctx)
+	if err != nil {
+		return fmt.Sprintf("no roles at %d: %v", version, err)
+	}
+	words, err := json.Marshal(sidecar.TeamRolesAnswerOf(views))
+	if err != nil {
+		return fmt.Sprintf("no roles at %d: %v", version, err)
+	}
+	return fmt.Sprintf("%s at %d as %s", words, version, device.Sidecar().Identity().SidecarId)
 }
 
 // Every device holds the address it claimed, as Ana's laptop reads the team's signed log.
