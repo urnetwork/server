@@ -1195,6 +1195,7 @@ func TestEdgeRoleMxedgeRouterRunsUnderItsGrants(t *testing.T) {
 				`SELECT network_id FROM mail_connection_record LIMIT 1`,
 				// no table the stores do not read
 				`SELECT 1 FROM mail_network LIMIT 1`,
+				`SELECT 1 FROM mail_network_off LIMIT 1`,
 				`SELECT 1 FROM network LIMIT 1`,
 				// §21's: the mail pass's kick and the sink's cases are not the router's (ABUSE-M9-01)
 				`UPDATE pending_task SET run_at = run_at WHERE false`,

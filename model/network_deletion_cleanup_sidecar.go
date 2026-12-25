@@ -95,6 +95,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "team_seat_grant", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_seat_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
+	{table: "mail_network_off", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	// a check's history cascades with it, after a live hold has copied it
