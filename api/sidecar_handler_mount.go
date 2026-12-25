@@ -337,6 +337,12 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 					return
 				}
 				answer = computeApiPlansNotForSale(answer, refusal.code)
+			} else if stays, err := computeApiPlanStorageStays(clientSession.Ctx, caller.NetworkId); err != nil {
+				glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+				return
+			} else if stays {
+				answer = computeApiSheetWith(answer, map[string]any{"storage_stays": true})
 			}
 		}
 		self.writeAnswer(w, answer)
@@ -375,16 +381,34 @@ func (self *computeApiMount) planSaleRefusal(ctx context.Context, networkId serv
 	return &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
 }
 
+// Whether the network's files stay on its own devices when it buys a compute plan (model.NetworkPlanStorageStaysHome).
+// Tests replace it.
+var computeApiPlanStorageStays = model.NetworkPlanStorageStaysHome
+
 // The plans' sheet with its sales closed and why, as not_for_sale: an app starts no purchase from it, a store's
 // neither, where the money would be taken before our server is asked.
 func computeApiPlansNotForSale(answer *handler.ComputeApiAnswer, code string) *handler.ComputeApiAnswer {
+	return computeApiSheetWith(answer, map[string]any{"sales_open": false, "not_for_sale": code})
+}
+
+// The plans' sheet with fields the frame does not know, in place of its own of the same name.
+func computeApiSheetWith(answer *handler.ComputeApiAnswer, fields map[string]any) *handler.ComputeApiAnswer {
+	internal := &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Body: []byte(`{"code":"internal","retry_after_ms":0}`)}
 	sheet := map[string]json.RawMessage{}
 	if err := json.Unmarshal(answer.Body, &sheet); err != nil {
-		return &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Body: []byte(`{"code":"internal","retry_after_ms":0}`)}
+		return internal
 	}
-	sheet["sales_open"] = json.RawMessage(`false`)
-	sheet["not_for_sale"], _ = json.Marshal(code)
-	body, _ := json.Marshal(sheet)
+	for name, value := range fields {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return internal
+		}
+		sheet[name] = encoded
+	}
+	body, err := json.Marshal(sheet)
+	if err != nil {
+		return internal
+	}
 	return &handler.ComputeApiAnswer{Status: answer.Status, Body: body}
 }
 

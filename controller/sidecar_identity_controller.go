@@ -12,7 +12,8 @@ package controller
 // binding's client in the binding's network, and a client binds exactly once
 // (§5.7, plan-CORE-binding-wire #2). A refusal answers {"error", "code"} with
 // sidecar_revoked, binding_invalid, generation_conflict or client_bound
-// (plan-CORE-binding-wire #6), and never repeats the binding.
+// (plan-CORE-binding-wire #6), other_member, or team_unpaid for the first
+// device of a team that is not paid for, and never repeats the binding.
 //
 // The lookups never return a user_id, and serve the caller's own network or
 // one an active §8.11 share binds to it (CORE-M6-04; §5.15's caller rule,
@@ -43,6 +44,7 @@ const (
 	sidecarBindCodeGenerationConflict = "generation_conflict"
 	sidecarBindCodeClientBound        = "client_bound"
 	sidecarBindCodeOtherMember        = "other_member"
+	sidecarBindCodeTeamUnpaid         = "team_unpaid"
 )
 
 // A refusal with its route code: RaiseHttpError answers its status with
@@ -126,6 +128,8 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 		return nil, &sidecarIdentityRefusal{status: http.StatusConflict, message: "The client is bound already.", code: sidecarBindCodeClientBound}
 	case model.SidecarBindOtherMember:
 		return nil, &sidecarIdentityRefusal{status: http.StatusForbidden, message: "The sidecar belongs to another member of the network.", code: sidecarBindCodeOtherMember}
+	case model.SidecarBindTeamUnpaid:
+		return nil, &sidecarIdentityRefusal{status: http.StatusConflict, message: "This team is not paid for yet. Buy the Team plan, then set up a device.", code: sidecarBindCodeTeamUnpaid}
 	case model.SidecarBindGenerationConflict:
 		return nil, &sidecarIdentityRefusal{status: http.StatusConflict, message: "The binding is not the next generation of its identity.", code: sidecarBindCodeGenerationConflict}
 	}
