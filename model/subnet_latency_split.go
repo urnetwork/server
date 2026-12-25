@@ -3,10 +3,10 @@
 // cutoff", and "the provider selection can just weight by reliability like it
 // does now").
 //
-// Today each valid provider of a 60-second reliability block gets 1/k of its
-// subnet's block, k being the valid providers on the same connection address
-// hash (/29 IPv4, /56 IPv6; reliabilityRunningAggSql). The latency split
-// allocates the same 1 per subnet and block by latency instead:
+// The valid providers of a 60-second reliability block on the same connection
+// address hash (/29 IPv4, /56 IPv6) share that subnet's block. A row without a
+// stored share counts 1/k, k being those providers (reliabilityRunningAggSql).
+// The latency split allocates the same 1 per subnet and block by latency:
 //
 //   - the subnet compares its members by one signal: the median of each
 //     member's newest successful URL probe tcp times when at least two members
@@ -103,12 +103,6 @@ const (
 	// no member measured: 1/k as today
 	SubnetLatencySignalNone = "none"
 )
-
-var subnetLatencySignals = []string{
-	SubnetLatencySignalUrlTcp,
-	SubnetLatencySignalConnectRtt,
-	SubnetLatencySignalNone,
-}
 
 // One valid provider row of a subnet in a block.
 type subnetLatencySplitMember struct {
@@ -389,9 +383,6 @@ type subnetLatencyBlockRow struct {
 	connectMillis *float64
 	// the newest measured throughput there, bytes per second; zero unknown
 	capacityBytesPerSecond float64
-	// the latency share the drain stored for the row, parts per billion; nil
-	// keeps 1/k (subnet_latency_split_ab.go)
-	storedSharePpb *int64
 }
 
 // The split's members of a subnet's rows, with the URL latencies and the

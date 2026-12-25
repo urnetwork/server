@@ -38,6 +38,11 @@ var removedNames = []removedName{
 	// which only tests ever set
 	{name: "H3MaxStreamReceiveWindow"},
 	{name: "H3MaxTotalConnectionReceiveWindow"},
+	// the comparison of the latency split with the even split of a shared
+	// subnet's reliability, and the test on half the subnets, over since
+	// every subnet follows the latency split
+	{name: "runSubnetLatencyShadow"},
+	{name: "subnetLatencySplitEverySubnetFrom"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

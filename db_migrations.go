@@ -12537,7 +12537,7 @@ var migrations = []any{
 	newSqlMigration(agentAccountsSchemaSql),
 
 	// The latency split's stored share (client_reliability_latency_share_schema.go,
-	// model/subnet_latency_split_ab.go): one nullable column without a default
+	// model/subnet_latency_split_drain.go): one nullable column without a default
 	// on client_reliability, a catalog change only, under a five-second lock
 	// bound. The running release never reads it. Apply before deploying the
 	// taskworker that writes and reads it.
