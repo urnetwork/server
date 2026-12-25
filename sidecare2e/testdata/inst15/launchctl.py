@@ -48,7 +48,9 @@ def keep(label, command, ready):
             if signal.sigwaitinfo(signals).si_signo == signal.SIGTERM:
                 child.terminate()
                 child.wait()
+                os.unlink(name(label, "pid"))
                 os._exit(0)
+        os.unlink(name(label, "pid"))
         if signal.sigtimedwait({signal.SIGTERM}, 1):
             os._exit(0)
 
