@@ -88,11 +88,13 @@ func TestE2eUserTmpl9(t *testing.T) {
 		if err := world.git.ClosePull(repository, tmplDeliveryNumber(t, second), tmplChecksDana); err != nil {
 			t.Fatal(err)
 		}
+		// a chaos run loses evs's answer to her third mark, which counts once
+		marked := qualification.disturb(t, world.World, world.lostWrite(world.laptop.core))
 		world.markNotUseful(ctx, t, installed, rule, 0)
+		marked()
 		if row := critic(); !row.Health.Paused || row.Health.NotUseful != 3 {
 			t.Fatalf("three marks in twenty-one: %+v", row.Health)
 		}
-		qualification.checkpoint(t, world.World)
 
 		// neither fixed nor told of, and proposed off
 		world.monday(ctx, t, 3)
@@ -156,10 +158,12 @@ func TestE2eUserTmpl9(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.monday(ctx, t, 5)
-		qualification.checkpoint(t, world.World)
+		// or the host doesn't say how CI stands as build1 waits for it, which then asks again
+		unread := qualification.disturbGit(t, world.git, tmplUnreadCi(repository))
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
 		world.delivers(repository, "Guardrails: 1 fix")
 		run = world.result(ctx, t, installed, 5)
+		unread()
 		if again := requireTmplDelivery(t, "the Monday after the resume", run, sidecar.ProgramTemplateDeliveryReady, ""); len(again.Findings) != 1 || again.Findings[0].Rule != "gocritic" || run.Changes != nil {
 			t.Fatalf("the resumed check delivered %+v and proposed %+v", again, run.Changes)
 		}
