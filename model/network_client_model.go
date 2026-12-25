@@ -477,6 +477,11 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// mint runs on its sponsor's sign-in (EnrollNetworkClient; QD-1194)
 		mintCredential = enrollment.credential.Renew()
 	}
+	if clientSession.LimitedSignIn() {
+		// said on the credential itself, since a proxy's session of its own
+		// starts at the mint and would lose the sign-in's first time below
+		mintCredential.Limited = true
+	}
 	// a new hosted proxy has a session of its own whatever creates it; a
 	// reissue keeps the client's session (owner decision 1)
 	ownSession := authClient.ProxyConfig != nil && authClient.ClientId == nil
@@ -1044,6 +1049,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				}
 				marks = egressMarks
 			}
+			refuseLimitedSignInMarks(clientSession, marks)
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, authClient.ProxyConfig != nil); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
@@ -1683,6 +1689,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				}
 				return
 			}
+			refuseLimitedSignInMarks(clientSession, marks)
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, false); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{

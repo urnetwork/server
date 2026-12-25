@@ -555,6 +555,36 @@ func TestSidecarConfigReadsTheDnsedgeSwitch(t *testing.T) {
 	}
 }
 
+// full_sign_ins_since is an RFC 3339 time, quoted or not, that counts from when it
+// has passed. A value that is none reads as unset and costs no other key.
+func TestSidecarConfigReadsWhenSignInsAreFull(t *testing.T) {
+	since := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name  string
+		value string
+		now   time.Time
+		ok    bool
+	}{
+		{"plain", "2026-12-20T12:00:00Z", since, true},
+		{"quoted, in another zone", `"2026-12-20T13:00:00+01:00"`, since.Add(time.Hour), true},
+		{"still to come", "2026-12-20T12:00:00Z", since.Add(-time.Second), false},
+		{"no time", "yes", since, false},
+		{"empty", `""`, since, false},
+	} {
+		config, err := parseSidecarConfig([]byte("sidecar:\n  reseed: true\n  full_sign_ins_since: " + test.value + "\n"))
+		if err != nil {
+			t.Fatal(test.name, err)
+		}
+		got, ok := config.FullSignInsSince(test.now)
+		if ok != test.ok || ok && !got.Equal(since) || !config.reseed {
+			t.Errorf("%s: since = %v %t, reseed = %t", test.name, got, ok, config.reseed)
+		}
+	}
+	if _, ok := (&SidecarConfig{}).FullSignInsSince(since); ok {
+		t.Error("an absent file limits a sign-in")
+	}
+}
+
 // own_storage is on only where the file says enabled: true, off where it says false, leaves the key out or cannot be
 // read, and never listed to a client.
 func TestSidecarConfigReadsTheOwnStorageSwitch(t *testing.T) {

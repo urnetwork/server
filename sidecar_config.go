@@ -35,6 +35,7 @@ import (
 //	  place_new: meta-1
 //	  drained: []
 //	  preview_networks: []          # §7.4, D-PHASE-3: networks that hold strict_exp clients before stage 2
+//	  full_sign_ins_since: 2027-01-31T12:00:00Z  # sign-ins first made earlier are limited (session/limited_sign_in.go)
 //	  sockets_control_qps: {rate: 50, burst: 500}
 //	  urnetwork_edge: <network_id>
 //	  file_clusters: {<cluster id>: {settle_passed_build: <commit>, hdd_capacity_ops: <n>}}
@@ -90,6 +91,13 @@ import (
 // no default: unset, or below 1, reads as unset, and server/evshost refuses to
 // start a block whose gate is enabled without it. The count is the env's, never
 // what one host sees of its peers.
+// full_sign_ins_since is the time from which a sign-in without the limited claim
+// is a full one: every sign-in first made before it is limited, as if it carried
+// the claim (session/limited_sign_in.go). It is set once every api host mints and
+// keeps the claim and ur.io asks for it. Absent, not an RFC 3339 time or still to
+// come, it limits nobody, and a build with the tag sidecar_stage2 keeps
+// enrollment to preview_networks until it holds a time that has passed
+// (model/sidecar_preview_model.go).
 // sidecar_gates.go holds what each gate answers.
 //
 // A gate that loosens when the file breaks would open a service, or preview a
@@ -196,6 +204,7 @@ type sidecarModeYaml struct {
 type sidecarConfigYaml struct {
 	Sidecar struct {
 		PreviewNetworks   []string           `yaml:"preview_networks"`
+		FullSignInsSince  string             `yaml:"full_sign_ins_since"`
 		Availability      *sidecarSwitchYaml `yaml:"availability"`
 		Evs               *sidecarGateYaml   `yaml:"evs"`
 		Format2           *sidecarGateYaml   `yaml:"format2"`
@@ -248,6 +257,9 @@ type SidecarConfig struct {
 	// Share the immutable member set with the service gates.
 	admittedNetworkIds map[Id]bool
 
+	// sign-ins first made before it are limited; zero for a file that sets none
+	fullSignInsSince time.Time
+
 	// §19.11's service gates by name, a service the file holds none for absent
 	serviceGates map[string]*SidecarServiceGate
 	format2      *SidecarFormat2Gate
@@ -279,6 +291,16 @@ type SidecarConfig struct {
 // Whether the network is listed for preview or admitted to the beta.
 func (self *SidecarConfig) PreviewNetwork(networkId Id) bool {
 	return self.previewNetworkIds[networkId] || self.admittedNetworkIds[networkId]
+}
+
+// The time from which a sign-in without the limited claim is a full one, false
+// while the file sets none that has passed by now. A time still to come would
+// make every new sign-in a limited one, so it counts as none until it passes.
+func (self *SidecarConfig) FullSignInsSince(now time.Time) (since time.Time, ok bool) {
+	if self.fullSignInsSince.IsZero() || now.Before(self.fullSignInsSince) {
+		return time.Time{}, false
+	}
+	return self.fullSignInsSince, true
 }
 
 // Whether this is the zero value of a failed read with no good read before it
@@ -326,6 +348,20 @@ func parseSidecarConfigEvsBlocks(node *yaml.Node) int {
 	return blocks
 }
 
+// The time of full_sign_ins_since, zero for none and for one that is not an
+// RFC 3339 time, which is logged once a read.
+func parseSidecarConfigFullSignInsSince(value string) time.Time {
+	if value == "" {
+		return time.Time{}
+	}
+	since, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		glog.Errorf("[sidecar]%s sets a full_sign_ins_since that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName)
+		return time.Time{}
+	}
+	return since.UTC()
+}
+
 // One bad entry costs only that entry.
 func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	config := &SidecarConfig{
@@ -338,6 +374,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		placeNew:          y.Sidecar.PlaceNew,
 		fileClusters:      map[string]SidecarFileCluster{},
 		authFeatures:      parseSidecarAuthFeatures(y.Sidecar.AuthFeatures),
+		fullSignInsSince:  parseSidecarConfigFullSignInsSince(y.Sidecar.FullSignInsSince),
 	}
 	for _, networkId := range parseSidecarConfigIds("preview_networks", y.Sidecar.PreviewNetworks) {
 		config.previewNetworkIds[networkId] = true
