@@ -139,7 +139,7 @@ func (self *Router) SetStreamingBody(streaming StreamingBody) {
 func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	session.DropCookies(r)
 	if self.idempotent {
-		stateIdempotency(w.Header(), idempotencyPepper, time.Now())
+		stateIdempotency(w.Header(), idempotencyPepper, idempotencyNow(r.Context()))
 	}
 
 	route, allowedMethods := self.trie.match(r.Method, r.URL.Path)

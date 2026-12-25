@@ -412,6 +412,21 @@ type idempotencyTestOptions struct {
 	pepper []byte
 }
 
+// The real clock unless a test set one.
+func (self idempotencyTestOptions) clock() func() time.Time {
+	if self.now == nil {
+		return time.Now
+	}
+	return self.now
+}
+
+// The time by the clock of the keyed requests of ctx. The router asks for the
+// pepper by it too (stateIdempotency), so one clock says how old a failed read
+// is.
+func idempotencyNow(ctx context.Context) time.Time {
+	return idempotencyTestOptionsOf(ctx).clock()()
+}
+
 // The test options set on ctx, none outside tests.
 func idempotencyTestOptionsOf(ctx context.Context) idempotencyTestOptions {
 	if options, ok := ctx.Value(idempotencyTestKey{}).(*idempotencyTestOptions); ok {
@@ -452,9 +467,7 @@ func Testing_WithIdempotencyPepper(ctx context.Context, pepper []byte) context.C
 // of its ctx, with the real clock unless a test set one.
 func (self *IdempotencyPolicy) settingsFor(ctx context.Context) (*IdempotencySettings, idempotencyTestOptions) {
 	options := idempotencyTestOptionsOf(ctx)
-	if options.now == nil {
-		options.now = time.Now
-	}
+	options.now = options.clock()
 	if options.settings != nil {
 		return options.settings, options
 	}
@@ -698,7 +711,7 @@ func newIdempotencyPepperState(settings *IdempotencyPepperSettings, load func() 
 }
 
 // The pepper, or the last read's failure while it is younger than
-// RetryInterval. now is the keyed request's clock.
+// RetryInterval. now is the request's clock (idempotencyNow).
 func (self *idempotencyPepperState) get(now time.Time) ([]byte, error) {
 	if pepper := self.pepper.Load(); pepper != nil {
 		return *pepper, nil
