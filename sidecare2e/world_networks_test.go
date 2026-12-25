@@ -45,6 +45,19 @@ func (self *World) AddNetwork(ctx context.Context, name string, clientCount int,
 	return self.addNetworkDevices(ctx, network, clientCount, settings)
 }
 
+// AddNetwork for a network that has Pro before its first device enrolls. The world's devices hold no storage of their own,
+// and a Free network's log and repositories are on its own devices, so such a network never stands here.
+func (self *World) AddProNetwork(ctx context.Context, name string, clientCount int, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*WorldNetwork, error) {
+	network, err := self.t3.AddNetwork(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := self.VerifyNetwork(ctx, &WorldNetwork{T3Network: network}, true, nil); err != nil {
+		return nil, err
+	}
+	return self.addNetworkDevices(ctx, network, clientCount, settings)
+}
+
 // Enroll and admit devices after any required fixture entitlements are in place.
 func (self *World) addNetworkDevices(ctx context.Context, network *sidecart3.T3Network, clientCount int, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*WorldNetwork, error) {
 	if network == nil || clientCount < 1 {

@@ -140,23 +140,17 @@ func testE2eMailUnderRealProofs(t *testing.T, mode sidecar.SmtpMode, script *sid
 		prover := &e2eWatchedProver{SmtpProver: smtpproof.NewProverF2(smtpproof.DefaultProverSettings(), nil)}
 
 		worldSettings := DefaultWorldSettings()
-		worldSettings.NetworkCount = 1
-		worldSettings.ClientsPerNetwork = 1
 		worldSettings.Dnssec.Sender.MxScript, worldSettings.Dnssec.Sender.MxTls = script, mxTls
 		worldSettings.SmtpFixtureVerifier = verifier
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Minute)
 		defer cancel()
-		networks, err := world.AddNetworks(ctx, nil)
+		network, err := world.AddProNetwork(ctx, "proven-mail", 1, nil)
 		if err != nil {
 			world.FailProgress(t, "the enrollment", err, nil)
 		}
-		network := networks[0]
 		if err := worldAgeNetwork(ctx, network.NetworkId, settings.Mail.SenderNetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, false, settings.Tls); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(settings.Mail.AclGrants...)); err != nil {
