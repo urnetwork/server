@@ -55,6 +55,14 @@ package model
 //	          the tip, the member a SponsorSet named or its admitting member,
 //	          or NULL once that member is gone and autogroup:admin stands in
 //	          (§7.7, owner decision 83)
+//	windows   each run schedules the activation task (config_log_tick.go) of
+//	          every open proposal a recovery window holds that an entry it
+//	          walks signed, a process's first run for a network that of every
+//	          one: the append's own schedule is lost with its process or its
+//	          database, no other signature may ever come, and the person whom
+//	          the activation lets back in holds nothing but their recovery
+//	          code. Scheduled before the first effect moves the watermark, so
+//	          a run that fails later schedules them again
 //
 // Every effect is idempotent, and an entry's effects run once: its admin
 // event carries the entry's own id as its request id
@@ -197,6 +205,10 @@ type configLogEffectsRead struct {
 	reconcileSponsors bool
 	// the sponsors' members, which the tip's rows name, for their users
 	sponsorMemberIds []server.Id
+	// the open proposals a recovery window holds at the tip that an entry past
+	// the watermark signed, and the end of each one's window
+	activationProposalIds [][]byte
+	activationRunAts      []time.Time
 }
 
 // The effects of the entries after this process's watermark, read under the
@@ -247,6 +259,8 @@ func (self *ConfigLogSequencer) readConfigLogEffectsAt(ctx context.Context, netw
 		}
 		read.through = entry.GetN()
 	}
+	// the tip's own proposals, those of entries a longer walk leaves to the next run among them
+	read.activationProposalIds, read.activationRunAts = configLogActivationsMoved(log.State(), self.recoveryWindow(), effectsThrough+1, log.Pin().GetVersion())
 	if read.reconcileSponsors {
 		state := log.State()
 		read.sponsors = map[server.Id]*server.Id{}
@@ -787,8 +801,9 @@ type ConfigLogEffectsResult struct {
 	More bool `json:"more,omitempty"`
 }
 
-// One run of the network's effects through sequencer, the process's: every
-// entry past what this process applied, then the sponsors where they may have
+// One run of the network's effects through sequencer, the process's: the
+// activations that the entries past what this process applied may owe
+// scheduled, then each entry's effects, then the sponsors where they may have
 // moved. An error leaves the watermark where it was, so the next run starts
 // again at the entry that failed.
 func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, settings *ConfigLogEffectsSettings) (*ConfigLogEffectsResult, error) {
@@ -799,6 +814,19 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 	read, err := sequencer.readConfigLogEffects(ctx, networkId, settings.EntryMaxCount)
 	if err != nil {
 		return nil, err
+	}
+	if 0 < len(read.activationProposalIds) {
+		if r := server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				owner := session.NewLocalClientSession(ctx, "", nil)
+				defer owner.Cancel()
+				for i, proposalId := range read.activationProposalIds {
+					scheduleConfigLogActivationInTx(tx, owner, networkId, proposalId, read.activationRunAts[i], DefaultConfigLogTickSettings())
+				}
+			})
+		}); r != nil {
+			return nil, fmt.Errorf("activations: %v", r)
+		}
 	}
 	for _, effect := range read.effects {
 		var applied bool
