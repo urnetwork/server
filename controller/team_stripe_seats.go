@@ -190,8 +190,15 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 				MinSeats: plan.usedSeats,
 			}
 		}
-	} else if plan.seats < seats && model.HasOpenStripeInvoicePaymentFailureInTx(ctx, tx, networkId) {
-		return nil, teamSeatsRefusal(TeamSeatsErrorCodePaymentDue, "The last payment failed. Pay it first, then add seats.")
+	} else if periodEnded := !now.Before(plan.stripe.PeriodEndTime); plan.seats < seats || periodEnded && plan.nextSeats < seats {
+		if model.HasOpenStripeInvoicePaymentFailureInTx(ctx, tx, networkId) {
+			return nil, teamSeatsRefusal(TeamSeatsErrorCodePaymentDue, "The last payment failed. Pay it first, then add seats.")
+		}
+		if periodEnded {
+			// Stripe bills the next period already, and the job opens it here within minutes. Until then
+			// the seats of the last one would count as paid for, and come back free
+			return nil, teamSeatsRefusal(TeamSeatsErrorCodeBusy, "The next period is just beginning. Try again in a few minutes.")
+		}
 	}
 	plan.stripeSeats = seats - plan.otherSeats
 	return plan, nil
@@ -210,6 +217,15 @@ func stripeTeamSeatItem(sub *stripeDunningSubscription, year bool) (item *stripe
 		return nil, prices.SeatYear
 	}
 	return nil, prices.SeatMonth
+}
+
+// The further seats the item bills: none where every one was removed, since Stripe keeps no item of
+// quantity 0.
+func stripeTeamSeatItemQuantity(item *stripeDunningSubscriptionItem) int64 {
+	if item == nil {
+		return 0
+	}
+	return item.Quantity
 }
 
 // The seats Stripe bills in the subscription, as its items say.
@@ -321,11 +337,12 @@ func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationT
 		return 0, "", err
 	}
 	paidQuantity := plan.stripe.SeatCount - plan.stripe.BaseSeatCount
-	if item != nil && item.Quantity < paidQuantity {
+	heldQuantity := stripeTeamSeatItemQuantity(item)
+	if heldQuantity < paidQuantity {
 		// Stripe's quantity already is the next period's, so its preview counts seats that are paid
 		// for: the share of the new ones is what the change will charge
 		added := plan.stripeSeats - plan.stripe.SeatCount
-		counted := plan.stripeSeats - plan.stripe.BaseSeatCount - item.Quantity
+		counted := plan.stripeSeats - plan.stripe.BaseSeatCount - heldQuantity
 		return (preview.Total*added + counted/2) / counted, string(preview.Currency), nil
 	}
 	return preview.Total, string(preview.Currency), nil
@@ -553,12 +570,24 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 	if wanted <= paid {
 		return update("set", wanted, false)
 	}
-	if item != nil && item.Quantity < paid || item == nil && 0 < paid || sub.CancelAtPeriodEnd && base == 0 {
+	held := stripeTeamSeatItemQuantity(item)
+	if sub.CancelAtPeriodEnd && base == 0 {
+		// it ends with the period
+		held = 0
+	}
+	if held < paid {
 		if err := update("paid", paid, false); err != nil {
 			return err
 		}
 	}
-	return update("add", wanted, true)
+	err := update("add", wanted, true)
+	if held < paid && stripePaymentRefused(err) {
+		// the seats removed before stay removed, or the next period would charge for them
+		if undoErr := update("undo", held, false); undoErr != nil {
+			return fmt.Errorf("the seats removed before are back after a refused payment (%v): %v", err, undoErr)
+		}
+	}
+	return err
 }
 
 // Writes what Stripe holds after a change, and ends it. An error leaves the change open.
