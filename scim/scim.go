@@ -1335,17 +1335,19 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 			detail.DisplayName = displayName
 		case (op == "add" || op == "replace") && path == "":
 			// the value holds the attributes themselves, its members among them where it names any, each under its name
-			// or its name behind the schema's URN
+			// or its name behind the schema's URN. Members written null are no members, as an empty list is: a replace
+			// takes everybody out, and an add adds nobody
 			fields := map[string]json.RawMessage{}
 			if err := json.Unmarshal(operation.Value, &fields); err != nil {
 				return nil, err
 			}
 			for name, raw := range fields {
-				if noValue(raw) {
-					continue
-				}
 				switch strings.ToLower(scimPatchPath(name, schemaGroup)) {
 				case "displayname":
+					if noValue(raw) {
+						// a group has a name always, so the one it has stays
+						continue
+					}
 					displayName, err := readDisplayName(raw)
 					if err != nil {
 						return nil, err
