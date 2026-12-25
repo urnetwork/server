@@ -12653,7 +12653,9 @@ only the healthy exits it already holds, so the answer is a refill that found
 nothing new; or it asked for zero). `ExcludeClientIds` also carries the
 client's runtime removals of providers that failed it, so `filtered_client_ids`,
 `filtered_explicit_mixed` and `filtered_explicit` still count: such a zero can
-be a user left with nothing. Target supply:
+be a user left with nothing. `filtered_capability` counts too: the platform asks
+for modern exits on every lookup, also when the request didn't, so it can be our
+own proof of modern that failed. Target supply:
 `cache_empty` for a `city` or `region` target (the score export published the
 target without an admitted provider, so it has connected source rows that fail
 the shared reliability, URL and hard-exclusion gates, or it lost its last
