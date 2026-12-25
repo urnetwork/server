@@ -37,6 +37,7 @@ type stripeDataPackChargeTestPack struct {
 
 func newStripeDataPackChargeTestPack(t testing.TB, name string) *stripeDataPackChargeTestPack {
 	ctx := context.Background()
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	env := newStripeRefundTestEnv(t)
 	previousSkus := stripeSkusFunc
 	stripeSkusFunc = func() map[string]*Sku {
