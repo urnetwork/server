@@ -126,6 +126,17 @@ const UrIdempotencyKeyHeader = "X-UR-Idempotency-Key"
 // The answer header of a replayed answer, as Stripe names it.
 const IdempotentReplayedHeader = "Idempotent-Replayed"
 
+// The answer header in which a server says that it runs a request once for
+// each idempotency key, and the value that says so. Every answer of a router
+// that serves keyed routes carries it while the process can name records
+// (stateIdempotency), so a client learns it from any answer. A client may
+// then send a second copy of a keyed request that waits on a silent
+// connection; it sends none to a server that does not say so.
+const (
+	UrIdempotencyHeader      = "X-UR-Idempotency"
+	urIdempotencyHeaderValue = "1"
+)
+
 // The JSON error codes of the answers the record gives itself.
 const (
 	IdempotencyErrorCodeInvalidKey  = "idempotency_key_invalid"
@@ -639,10 +650,10 @@ func loadIdempotencyPepper() ([]byte, error) {
 // (idempotencyPepperState).
 type IdempotencyPepperSettings struct {
 	// How long a read of the pepper that failed (idempotency.yml missing,
-	// unreadable or blank) answers for it. The first keyed request after it
+	// unreadable or blank) answers for it. The first request after it
 	// reads the vault again, so a server whose vault gets the pepper after it
 	// started serves keyed requests with it within this long, without a
-	// restart. Non-positive reads again for every keyed request.
+	// restart. Non-positive reads again for every request.
 	RetryInterval time.Duration
 }
 
@@ -657,7 +668,8 @@ func DefaultIdempotencyPepperSettings() *IdempotencyPepperSettings {
 }
 
 // The server pepper as a process holds it: read from the vault
-// (loadIdempotencyPepper) by the first keyed request that needs it, and kept
+// (loadIdempotencyPepper) by the first request of a router that serves keyed
+// routes, whose answer says whether it is in place (stateIdempotency), and kept
 // for the process once a read finds it. A read that fails is kept only for
 // RetryInterval; until then keyed requests are answered as without a pepper
 // (idempotencyStoreUnavailable: 503 on Postgres, unrecorded on Redis) without
@@ -713,6 +725,16 @@ func (self *idempotencyPepperState) get(now time.Time) ([]byte, error) {
 
 // The process's server pepper. Replaceable only by tests.
 var idempotencyPepper = newIdempotencyPepperState(DefaultIdempotencyPepperSettings(), loadIdempotencyPepper)
+
+// Says on an answer that the process runs a request once for each idempotency
+// key (UrIdempotencyHeader), or nothing while it has no pepper to name records
+// with: a Redis route then runs every copy.
+func stateIdempotency(header http.Header, pepper *idempotencyPepperState, now time.Time) {
+	if _, err := pepper.get(now); err != nil {
+		return
+	}
+	header.Set(UrIdempotencyHeader, urIdempotencyHeaderValue)
+}
 
 // The secrets of one key in one scope and route: where its record is, what
 // fingerprints its request, what seals its answer, and its provider key. Each
@@ -879,13 +901,18 @@ func (self *idempotencyKeySecrets) answerValue(recordKey [32]byte, fingerprint [
 	return append(value, self.seal(encodeIdempotencyAnswer(answer), idempotencySealData(recordKey, idempotencyRecordAnswered, fingerprint))...)
 }
 
+// UrIdempotencyHeader as a header map holds it.
+var canonicalUrIdempotencyHeader = http.CanonicalHeaderKey(UrIdempotencyHeader)
+
 // The headers an answer keeps: what the handler set, without what the
-// transport sets for each response.
+// transport sets for each response, and without what the process says of
+// itself (UrIdempotencyHeader), which the process that replays the answer says
+// anew.
 func idempotencyAnswerHeader(header http.Header) http.Header {
 	kept := http.Header{}
 	for name, values := range header {
 		switch http.CanonicalHeaderKey(name) {
-		case "Date", "Content-Length", "Connection", "Transfer-Encoding", "Trailer", "Set-Cookie", IdempotentReplayedHeader:
+		case "Date", "Content-Length", "Connection", "Transfer-Encoding", "Trailer", "Set-Cookie", IdempotentReplayedHeader, canonicalUrIdempotencyHeader:
 			continue
 		}
 		kept[name] = append([]string{}, values...)
