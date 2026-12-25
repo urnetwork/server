@@ -398,7 +398,22 @@ func TestComputeTierMoveUpCreditsWhatItCharges(t *testing.T) {
 // the renewal puts it in Stripe's retry, and the failure's event, come again once the month is paid, takes nothing back.
 func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		InstallComputeNotices()
 		self := newTestComputePayOnce(tb, "failed-payment")
+		// the billing contact is told of want failed payments in all
+		requireTold := func(step string, want int) {
+			tb.Helper()
+			told := 0
+			server.Db(self.ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(self.ctx, `
+					SELECT count(*) FROM account_message_outbox
+					WHERE network_id = $1 AND template_name = 'compute_notice' AND template_json::jsonb->>'Kind' = $2
+				`, self.networkId, string(sidecarcontroller.ComputeNoticeMonthlyFailed)).Scan(&told))
+			})
+			if told != want {
+				tb.Fatalf("%s: the billing contact is told of %d failed payments, want %d", step, told, want)
+			}
+		}
 		const mini, ultra = sidecar.ComputeTierMini, sidecar.ComputeTierUltra
 		subscriptionId := self.buy(mini)
 		if err := self.rail.SetSubscriptionCard(subscriptionId, testComputePayOnceCard("declines", computetest.FakeStripeCardDeclines)); err != nil {
@@ -413,6 +428,7 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		}
 		self.deliver(false, "invoice.payment_failed")
 		self.requirePlan("a declined move up", subscriptionId, mini, model.ComputeTierStateActive, mini)
+		requireTold("a declined move up", 0)
 		self.advanceToEnd(subscriptionId, 0)
 		invoiceId, err := self.rail.RenewSubscription(subscriptionId)
 		if err != nil {
@@ -420,6 +436,7 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		}
 		self.deliver(false, "invoice.payment_failed", "customer.subscription.updated")
 		self.requirePlan("a declined renewal", subscriptionId, mini, model.ComputeTierStateRetry, mini)
+		requireTold("a declined renewal", 1)
 		if err := self.rail.RetryInvoice(invoiceId, testComputePayOnceCard("pays", computetest.FakeStripeCardSucceeds)); err != nil {
 			tb.Fatal(err)
 		}
@@ -428,5 +445,6 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		self.delivered = map[string]bool{}
 		self.deliver(true, "invoice.payment_failed")
 		self.requirePlan("the failure come again", subscriptionId, mini, model.ComputeTierStateActive, mini)
+		requireTold("the failure come again", 1)
 	})
 }
