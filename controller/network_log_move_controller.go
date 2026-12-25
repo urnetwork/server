@@ -325,10 +325,24 @@ type NetworkStorageMoveResult struct {
 	// what the plan stores without credit, -1 for no end
 	IncludedByteCount int64 `json:"included_byte_count"`
 	MonthNanoUsdPerGb int64 `json:"month_nano_usd_per_gb"`
+	// for an Owner's device alone, while the log names a device whose storage has still to come: when each of the
+	// network's devices was last heard, beside our clock in unix milliseconds
+	Now     int64                            `json:"now,omitempty"`
+	Devices []*NetworkStorageMoveHeardDevice `json:"devices,omitempty"`
+}
+
+type NetworkStorageMoveHeardDevice struct {
+	SidecarId  server.Id `json:"sidecar_id"`
+	ClientId   server.Id `json:"client_id"`
+	DeviceName string    `json:"device_name"`
+	Phone      bool      `json:"phone"`
+	HeardAt    int64     `json:"heard_at"`
 }
 
 type NetworkStorageMoveDevice struct {
+	// the device's sidecar id where it told of no move: its storage has still to come, and it's lost
 	MigrationId    server.Id `json:"migration_id"`
+	SidecarId      server.Id `json:"sidecar_id"`
 	ClientId       server.Id `json:"client_id"`
 	DeviceName     string    `json:"device_name"`
 	Phone          bool      `json:"phone"`
@@ -391,30 +405,29 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 	case sidecar.QuotaStorageMoveWaitCredit:
 		result.Files = NetworkStorageMoveFilesCredit
 	}
-	lostTime := server.NowUtc().Add(-model.DefaultNetworkStorageMoveSettings().LostAfter)
-	var sources map[server.Id]bool
+	now := server.NowUtc()
+	lostTime := now.Add(-model.DefaultNetworkStorageMoveSettings().LostAfter)
+	sources, ownersDevice, sourcesErr := networkStorageMoveSources(clientSession, local, 0 < len(moves))
+	isGone := func(sidecarId server.Id) bool {
+		return !slices.ContainsFunc(devices, func(device *model.NetworkLogDevice) bool { return device.SidecarId == sidecarId })
+	}
 	for _, move := range moves {
 		// a removed device tells nothing more. What it had not moved is lost, and the page asks whether to go on without
 		// it for as long as the log names it as a source: with no log here, or once the person went on, it asks no more
 		lost := false
 		if move.State != model.NetworkStorageMoveStateDone {
-			gone := !slices.ContainsFunc(devices, func(device *model.NetworkLogDevice) bool { return device.SidecarId == move.SidecarId })
-			if gone && !local && sources == nil {
-				sequencer, err := model.CurrentConfigLogSequencer()
-				if err != nil {
-					return nil, networkLogMoveUnavailable(err)
-				}
-				if sources, err = sequencer.HostedStorageSources(ctx, networkId); err != nil {
-					return nil, networkLogMoveUnavailable(err)
-				}
+			gone := isGone(move.SidecarId)
+			if gone && sourcesErr != nil {
+				return nil, networkLogMoveUnavailable(sourcesErr)
 			}
-			if gone && !sources[move.SidecarId] {
+			if gone && !slices.Contains(sources, move.SidecarId) {
 				continue
 			}
 			lost = gone || move.HeardTime.Before(lostTime)
 		}
 		result.Moves = append(result.Moves, &NetworkStorageMoveDevice{
 			MigrationId:    move.MoveId,
+			SidecarId:      move.SidecarId,
 			ClientId:       move.ClientId,
 			DeviceName:     move.DeviceName,
 			Phone:          networkStorageMovePhone(move.DeviceSpec),
@@ -428,7 +441,72 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 			Lost:           lost,
 		})
 	}
+	if len(sources) == 0 {
+		return result, nil
+	}
+	first := sources[0]
+	asked := []server.Id{first}
+	if ownersDevice {
+		for _, device := range devices {
+			if device.SidecarId != first {
+				asked = append(asked, device.SidecarId)
+			}
+		}
+	}
+	heard, err := model.GetNetworkLogDevicesHeard(ctx, networkId, asked)
+	if err != nil {
+		return nil, networkLogMoveUnavailable(err)
+	}
+	// the device whose turn it is may be lost before its person said yes there, so that it told of no move. The others'
+	// storage would wait for it, so the page asks about it too
+	told := slices.ContainsFunc(moves, func(move *model.NetworkStorageMove) bool { return move.SidecarId == first })
+	if device := heard[first]; device != nil && !told && (isGone(first) || device.HeardTime.Before(lostTime)) {
+		result.Moves = append(result.Moves, &NetworkStorageMoveDevice{
+			MigrationId: first,
+			SidecarId:   first,
+			ClientId:    device.ClientId,
+			DeviceName:  device.DeviceName,
+			Phone:       networkStorageMovePhone(device.DeviceSpec),
+			State:       "moving",
+			HeardAt:     device.HeardTime.UnixMilli(),
+			Lost:        true,
+		})
+	}
+	if ownersDevice {
+		result.Now = now.UnixMilli()
+		for _, sidecarId := range asked {
+			if device := heard[sidecarId]; device != nil && !isGone(sidecarId) {
+				result.Devices = append(result.Devices, &NetworkStorageMoveHeardDevice{
+					SidecarId:  sidecarId,
+					ClientId:   device.ClientId,
+					DeviceName: device.DeviceName,
+					Phone:      networkStorageMovePhone(device.DeviceSpec),
+					HeardAt:    device.HeardTime.UnixMilli(),
+				})
+			}
+		}
+	}
 	return result, nil
+}
+
+// The devices whose storage has still to come, as the network's log with us names them, and whether the session is an
+// Owner's device. None for a network that never moved here.
+func networkStorageMoveSources(clientSession *session.ClientSession, local bool, told bool) ([]server.Id, bool, error) {
+	if local {
+		return nil, false, nil
+	}
+	ctx, networkId := clientSession.Ctx, clientSession.ByJwt.NetworkId
+	if !told {
+		arrival, err := model.GetNetworkLogArrival(ctx, networkId)
+		if err != nil || arrival == nil {
+			return nil, false, err
+		}
+	}
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		return nil, false, err
+	}
+	return sequencer.HostedStorageSources(ctx, networkId, configClientSidecar(clientSession))
 }
 
 // Whether deviceSpec is a phone's or a tablet's.
