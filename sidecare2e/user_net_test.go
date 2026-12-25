@@ -658,6 +658,7 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal accepts: %v %q\n%s", err, words, hals.recentLogs())
 		}
 		showUserNet(closing, hals.Name, "accept", words, shareId, alias[1])
+		_, accepted, _ := strings.Cut(words, "share      "+shareId)
 
 		// Also: a third network has the code, which Globex used.
 		if words, err := net4Yes(ctx, t, peters, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
@@ -688,18 +689,20 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		showUserNet(closing, laptop.Name, "activate", words, shareId, globex.networkId().String())
 
-		// The code was for one use, which Hal's was: he can do nothing more with it either, and his share stands.
-		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
-			t.Fatalf("Hal accepted a spent invite: %q", words)
+		// The code was for one use, which Hal's was. An accept that was cut off is taken up by the same command, so his
+		// code answers him the share he holds, under the same alias and key, and files nothing (§8.11).
+		words, err = net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code)
+		if _, again, found := strings.Cut(words, "share      "+shareId); err != nil || !found || again != accepted {
+			t.Fatalf("Hal accepts the invite he accepted: %v %q, not again %q\n%s", err, words, accepted, hals.recentLogs())
 		}
 
 		if model.GetSidecarIdentity(ctx, globex.team.NetworkId, server.Id(build.Binding.SidecarId), 0) == nil {
 			t.Fatal("Globex cannot read the identity of the device it was given")
 		}
 
-		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
-		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
-		// ends with the key.
+		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, the phone's
+		// own or the one that drops its name, takes a new key, and his laptop certifies a fresh signer of the share under
+		// it, so the lost one's copy ends with the key.
 		first := globex.shareSigner(ctx, t, hals, shareId, 0)
 		expectUserNetUnsent(t, closing, "the lost laptop once revoked", lost)
 		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
@@ -727,6 +730,10 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		if words, err := net4Yes(ctx, t, hals, ends, "bridge", "close", shareId); err == nil || !strings.Contains(words, "the share was not ended") {
 			t.Fatalf("Hal ends a share he no longer holds: %v %q", err, words)
+		}
+		// The code ended with the share: Hal, whom it answered while he held the share, takes no new one with it.
+		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
+			t.Fatalf("Hal accepted an invite whose share ended: %q", words)
 		}
 		if _, conns := page.Conns(); conns != 0 {
 			t.Fatalf("the build page took %d connections nobody made", conns)
