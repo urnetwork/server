@@ -252,6 +252,7 @@ var sidecarAllowlist = []string{
 	// §17.16's share tables (BRIDGE-M6-02)
 	"GET /network/bridge/share/([^/]+)",
 	"PUT /network/bridge/share/([^/]+)",
+	"DELETE /network/bridge/share/([^/]+)",
 	// §7.9's authorization log (TEAM-M2-13)
 	"POST /network/config/delta",
 	"POST /network/config/projection",
