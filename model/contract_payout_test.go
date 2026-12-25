@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/task"
 )
 
 type contractPayoutTestAmount struct {
@@ -386,7 +385,7 @@ func assertContractPayoutTestNoProviderTotals(
 	t.Helper()
 	var queued, finished int
 	server.Db(ctx, func(conn server.PgConn) {
-		functionName := task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()
+		functionName := removedProviderTotalsFunctionName
 		server.Raise(conn.QueryRow(ctx, `SELECT
 			(SELECT count(*) FROM pending_task WHERE function_name=$1),
 			(SELECT count(*) FROM finished_task WHERE function_name=$1)`, functionName).Scan(&queued, &finished))

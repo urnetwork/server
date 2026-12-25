@@ -183,8 +183,7 @@ Two PostgreSQL rules decide most cases:
 - **Other writers.**
   - Closers delete queued scheduled closes by `ctid`, skipping locked rows
     (model/subscription_contract_scheduled_close_queue.go:31).
-  - The scheduled-close reap (taskworker/work/scheduled_contract_close_reap.go:214) and the
-    provider totals drain (model/subscription_provider_totals_drain.go:199) delete by id.
+  - The scheduled-close reap (taskworker/work/scheduled_contract_close_reap.go:214) deletes by id.
   - Operator commands: `RemovePendingTask`, `ReleaseTask`, `KickTasks` (task/task.go:1029,
     :1080, :1104).
   - Idle wakes, checkpoints and run-once arguments update by id (task/task_idle_wake.go:199,

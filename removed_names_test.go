@@ -94,6 +94,12 @@ var removedNames = []removedName{
 	{name: "SettleNativeTransactionFee"},
 	{name: "native-fee-denomination-policy.yml"},
 	{name: "native-fee-denomination-authority.yml"},
+	// the readers of the provider totals rows that settlement queued before
+	// 2026-11-11
+	{name: "ApplyLegacyProviderTotals"},
+	{name: "DrainLegacyProviderTotals", allowedPaths: []string{"taskworker/taskworker.go"}},
+	{name: "legacy_provider_totals_drain"},
+	{name: "provider_totals.yml"},
 }
 
 // No Go source outside tests holds a removed name as a word of its own, in

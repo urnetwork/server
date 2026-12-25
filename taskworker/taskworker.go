@@ -46,6 +46,10 @@ var removedTaskTargets = []string{
 	// pending payment was ever scheduled, and none is left.
 	"github.com/urnetwork/server/controller.AdvancePayment",
 	"bringyour.com/bringyour/controller.AdvancePayment",
+	// the drain of the provider totals rows that settlement queued before
+	// 2026-11-11 (BILLING-SPLIT.md): one chain without content of its own. The
+	// rows it read are never listed here, because each held a credit.
+	"github.com/urnetwork/server/model.DrainLegacyProviderTotals",
 }
 
 // Every statement of a startup scheduling or reap transaction ends on the
@@ -604,9 +608,6 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.SweepClosedConnectionDependents,
 			work.SweepClosedConnectionDependentsPost,
 		),
-		model.NewLegacyProviderTotalsTaskTarget(),
-		// armed by work.ScheduleSettlementAccountingTasks
-		model.NewLegacyProviderTotalsDrainTaskTarget(),
 		model.NewLegacyNetEscrowMirrorTaskTarget(),
 		model.NewQuarantineReservationReleaseTaskTarget(),
 		model.NewClosePayerDueContractsTaskTarget(),

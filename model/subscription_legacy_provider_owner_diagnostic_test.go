@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/task"
 )
 
 // A held provider row must not hold up the upstream grant. The foreground
@@ -92,7 +91,7 @@ func TestLegacySettlementProviderTotalWaitReleasesGrant(t *testing.T) {
             ) SELECT COALESCE((SELECT provided_byte_count FROM account_balance WHERE network_id=$1),0),
                 COALESCE((SELECT sum((allocation->>'bytes')::bigint) FROM unapplied),0),
                 COALESCE((SELECT sum((allocation->>'revenue')::bigint) FROM unapplied),0)`,
-				f.destinationNetworkId, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()).Scan(&provided, &pendingBytes, &pendingRevenue))
+				f.destinationNetworkId, removedProviderTotalsFunctionName).Scan(&provided, &pendingBytes, &pendingRevenue))
 			if provided != 0 || pendingBytes != 0 || pendingRevenue != 0 {
 				t.Fatal("settlement queued provider totals", provided, pendingBytes, pendingRevenue)
 			}

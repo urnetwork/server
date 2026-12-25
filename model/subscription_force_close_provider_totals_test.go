@@ -46,7 +46,7 @@ func readForceCloseProviderProjection(t testing.TB, ctx context.Context, f *forc
 			COALESCE((SELECT sum((allocation->>'revenue')::bigint) FROM unapplied),0),
 			(SELECT count(*) FROM owners),
 			(SELECT count(*) FROM owners WHERE (payload->>'applied')::boolean=true)`,
-			f.contractId, f.providerNetworkId, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName(),
+			f.contractId, f.providerNetworkId, removedProviderTotalsFunctionName,
 			task.RunOnce("legacy_provider_totals", f.contractId).String()).Scan(
 			&state.sweptBytes, &state.sweptRevenue, &state.accountBytes, &state.accountRevenue,
 			&state.unappliedBytes, &state.unappliedRevenue, &state.owners, &state.appliedOwners))

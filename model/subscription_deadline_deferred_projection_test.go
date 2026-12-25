@@ -3,7 +3,6 @@ package model
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -16,14 +15,14 @@ import (
 )
 
 type deadlineDeferredProjection struct {
-	sweptBytes, accountBytes, pendingBytes       ByteCount
-	sweptRevenue, accountRevenue, pendingRevenue NanoCents
-	ownerId                                      server.Id
-	owners                                       int
+	sweptBytes, accountBytes     ByteCount
+	sweptRevenue, accountRevenue NanoCents
+	owners                       int
 }
 
-// Financial conservation includes the exact unapplied payload. It never treats
-// a terminal outcome, a task count, or a best-effort post as earned revenue.
+// The provider's sweep, its account totals and any queued provider totals row
+// of the contract. A terminal outcome or a best-effort post is never treated as
+// earned revenue.
 func readDeadlineDeferredProjection(t testing.TB, ctx context.Context, networkId, contractId server.Id) (state deadlineDeferredProjection) {
 	t.Helper()
 	server.Db(ctx, func(conn server.PgConn) {
@@ -31,27 +30,10 @@ func readDeadlineDeferredProjection(t testing.TB, ctx context.Context, networkId
 			COALESCE((SELECT sum(payout_byte_count) FROM transfer_escrow_sweep WHERE contract_id=$1 AND network_id=$2),0),
 			COALESCE((SELECT sum(payout_net_revenue_nano_cents) FROM transfer_escrow_sweep WHERE contract_id=$1 AND network_id=$2),0),
 			COALESCE((SELECT provided_byte_count FROM account_balance WHERE network_id=$2),0),
-			COALESCE((SELECT provided_net_revenue_nano_cents FROM account_balance WHERE network_id=$2),0)`,
-			contractId, networkId).Scan(&state.sweptBytes, &state.sweptRevenue, &state.accountBytes, &state.accountRevenue))
-		rows, err := conn.Query(ctx, `SELECT task_id,args_json FROM pending_task WHERE function_name=$1 AND run_once_key=$2`,
-			task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName(), task.RunOnce("legacy_provider_totals", contractId).String())
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				var data string
-				server.Raise(rows.Scan(&state.ownerId, &data))
-				payload, err := decodeLegacyProviderTotals(data)
-				if err != nil || payload.ContractId != contractId {
-					t.Fatal("deadline projection lost immutable identity", err)
-				}
-				state.owners++
-				for _, total := range payload.Totals {
-					if !payload.Applied && total.NetworkId == networkId {
-						state.pendingBytes += total.Bytes
-						state.pendingRevenue += total.Revenue
-					}
-				}
-			}
-		})
+			COALESCE((SELECT provided_net_revenue_nano_cents FROM account_balance WHERE network_id=$2),0),
+			(SELECT count(*) FROM pending_task WHERE function_name=$3 OR run_once_key=$4)`,
+			contractId, networkId, removedProviderTotalsFunctionName, task.RunOnce("legacy_provider_totals", contractId).String()).Scan(
+			&state.sweptBytes, &state.sweptRevenue, &state.accountBytes, &state.accountRevenue, &state.owners))
 	}, server.OptNoRetry())
 	return
 }
@@ -125,8 +107,8 @@ func requireDeadlineDeferredCommit(t testing.TB, ctx context.Context, f netEscro
 	t.Helper()
 	projection := readDeadlineDeferredProjection(t, ctx, f.destinationNetworkId, id)
 	if projection.sweptBytes != 17 || projection.sweptRevenue != 17 || projection.accountBytes != 0 || projection.accountRevenue != 0 ||
-		projection.pendingBytes != 0 || projection.pendingRevenue != 0 || projection.owners != 0 {
-		t.Fatal("deadline did not commit exact earnings alone", projection.sweptBytes, projection.sweptRevenue, projection.pendingBytes, projection.pendingRevenue, projection.owners)
+		projection.owners != 0 {
+		t.Fatal("deadline did not commit exact earnings alone", projection.sweptBytes, projection.sweptRevenue, projection.owners)
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		var terminal, settled bool
@@ -158,8 +140,8 @@ func requireDeadlineDeferredCommit(t testing.TB, ctx context.Context, f netEscro
 func drainDeadlineDeferredCommit(t testing.TB, ctx context.Context, f netEscrowOrderingTestFixture, id server.Id, redis bool) {
 	t.Helper()
 	state := readDeadlineDeferredProjection(t, ctx, f.destinationNetworkId, id)
-	if state.owners != 0 || state.pendingBytes != 0 || state.pendingRevenue != 0 || state.accountBytes != 0 || state.accountRevenue != 0 {
-		t.Fatal("deadline close published provider totals", state.owners, state.pendingBytes, state.accountBytes)
+	if state.owners != 0 || state.accountBytes != 0 || state.accountRevenue != 0 {
+		t.Fatal("deadline close published provider totals", state.owners, state.accountBytes)
 	}
 	applied, released, busy, err := flushTransferDebitBalance(ctx, f.balanceId)
 	want := 0
@@ -288,42 +270,6 @@ func TestDeadlineDeferredGrantAdmissionPrecedesBusinessRows(t *testing.T) {
 	})
 }
 
-// The deadline close publishes no provider totals (BILLING-SPLIT.md). A
-// provider totals row already queued under the contract's key, as a binary
-// built before 2026-11-11 queues them, neither refuses the close (it used to
-// roll the whole close back, as a publication collision) nor is merged,
-// replaced or applied by it.
-func TestDeadlineDeferredQueuedProviderTotalsDoNotBlockOrChange(t *testing.T) {
-	env := server.DefaultTestEnv()
-	env.RerunCount = 0
-	env.Run(t, func(t testing.TB) {
-		ctx := WithProviderWorkSessionSource(t.Context(), nil)
-		f, id := newDeadlineDeferredFixture(t, ctx, true)
-		queued := providerTotalsTestTask(ctx, id, f.destinationNetworkId)
-		prior, err := json.Marshal(task.GetTasks(ctx, queued)[queued])
-		server.Raise(err)
-		result, err := ReconcileContractAtDeadline(ctx, id, server.NowUtc())
-		if err != nil || result == nil || result.Charged != 17 || result.Outcome != ContractOutcomeSettled {
-			t.Fatal("a queued provider totals row refused the deadline close", err)
-		}
-		after, err := json.Marshal(task.GetTasks(ctx, queued)[queued])
-		server.Raise(err)
-		if !bytes.Equal(prior, after) {
-			t.Fatal("deadline close changed a queued provider allocation")
-		}
-		server.Db(ctx, func(conn server.PgConn) {
-			var exact bool
-			server.Raise(conn.QueryRow(ctx, `SELECT
-				(SELECT count(*)=1 FROM transfer_debit_journal WHERE contract_id=$1) AND
-				(SELECT sum(payout_byte_count)=17 FROM transfer_escrow_sweep WHERE contract_id=$1) AND
-				NOT EXISTS(SELECT 1 FROM account_balance WHERE network_id=$2)`, id, f.destinationNetworkId).Scan(&exact))
-			if !exact {
-				t.Fatal("deadline close lost its debit or earnings, or credited provider totals")
-			}
-		})
-	})
-}
-
 // Commit the exact body and deliberately lose every optional post and its
 // caller acknowledgement. The replay fence, debit and earnings are all SQL
 // authority; the original full Redis reservation remains conservative until
@@ -341,7 +287,7 @@ func TestDeadlineDeferredLostPostsKeepExactDebitAndEarnings(t *testing.T) {
 			}
 		}, server.TxReadCommitted, server.OptNoRetry())
 		projection := readDeadlineDeferredProjection(t, ctx, f.destinationNetworkId, id)
-		if projection.sweptBytes != 17 || projection.sweptRevenue != 17 || projection.accountBytes != 0 || projection.pendingBytes != 0 || projection.pendingRevenue != 0 || projection.owners != 0 {
+		if projection.sweptBytes != 17 || projection.sweptRevenue != 17 || projection.accountBytes != 0 || projection.owners != 0 {
 			t.Fatal("lost posts lost durable earnings")
 		}
 		if reserved := Testing_NetEscrowByteCount(ctx, f.balanceId); reserved != 100 {

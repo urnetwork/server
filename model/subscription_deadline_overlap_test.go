@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/task"
 )
 
 // Count original driver contention errors, including batch failures. This is
@@ -184,7 +183,7 @@ func TestDeadlineDeferred2048ContractsPreserveConservationWithoutRetries(t *test
 			t.Fatal("overlapping deadline population failed exact no-retry acceptance", completed, failed, charged, peakSamePayer, refused.Load(), uncertain.Load(), reruns.Load(), trace.contention.Load())
 		}
 		t.Logf("deadline_local_acceptance contracts=%d payers=%d providers=%d workers=%d elapsed_seconds=%.6f acknowledged_busy_waits=%d errors=0 transaction_reruns=0", total, payerCount, len(providers), concurrent, elapsed.Seconds(), waiting.Load())
-		providerTaskIds := []server.Id{}
+		var providerTaskCount int
 		server.Db(ctx, func(conn server.PgConn) {
 			var terminal, reports, escrows, sweeps, journals, unchangedGrants, grantsWritten, accountsWritten int
 			server.Raise(conn.QueryRow(ctx, `SELECT
@@ -199,30 +198,12 @@ func TestDeadlineDeferred2048ContractsPreserveConservationWithoutRetries(t *test
 			if terminal != total || reports != total || escrows != total || sweeps != total || journals != total || unchangedGrants != payerCount || grantsWritten != 0 || accountsWritten != 0 {
 				t.Fatal("deadline body bypassed journals, lost earnings, or wrote a shared projection", terminal, reports, escrows, sweeps, journals, unchangedGrants, grantsWritten, accountsWritten)
 			}
-			rows, err := conn.Query(ctx, `SELECT task_id,args_json FROM pending_task WHERE function_name=$1`, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName())
-			server.WithPgResult(rows, err, func() {
-				seen := map[server.Id]bool{}
-				selected := map[server.Id]bool{}
-				for _, id := range ids {
-					selected[id] = true
-				}
-				for rows.Next() {
-					var id server.Id
-					var data string
-					server.Raise(rows.Scan(&id, &data))
-					payload, err := decodeLegacyProviderTotals(data)
-					if err != nil || !selected[payload.ContractId] || seen[payload.ContractId] || payload.Applied || len(payload.Totals) != 1 || payload.Totals[0].Bytes != 17 || payload.Totals[0].Revenue != 17 {
-						t.Fatal("deadline population lost exact immutable allocation", err)
-					}
-					seen[payload.ContractId] = true
-					providerTaskIds = append(providerTaskIds, id)
-				}
-			})
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name=$1`, removedProviderTotalsFunctionName).Scan(&providerTaskCount))
 		})
 		// The sweeps are the providers' whole record: the population queues no
 		// provider totals (BILLING-SPLIT.md).
-		if len(providerTaskIds) != 0 {
-			t.Fatal("deadline population published provider projection owners", len(providerTaskIds))
+		if providerTaskCount != 0 {
+			t.Fatal("deadline population published provider projection owners", providerTaskCount)
 		}
 		for _, f := range fixtures {
 			if reserved := Testing_NetEscrowByteCount(ctx, f.balanceId); reserved != 17*perPayer {
@@ -244,7 +225,7 @@ func TestDeadlineDeferred2048ContractsPreserveConservationWithoutRetries(t *test
 				(SELECT count(*) FROM test_deadline_grant_write),
 				(SELECT count(*) FROM test_provider_total_write),
 				(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=ANY($3)),
-				(SELECT count(*) FROM pending_task WHERE function_name=$4)`, balances, providers, ids, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()).Scan(&grants, &accounts, &grantsWritten, &accountsWritten, &remainingDebt, &remainingOwners))
+				(SELECT count(*) FROM pending_task WHERE function_name=$4)`, balances, providers, ids, removedProviderTotalsFunctionName).Scan(&grants, &accounts, &grantsWritten, &accountsWritten, &remainingDebt, &remainingOwners))
 			if grants != payerCount || accounts != 0 || grantsWritten != payerCount || accountsWritten != 0 || remainingDebt+remainingOwners != 0 {
 				t.Fatal("population lost debit conservation or wrote provider totals", grants, accounts, grantsWritten, accountsWritten, remainingDebt, remainingOwners)
 			}
@@ -261,7 +242,7 @@ func TestDeadlineDeferred2048ContractsPreserveConservationWithoutRetries(t *test
 		}
 		server.Db(ctx, func(conn server.PgConn) {
 			var count int
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name=$1`, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()).Scan(&count))
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name=$1`, removedProviderTotalsFunctionName).Scan(&count))
 			if count != 0 {
 				t.Fatal("population replay republished provider owners", count)
 			}
