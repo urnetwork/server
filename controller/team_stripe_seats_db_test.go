@@ -440,7 +440,8 @@ func TestTeamSeatAddedAfterEveryFurtherOneWasRemoved(t *testing.T) {
 }
 
 // A change that Stripe refuses for another reason than the card is answered as one that didn't go
-// through, whether it adds or removes, and the next period stays as it was.
+// through, whether it adds or removes, and the next period stays as it was. A plan that ends with its
+// period has no next seats, and still sells its first ones only together.
 func TestTeamSeatChangeThatStripeDidNotMake(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -478,6 +479,18 @@ func TestTeamSeatChangeThatStripeDidNotMake(t *testing.T) {
 		}
 		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
 		requireNext(4)
+
+		env.stateLock.Lock()
+		env.subscriptions[team.subscriptionId]["cancel_at_period_end"] = true
+		env.stateLock.Unlock()
+		env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
+		requireNext(0)
+		few := team.quote(t, 2)
+		if few.Error == nil {
+			t.Fatalf("fewer than the first seats in a plan that ends: %+v", few.Quote)
+		}
+		connect.AssertEqual(t, few.Error.Code, TeamCheckoutErrorCodeSeatsTooFew)
+		connect.AssertEqual(t, few.Error.MinSeats, int64(3))
 	})
 }
 

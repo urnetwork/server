@@ -174,15 +174,17 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	case model.TeamSeatMaxCount() < seats:
 		return nil, teamSeatsRefusal(TeamCheckoutErrorCodeSeatsTooMany, fmt.Sprintf("A team can buy up to %d seats here. Write to us for more.", model.TeamSeatMaxCount()))
 	}
-	if seats < plan.nextSeats {
-		// a removal: the first price's seats go only with the plan, and no member loses a seat
-		if least := plan.otherSeats + plan.stripe.BaseSeatCount; seats < least {
-			return nil, &TeamCheckoutError{
-				Code:     TeamCheckoutErrorCodeSeatsTooFew,
-				Message:  fmt.Sprintf("The plan has at least %d seats.", least),
-				MinSeats: least,
-			}
+	// the first price's seats go only with the plan, also in one that ends with its period and has no
+	// next seats
+	if least := plan.otherSeats + plan.stripe.BaseSeatCount; seats < least {
+		return nil, &TeamCheckoutError{
+			Code:     TeamCheckoutErrorCodeSeatsTooFew,
+			Message:  fmt.Sprintf("The plan has at least %d seats.", least),
+			MinSeats: least,
 		}
+	}
+	if seats < plan.nextSeats {
+		// a removal: no member loses a seat
 		if seats < plan.usedSeats {
 			return nil, &TeamCheckoutError{
 				Code:     TeamSeatsErrorCodeInUse,
