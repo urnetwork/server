@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A native device's credential at api, as its daemon holds it.
@@ -68,7 +69,7 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		visitor.says(t, stream, "before the theft")
 
 		desktopId := desktop.Binding.SidecarId.String()
-		expectUserNetUnsent(t, closing.caseClose, "the desktop once removed", desktop)
+		expectUserStart4Unsent(t, world, desktop)
 		removing := laptop.Terminal(ctx, t, "devices", "revoke", desktopId)
 		shown := removing.Await("Revoke it? [y/N] ")
 		if !strings.Contains(shown, desktopId+" as lost") {
@@ -129,6 +130,39 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		moved := newUserWeb1App(t, laptop.Name, world.privacy.Canary("app-page"), run.Seed, 1024)
 		world.browser(t, "a later visitor").opensPublic(ctx, t, world.publish(ctx, t, laptop, site.host, moved.target(), sidecar.TlsPublishAudiencePublic), moved, "/")
 	})
+}
+
+// Accounts for what the devices that stay and the edge were still sending gone, with which no contract is made any more:
+// each sequence gives up after its 30 seconds, and a session's handshake after its minute. A device holds up to three
+// sequences to another, for what it asks, what it answers and its session's own controls, and the edge only asks. The one
+// that asks opens the handshake, which needs it for a second 30 seconds.
+func expectUserStart4Unsent(t testing.TB, world *userWeb1World, gone *userVariantNative) {
+	t.Helper()
+	type sender struct {
+		name, clientId string
+		sequenceEnds   int
+	}
+	senders := []sender{
+		{name: "the phone", clientId: world.Phone.app.Core().Identity().ClientId.String(), sequenceEnds: 4},
+		{name: "the laptop", clientId: world.Laptop.Binding.ClientId.String(), sequenceEnds: 4},
+	}
+	if world.Nas != nil {
+		senders = append(senders, sender{name: "the NAS", clientId: world.Nas.Binding.ClientId.String(), sequenceEnds: 4})
+	}
+	for index, clientId := range world.World.edgeClientIds("tlsedge", worldTlsEdgeSettings(world.World.HostsSettings()).Clients) {
+		senders = append(senders, sender{name: fmt.Sprintf("the edge's client %d", index), clientId: clientId.String(), sequenceEnds: 2})
+	}
+	goneId, surprises := gone.Binding.ClientId.String(), world.closing.Surprises()
+	for _, from := range senders {
+		if err := surprises.Expect(from.name+" still had something to send the "+gone.Name+" once removed", sidecartest.CaseSurpriseError,
+			`\[s\]`+from.clientId+`->\[\]\.\.\.`+goneId+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, from.sequenceEnds); err != nil {
+			t.Fatal(err)
+		}
+		if err := surprises.Expect(from.name+" was still opening a session with the "+gone.Name+" once removed", sidecartest.CaseSurpriseError,
+			`\[tls\]`+from.clientId+` client c=false `+goneId+caseHandshakeUnanswered, 0, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // The DKIM keys of the device as its daemon's sender keeps them, published on the device's own credential.
