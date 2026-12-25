@@ -21,6 +21,9 @@ package controller
 // A message counts once a network, however often it is reported: a second report
 // of one already counted changes nothing. The case comes before the complaint,
 // so a report that failed between the two is taken whole when it is sent again.
+// One whose complaint was kept and never judged, its api gone or its ladder
+// without an answer, is judged when it is sent again, as of its first arrival
+// (abuseMailReportOwed).
 
 import (
 	"context"
@@ -58,10 +61,64 @@ type AbuseMailReportDeps struct {
 // The default-level reports of complaints the ladder could not judge.
 var abuseMailReportLadderFailures = newBoundedReport(abuseActionReportInterval)
 
+// What a report answers whose complaint is kept and not judged: sent again, it is.
+var errAbuseMailReportLadder = errors.New("abuse mail report: the halt ladder did not answer")
+
+// Whether a person's complaint kept earlier may still be owed its judgment at now. It is not where it has had one, and
+// where that cannot be told, since a halt that ended or that a review lifted must not begin again because the same
+// message was reported once more:
+//
+//   - its halt would have ended by now
+//   - a halt of the network held at its arrival or began since: its own, or one that left it nothing to set
+//   - §21 recorded such a halt, which stays on record when a lift takes the halt's row
+//
+// A complaint that was judged and halted nothing is judged once more, on the network's rates at the time.
+func abuseMailReportOwed(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint, now time.Time) (bool, error) {
+	if !now.Before(complaint.ArrivalTime.Add(smtpedgeservice.SmtpHaltDuration)) {
+		return false, nil
+	}
+	since := complaint.ArrivalTime.Add(-smtpedgeservice.SmtpHaltDuration)
+	halts, err := model.FindSmtpHalts(ctx, server.Id(complaint.NetworkId), since)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(halts, func(halt *smtpedgeservice.SmtpHalt) bool {
+		return halt.ActiveAt(complaint.ArrivalTime)
+	}) {
+		return false, nil
+	}
+	recorded := slices.ContainsFunc(model.GetNetworkAbuseHistory(ctx, server.Id(complaint.NetworkId)), func(action model.AbuseHistoryAction) bool {
+		switch action.Kind {
+		case model.AbuseActionKindMailHalt, model.AbuseActionKindMailLabelHalt:
+			return !action.CreateTime.Before(since)
+		}
+		return false
+	})
+	return !recorded, nil
+}
+
+// Has §14.8's ladder judge a kept complaint as of its arrival. The error is errAbuseMailReportLadder: the complaint
+// stays, so the same report judges it when it is sent again and counts nothing twice.
+func judgeAbuseMailReport(ctx context.Context, complaint *smtpedgeservice.SmtpComplaint, deps *AbuseMailReportDeps) error {
+	_, err := deps.Ladder.Apply(ctx, &smtpedgeservice.SmtpHaltEvent{
+		Kind:      smtpedgeservice.SmtpHaltEventComplaint,
+		NetworkId: complaint.NetworkId,
+		Time:      complaint.ArrivalTime,
+		Complaint: complaint,
+	})
+	if err == nil {
+		return nil
+	}
+	if suppressedCount, ok := abuseMailReportLadderFailures.Allow(time.Now()); ok {
+		glog.Infof("[abuse]a person's report could not be judged by the halt ladder: it is judged when it is sent again, and its case waits for review; %d more since the last report\n", suppressedCount)
+	}
+	return errAbuseMailReportLadder
+}
+
 // Takes one person's report, the path in the file header. Joined is false when
 // the headers named no send of a network's. The error is a binary that links no
-// case or send log (model.ErrAbuseUnlinked) or a store that did not answer, after
-// which the same report may be sent again.
+// case or send log (model.ErrAbuseUnlinked), or a store or ladder that did not
+// answer, after which the same report may be sent again.
 func AcceptAbuseMailReport(ctx context.Context, headerBlock []byte, deps *AbuseMailReportDeps) (result *AbuseIntakeResult, returnErr error) {
 	defer func() {
 		// the store raises a failed read or write
@@ -104,11 +161,20 @@ func AcceptAbuseMailReport(ctx context.Context, headerBlock []byte, deps *AbuseM
 		return nil, errors.New("abuse mail report: the complaints did not answer")
 	}
 	signal := model.AbuseSignalMailJoinHigh
-	if slices.ContainsFunc(earlier, model.SmtpPersonReportComplaint) {
+	now := abuseIntakeDeps.now()
+	if index := slices.IndexFunc(earlier, model.SmtpPersonReportComplaint); 0 <= index {
+		owed, err := abuseMailReportOwed(ctx, earlier[index], now)
+		if err != nil {
+			return nil, errors.New("abuse mail report: the halts did not answer")
+		}
+		if owed {
+			if err := judgeAbuseMailReport(ctx, earlier[index], deps); err != nil {
+				return nil, err
+			}
+		}
 		return &AbuseIntakeResult{Joined: true, Signal: signal}, nil
 	}
 
-	now := abuseIntakeDeps.now()
 	domain := model.AbuseName(complaint.Domain)
 	if domain == "" {
 		domain = model.AbuseName(complaint.DkimDomain)
@@ -135,18 +201,8 @@ func AcceptAbuseMailReport(ctx context.Context, headerBlock []byte, deps *AbuseM
 	if err := deps.Complaints.InsertComplaint(ctx, complaint); err != nil {
 		return nil, errors.New("abuse mail report: the complaint was not kept")
 	}
-	_, err = deps.Ladder.Apply(ctx, &smtpedgeservice.SmtpHaltEvent{
-		Kind:      smtpedgeservice.SmtpHaltEventComplaint,
-		NetworkId: complaint.NetworkId,
-		Time:      now,
-		Complaint: complaint,
-	})
-	if err != nil {
-		// the complaint is kept, so the device is not asked again, as the report intake asks no loop again: its halt
-		// waits for the network's next complaint, which counts it in the rates
-		if suppressedCount, ok := abuseMailReportLadderFailures.Allow(time.Now()); ok {
-			glog.Infof("[abuse]a person's report could not be judged by the halt ladder, and its case waits for review; %d more since the last report\n", suppressedCount)
-		}
+	if err := judgeAbuseMailReport(ctx, complaint, deps); err != nil {
+		return nil, err
 	}
 	return &AbuseIntakeResult{
 		Joined: true,

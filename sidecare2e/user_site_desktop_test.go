@@ -56,6 +56,7 @@ func serveSiteDesktopModel(t testing.TB, model *computetest.ScriptedModel, socke
 	}()
 }
 
+// Answers one call of the page's from the model that runs on the desktop.
 func answerSiteDesktopModel(ctx context.Context, model *computetest.ScriptedModel, conn net.Conn) {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(ctx)
@@ -124,6 +125,7 @@ func TestE2eUserSite3Desktop(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) {
 	desk, err := computetest.NewScriptedModel(nil)
 	if err != nil {

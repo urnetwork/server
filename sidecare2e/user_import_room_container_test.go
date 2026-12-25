@@ -278,6 +278,7 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 	return self.start(command, found, argv, dir)
 }
 
+// Starts one command of the room's in a process group of its own, on the terminal it was given.
 func (self *userImportRoomSystem) start(command *sidecar.EnclaveContainerCommand, program string, argv []string, dir string) (sidecar.EnclaveContainerProcess, error) {
 	cmd := exec.Command(program, argv[1:]...)
 	cmd.Args[0] = argv[0]

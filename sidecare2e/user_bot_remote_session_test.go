@@ -159,10 +159,10 @@ func (self *userBot5Typed) messages(ctx context.Context, t testing.TB, record *s
 	t.Helper()
 	userBot4Flush(ctx, t, record)
 	texts, refusal := []string{}, ""
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	holds := func() bool {
 		read := self.ask(t, sidecar.HarnessRpcGetMessages, nil)
 		if refusal = read.Error; !read.Success {
-			continue
+			return false
 		}
 		answer := &sidecar.HarnessRemoteMessages{}
 		if err := json.Unmarshal(read.Data, answer); err != nil || answer.Run != runId {
@@ -172,11 +172,20 @@ func (self *userBot5Typed) messages(ctx context.Context, t testing.TB, record *s
 		for _, message := range answer.Messages {
 			texts = append(texts, message.Text())
 		}
-		if slices.Equal(texts, want) {
-			return
+		return slices.Equal(texts, want)
+	}
+	wait, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	// the session tells nobody when the vault has a message, so it is asked again
+	interval := time.NewTicker(100 * time.Millisecond)
+	defer interval.Stop()
+	for !holds() {
+		select {
+		case <-interval.C:
+		case <-wait.Done():
+			t.Fatalf("the session of %s reads %q (%s), want %q", runId, texts, refusal, want)
 		}
 	}
-	t.Fatalf("the session of %s reads %q (%s), want %q", runId, texts, refusal, want)
 }
 
 // The node of the session's tree that holds the last thing said in it.

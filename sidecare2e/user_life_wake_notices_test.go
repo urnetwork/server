@@ -48,6 +48,7 @@ type life7Phone struct {
 	before int
 }
 
+// The phone as platform's push service reaches it, under a token of its own.
 func openLife7Phone(ctx context.Context, t testing.TB, world *World, device *casePhone, name string, platform string) *life7Phone {
 	t.Helper()
 	host := world.T3().Host()
@@ -392,6 +393,7 @@ func (self *life7DeskTransport) RoundTrip(request *http.Request) (*http.Response
 	return transport.RoundTrip(request)
 }
 
+// Lets a func hear the app's notifications.
 type life7NotificationListener func(notification string)
 
 func (self life7NotificationListener) OnNotification(notificationJson string) { self(notificationJson) }
@@ -433,6 +435,7 @@ func (self *life7Help) write(ctx context.Context, t testing.TB, phone *life7Phon
 	return entry
 }
 
+// Lets a func take the one answer of a send.
 type life7SendCallback func(answer string, err error)
 
 func (self life7SendCallback) Result(answerJson string, err error) { self(answerJson, err) }

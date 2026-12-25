@@ -44,6 +44,7 @@ var userTool3Tools = append([]string{sidecar.HarnessToolMailList, sidecar.Harnes
 // The calendar's tools, and the plan an agent files before it writes.
 var userTool3Writes = append([]string{sidecar.AgentToolWorkPlan}, userToolCalendarTools...)
 
+// See the file's comment.
 func runUserTool3(t *testing.T, qualification *userToolQualification) {
 	settings := userTool3Settings("sam-calendar")
 	settings.Mail, settings.Close = true, "TOOL-3"

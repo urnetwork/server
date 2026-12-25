@@ -65,6 +65,7 @@ var tmplCiReports = map[string]string{
 	"Gremlins": "mutants.json", "cargo-mutants": "mutants.out/outcomes.json", "PIT": "build/reports/pitest/mutations.xml", "StrykerJS": "reports/mutation/mutation.json",
 }
 
+// The world of the templates that work in a CI enclave: Dana's laptop and phone, the git host and the enclave.
 type tmplCiWorld struct {
 	*computeEnclaveWorld
 	laptop, phone *enclaveSponsor
@@ -152,6 +153,7 @@ func (self *tmplCiWorld) closes(ctx context.Context, private map[string]string) 
 	self.closing.finish(ctx, t)
 }
 
+// Dana's laptop and phone, the git host and the enclave her templates run in.
 func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, directory string) *tmplCiWorld {
 	t := enclaves.t
 	t.Helper()
@@ -630,6 +632,7 @@ func (self *tmplCiInstaller) Check(ctx context.Context, check sidecar.ProgramTem
 	return output, command.ProcessState.ExitCode(), nil
 }
 
+// The files the installer changed in its tree, with their text.
 func (self *tmplCiInstaller) Changes(ctx context.Context) (map[string]string, error) {
 	output, err := self.enclave.client.Git(ctx, self.tree, "status", "--porcelain", "--untracked-files=all", "--no-renames")
 	if err != nil {

@@ -41,7 +41,7 @@ const (
 	open9WindowCount = 100
 )
 
-// open9Place is the enclave, the agent that works in it and the phone it was started from.
+// The enclave, the agent that works in it and the phone it was started from.
 type open9Place struct {
 	*userEncWorld
 	closing *caseClose
@@ -341,7 +341,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		place.holds(t, "while it is away", text)
 		phone.relay.comeBack()
 		text = waits
-		screen.awaitWithin(ctx, t, open6StoreWait, "the save made with the enclave back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
+		screen.awaitWithin(ctx, t, screen.settings.StoreTimeout, "the save made with the enclave back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
 		place.holds(t, "once it is back", text)
 		awaitPassiveVaultT3(t, ctx, "the saved draft to leave her open work", func(context.Context) (bool, error) {
 			return open6Row(t, files.review(t), "waiting", open9Title) == nil, nil

@@ -466,6 +466,7 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 	}
 }
 
+// Lets a func take the app's answer about the mail records.
 type userTierPlanRecordsCallback func(records *sdk.SidecarMailRecords, err error)
 
 func (self userTierPlanRecordsCallback) Result(records *sdk.SidecarMailRecords, err error) {
@@ -484,6 +485,7 @@ func (self *userTierPlanSite) outage(t testing.TB, run *userTierStorageQualifica
 	run.faults++
 }
 
+// See the file's comment.
 func runUserTier22Domain(t testing.TB, closing *caseClose, binary string, run *userTierStorageQualification) {
 	stack, space := newUserTierPlanStack(t, closing)
 	defer stack.World.Close()

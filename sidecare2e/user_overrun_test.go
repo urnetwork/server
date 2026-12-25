@@ -1361,6 +1361,8 @@ func TestE2eUserOvr7(t *testing.T) {
 // OVR-7 but for promtool's own reading of the panels: the calls, the rows, the counters and the files it would check.
 func TestE2eUserOvr7Counters(t *testing.T) { runUserOvr7(t) }
 
+// OVR-7's hour of calls past their budgets, as the broker's counters and operations' panels have it. See the file's
+// comment.
 func runUserOvr7(t *testing.T) {
 	settings := userOvrClosedSettings()
 	settings.OwnKeys = true

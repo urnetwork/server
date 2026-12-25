@@ -72,6 +72,7 @@ type life5Database struct {
 	closes   []func()
 }
 
+// The test's own Postgres server and where its dump goes. A server on a port others share is refused.
 func newLife5Database(t testing.TB) *life5Database {
 	t.Helper()
 	resource := server.Vault.RequireSimpleResource(server.DefaultPgVaultResourceName)
@@ -467,6 +468,7 @@ type life5Garden struct {
 	screens *sidecartest.CaseScreens
 }
 
+// A network on Community whose phone keeps its own store.
 func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, closing *caseClose) *life5Garden {
 	t.Helper()
 	network, err := world.T3().AddNetwork(ctx, "garden")

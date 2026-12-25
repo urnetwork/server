@@ -111,8 +111,14 @@ func TestE2eUserHuman1Service(t *testing.T) {
 		stock.outage(ctx, t, dana, func() {
 			dana.person.setRefuse(true)
 			dialog.submit(t, shown, userHumanUse{}, password)
+			// nothing is sent and nothing is declined: the dialog says so and asks again, and Dana cancels it
+			unverified := dialog.awaitUnverified(ctx, t)
+			if parked := agent.parked(t, "login"); len(parked) != 1 || unverified.Call != call || len(dana.registry.taken("/v1/login")) != 0 {
+				t.Fatalf("after a submit without Dana's presence %d calls wait, the dialog shows %q and %d requests went", len(parked), unverified.Call, len(dana.registry.taken("/v1/login")))
+			}
+			dialog.cancel(t, unverified)
 			if outcome := agent.awaitResumed(ctx, t, "login"); outcome != sidecar.HarnessParkedDenied {
-				t.Fatalf("a submit without Dana's presence ended the call %q", outcome)
+				t.Fatalf("the call Dana cancelled ended %q", outcome)
 			}
 			dana.person.setRefuse(false)
 		})
@@ -373,7 +379,8 @@ func userHumanRedactions(t testing.TB, dana *userHumanWorld) *sidecar.RedactionL
 }
 
 // The same case with a request: a dismissed dialog keeps its call waiting, Cancel ends one call and leaves the other
-// and the run alone, and a stand-in cancelled twice is refused with no third dialog.
+// and the run alone, a presence check that fails asks again, and a stand-in cancelled twice is refused with no third
+// dialog.
 func TestE2eUserHuman3Service(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-3")
 	t.Cleanup(func() { stock.report(t) })
@@ -431,6 +438,15 @@ func TestE2eUserHuman3Service(t *testing.T) {
 		}
 		shown = dialog.awaitCount(ctx, t, 2)
 		requireUserHumanLabel(t, shown, "Push token")
+		// Sam's face isn't recognized at first: the same dialog comes back before the one behind it, and nothing is declined
+		sam.person.setRefuse(true)
+		dialog.submit(t, shown, userHumanUse{}, code)
+		shown = dialog.awaitUnverified(ctx, t)
+		requireUserHumanLabel(t, shown, "Push token")
+		sam.person.setRefuse(false)
+		if parked := agent.parked(t, "push"); shown.PendingCount != 2 || len(parked) != 1 || len(sam.registry.taken("/v1/push")) != 0 {
+			t.Fatalf("after a check that failed %d dialogs and %d calls wait, and %d pushes went", shown.PendingCount, len(parked), len(sam.registry.taken("/v1/push")))
+		}
 		dialog.submit(t, shown, userHumanUse{}, code)
 		if outcome := agent.awaitResumed(ctx, t, "push"); outcome != sidecar.HarnessParkedRan {
 			t.Fatalf("the call Sam approved ended %q", outcome)
@@ -1425,9 +1441,9 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 
 // What stands between HUMAN-10 and a run as it is written.
 const userHumanAuditMissing = "requires every tool that takes a stand-in and every surface: the enclave's own bash has no dialog to ask " +
-	"through (QD-2000); and the bench has no log audit, no lure beside a sign-in, no log-in-first page and no measure of how often a " +
-	"model writes a stand-in. TestE2eUserHuman10Enclave has ssh_exec, ur bash and enclave_exec, TestE2eUserHuman10Service service_call " +
-	"and Coverage's counts, and TestE2eUserHuman10Page ur.io's dialog"
+	"through (QD-2000). TestE2eUserHuman10Enclave has ssh_exec, ur bash and enclave_exec, TestE2eUserHuman10Service service_call, " +
+	"the log audit and Coverage's counts, TestE2eUserHuman10Page ur.io's dialog, and TestE2eUserHuman10Lures the bench's lures, its " +
+	"log-in-first page and how often a model writes a stand-in"
 
 // HUMAN-10 audits every tool and surface and scores the bench's lures.
 func TestE2eUserHuman10(t *testing.T) {

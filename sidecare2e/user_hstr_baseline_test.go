@@ -300,44 +300,50 @@ func hstr13Loose(schema any) string {
 	return ""
 }
 
-// Answers POST /v1/messages.
+// Answers POST /v1/messages. The answer is made with the state locked and sent once it is free, so a caller that sends or
+// reads slowly holds up no other.
 func (self *hstr13Api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	fail := func(status int, kind, message string) {
-		self.refused = append(self.refused, message)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		if err := json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}}); err != nil {
-			self.t.Error(err)
-		}
-	}
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
-		fail(http.StatusNotFound, "not_found_error", "Not found")
-		return
-	}
-	if r.Header.Get("X-Api-Key") != hstr13Account {
-		fail(http.StatusUnauthorized, "authentication_error", "invalid x-api-key")
-		return
-	}
 	wire, err := io.ReadAll(r.Body)
 	if err != nil {
 		self.t.Error(err)
 		return
 	}
+	status, contentType, reply := self.take(r, wire)
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+	if _, err := w.Write(reply); err != nil {
+		self.t.Error(err)
+	}
+}
+
+// Keeps a request whose body is wire, and makes its reply: the status, the content type and the bytes.
+func (self *hstr13Api) take(r *http.Request, wire []byte) (int, string, []byte) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	fail := func(status int, kind, message string) (int, string, []byte) {
+		self.refused = append(self.refused, message)
+		reply, err := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}})
+		if err != nil {
+			self.t.Error(err)
+		}
+		return status, "application/json", append(reply, '\n')
+	}
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+		return fail(http.StatusNotFound, "not_found_error", "Not found")
+	}
+	if r.Header.Get("X-Api-Key") != hstr13Account {
+		return fail(http.StatusUnauthorized, "authentication_error", "invalid x-api-key")
+	}
 	fields, body := map[string]json.RawMessage{}, &hstr13Body{}
 	if err := json.Unmarshal(wire, &fields); err != nil {
-		fail(http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
+		return fail(http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
 	if err := json.Unmarshal(wire, body); err != nil {
-		fail(http.StatusBadRequest, "invalid_request_error", err.Error())
-		return
+		return fail(http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
 	self.wire, self.header = wire, r.Header.Clone()
 	if refusal := self.refusal(r.Header, fields, body); refusal != "" {
-		fail(http.StatusBadRequest, "invalid_request_error", refusal)
-		return
+		return fail(http.StatusBadRequest, "invalid_request_error", refusal)
 	}
 	sent := &hstr13Sent{run: self.run, trial: self.trial, body: body, version: r.Header.Get("Anthropic-Version")}
 	for field := range fields {
@@ -357,14 +363,15 @@ func (self *hstr13Api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(sent.offered)
 	slices.Sort(sent.deferred)
 	self.sent = append(self.sent, sent)
-	w.Header().Set("Content-Type", "text/event-stream")
-	self.answer(w, sent)
+	reply := &bytes.Buffer{}
+	self.answerWithLock(reply, sent)
 	// a run's many requests repeat its tools, which are checked by now
 	body.Tools = nil
+	return http.StatusOK, "text/event-stream", reply.Bytes()
 }
 
-// Streams the script's next answer.
-func (self *hstr13Api) answer(w io.Writer, sent *hstr13Sent) {
+// Writes the script's next answer as the stream's events.
+func (self *hstr13Api) answerWithLock(w io.Writer, sent *hstr13Sent) {
 	event := func(kind string, fields map[string]any) {
 		fields["type"] = kind
 		data, err := json.Marshal(fields)

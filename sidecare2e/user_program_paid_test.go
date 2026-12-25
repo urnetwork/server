@@ -31,9 +31,10 @@ const (
 // Sam's laptop and phone, the provider's side, and his one program.
 type prog2Paid struct {
 	*par15Laptop
-	world   *directComputeWorld
-	outside *par15Outside
-	clock   *dueClock
+	settings *prog2Settings
+	world    *directComputeWorld
+	outside  *par15Outside
+	clock    *dueClock
 	// where Sam lives, and the time past which he has a short night until his first morning
 	home    *time.Location
 	evening time.Time
@@ -66,7 +67,7 @@ func withProg2Paid(t *testing.T, run func(testing.TB, context.Context, *prog2Pai
 			t.Fatal(err)
 		}
 		sam := &prog2Paid{par15Laptop: newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model}),
-			world: world, outside: outside, clock: clock, home: home, evening: evening, stops: make(chan string, 16)}
+			settings: defaultProg2Settings(), world: world, outside: outside, clock: clock, home: home, evening: evening, stops: make(chan string, 16)}
 		for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(sam.daemon), sidecar.ProgramScheduleDaemonMethods(sam.daemon)) {
 			if err := sam.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
@@ -184,7 +185,7 @@ func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outc
 	}
 	before, next := len(self.world.provider.Calls()), prog2Morning(self.home, self.evening, days+1)
 	self.clock.advanceTo(t, prog2Morning(self.home, self.evening, days))
-	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	if err := s5Wait(ctx, func() error {
 		rows, err := sheet.List(ctx)

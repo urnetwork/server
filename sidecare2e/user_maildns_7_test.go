@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-7: what the platform writes again of a zone by itself, and when it writes nothing and pages instead.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// A person at a terminal: what a command prompts for there and what they type, both heard for the shared close. `ur
+// approve` reads /dev/tty and never its input, so a case can't answer it any other way.
+
 package sidecare2e
 
 import (

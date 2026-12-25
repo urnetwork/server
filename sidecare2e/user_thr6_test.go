@@ -64,6 +64,7 @@ type thr6Session struct {
 	closed bool
 }
 
+// THR-6's day: three harnesses at work on one desk, and the threads they left.
 type thr6Work struct {
 	*thrDesk
 	till, site, poster  string
@@ -75,6 +76,7 @@ type thr6Work struct {
 	atTill, atSite *thr6Session
 }
 
+// See the file's comment.
 func TestE2eUserThr6(t *testing.T) {
 	runThrCase(t, "THR-6", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr6Work(ctx, t, desk)

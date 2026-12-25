@@ -407,6 +407,7 @@ type tmplChecksGuest struct {
 	ran map[[32]byte]int
 }
 
+// A checkout of the repository at the commit the installer was let into, for one phase of its work.
 func (self *tmplChecksHost) open(ctx context.Context, target sidecar.ProgramTemplateCheckout, phase string) (*tmplChecksGuest, error) {
 	head, files, err := self.tree(ctx, target.Scope.Repository)
 	if err != nil {
@@ -649,6 +650,7 @@ func (self *tmplChecksInstaller) Commit(ctx context.Context, target sidecar.Prog
 	return nil
 }
 
+// Pushes a template's delivery as a branch on top of base.
 func (self *tmplChecksHost) push(ctx context.Context, repository, base string, delivery *sidecar.ProgramTemplateDelivery) error {
 	dir, err := os.MkdirTemp(self.dir, "push-")
 	if err != nil {

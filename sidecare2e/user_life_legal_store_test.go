@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// LIFE-3 on Community: what URnetwork can answer an order with where the store is on the person's own NAS.
+
 package sidecare2e
 
 import (

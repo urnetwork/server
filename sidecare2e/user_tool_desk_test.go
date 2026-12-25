@@ -36,6 +36,7 @@ const userToolDeskInstance = "tool-desk"
 // The longest one turn takes to settle or park, under a loaded machine.
 const userToolTurnTimeout = 2 * time.Minute
 
+// The person's desk: a device with its record, its approvals, its daemon and ur at a terminal.
 type userToolDesk struct {
 	*userToolStation
 	device *sidecart3.T3Device

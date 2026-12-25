@@ -282,6 +282,63 @@ func TestCreditExpiryPaysAnOverrunBeforeItLapses(t *testing.T) {
 	})
 }
 
+// A charge made before the date and booked after it, and a call still running at the date, are paid by the credit they
+// used: the lapse keeps what they may take, their bookings leave no debt for the next purchase to pay, and what they
+// leave over lapses with the next day's run.
+func TestCreditExpiryKeepsWhatChargesInFlightOwe(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		computeT3RenewRegister()
+		start := computeT3Midday(time.Now().UTC())
+		clocked := newComputeT3Clocked(t3, start)
+		clocked.termsAt(start.AddDate(-2, 0, 0))
+		networkId := server.NewId()
+		purchase := clocked.purchase(networkId, computeT3Usd(20), nil)
+		at := clocked.settings.CreditExpireTimeAfter(start)
+		for _, day := range []time.Time{at, at.Add(24 * time.Hour)} {
+			t3.mustExec(model.ComputeChargePartitionStatement(day))
+		}
+		clocked.clock.AdvanceTo(at)
+		spending := &computeT3Spending{computeT3Clocked: clocked, networkId: networkId, sidecarId: server.NewId()}
+		catalogId := "chutes-qwen3.8-27b-tee-high"
+		operation := func(hold int64) *model.ComputeOp {
+			return &model.ComputeOp{
+				OpKey: server.NewId(), NetworkId: networkId, State: model.ComputeOpStateOpen, Kind: model.ComputeChargeKindInference,
+				SubjectRef: server.NewId(), SidecarId: spending.sidecarId, CatalogId: &catalogId, Provider: 1, StartTime: at,
+				HoldNanoUsd: hold, ReserveNanoUsd: hold,
+			}
+		}
+		outcome := func(amount int64) *model.ComputeOpOutcome {
+			return &model.ComputeOpOutcome{Units: model.ComputeUnits{InputTokens: 1000, OutputTokens: 100}, AmountNanoUsd: amount,
+				CostNanoUsd: amount * 5 / 6, EndTime: at.Add(time.Second), SettleTime: at.Add(time.Second)}
+		}
+		settled := operation(computeT3Usd(3))
+		settled.State, settled.Outcome = model.ComputeOpStateSettled, outcome(computeT3Usd(3))
+		if inserted, _, err := model.ComputeOpInsertSettled(clocked.env, t3.ctx, clocked.settings, settled); err != nil || !inserted {
+			t.Fatalf("the unbooked charge: %t %v", inserted, err)
+		}
+		running := operation(computeT3Usd(2))
+		if inserted, _, err := model.ComputeOpInsertOpen(clocked.env, t3.ctx, clocked.settings, running); err != nil || !inserted {
+			t.Fatalf("the running call: %t %v", inserted, err)
+		}
+		if result := clocked.expireCredits(); result.NetworkCount != 1 || result.LapsedNanoUsd != computeT3Usd(15) || clocked.remaining(purchase.Lot.LotId) != computeT3Usd(5) {
+			t.Fatalf("at the date: %+v, %d left", result, clocked.remaining(purchase.Lot.LotId))
+		}
+		spending.book()
+		if _, err := model.ComputeOpSettle(clocked.env, t3.ctx, clocked.settings, networkId, running.OpKey, false, outcome(computeT3Usd(0.5))); err != nil {
+			t.Fatal(err)
+		}
+		spending.book()
+		if account := clocked.creditAccount(networkId); account.SettledNanoUsd != computeT3Usd(1.5) || clocked.remaining(purchase.Lot.LotId) != computeT3Usd(1.5) {
+			t.Fatalf("after both bookings: settled %d, %d left", account.SettledNanoUsd, clocked.remaining(purchase.Lot.LotId))
+		}
+		clocked.clock.Advance(24 * time.Hour)
+		if result := clocked.expireCredits(); result.LapsedNanoUsd != computeT3Usd(1.5) || clocked.creditAccount(networkId).SettledNanoUsd != 0 {
+			t.Fatalf("the next day's run: %+v, settled %d", result, clocked.creditAccount(networkId).SettledNanoUsd)
+		}
+	})
+}
+
 // Until the terms' time is set nothing lapses and no notice is owed, a year past the date or not; credits sold before
 // the rule start their year when the terms take effect, an account with no stored date among them.
 func TestCreditExpiryWaitsForTheTerms(t *testing.T) {

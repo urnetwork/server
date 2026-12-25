@@ -49,6 +49,7 @@ type imp23Release struct {
 	identities map[string]computetest.FakeFeaturedIdentity
 }
 
+// A release of packs a builder features, with the scanners that read them and the host they come from.
 func newImp23Release(t *testing.T) *imp23Release {
 	t.Helper()
 	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
@@ -336,6 +337,7 @@ func imp23Refuses(ctx context.Context, t testing.TB, devices ...*computetest.Fak
 	}
 }
 
+// A signed policy whose featured packs can be taken off its list.
 func newImp23Policy(t *testing.T, clock sidecar.Clock) *imp23Policy {
 	t.Helper()
 	fake, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock})

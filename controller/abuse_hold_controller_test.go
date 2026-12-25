@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -819,6 +820,62 @@ func TestLegalHoldStaffKinds(t *testing.T) {
 		offReport := off.Result.(*AbuseStaffReportCsamResult)
 		if offReport.HoldPlaced || offReport.HoldRefusal == "" || !offReport.Case.Barred || offReport.Suspension == nil {
 			t.Fatalf("with holds off: %+v", offReport)
+		}
+	})
+}
+
+// A CSAM report, or a report's hold, asked again after its answer was lost names no new report: the hold its first call
+// placed answers, with that report's time and deadline, and never a conflict that reads as if no hold stood. A time the
+// caller names is another report's still, and stays a conflict.
+func TestLegalHoldAskedAgainKeepsItsReportTime(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestHoldWorld(t)
+		newTestAbuseDeps(t)
+		reviewer := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}
+		legal := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleLegal}}
+
+		_, csamCaseId := newTestHoldCase(t, ctx)
+		reportBody := `{"kind":"report_csam","case_id":"` + csamCaseId.String() + `","action_id":"` + server.NewId().String() + `","reason":"the report as filed"}`
+		report := func() *AbuseStaffReportCsamResult {
+			t.Helper()
+			answer, err := AbuseStaffAction(ctx, reviewer, []byte(reportBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return answer.Result.(*AbuseStaffReportCsamResult)
+		}
+		first := report()
+		if !first.HoldPlaced || first.Hold.ReportTimeMs != testHoldDay0.UnixMilli() {
+			t.Fatalf("the first report: %+v", first)
+		}
+		world.clock.Advance(3 * time.Hour)
+		again := report()
+		if !again.HoldPlaced || again.HoldRefusal != "" || again.Hold == nil ||
+			again.Hold.ReportTimeMs != first.Hold.ReportTimeMs || again.Hold.ExpireTimeMs != first.Hold.ExpireTimeMs {
+			t.Fatalf("the report asked again: %+v, want the hold %+v", again, first.Hold)
+		}
+
+		networkId, caseId := newTestHoldCase(t, ctx)
+		placeBody := `{"kind":"place_hold","case_id":"` + caseId.String() + `","network_id":"` + networkId.String() + `","hold_kind":"report_2258a"}`
+		placed, err := AbuseStaffAction(ctx, legal, []byte(placeBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		firstHold := placed.Result.(*AbuseStaffHoldResult)
+		world.clock.Advance(time.Hour)
+		placed, err = AbuseStaffAction(ctx, legal, []byte(placeBody))
+		if err != nil {
+			t.Fatalf("the hold asked again: %v", err)
+		}
+		if hold := placed.Result.(*AbuseStaffHoldResult); hold.Inserted || hold.Hold.ReportTimeMs != firstHold.Hold.ReportTimeMs ||
+			hold.Hold.ExpireTimeMs != firstHold.Hold.ExpireTimeMs {
+			t.Fatalf("the hold asked again: %+v, want %+v", hold.Hold, firstHold.Hold)
+		}
+		otherReport := strings.Replace(placeBody, `"report_2258a"}`, `"report_2258a","report_time_ms":`+strconv.FormatInt(testHoldDay0.Add(-time.Hour).UnixMilli(), 10)+`}`, 1)
+		if _, err := AbuseStaffAction(ctx, legal, []byte(otherReport)); !errors.Is(err, model.ErrLegalHoldConflict) {
+			t.Fatalf("another report's time on the case's hold: %v", err)
 		}
 	})
 }

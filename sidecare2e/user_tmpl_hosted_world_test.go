@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The delivery world where each device ships a release that pins its tools at a host of the test's.
 type tmplHostedWorld struct {
 	*tmplDeliveryWorld
 	// The tools' host and the release that pins them there.

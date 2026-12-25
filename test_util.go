@@ -985,6 +985,24 @@ type TestEnv struct {
 	beforePgDbDropForTest func(context.Context, string)
 }
 
+// Cuts a freshly migrated test database over to each partitioned layout a
+// URNETWORK_TEST_*_PARTITIONS switch asks for. TestEnv does so where it applies
+// the migrations; a test that applies them itself calls it to keep the switches.
+func Testing_ApplyPartitionSwitches(ctx context.Context) {
+	if testContractPartitions() {
+		Testing_PartitionContracts(ctx)
+	}
+	if testProviderWorkSessionPartitions() {
+		Testing_PartitionProviderWorkSessionEvents(ctx)
+	}
+	if testFinishedTaskPartitions() {
+		Testing_PartitionFinishedTasks(ctx, TestingFinishedTaskCutoverDay(NowUtc()))
+	}
+	if testTransferDebitJournalPartitions() {
+		Testing_PartitionTransferDebitJournal(ctx, TestingTransferDebitJournalCutoverDay(NowUtc()))
+	}
+}
+
 // testEnvTeardownBound is how long a failed attempt waits for teardown
 // before abandoning it (see the comment at the teardown defer in Run).
 // Env-overridable so the harness's own meta-test can exercise the abandon
@@ -1820,18 +1838,7 @@ cluster: %t`,
 		if cloned {
 			applyTestPgTemplateSettings(ctx)
 		}
-		if testContractPartitions() {
-			Testing_PartitionContracts(ctx)
-		}
-		if testProviderWorkSessionPartitions() {
-			Testing_PartitionProviderWorkSessionEvents(ctx)
-		}
-		if testFinishedTaskPartitions() {
-			Testing_PartitionFinishedTasks(ctx, TestingFinishedTaskCutoverDay(NowUtc()))
-		}
-		if testTransferDebitJournalPartitions() {
-			Testing_PartitionTransferDebitJournal(ctx, TestingTransferDebitJournalCutoverDay(NowUtc()))
-		}
+		Testing_ApplyPartitionSwitches(ctx)
 	}
 
 	if self.Warmup {

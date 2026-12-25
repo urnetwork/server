@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// FILE-9's second step in a browser (INTEGRATION.md): a page with room for the names of only some repos, which says
+// what it didn't search.
+
 package sidecare2e
 
 import (

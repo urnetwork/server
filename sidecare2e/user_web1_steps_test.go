@@ -236,6 +236,7 @@ type userWeb1Broker struct {
 	lines     []string
 }
 
+// Opens a broker on a port of its own, which serves each client until the test ends.
 func newUserWeb1Broker(t testing.TB) *userWeb1Broker {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -260,6 +261,7 @@ func newUserWeb1Broker(t testing.TB) *userWeb1Broker {
 	return broker
 }
 
+// Answers each line one client publishes until it goes.
 func (self *userWeb1Broker) serve(conn net.Conn) {
 	defer conn.Close()
 	// the publish's own look at the port says nothing a client would, and a client says its word at once

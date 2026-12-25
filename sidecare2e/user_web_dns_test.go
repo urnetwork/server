@@ -905,6 +905,30 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		}
 		t.Logf("one confirmed DNS set and one confirmed delete committed at %d and %d", setVersion, deleted)
 
+		// The agent sets the same record once more. What it wrote before is gone, so Dana is asked again and the record is
+		// written again: the first write's outcome would say written with nothing on the wire.
+		setAgain, setAgainApproval := apply("dns_set", map[string]string{
+			"name": name, "type": "TXT", "value": rdata,
+		}, rdata, deleted, nil)
+		if setAgainApproval == setApproval {
+			t.Fatal("setting the deleted record again spent the first set's approval")
+		}
+		wireSetAgain := userWebDnsAwaitSerial(t, ctx, world, keys, setAgain, wireDelete, dnsSettings)
+		if txt, err = world.DnsQuery(ctx, name, dns.TypeTXT, dnsSettings); err != nil {
+			t.Fatal(err)
+		}
+		if !dnsAnswerHoldsSignedTxt(txt, name, value) {
+			t.Fatalf("expected the value set again on the wire, got %v", txt)
+		}
+		deletedAgain, deleteAgainApproval := apply("dns_delete", map[string]string{
+			"name": name, "type": "TXT",
+		}, "", setAgain, nil)
+		if deleteAgainApproval == deleteApproval {
+			t.Fatal("deleting the record again spent the first delete's approval")
+		}
+		userWebDnsAwaitSerial(t, ctx, world, keys, deletedAgain, wireSetAgain, dnsSettings)
+		userWebDnsCheckDenial(t, ctx, world, keys, name, dnsSettings)
+
 		closing.Effects().Read(web6AgentEffect, func(ctx context.Context) ([]string, error) {
 			return web6AgentChanges(ctx, keys.root, zone.Version, name, dns.TypeTXT)
 		})
@@ -917,18 +941,18 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		log.Holds("repo_create(vault)", "by phone")
 		held := &web6Vault{
 			record: requestRecord, vaultId: vault, follower: requester.Follower(), requesterId: requesterId, phoneId: identity.SidecarId,
-			name: name, tools: map[sidecar.Id]string{setApproval: "dns_set", deleteApproval: "dns_delete"},
+			name: name, tools: map[sidecar.Id]string{
+				setApproval: "dns_set", deleteApproval: "dns_delete", setAgainApproval: "dns_set", deleteAgainApproval: "dns_delete",
+			},
 		}
 		approved := closing.Records().Add("Dana's vault", held.entries)
-		for _, tool := range []string{"dns_set", "dns_delete"} {
+		for _, tool := range []string{"dns_set", "dns_delete", "dns_set", "dns_delete"} {
 			approved.Holds(sidecar.RecordKindApproval.String(), tool)
 			approved.Holds(sidecar.RecordKindApprovalDecision.String(), tool)
-			if tool == "dns_delete" {
-				for range unansweredDeletes {
-					approved.Holds(sidecar.RecordKindApprovalUse.String(), tool+web6Unanswered)
-				}
-			}
 			approved.Holds(sidecar.RecordKindApprovalUse.String(), tool)
+		}
+		for range unansweredDeletes {
+			approved.Holds(sidecar.RecordKindApprovalUse.String(), "dns_delete"+web6Unanswered)
 		}
 		closing.finish(ctx, t)
 	})

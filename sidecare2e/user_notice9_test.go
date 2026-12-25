@@ -174,6 +174,7 @@ type notice9Fill struct {
 	ended chan struct{}
 }
 
+// Opens the phone's app as the system does to fill in a sign-in: paused, then in one window as long as budget.
 func openNotice9Fill(ctx context.Context, t testing.TB, name string, phone *userSdkPhone, keys sdk.SidecarKeyStore, budget time.Duration) *notice9Fill {
 	t.Helper()
 	phone.settings.InitiallyPaused = true

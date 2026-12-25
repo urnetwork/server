@@ -502,12 +502,16 @@ func (self *churnLoadDevice) use(use func() error) (bool, error) {
 // Watches the device's current Sidecar for the alarms the case refuses, replacing any watch of an earlier one.
 func (self *churnLoadDevice) watch() {
 	remove := self.device.Sidecar().AddEventCallback(self.event)
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.removeAlarm != nil {
-		self.removeAlarm()
+	earlier := func() func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		earlier := self.removeAlarm
+		self.removeAlarm = remove
+		return earlier
+	}()
+	if earlier != nil {
+		earlier()
 	}
-	self.removeAlarm = remove
 }
 
 // Records an alarm the case refuses.

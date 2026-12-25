@@ -498,7 +498,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		codex := startUserGateHarness(t, ctx, desk.cli, "codex", "codex", "--profile", "ur")
 		const prompt, line = "Find the last encore.", "Season note 0000000: the quartet played an encore.\n"
 		var history strings.Builder
-		for index := 0; history.Len() < 30<<20-len(line); index++ {
+		for index := 0; history.Len() < 30*1024*1024-len(line); index++ {
 			fmt.Fprintf(&history, "Season note %07d: the quartet played an encore.\n", index)
 		}
 		if err := desk.local.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt}, Text: []string{"In the last note."},
@@ -524,7 +524,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 			t.Fatalf("the long session's record holds %d bytes and not the whole session", len(recorded))
 		}
 		disturbed()
-		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2<<20)}
+		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2*1024*1024)}
 		if err := os.WriteFile(path, []byte(past.body(t)), 0o600); err != nil {
 			t.Fatal(err)
 		}

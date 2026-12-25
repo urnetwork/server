@@ -219,6 +219,7 @@ type tierPriceWorld struct {
 	host *computetest.FakeTicketHost
 }
 
+// The sellers behind the price table, each let through its gate, and the job that turns their prices into the catalog.
 func newTierPriceWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld) *tierPriceWorld {
 	t.Helper()
 	self := &tierPriceWorld{

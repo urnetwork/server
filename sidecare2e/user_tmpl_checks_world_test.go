@@ -41,6 +41,8 @@ const tmplChecksRunWait = 5 * time.Minute
 // How long a case's world stands.
 const tmplChecksLife = 8 * time.Minute
 
+// The world in which a template's checks run: acme's repositories at the git host, the laptop that installs the
+// template and the model it asks.
 type tmplChecksWorld struct {
 	*World
 	// tmplChecksLife and tmplChecksRunWait, where a case's runs take longer; 0 for neither.
@@ -84,6 +86,7 @@ type tmplChecksWorld struct {
 	closing *caseClose
 }
 
+// What a Harness reported of its scheduled runs and installs.
 type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
