@@ -18,6 +18,9 @@ package controller
 //
 //	order paid for a Team's period (team_store.go)          -> end what it gave
 //	    and record the order voided, and no store call; ended already, nothing
+//	order paid for a compute tier's month, its lot standing -> kept as owed, and
+//	    ended once the run is over (payment_reconcile_owed.go), and no store
+//	    call; reversed already, nothing
 //	order already recorded voided                          -> nothing, and no
 //	    store call
 //	purchase bought a supporter window that is open now, and the voided order
@@ -381,6 +384,7 @@ func (self *paymentReconcileRun) reconcilePlayVoided(packageName string) {
 		self.writeCheckpoint(store, paymentReconcileLegRefunds, next)
 	}
 	self.publishPagedLeg(store, paymentReconcileLegRefunds, passStart, -1)
+	self.takeOwed(store)
 }
 
 // reconcilePlayVoidedOrder examines one voided order (the decision table
@@ -396,6 +400,10 @@ func (self *paymentReconcileRun) reconcilePlayVoidedOrder(packageName string, vo
 	// put on file still ends
 	if teamNetworkId := model.LiveTeamStorePaymentNetworkIdInConn(self.connOwner, ctx, store, voided.OrderId, self.now); teamNetworkId != nil {
 		self.reconcilePlayVoidedTeamOrder(*teamNetworkId, voided.OrderId)
+		return true
+	}
+	// a compute tier's order, which its lot names and Pro's record does not
+	if self.reconcilePlayVoidedComputeOrder(voided.OrderId) {
 		return true
 	}
 	if model.PlayOrderVoidedInConn(self.connOwner, ctx, voided.OrderId) {
