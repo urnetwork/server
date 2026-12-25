@@ -295,7 +295,9 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("the second cut's fit is %+v", card.Fit)
 		}
 		due15WantCuts(t, card, reasons, "themes", "sharing", "billing")
-		due15WantCuts(t, *phone.card(t, run), reasons, "themes", "sharing", "billing")
+		phoneCard := phone.card(t, run)
+		due15WantCuts(t, *phoneCard, reasons, "themes", "sharing", "billing")
+		desk.keepsText(due26Phone, dueCardView, strings.Join(phoneCard.Lines(), "\n"))
 
 		// the independent steps run at once as children, each inside the day with its own first pass
 		accounts := desk.stepChild("accounts", accountsName)
@@ -411,6 +413,7 @@ func TestE2eUserDue15(t *testing.T) {
 			}
 		}
 		desk.says(t, due26Laptop, due26RunView, "Build docs/design.md. I need it done in 1 day.")
+		desk.says(t, due26Phone, dueCardView, "Later", "Themes", "Sharing", "Billing")
 	})
 }
 
