@@ -472,7 +472,9 @@ type computeStripeTierUpdate struct {
 // the lower price back, and nothing has changed. Between the two its metadata marks it and names the tier it renews as
 // still, so one cut there is put back by its own event (tierStepBack), and never renews at a price nobody asked for.
 // Changes are made in turn (ComputeTierLock), but Redis may lose the lock: the first update's answer says whether another
-// one landed meanwhile, which then stands and is not charged for again.
+// one landed meanwhile, which then stands and is not charged for again, or whether the month ended, whose price paid is
+// another. A month that ends as the one update of a move not charged lands was paid at the price it moved from, which the
+// metadata then says.
 //
 // The first compute month starts now when moving from Pro. Stripe credits the unused
 // Pro period and bills the full tier month, even for a yearly Pro subscription.
@@ -519,10 +521,11 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 			}
 			return nil, fmt.Errorf("compute stripe: the tier change of %s, to what its month was paid at: %w", subscription.ID, err)
 		}
-		if between.Metadata[computeStripeMetadataTier] != from ||
+		if computeStripePeriodMoved(subscription, between) || between.Metadata[computeStripeMetadataTier] != from ||
 			between.Metadata[computeStripeMetadataTierChange] != subscription.Metadata[computeStripeMetadataTierChange] {
 			// another change landed since subscription was read, its turn beside this one's as Redis lost the lock: it
-			// stands as it was paid, its price put back, and the second update here would charge its difference again
+			// stands as it was paid, its price put back, and the second update here would charge its difference again. Or
+			// a month began, which was not paid at paid's price: the second update would charge too little
 			moved, _ := sidecar.ParseComputeTier(between.Metadata[computeStripeMetadataTier])
 			movedProduct, ok := self.tierProduct(moved)
 			if !ok {
@@ -533,14 +536,15 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 			}
 			end()
 			if moved != product.Tier {
-				return nil, fmt.Errorf("compute stripe: %s was moved meanwhile to %s", subscription.ID, moved.Name())
+				return nil, fmt.Errorf("compute stripe: %s was moved or renewed meanwhile and renews as %s", subscription.ID, moved.Name())
 			}
 			return &sidecarcontroller.ComputeStripeTierAnswer{Changed: true}, nil
 		}
 		last.from = paid.Tier.String()
 		back = &computeStripeTierUpdate{to: lowerProduct, priceAlone: true, key: "_back"}
 	}
-	if _, err := send(last); err != nil {
+	updated, err := send(last)
+	if err != nil {
 		stripeErr, refused := teamSeatRefusal(err)
 		if refused {
 			if back != nil {
@@ -555,7 +559,24 @@ func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.
 		}
 		return nil, fmt.Errorf("compute stripe: the tier change of %s: %w", subscription.ID, err)
 	}
+	if !last.invoice && computeStripePeriodMoved(subscription, updated) {
+		renewed, _ := sidecar.ParseComputeTier(from)
+		if renewedProduct, ok := self.tierProduct(renewed); ok {
+			// the same update again, over the new month
+			subscription, paid, last.key = updated, renewedProduct, "_renewed"
+			if _, err := send(last); err != nil {
+				// the change is made; a move back up within the month would be charged from its price
+				glog.Errorf("[compute]stripe: what %s's new month was paid at is not written: %v\n", subscription.ID, err)
+			}
+		}
+	}
 	return &sidecarcontroller.ComputeStripeTierAnswer{Changed: true}, nil
+}
+
+// Whether the month subscription was read in ended before Stripe answered with later.
+func computeStripePeriodMoved(subscription *stripe.Subscription, later *stripe.Subscription) bool {
+	return later.Items != nil && len(later.Items.Data) == 1 && later.Items.Data[0] != nil &&
+		subscription.Items.Data[0].CurrentPeriodEnd < later.Items.Data[0].CurrentPeriodEnd
 }
 
 // What update asks of Stripe for subscription, in attempt's change of request's network (see updateTier).
@@ -782,8 +803,9 @@ type computeStripeRenewal struct {
 	tier      sidecar.ComputeTier
 	from      sidecar.ComputeTier
 	changed   time.Time
-	// The start of the month the change was made in, zero where the change wrote none.
+	// The month the change was made in, zero where the change wrote none.
 	periodStart time.Time
+	periodEnd   time.Time
 }
 
 // The renewal metadata names, refused where it is not compute's whole format, names another renewal, or what the
@@ -824,6 +846,9 @@ func computeStripeRenewalOf(ledger *sidecarmodel.ComputeLedgerSettings, metadata
 		}
 		if start, err := strconv.ParseInt(metadata[computeStripeMetadataTierPaidStart], 10, 64); err == nil && 0 < start {
 			parsed.periodStart = time.Unix(start, 0).UTC()
+		}
+		if end, err := strconv.ParseInt(metadata[computeStripeMetadataTierPaidEnd], 10, 64); err == nil && 0 < end {
+			parsed.periodEnd = time.Unix(end, 0).UTC()
 		}
 	}
 	return parsed, nil
@@ -1461,7 +1486,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 			glog.Errorf("[compute]stripe invoice %s changes a tier from none named\n", invoice.Id)
 			return nil
 		}
-		amount, err = self.tierUpgradeGrant(env, ctx, renewal, periodEnd)
+		amount, err = self.tierUpgradeGrant(env, ctx, renewal, periodEnd, invoice.Subtotal)
 		if err != nil {
 			return err
 		}
@@ -1555,12 +1580,31 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 }
 
 // What an upgrade's prorated invoice credits: the two tiers' difference for the part of the month, ending periodEnd,
-// from the change on, which is the part of their prices' difference it charged (ComputeTierRestOfMonth).
-func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.Context, renewal *computeStripeRenewal, periodEnd time.Time) (int64, error) {
+// from the change on, which is the part of their prices' difference it charged (ComputeTierRestOfMonth). Stripe charges
+// from the price it finds, and the metadata names the one the change read: another device's change that landed between
+// them was charged on an invoice of its own. So the tier left is the one whose difference comes nearest subtotal, the
+// invoice's in cents, and an invoice of nothing, for a tier charged already, credits nothing.
+func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.Context, renewal *computeStripeRenewal, periodEnd time.Time, subtotal int64) (int64, error) {
 	product, _ := self.tierProduct(renewal.tier)
 	fromProduct, ok := self.tierProduct(renewal.from)
 	if !ok {
 		return 0, nil
+	}
+	periodStart := renewal.periodStart
+	if periodStart.IsZero() || (!renewal.periodEnd.IsZero() && !renewal.periodEnd.Equal(periodEnd)) {
+		// a change that wrote none, or read the month before: a calendar month, which one ending on the 28th to 31st can
+		// miss by days
+		periodStart = periodEnd.AddDate(0, -1, 0)
+	}
+	period, rest := int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(renewal.changed))
+	missed := func(left *sidecar.ComputeStoreProduct) int64 {
+		charged := sidecarcontroller.ComputeTierRestOfMonth(product.PriceNanoUsd, left.PriceNanoUsd, period, rest)
+		return max(charged-subtotal*computeStripeNanoUsdPerCent, subtotal*computeStripeNanoUsdPerCent-charged)
+	}
+	for _, sold := range sidecar.ComputeStoreProducts(sidecarcontroller.ComputeTierProductSettings(self.deps.Ledger)) {
+		if sold.Tier.String() != "" && missed(sold) < missed(fromProduct) {
+			fromProduct = sold
+		}
 	}
 	grant, err := sidecarcontroller.ComputeTierGrant(env, ctx, self.deps.Ledger, self.deps.TierGrant, self.deps.TierEnclavePrice, product)
 	if err != nil {
@@ -1570,10 +1614,5 @@ func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.
 	if err != nil {
 		return 0, err
 	}
-	periodStart := renewal.periodStart
-	if periodStart.IsZero() {
-		// a change that wrote none: a calendar month, which one ending on the 28th to 31st can miss by days
-		periodStart = periodEnd.AddDate(0, -1, 0)
-	}
-	return sidecarcontroller.ComputeTierRestOfMonth(grant.GrantNanoUsd, fromGrant.GrantNanoUsd, int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(renewal.changed))), nil
+	return sidecarcontroller.ComputeTierRestOfMonth(grant.GrantNanoUsd, fromGrant.GrantNanoUsd, period, rest), nil
 }

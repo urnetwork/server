@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -446,5 +447,133 @@ func TestComputeTierFailedPaymentIsTheRenewals(t *testing.T) {
 		self.deliver(true, "invoice.payment_failed")
 		self.requirePlan("the failure come again", subscriptionId, mini, model.ComputeTierStateActive, mini)
 		requireTold("the failure come again", 1)
+	})
+}
+
+// Two devices move the plan up at once, each from what it read, and Stripe charges the second from where the first left
+// it: nothing for the same tier, the difference left for a higher one. What each invoice charged is what it credits, so
+// the credit of the whole move is given once, whatever the second one's metadata says it moved from.
+func TestComputeTierMovesThatCrossCreditWhatTheyCharged(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		const mini, pro, ultra = sidecar.ComputeTierMini, sidecar.ComputeTierPro, sidecar.ComputeTierUltra
+		for _, first := range []sidecar.ComputeTier{ultra, pro} {
+			self := newTestComputePayOnce(tb, "cross-"+first.String())
+			subscriptionId := self.buy(mini)
+			self.clock.Advance(10 * 24 * time.Hour)
+			settings := *self.instance.settings
+			other := NewComputeServerStripe(&settings, &self.instance.deps)
+			crossed := false
+			var crossErr error
+			self.cutRequests(func(form url.Values) bool {
+				if !crossed && form.Get("proration_behavior") == computeStripeProrationAlways {
+					crossed = true
+					if crossErr = self.dropRedis(); crossErr == nil {
+						product, _ := sidecar.ComputeStoreProductOfTier(nil, first)
+						_, crossErr = other.TierCheckout(self.ctx, &sidecarcontroller.ComputeStripeTierRequest{
+							NetworkId: self.networkId, MemberId: self.payerId, Tier: first, ProductId: product.ProductId, PriceNanoUsd: product.PriceNanoUsd,
+							ReplacesSubscriptionId: subscriptionId,
+						})
+					}
+				}
+				return false
+			})
+			charges := []int64{testComputePayOnceCents(mini), self.difference(subscriptionId, mini, first), self.difference(subscriptionId, first, ultra)}
+			credits := []int64{testComputeTierGrantNanoUsd(mini, testComputeCpu1HourNanoUsd), self.moveCredit(subscriptionId, mini, first), self.moveCredit(subscriptionId, first, ultra)}
+			self.change(ultra, subscriptionId)
+			if !crossed || crossErr != nil {
+				tb.Fatalf("the other device's move to %s: %t, %v", first.Name(), crossed, crossErr)
+			}
+			self.requirePaid(subscriptionId, "beside a move to "+first.Name(), charges...)
+			self.deliver(false, "invoice.paid", "customer.subscription.updated")
+			got := self.granted(subscriptionId)
+			for i, invoiceId := range self.rail.SubscriptionInvoices(subscriptionId) {
+				// an invoice nothing was due of credits, if at all, under its own id
+				lot, err := self.instance.lotOf(self.ctx, invoiceId)
+				if err != nil {
+					tb.Fatal(err)
+				}
+				if lot != nil {
+					got[i] += lot.AmountNanoUsd
+				}
+			}
+			if !slices.Equal(got, credits) {
+				tb.Fatalf("beside a move to %s the payments of %v cents credit %v, want %v", first.Name(), charges, got, credits)
+			}
+			self.requirePlan("beside a move to "+first.Name(), subscriptionId, ultra, model.ComputeTierStateActive, ultra)
+		}
+	})
+}
+
+// A month may end while a move is on its way to Stripe. One past what the month was paid at stops there, its price put
+// back, and asked for again it is charged from what the new month was paid at. A move down that lands in a new month finds
+// it paid at the price it left, so a move back up charges nothing. A move up that does is charged, and credited, that
+// whole month's difference.
+func TestComputeTierMoveAsTheMonthEnds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newTestComputePayOnce(tb, "month-ends")
+		const mini, pro, ultra = sidecar.ComputeTierMini, sidecar.ComputeTierPro, sidecar.ComputeTierUltra
+		subscriptionId := self.buy(pro)
+		self.change(mini, subscriptionId)
+		ending := false
+		var endErr error
+		self.cutRequests(func(form url.Values) bool {
+			if ending && form.Get("items[0][price_data][unit_amount]") != "" {
+				ending = false
+				self.clock.Advance(2 * time.Minute)
+				_, endErr = self.rail.RenewSubscription(subscriptionId)
+			}
+			return false
+		})
+		// asks for tier a minute before the month ends, and the request reaches Stripe a minute after
+		ask := func(tier sidecar.ComputeTier) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
+			tb.Helper()
+			self.advanceToEnd(subscriptionId, time.Minute)
+			ending = true
+			product, _ := sidecar.ComputeStoreProductOfTier(nil, tier)
+			answer, err := self.instance.TierCheckout(self.ctx, &sidecarcontroller.ComputeStripeTierRequest{
+				NetworkId: self.networkId, MemberId: self.payerId, Tier: tier, ProductId: product.ProductId, PriceNanoUsd: product.PriceNanoUsd,
+				ReplacesSubscriptionId: subscriptionId,
+			})
+			if ending || endErr != nil {
+				tb.Fatalf("the month did not end beside the move to %s: %v", tier.Name(), endErr)
+			}
+			if step := self.rail.Subscription(subscriptionId)["metadata"].(map[string]string)[computeStripeMetadataTierStep]; step != "" {
+				tb.Fatalf("the move to %s left the plan between two tiers since %s", tier.Name(), step)
+			}
+			return answer, err
+		}
+		paid := []int64{testComputePayOnceCents(pro), testComputePayOnceCents(mini)}
+		if answer, err := ask(ultra); err == nil {
+			tb.Fatalf("a move past what an ended month was paid at: %+v, want it asked for again", answer)
+		}
+		self.requireRenews(subscriptionId, "a move as the month ends", mini)
+		self.requirePaid(subscriptionId, "a move as the month ends", paid...)
+		paid = append(paid, self.difference(subscriptionId, mini, ultra))
+		self.change(ultra, subscriptionId)
+		self.requirePaid(subscriptionId, "asked for again", paid...)
+
+		paid = append(paid, testComputePayOnceCents(ultra))
+		if answer, err := ask(mini); err != nil || !answer.Changed {
+			tb.Fatalf("a move down as the month ends: %+v, %v", answer, err)
+		}
+		self.requireRenews(subscriptionId, "a move down as the month ends", mini)
+		self.change(ultra, subscriptionId)
+		self.requirePaid(subscriptionId, "a move back up in a month paid at it", paid...)
+
+		self.change(mini, subscriptionId)
+		self.advanceToEnd(subscriptionId, 0)
+		if _, err := self.rail.RenewSubscription(subscriptionId); err != nil {
+			tb.Fatal(err)
+		}
+		self.requireRenews(subscriptionId, "the month after", mini)
+		if answer, err := ask(ultra); err != nil || !answer.Changed {
+			tb.Fatalf("a move up as the month ends: %+v, %v", answer, err)
+		}
+		self.deliver(false, "invoice.paid", "customer.subscription.updated")
+		whole := testComputeTierGrantNanoUsd(ultra, testComputeCpu1HourNanoUsd) - testComputeTierGrantNanoUsd(mini, testComputeCpu1HourNanoUsd)
+		if grants := self.granted(subscriptionId); grants[len(grants)-1] <= whole/4*3 || whole < grants[len(grants)-1] {
+			tb.Fatalf("a move up as the month ends credits %v, want nearly %d", grants, whole)
+		}
+		self.requirePlan("a move up as the month ends", subscriptionId, ultra, model.ComputeTierStateActive, ultra)
 	})
 }
