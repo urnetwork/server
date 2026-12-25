@@ -322,3 +322,105 @@ func RefundTeamStoreTransaction(ctx context.Context, market SubscriptionMarket, 
 	}
 	return
 }
+
+// The store took its refund of a transaction back, so the person has paid after all: the period that
+// the refund ended runs again with its seats and the running month's data, as long as it is the one
+// that runs. restored is false where no refund ended it here.
+func RestoreTeamStoreTransaction(ctx context.Context, market SubscriptionMarket, transactionId string, renews bool, now time.Time) (restored bool, returnErr error) {
+	if !server.SidecarMg6Linked() || transactionId == "" {
+		return false, nil
+	}
+	now = now.UTC()
+	var networkId server.Id
+	if r := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			restored, returnErr = false, nil
+			paidNetworkId, startTime, endTime, known := teamStoreTransactionInTx(ctx, tx, market, transactionId)
+			if !known {
+				return
+			}
+			networkId = paidNetworkId
+			if returnErr = LockPaymentNetworkInTx(tx, ctx, networkId); returnErr != nil {
+				return
+			}
+			if !LockTeamBillingInTx(ctx, tx, networkId) {
+				return
+			}
+			for _, seat := range teamSeatsWithQuery(
+				ctx,
+				tx,
+				`
+					SELECT `+teamSeatColumns+`
+					FROM team_seat
+					WHERE network_id = $1 AND market = $2 AND period_start_time = $3 AND end_time < $4
+				`,
+				networkId,
+				market,
+				startTime,
+				endTime,
+			) {
+				if restored = restoreTeamStoreSeatInTx(ctx, tx, seat, endTime, renews, now); restored {
+					// a transaction pays for one subscription
+					return
+				}
+			}
+		}, server.TxReadCommitted, server.OptNoRetry())
+	}); r != nil {
+		return false, errors.New("the store's reversed refund of a team period was not written")
+	}
+	if errors.Is(returnErr, ErrPaymentNetworkNotFound) {
+		return false, nil
+	}
+	if returnErr == nil && restored {
+		UpdateProNetwork(ctx, networkId)
+	}
+	return
+}
+
+// Gives the seats their end again and the running month's data its own. false outside the paid
+// period. The caller holds the payment network's lock and the Team's.
+func restoreTeamStoreSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, endTime time.Time, renews bool, now time.Time) bool {
+	monthStart, monthEnd, ok := teamSeatMonth(seat, now)
+	if !ok {
+		return false
+	}
+	seat.EndTime = &endTime
+	seat.Renews = renews
+	server.Raise(PutTeamSeatInTx(ctx, tx, seat))
+	balanceIds := teamBalanceIdsInTx(
+		ctx,
+		tx,
+		`
+			SELECT balance_id
+			FROM team_seat_grant
+			WHERE network_id = $1 AND market = $2 AND subscription_ref = $3 AND grant_ref = $4
+		`,
+		seat.NetworkId,
+		seat.Market,
+		seat.SubscriptionRef,
+		teamSeatMonthGrantRef(monthStart),
+	)
+	if 0 < len(balanceIds) {
+		grace, _ := grantGrace(GrantKindTeam)
+		ownTeamBalancesInTx(ctx, tx, balanceIds)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE transfer_balance
+				SET end_time = $3
+				WHERE network_id = $1 AND balance_id = ANY($2::uuid[]) AND end_time < $3
+			`,
+			seat.NetworkId,
+			balanceIds,
+			monthEnd.UTC().Add(grace),
+		))
+		endPaidNetworkDowngradeGraceInTx(ctx, tx, seat.NetworkId)
+	} else {
+		// a year's month that began while the refund stood
+		_, _, err := GrantTeamSeatMonthInTx(ctx, tx, seat, teamSeatPeriodRevenueInTx(ctx, tx, seat), now)
+		server.Raise(err)
+	}
+	AdmitWaitingTeamMembersInTx(ctx, tx, seat.NetworkId, now)
+	glog.Infof("[quota][team]%s store refund reversed, the paid period runs again\n", seat.NetworkId)
+	return true
+}
