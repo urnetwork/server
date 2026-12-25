@@ -45,6 +45,7 @@ func (self *directComputeCaller) settleOnDevice(t testing.TB, ctx context.Contex
 	return settleUserDirectOnDevice(t, ctx, world, settings, self.Broker, self.keeps)
 }
 
+// Starts the device's keeper of the settlements it still owes, which here tries again within milliseconds.
 func settleUserDirectOnDevice(t testing.TB, ctx context.Context, world *directComputeWorld, infer *sidecar.InferSettings,
 	broker *sidecar.ComputeServiceClient, keeps *directFixtureEvents) *sidecar.InferDirectSettlementKeeper {
 	t.Helper()

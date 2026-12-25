@@ -80,6 +80,7 @@ func TestE2eUserPay3(t *testing.T) {
 // stock ur beside the test (user_pay1_laptop_test.go).
 var newUserPay1Front func(t *testing.T) *userPay1Front
 
+// How one of PAY-1's two fronts makes its world and opens its doors.
 type userPay1Front struct {
 	newWorld func(testing.TB) *computeLedgerWorld
 	stores   *computetest.FakeStoresSettings

@@ -51,12 +51,15 @@ const (
 	userMail8StrictWords = "could not redirect a DANE-validating sender's mail"
 )
 
+// What a case sets of the servers and the internet in front of a Team's own mail servers.
 type userMail8Settings struct {
 	// How often the edge probes a server and a server reads its assignment, minutes in production.
 	ProbeInterval  time.Duration
 	StatusInterval time.Duration
 	// How long a server's own certificate lasts, a month in production.
 	CertificateLifetime time.Duration
+	// The bound on a daemon's end.
+	StopTimeout time.Duration
 	// The addresses the internet reaches the servers at, public ones as the edge asks. Nothing outside the case's own
 	// loopback is ever dialed.
 	Addresses []netip.Addr
@@ -66,12 +69,13 @@ type userMail8Settings struct {
 
 func defaultUserMail8Settings() *userMail8Settings {
 	return &userMail8Settings{
-		ProbeInterval: 2 * time.Second, StatusInterval: 2 * time.Second, CertificateLifetime: 40 * time.Second,
+		ProbeInterval: 2 * time.Second, StatusInterval: 2 * time.Second, CertificateLifetime: 40 * time.Second, StopTimeout: 30 * time.Second,
 		Addresses:        []netip.Addr{netip.MustParseAddr("11.22.33.4"), netip.MustParseAddr("11.22.33.5")},
 		PrivateAddresses: []netip.Addr{netip.MustParseAddr("100.64.7.9"), netip.MustParseAddr("192.168.7.9")},
 	}
 }
 
+// A Team that runs mail servers of its own, and what senders on the internet wrote to it.
 type userMail8Team struct {
 	*userMail5Team
 	front    *userMail8Settings
@@ -83,6 +87,7 @@ type userMail8Team struct {
 	written map[*bwDelivery][]byte
 }
 
+// See the file's comment.
 func runUserMail8(t *testing.T) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -147,6 +152,7 @@ func (self *userMail8Team) Chaos(t testing.TB) {
 	self.run.AddFaults(1)
 }
 
+// Waits until Ana's phone knows her address, and keeps its mailbox.
 func (self *userMail8Team) findMailbox(ctx context.Context, t testing.TB) {
 	t.Helper()
 	awaitBw(ctx, t, self.settings.Mail.Timeout, "Ana's address on her phone", func() error {
@@ -314,6 +320,7 @@ type userMail8TxtResolver struct {
 	dnssec *worldDnssec
 }
 
+// The TXT records a sender's resolver answers, checked by DNSSEC.
 func (self *userMail8TxtResolver) LookupTxt(ctx context.Context, name string) ([]string, error) {
 	response, ok := self.dnssec.Forward(ctx, dnsmessage.TypeTXT, name)
 	if !ok {
@@ -613,15 +620,12 @@ func (self *userMail8Team) loseBoth(ctx context.Context, t testing.TB) {
 // Ends a server's daemon.
 func (self *userMail8Team) stop(ctx context.Context, t testing.TB, receiver *userMail5Receiver) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, userMail8StopTimeout)
+	wait, cancel := context.WithTimeout(ctx, self.front.StopTimeout)
 	defer cancel()
 	if err := receiver.Device.Sidecar().CloseAndWait(wait); err != nil {
 		t.Fatalf("stop %s: %v", receiver.Name, err)
 	}
 }
-
-// The bound on a daemon's end.
-const userMail8StopTimeout = 30 * time.Second
 
 // Starts a server's daemon again on what it kept, on the key it had.
 func (self *userMail8Team) start(ctx context.Context, t testing.TB, receiver *userMail5Receiver) {
@@ -733,6 +737,7 @@ func (self *userMail8Team) certificate(ctx context.Context, t testing.TB, addres
 	return state.PeerCertificates[0]
 }
 
+// Holds that Ana's inbox has every letter once and nothing else, and closes the case.
 func (self *userMail8Team) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
 	messages, err := self.Ana.inbox(t)

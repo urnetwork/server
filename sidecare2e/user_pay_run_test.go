@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// One scheduled run of a PAY case, and the line a case in a child process hands its parent.
+
 package sidecare2e
 
 import (

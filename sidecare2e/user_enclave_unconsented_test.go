@@ -158,7 +158,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		machines := map[string]struct {
 			core *sidecar.Sidecar
 			dial sidecar.SshDeviceDial
-		}{"enclave": {guest, tablet.relay.dial}, "desk": {world.desk.core, desk.dial(tabletId)}}
+		}{"enclave": {core: guest, dial: tablet.relay.dial}, "desk": {core: world.desk.core, dial: desk.dial(tabletId)}}
 
 		// Its own ur says what it waits for, before it asks anything of the enclave.
 		const list, manage, terminal = "the list of her agents", "her enclave's agents", "a terminal in her enclave"
@@ -179,6 +179,14 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 				_, err := tablet.ask(ctx, t, "ssh_preview", "", map[string]any{"host": name, "user": "agent", "cols": 100, "rows": 40})
 				return err
 			},
+			// what an agent's read over MCP is judged by, and refused with these words
+			"her model settings": func() error {
+				_, err := core.ModelsKey(ctx)
+				return err
+			},
+		}
+		if !core.DeviceUnconsented() {
+			t.Error("the tablet's status names no approval it waits for")
 		}
 		for what, call := range asked {
 			err := call()
@@ -227,6 +235,15 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 			}
 		}
 		awaitPassiveVaultT3(t, ctx, "Dana's consent at the tablet", func(context.Context) (bool, error) { return consented(core), nil })
+		if core.DeviceUnconsented() {
+			t.Error("the tablet's status still names the approval Dana gave")
+		}
+		if err := s5Wait(ctx, func() error {
+			_, err := core.ModelsKey(ctx)
+			return err
+		}); err != nil {
+			t.Errorf("the tablet reads Dana's model settings once she consented: %v", err)
+		}
 
 		// The same tablet, its ur open and its own key registered, now does what it was refused.
 		tower := openUserToolDesk(ctx, t, world.World, tablet.device, world.desk.cli.executable)

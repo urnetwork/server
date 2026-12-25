@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// One person's mail as the MAIL cases share it: a laptop that receives, an address, a written policy and the
+// approvals' vault.
+
 package sidecare2e
 
 import (

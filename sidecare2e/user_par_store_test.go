@@ -45,7 +45,7 @@ const (
 	userPar11StoreDelay = 10 * time.Second
 )
 
-// userPar11Task is one of Dana's long tasks: a plan and then a card a turn, each
+// One of Dana's long tasks: a plan and then a card a turn, each
 // asked for once the call before has its result.
 type userPar11Task struct {
 	name   string
@@ -137,7 +137,7 @@ type userPar11Line struct {
 	At time.Time `json:"at,omitzero"`
 }
 
-// userPar11Keys is the laptop's platform keychain: each secret is on the disk
+// The laptop's platform keychain: each secret is on the disk
 // before its store answers, as a keychain's is, so a kill loses none.
 type userPar11Keys struct {
 	s12SdkKeyStore
@@ -331,7 +331,7 @@ func runUserPar11Laptop(t *testing.T) {
 	}
 }
 
-// userPar11Laptop is one run of the laptop's process, as the case holds it.
+// One run of the laptop's process, as the case holds it.
 type userPar11Laptop struct {
 	command *exec.Cmd
 	control io.WriteCloser
@@ -577,7 +577,7 @@ type userPar11Cut interface {
 	set(cut bool, delay time.Duration) (refused, slowed int)
 }
 
-// userPar11Rig is one person's devices and store as PAR-11 needs them: a laptop
+// One person's devices and store as PAR-11 needs them: a laptop
 // enrolled and ready to run in a process of its own, and a phone that reads.
 type userPar11Rig struct {
 	world    *World
@@ -607,7 +607,7 @@ func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, ph
 	return rig
 }
 
-// userPar11Link stands between one device and the store's front: every other
+// Stands between one device and the store's front: every other
 // device's requests pass untouched.
 type userPar11Link struct {
 	store    http.Handler
@@ -645,7 +645,7 @@ func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *
 	return link
 }
 
-// userPar11Answer notes an answer's status and, of a refusal, its first bytes.
+// Notes an answer's status and, of a refusal, its first bytes.
 type userPar11Answer struct {
 	http.ResponseWriter
 	status  int
@@ -700,6 +700,7 @@ func userPar11Device(request *http.Request) string {
 	return claims.SidecarId
 }
 
+// See http.Handler.
 func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if userPar11Device(r) != self.deviceId.String() {
 		self.store.ServeHTTP(w, r)
@@ -756,7 +757,7 @@ func (self *userPar11Link) change(cut bool, cutRepo string, delay time.Duration)
 	return refused, slowed
 }
 
-// userPar11SlowAnswer holds an answer's first byte back.
+// Holds an answer's first byte back.
 type userPar11SlowAnswer struct {
 	http.ResponseWriter
 	wait func()
@@ -802,7 +803,7 @@ func checkUserPar11Turns(t testing.TB, task *userPar11Task, events []*sidecar.Ha
 	}
 }
 
-// userPar11Reading is what another device reads of a run.
+// What another device reads of a run.
 type userPar11Reading struct {
 	view *sidecar.SessionRunView
 	// the results it shows, by call, in the record's order

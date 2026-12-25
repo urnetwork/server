@@ -56,6 +56,7 @@ const (
 	userStart3InterceptorName = "synthetic CI provider"
 )
 
+// The times of START-3.
 type userStart3Settings struct {
 	StepTimeout time.Duration
 	// How long a key and an admission last: the hour an OAuth client's key may have.

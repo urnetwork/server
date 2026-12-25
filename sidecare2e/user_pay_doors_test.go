@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// The laptop of the PAY cases with its three doors: the stock CLI, its MCP server and the desktop app.
+
 package sidecare2e
 
 import (

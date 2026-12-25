@@ -70,6 +70,7 @@ func (self *prog3Settings) statusLimit() time.Duration {
 	return sidecar.DefaultSkillSettings().StatusMinInterval + self.StatusTravel
 }
 
+// PROG-3's world: a program that moves from the laptop to an enclave of its own, and what each side runs it on.
 type prog3World struct {
 	*userVariantWorld
 	settings *prog3Settings
@@ -129,6 +130,7 @@ func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, con
 	requireUserSdkFixture(t)
 	closing := closeTmpl(t, "PROG-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		// the case's free choices come from its seed, so a failed run can be made again
 		self := &prog3World{settings: defaultProg3Settings(), run: run, closing: closing, random: rand.New(rand.NewPCG(run.Seed, 3)),
 			privacy: newUserVariantPrivacy(t), clock: newDueClock(), links: newDueHostLinks(), model: newProg3Model(t), buildModel: newProg3Model(t)}
 		sidecar.UseInferReleaseManifestForTest(t, self.model.Manifest())

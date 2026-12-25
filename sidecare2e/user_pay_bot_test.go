@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// A person's Bot for the PAY cases, on a scripted local model.
+
 package sidecare2e
 
 import (

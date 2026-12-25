@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-1's senders: how each names, signs and builds its message, and what Sam reads of it.
+
 package sidecare2e
 
 import (
@@ -114,6 +116,7 @@ func userMail1AttachedBody(text, fileName string, file []byte) (headers []string
 	}, "\r\n")
 }
 
+// The message as sender puts it on the wire, its headers in the order it writes them.
 func (self *userMail1Mail) compose(ctx context.Context, t testing.TB, sender *worldInternetSender, to string) {
 	t.Helper()
 	contentType := []string{"Content-Type: text/plain; charset=utf-8"}

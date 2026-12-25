@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -296,6 +297,42 @@ func TestDecideAbuseAppealGrantClearsALiftedAction(t *testing.T) {
 			if !found || (standing.Standing == AbuseStandingRestricted) != c.restricted {
 				t.Errorf("%s: the network's standing reads %+v", c.state, standing)
 			}
+		}
+	})
+}
+
+// A granted appeal lifts what the case withheld and leaves what a reviewer allowed: the name a screen_allow let the
+// network take is no action against it, and lifting it with the kill would refuse the name again.
+func TestDecideAbuseAppealGrantKeepsAReviewersAllow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := DefaultAbuseSettings()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		networkId := testAbuseCustomerNetwork(t, ctx)
+		args := testAbuseCaseArgs(networkId, "acme-login.allow.example")
+		args.Category = AbuseCategoryBrand
+		caseId, _ := testOpenAbuseCase(t, ctx, args, now.Add(-4*time.Hour))
+		reviewerId := server.NewId()
+		killId := server.NewId()
+		allowId := server.NewId()
+		for _, action := range []*AbuseActionArgs{
+			{ActionId: allowId, CaseId: caseId, Kind: AbuseActionKindScreenAllow, Target: "acme-login", ReviewerId: &reviewerId},
+			{ActionId: killId, CaseId: caseId, Kind: AbuseActionKindHostKill, Target: "acme-login.allow.example", ReviewerId: &reviewerId},
+		} {
+			if _, _, err := testRecordAbuseAction(t, ctx, action, now.Add(-3*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		appeal, _, err := CreateAbuseAppeal(ctx, networkId, server.NewId(), &AbuseAppealArgs{CaseId: caseId, Reason: "we are the brand"}, now.Add(-2*time.Hour), DefaultAbuseCustomerSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := DecideAbuseAppeal(ctx, &AbuseAppealDecisionArgs{AppealId: appeal.AppealId, ReviewerId: server.NewId(), State: AbuseAppealStateGranted, Reason: "it is the brand's own"}, now, settings)
+		if err != nil || len(decision.LiftActionIds) != 1 || decision.LiftActionIds[0] != killId {
+			t.Fatalf("the grant lifts %+v, want the kill alone: %v", decision, err)
+		}
+		if names := GetNetworkScreenAllowedNames(ctx, networkId); !slices.Equal(names, []string{"acme-login"}) {
+			t.Fatalf("the network's allowed names read %v", names)
 		}
 	})
 }

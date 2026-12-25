@@ -329,6 +329,7 @@ func (self *tierMonthHost) InspectEnclave(ctx context.Context, enclaveId sidecar
 	return &sidecar.EnclaveInspection{View: view, StopCause: string(stop.Cause)}, nil
 }
 
+// What the enclave's keeper sees of the month: the room, its stop and the balance.
 func (self *tierMonthHost) observe(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 	row, view, stop, err := self.view(ctx, self.ref(target))
 	if err != nil {
@@ -469,6 +470,7 @@ func (self *tierMonth) expect() {
 	})
 }
 
+// A person's network whose laptop is always on, with the mail enclave whose months the case moves through.
 func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth {
 	t := world.t
 	t.Helper()

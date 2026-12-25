@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && !sidecar_native_s5
 
+// The store variants of FL-4 and FL-5 in a build without the native store: each fails and says so, since its NAS is a
+// stock `ur` device.
+
 package sidecare2e
 
 import (

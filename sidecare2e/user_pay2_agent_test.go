@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// PAY-2: an agent that types a person's code and yes, in a process of its own under ur's hook.
+
 package sidecare2e
 
 import (

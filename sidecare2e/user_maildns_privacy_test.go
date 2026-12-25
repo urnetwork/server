@@ -41,6 +41,7 @@ const (
 	maildnsPrivateWatch  = "sam's laptop's zone watch"
 )
 
+// What MAILDNS-18 sets beside the managed world's own settings.
 type maildnsPrivateSettings struct {
 	*maildnsManagedSettings
 	// how often the zone watch passes, for its six hours
@@ -484,6 +485,7 @@ type maildnsPrivateCanary struct {
 	deliveryCounts map[string]int
 }
 
+// The monitor's canary of DNS and mail authentication, with its socket in a folder only its operator may open.
 func newMaildnsPrivateCanary(t testing.TB, hosts *WorldDnsHosts) *maildnsPrivateCanary {
 	t.Helper()
 	// the socket's folder is the operator's alone, by the path the monitor resolves
@@ -561,6 +563,7 @@ func (self *maildnsPrivateCanary) check(t testing.TB) {
 	}
 }
 
+// One report the platform took of a message, and the day and the route it may be counted under.
 type maildnsPrivateReceipt struct {
 	canary *maildnsPrivateCanary
 	day    string

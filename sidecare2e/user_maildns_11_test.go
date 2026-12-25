@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-11: what makes the platform check a network's mail records out of turn, and how often it may.
+
 package sidecare2e
 
 import (
@@ -37,11 +39,8 @@ const (
 	maildns11Flood = 40
 	// What the attachment of a report built to exhaust the intake inflates to, past the 8 MiB it reads.
 	maildns11Bomb = 9 * 1024 * 1024
-	// A minute between two checks that signals ask for, and the most a case waits for one.
-	maildns11Gap  = time.Minute
-	maildns11Wait = 90 * time.Second
-	// How often the taskworker's stand-in passes.
-	maildns11Pass = 2 * time.Second
+	// the minute between two checks that signals ask for
+	maildns11Gap = time.Minute
 )
 
 // MAILDNS-11 (INTEGRATION.md section 7.14). A receiver's report of failed signatures, a TLS report and a refusal for
@@ -148,7 +147,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 		}
 
 		reports := openMaildns11Reports(ctx, t, fix, sam, selector.Selector)
-		checks := &maildns11Checks{fix: fix, networkId: samId}
+		checks := &maildns11Checks{settings: defaultMaildns11Settings(), fix: fix, networkId: samId}
 		counted := func(kind smtpedgeservice.SmtpReportOutcome) int { return world.PlatformReportOutcomes()[kind] }
 		// the network's mailbox takes a sealed copy of each report once its key is served
 		userRecoveryWait(ctx, t, "the first report of Sam's mail", func() (bool, error) {
@@ -379,6 +378,7 @@ type maildns11Dials struct {
 	trail []string
 }
 
+// Opens the connection of a check, and notes it where it goes to a mail host or a policy host.
 func (self *maildns11Dials) open(ctx context.Context, network string, address string) (net.Conn, error) {
 	conn, err := self.dial(ctx, network, address)
 	_, port, _ := net.SplitHostPort(address)
@@ -503,9 +503,22 @@ func maildns11AwaitPolicy(ctx context.Context, t testing.TB, fix *maildnsFix, ro
 	})
 }
 
+// How the case waits for a check of the network's records.
+type maildns11Settings struct {
+	// The most it waits for one, past the minute between two that signals ask for.
+	CheckTimeout time.Duration
+	// How often the taskworker's stand-in passes.
+	PassInterval time.Duration
+}
+
+func defaultMaildns11Settings() *maildns11Settings {
+	return &maildns11Settings{CheckTimeout: 90 * time.Second, PassInterval: 2 * time.Second}
+}
+
 // Production's check of the network's records as the taskworker runs it, every few seconds here, and each time it
 // checked them.
 type maildns11Checks struct {
+	settings  *maildns11Settings
 	fix       *maildnsFix
 	networkId server.Id
 	times     []time.Time
@@ -536,14 +549,14 @@ func (self *maildns11Checks) pass(ctx context.Context, t testing.TB) {
 // Passes until the network is checked again.
 func (self *maildns11Checks) await(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, maildns11Wait)
+	wait, cancel := context.WithTimeout(ctx, self.settings.CheckTimeout)
 	defer cancel()
 	count := len(self.times)
 	for self.pass(ctx, t); len(self.times) == count; self.pass(ctx, t) {
 		select {
 		case <-wait.Done():
 			t.Fatalf("%s never came: the last was at %v, and the next is due at %v", what, self.last(), self.due(ctx, t))
-		case <-time.After(maildns11Pass):
+		case <-time.After(self.settings.PassInterval):
 		}
 	}
 }

@@ -61,11 +61,16 @@ var (
 	computeT3Refunds     = &computeT3RefundFake{refunded: map[operator.Id]*controller.ComputeStripeLotRefund{}}
 )
 
-// A network for refunds, its fakes registered.
-func newComputeT3Refunding(t3 *computeT3) *computeT3Renewing {
+// Registers the fake refunds, once a process.
+func computeT3RefundsRegister() {
 	computeT3RefundsOnce.Do(func() {
 		controller.RegisterComputeStripeRefunds(computeT3Refunds)
 	})
+}
+
+// A network for refunds, its fakes registered.
+func newComputeT3Refunding(t3 *computeT3) *computeT3Renewing {
+	computeT3RefundsRegister()
 	return newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
 }
 
@@ -83,6 +88,32 @@ func (self *computeT3Renewing) lot(kind model.ComputeLotKind, market model.Compu
 		request.Store = true
 	}
 	return self.credit(request).Lot
+}
+
+// The network's lots of kind, oldest first.
+func (self *computeT3Renewing) lotIds(kind model.ComputeLotKind) []server.Id {
+	self.t3.t.Helper()
+	lotIds := []server.Id{}
+	err := self.t3.db.Db(self.t3.ctx, func(conn operator.DbConn) error {
+		lotIds = lotIds[:0]
+		rows, err := conn.Query(self.t3.ctx, `SELECT lot_id FROM compute_lot WHERE network_id = $1 AND kind = $2 ORDER BY create_time, lot_id`, self.networkId, int16(kind))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var lotId server.Id
+			if err := rows.Scan(&lotId); err != nil {
+				return err
+			}
+			lotIds = append(lotIds, lotId)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	return lotIds
 }
 
 // Reports networkId's store subscription to auto-renew, as a store's path does.
@@ -302,6 +333,50 @@ func TestSelfServeRefundRetriedReturnsOnce(t *testing.T) {
 		}
 		if made, asked := computeT3Refunds.of(stripe.LotId); made == nil || made.AmountCents != 499 || asked != 2 {
 			t.Fatalf("the Stripe refund: %+v asked %d", made, asked)
+		}
+	})
+}
+
+// A self-serve refund gives back no credit that is set aside: with an enclave's month reserved, only what the balance
+// holds beyond it returns to the card, the month stays paid for, and a second lot, all of it promised, returns nothing.
+func TestSelfServeRefundLeavesAnEnclavesMonth(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		refunding := newComputeT3Refunding(t3)
+		older := refunding.lotIds(model.ComputeLotKindPurchase)[0]
+		stripe := refunding.lot(model.ComputeLotKindPurchase, model.ComputeMarketStripe, computeT3Usd(25))
+		month, err := controller.ComputeEnclaveReserveMonth(refunding.env, t3.ctx, refunding.settings, &controller.ComputeEnclaveReserveRequest{
+			NetworkId: refunding.networkId, EnclaveId: server.NewId(), PricePerHourNanoUsd: computeT3Usd(0.0375),
+			Source: model.ComputeReserveSourcePerson,
+		})
+		if err != nil || month == nil {
+			t.Fatalf("the month: %+v %v", month, err)
+		}
+		reserved := t3.queryInt(`SELECT coalesce(sum(amount_nano_usd), 0)::bigint FROM compute_reserve WHERE network_id = $1`, refunding.networkId)
+		if reserved <= computeT3Usd(10) || computeT3Usd(35) <= reserved {
+			t.Fatalf("the month sets %d aside", reserved)
+		}
+		refund := func(lotId server.Id) *controller.ComputeRefundLotAnswer {
+			t.Helper()
+			answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: lotId})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return answer
+		}
+		cent := computeT3Usd(0.01)
+		want := (computeT3Usd(35) - reserved) / cent * cent
+		if answer := refund(stripe.LotId); !answer.Refunded || answer.RefundedNanoUsd != want {
+			t.Fatalf("the refund beside the month: %+v, want %d", answer, want)
+		}
+		if refunding.settled() < reserved {
+			t.Fatalf("the refund took the month's credit: settled %d of %d reserved", refunding.settled(), reserved)
+		}
+		if answer := refund(older); answer.Refusal != controller.ComputeRefundRefusalNotRefundable || refunding.settled() != computeT3Usd(35)-want {
+			t.Fatalf("a lot the month needs whole: %+v, settled %d", answer, refunding.settled())
+		}
+		if made, _ := computeT3Refunds.of(older); made != nil {
+			t.Fatalf("a refund of the month's credit was asked: %+v", made)
 		}
 	})
 }

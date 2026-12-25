@@ -146,7 +146,9 @@ var ErrNetworkMemberExists = errors.New("The user is already a member of the net
 type AddNetworkMemberArgs struct {
 	// nil for a member_id new to this join, as every join takes. A personal
 	// network's conversion into a team in place names its owner's user id,
-	// the member its personal network named (network_team_model.go)
+	// the member its personal network named (network_team_model.go), and the
+	// join of a person the team's IdP provisioned the id the IdP was answered,
+	// which no other join is given (takeNetworkScimUserIdInTx)
 	MemberId  *server.Id
 	NetworkId server.Id
 	UserId    server.Id

@@ -230,17 +230,17 @@ func TestE2eCaseCloseWitnessMostIsThePairs(t *testing.T) {
 		finds int
 	}{{name: "its most", over: 0, finds: 0}, {name: "a byte more", over: 1, finds: 1}} {
 		contracts := []*ItBridgeRelayedContract{
-			{SourceId: phoneId, DestinationId: tabletId, TransferByteCount: 1 << 30, CloseReports: map[string]int64{model.ContractPartySource: 3 * exchange, model.ContractPartyDestination: 3 * exchange}},
-			{SourceId: tabletId, DestinationId: phoneId, TransferByteCount: 1 << 30, Open: true, CloseReports: map[string]int64{model.ContractPartyDestination: exchange + check.over}},
+			{SourceId: phoneId, DestinationId: tabletId, TransferByteCount: 1024 * 1024 * 1024, CloseReports: map[string]int64{model.ContractPartySource: 3 * exchange, model.ContractPartyDestination: 3 * exchange}},
+			{SourceId: tabletId, DestinationId: phoneId, TransferByteCount: 1024 * 1024 * 1024, Open: true, CloseReports: map[string]int64{model.ContractPartyDestination: exchange + check.over}},
 			// another pair's, which adds nothing to theirs
-			{SourceId: laptopId, DestinationId: phoneId, TransferByteCount: 1 << 30, CloseReports: map[string]int64{model.ContractPartySource: 8 * exchange}},
+			{SourceId: laptopId, DestinationId: phoneId, TransferByteCount: 1024 * 1024 * 1024, CloseReports: map[string]int64{model.ContractPartySource: 8 * exchange}},
 		}
 		if findings := caseWitnessReading(contracts, most).Findings(); len(findings) != check.finds {
 			t.Errorf("%s: the close finds %q", check.name, findings)
 		}
 	}
 	// a client that never started has nothing to compare
-	if findings := caseWitnessReading([]*ItBridgeRelayedContract{{SourceId: phoneId, DestinationId: server.NewId(), TransferByteCount: 1 << 30,
+	if findings := caseWitnessReading([]*ItBridgeRelayedContract{{SourceId: phoneId, DestinationId: server.NewId(), TransferByteCount: 1024 * 1024 * 1024,
 		CloseReports: map[string]int64{model.ContractPartySource: 1}}}, most).Findings(); len(findings) != 1 {
 		t.Errorf("a byte to a client that never started: %q", findings)
 	}

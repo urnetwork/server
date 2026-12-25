@@ -1,5 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// One scheduled run of a case on a variant, and the line the stock runner takes as its proof.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// NET-6 on hosted: a dev server on the laptop, opened on the phone.
+
 package sidecare2e
 
 import (

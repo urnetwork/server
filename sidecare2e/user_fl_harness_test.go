@@ -95,9 +95,11 @@ func newUserFlVendorApi(t testing.TB) *userFlVendorApi {
 		"output": []any{map[string]any{"type": "message", "id": "msg_recorded", "role": "assistant", "status": "completed",
 			"content": []any{map[string]any{"type": "output_text", "text": "Recorded answer from the ChatGPT plan.", "annotations": []any{}}}}}}))
 	mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
-		api.stateLock.Lock()
-		defer api.stateLock.Unlock()
-		api.refused = append(api.refused, request.URL.Path)
+		func() {
+			api.stateLock.Lock()
+			defer api.stateLock.Unlock()
+			api.refused = append(api.refused, request.URL.Path)
+		}()
 		http.NotFound(writer, request)
 	})
 	api.server = httptest.NewServer(mux)

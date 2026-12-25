@@ -156,7 +156,7 @@ func watchUserOpenFolder(root string, directoryCount int, sink *mcp.IngestFileWa
 	}), nil
 }
 
-// open8Claude is Dana's Claude Code session in her sidecar folder, a git worktree with the notes in it.
+// Dana's Claude Code session in her sidecar folder, a git worktree with the notes in it.
 type open8Claude struct {
 	laptop  *userFlLaptop
 	session *userFlSession

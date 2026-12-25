@@ -23,6 +23,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -304,6 +305,35 @@ func TestTlsCustomAccountComesBeforeAPendingHostsPin(t *testing.T) {
 		if err != nil || account.KeySeq != 1 || account.Domain != domain {
 			t.Fatalf("the account of a pending host's domain: %+v, %v", account, err)
 		}
+		// the admin who made it reads it back while the host waits, whose CAA set is to name it, and nobody else does
+		for _, c := range []struct {
+			name   string
+			caller *TlsCustomCaller
+			listed bool
+		}{
+			{name: "the admin", caller: world.caller(desktop, true), listed: true},
+			{name: "a desktop that is no admin's", caller: world.caller(desktop, false)},
+			{name: "an admin's with no grant", caller: ungranted},
+		} {
+			work, err := world.store.Work(ctx, c.caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(work.Accounts, func(listed *sidecar.TlsCustomAccount) bool { return listed.Domain == domain })
+			if (index != -1) != c.listed || 0 < len(work.QueuedCsrs) {
+				t.Errorf("%s while the host is pending: %+v, %d rows", c.name, work.Accounts, len(work.QueuedCsrs))
+			}
+			if index != -1 && work.Accounts[index].AccountUri != account.AccountUri {
+				t.Errorf("%s reads %s", c.name, work.Accounts[index].AccountUri)
+			}
+		}
+		// a second creation is refused, and the account it made stays the domain's
+		if _, err := create(world.caller(desktop, true)); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalExists {
+			t.Errorf("a second creation: %v", err)
+		}
+		if seen := getTestTlsCustomOrdererSeen(t, ctx, world.networkId, domain); seen != "{}" {
+			t.Errorf("a reader that orders nothing is stamped an orderer: %s", seen)
+		}
 		claim := &sidecar.TlsCustomClaimArgs{Domain: domain, Purpose: sidecar.TlsCustomPurposeRollover, KeySeq: account.KeySeq}
 		_, err = world.store.Claim(ctx, world.caller(desktop, true), claim)
 		refused("a claim before the host is active", err)
@@ -314,6 +344,16 @@ func TestTlsCustomAccountComesBeforeAPendingHostsPin(t *testing.T) {
 			t.Fatalf("a claim once the host is active: %v", err)
 		}
 	})
+}
+
+// The account row's orderer_seen as stored.
+func getTestTlsCustomOrdererSeen(t testing.TB, ctx context.Context, networkId server.Id, domain string) string {
+	t.Helper()
+	seen := ""
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT orderer_seen::text FROM network_tls_account WHERE network_id = $1 AND domain = $2`, networkId, domain).Scan(&seen))
+	})
+	return seen
 }
 
 func TestTlsCustomQueueOrderRefusesAndSupersedes(t *testing.T) {

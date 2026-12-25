@@ -426,7 +426,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	for _, call := range []struct {
 		tool string
 		path string
-	}{{"evs_list", "bw"}, {"evs_list", record[:strings.LastIndex(record, "/")]}, {"evs_read", record}, {"evs_history", record}} {
+	}{{tool: "evs_list", path: "bw"}, {tool: "evs_list", path: record[:strings.LastIndex(record, "/")]}, {tool: "evs_read", path: record}, {tool: "evs_history", path: record}} {
 		answer := ask(call.tool, map[string]any{"repo": mailboxId.String(), "path": call.path})
 		if !strings.HasPrefix(answer, "refused: ") || !strings.Contains(answer, "MCP never reaches approved-recipient records") {
 			t.Errorf("MCP's %s of Dana's decisions was answered %s", call.tool, answer)
@@ -447,7 +447,7 @@ func TestE2eUserBw6Limits(t *testing.T) {
 		// the sender whose block is refused, whom only her own card names
 		bw.closing.Plant(bw.World.T3().Net().Capture(), "sender", "late2@"+domainName)
 		// each of the 5,000 is a record of its own, and on Community the relay carries them to the store and back
-		bw.closing.settings.RelayMostByteCount = 1 << 30
+		bw.closing.settings.RelayMostByteCount = 1024 * 1024 * 1024
 		subjects := []string{"One sender more", "One sender too many"}
 		for index, subject := range subjects {
 			delivery := newBw5Delivery(domain, fmt.Sprintf("late%d", index+1), "", bw.Address, subject, "What the message says.")
