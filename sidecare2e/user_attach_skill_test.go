@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// ATTACH-2 (INTEGRATION.md): a release skill costs an agent's first prompt its name and one short description, and its
+// text comes only when the agent reads it.
+
 package sidecare2e
 
 import (
