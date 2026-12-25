@@ -439,6 +439,48 @@ func TestTeamSeatAddedAfterEveryFurtherOneWasRemoved(t *testing.T) {
 	})
 }
 
+// A change that Stripe refuses for another reason than the card is answered as one that didn't go
+// through, whether it adds or removes, and the next period stays as it was.
+func TestTeamSeatChangeThatStripeDidNotMake(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "not_made", false, 2)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		refuseStep := func(step string) {
+			env.stateLock.Lock()
+			defer env.stateLock.Unlock()
+			env.refuseUpdateStep = step
+		}
+		requireNext := func(nextSeats int64) {
+			t.Helper()
+			quote := team.quote(t, 5).Quote
+			connect.AssertEqual(t, []int64{quote.FromSeats, quote.FromNextSeats}, []int64{5, nextSeats})
+		}
+
+		refuseStep("set")
+		refused := team.change(t, team.quote(t, 4).Quote)
+		if refused.Error == nil {
+			t.Fatalf("a removal that Stripe refused was answered as made: %+v", refused)
+		}
+		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
+		requireNext(5)
+
+		if removed := team.change(t, team.quote(t, 4).Quote); removed.Error != nil {
+			t.Fatalf("the removal: %+v", removed.Error)
+		}
+		refuseStep("add")
+		refused = team.change(t, team.quote(t, 6).Quote)
+		if refused.Error == nil {
+			t.Fatalf("a seat that Stripe refused was answered as added: %+v", refused)
+		}
+		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
+		requireNext(4)
+	})
+}
+
 // The first month of a year's renewal is opened before its invoice is paid, with that month's share
 // of the last year's revenue, and the invoice changes nothing in it.
 func TestTeamYearRenewalsFirstMonthHasItsRevenue(t *testing.T) {
