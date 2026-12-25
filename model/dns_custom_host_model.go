@@ -55,7 +55,6 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/connect"
-	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/socketsservice"
 
@@ -326,10 +325,7 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	}
 	if (&DnsCustomHostRow{Owner: owner}).StrictMx() && mailRouteLinked() {
 		// the routers take mail for the host from here on
-		if _, err := ProjectMailRoutes(ctx, request.NetworkId, root); err != nil {
-			// the pass writes it within its round
-			glog.Warningf("[mail]the route of a custom MX host mapped just now waits for the pass: %v\n", err)
-		}
+		followMailChange(ctx, request.NetworkId, root, false, "the route of a custom MX host mapped just now waits for the pass")
 	}
 	return answer, nil
 }
