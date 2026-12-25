@@ -617,6 +617,8 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 				panic(dnsWriteRefusal{err: err})
 			}
 			mailNetwork = enabled
+			// read committed, which the refusal rests on: EnableMailInTx's insert waits for a disable that runs meanwhile, and
+			// only a read that takes its commit sees the off it left
 		}, server.TxReadCommitted)
 	})
 	if err != nil {
