@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-1 on every variant, with a stock ur and stock git on both devices.
+
 package sidecare2e
 
 import (
@@ -320,6 +322,7 @@ func (self *userStore1Journey) arrangeClose(ctx context.Context, t testing.TB, c
 	})
 }
 
+// One repo and its devices as STORE-1 goes on with them.
 type userStore1Journey struct {
 	world  *userVariantWorld
 	run    *userVariantRun
@@ -446,6 +449,7 @@ func (self *userStore1Journey) awaitRepo(ctx context.Context, t testing.TB, nati
 	})
 }
 
+// The machine's own Git in dir, with ur's helper on its path.
 func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {
 	return &userStartReturnGit{binary: self.git, dir: dir,
 		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+os.Getenv("PATH"))}
@@ -467,6 +471,7 @@ func (self *userStore1Journey) clone(ctx context.Context, t testing.TB, native *
 	return clone
 }
 
+// The commit the clone stands at.
 func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	return self.run(ctx, t, "rev-parse", "HEAD")

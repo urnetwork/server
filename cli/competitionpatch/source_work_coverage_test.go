@@ -571,7 +571,7 @@ func TestCompetitionPatchCoverageNativeAndShellRegularModeParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"evaluator-work-coverage.sh", "evaluator-subevaluation.sh"} {
+		for _, name := range []string{"evaluator-work-coverage.sh", "evaluator-work-coverage-sidecar.sh", "evaluator-subevaluation.sh"} {
 			content, err := os.ReadFile(filepath.Join("..", "..", "connect", "sim-latency", "evaluator", "container", name))
 			if err != nil {
 				t.Fatal(err)

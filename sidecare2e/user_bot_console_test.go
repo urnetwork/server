@@ -171,6 +171,7 @@ func (self *userBot13Sam) clear(ctx context.Context, t testing.TB, draft string)
 	self.awaitPrompt(ctx, t, "")
 }
 
+// Waits until the prompt holds draft and nothing else has the keyboard.
 func (self *userBot13Sam) awaitPrompt(ctx context.Context, t testing.TB, draft string) *userPar12Screen {
 	t.Helper()
 	return self.console.await(ctx, t, "the prompt with "+draft, func(screen *userPar12Screen) bool {
@@ -321,7 +322,7 @@ func (self *userBot13Sam) testKeys(ctx context.Context, t testing.TB) (*computet
 		name, title string
 		// what its first row holds beside the title
 		holds string
-	}{{"Model", "For  ‹ Chat ›", userBot13Model}, {"Agents", "Agents", ""}} {
+	}{{name: "Model", title: "For  ‹ Chat ›", holds: userBot13Model}, {name: "Agents", title: "Agents", holds: ""}} {
 		console.open(ctx, t, pill.name)
 		screen := console.awaitFrame(ctx, t, pill.name+" over the screen", func(screen *userPar12Screen) bool {
 			return screen.cursor != 0 && strings.HasPrefix(screen.rows[1], pill.title) && screen.holds(pill.holds)

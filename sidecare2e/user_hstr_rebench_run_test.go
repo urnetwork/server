@@ -83,7 +83,7 @@ func (self *hstr19Worker) begin(place int, shell bool, habits hstr19Habits) {
 }
 
 // What the worker does about what it heard since its last answer: words, or calls.
-func (self *hstr19Worker) next(strong bool, heard string) (string, []*computetest.ScriptedToolCall) {
+func (self *hstr19Worker) nextWithLock(strong bool, heard string) (string, []*computetest.ScriptedToolCall) {
 	call := func(name string, args any) *computetest.ScriptedToolCall {
 		self.calls++
 		return parDeskCall(self.t, fmt.Sprintf("count-%d", self.calls), name, args)
@@ -169,7 +169,7 @@ func (self *hstr19Worker) answer(request *sidecar.InferRequest) error {
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	text, calls := self.next(hstr19Strong(request), heard)
+	text, calls := self.nextWithLock(hstr19Strong(request), heard)
 	turn := &computetest.ScriptedTurn{ToolCalls: calls, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20, ChargeNanoUsd: hstr19CallPrice}}
 	if text != "" {
 		turn.Text = []string{text}

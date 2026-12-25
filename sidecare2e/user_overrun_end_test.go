@@ -30,6 +30,7 @@ type userOvrCost struct {
 	count  int
 }
 
+// The kind that is booked, inference unless the case says otherwise.
 func (self *userOvrCost) chargeKind() computemodel.ComputeChargeKind {
 	if self.kind == 0 {
 		return computemodel.ComputeChargeKindInference

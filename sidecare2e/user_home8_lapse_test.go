@@ -181,6 +181,7 @@ type userHome8Mailed struct {
 	api  *sidecar.SidecarApi
 }
 
+// Adds a network with mail to the journey, with its receiving device's own way to api.
 func (self *userHome8MailCase) open(ctx context.Context, journey *userHome8Journey, network *mailNetwork) *userHome8Mailed {
 	self.t.Helper()
 	api, err := controlPlaneDeviceApi(ctx, network.Receiver)
@@ -234,6 +235,7 @@ func (self *userHome8MailCase) arrived(ctx context.Context, to *userHome8Mailed,
 	self.awaitEntries(ctx, to, count)
 }
 
+// Waits until the network's reader shows count messages.
 func (self *userHome8MailCase) awaitEntries(ctx context.Context, of *userHome8Mailed, count int) []*sidecar.MailViewEntry {
 	self.t.Helper()
 	return awaitHome5HostedMailbox(ctx, self.t, of.mail.ReaderMail, count, self.settings.Mail)
@@ -280,7 +282,7 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 		graces.SnapshotTtl = 0
 		defer model.Testing_SetNetworkDowngradeGraceSettings(graces)()
 		settings := defaultUserTierStorageSettings()
-		settings.FileByteCount = 2 << 20
+		settings.FileByteCount = 2 * 1024 * 1024
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
@@ -369,6 +371,7 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 	})
 }
 
+// An id as the app takes it.
 func userHome8SdkId(t testing.TB, id sidecar.Id) *sdk.Id {
 	t.Helper()
 	sdkId, err := sdk.ParseId(id.String())

@@ -59,6 +59,7 @@ type prog3Settings struct {
 	Poll, LongPoll time.Duration
 }
 
+// The values the case runs with.
 func defaultProg3Settings() *prog3Settings {
 	return &prog3Settings{CaseTimeout: 8 * time.Minute, StatusRefresh: time.Minute, OfflineAfter: 2 * time.Minute,
 		StatusTravel: 15 * time.Second, LiveTravel: 5 * time.Second, SessionClaim: 24 * time.Hour,
@@ -70,6 +71,7 @@ func (self *prog3Settings) statusLimit() time.Duration {
 	return sidecar.DefaultSkillSettings().StatusMinInterval + self.StatusTravel
 }
 
+// PROG-3's world: a program that moves from the laptop to an enclave of its own, and what each side runs it on.
 type prog3World struct {
 	*userVariantWorld
 	settings *prog3Settings
@@ -103,14 +105,18 @@ type prog3World struct {
 	names map[sidecar.Id]string
 }
 
+// The laptop's own sidecar.
 func (self *prog3World) laptopCore() *sidecar.Sidecar { return self.laptop.app.Core() }
-func (self *prog3World) phoneCore() *sidecar.Sidecar  { return self.Phone.app.Core() }
+
+// The phone's own sidecar.
+func (self *prog3World) phoneCore() *sidecar.Sidecar { return self.Phone.app.Core() }
 
 // The address of a device of Dana's on her private links.
 func prog3Where(core *sidecar.Sidecar) string {
 	return "device:" + core.Identity().SidecarId.String()
 }
 
+// A scripted model with room for every tool.
 func newProg3Model(t testing.TB) *computetest.ScriptedModel {
 	t.Helper()
 	served := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
@@ -129,6 +135,7 @@ func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, con
 	requireUserSdkFixture(t)
 	closing := closeTmpl(t, "PROG-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		// the case's free choices come from its seed, so a failed run can be made again
 		self := &prog3World{settings: defaultProg3Settings(), run: run, closing: closing, random: rand.New(rand.NewPCG(run.Seed, 3)),
 			privacy: newUserVariantPrivacy(t), clock: newDueClock(), links: newDueHostLinks(), model: newProg3Model(t), buildModel: newProg3Model(t)}
 		sidecar.UseInferReleaseManifestForTest(t, self.model.Manifest())

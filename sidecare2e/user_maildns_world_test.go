@@ -49,6 +49,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// What a case of a network's own mail records sets beside the managed world's own settings.
 type maildnsSetSettings struct {
 	*maildnsManagedSettings
 	// the blocks beside evs, gkm, sockets, mxedge, dns and dnsedge
@@ -64,6 +65,7 @@ type maildnsSetSettings struct {
 	Mail   *worldSmokeMailSettings
 }
 
+// The values the cases run with.
 func defaultMaildnsSetSettings() *maildnsSetSettings {
 	settings := &maildnsSetSettings{
 		maildnsManagedSettings: defaultMaildnsManagedSettings(),
@@ -178,6 +180,7 @@ func (self *maildnsSet) store() bool {
 	return self.run.Variant == userVariantStore
 }
 
+// Opens the DNS hosts, the certificates and the checks the settings ask for.
 func (self *maildnsSet) open(t testing.TB) {
 	t.Helper()
 	hostsSettings := DefaultWorldDnsHostsSettings()
@@ -202,6 +205,7 @@ func (self *maildnsSet) open(t testing.TB) {
 	}
 }
 
+// Closes the networks, and logs their mail sessions after a failure.
 func (self *maildnsSet) close(t testing.TB) {
 	if t.Failed() {
 		self.logMailSessions(t)
@@ -242,6 +246,7 @@ func (self *maildnsSet) root() string {
 	return self.world.dnssec.root
 }
 
+// The root without its last dot.
 func (self *maildnsSet) rootDomain() string {
 	return strings.TrimSuffix(self.root(), ".")
 }
@@ -296,6 +301,7 @@ type maildnsSetAsker struct {
 	ask       func(ctx context.Context, name string, rrtype uint16) (*dns.Msg, error)
 }
 
+// One client for each address and transport of the network's name servers.
 func (self *maildnsSet) askers() []*maildnsSetAsker {
 	askers := []*maildnsSetAsker{}
 	dial := self.hosts.Internet().Network().Dialer("the case")
@@ -357,12 +363,14 @@ func maildnsSetValues(answer *dns.Msg, name string, rrtype uint16) []string {
 // A record set by "owner TYPE", each with its values as a zone file writes them; no value is a record that is not there.
 type maildnsSetRecords map[string][]string
 
+// These records with others added or put in their place.
 func (self maildnsSetRecords) with(records maildnsSetRecords) maildnsSetRecords {
 	all := maps.Clone(self)
 	maps.Copy(all, records)
 	return all
 }
 
+// The name and the type a key stands for.
 func maildnsSetKey(key string) (owner string, rrtype uint16) {
 	owner, name, _ := strings.Cut(key, " ")
 	return owner, dns.StringToType[name]
@@ -550,6 +558,7 @@ type maildnsSetNetwork struct {
 	device string
 }
 
+// What a new network of the case is: whether it receives mail, what it paid and what its document grants.
 type maildnsSetNetworkArgs struct {
 	// the laptop receives mail
 	Receive bool
@@ -626,6 +635,7 @@ func (self *maildnsSet) configureDevice(device *sidecar.SidecarSettings) {
 	}
 }
 
+// A network of the set, with no domain of its own yet.
 func (self *maildnsSet) newNetwork(name string, network *WorldNetwork, verified bool) *maildnsSetNetwork {
 	return &maildnsSetNetwork{
 		maildnsManaged: &maildnsManaged{
@@ -755,6 +765,7 @@ func (self *maildnsSetNetwork) readDomain(ctx context.Context, t testing.TB) {
 	self.setLabel(ctx, t, zone.Label)
 }
 
+// Names the network's domain under the root, and its address for reports.
 func (self *maildnsSetNetwork) setLabel(ctx context.Context, t testing.TB, label string) {
 	t.Helper()
 	self.apex = label + "." + self.set.root()
@@ -837,6 +848,7 @@ type maildnsSetScreen struct {
 	have   map[string]string
 }
 
+// The screen as text, for a failure's words.
 func (self *maildnsSetScreen) String() string {
 	lines := []string{"prompt " + self.prompt}
 	for _, key := range slices.Sorted(maps.Keys(self.states)) {
@@ -1033,6 +1045,7 @@ func (self *maildnsSet) journal(ctx context.Context, t testing.TB, after uint64,
 	}
 }
 
+// The root's serial as the database has it.
 func (self *maildnsSet) serial(ctx context.Context, t testing.TB) uint64 {
 	t.Helper()
 	state, err := model.GetDnsRootState(ctx, self.root())
@@ -1399,6 +1412,7 @@ func (self *maildnsSetNetwork) checkAgain(ctx context.Context, t testing.TB, wha
 	self.set.check(ctx, t, what, self)
 }
 
+// Lets the wait between two checks pass, and asks for one.
 func (self *maildnsSetNetwork) askCheck(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
 	self.set.elapse(ctx, t, self.settings.CheckNowInterval+time.Second)

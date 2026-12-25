@@ -34,7 +34,7 @@ const (
 	// The tokens of an answer nothing holds open.
 	due30TokenCount = 20
 	// What the loaded model holds in memory.
-	due30ModelBytes = int64(2 << 30)
+	due30ModelBytes = int64(2 * 1024 * 1024 * 1024)
 )
 
 // One call the engine ran.
@@ -199,11 +199,13 @@ func (self *due30Engine) Generate(ctx context.Context, call *sidecar.InferCall, 
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
 	next, step := running.start, due30FirstToken
 	for count := 1; ; count++ {
-		self.stateLock.Lock()
-		if len(self.active) > 2 {
-			step = time.Duration(float64(step) * due30Slowdown)
-		}
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if len(self.active) > 2 {
+				step = time.Duration(float64(step) * due30Slowdown)
+			}
+		}()
 		next = next.Add(step)
 		timer := time.NewTimer(time.Until(next))
 		select {
@@ -213,10 +215,12 @@ func (self *due30Engine) Generate(ctx context.Context, call *sidecar.InferCall, 
 			return ctx.Err()
 		}
 		step = due30Token
-		self.stateLock.Lock()
-		running.tokens = append(running.tokens, time.Now())
-		self.changedWithLock()
-		self.stateLock.Unlock()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			running.tokens = append(running.tokens, time.Now())
+			self.changedWithLock()
+		}()
 		if held != nil {
 			select {
 			case <-held:
@@ -343,7 +347,7 @@ func (self *due30Host) Measure(_ context.Context, sample *sidecar.HarnessHostSam
 	if self.engine.loaded() {
 		sample.Available -= due30ModelBytes
 	}
-	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 1 << 39}}
+	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1024 * 1024 * 1024 * 1024, Free: 512 * 1024 * 1024 * 1024}}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	sample.Pressure = self.short

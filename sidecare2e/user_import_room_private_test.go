@@ -38,6 +38,7 @@ func (self *userImportRoomSystem) privates() []*userImportRoomPrivate {
 	return slices.Clone(self.private)
 }
 
+// What ran privately in the room.
 func (self *userImportRoomSystem) privateRuns() []*userParRun {
 	runs := []*userParRun{}
 	for _, private := range self.privates() {
@@ -102,13 +103,14 @@ type userImportRoomPrivateProcess struct {
 	writing sync.WaitGroup
 }
 
+// Closes the writers the process was given.
 func (self *userImportRoomPrivateProcess) closeWriters() {
 	for _, writer := range self.writers {
 		writer.Close()
 	}
 }
 
-// Wait ends with no value still held for the command.
+// Ends with no value still held for the command.
 func (self *userImportRoomPrivateProcess) Wait() (int, error) {
 	code, err := self.userParProcess.Wait()
 	self.closeWriters()

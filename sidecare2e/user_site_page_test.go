@@ -50,6 +50,7 @@ const (
 	sitePageKeyOrigin = "https://sidecar.ur.io"
 )
 
+// What a case sets of the browser that opens ur.io's page.
 type sitePageSettings struct {
 	// The browser's name as a device, in the front's log and faults.
 	Name string
@@ -77,6 +78,7 @@ type sitePageSettings struct {
 	ConsoleMaxCount int
 }
 
+// The values the page runs with.
 func DefaultSitePageSettings() *sitePageSettings {
 	return &sitePageSettings{Name: "browser", Address: "127.0.0.31:8081", ReplyTimeout: 90 * time.Second, StateTimeout: 90 * time.Second,
 		StateInterval: 250 * time.Millisecond, ConsoleMaxCount: 80}
@@ -157,6 +159,7 @@ type sitePageStorage struct {
 	}
 }
 
+// ur.io's page in a real browser, which a script on its standard input and output drives.
 type sitePage struct {
 	settings *sitePageSettings
 	world    *userVariantWorld
@@ -387,6 +390,8 @@ func (self *sitePageSettings) keepCredentials(settings *userVariantSettings) fun
 	}
 }
 
+// Reads the browser's lines until its output ends: answers to who asked, and its console and its calls for a model
+// besides.
 func (self *sitePage) read(stdout io.Reader, ready chan<- *sitePageLine) {
 	lines := bufio.NewReader(stdout)
 	for {
@@ -526,6 +531,7 @@ func (self *sitePage) ask(ctx context.Context, request map[string]any) (json.Raw
 	}
 }
 
+// Asks the page, which must answer.
 func (self *sitePage) mustAsk(ctx context.Context, t testing.TB, what string, request map[string]any) json.RawMessage {
 	t.Helper()
 	reply, err := self.ask(ctx, request)
@@ -582,6 +588,7 @@ func (self *sitePage) Call(ctx context.Context, t testing.TB, tab string, method
 	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments}))
 }
 
+// Reads the page's answer to what.
 func (self *sitePage) reply(t testing.TB, what string, raw json.RawMessage) *sitePageReply {
 	t.Helper()
 	reply := &sitePageReply{raw: raw}
@@ -781,6 +788,7 @@ func (self *sitePage) AwaitEvent(ctx context.Context, t testing.TB, what string,
 	}
 }
 
+// What the browser's storage holds.
 func (self *sitePage) Storage(ctx context.Context, t testing.TB) *sitePageStorage {
 	t.Helper()
 	storage := &sitePageStorage{}

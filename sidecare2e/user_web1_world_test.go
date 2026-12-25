@@ -81,6 +81,7 @@ type userWeb1Settings struct {
 	Policy func(policy string) string
 }
 
+// The values the cases run with.
 func defaultUserWeb1Settings() *userWeb1Settings {
 	certs := defaultDnsCertsSettings()
 	certs.PebbleNonceRejectPercent = 0
@@ -528,6 +529,7 @@ type userWeb1Wire struct {
 	listener sidecar.Id
 }
 
+// Keeps what went up or came down.
 func (self *userWeb1Wire) add(up bool, data []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -538,6 +540,7 @@ func (self *userWeb1Wire) add(up bool, data []byte) {
 	}
 }
 
+// What went up, and what came down.
 func (self *userWeb1Wire) both() ([]byte, []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -550,6 +553,7 @@ type userWeb1EdgeTap struct {
 	wires     []*userWeb1Wire
 }
 
+// A tap that has kept nothing yet.
 func newUserWeb1EdgeTap() *userWeb1EdgeTap {
 	return &userWeb1EdgeTap{}
 }
@@ -560,12 +564,14 @@ type userWeb1EdgeStream struct {
 	wire *userWeb1Wire
 }
 
+// Keeps what came down.
 func (self *userWeb1EdgeStream) Read(b []byte) (int, error) {
 	n, err := self.SocketEdgeStream.Read(b)
 	self.wire.add(false, b[:n])
 	return n, err
 }
 
+// Keeps what went up.
 func (self *userWeb1EdgeStream) Write(b []byte) (int, error) {
 	n, err := self.SocketEdgeStream.Write(b)
 	self.wire.add(true, b[:n])
@@ -610,12 +616,14 @@ type userWeb1Conn struct {
 	wire *userWeb1Wire
 }
 
+// Keeps what came down.
 func (self *userWeb1Conn) Read(b []byte) (int, error) {
 	n, err := self.Conn.Read(b)
 	self.wire.add(false, b[:n])
 	return n, err
 }
 
+// Keeps what went up.
 func (self *userWeb1Conn) Write(b []byte) (int, error) {
 	n, err := self.Conn.Write(b)
 	self.wire.add(true, b[:n])
@@ -643,6 +651,7 @@ func (self *userWeb1World) browser(t testing.TB, name string) *userWeb1Browser {
 	return self.browserAt(t, name, netip.AddrFrom4([4]byte{203, 0, 113, byte(self.visitorCount)}))
 }
 
+// A browser with cookies and an address of its own.
 func (self *userWeb1World) browserAt(t testing.TB, name string, address netip.Addr) *userWeb1Browser {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
@@ -701,6 +710,7 @@ func (self *userWeb1Browser) shown() *x509.Certificate {
 	return self.leaf
 }
 
+// Opens a TLS connection as the browser does: by the network's names for a site, and as usual for the sign-in page.
 func (self *userWeb1Browser) dialTls(ctx context.Context, network, address string) (net.Conn, error) {
 	issuer := self.world.issuer
 	if address == issuer.Host || address == net.JoinHostPort(issuer.Hostname(), "443") && issuer.Port() == "" {
@@ -906,6 +916,7 @@ func (self *userWeb1Browser) says(t testing.TB, stream *websocket.Conn, words st
 	}
 }
 
+// The error of saying words on the stream, nil once they are answered.
 func (self *userWeb1Browser) tries(stream *websocket.Conn, words string) error {
 	_, err := self.hears(stream, words)
 	return err
@@ -1049,6 +1060,7 @@ func newUserWeb1App(t testing.TB, name, canary string, seed uint64, fileByteCoun
 	t.Helper()
 	key := sha256.Sum256([]byte(fmt.Sprintf("%s %d", name, seed)))
 	file := make([]byte, fileByteCount)
+	// seeded, so each visitor can be held to the bytes the app made
 	rand.NewChaCha8(key).Read(file)
 	app := &userWeb1App{name: name, canary: canary, file: file,
 		page: []byte("<!doctype html><title>Dana's app</title><p>" + name + " " + canary + "</p>")}
@@ -1057,6 +1069,7 @@ func newUserWeb1App(t testing.TB, name, canary string, seed uint64, fileByteCoun
 	return app
 }
 
+// The app behind the site, which notes what of the front reached it.
 func (self *userWeb1App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request := userWeb1AppRequest{path: r.URL.Path, note: r.Header.Get("X-Note"), authorization: r.Header.Get("Authorization")}
 	for _, cookie := range r.Cookies() {
@@ -1102,6 +1115,7 @@ func (self *userWeb1App) target() string {
 	return port
 }
 
+// The bytes the app serves at path.
 func (self *userWeb1App) content(path string) []byte {
 	if path == userWeb1DownloadPath {
 		return self.file

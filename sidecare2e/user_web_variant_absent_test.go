@@ -6,6 +6,8 @@ package sidecare2e
 
 import "testing"
 
+// See the file's comment.
 func runUserWeb4Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+// See the file's comment.
 func runUserWeb5Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

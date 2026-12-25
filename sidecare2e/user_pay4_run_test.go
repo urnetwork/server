@@ -53,6 +53,7 @@ func (self *userPay4Devices) restartBroker(ctx context.Context) {
 	self.awaitCaller(ctx, self.laptop.device)
 }
 
+// Runs PAY-4 on the person's devices, with 200 credits.
 func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
 	t.Helper()
 	runUserPayDevices(t, "PAY-4", checkpoints, 200*computeLedgerCredit, prepare, body)
@@ -937,6 +938,7 @@ func (self *userPay4Bot) told(ctx context.Context, words string, act func()) str
 	})
 }
 
+// Has the bot's model answer with these turns.
 func (self *userPay4Bot) script(turns ...*computetest.ScriptedTurn) {
 	self.t.Helper()
 	if err := self.model.Script(turns...); err != nil {

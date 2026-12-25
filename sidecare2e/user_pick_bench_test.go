@@ -252,6 +252,7 @@ func (self *userPickBench) open(ctx context.Context) *par16Host {
 	return self.host
 }
 
+// Closes the bench's Harness, if one is open.
 func (self *userPickBench) close() {
 	if self.host != nil {
 		self.host.harness.Close()

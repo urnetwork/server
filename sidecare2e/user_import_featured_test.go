@@ -49,6 +49,7 @@ type imp23Release struct {
 	identities map[string]computetest.FakeFeaturedIdentity
 }
 
+// A release of packs a builder features, with the scanners that read them and the host they come from.
 func newImp23Release(t *testing.T) *imp23Release {
 	t.Helper()
 	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
@@ -84,6 +85,7 @@ func newImp23Release(t *testing.T) *imp23Release {
 	return self
 }
 
+// The time that many days ago.
 func (self *imp23Release) day(before int) time.Time {
 	return self.clock.Now().AddDate(0, 0, -before)
 }
@@ -202,6 +204,7 @@ func imp23Refusals(build *sidecar.ProgramFeaturedBuild) []string {
 	return refusals
 }
 
+// The reviews in a featured list.
 func (self *imp23Release) entries(list []byte) []*computetest.FakeFeaturedReview {
 	self.t.Helper()
 	entries := []*computetest.FakeFeaturedReview{}
@@ -281,6 +284,7 @@ var errImp23SourceAway = errors.New("the policy's host doesn't answer")
 
 var _ sidecar.ComputePolicySource = (*imp23Source)(nil)
 
+// The error of a source that is away, which counts what it refused.
 func (self *imp23Source) answers() error {
 	if self.away.Load() {
 		self.refused.Add(1)
@@ -289,6 +293,7 @@ func (self *imp23Source) answers() error {
 	return nil
 }
 
+// Answers as the host does, unless it is away.
 func (self *imp23Source) Policy(ctx context.Context, version uint64) ([]byte, []byte, error) {
 	if err := self.answers(); err != nil {
 		return nil, nil, err
@@ -296,6 +301,7 @@ func (self *imp23Source) Policy(ctx context.Context, version uint64) ([]byte, []
 	return self.host.Policy(ctx, version)
 }
 
+// Answers as the host does, unless it is away.
 func (self *imp23Source) Ticket(ctx context.Context, day time.Time) ([]byte, error) {
 	if err := self.answers(); err != nil {
 		return nil, err
@@ -336,6 +342,7 @@ func imp23Refuses(ctx context.Context, t testing.TB, devices ...*computetest.Fak
 	}
 }
 
+// A signed policy whose featured packs can be taken off its list.
 func newImp23Policy(t *testing.T, clock sidecar.Clock) *imp23Policy {
 	t.Helper()
 	fake, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock})
@@ -395,6 +402,7 @@ func (self *imp23Policy) delist(signer computetest.FakePolicySigner, delistings 
 	return &computetest.FakeSignedPolicy{Version: build.Policy.Version, Policy: build.Policy, Document: build.Document, Signature: signature, Signer: signer}
 }
 
+// A new device that reads the policy from this source alone.
 func (self *imp23Policy) device() *computetest.FakePolicyDevice {
 	self.t.Helper()
 	device, err := self.fake.NewDevice(&computetest.FakePolicyDeviceArgs{Sources: []sidecar.ComputePolicySource{self.source}})
@@ -418,6 +426,7 @@ func imp23Shown(t *testing.T, device *computetest.FakePolicyDevice) []string {
 	return shown
 }
 
+// Requires got to hold what was wanted, in its order.
 func imp23Want(t *testing.T, what string, got []string, want ...string) {
 	t.Helper()
 	if !slices.Equal(got, want) {

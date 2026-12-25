@@ -93,6 +93,47 @@ func TestMailDisableRestoresTheMailOffZone(t *testing.T) {
 	})
 }
 
+// The person who turns mail off leaves as it commits. The network's mail is off, and its route goes with it at once
+// rather than at the pass.
+func TestMailDisableTakesTheRouteThoughItsPersonLeft(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		networkId, owner := newTestDomainTeam(t, ctx)
+		label, err := EnsureNetworkLabel(ctx, networkId, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnableMail(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		if testMailRoute(t, ctx, label) == nil {
+			t.Fatal("the enable wrote no route")
+		}
+
+		leaving := session.NewLocalClientSession(ctx, "192.0.2.4:3000", owner.ByJwt)
+		defer leaving.Cancel()
+		Testing_DnsWriteBarrier = func(name string, barrierRoot string) {
+			if name == DnsWriteBarrierAfter && barrierRoot == root {
+				leaving.Cancel()
+			}
+		}
+		defer func() { Testing_DnsWriteBarrier = nil }()
+		if err := DisableMail(leaving, root); err != nil {
+			t.Fatal(err)
+		}
+		if leaving.Ctx.Err() == nil {
+			t.Fatal("the disable wrote no record, so its person never left")
+		}
+		if GetMailNetwork(ctx, networkId) != nil {
+			t.Fatal("mail is still on")
+		}
+		if route := testMailRoute(t, ctx, label); route != nil {
+			t.Fatalf("the network's mail is off and it still routes: %+v", route)
+		}
+	})
+}
+
 // A restoring root refuses the disable whole, so mail stays on in every table.
 func TestMailDisableOnARestoringRootWritesNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

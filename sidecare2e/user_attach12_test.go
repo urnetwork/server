@@ -44,6 +44,7 @@ const (
 	userAttach12ClubAccount = "sam.club"
 )
 
+// Sam's two calendars, a private one and work's, and what an agent may read and write of each.
 func TestE2eUserAttach12(t *testing.T) {
 	qualification := readUserToolQualification(t, "ATTACH-12")
 	runUserToolWorld(t, userAttach12Settings("sam-retry"), func(ctx context.Context, t testing.TB, world *userToolWorld) {

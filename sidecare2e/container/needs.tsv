@@ -59,6 +59,7 @@ TestE2eUserWeb3Machines	host-table	store5
 TestE2eUserStart3PreApprovedKeyAdmitsItsDevice	host-table	store5
 TestE2eUserStart5Terminal	host-table	web1-browser
 TestE2eUserStart5KeptVeto	host-table	store5
+TestE2eUserStart5ToldVeto	host-table	store5
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
@@ -248,6 +249,7 @@ TestE2eUserNet7TunStrict	host-table	store5
 TestE2eUserNet7TunStrict	tun	/dev/net/tun
 TestE2eUserNet1	host-table	store5
 TestE2eUserProg3	host-table	store5
+TestE2eUserNet1Desktop	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
 TestE2eUserNet1Tun	tun	/dev/net/tun

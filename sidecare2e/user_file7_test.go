@@ -26,6 +26,7 @@ import (
 // one has only its forty digits, so it stays until Dana says what it is.
 func userFile7Token(index uint64) string {
 	const digits = "0123456789abcdef"
+	// a fixed seed, so that the index'th is the same wherever the case asks for it
 	random := rand.New(rand.NewPCG(7, index))
 	token := make([]byte, 40)
 	for at := range token {

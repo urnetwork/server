@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// OPEN-10's step at ur.io: Share and Export from the page.
+
 package sidecare2e
 
 import (

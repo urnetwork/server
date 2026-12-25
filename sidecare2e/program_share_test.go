@@ -536,7 +536,7 @@ func (self *programShareBrowser) navigate(ctx context.Context, t testing.TB, add
 			return err
 		}
 		defer response.Body.Close()
-		body, err = io.ReadAll(io.LimitReader(response.Body, 4<<20))
+		body, err = io.ReadAll(io.LimitReader(response.Body, 4*1024*1024))
 		return err
 	}); err != nil {
 		t.Fatalf("open the share: %v", err)
@@ -623,7 +623,7 @@ func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *u
 		t.Fatal(err)
 	}
 	defer answer.Body.Close()
-	text, err := io.ReadAll(io.LimitReader(answer.Body, 1<<20))
+	text, err := io.ReadAll(io.LimitReader(answer.Body, 1024*1024))
 	if err != nil {
 		t.Fatal(err)
 	}

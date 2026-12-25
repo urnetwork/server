@@ -401,9 +401,9 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 
 // A personal network is outside the team tier and refused 402, and its owner,
 // who holds no membership, is refused 403 even on the tier. Converted in
-// place, the network is still refused 402 until its checkout, and then its
-// first Owner reads it, under the sign-in from before the conversion as under
-// the one conversion mints.
+// place, the network is a team, which its first Owner reads before its checkout
+// as after it, under the sign-in from before the conversion as under the one
+// conversion mints.
 func TestGetNetworkTeamSettingsOfAConvertedNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -428,7 +428,7 @@ func TestGetNetworkTeamSettingsOfAConvertedNetwork(t *testing.T) {
 			t.Fatalf("convert the test network in place: %v %+v", err, converted)
 		}
 		result, err = GetNetworkTeamSettings(testAccountMembershipSession(t, ctx, converted.ByJwt))
-		requireTeamSettingsTierRefused(t, result, err, "a converted network before its checkout")
+		requireTeamSettingsRead(t, result, err, "a converted network before its checkout")
 
 		start, end := testingTeamPeriod()
 		testingAddTeamGrant(t, ctx, networkId, start, end)

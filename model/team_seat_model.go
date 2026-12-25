@@ -664,9 +664,11 @@ type TeamSeatOrder struct {
 	UpdateTime time.Time
 }
 
+// The columns scanTeamSeatOrder reads and addTeamSeatOrderInTx writes, in their order.
 const teamSeatOrderColumns = `order_id, network_id, subscription_id, quote_user_id, approve_user_id, from_seat_count,
 	to_seat_count, paid_seat_count, amount_cents, proration_time, period_end_time, state, create_time, update_time`
 
+// One row of teamSeatOrderColumns, its times in UTC.
 func scanTeamSeatOrder(rows server.PgResult) *TeamSeatOrder {
 	order := &TeamSeatOrder{}
 	var state string
@@ -689,6 +691,7 @@ func (self *TeamSeatOrder) Removes() bool {
 	return self.ToSeatCount < self.FromSeatCount
 }
 
+// Stores a new order, last changed when it was made.
 func addTeamSeatOrderInTx(ctx context.Context, tx server.PgTx, order *TeamSeatOrder) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		INSERT INTO team_seat_order (`+teamSeatOrderColumns+`)
@@ -709,6 +712,7 @@ func AddTeamSeatQuote(ctx context.Context, order *TeamSeatOrder, retention time.
 	}, server.TxReadCommitted)
 }
 
+// The network's order at Stripe as query reads it, nil for none. A network has one at most.
 func getPendingTeamSeatOrderWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) (order *TeamSeatOrder) {
 	rows, err := query.Query(ctx, `SELECT `+teamSeatOrderColumns+` FROM team_seat_order WHERE network_id = $1 AND state = 'pending'`, networkId)
 	server.WithPgResult(rows, err, func() {
@@ -785,6 +789,7 @@ func BeginTeamSeatOrder(ctx context.Context, networkId server.Id, orderId server
 	return
 }
 
+// Moves the order to state and stores who approved it. The caller holds the Team's seats.
 func setTeamSeatOrderStateInTx(ctx context.Context, tx server.PgTx, order *TeamSeatOrder, state TeamSeatOrderState, now time.Time) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		UPDATE team_seat_order SET state = $3, approve_user_id = $4, update_time = $5

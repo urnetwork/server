@@ -351,6 +351,7 @@ type merge14WebRisk struct {
 	queries []string
 }
 
+// See http.RoundTripper.
 func (self *merge14WebRisk) RoundTrip(request *http.Request) (*http.Response, error) {
 	query := request.URL.Query()
 	answer := map[string]any{}

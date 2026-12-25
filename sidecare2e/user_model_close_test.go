@@ -35,6 +35,7 @@ const (
 	userModelPlanRead  = "the case reads each kind of entry in the person's record and looks in it for every token (userPlanRecord, checkTokens)"
 )
 
+// The shared close of a MODEL case.
 type userModelClose struct {
 	*caseClose
 }

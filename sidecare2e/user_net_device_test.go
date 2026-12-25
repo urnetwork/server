@@ -198,6 +198,7 @@ func (self *net1Server) open(ctx context.Context, address string, timeout time.D
 	return nil
 }
 
+// Fetches url from the server over dial.
 func (self *net1Server) get(ctx context.Context, dial func(ctx context.Context, network, address string) (net.Conn, error), url string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -258,6 +259,7 @@ type net1Address struct {
 
 var net1Line = regexp.MustCompile(`(?m)^\s*(block|draining|address|claimed)\s+([^\r\n]+?)\r?$`)
 
+// What ur tun ip shows on a device.
 func readNet1Address(ctx context.Context, native *userVariantNative) (*net1Address, error) {
 	words, err := native.run(ctx, "tun", "ip")
 	if err != nil {
@@ -289,6 +291,7 @@ func readNet1Address(ctx context.Context, native *userVariantNative) (*net1Addre
 	return shown, nil
 }
 
+// Waits until ur tun ip shows what holds asks for.
 func awaitNet1Address(ctx context.Context, t testing.TB, native *userVariantNative, what string, holds func(shown *net1Address) bool) *net1Address {
 	t.Helper()
 	var shown *net1Address
@@ -676,6 +679,7 @@ func net1Claims(ctx context.Context, t testing.TB, world *userVariantWorld, held
 	return claims
 }
 
+// Hands the close the network of NET-1, its devices and the addresses they claimed.
 func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, claimed []string, server, laptop, tablet *userVariantNative) {
 	t.Helper()
 	network := &caseNetwork{

@@ -46,11 +46,13 @@ func (self *dueDesk) open(ctx context.Context, t testing.TB, args ...string) *du
 		buffer := make([]byte, 4096)
 		for {
 			count, err := screen.Read(buffer)
-			terminal.stateLock.Lock()
-			terminal.output.Write(buffer[:count])
-			close(terminal.changed)
-			terminal.changed = make(chan struct{})
-			terminal.stateLock.Unlock()
+			func() {
+				terminal.stateLock.Lock()
+				defer terminal.stateLock.Unlock()
+				terminal.output.Write(buffer[:count])
+				close(terminal.changed)
+				terminal.changed = make(chan struct{})
+			}()
 			if err != nil {
 				return
 			}

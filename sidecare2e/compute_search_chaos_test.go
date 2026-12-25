@@ -311,9 +311,11 @@ func TestComputeSearchSanctionsPaths(t *testing.T) {
 		world.driveUntil(ctx, "the signer to page the disagreement", func() (bool, error) {
 			return 0 < signerAlarms(searchsigner.SearchSignerAlarmBaseDisagree), nil
 		})
-		// The device's service client asks a 503 again with the same request, whose hold the first refusal released, so the
-		// last reason it reads is the ledger's. That the signer signed nothing shows below.
-		device.requireRefused(ctx, "an observatory while Base disagrees", sidecar.WebSearchCodeCapacity)
+		// The device's service client asks a 503 again with the same request, whose hold the first refusal released, and
+		// keeps the first reason, the signer's. That the signer signed nothing shows below.
+		if reason := searchRefusalReason(device.requireRefused(ctx, "an observatory while Base disagrees", sidecar.WebSearchCodeCapacity)); reason != "stopped" {
+			t.Fatalf("a search while the signer is stopped was refused for %q", reason)
+		}
 		device.requireBalance(ctx, "while the signer pauses", searchFixturePrice, 0)
 		world.requireSignerDay(ctx, minute, 4, 4, 4, 0)
 		disputed.Agree()

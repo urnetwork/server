@@ -1,5 +1,8 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// PAY-1: the ledger's database fails over in the middle of a charge's write, and the charge is stored once whatever is
+// sent again.
+
 package sidecare2e
 
 import (

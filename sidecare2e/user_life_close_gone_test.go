@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// LIFE-4: an account's hosted data once it is deleted, by the jobs the deletion queued, each run at the time it asked
+// for.
+
 package sidecare2e
 
 import (
@@ -118,6 +121,7 @@ type life4HostedAccount struct {
 	repo    *sidecar.EvsRepo
 }
 
+// Signs a person up on a compute plan with one device, and has it write one file of text.
 func newLife4HostedAccount(ctx context.Context, t testing.TB, world *World, name string, text string) *life4HostedAccount {
 	t.Helper()
 	person, err := world.NewPerson(ctx, name)
@@ -166,6 +170,7 @@ type life4Stores struct {
 	stopBudget func()
 }
 
+// The stores of the world's hosted services, and taskworker's jobs over them on a clock of the case's own.
 func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Stores {
 	t.Helper()
 	guard, err := sidecartest.LoadSchemaGuard()
@@ -212,6 +217,7 @@ func life4IsPushBatch(held string) bool {
 	return strings.Contains(held, ", a batch holding a record of repo ")
 }
 
+// Keeps each run's error for the case to read.
 func (self *life4Stores) register(name string, run sidecar.TaskFunction) {
 	self.tasks.Register(name, func(ctx context.Context, args []byte) error {
 		err := run(ctx, args)
@@ -222,6 +228,7 @@ func (self *life4Stores) register(name string, run sidecar.TaskFunction) {
 	})
 }
 
+// Ends the budget and the jobs' worker.
 func (self *life4Stores) close() {
 	self.stopBudget()
 	self.worker.close()
@@ -283,6 +290,7 @@ func (self *life4Stores) run(ctx context.Context, t testing.TB, requests []*side
 	}
 }
 
+// The state of an account's repo as the cluster's blobs have it.
 func (self *life4Stores) repoState(ctx context.Context, t testing.TB, account *life4HostedAccount) protocol.EvsRepoState {
 	t.Helper()
 	first, err := self.host.Blobs.FirstCluster()

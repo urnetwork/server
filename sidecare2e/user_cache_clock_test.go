@@ -27,6 +27,7 @@ type cacheStackClock struct {
 	renewalCount int
 }
 
+// One timer on the case's clock, and what stops the real timer behind it.
 type cacheStackTimer struct {
 	at       time.Time
 	fire     func()

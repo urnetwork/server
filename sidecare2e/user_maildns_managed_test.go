@@ -472,6 +472,7 @@ type maildnsManagedGrid struct {
 	cells []*maildnsManagedCell
 }
 
+// One domain of the grid, and the policy the dns edge answers for it.
 type maildnsManagedCell struct {
 	domain string
 	own    string
@@ -492,6 +493,7 @@ type maildnsManagedInput struct {
 	failingCount int
 }
 
+// What a domain's reports may show when URnetwork decides whether its policy may be raised.
 func maildnsManagedInputs() []maildnsManagedInput {
 	return []maildnsManagedInput{
 		{name: "no reports"},

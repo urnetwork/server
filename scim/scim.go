@@ -9,20 +9,25 @@
 //
 //	users     a SCIM User is a member of the team, id its member_id, userName its email. Unsigned SCIM data adds no
 //	          reader (§7.6): POST /Users of a person who is no member queues a user_create for an admin device to
-//	          invite, its id the change's, and a member is never made here. active=false, by PATCH or PUT, or a
+//	          invite, its id the change's, and a member is never made here. The IdP keeps that id for good, so the
+//	          person's join takes it as its member_id, whenever it comes. active=false, by PATCH or PUT, or a
 //	          DELETE, denies the member at once (model.DenyNetworkMemberInTx: its row, its untagged clients, the
 //	          auth keys and API keys its user made in the team, its rev/ object; QD-1211, QD-1214) and queues its
 //	          MemberRevoke, which is
 //	          the removal only once an admin device, or for a member outside the AdminSet the indexer
 //	          ServiceSettings.scim_signer names, signs it (D-TEAM-25); until then members still encrypt to its
 //	          devices, which the console lists. The deactivated user reads active=false while its queued change
-//	          lasts. Of a queued create, active=false or a DELETE withdraws it
+//	          lasts. Of a queued create, active=false or a DELETE withdraws it, and denies a member who came in
+//	          under its address otherwise: a first IdP sign-in made theirs before the IdP provisioned them
 //	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
 //	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
 //	roles     never sync (§7.6): no attribute here sets one
-//	queue     every change lasts at most 7 days (model.NetworkScimSettings.ChangeRetention)
+//	queue     every change lasts at most 7 days (model.NetworkScimSettings.ChangeRetention), and past the queue's
+//	          bound a provisioning or a group change answers 429 with Retry-After
 //
-// A response never carries the bearer, and errors carry fixed text. The network must be a team on the team tier.
+// A response never carries the bearer, and errors carry fixed text. The network must be a team. What gives access, a
+// person provisioned or a group changed, needs the team tier; a team whose plan lapsed keeps its members and their
+// sign-ins (§20.7's downgrade row), so its IdP still reads its users and still ends one.
 package scim
 
 import (
@@ -79,6 +84,9 @@ type ScimSettings struct {
 	PatchMaxOperationCount int
 	// The most members one group request names: 1,000.
 	GroupMaxMemberCount int
+	// When an IdP is asked to try again a change the full queue refused: 1 h, as changes leave the queue by a person's
+	// join or an admin's hand.
+	QueueFullRetryAfter time.Duration
 	// The queue's tunables, its 7-day retention among them.
 	Queue *model.NetworkScimSettings
 }
@@ -89,6 +97,7 @@ func DefaultScimSettings() *ScimSettings {
 		RequestMaxByteCount:    64 * 1024,
 		PatchMaxOperationCount: 64,
 		GroupMaxMemberCount:    1000,
+		QueueFullRetryAfter:    time.Hour,
 		Queue:                  model.DefaultNetworkScimSettings(),
 	}
 }
@@ -208,7 +217,7 @@ type scimRequest struct {
 }
 
 // Authorizes the request: a network id in the path, a bearer source installed, the network's bearer presented, and a
-// team on the team tier. False after writing the refusal. The caller cancels the session.
+// team. False after writing the refusal. The caller cancels the session.
 func authorize(w http.ResponseWriter, r *http.Request) (*scimRequest, bool) {
 	self := defaultService.Load()
 	pathValues := router.GetPathValues(r)
@@ -252,10 +261,19 @@ func authorize(w http.ResponseWriter, r *http.Request) (*scimRequest, bool) {
 	if !ok || len(stored) != sha256.Size || subtle.ConstantTimeCompare(stored, presented[:]) != 1 {
 		return refuse(http.StatusUnauthorized, "The SCIM bearer is not valid.")
 	}
-	if !model.NetworkIsTeam(clientSession.Ctx, networkId) || self.requireTier(clientSession.Ctx, networkId) != nil {
-		return refuse(http.StatusForbidden, "The network is not a team on the team tier.")
+	if !model.NetworkIsTeam(clientSession.Ctx, networkId) {
+		return refuse(http.StatusForbidden, "The network is not a team.")
 	}
 	return &scimRequest{service: self, networkId: networkId, clientSession: clientSession, r: r}, true
+}
+
+// Whether the team may provision people and change groups: the team tier. False after writing the refusal.
+func (self *scimRequest) admitProvisioning(w http.ResponseWriter) bool {
+	if self.service.requireTier(self.clientSession.Ctx, self.networkId) != nil {
+		writeScimError(w, http.StatusForbidden, "", "The team's plan takes no new people or groups from its IdP. An Owner renews it; people are still removed.")
+		return false
+	}
+	return true
 }
 
 // The request's body, decoded strictly enough to refuse what is not JSON, within the bound. False after writing the
@@ -562,6 +580,19 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, mem
 	return change, nil
 }
 
+// Denies the members who hold an address of the queued create, in tx: the IdP names each by the create's id, and by no
+// other. A join that knew the address as it was made took the id, and is no queued create any more.
+func (self *scimRequest) deactivateCreatedInTx(ctx context.Context, tx server.PgTx, change *model.NetworkScimChange) {
+	detail := &model.NetworkScimUserCreateDetail{}
+	server.Raise(json.Unmarshal(change.Detail, detail))
+	for _, email := range append([]string{detail.UserName}, detail.Emails...) {
+		for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
+			_, err := self.deactivateInTx(ctx, tx, member)
+			server.Raise(err)
+		}
+	}
+}
+
 // Withdraws a queued create, in tx.
 func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, change *model.NetworkScimChange) {
 	if model.RemoveNetworkScimChangeInTx(ctx, tx, self.networkId, change.ChangeId) {
@@ -740,6 +771,9 @@ func scimUserMatches(user *scimUser, filter *scimFilter) bool {
 // POST /Users: a person who is a member already is a conflict; anyone else is queued for an admin device's invite,
 // since unsigned SCIM data makes no member (the package header).
 func (self *scimRequest) createUser(w http.ResponseWriter) {
+	if !self.admitProvisioning(w) {
+		return
+	}
 	input := &scimUserInput{}
 	if !self.decode(w, input) {
 		return
@@ -761,9 +795,9 @@ func (self *scimRequest) createUser(w http.ResponseWriter) {
 	}
 	ctx := self.clientSession.Ctx
 	var created *model.NetworkScimChange
-	conflict := false
+	conflict, full := false, false
 	server.Tx(ctx, func(tx server.PgTx) {
-		created, conflict = nil, false
+		created, conflict, full = nil, false, false
 		for _, email := range append([]string{userName}, emails...) {
 			if 0 < len(model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email)) {
 				conflict = true
@@ -777,6 +811,10 @@ func (self *scimRequest) createUser(w http.ResponseWriter) {
 				return
 			}
 		}
+		if !model.NetworkScimQueueHasRoomInTx(ctx, tx, self.networkId, self.minCreateTime(), self.service.settings.Queue) {
+			full = true
+			return
+		}
 		change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, nil, model.NetworkScimChangeKindUserCreate, &model.NetworkScimUserCreateDetail{
 			UserName:    userName,
 			Emails:      emails,
@@ -785,11 +823,16 @@ func (self *scimRequest) createUser(w http.ResponseWriter) {
 		}, self.service.now())
 		server.Raise(err)
 		changeId := change.ChangeId
+		model.RememberNetworkScimUserInTx(ctx, tx, self.networkId, changeId, append([]string{userName}, emails...))
 		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserCreate, model.AdminEventTargetScimChange, &changeId))
 		created = change
 	})
 	if conflict {
 		writeScimError(w, http.StatusConflict, scimTypeUniqueness, "The user exists.")
+		return
+	}
+	if full {
+		self.writeQueueFull(w)
 		return
 	}
 	writeScim(w, http.StatusCreated, self.createdUser(created))
@@ -822,7 +865,7 @@ func scimPatchActive(request *scimPatchRequest, maxOperationCount int) (*bool, e
 		if op == "remove" {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(operation.Path)) {
+		switch strings.ToLower(scimPatchPath(operation.Path, schemaUser)) {
 		case "active":
 			value, ok := parseScimBool(operation.Value)
 			if !ok {
@@ -835,7 +878,7 @@ func scimPatchActive(request *scimPatchRequest, maxOperationCount int) (*bool, e
 				return nil, errors.New("a value with no path is not an object")
 			}
 			for name, raw := range fields {
-				if strings.EqualFold(name, "active") {
+				if strings.EqualFold(scimPatchPath(name, schemaUser), "active") {
 					value, ok := parseScimBool(raw)
 					if !ok {
 						return nil, errors.New("active is not a boolean")
@@ -897,7 +940,8 @@ func UserHandler(w http.ResponseWriter, r *http.Request) {
 	request.actOnUser(w, id, active)
 }
 
-// Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws a queued create;
+// Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws a queued create,
+// denying whoever is a member under its address;
 // true changes nothing, and is refused for a membership that ended, which only a new invite makes again.
 func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *bool) {
 	ctx := self.clientSession.Ctx
@@ -925,6 +969,7 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 			server.Raise(err)
 			user = self.deactivatedUser(change)
 		case target.created != nil:
+			self.deactivateCreatedInTx(ctx, tx, target.created)
 			self.withdrawInTx(ctx, tx, target.created)
 			user = self.createdUser(target.created)
 			user.Active = false
@@ -1032,12 +1077,22 @@ func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx) (map[se
 	return groups, order
 }
 
-// Queues a group change in tx, with its admin event.
-func (self *scimRequest) queueGroupInTx(ctx context.Context, tx server.PgTx, detail *model.NetworkScimGroupDetail) {
+// Refuses a change past the queue's bound: an IdP tries a 429 again once Retry-After passed (RFC 6585 §4).
+func (self *scimRequest) writeQueueFull(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(int(self.service.settings.QueueFullRetryAfter/time.Second), 1)))
+	writeScimError(w, http.StatusTooManyRequests, "", "Too many changes wait for an admin of the team. Invite the people and apply the groups that wait, then try again.")
+}
+
+// Queues a group change in tx, with its admin event; false where the queue has no room for it.
+func (self *scimRequest) queueGroupInTx(ctx context.Context, tx server.PgTx, detail *model.NetworkScimGroupDetail) bool {
+	if !model.NetworkScimQueueHasRoomInTx(ctx, tx, self.networkId, self.minCreateTime(), self.service.settings.Queue) {
+		return false
+	}
 	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, nil, model.NetworkScimChangeKindGroup, detail, self.service.now())
 	server.Raise(err)
 	changeId := change.ChangeId
 	model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimGroup, model.AdminEventTargetScimChange, &changeId))
+	return true
 }
 
 // /Groups: GET lists the queue's groups, POST queues a new group.
@@ -1074,6 +1129,9 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		writeScimList(w, len(matches), startIndex, page)
 	case http.MethodPost:
+		if !request.admitProvisioning(w) {
+			return
+		}
 		input := &scimGroupInput{}
 		if !request.decode(w, input) {
 			return
@@ -1090,25 +1148,65 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 		groupId := server.NewId()
 		displayName := strings.TrimSpace(input.DisplayName)
 		var group *scimGroup
+		queued := false
 		server.Tx(ctx, func(tx server.PgTx) {
-			request.queueGroupInTx(ctx, tx, &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpCreate, GroupId: groupId, DisplayName: &displayName, MemberIds: memberIds})
+			queued = request.queueGroupInTx(ctx, tx, &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpCreate, GroupId: groupId, DisplayName: &displayName, MemberIds: memberIds})
 			groups, _ := request.groupsInTx(ctx, tx)
 			group = groups[groupId]
 		})
+		if !queued {
+			request.writeQueueFull(w)
+			return
+		}
 		writeScim(w, http.StatusCreated, group)
 	default:
 		writeScimError(w, http.StatusMethodNotAllowed, "", "Not allowed.")
 	}
 }
 
+// The path without the schema's URN, which RFC 7644 §3.10 lets an IdP write before an attribute's name.
+func scimPatchPath(path string, schema string) string {
+	path = strings.TrimSpace(path)
+	if prefix := schema + ":"; len(prefix) < len(path) && strings.EqualFold(path[:len(prefix)], prefix) {
+		return path[len(prefix):]
+	}
+	return path
+}
+
 // The members a group PATCH adds and removes, the displayName it sets, and the members it replaces, from its
-// operations; an error for a malformed one.
+// operations in their order, as RFC 7644 §3.5.2 applies them: the last one that names a member decides, so nobody whom
+// the IdP took out stays in for an earlier add, or for a replace. An error for a malformed one, and for one that names
+// an attribute this server does not keep, which must not look done.
 func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId server.Id) (*model.NetworkScimGroupDetail, error) {
 	if len(request.Operations) == 0 || self.service.settings.PatchMaxOperationCount < len(request.Operations) {
 		return nil, errors.New("a PATCH of 1 to the bound's operations")
 	}
 	detail := &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpPatch, GroupId: groupId}
+	// the members a replace set, nil before one: from there on the operations change this list alone
 	var replaced []server.Id
+	without := func(memberIds []server.Id, removedIds []server.Id) []server.Id {
+		return slices.DeleteFunc(memberIds, func(memberId server.Id) bool { return slices.Contains(removedIds, memberId) })
+	}
+	add := func(memberIds []server.Id) {
+		if replaced != nil {
+			replaced = append(without(replaced, memberIds), memberIds...)
+			return
+		}
+		detail.RemoveMemberIds = without(detail.RemoveMemberIds, memberIds)
+		detail.AddMemberIds = append(without(detail.AddMemberIds, memberIds), memberIds...)
+	}
+	remove := func(memberIds []server.Id) {
+		if replaced != nil {
+			replaced = without(replaced, memberIds)
+			return
+		}
+		detail.AddMemberIds = without(detail.AddMemberIds, memberIds)
+		detail.RemoveMemberIds = append(without(detail.RemoveMemberIds, memberIds), memberIds...)
+	}
+	replace := func(memberIds []server.Id) {
+		replaced = memberIds
+		detail.AddMemberIds, detail.RemoveMemberIds = nil, nil
+	}
 	readMembers := func(raw json.RawMessage) ([]server.Id, error) {
 		members := []scimGroupMember{}
 		if err := json.Unmarshal(raw, &members); err != nil {
@@ -1118,7 +1216,7 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 	}
 	for _, operation := range request.Operations {
 		op := strings.ToLower(operation.Op)
-		path := strings.TrimSpace(operation.Path)
+		path := scimPatchPath(operation.Path, schemaGroup)
 		switch {
 		case (op == "add" || op == "replace") && strings.EqualFold(path, "members"):
 			memberIds, err := readMembers(operation.Value)
@@ -1126,26 +1224,26 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 				return nil, err
 			}
 			if op == "replace" {
-				replaced = memberIds
+				replace(memberIds)
 			} else {
-				detail.AddMemberIds = append(detail.AddMemberIds, memberIds...)
+				add(memberIds)
 			}
 		case op == "remove" && strings.EqualFold(path, "members"):
 			if len(operation.Value) == 0 {
-				replaced = []server.Id{}
+				replace([]server.Id{})
 				continue
 			}
 			memberIds, err := readMembers(operation.Value)
 			if err != nil {
 				return nil, err
 			}
-			detail.RemoveMemberIds = append(detail.RemoveMemberIds, memberIds...)
+			remove(memberIds)
 		case op == "remove" && scimGroupMemberPathPattern.MatchString(path):
 			memberId, err := server.ParseId(scimGroupMemberPathPattern.FindStringSubmatch(path)[1])
 			if err != nil {
 				return nil, err
 			}
-			detail.RemoveMemberIds = append(detail.RemoveMemberIds, memberId)
+			remove([]server.Id{memberId})
 		case op == "replace" && strings.EqualFold(path, "displayName"):
 			var displayName string
 			if err := json.Unmarshal(operation.Value, &displayName); err != nil || strings.TrimSpace(displayName) == "" {
@@ -1153,23 +1251,38 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 			}
 			displayName = strings.TrimSpace(displayName)
 			detail.DisplayName = &displayName
-		case op == "replace" && path == "":
-			fields := &scimGroupInput{}
+		case (op == "add" || op == "replace") && path == "":
+			// the value holds the attributes themselves, its members among them where it names any
+			fields := &struct {
+				DisplayName string          `json:"displayName"`
+				Members     json.RawMessage `json:"members"`
+			}{}
 			if err := json.Unmarshal(operation.Value, fields); err != nil {
 				return nil, err
 			}
 			if displayName := strings.TrimSpace(fields.DisplayName); displayName != "" {
 				detail.DisplayName = &displayName
 			}
+			if len(fields.Members) == 0 || string(fields.Members) == "null" {
+				continue
+			}
+			memberIds, err := readMembers(fields.Members)
+			if err != nil {
+				return nil, err
+			}
+			if op == "replace" {
+				replace(memberIds)
+			} else {
+				add(memberIds)
+			}
 		default:
 			return nil, errors.New("an operation this server does not answer")
 		}
 	}
 	if replaced != nil {
-		// a replace of the members makes the change a replace, with the adds after it
+		// a replace of the members makes the change a replace, with what came after it
 		detail.Op = model.NetworkScimGroupOpReplace
-		detail.MemberIds = append(replaced, detail.AddMemberIds...)
-		detail.AddMemberIds, detail.RemoveMemberIds = nil, nil
+		detail.MemberIds = replaced
 	}
 	return detail, nil
 }
@@ -1186,6 +1299,9 @@ func GroupHandler(w http.ResponseWriter, r *http.Request) {
 	groupId, err := server.ParseId(router.GetPathValues(r)[1])
 	if err != nil {
 		writeScimError(w, http.StatusNotFound, "", "Not found.")
+		return
+	}
+	if r.Method != http.MethodGet && !request.admitProvisioning(w) {
 		return
 	}
 	var detail *model.NetworkScimGroupDetail
@@ -1220,14 +1336,15 @@ func GroupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var group *scimGroup
+	queued := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		if detail != nil {
-			request.queueGroupInTx(ctx, tx, detail)
-		}
+		queued = detail == nil || request.queueGroupInTx(ctx, tx, detail)
 		groups, _ := request.groupsInTx(ctx, tx)
 		group = groups[groupId]
 	})
 	switch {
+	case !queued:
+		request.writeQueueFull(w)
 	case r.Method == http.MethodDelete, r.Method == http.MethodPatch:
 		writeScim(w, http.StatusNoContent, nil)
 	case group == nil:

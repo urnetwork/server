@@ -73,6 +73,7 @@ func (self *userTierPlanRoute) newPro(t testing.TB, name string, prefix netip.Pr
 	return readUserTierPlanRoute(t, self.world.AddPeer(t, settings))
 }
 
+// The home server, its LAN and the two clients of a bridge world.
 func readUserTierPlanRoute(t testing.TB, world *ItBridgeWorld) *userTierPlanRoute {
 	t.Helper()
 	home := world.subnets[0]
@@ -84,6 +85,7 @@ func readUserTierPlanRoute(t testing.TB, world *ItBridgeWorld) *userTierPlanRout
 	}
 }
 
+// Holds the network's tier as the database has it.
 func (self *userTierPlanRoute) checkTier(t testing.TB, ctx context.Context, want model.NetworkTier) {
 	t.Helper()
 	if tier := model.NetworkTierOfFresh(ctx, self.world.network.NetworkId); tier != want {
@@ -125,6 +127,7 @@ func (self *userTierPlanRoute) check(t testing.TB, ctx context.Context) {
 	self.checkDenied(t, ctx, "a device the policy leaves out", self.tablet)
 }
 
+// Holds that the client does not reach the LAN.
 func (self *userTierPlanRoute) checkDenied(t testing.TB, ctx context.Context, phase string, client *itBridgeDevice) {
 	t.Helper()
 	before := len(self.home.service.Arrivals())
@@ -159,6 +162,7 @@ func (self *userTierPlanRoute) outage(t testing.TB, ctx context.Context, run *us
 	run.faults++
 }
 
+// See the file's comment.
 func runUserTier22Routes(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
 	t.Helper()
 	community := newUserTierPlanRoute(t, closing, "sam-home", netip.MustParsePrefix("192.0.2.0/24"))

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// TIER-12's setup: the shape and the price that a count of mailboxes comes to.
+
 package sidecare2e
 
 import (

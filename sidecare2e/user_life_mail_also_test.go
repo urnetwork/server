@@ -55,6 +55,7 @@ func life2AdjustWorld(settings *mailReportSealSettings) func(*WorldSettings) {
 	}
 }
 
+// The mail world of LIFE-2's reports, with its networks set up. The test's end closes it.
 func newLife2ReportWorld(t testing.TB, configure ...func(*WorldSettings)) *life2ReportWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
@@ -230,6 +231,7 @@ type life2SendEvents struct {
 	changed   chan struct{}
 }
 
+// Keeps the id of each send, and wakes who waits for one.
 func (self *life2SendEvents) add(event *sdk.SidecarEvent) {
 	if event.Kind != string(sidecar.SidecarEventMailSend) || event.SendId == nil {
 		return

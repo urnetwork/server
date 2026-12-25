@@ -102,6 +102,7 @@ type cacheTeeWire struct {
 	sends     []*cacheTeeSend
 }
 
+// Puts each request's address and body before the capture, which looks for Dana's words in them, and sends it on.
 func (self *cacheTeeWire) RoundTrip(request *http.Request) (*http.Response, error) {
 	forwarded := request.Clone(request.Context())
 	if request.Body != nil {
@@ -151,9 +152,11 @@ func (self *cacheTeeScreen) OnEvent(line string) {
 	if closing := caseCloseRunning.Load(); closing != nil {
 		closing.Screens().Showed(cache21DeskLaptop, cache21DeskView, line)
 	}
-	self.stateLock.Lock()
-	self.events = append(self.events, event)
-	self.stateLock.Unlock()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.events = append(self.events, event)
+	}()
 	if event.Type == sidecar.HarnessEventAgentSettled {
 		self.settled <- struct{}{}
 	}
@@ -394,6 +397,7 @@ type cacheTeeRequest struct {
 	tools    json.RawMessage
 }
 
+// Reads a request that an instance opened. The response key, which is new in every call, is left out of the body.
 func readCacheTeeRequest(opened []byte) (*cacheTeeRequest, error) {
 	end := bytes.LastIndex(opened, []byte(`,"e2e_response_pk":`))
 	if end < 0 {

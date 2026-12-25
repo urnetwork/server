@@ -52,6 +52,7 @@ const (
 //go:embed testdata/notice/team_answer.json
 var noticeAnswerCatalog []byte
 
+// What the page behind a notice's link says in one language, as its catalog has it.
 type noticeAnswerCopy struct {
 	Bill, Purpose, Save, Saved, Ask, Asked, Support string
 	Person, Agent                                   string
@@ -76,6 +77,7 @@ type noticeSite struct {
 	requests []noticeRequest
 }
 
+// Serves the site's build beside api's own routes.
 func openNoticeSite(t testing.TB, ctx context.Context) *noticeSite {
 	t.Helper()
 	bundle := requireTierSite(t)
@@ -86,6 +88,7 @@ func openNoticeSite(t testing.TB, ctx context.Context) *noticeSite {
 	return self
 }
 
+// See http.Handler.
 func (self *noticeSite) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	lost := false
 	self.stateLock.Lock()
@@ -109,12 +112,14 @@ func (self *noticeSite) ServeHTTP(response http.ResponseWriter, request *http.Re
 	self.tierSite.ServeHTTP(response, request)
 }
 
+// Has the answer to a request for path go lost.
 func (self *noticeSite) lose(path string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.losing = path
 }
 
+// Names the address the next requests come from.
 func (self *noticeSite) from(address string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -149,6 +154,7 @@ const noticeReadPage = `(async () => {
 	}
 })()`
 
+// The page behind a notice's link, open in a browser.
 type noticeAnswerPage struct {
 	*tierPage
 }
@@ -174,6 +180,7 @@ func (self *noticeSite) visit(link string) *noticeAnswerPage {
 	return page
 }
 
+// What the page shows now, kept for the case's close.
 func (self *noticeAnswerPage) read() *noticeAnswerView {
 	self.site.t.Helper()
 	view := &noticeAnswerView{}
@@ -219,6 +226,7 @@ type noticeKept struct {
 	pendingCalls []*controller.OutboundCallEmailArgs
 }
 
+// What the platform kept of a reader's answers.
 func (self *noticeCampaign) kept(reader *noticeReader) *noticeKept {
 	self.t.Helper()
 	kept := &noticeKept{}
@@ -311,6 +319,7 @@ func (self *noticeCampaign) runCallMails() (sentCount int, putBackCount int) {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserNotice4(t *testing.T) {
 	// The fault: the answer to the first press is lost, the answer to the yes is lost, or Brevo refuses the message.
 	run := qualifyUserReview(t, "NOTICE-4", 3)

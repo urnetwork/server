@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
+// See the file's comment.
 func TestE2eFileEraseAndItsHolders(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -159,6 +160,8 @@ func fileEraseWholeRecords(ctx context.Context, t testing.TB, client *sidecar.Ev
 	}
 }
 
+// Erases a file of an ordinary repo in the app: no version opens any more, the file beside it stays, and a device
+// leaves the list of holders once it signs over the erasure.
 func fileEraseOrdinary(ctx context.Context, t testing.TB, network *WorldNetwork, author *userSdkPhone, reader *userSdkPhone,
 	firstRepo *sidecar.EvsRepo, worker *evsConcurrencyWorker, appId *sdk.Id, repoId sidecar.Id,
 ) {
@@ -251,6 +254,8 @@ func fileEraseOrdinary(ctx context.Context, t testing.TB, network *WorldNetwork,
 	t.Logf("erasure %s of an ordinary repo's file: no version opens, and the first device left the holders by its next commit", listed.ErasureId)
 }
 
+// Erases a file of a group inbox: its keys leave the store, no version opens again, and the reader's app lists it
+// done.
 func fileEraseInbox(ctx context.Context, t testing.TB, network *WorldNetwork, firstClient *sidecar.EvsClient, reader *userSdkPhone, worker *evsConcurrencyWorker) {
 	t.Helper()
 	repo, err := firstClient.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_GENERAL, Inbox: protocol.RepoInbox_REPO_INBOX_GROUP, Confirmed: true})

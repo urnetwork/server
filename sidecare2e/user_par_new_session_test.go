@@ -28,7 +28,7 @@ const (
 	userPar12TwoExtra  = "queued: 2 extra sessions already running"
 )
 
-// userPar12Starter is the recorded harness's documented way to start another
+// The recorded harness's documented way to start another
 // session. It answers each opening as asked, never wider.
 type userPar12Starter struct {
 	stateLock sync.Mutex
@@ -72,7 +72,7 @@ func (self *userPar12Starter) await(ctx context.Context, t testing.TB, run strin
 	return found
 }
 
-// userPar12OwnSession is one such session. What happens in it is what the case says.
+// One such session. What happens in it is what the case says.
 type userPar12OwnSession struct {
 	opening sidecar.AttachedSessionOpening
 	name    string

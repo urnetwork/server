@@ -161,6 +161,31 @@ func getDnsZoneApexesInTx(ctx context.Context, query server.PgCanQuery, root str
 	return append([]string{label + "." + root}, aliases...)
 }
 
+// Whether the network's deletion withdrew its zone in root (DnsWithdrawNetworkInTx), which tombstones its label for
+// good. Read under the zone's lock, it stands to the end of the transaction: the deletion takes that lock before it
+// takes the rows, so a writer either commits before it, and is withdrawn, or reads the tombstone here. False for
+// <root>'s own zone and in a binary with no labels.
+func isDnsNetworkWithdrawnInTx(ctx context.Context, query server.PgCanQuery, root string, networkId server.Id) bool {
+	if networkId == (server.Id{}) || !server.SidecarMg2Linked() {
+		return false
+	}
+	withdrawn := false
+	result, err := query.Query(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM dns_label WHERE network_id = $1 AND root = $2 AND kind = $3 AND state = $4)`,
+		networkId,
+		root,
+		DnsLabelKindLabel,
+		DnsLabelStateTombstoned,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&withdrawn))
+		}
+	})
+	return withdrawn
+}
+
 // One stored row and whether a suspension withholds it.
 type dnsStoredRow struct {
 	set      dnsservice.DnsRecordSet
@@ -284,6 +309,11 @@ func DnsWriteInTx(ctx context.Context, tx server.PgTx, args *DnsWriteArgs) (*Dns
 
 	apexes := getDnsZoneApexesInTx(ctx, tx, args.Root, args.NetworkId)
 	if len(apexes) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrDnsZoneUnlabeled, args.Root)
+	}
+	if 0 < len(args.Upserts) && isDnsNetworkWithdrawnInTx(ctx, tx, args.Root, args.NetworkId) {
+		// the network was deleted while this writer waited on the zone, or since it listed its networks: nothing
+		// would ever withdraw what it wrote. A delete finds no row, which its callers take as done
 		return nil, fmt.Errorf("%w: %s", ErrDnsZoneUnlabeled, args.Root)
 	}
 	for _, key := range dnsWriteKeys(args.Upserts, args.Deletes) {

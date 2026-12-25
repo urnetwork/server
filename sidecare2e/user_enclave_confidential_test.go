@@ -126,7 +126,7 @@ func userEnc6Refusal(err error) error {
 func (self *userEnc6App) Plan(ctx context.Context, args *sidecar.CloudPlanArgs) (*fault.Fs145AppPlan, error) {
 	plan, err := userEnc6Answer(ctx, self, "a plan", func(callback connect.ApiCallback[*sdk.SidecarCloudPlan]) {
 		self.app.CloudSetup().Plan(&sdk.SidecarCloudSpec{
-			Cloud: args.Cloud, Kind: args.Kind, Region: args.Region, Size: args.Shape, DiskByteCount: args.DataDiskGiB << 30,
+			Cloud: args.Cloud, Kind: args.Kind, Region: args.Region, Size: args.Shape, DiskByteCount: args.DataDiskGiB * 1024 * 1024 * 1024,
 		}, callback)
 	})
 	if err != nil {
@@ -416,9 +416,11 @@ const userEnc6ImdsToken = "synthetic-imds-session"
 // See http.RoundTripper: what the service does not hold, or a request without its header, is refused as the cloud does.
 func (self *userEnc6Metadata) RoundTrip(request *http.Request) (*http.Response, error) {
 	address := request.URL.String()
-	self.stateLock.Lock()
-	self.seen = append(self.seen, request.Method+" "+address)
-	self.stateLock.Unlock()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.seen = append(self.seen, request.Method+" "+address)
+	}()
 	status, body, header := http.StatusNotFound, "", http.Header{}
 	switch {
 	case self.cloud == sidecar.CloudGcp && request.Method == http.MethodGet && strings.HasPrefix(address, userEnc6GcpAttributes):

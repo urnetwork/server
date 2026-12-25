@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -679,9 +680,11 @@ type dueHostConn struct {
 // Count what crosses, so a test can tell that a link carried its samples.
 func (self *dueHostConn) Write(data []byte) (int, error) {
 	n, err := self.Conn.Write(data)
-	self.links.stateLock.Lock()
-	self.links.bytes += int64(n)
-	self.links.stateLock.Unlock()
+	func() {
+		self.links.stateLock.Lock()
+		defer self.links.stateLock.Unlock()
+		self.links.bytes += int64(n)
+	}()
 	return n, err
 }
 
@@ -741,19 +744,22 @@ func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
 // A sleeping device drops its connections and takes no new one. The answer is
 // how many it dropped.
 func (self *dueHostLinks) sleep(device sidecar.Id, asleep bool) int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	endpoint := self.endpoints[device]
-	endpoint.asleep = asleep
-	if !asleep {
-		return 0
-	}
-	dropped := len(endpoint.conns)
-	for conn := range endpoint.conns {
+	conns := func() []net.Conn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		endpoint := self.endpoints[device]
+		endpoint.asleep = asleep
+		if !asleep {
+			return nil
+		}
+		conns := slices.Collect(maps.Keys(endpoint.conns))
+		clear(endpoint.conns)
+		return conns
+	}()
+	for _, conn := range conns {
 		conn.Close()
-		delete(endpoint.conns, conn)
 	}
-	return dropped
+	return len(conns)
 }
 
 // Refuse the next dial to device, and close the returned channel once it was.
@@ -831,8 +837,8 @@ func (self *dueHostLinks) dialFrom(caller sidecar.Id) sidecar.SshDeviceDial {
 		go func() {
 			defer func() {
 				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
 				delete(endpoint.conns, server)
-				self.stateLock.Unlock()
 			}()
 			if err := endpoint.served.Serve(context.WithoutCancel(ctx), bound); err != nil {
 				self.note(device, caller, err)

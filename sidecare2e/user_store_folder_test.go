@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-2: one folder kept in step on two machines by a stock ur and stock git.
+
 package sidecare2e
 
 import (
@@ -229,6 +231,7 @@ var userStore2HttpAddress = regexp.MustCompile(`over http on this computer it is
 // The pin `ur mount share` gives for another computer on the LAN.
 var userStore2LanPin = regexp.MustCompile(`another computer reaches it over https on this one's address and the same port and path; its certificate's pin is (sha256//\S+)`)
 
+// The repo's address for Git.
 func (self *userStore2Folder) url() string {
 	return "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
 }
@@ -415,6 +418,7 @@ func (self *userStore2Folder) requireHistory(ctx context.Context, t testing.TB) 
 	return history.Versions.Get(history.Versions.Len() - 1).Version
 }
 
+// The desktop's id, or the laptop's.
 func (self *userStore2Folder) deviceId(name string) sidecar.Id {
 	if name == self.desktop.Name {
 		return self.desktop.Binding.SidecarId
@@ -757,6 +761,7 @@ type userStore2Scratch struct {
 	written []*userStore2Stored
 }
 
+// One version of the scratch file as the store keeps it.
 type userStore2Stored struct {
 	version int64
 	body    []byte
@@ -817,6 +822,7 @@ func (self *userStore2Folder) startScratch(ctx context.Context, t testing.TB) *u
 func (self *userStore2Scratch) write(ctx context.Context, t testing.TB) {
 	t.Helper()
 	body := make([]byte, userStore2ScratchByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{byte(self.journey.run.Seed), byte(len(self.written))}).Read(body); err != nil {
 		t.Fatal(err)
 	}
@@ -946,6 +952,7 @@ type userStoreSmallDisk struct {
 	dir string
 }
 
+// A folder on the container's own small memory volume, which the case can fill.
 func newUserStoreSmallDisk(t testing.TB) *userStoreSmallDisk {
 	t.Helper()
 	const volume = "/dev/shm"
@@ -1016,6 +1023,7 @@ func (self *userStoreSmallDisk) fill(t testing.TB) (free func()) {
 func (self *userStore2Folder) fillTheDisk(ctx context.Context, t testing.TB) {
 	t.Helper()
 	body := make([]byte, userStore2FullFileByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{byte(self.run.Seed), 0xd1}).Read(body); err != nil {
 		t.Fatal(err)
 	}
@@ -1110,6 +1118,7 @@ func (self *userStore2Folder) revokeBetween(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Hands the close both machines' files and commits, and the phone's reading of them.
 func (self *userStore2Folder) arrangeFolderClose(ctx context.Context, t testing.TB) {
 	t.Helper()
 	closing, world := self.closing, self.world

@@ -17,10 +17,12 @@ type netSettingsTB struct {
 	cleanups []func()
 }
 
+// Keeps cleanup for end.
 func (self *netSettingsTB) Cleanup(cleanup func()) {
 	self.cleanups = append(self.cleanups, cleanup)
 }
 
+// Ends the test: its cleanups run, the last registered first.
 func (self *netSettingsTB) end() {
 	for _, cleanup := range slices.Backward(self.cleanups) {
 		cleanup()

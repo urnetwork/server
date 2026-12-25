@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TOOL-4 in an agents' enclave: who may hold a connected account there, and what ends when the enclave does.
+
 package sidecare2e
 
 import (

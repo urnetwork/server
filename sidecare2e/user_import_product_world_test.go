@@ -353,6 +353,7 @@ func (self *userImportRoomWorld) roomRecord(t testing.TB, enclave string) map[st
 	return record
 }
 
+// Writes the record a laptop keeps of an import's enclave, as the case changed it.
 func (self *userImportRoomWorld) keepRoomRecord(t testing.TB, enclave string, record map[string]json.RawMessage) {
 	t.Helper()
 	raw, err := json.Marshal(record)
@@ -379,6 +380,7 @@ type userImportProductSource struct {
 
 var _ sidecar.ProgramImportRoomsSource = (*userImportProductSource)(nil)
 
+// The image that every room of the import runs.
 func (self *userImportProductSource) ImportRoomsImage() *sidecar.ProgramImportRoomsImage {
 	image := self.world.ImportImage()
 	return &sidecar.ProgramImportRoomsImage{Root: image.Root, Skills: append([]string{}, image.Skills...)}
@@ -699,6 +701,7 @@ type userImportProductDriver struct {
 
 var _ sidecar.ProgramImportDriver = (*userImportProductDriver)(nil)
 
+// Keeps what the product asks of the import's harness, and starts the room on it.
 func (self *userImportProductDriver) StartImport(ctx context.Context, start *sidecar.ProgramImportDriverStart) (sidecar.ProgramImportDriven, error) {
 	if start.Home != "/home/agent" || start.Workspace != "/work" || start.User != "1000:1000" || start.Container == nil || start.Check == nil {
 		return nil, fmt.Errorf("the import's harness was given %+v", start)
@@ -728,6 +731,7 @@ type userImportProductDriven struct {
 
 var _ sidecar.ProgramImportDriven = (*userImportProductDriven)(nil)
 
+// At work once the room has begun a turn.
 func (self *userImportProductDriven) Agent() sidecar.HarnessManageAgent {
 	self.room.stateLock.Lock()
 	defer self.room.stateLock.Unlock()
@@ -738,6 +742,7 @@ func (self *userImportProductDriven) Agent() sidecar.HarnessManageAgent {
 	return sidecar.HarnessManageAgent{Name: self.name, Id: self.room.agentId, Model: self.room.install.Model, Run: self.room.runId, Status: status}
 }
 
+// The commands the harness was given in its room.
 func (self *userImportProductDriven) Commands() map[string]string {
 	commands, err := self.room.commands()
 	if err != nil {
@@ -746,14 +751,17 @@ func (self *userImportProductDriven) Commands() map[string]string {
 	return commands
 }
 
+// Whether the product has attached to the harness.
 func (self *userImportProductDriven) Attached() bool {
 	self.room.product.stateLock.Lock()
 	defer self.room.product.stateLock.Unlock()
 	return self.room.product.attached
 }
 
+// Closes with the harness.
 func (self *userImportProductDriven) Done() <-chan struct{} { return self.done }
 
+// May be called more than once.
 func (self *userImportProductDriven) Close() {
 	self.once.Do(func() { close(self.done) })
 }

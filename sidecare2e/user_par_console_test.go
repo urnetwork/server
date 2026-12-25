@@ -49,13 +49,14 @@ var (
 	userPar12Focus = regexp.MustCompile(`<([A-Za-z ]+?)(?: [0-9]+)?>`)
 )
 
-// userPar12Screen is one painted frame: its rows by number and the row the
+// One painted frame: its rows by number and the row the
 // cursor is on.
 type userPar12Screen struct {
 	rows   map[int]string
 	cursor int
 }
 
+// The rows a terminal shows after a frame, and the row its cursor is on.
 func parseUserPar12Screen(frame string) *userPar12Screen {
 	screen := &userPar12Screen{rows: map[int]string{}}
 	for _, cell := range userPar12Cell.FindAllStringSubmatch(userPar12Color.ReplaceAllString(frame, ""), -1) {
@@ -79,6 +80,7 @@ func (self *userPar12Screen) painted() bool {
 // The row being typed on.
 func (self *userPar12Screen) prompt() string { return self.rows[self.cursor] }
 
+// Whether a row shows text.
 func (self *userPar12Screen) holds(text string) bool {
 	for _, row := range self.rows {
 		if strings.Contains(row, text) {
@@ -96,6 +98,7 @@ func (self *userPar12Screen) focused() string {
 	return ""
 }
 
+// The screen as text, for a failure's words.
 func (self *userPar12Screen) String() string {
 	var text strings.Builder
 	for _, row := range slices.Sorted(maps.Keys(self.rows)) {
@@ -104,7 +107,7 @@ func (self *userPar12Screen) String() string {
 	return text.String() + "cursor on row " + strconv.Itoa(self.cursor)
 }
 
-// userPar12Console is one terminal window with a session of `ur harness` in it.
+// One terminal window with a session of `ur harness` in it.
 type userPar12Console struct {
 	agent    string
 	terminal *os.File
@@ -177,6 +180,7 @@ func (self *userPar12Console) paint(output string) {
 	self.changed = make(chan struct{})
 }
 
+// The last frame.
 func (self *userPar12Console) painted() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -218,6 +222,7 @@ func (self *userPar12Console) awaitFrame(ctx context.Context, t testing.TB, what
 	}
 }
 
+// Types keys.
 func (self *userPar12Console) press(t testing.TB, keys string) {
 	t.Helper()
 	if _, err := self.terminal.WriteString(keys); err != nil {
@@ -311,17 +316,19 @@ func (self *userPar12Console) leave(ctx context.Context, t testing.TB) {
 	}
 }
 
-// userPar12Events is what a Harness told its views, in order.
+// What a Harness told its views, in order.
 type userPar12Events struct {
 	stateLock sync.Mutex
 	events    []*sidecar.HarnessEvent
 	changed   chan struct{}
 }
 
+// A log of events that has heard none yet.
 func newUserPar12Events() *userPar12Events {
 	return &userPar12Events{changed: make(chan struct{})}
 }
 
+// Keeps an event, and wakes who waits for one.
 func (self *userPar12Events) take(event *sidecar.HarnessEvent) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -436,7 +443,7 @@ func (self *userParStack) awaitAsked(ctx context.Context, t testing.TB, agentId 
 	}
 }
 
-// userPar12Hold is a run held in one state.
+// A run held in one state.
 type userPar12Hold struct {
 	// waits until the state holds the run
 	held func()
@@ -446,7 +453,7 @@ type userPar12Hold struct {
 	sameTurn int
 }
 
-// userPar12State is one thing a run can be busy with or wait for while Sam goes on.
+// One thing a run can be busy with or wait for while Sam goes on.
 type userPar12State struct {
 	name string
 	// what Sam puts before the prompt
@@ -708,7 +715,7 @@ func (self *userParStack) checkSaid(ctx context.Context, t testing.TB, runId sid
 	}
 }
 
-// userPar12Typed is a person's message as a node holds it, without the ids that
+// A person's message as a node holds it, without the ids that
 // tell a copy from its original.
 func userPar12Typed(node *sidecar.SessionReadNode) (string, bool) {
 	entry := &sidecar.HarnessPiEntry{}
@@ -728,7 +735,7 @@ func userPar12Typed(node *sidecar.SessionReadNode) (string, bool) {
 	return string(typed), err == nil
 }
 
-// userPar12Parent is the node a node hangs from, no node's id at a root.
+// The node a node hangs from, no node's id at a root.
 func userPar12Parent(node *sidecar.SessionReadNode) sidecar.Id {
 	if node.Body == nil {
 		return sidecar.Id{}

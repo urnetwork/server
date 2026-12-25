@@ -82,6 +82,7 @@ type duePrivacy struct {
 	authorization *sidecartest.PrivacyCapture
 }
 
+// Has both captures hear all that the record's store is sent.
 func newDuePrivacy(t testing.TB, world *World) *duePrivacy {
 	t.Helper()
 	privacy := &duePrivacy{services: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}

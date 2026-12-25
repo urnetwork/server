@@ -69,6 +69,7 @@ const userPublicNetSeed = "user public net"
 
 var errUserPublicNetUnserved = errors.New("the public net serves nothing at that address")
 
+// What a case sets of its stand-in for the public internet.
 type userPublicNetSettings struct {
 	// How many volunteers provide an exit. A search leaves by another exit than
 	// the one before it, and waits for one where a single exit is on offer.
@@ -83,6 +84,7 @@ type userPublicNetSettings struct {
 	ReceiveWindowByteCount model.ByteCount
 }
 
+// The values the public net runs with.
 func defaultUserPublicNetSettings() *userPublicNetSettings {
 	return &userPublicNetSettings{
 		ExitCount:    3,
@@ -104,6 +106,8 @@ type userPublicNetDial struct {
 	Served   bool
 }
 
+// A stand-in for the public internet: its names, its hosts and the exits a search leaves by. Its methods may be called
+// from any goroutine.
 type userPublicNet struct {
 	t        testing.TB
 	settings *userPublicNetSettings
@@ -253,6 +257,7 @@ func (self *userPublicNet) close() {
 	}
 }
 
+// Opens one volunteer's exit, a provider with a network of its own.
 func (self *userPublicNet) startExit(ctx context.Context, world *World, name string) (opened *userPublicNetExit, returnErr error) {
 	networkId, userId := server.NewId(), server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, name+"-"+networkId.String(), userId)
@@ -336,6 +341,7 @@ func (self *userPublicNet) startExit(ctx context.Context, world *World, name str
 	}
 }
 
+// Closes the exit and waits until its connections are gone.
 func (self *userPublicNetExit) close(t testing.TB) {
 	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -490,6 +496,7 @@ func (self *userPublicNet) startResolver() {
 	self.t.Cleanup(self.doh.Close)
 }
 
+// Answers a DoH question from the stand-in's own names.
 func (self *userPublicNet) serveResolver(w http.ResponseWriter, r *http.Request) {
 	wire, err := userPublicNetQuery(r)
 	if err != nil {
@@ -563,11 +570,13 @@ var userPublicNetRoots struct {
 	resolver *userPublicNetAuthority
 }
 
+// The certificate authority the stand-in's hosts are trusted by.
 type userPublicNetAuthority struct {
 	root *x509.Certificate
 	key  *ecdsa.PrivateKey
 }
 
+// A new certificate authority, good for a day.
 func newUserPublicNetAuthority(name string) (*userPublicNetAuthority, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {

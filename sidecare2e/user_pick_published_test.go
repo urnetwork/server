@@ -37,10 +37,12 @@ type userPickReadClasses struct {
 	Output     int64 `json:"output"`
 }
 
+// The tokens of every class together.
 func (self *userPickReadClasses) all() int64 {
 	return self.Fresh + self.CacheWrite + self.CacheRead + self.Output
 }
 
+// What one call used, as the published numbers have it.
 type userPickReadUsage struct {
 	Tokens   userPickReadClasses `json:"tokens"`
 	ActiveMs int64               `json:"active_ms"`
@@ -60,6 +62,7 @@ type userPickReadRun struct {
 	Passed    bool  `json:"passed"`
 }
 
+// One model as a trial ran it, as the published numbers have it.
 type userPickReadSetup struct {
 	Provider     string `json:"provider"`
 	Serving      string `json:"serving"`
@@ -69,12 +72,14 @@ type userPickReadSetup struct {
 	Strength     string `json:"strength"`
 }
 
+// The hash a task was committed to before its trials ran.
 type userPickReadCommitment struct {
 	Id     string             `json:"id"`
 	Task   sidecar.PickerTask `json:"task"`
 	Sha256 string             `json:"sha256"`
 }
 
+// The trials of one combination on one task, as the published numbers have them.
 type userPickReadCell struct {
 	Task        sidecar.PickerTask `json:"task"`
 	Combination string             `json:"combination"`
@@ -102,6 +107,7 @@ type userPickReadResults struct {
 	Cells []*userPickReadCell `json:"cells"`
 }
 
+// One model and its prices, as the published numbers have it.
 type userPickReadModel struct {
 	Id           string `json:"id"`
 	Route        string `json:"route"`
@@ -117,11 +123,13 @@ type userPickReadModel struct {
 	} `json:"price"`
 }
 
+// How often a run is expected to succeed, and what it uses.
 type userPickReadEstimate struct {
 	SuccessPpm int64           `json:"success_ppm"`
 	Counts     userPickReadRun `json:"counts"`
 }
 
+// What is expected of a combination no trial measured, with its low and its high end.
 type userPickReadProjection struct {
 	Task        sidecar.PickerTask   `json:"task"`
 	Combination string               `json:"combination"`
@@ -170,6 +178,7 @@ type userPickReader struct {
 	results *userPickReadResults
 }
 
+// Reads the published projections, and the results where there are some, as an outsider would.
 func newUserPickReader(t testing.TB, projections, results []byte) *userPickReader {
 	t.Helper()
 	reader := &userPickReader{release: readUserPickFile[userPickReadRelease](t, "projections", projections), results: &userPickReadResults{}}
@@ -179,6 +188,7 @@ func newUserPickReader(t testing.TB, projections, results []byte) *userPickReade
 	return reader
 }
 
+// The model of id, nil without one.
 func (self *userPickReader) model(id string) *userPickReadModel {
 	for _, model := range self.release.Models {
 		if model.Id == id {
@@ -188,6 +198,7 @@ func (self *userPickReader) model(id string) *userPickReadModel {
 	return nil
 }
 
+// The result of a combination at a task, nil without one.
 func (self *userPickReader) cell(task sidecar.PickerTask, combination string) *userPickReadCell {
 	for _, cell := range self.results.Cells {
 		if cell.Task == task && cell.Combination == combination {
@@ -197,6 +208,7 @@ func (self *userPickReader) cell(task sidecar.PickerTask, combination string) *u
 	return nil
 }
 
+// The projection for a combination at a task, nil without one.
 func (self *userPickReader) projection(task sidecar.PickerTask, combination string) *userPickReadProjection {
 	for _, projection := range self.release.Projections {
 		if projection.Task == task && projection.Combination == combination {

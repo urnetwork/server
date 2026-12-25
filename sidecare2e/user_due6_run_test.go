@@ -55,6 +55,7 @@ type due6Clock struct {
 	waits     map[*due6Wait]time.Time
 }
 
+// One wait on the case's clock, with the way to give it up.
 type due6Wait struct {
 	call func()
 	stop func() bool
@@ -180,6 +181,7 @@ type due6Settings struct {
 	Close *caseClose
 }
 
+// An afternoon with ten minutes for each deadline's lead.
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
 	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute, HoldTimeout: time.Minute,
 		ProbeInterval: 200 * time.Millisecond}

@@ -79,6 +79,7 @@ type userGateBurst struct {
 	taken   int
 }
 
+// Scripts count answers that all wait, so that the calls are open at the same time.
 func newUserGateBurst(t testing.TB, desk *userGateDesk, prompt string, count int) *userGateBurst {
 	t.Helper()
 	burst := &userGateBurst{t: t, reached: make(chan struct{}, count)}
@@ -112,6 +113,7 @@ func (self *userGateBurst) awaitTaken(ctx context.Context, calls ...*userGateHar
 	}
 }
 
+// Lets every held answer go.
 func (self *userGateBurst) release() {
 	for _, stall := range self.stalls {
 		stall.Release()
@@ -149,7 +151,7 @@ func checkUserGateLimitedUse(t testing.TB, desk *userGateDesk, harnesses map[str
 		Size: int64(len(userGateCalendarNote)), LimitedUse: true}); err != nil {
 		t.Fatal(err)
 	}
-	desk.files = append(desk.files, &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{"laptop", len(userGateCalendarNote)}}})
+	desk.files = append(desk.files, &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(userGateCalendarNote)}}})
 	run := desk.recordedRun(sessions[1].answers[0].id)
 	runs, err := laptop.Runs()
 	if err != nil {

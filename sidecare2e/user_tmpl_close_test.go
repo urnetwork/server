@@ -31,6 +31,10 @@ const (
 	// the person's devices
 	tmplLaptop = "laptop"
 	tmplPhone  = "phone"
+
+	// ApprovalUseBody.state of a use that took effect, and of one whose outcome nobody knows
+	tmplUseDone    = 1
+	tmplUseUnknown = 3
 )
 
 // One entry of an approval in a vault's signed record: its kind, and the device that signed it.
@@ -241,6 +245,39 @@ func tmplRecordOf(closing *caseClose, name string, vault sidecar.Id, names map[s
 	for _, entry := range want {
 		record.Holds(entry.kind.String(), "by "+entry.by)
 	}
+}
+
+// What a vault's record says of the one use that approval allowed, oldest first, as reader has it: the state of each entry.
+// Every one is of the same use.
+func tmplUses(ctx context.Context, t testing.TB, reader *sidecar.SidecarRecord, vault sidecar.Id, approval string) []uint32 {
+	t.Helper()
+	if err := reader.Reader().Sync(ctx, vault); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := reader.Reader().EntriesOfKinds(vault, 0, sidecar.RecordKindApprovalUse)
+	entries = slices.Clone(entries)
+	slices.SortStableFunc(entries, func(a, b *sidecar.RecordReadEntry) int {
+		return cmp.Compare(a.Header.Header.GetTimeMillis(), b.Header.Header.GetTimeMillis())
+	})
+	states := []uint32{}
+	for _, entry := range entries {
+		id, err := tmplRequestOf(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id.String() != approval {
+			continue
+		}
+		use := &protocol.ApprovalUseBody{}
+		if err := proto.Unmarshal(entry.Body, use); err != nil {
+			t.Fatal(err)
+		}
+		if use.GetUseIndex() != 0 {
+			t.Fatalf("approval %s was used a second time: %v", approval, use)
+		}
+		states = append(states, use.GetState())
+	}
+	return states
 }
 
 // Puts entries, oldest first, by the request each belongs to: what became of one request follows it, whatever another

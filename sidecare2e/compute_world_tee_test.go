@@ -77,6 +77,7 @@ type teeComputeWorldSettings struct {
 	Timeout time.Duration
 }
 
+// Three of Chutes' instances, one far away and one under load, and an account that covers the case's calls.
 func defaultTeeComputeWorldSettings() *teeComputeWorldSettings {
 	return &teeComputeWorldSettings{
 		Instances:     []*computetest.FakeTeeInstanceArgs{{Region: "Finland"}, {LoadHintMilli: 250}, {}},
@@ -315,6 +316,7 @@ type teeWorldHotkeys struct {
 	chutes *computeservice.GammaHotkeySigner
 }
 
+// The broker's hotkeys with Chutes' own signer beside them, which reads its seed as it does on a host.
 func newTeeWorldHotkeys(deps *computeservice.ComputeEngineDeps, payer *computetest.FakeBtauthSigner, treasury *computeservice.GammaTreasuryConfig, clock sidecar.Clock) (*teeWorldHotkeys, error) {
 	chutes, err := computehost.NewGammaSigner(&computehost.GammaSignerArgs{
 		Policy: deps.Policy, NonceMaxSkew: computeservice.DefaultComputeBrokerSettings().DirectNonceMaxSkew, Clock: clock,
@@ -332,6 +334,7 @@ func newTeeWorldHotkeys(deps *computeservice.ComputeEngineDeps, payer *computete
 	return &teeWorldHotkeys{ComputeHotkeySigner: deps.HotkeySigner, chutes: chutes}, nil
 }
 
+// Chutes' hotkey is the treasury's.
 func (self *teeWorldHotkeys) Hotkey(provider computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
 	if provider != computeservice.ComputeProviderIdChutes {
 		return self.ComputeHotkeySigner.Hotkey(provider)
@@ -339,6 +342,7 @@ func (self *teeWorldHotkeys) Hotkey(provider computeservice.ComputeProviderId) (
 	return self.chutes.Hotkey(provider)
 }
 
+// Chutes' signature is by the treasury's key.
 func (self *teeWorldHotkeys) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
 	if provider != computeservice.ComputeProviderIdChutes {
 		return self.ComputeHotkeySigner.SignBtauth(ctx, provider, message)
@@ -431,6 +435,7 @@ type teeWorldAccount struct {
 	unreflectedUnits int64
 }
 
+// The provider's account as the ledger has it.
 func (self *teeComputeWorld) account(ctx context.Context) (*teeWorldAccount, error) {
 	db, err := self.env.Db()
 	if err != nil {

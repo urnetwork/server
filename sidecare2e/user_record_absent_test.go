@@ -6,10 +6,14 @@ package sidecare2e
 
 import "testing"
 
+// See the file's comment.
 func runUserRec1(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+// See the file's comment.
 func runUserRec2(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+// See the file's comment.
 func runUserRec3(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+// See the file's comment.
 func runUserRec4(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

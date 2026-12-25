@@ -66,6 +66,7 @@ type siteExtension struct {
 	heard [][]byte
 }
 
+// The daemon's answer to one request of the browser extension.
 type siteExtensionReply struct {
 	Id     json.RawMessage         `json:"id"`
 	Result json.RawMessage         `json:"result"`
@@ -127,11 +128,13 @@ func (self *siteExtension) read() ([]byte, error) {
 	return message, nil
 }
 
+// Asks the native host with the method's own parameters alone.
 func (self *siteExtension) ask(method string, params any) *siteExtensionReply {
 	self.t.Helper()
 	return self.askWith(method, params, nil)
 }
 
+// Asks with further fields, and reads the one answer.
 func (self *siteExtension) askWith(method string, params any, fields map[string]any) *siteExtensionReply {
 	self.t.Helper()
 	self.send(method, params, fields)
@@ -146,6 +149,7 @@ func (self *siteExtension) askWith(method string, params any, fields map[string]
 	return reply
 }
 
+// The daemon's status as the extension reads it.
 type siteExtensionStatus struct {
 	State    string `json:"state"`
 	Networks []struct {
@@ -261,12 +265,16 @@ func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, pho
 	return burner
 }
 
+// Lets a func take the burner the app answers.
 type siteBurnerCallback func(burner *sdk.SidecarBurner, err error)
 
+// Hands the burner to the function.
 func (self siteBurnerCallback) Result(burner *sdk.SidecarBurner, err error) { self(burner, err) }
 
+// Lets a func take the vault's entries the app answers.
 type siteVaultCallback func(entries *sdk.SidecarVaultEntries, err error)
 
+// Hands the entries to the function.
 func (self siteVaultCallback) Result(entries *sdk.SidecarVaultEntries, err error) { self(entries, err) }
 
 // The vault entry of id as app shows it, nil while it shows none.
@@ -367,6 +375,7 @@ func (self *siteShopVault) checkPasskey(ctx context.Context, t testing.TB, nativ
 	}
 }
 
+// See the file's comment.
 func TestE2eUserSite4(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-4", "fixture")
 	binary := os.Getenv(userSite4BinaryEnv)
@@ -381,6 +390,7 @@ func TestE2eUserSite4(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock string) {
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Configure = append(settings.Configure, closing.join)
@@ -633,8 +643,10 @@ func takeSiteDeviceOut(ctx context.Context, t testing.TB, app *sdk.Sidecar, side
 	}
 }
 
+// Lets a func take the plan of a revocation the app answers.
 type siteRevokePlanCallback func(plan *sdk.SidecarRevokePlan, err error)
 
+// Hands the plan to the function.
 func (self siteRevokePlanCallback) Result(plan *sdk.SidecarRevokePlan, err error) { self(plan, err) }
 
 // The events past after, waiting up to wait for one.

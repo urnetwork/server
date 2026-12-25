@@ -99,6 +99,7 @@ func (self *merge16Mate) summarize(ctx context.Context, t testing.TB, world *Wor
 	self.repoId, self.path = me.AgentsRepoId, sidecar.AgentSummaryPath(registration.Name)
 }
 
+// See the file's comment.
 func TestE2eUserMerge16(t *testing.T) {
 	qualification := newUserVariantRun(t, "MERGE-16", "default")
 	closing := newCaseClose(t, "MERGE-16", nil)

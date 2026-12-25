@@ -27,6 +27,7 @@ type NetworkConfigRemovedError struct {
 	Entry []byte
 }
 
+// The status and the fixed text the router answers, as for any refused credential.
 func (self *NetworkConfigRemovedError) Error() string {
 	return fmt.Sprintf("%d Not authorized.", http.StatusUnauthorized)
 }

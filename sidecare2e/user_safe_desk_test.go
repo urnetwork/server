@@ -67,6 +67,7 @@ type SafeDeskSettings struct {
 	PlainLogits   [2]int
 }
 
+// What a case runs with unless it says otherwise.
 func DefaultSafeDeskSettings() *SafeDeskSettings {
 	return &SafeDeskSettings{
 		StepTimeout: 4 * time.Minute, EventBufferCount: 4096, ContextWindow: 512 * 1024,
@@ -170,6 +171,7 @@ type safeDeskClock struct {
 	offset    atomic.Int64
 }
 
+// A clock that starts at noon in UTC, so that no case crosses a day.
 func newSafeDeskClock() *safeDeskClock {
 	clock := &safeDeskClock{}
 	clock.startTime = clock.RealClock.Now()
@@ -177,6 +179,7 @@ func newSafeDeskClock() *safeDeskClock {
 	return clock
 }
 
+// See sidecar.Clock.
 func (self *safeDeskClock) Now() time.Time {
 	return self.noon.Add(self.RealClock.Now().Sub(self.startTime) + time.Duration(self.offset.Load()))
 }
@@ -728,6 +731,7 @@ func (self *safeDeskCheck) Load(path string) (int64, error) {
 	return 1, nil
 }
 
+// Scores each window of a text as the phone's classifier would, or fails where the case says so.
 func (self *safeDeskCheck) Classify(_ int64, input string) (string, error) {
 	var windows [][]int64
 	if err := json.Unmarshal([]byte(input), &windows); err != nil {
@@ -755,6 +759,7 @@ func (self *safeDeskCheck) Classify(_ int64, input string) (string, error) {
 	return string(answer), err
 }
 
+// The check holds no memory to give back.
 func (self *safeDeskCheck) Unload(int64) {}
 
 // Makes each score from now on end with what failure answers, nil for a score.
@@ -781,6 +786,7 @@ type safeDeskEvents struct {
 	dropped   int
 }
 
+// A log of events with room for maxCount.
 func newSafeDeskEvents(maxCount int) *safeDeskEvents {
 	return &safeDeskEvents{changed: make(chan struct{}), maxCount: maxCount}
 }
