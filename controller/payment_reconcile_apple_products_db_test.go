@@ -278,6 +278,49 @@ func TestComputeAppleNoticesStoppedHalfwayAreReconciled(t *testing.T) {
 	})
 }
 
+// A compute tier's month that a Team had, whose network was deleted since, is on nobody's list: a Team takes no Pro, so
+// the month looked half done, and the credit that went again found no network and put a delivered month on file as paid
+// for nothing.
+func TestComputeAppleMonthOfADeletedNetworkIsNotOnFile(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		store := newTestComputeStoreEnv(t)
+		apple, _ := newTestComputeAppleStore(store)
+		previous := computeAppleStoreProcess
+		computeAppleStoreProcess = func() *ComputeAppleStore { return apple }
+		defer func() { computeAppleStoreProcess = previous }()
+		setProCycleTestData(t, 10*model.Tib)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		networkId := store.network()
+		model.Testing_CreateNetwork(store.ctx, networkId, "synthetic-compute-deleted", server.NewId())
+		start := server.NowUtc().Add(-3 * time.Hour).Truncate(time.Second)
+		const transactionId = "9100000000000004"
+		env.add(t, "SUBSCRIBED", start, (&testAppleTransaction{transactionId: transactionId, productId: testComputeMini, networkId: &networkId, purchase: start}).claims())
+		run := func() {
+			t.Helper()
+			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, store.ctx),
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}})
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Errors, 0)
+		}
+		run()
+		if store.lot(sidecarmodel.ComputeMarketAppStore, transactionId) == nil {
+			t.Fatal("the month was not credited")
+		}
+
+		server.Tx(store.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(store.ctx, `DELETE FROM subscription_renewal WHERE network_id = $1`, networkId))
+			server.RaisePgResult(tx.Exec(store.ctx, `DELETE FROM network WHERE network_id = $1`, networkId))
+		})
+		store.networks.Delete(networkId)
+		reads := env.infoReadCount(transactionId)
+		run()
+		connect.AssertEqual(t, env.infoReadCount(transactionId), reads)
+		connect.AssertEqual(t, store.count(`SELECT count(*) FROM payment_reconciliation_event WHERE evidence = $1 AND action = $2`,
+			transactionId, model.PaymentReconcileActionCreditUnfulfillable), int64(0))
+	})
+}
+
 // A compute tier's month whose notice was lost gets its grant from the hourly run, once, and a lost refund reverses
 // it: neither is a purchase Pro does not sell. A dry run says what it would do, and a month that is over is on file.
 func TestComputeAppleLostNoticesAreReconciled(t *testing.T) {
