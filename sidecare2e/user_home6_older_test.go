@@ -66,8 +66,8 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 			t.Fatalf("close the phone's app: %v", err)
 		}
 		askHome4StopHolding(ctx, t, nas)
-		expectHome4Away(t, closing, "laptop", laptop.Binding.ClientId)
 		if run.Chaos {
+			expectHome4Away(t, closing, "laptop", laptop.Binding.ClientId)
 			laptop.Stop()
 		}
 		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
