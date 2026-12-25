@@ -169,7 +169,11 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 	runUserToolWorld(t, userAttach12Settings("sam-agent-search"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		desk := world.desk
 		indexUserAttach12Mail(ctx, t, world)
+		// an answer of the mailbox's store is lost while the desk indexes the letter, which then has to hold all of it: the
+		// searches read that index alone
+		disturbed := qualification.disturb(t, world.World, userLostRead(1, world.mail.mailbox.MailboxId))
 		deliverUserAttach12(ctx, t, world)
+		disturbed()
 		args := func(query string) map[string]any {
 			return map[string]any{"query": query, "repos": []string{world.mail.mailbox.MailboxId.String()}, "latest": true, "untrusted": "include", "wait_ms": 10000}
 		}
@@ -217,7 +221,6 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()
-		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, agent.Run().Id())
 		recorded := (&userTool3{t: t, world: world}).session(ctx, reader, agent.Run().Id(), "its code is withheld.")
 		for _, spelled := range userAttach12Spelled() {
 			if strings.Contains(recorded, spelled) {
