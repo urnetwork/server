@@ -43,6 +43,7 @@ const (
 	userWeb5Stopped = "stopped before the file was whole"
 )
 
+// The size of the shared file, and how long each step may take.
 type userWeb5DevicesSettings struct {
 	ReportByteCount int64
 	// The end of the share that ends by itself, long enough to see it served first.
@@ -64,18 +65,19 @@ type userWeb5DevicesSettings struct {
 	LostContractQuiet     time.Duration
 }
 
+// Long enough for a loaded machine.
 func defaultUserWeb5DevicesSettings() *userWeb5DevicesSettings {
 	return &userWeb5DevicesSettings{
-		ReportByteCount:   4 << 20,
+		ReportByteCount:   4 * 1024 * 1024,
 		ShortExpires:      20 * time.Second,
 		GetTimeout:        90 * time.Second,
 		ReturnTimeout:     2 * time.Minute,
 		SettleTimeout:     90 * time.Second,
 		SettleInterval:    250 * time.Millisecond,
 		FramingDivisor:    4,
-		LostMostByteCount: 4 << 20,
+		LostMostByteCount: 4 * 1024 * 1024,
 
-		LostContractByteCount: 1 << 20,
+		LostContractByteCount: 1024 * 1024,
 		LostContractQuiet:     5 * time.Second,
 	}
 }
@@ -103,6 +105,7 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
+		// the case's free choices come from its seed, so a failed run can be made again
 		journey := &userWeb5Journey{
 			world: world, run: run, closing: closing, privacy: privacy, settings: defaultUserWeb5DevicesSettings(),
 			random: rand.New(rand.NewPCG(run.Seed, 5)), cleo: world.AddNative(ctx, t, userWeb5Cleo), downloads: t.TempDir(),
@@ -185,6 +188,7 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// One run of the case: Dana's laptop that shares, Cleo and the stranger who get, and the file they get.
 type userWeb5Journey struct {
 	world    *userVariantWorld
 	run      *userVariantRun
@@ -208,6 +212,7 @@ type userWeb5Journey struct {
 	lostContractId server.Id
 }
 
+// A person of another network who holds one of Dana's links.
 type userWeb5Outsider struct {
 	world  *userVariantWorld
 	native *userVariantNative
@@ -392,6 +397,7 @@ func (self *userWeb5Journey) get(ctx context.Context, native *userVariantNative,
 	return string(output), err
 }
 
+// Where Cleo keeps what she gets under a name.
 func (self *userWeb5Journey) path(name string) string {
 	return filepath.Join(self.downloads, name)
 }
@@ -437,6 +443,7 @@ func (self *userWeb5Journey) refused(ctx context.Context, t testing.TB, native *
 	return words
 }
 
+// Fails unless a get was refused for one of the causes and left no file.
 func (self *userWeb5Journey) requireRefused(t testing.TB, name string, words string, err error, causes ...string) {
 	t.Helper()
 	var exit *exec.ExitError

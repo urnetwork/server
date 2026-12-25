@@ -103,6 +103,8 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	})
 }
 
+// Ana's team, the IdP its people sign in through, the directory that says who they are, and what the case expects the
+// team's log to hold.
 type userTeam2Leaver struct {
 	world   *World
 	team    *WorldTeam
@@ -132,6 +134,7 @@ type userTeam2Answer struct {
 	ScimOn      bool   `json:"scim_on"`
 }
 
+// Reads the answer to something done in Ana's app, which has to have worked.
 func userTeam2Act(t testing.TB, what string, answer string, err error) *userTeam2Answer {
 	t.Helper()
 	decoded := &userTeam2Answer{}
@@ -141,6 +144,7 @@ func userTeam2Act(t testing.TB, what string, answer string, err error) *userTeam
 	return decoded
 }
 
+// Expects one more statement in the team's log.
 func (self *userTeam2Leaver) signed(statement string) {
 	self.statements = append(self.statements, statement)
 }
@@ -395,6 +399,8 @@ type userTeam2Ed struct {
 	flow     *userTeam4SocketFlow
 }
 
+// Puts Ed to work: in the directory's staff group, with a laptop in the team, the handbook he may read, and a socket
+// of notes that Ana has open.
 func (self *userTeam2Leaver) startEd(ctx context.Context, t testing.TB) *userTeam2Ed {
 	t.Helper()
 	member, invite := self.join(ctx, t, self.newPerson(ctx, t, "ed"))
@@ -458,6 +464,7 @@ func (self *userTeam2Leaver) startEd(ctx context.Context, t testing.TB) *userTea
 	return ed
 }
 
+// The handbook as evs gives it to Ed's laptop now, and not a copy it kept.
 func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 	var body bytes.Buffer
 	if _, err := self.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userTeam2HandbookPath, Fresh: true}, &body); err != nil {
