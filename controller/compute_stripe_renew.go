@@ -1072,13 +1072,15 @@ func computeStripeEndTakenBack(previous json.RawMessage) bool {
 // subscription renews and the tier its metadata names, which a change of tier writes with it. Events come late, in any
 // order and several at once, so what it records is the subscription read now, never the event's copy, and it reads
 // again once it has recorded: a change made since its first read may have been recorded meanwhile by its own event, and
-// must not stay overwritten with what came before it.
+// must not stay overwritten with what came before it. A cut move is put back once for each event. A mark that stands all
+// the same, as one written by hand at Stripe can, ends the event with an error, and Stripe delivers it again later.
 func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId string) error {
 	client, err := self.client()
 	if err != nil {
 		return err
 	}
 	recorded, recordedTier := sidecarmodel.ComputeTierState(0), sidecar.ComputeTier(0)
+	steppedBack := false
 	for {
 		subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
 		if computeStripeGone(err) {
@@ -1093,6 +1095,11 @@ func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId
 			return nil
 		}
 		if subscription.Metadata[computeStripeMetadataTierStep] != "" {
+			if steppedBack {
+				// asked again at once, Stripe would give the same answer until this event's time is up
+				return fmt.Errorf("compute stripe: %s is marked as between two tiers after its move was put back", subscriptionId)
+			}
+			steppedBack = true
 			networkId, err := server.ParseId(subscription.Metadata[computeStripeMetadataNetwork])
 			if err != nil {
 				return fmt.Errorf("compute stripe: the network of %s: %w", subscriptionId, err)
@@ -1123,7 +1130,8 @@ func (self *ComputeServerStripe) payerHashOf(intent *stripe.PaymentIntent) ([]by
 	return payerHash, err
 }
 
-// Refunds intent's payment of a closed account, which credits nothing (§9.5), under a key of its id.
+// Refunds intent's payment of a closed account, which credits nothing (§9.5), under a key of its id. A charge that has
+// gone back to its payer already is done with: failed, its event would come again until Stripe gives it up.
 func (self *ComputeServerStripe) refundClosed(ctx context.Context, client *stripe.Client, intentId string) error {
 	sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseClosedRefunded)
 	params := &stripe.RefundCreateParams{
@@ -1131,7 +1139,7 @@ func (self *ComputeServerStripe) refundClosed(ctx context.Context, client *strip
 		Metadata:      map[string]string{ComputeStripeMetadataRefund: "closed"},
 	}
 	params.SetIdempotencyKey("compute_refund_closed_" + intentId)
-	if _, err := client.V1Refunds.Create(ctx, params); err != nil {
+	if _, err := client.V1Refunds.Create(ctx, params); err != nil && !computeStripeGivenBack(err) {
 		return fmt.Errorf("compute stripe: the refund of %s: %w", intentId, err)
 	}
 	return nil

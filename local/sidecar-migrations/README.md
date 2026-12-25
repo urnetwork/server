@@ -24,6 +24,12 @@ It prints the versions the group now holds. From then on the group never changes
   nothing: after it, build both legs (`go build .` and
   `go build -tags sidecar_pending .`), run the server's migration tests, and move
   the group's names out of `db_migrations_sidecar_release_test.go`.
+- Each version it registers needs an artifact contract in
+  `monitor/migration_current_suffix.go`, from which the monitor tells that a live
+  schema holds the migration. Most pending steps have none, since a version is final
+  only once it is registered, so the group's Gn-out writes them.
+  `TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts` fails until
+  each one stands.
 
 The marker moves with its group, so code gated on `SidecarMgNLinked` turns on in
 release builds with no other edit.

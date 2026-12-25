@@ -203,8 +203,8 @@ func (self *scimFixture) eventActions() []string {
 
 // The revocation suite's SCIM active=false, in Okta's PATCH form, Entra's (a string value under a path) and as a
 // DELETE: each member is denied at once, its row gone and its untagged client deactivated, and its MemberRevoke queued
-// with its email and role, cryptographic only once signed; it reads active=false while its queued change lasts; and
-// each is an admin event by scim.
+// with its email and role, cryptographic only once signed; one switched off reads active=false while its queued change
+// lasts; and each is an admin event by scim.
 func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-deny")
@@ -567,6 +567,10 @@ func TestScimQueueIsBounded(t *testing.T) {
 			code, answer, header := refused()
 			if code != http.StatusTooManyRequests || header.Get("Retry-After") != "3600" || answer["status"] != "429" {
 				t.Errorf("%s past the bound: %d %v, Retry-After %q", name, code, answer, header.Get("Retry-After"))
+			}
+			// what makes room, and nothing that does not: an applied group's change stays its days
+			if detail, _ := answer["detail"].(string); !strings.Contains(detail, "leaves as they join, and each one after 7 days") || strings.Contains(detail, "apply") {
+				t.Errorf("%s past the bound says %q", name, detail)
 			}
 		}
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindUserCreate)), 1)

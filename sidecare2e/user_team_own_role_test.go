@@ -131,7 +131,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		}
 
 		// 2. Her phone's Team screen shows the same role, and puts Eli in it.
-		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0)
+		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0, false)
 		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
 		version := role.addOnPhone(ctx, t, phone, eli, run.Picks(1, 2))
 		over()
@@ -149,7 +149,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		if address := role.assign(ctx, t, "fay"); ranged.Contains(address) {
 			t.Fatalf("Fay's laptop, in no role, stands at %s in %s", address, ranged)
 		}
-		role.awaitOnPhone(ctx, t, phone, ranged, 2, 2)
+		role.awaitOnPhone(ctx, t, phone, ranged, 2, 2, false)
 
 		// 4. The role's people reach the port its rule names, and nothing beside it; Fay reaches neither.
 		for _, name := range []string{"cleo", "eli"} {
@@ -167,6 +167,10 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		if words, err = role.change(ctx, t, "set", userTeam3RoleName, "--person="+fay.Email, "--person="+team.Owner.Email); err != nil {
 			t.Fatalf("ur admin roles set: %v\n%s", err, words)
 		}
+		// no device of the team lacks moves, so ur says of none that it keeps its address (DESIGN.md 17.4's Move row)
+		if strings.Contains(words, "keeps the address it has") {
+			t.Fatalf("ur admin roles set lets no address move: %q", words)
+		}
 		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
 		left := role.addresses[role.wires["build1"]]
 		role.awaitMoved(ctx, t, ranged, "build1", "fay")
@@ -181,7 +185,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			role.requireReach(ctx, t, name, userTeam3RolePort, true)
 			role.requireReach(ctx, t, name, userTeam3PrivatePort, false)
 		}
-		role.awaitOnPhone(ctx, t, phone, ranged, 4, 4)
+		role.awaitOnPhone(ctx, t, phone, ranged, 4, 4, true)
 		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Contains(listed, "from before the role") || strings.Contains(listed, "keeps the address") {
 			t.Errorf("ur admin roles after the moves: %q", listed)
 		}
@@ -416,8 +420,8 @@ func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version ui
 }
 
 // Ana's phone lists the role in the range her terminal showed, with its people and the addresses in use, once it has read
-// the log that far.
-func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int, held int) {
+// the log that far, and with moved that the team's addresses move with their devices' roles.
+func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int, held int, moved bool) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the role on Ana's phone", func() (bool, error) {
 		shown, err := phone.app.Team().OwnRoles()
@@ -425,14 +429,16 @@ func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone
 			return false, err
 		}
 		answer := &struct {
-			Ok    bool                      `json:"ok"`
-			Roles []*sidecar.TeamRoleAnswer `json:"roles"`
+			Ok           bool                            `json:"ok"`
+			Roles        []*sidecar.TeamRoleAnswer       `json:"roles"`
+			AddressMoves *sidecar.TeamAddressMovesAnswer `json:"address_moves"`
 		}{}
 		if err := json.Unmarshal([]byte(shown), answer); err != nil {
 			return false, err
 		}
 		if !answer.Ok || len(answer.Roles) != 1 || answer.Roles[0].Name != userTeam3RoleName || answer.Roles[0].Range != ranged.String() ||
-			len(answer.Roles[0].People) != people || answer.Roles[0].HeldCount != held {
+			len(answer.Roles[0].People) != people || answer.Roles[0].HeldCount != held ||
+			moved && (answer.AddressMoves == nil || answer.AddressMoves.State != sidecar.TeamAddressMovesOn) {
 			return false, fmt.Errorf("it shows %s", shown)
 		}
 		return true, nil

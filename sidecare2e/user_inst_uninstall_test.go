@@ -252,10 +252,18 @@ func requireUserOffGone(ctx context.Context, t testing.TB, on *userOffComputer) 
 		on.Home() + "/.config/systemd/user/ur@default.socket", on.Home() + "/.config/systemd/user/default.target.wants/ur@default.service",
 		on.Home() + "/.local/state/ur/update.json", on.Home() + "/.local/state/ur/update.lock", on.Home() + "/.cache/ur/update"} {
 		if on.Exists(name) {
-			t.Errorf("%s: %s is still there", on.Name, name)
+			t.Errorf("%s: %s", on.Name, userOffStays(t, on, name))
 		}
 	}
 	on.RequireNoDaemon(ctx, t)
+}
+
+// Says that name is still on the computer, with every file and folder below it. A folder of ur's stays for a file in it
+// that uninstall.sh does not name: the release's own, where the kit's scripts are older than the tree the release is
+// packed from, or a fault of the script's.
+func userOffStays(t testing.TB, on *userOffComputer, name string) string {
+	t.Helper()
+	return fmt.Sprintf("%s is still there: %q", name, slices.Sorted(maps.Keys(userOffFiles(t, on, name, nil))))
 }
 
 // The files of a folder but those match names, for two looks at it.
@@ -663,7 +671,7 @@ func TestE2eUserInst16(t *testing.T) {
 			named := userOffRemovals(on, plan)
 			for _, name := range named {
 				if !slices.Contains([]string{on.Home() + "/.claude.json", on.Home() + "/.claude/settings.json"}, name) && on.Exists(name) {
-					tb.Errorf("%s: the plan says %s goes, and it is still there", on.Name, name)
+					tb.Errorf("%s: the plan says it goes, and %s", on.Name, userOffStays(tb, on, name))
 				}
 			}
 			for _, change := range userOffChanges(before, userOffTree(tb, on)) {
@@ -684,6 +692,8 @@ func TestE2eUserInst16(t *testing.T) {
 			on.Showed("ur install --dry-run", install, ".codex/config.toml")
 			on.Showed("uninstall.sh", screen, test.ur)
 			if tb.Failed() {
+				// what the script itself says went and stayed
+				tb.Logf("%s: the real run:\n%s", on.Name, screen)
 				tb.FailNow()
 			}
 		}

@@ -64,7 +64,9 @@ type testComputeRenewFake struct {
 	detached       []string
 	invoiceIntent  map[string]string
 	refunds        []url.Values
-	server         *httptest.Server
+	// the code each refund is refused with, "" for none
+	refundError string
+	server      *httptest.Server
 }
 
 // A subscription update as Stripe keeps it under its key, a refusal too.
@@ -276,6 +278,10 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 		values := form(r)
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
+		if fake.refundError != "" {
+			writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": fake.refundError, "message": "synthetic"}})
+			return
+		}
 		fake.refunds = append(fake.refunds, values)
 		writeJson(w, http.StatusOK, map[string]any{"id": fmt.Sprintf("re_synthetic_renew_%d", len(fake.refunds)), "object": "refund", "status": "succeeded"})
 	})

@@ -21,6 +21,9 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // NET-3's world: Dana's laptop, the one whose ports she asks for, and the phone that person answers on. In a Team that
@@ -690,6 +693,10 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal accepted a spent invite: %q", words)
 		}
 
+		if model.GetSidecarIdentity(ctx, globex.team.NetworkId, server.Id(build.Binding.SidecarId), 0) == nil {
+			t.Fatal("Globex cannot read the identity of the device it was given")
+		}
+
 		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
 		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
 		// ends with the key.
@@ -707,6 +714,12 @@ func TestE2eUserNet4(t *testing.T) {
 		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "close", shareId)
 		if err != nil || !strings.Contains(words, "revoking grant "+activated[3]) {
 			t.Fatalf("Ana ends the share: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		// From then on api binds the two networks by nothing: Globex reads no identity of Acme's devices, nor Acme of
+		// Globex's.
+		if model.GetSidecarIdentity(ctx, globex.team.NetworkId, server.Id(build.Binding.SidecarId), 0) != nil ||
+			model.GetSidecarIdentity(ctx, acme.team.NetworkId, server.Id(hals.Binding.SidecarId), 0) != nil {
+			t.Fatal("a share that ended still shows one network the other's devices")
 		}
 		words, err = net4Yes(ctx, t, hals, ends, "bridge", "close", shareId)
 		if err != nil || !strings.Contains(words, "releasing its aliases (1)") {

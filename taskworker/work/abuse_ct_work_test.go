@@ -28,6 +28,8 @@ type testAbuseCtSource struct {
 	batches   [][]*sidecar.TlsCtCertificate
 	// the reads that fail, by their index
 	failReads []int
+	// the reads that fail past their batch, which they answer beside the error
+	failPastReads []int
 	// the cursor each read asked from
 	readCursors []string
 }
@@ -52,6 +54,9 @@ func (self *testAbuseCtSource) Issuances(ctx context.Context, domain string, cur
 	}
 	if len(self.batches) <= next {
 		return nil, cursor, nil
+	}
+	if slices.Contains(self.failPastReads, read) {
+		return self.batches[next], testAbuseCtCursor(next), sidecar.ErrTlsCtSource
 	}
 	return self.batches[next], testAbuseCtCursor(next), nil
 }
@@ -159,7 +164,8 @@ func TestAbuseCtWatchReportsARefusedNameWithNoAction(t *testing.T) {
 }
 
 // A batch that fails, at the source or at intake, leaves the cursor before it, and the next run, taking the result's
-// cursors as its args, reads from there rather than from the start. A source that fails acts on nothing.
+// cursors as its args, reads from there rather than from the start. A source that fails acts on nothing, and one that
+// fails partway has what it gave screened and its cursor past that, the run ended as failed.
 func TestAbuseCtWatchResumesAfterAFailedBatch(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -192,6 +198,23 @@ func TestAbuseCtWatchResumesAfterAFailedBatch(t *testing.T) {
 		}
 		if !slices.Equal(intake.reported(), []string{"paypal.zephyr." + testAbuseScanRoot, "paypal-secure.zephyr." + testAbuseScanRoot}) {
 			t.Fatalf("reported %q", intake.reported())
+		}
+
+		// the source fails partway through its second read: what it gave is screened, nothing more is asked of it in
+		// this run, and the next goes on from there
+		source = &testAbuseCtSource{name: sidecar.TlsCtSourceCrtSh, batches: batches, failPastReads: []int{1}}
+		intake = newIntake()
+		watch = &abuseCtWatch{settings: DefaultAbuseCtWatchSettings(), deps: intake.deps(clock, source)}
+		result = watch.run(ctx, &AbuseCtWatchArgs{})
+		if !result.Failed || result.Cursors[key] != testAbuseCtCursor(1) || len(source.cursors()) != 2 {
+			t.Fatalf("a source failing partway: %+v after %d reads", result, len(source.cursors()))
+		}
+		if !slices.Equal(intake.reported(), []string{"paypal.zephyr." + testAbuseScanRoot, "paypal-secure.zephyr." + testAbuseScanRoot}) {
+			t.Fatalf("a source failing partway: reported %q", intake.reported())
+		}
+		result = watch.run(ctx, &AbuseCtWatchArgs{Cursors: result.Cursors, ListsSha256: result.ListsSha256})
+		if result.Failed || result.Cursors[key] != testAbuseCtCursor(2) || len(intake.reported()) != 2 {
+			t.Fatalf("the run after a source failed partway: %+v, reported %q", result, intake.reported())
 		}
 
 		// intake fails on the second batch's name: the cursor stays before that batch, which the next run reads again

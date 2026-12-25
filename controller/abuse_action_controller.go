@@ -488,8 +488,8 @@ type AbuseActionPassResult struct {
 // until none is left, ActionPassMaxTime has passed or ctx ends, both asked
 // before each action, so that slow effects leave the pass's other half its
 // time. An effect or mail that answers unavailable stops that step for the rest
-// of the pass, since each further try would fail the same way. A binary that does not link MG5
-// does nothing.
+// of the pass, since each further try would fail the same way. A binary that
+// does not link MG5 does nothing.
 func RetryOwedAbuseActions(ctx context.Context, now time.Time, settings *model.AbuseSettings) *AbuseActionPassResult {
 	result := &AbuseActionPassResult{}
 	if !server.SidecarMg5Linked() {

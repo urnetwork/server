@@ -9,10 +9,10 @@ package controller
 //
 //	a sale     not credited here: credited from the transaction's current state, unless it was refunded or upgraded
 //	           since; one whose period is over goes on file for support, as Pro's does
-//	a refund   of a payment that still gives something: what it gave ends; and a Team's is on file from then on, so no
-//	           report of an app that still holds the old claims credits it
+//	a refund   of a payment that still gives something: what it gave ends; and it is on file from then on, credited or
+//	           not, so no report of an app that still holds the old claims credits it
 //	a refund   the App Store took back, of a Team's payment: what it gave comes back, as the webhook's REFUND_REVERSED
-//	           gives it back. A compute tier's reversal gives nothing back there either, and Pro's stays the webhook's
+//	           gives it back. A compute tier's lot stays reversed there too, and Pro's stays the webhook's
 //
 // A Team's period is written on the run's own session. The compute ledger takes connections of its own, which the run's
 // pinned session may not, so a compute transaction is only found here and settled once the run has released its lock
@@ -258,10 +258,10 @@ func (self *paymentReconcileRun) appleHistoryTeamRefund(transactionId string, cl
 
 // ----- the compute tiers -----
 
-// Whether nothing is left to do for a compute transaction: a sale with its lot and its period's Pro, and a refund of one
-// that was never credited, or whose lot is reversed and whose Pro and tier ended. The lot, the Pro and the tier's end
-// are writes of their own, in that order, so one that stopped halfway shows its lot alone, and its notice may be the
-// lost one. Read on the run's session, from the ledger's tables in this same database.
+// Whether nothing is left to do for a compute transaction: a sale with its lot and its period's Pro, and a refund on file
+// of one that was never credited, or of one whose lot is reversed and whose Pro and tier ended. The lot, the Pro and the
+// tier's end are writes of their own, in that order, so one that stopped halfway shows its lot alone, and its notice may
+// be the lost one. Read on the run's session, from the ledger's tables in this same database.
 func (self *paymentReconcileRun) appleHistoryComputeSettled(claims map[string]any, transactionId string, refund bool) bool {
 	if !server.SidecarMgC1Linked() {
 		// this binary has no compute ledger, so another one settles it
@@ -269,7 +269,8 @@ func (self *paymentReconcileRun) appleHistoryComputeSettled(claims map[string]an
 	}
 	networkId, reversed := computeStoreLotInConn(self.connOwner, self.clientSession.Ctx, sidecarmodel.ComputeMarketAppStore, transactionId)
 	if networkId == nil {
-		return refund
+		// a report of claims from before the refund would credit it while no refund is on file
+		return refund && model.TeamStorePaymentRefundedInConn(self.connOwner, self.clientSession.Ctx, model.SubscriptionMarketApple, transactionId)
 	}
 	if refund {
 		return reversed && !self.appleHistoryComputeStands(claims, transactionId, *networkId)
@@ -277,8 +278,8 @@ func (self *paymentReconcileRun) appleHistoryComputeSettled(claims map[string]an
 	return reversed || self.appleHistoryPeriodEnded(claims) || self.appleHistoryComputeHasPro(transactionId, *networkId)
 }
 
-// Whether the Pro of a credited compute transaction's period was written, whatever ended it since, or its network is a
-// Team, which takes none.
+// Whether the Pro of a credited compute transaction's period was written, whatever ended it since, or its network takes
+// none: a Team, and one deleted since, whose delivered month would go on file as paid for nothing.
 func (self *paymentReconcileRun) appleHistoryComputeHasPro(transactionId string, networkId server.Id) (has bool) {
 	ctx := self.clientSession.Ctx
 	server.TxInConn(ctx, self.connOwner, func(tx server.PgTx) {
@@ -295,7 +296,7 @@ func (self *paymentReconcileRun) appleHistoryComputeHasPro(transactionId string,
 			}
 		})
 		if !has {
-			has = computeTierProTeamInTx(ctx, tx, networkId)
+			has = computeTierProTeamInTx(ctx, tx, networkId) || !model.NetworkExistsInTx(tx, ctx, networkId)
 		}
 	}, server.TxReadCommitted)
 	return
@@ -357,6 +358,10 @@ func (self *paymentReconcileRun) appleHistoryComputeFound(transactionId string, 
 	if self.dryRun {
 		action := self.creditAction()
 		if refund {
+			if networkId, _ := computeStoreLotInConn(self.connOwner, self.clientSession.Ctx, sidecarmodel.ComputeMarketAppStore, transactionId); networkId == nil {
+				// put on file, and nothing ends
+				return
+			}
 			action = model.PaymentReconcileActionWouldEnd
 		}
 		self.record(store, action, appleHistoryNamedNetwork(claims), transactionId, details)
