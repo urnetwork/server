@@ -225,7 +225,8 @@ func TestE2eUserNet1PairedAgain(t *testing.T) {
 		for _, reader := range readers {
 			closedCtx, cancelClosed := context.WithTimeout(ctx, defaultUserNetSettings().StepTimeout)
 			err := s5Wait(closedCtx, func() error {
-				if reader.open(closedCtx, home2ClosedDial) == nil {
+				// a try that the end of this wait cut off says nothing of the page
+				if err := reader.open(closedCtx, home2ClosedDial); err == nil || closedCtx.Err() != nil {
 					return errors.New("the page opens")
 				}
 				return nil
