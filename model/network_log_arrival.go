@@ -636,11 +636,36 @@ func (self *ConfigLogSequencer) GenesisSha256(ctx context.Context, networkId ser
 	return configLogGenesisSha256(read.SignedGenesis), nil
 }
 
-// A living device of a network as our servers know it: its current client, and the key it is bound with.
+// A living device of a network as our servers know it: its current client, the key it is bound with, and the name it has
+// in the network's list of devices.
 type NetworkLogDevice struct {
 	ClientId          server.Id
 	SidecarId         server.Id
 	IdentityPublicKey []byte
+	DeviceName        string
+	DeviceSpec        string
+}
+
+// The one of devices that holds the network's log on its own storage, as far as our servers know it: the device whose
+// move stands, else the only one beside callerClientId, which asks because it holds none. nil where several may.
+func NetworkLogHolder(devices []*NetworkLogDevice, arrival *NetworkLogArrival, callerClientId *server.Id) (holder *NetworkLogDevice) {
+	if arrival != nil && (arrival.State == NetworkLogArrivalReserved || arrival.State == NetworkLogArrivalWriting) {
+		for _, device := range devices {
+			if device.SidecarId == arrival.SidecarId {
+				return device
+			}
+		}
+	}
+	for _, device := range devices {
+		if callerClientId != nil && device.ClientId == *callerClientId {
+			continue
+		}
+		if holder != nil {
+			return nil
+		}
+		holder = device
+	}
+	return
 }
 
 // The network's devices that live, untagged and lasting, in their identities' order: those that have to stand in a log
@@ -659,7 +684,10 @@ func GetNetworkLogDevices(ctx context.Context, networkId server.Id) (devices []*
 			result, err := conn.Query(
 				ctx,
 				`
-					SELECT sidecar_identity.sidecar_id, sidecar_identity.identity_public_key, current.client_id
+					SELECT
+						sidecar_identity.sidecar_id, sidecar_identity.identity_public_key, current.client_id,
+						COALESCE((SELECT device.device_name FROM device WHERE device.device_id = network_client.device_id), ''),
+						COALESCE((SELECT device.device_spec FROM device WHERE device.device_id = network_client.device_id), '')
 				`+networkLogDeviceFrom+owner+`
 					ORDER BY sidecar_identity.create_time, sidecar_identity.sidecar_id
 				`,
@@ -668,7 +696,7 @@ func GetNetworkLogDevices(ctx context.Context, networkId server.Id) (devices []*
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					device := &NetworkLogDevice{}
-					server.Raise(result.Scan(&device.SidecarId, &device.IdentityPublicKey, &device.ClientId))
+					server.Raise(result.Scan(&device.SidecarId, &device.IdentityPublicKey, &device.ClientId, &device.DeviceName, &device.DeviceSpec))
 					devices = append(devices, device)
 				}
 			})
@@ -677,6 +705,22 @@ func GetNetworkLogDevices(ctx context.Context, networkId server.Id) (devices []*
 		return nil, errors.New("the network's devices did not read")
 	}
 	return
+}
+
+// The devices that the network's log with us names as a source of its storage: a designation that stands. The act that
+// goes on without a lost device ends its own (owner decision 1292).
+func (self *ConfigLogSequencer) HostedStorageSources(ctx context.Context, networkId server.Id) (map[server.Id]bool, error) {
+	state, err := self.Core().State(ctx, sidecar.Id(networkId))
+	if err != nil {
+		return nil, configLogCoreReadError(err)
+	}
+	sources := map[server.Id]bool{}
+	if state != nil {
+		for _, source := range state.HostedStorageSources() {
+			sources[server.Id(source.SidecarId)] = true
+		}
+	}
+	return sources, nil
 }
 
 // The current clients of the network's devices that do not stand fully admitted in state.

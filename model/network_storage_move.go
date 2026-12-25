@@ -211,17 +211,12 @@ func RemoveOldNetworkStorageMoves(ctx context.Context, minTime time.Time) (remov
 	return
 }
 
-// limits with what holds for storage that lies with us: how much of it takes no credit, and, for a network whose log a
-// device moved here, whether its files are taken and how many more fit. A network with nothing here is read from the
-// caches alone, as its limits are (R-QUOTA-5). What does not read is left out: the device asks again.
+// limits with whether files are taken and how many more fit, for a network whose log a device moved here. A network
+// whose log is not here is read from the caches alone, as its limits are (R-QUOTA-5). What does not read is left out:
+// the device asks again.
 func NetworkStorageLimits(ctx context.Context, networkId server.Id, limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
 	hosting := networkStorageHostingOf(ctx, networkId)
 	if limits == nil || hosting == nil || !hosting.logStays {
-		return limits
-	}
-	credit, err := ReadNetworkStorageCredit(ctx, networkId, 0, 0)
-	if err != nil {
-		glog.Warningf("[quota]%s: the storage's credit did not read: %v\n", networkId, err)
 		return limits
 	}
 	arrival, err := GetNetworkLogArrival(ctx, networkId)
@@ -229,12 +224,17 @@ func NetworkStorageLimits(ctx context.Context, networkId server.Id, limits *side
 		glog.Warningf("[quota]%s: the move did not read: %v\n", networkId, err)
 		return limits
 	}
-	stored := *limits
-	stored.StorageIncluded = credit.IncludedByteCount
-	if arrival != nil && arrival.State == NetworkLogArrivalAdopted {
-		stored.Move = credit.Move()
+	if arrival == nil || arrival.State != NetworkLogArrivalAdopted {
+		return limits
 	}
-	return &stored
+	credit, err := ReadNetworkStorageCredit(ctx, networkId, 0, 0)
+	if err != nil {
+		glog.Warningf("[quota]%s: the storage's credit did not read: %v\n", networkId, err)
+		return limits
+	}
+	moved := *limits
+	moved.Move = credit.Move()
+	return &moved
 }
 
 // Whether files are taken now, as the limits and the move's own route tell it: a plan first, then the credit for what

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/urnetwork/glog"
 
@@ -318,7 +319,7 @@ const (
 type NetworkStorageMoveResult struct {
 	Moves []*NetworkStorageMoveDevice `json:"moves"`
 	Log   string                      `json:"log"`
-	// the device that holds the log, once it reserved its move and told of it
+	// the device that holds the log, where our servers know which; absent with several that may (model.NetworkLogHolder)
 	LogClientId   *server.Id `json:"log_client_id,omitempty"`
 	LogDeviceName string     `json:"log_device_name,omitempty"`
 	LogPhone      bool       `json:"log_phone,omitempty"`
@@ -365,10 +366,6 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 	if err != nil {
 		return nil, networkLogMoveUnavailable(err)
 	}
-	arrival, err := model.GetNetworkLogArrival(ctx, networkId)
-	if err != nil {
-		return nil, networkLogMoveUnavailable(err)
-	}
 	result := &NetworkStorageMoveResult{
 		Moves:             []*NetworkStorageMoveDevice{},
 		Log:               NetworkStorageMoveLogHosted,
@@ -377,8 +374,19 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 		IncludedByteCount: credit.IncludedByteCount,
 		MonthNanoUsdPerGb: coremodel.DefaultComputeLedgerSettings().StorageGbMonthNanoUsd,
 	}
+	devices, err := model.GetNetworkLogDevices(ctx, networkId)
+	if err != nil {
+		return nil, networkLogMoveUnavailable(err)
+	}
 	if local {
 		result.Log = NetworkStorageMoveLogDevices
+		arrival, err := model.GetNetworkLogArrival(ctx, networkId)
+		if err != nil {
+			return nil, networkLogMoveUnavailable(err)
+		}
+		if holder := model.NetworkLogHolder(devices, arrival, clientSession.ByJwt.ClientId); holder != nil {
+			result.LogClientId, result.LogDeviceName, result.LogPhone = &holder.ClientId, holder.DeviceName, networkStorageMovePhone(holder.DeviceSpec)
+		}
 	}
 	switch credit.Move().Wait {
 	case sidecar.QuotaStorageMoveWaitPayment:
@@ -387,17 +395,32 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 		result.Files = NetworkStorageMoveFilesCredit
 	}
 	lostTime := server.NowUtc().Add(-model.DefaultNetworkStorageMoveSettings().LostAfter)
+	var sources map[server.Id]bool
 	for _, move := range moves {
-		platform := platformFromDeviceSpec(move.DeviceSpec)
-		phone := platform == "android" || platform == "ios"
-		if local && arrival != nil && arrival.SidecarId == move.SidecarId {
-			result.LogClientId, result.LogDeviceName, result.LogPhone = &move.ClientId, move.DeviceName, phone
+		// a removed device tells nothing more. What it had not moved is lost, and the page asks whether to go on without
+		// it for as long as the log names it as a source: with no log here, or once the person went on, it asks no more
+		lost := false
+		if move.State != model.NetworkStorageMoveStateDone {
+			gone := !slices.ContainsFunc(devices, func(device *model.NetworkLogDevice) bool { return device.SidecarId == move.SidecarId })
+			if gone && !local && sources == nil {
+				sequencer, err := model.CurrentConfigLogSequencer()
+				if err != nil {
+					return nil, networkLogMoveUnavailable(err)
+				}
+				if sources, err = sequencer.HostedStorageSources(ctx, networkId); err != nil {
+					return nil, networkLogMoveUnavailable(err)
+				}
+			}
+			if gone && !sources[move.SidecarId] {
+				continue
+			}
+			lost = gone || move.HeardTime.Before(lostTime)
 		}
 		result.Moves = append(result.Moves, &NetworkStorageMoveDevice{
 			MigrationId:    move.MoveId,
 			ClientId:       move.ClientId,
 			DeviceName:     move.DeviceName,
-			Phone:          phone,
+			Phone:          networkStorageMovePhone(move.DeviceSpec),
 			State:          move.State,
 			WaitsFor:       move.WaitsFor,
 			RepoCount:      move.RepoCount,
@@ -405,8 +428,14 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 			ByteCount:      move.ByteCount,
 			MovedByteCount: move.MovedByteCount,
 			HeardAt:        move.HeardTime.UnixMilli(),
-			Lost:           move.State != model.NetworkStorageMoveStateDone && move.HeardTime.Before(lostTime),
+			Lost:           lost,
 		})
 	}
 	return result, nil
+}
+
+// Whether deviceSpec is a phone's or a tablet's.
+func networkStorageMovePhone(deviceSpec string) bool {
+	platform := platformFromDeviceSpec(deviceSpec)
+	return platform == "android" || platform == "ios"
 }

@@ -616,11 +616,26 @@ func TestTeamNotSoldWhileTheDevicesHoldTheLog(t *testing.T) {
 		if err != nil || billing.Offer != nil || billing.NotForSale != model.NetworkPlanSaleRefusalOwnStorage {
 			t.Fatalf("what is for sale: %+v %v", billing, err)
 		}
+
+		// while a device can move the log here the plan is offered, and the page is told that the move comes first. Its
+		// checkout is still refused until the log is here
+		restoreLocal := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})
+		restoreMove := server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")
+		billing, err = GetNetworkTeamBilling(clientSession)
+		if err != nil || billing.Offer == nil || !billing.Move || billing.NotForSale != model.NetworkPlanSaleRefusalOwnStorage {
+			t.Errorf("what is for sale with a move ahead: %+v %v", billing, err)
+		}
+		if result, err = TeamCheckout(&TeamCheckoutArgs{}, clientSession); err != nil || result.Error == nil || result.Error.Code != TeamCheckoutErrorCodeOwnStorage {
+			t.Errorf("the checkout before the move: %+v %v", result, err)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
+		restoreMove()
+		restoreLocal()
 		if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
 			t.Fatal(err)
 		}
 		billing, err = GetNetworkTeamBilling(clientSession)
-		if err != nil || billing.Offer == nil || billing.NotForSale != "" {
+		if err != nil || billing.Offer == nil || billing.NotForSale != "" || billing.Move {
 			t.Fatalf("what is for sale with the log here: %+v %v", billing, err)
 		}
 		if result, err = TeamCheckout(&TeamCheckoutArgs{}, clientSession); err != nil || result.Error != nil {
