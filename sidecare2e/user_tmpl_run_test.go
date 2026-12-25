@@ -109,6 +109,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// evs has her yes, and her phone never heard so: the install is approved once
+		approved := qualification.disturb(t, world.World, tmplLostPush(world.phone.app.Core(), 1))
 		if err := world.decideOnPhone(ctx, approvalId, sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem) error {
 			if !strings.Contains(item.Text, repository) || !strings.Contains(item.Text, "Guardrails") {
 				return fmt.Errorf("the phone's card says %s", item.Text)
@@ -117,6 +119,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("approve the install: %v", err)
 		}
+		approved()
 		_, line, found := strings.Cut(install(), "\nProgram ")
 		text, branch, _ := strings.Cut(line, ", branch ")
 		program, err := sidecar.ParseId(text)
@@ -144,7 +147,6 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if devices := host.runDevices(); len(devices) != 0 {
 			t.Fatalf("the install opened %d runs", len(devices))
 		}
-		qualification.checkpoint(t, world.World)
 
 		// what starts nothing
 		asks := func(reply string, more ...string) *userFlTerminal {
@@ -171,8 +173,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 			t.Fatalf("what starts nothing opened %d runs", len(devices))
 		}
 
-		qualification.checkpoint(t, world.World)
-		// her yes
+		// her yes. build1 claims the run and hears no answer from evs, and starts it once
+		claimed := qualification.disturb(t, world.World, tmplLostPush(guest, 1))
 		started := asks("y")
 		if started.err != nil || !strings.Contains(started.output, "Started template Guardrails on enclave "+name+", run ") {
 			t.Fatalf("Dana's Run: %v\n%s", started.err, started.output)
@@ -182,6 +184,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 			ended, _ := host.ran(repository, "golangci-lint")
 			return len(ended) != 0, step.Err()
 		})
+		claimed()
 		ended, versions := host.ran(repository, "golangci-lint")
 		if len(ended) != 1 || len(versions) != 1 || ended[0].RunnerId != guest.Identity().SidecarId || !strings.Contains(started.output, ", run "+ended[0].RunId.String()+".") {
 			t.Fatalf("%s ran %+v with %d checks, and the terminal said\n%s", name, ended, len(versions), started.output)

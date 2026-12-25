@@ -92,10 +92,12 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		program := dana.version(ctx, t, installed.Program).Program
 		instructions := program.Agents[0].Spec.Instructions
 		tmpl18Export(t, dana, program, sidecar.ProgramTemplateReleaseForTest())
-		qualification.checkpoint(t, world)
 
 		// Dana's link: its page says what the program is, to anyone, and its file is Sam's once he signed in
+		// evs has her yes to the share, and her phone never heard so: it is one link
+		shared := qualification.disturb(t, world, tmplLostPush(shares.desk.app.Core(), 1))
 		review := tmpl18Share(ctx, t, dana, shares, program)
+		shared()
 		shares.serve(ctx, t, world, shares.desktops[0])
 		response, page := shares.browser(t, world, "").get(ctx, t, shares.page)
 		if response.StatusCode != http.StatusOK || !strings.Contains(string(page), program.Name) || !strings.Contains(string(page), program.Description) ||
@@ -126,16 +128,20 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		if row := dana.page(t, program.Id).Program; row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
 		}
-		qualification.checkpoint(t, world)
 
-		filed := tmpl18Console(ctx, t, dana, "1f0c")
+		// evs refuses what the console filed at first
+		filed := tmpl18Console(ctx, t, dana, "1f0c", func() func() {
+			return qualification.disturb(t, world, tmplRefusedPush(dana.laptop.core, 1))
+		})
+		// evs has her no, and her phone never heard so
+		denied := qualification.disturb(t, world, tmplLostPush(shares.desk.app.Core(), 1))
 		shown := shares.desk.decide(ctx, t, filed, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionDeny)
 		if !strings.Contains(shown.Text, "acme/web") {
 			t.Fatalf("the phone's card of the console's request:\n%s", shown.Text)
 		}
+		denied()
 		dana.shows(tmplPhone, "the card of the console's request", shown.Text, "acme/web")
 		dana.deliversNever("acme/web", "Install Guardrails 1.0")
-		qualification.checkpoint(t, world)
 		tmpl18Agent(ctx, t, dana)
 
 		const words = "Sam's words"
@@ -363,7 +369,7 @@ func tmpl18Marked(name string) string { return "› " + name + " 1.0" }
 
 // Dana's console: the gallery over her prompt, where each key does one thing. Esc leaves with nothing filed, and y at
 // the one question files the approval it answers.
-func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base string) sidecar.Id {
+func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base string, yes func() (over func())) sidecar.Id {
 	t.Helper()
 	agent := dana.laptop.open(t, "floor", tmplModel)
 	terminal := openTmplTerminal(ctx, t, dana.laptop.terminal.command(ctx, dana.laptop.terminal.executable, "harness", "--agent="+agent.Name()))
@@ -410,6 +416,7 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base stri
 		t.Fatalf("Esc left %d approvals", len(pending))
 	}
 	gallery()
+	asked := yes()
 	terminal.keys(t, "y")
 	filed := tmpl18Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval "))
 	if filed == nil {
@@ -430,6 +437,7 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base stri
 	if pending := dana.pending(ctx, t); len(pending) != before+1 || !slices.Contains(pending, approvalId) || len(dana.host.delivered("acme/web")) != 0 {
 		t.Fatalf("the console's y left the approvals %v", pending)
 	}
+	asked()
 	return approvalId
 }
 

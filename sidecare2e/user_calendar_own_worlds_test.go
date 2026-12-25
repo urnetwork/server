@@ -112,6 +112,8 @@ func TestE2eUserTool3CalendarAccessAndUndo(t *testing.T) {
 			}
 			action.Summary = "Change my calendar"
 			client := provider.HttpClient()
+			// the effect keys of the removals already sent
+			sent := map[string]bool{}
 			openApproved := func(ctx context.Context, actionBytes []byte) (*protocol.CalendarEventAction, *sidecar.CalendarLinkOpened, error) {
 				approved, err := userCalendarApprovedEvent(ctx, canonical, actionBytes)
 				if err != nil {
@@ -128,13 +130,17 @@ func TestE2eUserTool3CalendarAccessAndUndo(t *testing.T) {
 				}
 				return approved, opened, nil
 			}
-			action.Effect = userCalendarEffect(func(ctx context.Context, _ []byte) ([]byte, error) {
+			action.Effect = userCalendarEffect(func(ctx context.Context, effectKey []byte) ([]byte, error) {
 				approved, opened, err := openApproved(ctx, canonical.Bytes)
 				if err != nil {
 					return nil, err
 				}
 				defer opened.Clear()
 				if approved.GetOperation() == userCalendarRemoveOperation {
+					if sent[string(effectKey)] {
+						return nil, errors.New("the removal was sent and not answered, and an absent event does not say who removed it")
+					}
+					sent[string(effectKey)] = true
 					return userCalendarUndo(ctx, client, opened, approved)
 				}
 				event, err := userCalendarEventOf(approved)
@@ -171,10 +177,43 @@ func TestE2eUserTool3CalendarAccessAndUndo(t *testing.T) {
 					t.Fatal("a write reached CalDAV before Sam approved")
 				}
 			})
-			if err := running.Authorize(ctx, action, nil); err != nil || action.Outcome == nil {
-				t.Fatalf("spend the approved calendar action: %v", err)
+			// Her second call for the same act stands on the first: nothing is written once more.
+			var first *sidecar.SidecarOutcome
+			for range 2 {
+				if err := running.Authorize(ctx, action, nil); err != nil || action.Outcome == nil {
+					t.Fatalf("spend the approved calendar action: %v", err)
+				}
+				if first == nil {
+					first = action.Outcome
+				} else if action.Outcome.State != first.State || !bytes.Equal(action.Outcome.EffectRef, first.EffectRef) {
+					t.Fatalf("the act came to %+v, and to %+v when asked for again", first, action.Outcome)
+				}
 			}
-			return action.Outcome
+			return first
+		}
+		// The next point of the case, where a chaos run loses the provider's answer to a write of method it has made.
+		losesWrite := func(provider *computetest.FakeCalendarServer, method string) (over func()) {
+			if !qualification.falls() {
+				return func() {}
+			}
+			stop := provider.StopAfterApplying(&computetest.FakeCalendarStopMatch{Method: method})
+			lost := make(chan bool, 1)
+			go func() {
+				select {
+				case <-stop.Reached():
+					stop.Drop()
+					lost <- true
+				case <-ctx.Done():
+					lost <- false
+				}
+			}()
+			return func() {
+				t.Helper()
+				if !<-lost {
+					t.Fatalf("no %s reached the calendar", method)
+				}
+				qualification.faults++
+			}
 		}
 		assertRefused := func(provider *computetest.FakeCalendarServer, outcome *sidecar.SidecarOutcome, statusCode int) {
 			t.Helper()
@@ -200,7 +239,6 @@ func TestE2eUserTool3CalendarAccessAndUndo(t *testing.T) {
 			t.Fatal("the read-only collection did not refuse the approved create")
 		}
 
-		qualification.checkpoint(t, world)
 		// The same CalDAV authority now serves with a replacement app password.
 		rotated := providerWithPassword(userCalendarNewPassword)
 		assertRefused(rotated, spend(rotated, personalLink, addition), http.StatusUnauthorized)
@@ -214,19 +252,29 @@ func TestE2eUserTool3CalendarAccessAndUndo(t *testing.T) {
 			updatedLink.Version <= personalLink.Version || !bytes.Equal(newTarget, oldTarget) {
 			t.Fatalf("password replacement did not preserve the link and its calendar target: %v", err)
 		}
-		added := spend(rotated, updatedLink, addition)
+		added := func() *sidecar.SidecarOutcome {
+			over := losesWrite(rotated, http.MethodPut)
+			defer over()
+			return spend(rotated, updatedLink, addition)
+		}()
 		if added.State != sidecar.ApprovalOutcomeDone || len(added.EffectRef) == 0 {
 			t.Fatalf("the new password did not allow the freshly approved write: %+v", added)
 		}
-		qualification.checkpoint(t, world)
 		revision := string(added.EffectRef)
 		undo := &protocol.CalendarEventAction{
 			Operation: userCalendarRemoveOperation, Uid: addition.GetUid(), Title: addition.GetTitle(),
 			Start: addition.GetStart(), End: addition.GetEnd(), Zone: addition.GetZone(), Expected: revision,
 		}
+		// An Undo whose answer is lost did its work, and nothing proves it: it stays uncertain and is not sent again.
+		unheard, undoneState := qualification.faults, sidecar.ApprovalOutcomeDone
+		over := losesWrite(rotated, http.MethodDelete)
 		undone := spend(rotated, updatedLink, undo)
-		if undone.State != sidecar.ApprovalOutcomeDone {
-			t.Fatalf("the approved Undo did not settle: %+v", undone)
+		over()
+		if qualification.faults != unheard {
+			undoneState = sidecar.ApprovalOutcomeUncertain
+		}
+		if undone.State != undoneState {
+			t.Fatalf("the approved Undo ended %+v, want %s", undone, undoneState)
 		}
 		writes := rotated.Writes()
 		objects, err := rotated.CaldavObjects(account, personal)
@@ -391,7 +439,6 @@ func TestE2eUserTool3GoogleRevision(t *testing.T) {
 		if err != nil || observed.Summary != originalTitle || observed.Etag == "" || !slices.Equal(observed.Recurrence, []string{recurrence}) {
 			t.Fatalf("read the original recurring event: %v", err)
 		}
-		qualification.checkpoint(t, world)
 		canonical := userCalendarWriteActionFor(t, requester, link, apiBase.Hostname(), connectionAccount, []*protocol.CalendarEventAction{
 			{
 				Operation: userCalendarChangeOperation, Uid: eventId, Title: "Sam's revised rehearsal", Expected: observed.Etag,
@@ -436,21 +483,40 @@ func TestE2eUserTool3GoogleRevision(t *testing.T) {
 			})
 		defer removeLookup()
 		var changedEtag string
+		// evs keeps the yes from Sam's phone, whose answer is lost, so the phone sends it again: it is one yes for one edit
+		agreed := qualification.disturb(t, world, userLostPushOf(network.Clients[1].Sidecar().Identity().ClientId, sidecar.Id{}, nil))
 		approvals.approve(ctx, t, action, 0, func(*sidecar.StoredApprovalRequest) {
 			if len(provider.Writes()) != 0 {
 				t.Fatal("the Google update reached the provider before Sam approved")
 			}
 			changedEtag = fixtureEvent(outsideTitle)
 		})
+		agreed()
+		edits := 1
+		if qualification.falls() {
+			// Or Google's refusal is lost, and nothing says whether the edit was made. It is sent again as it was, on the event
+			// it was approved for, and is refused as before.
+			edits = 2
+			lost := &userLostCalendarReply{next: client.Transport, method: http.MethodPatch}
+			heard := client
+			client = &http.Client{Transport: lost, Timeout: heard.Timeout}
+			if err := requester.Sidecar().Authorize(ctx, action, nil); err != nil || action.Outcome == nil ||
+				action.Outcome.State != sidecar.ApprovalOutcomeUncertain || lost.status != http.StatusPreconditionFailed {
+				t.Fatalf("an edit whose answer was lost, Google's %d, came to %+v, %v", lost.status, action.Outcome, err)
+			}
+			client = heard
+			qualification.faults++
+		}
 		if err := requester.Sidecar().Authorize(ctx, action, nil); err != nil || action.Outcome == nil {
 			t.Fatalf("spend the approved Google calendar edit: %v", err)
 		}
-		qualification.checkpoint(t, world)
 		var refusal *userCalendarWriteError
 		writes := provider.Writes()
 		if action.Outcome.State != sidecar.ApprovalOutcomeNotDone || !errors.As(action.Outcome.Err, &refusal) ||
-			refusal.statusCode != http.StatusPreconditionFailed || len(writes) != 1 || writes[0].Applied ||
-			writes[0].IfMatch != observed.Etag || writes[0].RevisionBefore != changedEtag {
+			refusal.statusCode != http.StatusPreconditionFailed || len(writes) != edits ||
+			slices.ContainsFunc(writes, func(write *computetest.FakeCalendarWrite) bool {
+				return write.Applied || write.IfMatch != observed.Etag || write.RevisionBefore != changedEtag
+			}) {
 			t.Fatalf("the stale ETag did not settle as a refused Google update: %+v", action.Outcome)
 		}
 		current, err := request(ctx, http.MethodGet, eventId, "", nil)

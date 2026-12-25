@@ -1070,8 +1070,8 @@ func (r *sourceRunner) pg(ctx context.Context, sql string) ([]pgRow, error) {
 		// PostgreSQL takes over 11 GB to plan the whole census and answers no
 		// cancel, timeout or barrier until it is done (MIGRATION-CENSUS.txt).
 		if _, inParts := r.source.(migrationCensusSource); !inParts {
-			return nil, fmt.Errorf("migration census not checked: source %T would send its %d bytes as one statement, over the bound of %d",
-				r.source, len(sql), observation.settings.MaximumStatementBytes)
+			return nil, &migrationCensusBoundError{bound: "undivided-statement", over: fmt.Sprintf("source %T would send its %d bytes as one statement, over the bound of %d",
+				r.source, len(sql), observation.settings.MaximumStatementBytes)}
 		}
 	}
 	rows, err := r.source.PostgreSQL(ctx, sql)

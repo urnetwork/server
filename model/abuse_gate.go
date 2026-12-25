@@ -25,6 +25,10 @@ package model
 // followed the lift, so it answers ok false until it reloads. The cache holds at most MaxNetworkCount networks: past
 // it, entries nobody has read within MaxAge go first, then any.
 //
+// A request that is on no inline path may wait for its network instead of being refused for a moment that says nothing
+// of it: AwaitStanding, which the compute broker's admissions call (DESIGN-COMPUTE 17.2). Without it the first call a
+// person makes after a deploy, or after MaxAge without one, was refused.
+//
 // Inline packet and frame paths read only this memory (I-12). A paid balance's window ends with no writer, so
 // network_verified's staleness is bounded by RefreshAfter and MaxAge, never by a writer's invalidation alone.
 //
@@ -99,6 +103,8 @@ type AbuseHardDenySnapshot struct {
 	failures *abuseGateReport
 
 	set atomic.Pointer[abuseHardDenySet]
+	// notified after each load, for NetworkAbuseGate.AwaitStanding
+	loads *connect.Monitor
 }
 
 // The snapshot on Postgres, loading at once and then every Interval until ctx ends or Close. settings may be nil for
@@ -142,6 +148,7 @@ func newAbuseHardDenySnapshot(
 		now:      now,
 		settings: settings,
 		failures: newAbuseGateReport(settings.ReportInterval),
+		loads:    connect.NewMonitor(),
 	}
 	go self.run()
 	return self
@@ -223,6 +230,7 @@ func (self *AbuseHardDenySnapshot) load() {
 			glog.Infof("[abuse]the hard deny's load failed and its last set keeps serving: %v; %d more since the last report\n", err, suppressedCount)
 		}
 	}
+	self.loads.NotifyAll()
 	if onLoad := self.settings.OnLoad; onLoad != nil {
 		onLoad(count, err)
 	}
@@ -379,6 +387,8 @@ type NetworkAbuseGate struct {
 	loadAsked        chan struct{}
 	// networks loaded since the gate began
 	loadCount atomic.Uint64
+	// notified after each load, once its networks may be asked for again
+	loads *connect.Monitor
 }
 
 // The gate on Postgres over hardDeny, a snapshot of its own when nil, its loader running until ctx ends or Close.
@@ -432,6 +442,7 @@ func newAbuseGate(
 		networkIdEntries: map[server.Id]*abuseGateEntry{},
 		askedNetworkIds:  map[server.Id]bool{},
 		loadAsked:        make(chan struct{}, 1),
+		loads:            connect.NewMonitor(),
 	}
 	go self.run()
 	return self
@@ -470,6 +481,37 @@ func (self *NetworkAbuseGate) Standing(networkId connect.Id) (sidecar.AbuseStand
 		return entry.heldStanding, true
 	}
 	return entry.standing(now), true
+}
+
+// Standing, waiting for a network that is not loaded until the loader has read it or ctx ends. ok false is then a
+// network that does not exist, or one that could not be read in that time. For a request that is itself off every
+// inline path, as an admission of the compute broker is: a gate on a packet or frame path calls Standing alone.
+func (self *NetworkAbuseGate) AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool) {
+	startTime := self.now()
+	for {
+		// both taken before the read, so a load that ends after it is not missed
+		setLoaded, loaded := self.hardDeny.loads.NotifyChannel(), self.loads.NotifyChannel()
+		standing, ok := self.Standing(networkId)
+		if ok || self.absentSince(server.Id(networkId), startTime) {
+			return standing, ok
+		}
+		select {
+		case <-setLoaded:
+		case <-loaded:
+		case <-self.ctx.Done():
+			return "", false
+		case <-ctx.Done():
+			return "", false
+		}
+	}
+}
+
+// Whether the network was read as none that exists at startTime or later, or so shortly before that no read is due.
+func (self *NetworkAbuseGate) absentSince(networkId server.Id, startTime time.Time) bool {
+	self.stateLock.RLock()
+	defer self.stateLock.RUnlock()
+	entry := self.networkIdEntries[networkId]
+	return entry != nil && !entry.found && startTime.Before(entry.loadTime.Add(max(self.settings.AbsentRefreshAfter, 1)))
 }
 
 // See sidecar.AbuseGate and the file header. No I/O and no allocation.
@@ -559,6 +601,7 @@ func (self *NetworkAbuseGate) run() {
 					delete(self.askedNetworkIds, networkId)
 				}
 			}()
+			self.loads.NotifyAll()
 			if onLoad := self.settings.OnLoad; onLoad != nil {
 				onLoad(networkIds, err)
 			}

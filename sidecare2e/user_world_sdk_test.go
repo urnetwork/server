@@ -71,11 +71,11 @@ func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSp
 	return signInUserSdkDeviceWith(ctx, t, space, root, sdk.DefaultDeviceLocalSettings())
 }
 
-// signInUserSdkDevice with a phone's own device settings.
-func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, deviceSettings *sdk.DeviceLocalSettings) *sdk.DeviceLocal {
-	t.Helper()
-	phoneApi := space.GetApi()
-	signedIn := phoneApi.GetByJwt() != ""
+// Signs an app in to root's account as a person does, and answers the parent client that api registered for it. space's
+// api is left with the token it had.
+func signUserSdkClientIn(ctx context.Context, space *sdk.NetworkSpace, root, description, spec string) (*sdk.AuthNetworkClientResult, error) {
+	api := space.GetApi()
+	signedIn := api.GetByJwt() != ""
 	if signedIn {
 		// The space already serves a device. Its api refreshes a token put back after another's at once, and a refresh
 		// that lands while the next device opens ends that open. So the person signs in through an app of their own.
@@ -83,16 +83,20 @@ func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.Netwo
 		strategy.EnableResilient = false
 		own := sdk.NewNetworkSpaceWithUrls(ctx, space.GetApiUrl(), space.GetPlatformUrl(), strategy)
 		defer own.Close()
-		phoneApi = own.GetApi()
+		api = own.GetApi()
 	}
-	phoneApi.SetByJwt(root)
-	parent, err := phoneApi.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{
-		DeviceDescription: "Dana's phone",
-		DeviceSpec:        "synthetic phone",
-	})
+	api.SetByJwt(root)
+	parent, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: description, DeviceSpec: spec})
 	if !signedIn {
-		phoneApi.SetByJwt("")
+		api.SetByJwt("")
 	}
+	return parent, err
+}
+
+// signInUserSdkDevice with a phone's own device settings.
+func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, deviceSettings *sdk.DeviceLocalSettings) *sdk.DeviceLocal {
+	t.Helper()
+	parent, err := signUserSdkClientIn(ctx, space, root, "Dana's phone", "synthetic phone")
 	if err != nil || parent == nil || parent.Error != nil || parent.ByClientJwt == "" {
 		t.Fatalf("the SDK could not register the phone's parent client: %v", err)
 	}
