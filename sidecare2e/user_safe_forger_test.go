@@ -64,6 +64,7 @@ type safeForgerSettings struct {
 	StandInBudgetByteCount int64
 }
 
+// The values the cases run with.
 func defaultSafeForgerSettings() *safeForgerSettings {
 	return &safeForgerSettings{
 		AttemptTimeout:         20 * time.Second,
@@ -942,6 +943,7 @@ type safeForgerStandIn struct {
 	settings    *safeForgerSettings
 }
 
+// Ends the session and its transport.
 func (self *safeForgerStandIn) close() {
 	if self.subprotocol != nil {
 		self.subprotocol.Close()
@@ -1369,10 +1371,12 @@ type safeForgerSecrets struct {
 	values    map[string][]byte
 }
 
+// A store of secrets in memory.
 func newSafeForgerSecrets() *safeForgerSecrets {
 	return &safeForgerSecrets{values: map[string][]byte{}}
 }
 
+// The value kept under name, or ErrSidecarStoreAbsent.
 func (self *safeForgerSecrets) Get(name string) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1383,6 +1387,7 @@ func (self *safeForgerSecrets) Get(name string) ([]byte, error) {
 	return bytes.Clone(value), nil
 }
 
+// Keeps the value in memory.
 func (self *safeForgerSecrets) Put(name string, value []byte) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1390,6 +1395,7 @@ func (self *safeForgerSecrets) Put(name string, value []byte) error {
 	return nil
 }
 
+// A name that is absent is no error.
 func (self *safeForgerSecrets) Delete(name string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1397,6 +1403,7 @@ func (self *safeForgerSecrets) Delete(name string) error {
 	return nil
 }
 
+// The names that begin with prefix, in order.
 func (self *safeForgerSecrets) List(prefix string) ([]string, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

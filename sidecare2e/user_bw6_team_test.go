@@ -53,6 +53,7 @@ type bw6Team struct {
 	indexers    []*bw6Indexer
 }
 
+// What the case's Team starts with.
 type bw6TeamSettings struct {
 	// The Team's grants beside its tags.
 	Grants []string

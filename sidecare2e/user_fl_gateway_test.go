@@ -93,6 +93,7 @@ type userFlMail struct {
 	trust mcp.McpTrust
 }
 
+// A message in the mailbox, with the call that reads it.
 func newUserFlMail(t testing.TB, repoId sidecar.Id, entry *protocol.IndexEntry, trust mcp.McpTrust) *userFlMail {
 	t.Helper()
 	messageId, err := sidecar.IdFromBytes(entry.GetId())

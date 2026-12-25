@@ -91,6 +91,7 @@ type tierCloseChildReporter struct {
 	*testing.T
 }
 
+// Prints the case's receipt for the parent process to read as well.
 func (self *tierCloseChildReporter) Logf(format string, args ...any) {
 	self.T.Helper()
 	self.T.Logf(format, args...)

@@ -66,6 +66,7 @@ type userRecDeskSettings struct {
 	Close func(caseId string) *caseCloseSettings
 }
 
+// What a case runs with unless it says otherwise.
 func DefaultUserRecDeskSettings() *userRecDeskSettings {
 	return &userRecDeskSettings{Timeout: 5 * time.Minute}
 }

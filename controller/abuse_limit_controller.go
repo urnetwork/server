@@ -14,6 +14,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/urnetwork/server"
@@ -74,17 +75,29 @@ func LiftNetworkLimit(
 	})
 }
 
-// The effect of a limit_tighten action: its row. Idempotent, as every effect is.
+// The effect of a limit_tighten action: its row. Idempotent, as every effect is. A network has one row a key, which is
+// the newest standing tightening's: one whose effect was owed until a newer one came writes the newer one's, so the
+// pass never puts an older limit over it. Where the newer one's own effect has run, the row is its, or what support made
+// of it since, and stays.
 func applyAbuseLimitTightenEffect(ctx context.Context, action *model.AbuseAction) error {
 	if action.NetworkId == nil {
 		return fmt.Errorf("%w: a tightening with no network", ErrAbuseEffectTarget)
 	}
-	return model.SetAbuseLimitRow(ctx, *action.NetworkId, action.CaseId, action.Target)
+	limitKey, _, err := model.ParseAbuseLimitTightenTarget(action.Target)
+	if err != nil {
+		return err
+	}
+	newest := func() *model.AbuseAction {
+		return newestStandingAbuseLimitTighten(ctx, *action.NetworkId, limitKey, server.Id{})
+	}
+	if standing := newest(); standing != nil && standing.ActionId != action.ActionId && standing.AppliedTime != nil {
+		return nil
+	}
+	return settleAbuseLimitTighten(ctx, *action.NetworkId, nil, newest)
 }
 
-// The effect of a tightening's lift: its row goes, while it still cites the case. A network has one row a key, so a
-// later tightening of the same key wrote over an earlier one's: where another still stands, its value takes the row
-// back rather than the tier's.
+// The effect of a tightening's lift: its row goes, while it still cites the case. A later tightening of the same key
+// wrote over an earlier one's: where another still stands, its value takes the row back rather than the tier's.
 func liftAbuseLimitTightenEffect(ctx context.Context, lifted *model.AbuseAction) error {
 	if lifted.NetworkId == nil {
 		return fmt.Errorf("%w: a tightening with no network", ErrAbuseEffectTarget)
@@ -93,30 +106,60 @@ func liftAbuseLimitTightenEffect(ctx context.Context, lifted *model.AbuseAction)
 	if err != nil {
 		return err
 	}
-	var standing *model.AbuseAction
-	for _, other := range model.GetNetworkStandingAbuseActions(ctx, *lifted.NetworkId, server.NowUtc()) {
-		if other.ActionId == lifted.ActionId || other.Kind != model.AbuseActionKindLimitTighten {
-			continue
-		}
-		if otherKey, _, err := model.ParseAbuseLimitTightenTarget(other.Target); err == nil && otherKey == limitKey {
-			// oldest first, so the newest is the last
-			standing = other
-		}
+	rows, err := model.GetNetworkSidecarLimitRows(ctx, *lifted.NetworkId)
+	if err != nil {
+		return err
 	}
-	if standing != nil {
-		rows, err := model.GetNetworkSidecarLimitRows(ctx, *lifted.NetworkId)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if row.LimitKey == limitKey && row.Reason == model.AbuseLimitReason(lifted.CaseId) {
-				return model.SetAbuseLimitRow(ctx, *standing.NetworkId, standing.CaseId, standing.Target)
-			}
-		}
+	if !slices.ContainsFunc(rows, func(row *model.NetworkSidecarLimitRow) bool {
+		return row.LimitKey == limitKey && row.Reason == model.AbuseLimitReason(lifted.CaseId)
+	}) {
+		// another case's tightening or support wrote over it
 		return nil
 	}
-	_, err = model.ClearAbuseLimitRow(ctx, *lifted.NetworkId, lifted.CaseId, lifted.Target)
-	return err
+	return settleAbuseLimitTighten(ctx, *lifted.NetworkId, lifted, func() *model.AbuseAction {
+		return newestStandingAbuseLimitTighten(ctx, *lifted.NetworkId, limitKey, lifted.ActionId)
+	})
+}
+
+// The network's newest tightening of limitKey that stands, exceptId's aside; nil for none.
+func newestStandingAbuseLimitTighten(ctx context.Context, networkId server.Id, limitKey string, exceptId server.Id) (newest *model.AbuseAction) {
+	for _, action := range model.GetNetworkStandingAbuseActions(ctx, networkId, server.NowUtc()) {
+		if action.ActionId == exceptId || action.Kind != model.AbuseActionKindLimitTighten {
+			continue
+		}
+		if actionKey, _, err := model.ParseAbuseLimitTightenTarget(action.Target); err == nil && actionKey == limitKey {
+			// oldest first, so the newest is the last
+			newest = action
+		}
+	}
+	return newest
+}
+
+// Makes the network's row of one limit what newest answers, and clears written's, the tightening the row is from now or
+// nil, once nothing stands. It asks again after each write until the row is what stands: a tightening and a lift each
+// commit before their effects run, so of two effects at once the one that asks last sees both.
+func settleAbuseLimitTighten(ctx context.Context, networkId server.Id, written *model.AbuseAction, newest func() *model.AbuseAction) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		standing := newest()
+		switch {
+		case standing == nil && written == nil:
+			return nil
+		case standing == nil:
+			if _, err := model.ClearAbuseLimitRow(ctx, networkId, written.CaseId, written.Target); err != nil {
+				return err
+			}
+		case written != nil && written.ActionId == standing.ActionId:
+			return nil
+		default:
+			if err := model.SetAbuseLimitRow(ctx, networkId, standing.CaseId, standing.Target); err != nil {
+				return err
+			}
+		}
+		written = standing
+	}
 }
 
 // limit_tighten's body.

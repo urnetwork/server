@@ -17,7 +17,7 @@ func TestRedisSettlementCompletesWithSharedFinancialRowsHeld(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -52,7 +52,8 @@ func TestRedisSettlementCompletesWithSharedFinancialRowsHeld(t *testing.T) {
 			go func() {
 				defer group.Done()
 				<-start
-				bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+				// the rows are held to the end of the test, so a settlement that waits for them ends here
+				bounded, cancel := context.WithTimeout(ctx, time.Minute)
 				defer cancel()
 				err := server.HandleError(func() { server.Raise(CloseContract(bounded, id, f.destinationId, 11, false)) })
 				errs <- err

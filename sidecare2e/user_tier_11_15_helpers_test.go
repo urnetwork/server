@@ -111,6 +111,7 @@ func (self *tierRun) reportWithout(t testing.TB, part string) {
 	t.Logf("%s holds as far as this test goes, seed %s, %d faults. No receipt: %s says what no release does yet", self.caseId, self.seed, self.faults, part)
 }
 
+// The line the schedule reads.
 func (self *tierRun) receipt() string {
 	return fmt.Sprintf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
 		self.caseId, self.seed, self.chaos, self.faults)
@@ -262,6 +263,7 @@ func (self *tierApp) upsell(action *sidecar.ComputeAction) *sidecar.ComputeUpsel
 	return upsell
 }
 
+// The plan of that name, nil without one.
 func tierPlan(t testing.TB, plans *sidecar.ComputeTiers, name string) *sidecar.ComputePlan {
 	t.Helper()
 	for _, plan := range plans.Plans {

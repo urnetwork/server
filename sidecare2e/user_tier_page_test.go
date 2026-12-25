@@ -151,6 +151,7 @@ func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Requ
 	_, _ = response.Write(data)
 }
 
+// Whether the site is down and drops this read, which is counted either way.
 func (self *tierSite) drop() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -235,6 +236,7 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	return page
 }
 
+// Calls the browser in the page's own session.
 func (self *tierPage) call(method string, params any, result any) {
 	self.site.t.Helper()
 	self.site.browser.call(self.site.t, self.sessionId, method, params, result)
@@ -358,6 +360,7 @@ type tierPagePrices struct {
 	}
 }
 
+// The cells of a plan's row, nil without one.
 func (self *tierPagePlans) row(t testing.TB, name string) []string {
 	t.Helper()
 	for _, row := range self.Rows {

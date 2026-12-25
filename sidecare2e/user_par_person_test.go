@@ -274,6 +274,7 @@ type userParRunLog struct {
 	ends      []*sidecar.HarnessEvent
 }
 
+// Keeps each usage and each end of the runs.
 func (self *userParRunLog) take(event *sidecar.HarnessEvent) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

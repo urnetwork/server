@@ -50,6 +50,7 @@ type cache11Content struct {
 	CacheControl json.RawMessage `json:"cache_control"`
 }
 
+// What a prompt cache reads of a Messages request.
 type cache11MessagesBody struct {
 	Model        string          `json:"model"`
 	System       json.RawMessage `json:"system"`
@@ -61,6 +62,7 @@ type cache11MessagesBody struct {
 	} `json:"messages"`
 }
 
+// One item of a Responses request's input, of any type.
 type cache11ResponsesItem struct {
 	Type       string           `json:"type"`
 	Role       string           `json:"role"`
@@ -72,6 +74,7 @@ type cache11ResponsesItem struct {
 	Breakpoint json.RawMessage  `json:"prompt_cache_breakpoint"`
 }
 
+// What a prompt cache reads of a Responses request.
 type cache11ResponsesBody struct {
 	Instructions   json.RawMessage   `json:"instructions"`
 	Tools          json.RawMessage   `json:"tools"`
@@ -119,6 +122,7 @@ type cache11Block struct {
 	inner  string
 }
 
+// Content as a list, whether the request wrote it as a string or as blocks.
 func cache11Contents(t testing.TB, raw json.RawMessage) []cache11Content {
 	t.Helper()
 	contents := []cache11Content{}
@@ -135,6 +139,7 @@ func cache11Contents(t testing.TB, raw json.RawMessage) []cache11Content {
 	return contents
 }
 
+// One tool call as a line, with its arguments in canonical form, for the two wires to be compared.
 func cache11Call(id string, name string, arguments []byte) string {
 	canonical, err := sidecar.CanonicalJson(arguments)
 	if err != nil {
@@ -389,6 +394,8 @@ done
 	}
 }
 
+// Starts `ur claude` on the case's stand-in for Claude Code, which reads the settings ur hands it and asks their
+// helper for its key.
 func startCache11Claude(t testing.TB, ctx context.Context, cli *userGatewayCli) *cache11Claude {
 	t.Helper()
 	claude := &cache11Claude{cmd: cli.command(ctx, cli.executable, "claude")}
@@ -413,11 +420,13 @@ func startCache11Claude(t testing.TB, ctx context.Context, cli *userGatewayCli) 
 	return claude
 }
 
+// The stand-in's next line.
 func (self *cache11Claude) line() (string, error) {
 	line, err := self.output.ReadString('\n')
 	return strings.TrimSpace(line), err
 }
 
+// Has the stand-in ask the settings' helper for its key, as Claude Code does before a call.
 func (self *cache11Claude) key() (string, error) {
 	if _, err := io.WriteString(self.input, "key\n"); err != nil {
 		return "", err
@@ -429,6 +438,7 @@ func (self *cache11Claude) key() (string, error) {
 	return key, err
 }
 
+// Ends the stand-in by the end of its input, as closing Claude Code does.
 func (self *cache11Claude) end(t testing.TB) {
 	t.Helper()
 	self.input.Close()
@@ -447,6 +457,8 @@ type cache11Upstream struct {
 	salt    string
 }
 
+// CACHE-11 on the stock runner: Claude Code's growing conversation through the gateway to three kinds of caching
+// provider.
 func runUserCache11(t *testing.T) {
 	stock := readCacheStackRun(t, "CACHE-11")
 	closing := stock.close(t)

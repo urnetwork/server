@@ -96,6 +96,7 @@ type tmplChecksReports struct {
 	noticed   chan struct{}
 }
 
+// Keeps a notice with the installs or with the runs, and wakes who waits for one.
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -110,13 +111,20 @@ func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	}
 }
 
-// The reports as words, and whether one of them is a schedule refused before it came due.
+// The reports as words, each with what its run said and what it left out, and whether one of them is a schedule refused
+// before it came due. A run that completed without all of its work says so in its notes alone.
 func (self *tmplChecksReports) words() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range slices.Concat(self.installs, self.notices) {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
+		if result := notice.Result.Template; result != nil {
+			words = append(words, fmt.Sprintf("  it said %q", result.Words))
+			for _, note := range result.Notes {
+				words = append(words, fmt.Sprintf("  and noted %s: %q", note.Kind, note.Text))
+			}
+		}
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
@@ -450,6 +458,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	t.Cleanup(remove)
 }
 
+// The request as JSON text.
 func tmplChecksRequest(t testing.TB, request any) string {
 	t.Helper()
 	raw, err := json.Marshal(request)
@@ -641,6 +650,7 @@ func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request s
 	return result
 }
 
+// Merges a pull request on the host as login.
 func (self *tmplChecksWorld) merge(ctx context.Context, t testing.TB, repository string, number int, login string) {
 	t.Helper()
 	if _, err := self.git.MergePull(ctx, &computetest.FakeGitMergeArgs{Repository: repository, Number: number, Login: login}); err != nil {

@@ -52,6 +52,7 @@ type userStart4Tip struct {
 	Chain []byte `json:"chain"`
 }
 
+// Withholds the client's answers until it is released.
 func newUserStart4Withholder(clientId sidecar.Id) *userStart4Withholder {
 	return &userStart4Withholder{clientId: clientId, withheld: make(chan struct{}), released: make(chan struct{})}
 }
@@ -66,8 +67,10 @@ func (self *userStart4Withholder) withhold(pin *bridge.AuthPin) {
 	close(self.withheld)
 }
 
+// Lets everything through from now on.
 func (self *userStart4Withholder) release() { close(self.released) }
 
+// Whether it has begun to withhold and was not released.
 func (self *userStart4Withholder) withholding() bool {
 	select {
 	case <-self.released:
@@ -82,6 +85,7 @@ func (self *userStart4Withholder) withholding() bool {
 	}
 }
 
+// How many answers it cut, and how many it left out.
 func (self *userStart4Withholder) counts() (cut int, silent int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

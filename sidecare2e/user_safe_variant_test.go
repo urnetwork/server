@@ -249,6 +249,7 @@ func (self *safeForgerHeldKeys) CurrentRepoKey(ctx context.Context, repoId sidec
 	return newest, nil
 }
 
+// A key the device holds already, or that it holds none.
 func (self *safeForgerHeldKeys) RepoKey(ctx context.Context, repoId sidecar.Id, generation uint64) (*sidecar.EvsRepoKey, error) {
 	if key := self.core.GkmHeldKey(repoId, generation); key != nil {
 		return key, nil
@@ -256,10 +257,12 @@ func (self *safeForgerHeldKeys) RepoKey(ctx context.Context, repoId sidecar.Id, 
 	return nil, sidecar.ErrGkmKeyMissing
 }
 
+// The current key as it stands.
 func (self *safeForgerHeldKeys) EnsureWritable(ctx context.Context, repoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
 	return self.CurrentRepoKey(ctx, repoId)
 }
 
+// Nothing here follows how a repo's log moves on.
 func (self *safeForgerHeldKeys) AuthAdvanced(sidecar.GkmAuthView) {}
 
 // body as a statement of networkId's log at a pin, alive for life.

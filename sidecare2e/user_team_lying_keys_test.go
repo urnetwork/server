@@ -81,6 +81,7 @@ func (self *userTeam5LyingKeys) tell(lies userTeam5Lies) {
 	self.lies = lies
 }
 
+// What it withheld and replayed, the split claims it told, and what went wrong.
 func (self *userTeam5LyingKeys) told() (withheld int, replayed int, splitClaims []*protocol.GenRotate, err error) {
 	self.liesLock.Lock()
 	defer self.liesLock.Unlock()
@@ -196,6 +197,7 @@ func watchUserTeam5Alarms(t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id
 	return alarms
 }
 
+// The devices whose changes were refused, and how many alarms there were about heads.
 func (self *userTeam5Alarms) raised() ([]sidecar.Id, int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

@@ -53,6 +53,7 @@ type userHomeForwardKeys struct {
 	values    map[string]string
 }
 
+// Keeps the key as a phone's own key store does.
 func (self *userHomeForwardKeys) PutSecret(name string, valueBase64 string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -60,6 +61,7 @@ func (self *userHomeForwardKeys) PutSecret(name string, valueBase64 string) int3
 	return sdk.SidecarForwardKeyStoreOk
 }
 
+// The key, or that there is none.
 func (self *userHomeForwardKeys) GetSecret(name string) *sdk.SidecarForwardSecret {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -69,6 +71,7 @@ func (self *userHomeForwardKeys) GetSecret(name string) *sdk.SidecarForwardSecre
 	return &sdk.SidecarForwardSecret{Status: sdk.SidecarForwardSecretAbsent}
 }
 
+// A key that isn't there is no error.
 func (self *userHomeForwardKeys) DeleteSecret(name string) int32 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -125,6 +128,7 @@ type userHomeEcho struct {
 	conns     []net.Conn
 }
 
+// A server that sends every line back, and ends each visit before the test does.
 func newUserHomeEcho(t testing.TB) *userHomeEcho {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -166,6 +170,7 @@ func newUserHomeEcho(t testing.TB) *userHomeEcho {
 	return self
 }
 
+// Sends each line back until the visitor leaves.
 func (self *userHomeEcho) serve(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 	for {
@@ -204,6 +209,7 @@ func (self *userHomeAppStream) SetReadDeadline(deadline time.Time) error {
 	return self.socket.SetReadDeadlineMillis(deadline.UnixMilli())
 }
 
+// Reads as an app does. The other side's end is an error here, since no step of the case expects it.
 func (self *userHomeAppStream) Read(data []byte) (int, error) {
 	read, err := self.socket.Read(len(data))
 	if read == nil {

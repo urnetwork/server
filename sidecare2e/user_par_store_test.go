@@ -61,10 +61,12 @@ var (
 	userPar11SecondTask = userPar11Task{name: "index", prompt: "Write the index, a card for each letter.", turns: 20}
 )
 
+// The id of the task's tool call in one turn.
 func (self *userPar11Task) callId(turn int) string {
 	return fmt.Sprintf("%s-%02d", self.name, turn)
 }
 
+// The id of the task's plan.
 func (self *userPar11Task) planId() string {
 	return self.name + "-plan"
 }
@@ -83,6 +85,7 @@ func (self *userPar11Task) card(turn int) string {
 	return fmt.Sprintf("Card %d of the field guide's %s.", turn, self.name)
 }
 
+// What the model says once the task is done.
 func (self *userPar11Task) answer() string {
 	return "The " + self.name + " cards are all written."
 }
@@ -144,6 +147,7 @@ type userPar11Keys struct {
 	path string
 }
 
+// The app's keys as the file at path has them.
 func openUserPar11Keys(path string) (*userPar11Keys, error) {
 	keys := &userPar11Keys{path: path}
 	data, err := os.ReadFile(path)
@@ -153,6 +157,7 @@ func openUserPar11Keys(path string) (*userPar11Keys, error) {
 	return keys, json.Unmarshal(data, &keys.values)
 }
 
+// Replaces the file whole, so that a killed process leaves the old one or the new one.
 func writeUserPar11Keys(path string, values map[string]string) error {
 	data, err := json.Marshal(values)
 	if err != nil {
@@ -164,6 +169,7 @@ func writeUserPar11Keys(path string, values map[string]string) error {
 	return os.Rename(path+".new", path)
 }
 
+// Writes the keys to the file.
 func (self *userPar11Keys) keep() int32 {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -173,11 +179,13 @@ func (self *userPar11Keys) keep() int32 {
 	return sdk.SidecarKeyStoreOk
 }
 
+// The value is on disk before the answer.
 func (self *userPar11Keys) PutSecret(name, value string) int32 {
 	self.s12SdkKeyStore.PutSecret(name, value)
 	return self.keep()
 }
 
+// The change is on disk before the answer.
 func (self *userPar11Keys) DeleteSecret(name string) int32 {
 	self.s12SdkKeyStore.DeleteSecret(name)
 	return self.keep()
@@ -652,11 +660,13 @@ type userPar11Answer struct {
 	refusal []byte
 }
 
+// Keeps the status.
 func (self *userPar11Answer) WriteHeader(status int) {
 	self.status = status
 	self.ResponseWriter.WriteHeader(status)
 }
 
+// Keeps the start of a refusal's text.
 func (self *userPar11Answer) Write(data []byte) (int, error) {
 	if self.status == 0 {
 		self.status = http.StatusOK
@@ -672,6 +682,7 @@ func (self *userPar11Answer) Flush() {
 	http.NewResponseController(self.ResponseWriter).Flush()
 }
 
+// Keeps the last forty answers, for a failure's words.
 func (self *userPar11Link) note(r *http.Request, answer *userPar11Answer) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -747,6 +758,7 @@ func (self *userPar11Link) refuse(repoId sidecar.Id) {
 	self.change(true, "/repos/"+hex.EncodeToString(repoId[:])+"/", 0)
 }
 
+// Sets what the link does from now on, and answers what it did until then.
 func (self *userPar11Link) change(cut bool, cutRepo string, delay time.Duration) (refused, slowed int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -764,11 +776,13 @@ type userPar11SlowAnswer struct {
 	once sync.Once
 }
 
+// Waits the link's delay before the answer begins.
 func (self *userPar11SlowAnswer) WriteHeader(status int) {
 	self.once.Do(self.wait)
 	self.ResponseWriter.WriteHeader(status)
 }
 
+// Waits the link's delay before the answer begins.
 func (self *userPar11SlowAnswer) Write(data []byte) (int, error) {
 	self.once.Do(self.wait)
 	return self.ResponseWriter.Write(data)

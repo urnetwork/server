@@ -101,6 +101,7 @@ func web6WrittenRecords(ctx context.Context, world *World, credentials ...string
 	return written, nil
 }
 
+// The name and the type a record is counted under.
 func web6RecordKey(name string, recordType string) string {
 	return dns.CanonicalName(name) + " " + recordType
 }

@@ -161,6 +161,7 @@ type userPick14Request struct {
 	call string
 }
 
+// The request in one line.
 func (self userPick14Request) String() string {
 	return self.service + " " + self.method + " " + self.path
 }

@@ -63,6 +63,7 @@ type userPar12Harness struct {
 	starter *userPar12Starter
 }
 
+// A session whose hook has told ur that it started.
 func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.AttachedHarnessHost, laptop *sidecar.Sidecar, pid int, harness *userPar12Harness) *userPar12Session {
 	t.Helper()
 	session := newUserPar12Session(t, host, laptop, pid, harness)
@@ -303,6 +304,7 @@ func startUserPar12Command(ctx context.Context, t testing.TB, cli *userGatewayCl
 	return run
 }
 
+// Keeps what the command printed, and wakes who waits for it.
 func (self *userPar12Command) take(output []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -394,6 +396,7 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 	}
 }
 
+// Runs a test at a desk with nothing added to its world.
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
 	withExtendedUserPar12Desk(t, name, &directComputeExtension{}, run)

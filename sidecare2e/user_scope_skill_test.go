@@ -137,6 +137,7 @@ func newScope6Laptop(ctx context.Context, t testing.TB, world *inst1World, harne
 	return self
 }
 
+// Has Codex trust the laptop's folder, where it is among harnesses.
 func (self *scope6Laptop) trust(ctx context.Context, t testing.TB, harnesses ...string) {
 	t.Helper()
 	if slices.Contains(harnesses, inst1Codex) {

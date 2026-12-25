@@ -57,6 +57,7 @@ type userPay2AppView struct {
 	read func() (string, error)
 }
 
+// Each view of the money in the app, and how a member who may not see it is refused.
 func userPay2AppViews(compute *sdk.SidecarCompute, month string) []*userPay2AppView {
 	return []*userPay2AppView{
 		{name: "charges", code: handler.ComputeApiRefusalMayNotSee, read: func() (string, error) { return compute.Charges("") }},

@@ -62,6 +62,7 @@ func (self *cacheStackWorld) usages() []*computetest.FakeInferenceUsage {
 	return usages
 }
 
+// What each call inside verified hardware used. A call without an answer fails the case.
 func cacheTeeUsages(t testing.TB, world *teeComputeWorld) []*computetest.FakeInferenceUsage {
 	t.Helper()
 	usages := []*computetest.FakeInferenceUsage{}

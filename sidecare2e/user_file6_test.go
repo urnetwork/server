@@ -390,6 +390,7 @@ type userFile6Sam struct {
 	desk *userToolDesk
 }
 
+// Opens Sam's own computer in the Team, with a vault of his and the files that Dana shares.
 func openUserFile6Sam(ctx context.Context, t testing.TB, reach *userFileReach, acme *userFile6Team) *userFile6Sam {
 	t.Helper()
 	network := acme.of(acme.sam)

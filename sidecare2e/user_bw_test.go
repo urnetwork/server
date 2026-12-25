@@ -42,6 +42,7 @@ type userBw1Sender struct {
 	subjects []string
 }
 
+// What the blocks page groups a sender's mail by: its list, or else its address.
 func (self *userBw1Sender) key() string {
 	if self.list != nil {
 		return "list:" + self.list.Id
@@ -95,6 +96,7 @@ const (
 	userBw1FirstOpened = 2
 )
 
+// The senders of Dana's inbox, lists and single addresses, with the hosts where each list is left.
 func newUserBw1Inbox(t testing.TB, domains bwDomains, settings *bwMailSettings) *userBw1Inbox {
 	t.Helper()
 	self := &userBw1Inbox{}
@@ -402,6 +404,7 @@ func TestE2eUserBw1(t *testing.T) {
 	}, "harbor.example", "orchard.example", "prizes.example", "friends.example")
 }
 
+// A batch's count of what it blocked, kept and left for later, the same on every device.
 func userBw1RequireSummary(t testing.TB, what string, batch *sdk.SidecarBlockBatch) {
 	t.Helper()
 	if batch.Blocked != 7 || batch.Kept != 3 || batch.Later != 2 || batch.Unsubscribing != 4 {

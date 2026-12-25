@@ -334,6 +334,7 @@ type userMailInboxAnswer struct {
 	Read     *sidecar.MailInboxRead
 }
 
+// The app's answer to a call about the inbox.
 func userMailInbox(t testing.TB, call func() (string, error)) *userMailInboxAnswer {
 	t.Helper()
 	answer := &userMailInboxAnswer{}
@@ -354,6 +355,7 @@ func userMailAnswer(t testing.TB, answer any, call func() (string, error)) strin
 	return text
 }
 
+// The value as JSON text.
 func userMailJson(t testing.TB, value any) string {
 	t.Helper()
 	text, err := json.Marshal(value)
@@ -443,6 +445,7 @@ type userMailBookAnswer struct {
 	Unavailable []*struct{ Part, Code, Message string }
 }
 
+// The answer to a call of the app's address book.
 func userMailBook(t testing.TB, call func() (string, error)) *userMailBookAnswer {
 	t.Helper()
 	answer := &userMailBookAnswer{}
