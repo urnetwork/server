@@ -19,7 +19,7 @@ func newTestPgDbReaperFixture() (string, int64, func()) {
 	created := NowUtc()
 	datname := fmt.Sprintf("test_%d_%x", created.UnixMilli(), NewId().Bytes())
 	exec := func(statement string) {
-		ctx, cancel := context.WithTimeout(context.Background(), testPgDropBound)
+		ctx, cancel := context.WithTimeout(context.Background(), testEnvTeardownBound())
 		defer cancel()
 		Db(ctx, func(conn PgConn) {
 			_, err := conn.Exec(ctx, statement)

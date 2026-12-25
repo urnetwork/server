@@ -525,6 +525,23 @@ func (self *userVariantIngress) keep(call *userVariantCall) {
 	self.calls = append(self.calls, *call)
 }
 
+// Notes what the platform answers where it opens no socket, such as the 403 of an origin it does not admit. An open one
+// is taken over from the writer beneath and says nothing here.
+type userVariantPlatformReply struct {
+	http.ResponseWriter
+	call *userVariantCall
+}
+
+func (self *userVariantPlatformReply) WriteHeader(status int) {
+	self.call.Status = status
+	self.ResponseWriter.WriteHeader(status)
+}
+
+// For http.ResponseController, through which the proxy takes the connection over.
+func (self *userVariantPlatformReply) Unwrap() http.ResponseWriter {
+	return self.ResponseWriter
+}
+
 func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	host := request.Host
 	if name, _, err := net.SplitHostPort(host); err == nil {
@@ -575,7 +592,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		return
 	case call.Service == "platform":
 		call.Status = http.StatusSwitchingProtocols
-		platform.ServeHTTP(writer, request)
+		platform.ServeHTTP(&userVariantPlatformReply{ResponseWriter: writer, call: call}, request)
 		return
 	}
 	forwarded, err := caseIngressRequest(writer, request)

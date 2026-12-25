@@ -69,6 +69,8 @@ type merge8Desk struct {
 	tablet *merge8Approver
 	// Dana's desktop as a release before the sign-in fields reads the same requests
 	older *sidecar.ApprovalApprover
+	// how many sites Dana declined
+	declined int
 }
 
 // The Team's record as a release before the sign-in fields reads it.

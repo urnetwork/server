@@ -23,10 +23,11 @@ package controller
 //	                   (compute_store_close.go)
 //
 // A subscription is credited by each period's order id, never its purchase token, which renewals share: a key on the
-// token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates,
-// grants the new tier's grant less the old tier's for the part of its period Play gives back (computeStorePlanChange),
-// the old subscription read from subscriptionsv2 by the linked token; one replacing Pro's subscription, whose product is
-// none of compute's, grants the whole.
+// token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates to the
+// billing date it keeps, grants the two tiers' difference for the rest of that month (ComputeTierRestOfMonth); one that
+// begins a month of its own, the new tier's grant less the old tier's for the part of its period Play gives back
+// (computeStorePlanChange); the old subscription is read from subscriptionsv2 by the linked token; one replacing Pro's
+// subscription, whose product is none of compute's, grants the whole.
 //
 // The network is the one the obfuscated account id names, which the app sets at purchase, as a subscription payment id
 // or a plain network id, as Pro's purchases resolve it. A purchase naming none binds as Pro's do (play_purchase_binding,
@@ -350,6 +351,15 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	oldGrant, err := computeStoreTierGrant(env, ctx, &self.deps, oldProduct)
 	if err != nil {
 		return 0, err
+	}
+	end, err := sub.LineItems[0].ParseExpiryTime()
+	if err != nil {
+		return 0, fmt.Errorf("compute play: the replacement's expiry: %w", err)
+	}
+	if month := end.AddDate(0, -1, 0); month.Before(start) {
+		// Play keeps the old plan's billing date and charges the prices' difference up to it (CHARGE_PRORATED_PRICE,
+		// the app's mode between two tiers): the credits are that part's too, whatever the old plan's expiry now says
+		return sidecarcontroller.ComputeTierRestOfMonth(full, oldGrant, int64(end.Sub(month)), int64(end.Sub(start))), nil
 	}
 	return computeStorePlanChange(full, oldGrant, oldEnd.AddDate(0, -1, 0), oldEnd, start), nil
 }

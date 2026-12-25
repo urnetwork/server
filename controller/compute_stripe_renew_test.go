@@ -400,11 +400,11 @@ func TestComputeTierCheckoutOpensASubscription(t *testing.T) {
 		}
 		fake.stateLock.Unlock()
 		mini, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierMini)
-		if _, err := instance.TierCheckout(context.Background(), &sidecarcontroller.ComputeStripeTierRequest{
+		if answer, err := instance.TierCheckout(context.Background(), &sidecarcontroller.ComputeStripeTierRequest{
 			NetworkId: networkId, MemberId: server.NewId(), Tier: sidecar.ComputeTierMini, ProductId: mini.ProductId, PriceNanoUsd: mini.PriceNanoUsd,
 			ReplacesSubscriptionId: "sub_synthetic_tier",
-		}); err == nil || len(fake.updates["sub_synthetic_tier"]) != 0 {
-			tb.Fatal("another member could change the tier payer's subscription")
+		}); err != nil || !answer.Held || answer.Changed || answer.Session != nil || len(fake.updates["sub_synthetic_tier"]) != 0 {
+			tb.Fatalf("another member changing the tier payer's subscription: %+v, %v", answer, err)
 		}
 		for _, change := range []struct {
 			tier      sidecar.ComputeTier
@@ -612,8 +612,8 @@ func testComputeRenewEvent(kind string, object map[string]any) *StripeWebhookArg
 // The renewals' events are compute's branch's: a top-up's success credits its lot once however often delivered; a
 // tier's completion turns monthly on at the tier and cancels the network's Pro subscription on Stripe with proration
 // (§48.6); its paid invoice credits the tier's month's grant once by the invoice's PaymentIntent and grants the
-// period's Pro through Pro's cycle chain once by the invoice's id; an upgrade's prorated invoice credits the new
-// tier's grant less the old tier's unused part and grants no second Pro; its deletion turns monthly off; and an
+// period's Pro through Pro's cycle chain once by the invoice's id; an upgrade's prorated invoice credits the two
+// tiers' difference for the rest of the month and grants no second Pro; its deletion turns monthly off; and an
 // invoice of no tier of ours goes on to Pro's handlers.
 func TestComputeRenewalEventsCreditOnceAndReachNoProHandler(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
@@ -714,6 +714,7 @@ func TestComputeRenewalEventsCreditOnceAndReachNoProHandler(t *testing.T) {
 		}
 		upgradeMetadata["compute_tier"], upgradeMetadata["compute_tier_from"] = "ultra", "pro"
 		upgradeMetadata["compute_tier_change_ms"] = fmt.Sprint(changed.UnixMilli())
+		upgradeMetadata["compute_tier_paid_start"] = fmt.Sprint(periodStart.Unix())
 		fake.stateLock.Lock()
 		fake.intents["pi_synthetic_upgrade"] = map[string]any{
 			"id": "pi_synthetic_upgrade", "object": "payment_intent", "status": "succeeded", "amount": 6800, "currency": "usd",
@@ -731,9 +732,9 @@ func TestComputeRenewalEventsCreditOnceAndReachNoProHandler(t *testing.T) {
 		deliver(upgrade)
 		deliver(upgrade)
 		ultraGrant := testComputeTierGrantNanoUsd(sidecar.ComputeTierUltra, testComputeCpu1HourNanoUsd)
-		wantUpgrade := sidecarcontroller.ComputeTierPlanChange(ultraGrant, proGrant, int64(periodEnd.Sub(periodEnd.AddDate(0, -1, 0))), int64(periodEnd.Sub(changed)))
+		wantUpgrade := sidecarcontroller.ComputeTierRestOfMonth(ultraGrant, proGrant, int64(periodEnd.Sub(periodStart)), int64(periodEnd.Sub(changed)))
 		upgraded, err := instance.lotOf(ctx, "pi_synthetic_upgrade")
-		if err != nil || upgraded == nil || upgraded.AmountNanoUsd != wantUpgrade || wantUpgrade <= ultraGrant-proGrant || ultraGrant <= wantUpgrade {
+		if err != nil || upgraded == nil || upgraded.AmountNanoUsd != wantUpgrade || ultraGrant-proGrant <= wantUpgrade || wantUpgrade <= (ultraGrant-proGrant)/2 {
 			tb.Fatalf("the upgrade's lot: %+v %v, want %d", upgraded, err, wantUpgrade)
 		}
 		if renewals := computeTierProTestRenewals(tb, ctx, networkId, servermodel.SubscriptionMarketComputeTier); len(renewals) != 1 {
@@ -1062,6 +1063,44 @@ func TestComputeTierFromProCoveredByYearlyCredit(t *testing.T) {
 		}
 		if rows := computeTierProTestRenewals(tb, ctx, networkId, servermodel.SubscriptionMarketComputeTier); len(rows) != 1 {
 			tb.Fatalf("got %d Pro periods", len(rows))
+		}
+	})
+}
+
+// Stripe's index lags a move from Pro by up to a minute, and Redis may keep nothing of it. The subscription read again
+// says it is the tier: the payer has it already, another member may not change it, and nobody is sold a second one.
+func TestComputeTierIsNotSoldAgainWhileTheSearchLags(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, _ := newTestComputeRenew(tb)
+		networkId, payerId := server.NewId(), server.NewId()
+		const subscriptionId = "sub_moved_unseen"
+		fake.stateLock.Lock()
+		fake.staleSubscriptions = []any{map[string]any{
+			"id": subscriptionId, "object": "subscription", "status": "active",
+			"metadata": map[string]any{stripeMetadataNetworkId: networkId.String(), stripeMetadataProPayer: payerId.String()},
+		}}
+		fake.subscriptionObjects[subscriptionId] = map[string]any{
+			"id": subscriptionId, "object": "subscription", "status": "active",
+			"metadata": map[string]any{
+				"urnetwork_compute": "1", computeStripeMetadataRenewal: computeStripeRenewTier, computeStripeMetadataTier: "pro",
+				computeStripeMetadataNetwork: networkId.String(), computeStripeMetadataMember: payerId.String(),
+			},
+			"items": map[string]any{"object": "list", "data": []any{map[string]any{"id": "si_moved_unseen", "object": "subscription_item"}}},
+		}
+		fake.stateLock.Unlock()
+		pro, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierPro)
+		for memberId, changed := range map[server.Id]bool{payerId: true, server.NewId(): false} {
+			answer, err := instance.TierCheckout(context.Background(), &sidecarcontroller.ComputeStripeTierRequest{
+				NetworkId: networkId, MemberId: memberId, Tier: pro.Tier, ProductId: pro.ProductId, PriceNanoUsd: pro.PriceNanoUsd,
+			})
+			if err != nil || answer.Session != nil || answer.Changed != changed || answer.Held == changed {
+				tb.Fatalf("asked by the payer %t: %+v, %v", changed, answer, err)
+			}
+		}
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		if len(fake.sessionForms) != 0 || len(fake.updates[subscriptionId]) != 0 {
+			tb.Fatalf("%d checkouts and %d changes of a tier the network has", len(fake.sessionForms), len(fake.updates[subscriptionId]))
 		}
 	})
 }

@@ -874,8 +874,10 @@ func (self *userEncWorld) tellHints(ctx context.Context, t testing.TB, room *use
 		t.Logf("the enclave's %s holds %q, %t (%v)", key, value, held, err)
 	}
 	t.Logf("the enclave's publisher did %q", self.publisherSteps(clientId.String()))
+	t.Logf("the enclave's subscriptions: %s", room.room.guest.Sidecar().EvsClient().SubscriptionsForTest())
 	phoneId := connect.Id(self.phone.app.Core().Identity().ClientId)
 	t.Logf("the phone's did %q", self.publisherSteps(phoneId.String()))
+	t.Logf("the phone's subscriptions: %s", self.phone.app.Core().EvsClient().SubscriptionsForTest())
 }
 
 // Waits for the phone's card of a call that waits for Dana, and answers each card once. what is on the card.

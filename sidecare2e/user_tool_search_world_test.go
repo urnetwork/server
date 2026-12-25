@@ -973,6 +973,9 @@ func userToolSearchLiteralFile(fields ...[2]string) []byte {
 	return file.Bytes()
 }
 
+// The signer checks its caller's certificate by the case's clock, which a case may move ahead by days.
+const userToolSearchPkiLife = 7 * 24 * time.Hour
+
 // The certificates the broker and the signer know each other by.
 type userToolSearchPki struct {
 	root                         string
@@ -989,7 +992,7 @@ func newUserToolSearchPki(t testing.TB) *userToolSearchPki {
 	}
 	root := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "search signer test root"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(userToolSearchPkiLife),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	rootDer, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
@@ -1004,7 +1007,7 @@ func newUserToolSearchPki(t testing.TB) *userToolSearchPki {
 		}
 		der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name},
-			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(userToolSearchPkiLife),
 			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage},
 			DNSNames: []string{name}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		}, root, &key.PublicKey, rootKey)
