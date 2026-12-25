@@ -172,23 +172,22 @@ func DeletedNetworkStorageRequestsInTx(ctx context.Context, tx server.PgTx, netw
 		return nil, err
 	}
 	startTime := deleteTime.Add(max(settings.StartAfter, 0)).UTC()
-	if head == nil {
+	first := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageRepos, NetworkId: networkId, StartMs: startTime.UnixMilli()}
+	stored := true
+	if head != nil {
+		first.HeadVersion, first.HeadChain = head.Version, head.Chain
+	} else {
+		// what it stored here once, whose devices' objects may lie here still
+		server.Raise(tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM network_quota_state WHERE network_id = $1)`, networkId).Scan(&stored))
 		if networkLogArrivalWritingInTx(ctx, tx, networkId) {
-			log := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageLog, NetworkId: networkId, StartMs: startTime.UnixMilli()}
-			return []*sidecar.TaskRequest{log.Request(startTime, settings.RunMaxTime)}, nil
-		}
-		hosted := false
-		server.Raise(tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM network_quota_state WHERE network_id = $1)`, networkId).Scan(&hosted))
-		if !hosted {
+			// a log half written names no repo
+			first.Stage = DeletedNetworkStorageStageLog
+		} else if !stored {
 			return nil, nil
 		}
 	}
-	repos := &DeletedNetworkStorageArgs{Stage: DeletedNetworkStorageStageRepos, NetworkId: networkId, StartMs: startTime.UnixMilli()}
-	if head != nil {
-		repos.HeadVersion, repos.HeadChain = head.Version, head.Chain
-	}
-	requests := []*sidecar.TaskRequest{repos.Request(startTime, settings.RunMaxTime)}
-	if !server.SidecarMg1Linked() {
+	requests := []*sidecar.TaskRequest{first.Request(startTime, settings.RunMaxTime)}
+	if !stored || !server.SidecarMg1Linked() {
 		return requests, nil
 	}
 	// every device the network ever had: identities are never reaped, a removed device's included (§5.15)

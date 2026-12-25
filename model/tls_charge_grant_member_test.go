@@ -25,7 +25,7 @@ func testHoldChargeGrant(ctx context.Context, networkId server.Id, userId server
 
 // The same at a new site of the endpoint network's.
 func testHoldChargeGrantAt(ctx context.Context, networkId server.Id, userId server.Id, endpointNetworkId server.Id) (grantId server.Id, origin string) {
-	host := server.NewId().String() + ".example.ur.network"
+	host := server.NewId().String() + ".example.user.example"
 	origin = TlsChargeGrantOrigin(host, 443)
 	server.Tx(ctx, func(tx server.PgTx) {
 		now := LockTlsSignInInTx(ctx, tx, userId, origin)

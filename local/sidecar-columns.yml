@@ -77,6 +77,7 @@ tables:
       max_uses: api-11
       network_id: api-11
       pre_approved: api-11
+      sealed_name: api-11
       secret_sha256: api-11
       tag_ids: api-11
       use_count: api-11
@@ -711,6 +712,7 @@ tables:
       network_id: api-3
       pending: api-3
       reauth_deadline: api-3
+      rights: api-3
       role: api-3
       seat_wait_pending: api-3
       seat_wait_time: api-3
@@ -885,6 +887,12 @@ tables:
     columns:
       create_time: mx-3
       network_id: mx-3
+  mail_network_off:
+    group: MG7
+    columns:
+      network_id: mx-3
+      off_time: mx-3
+      user_id: mx-3
   mail_host_key:
     group: MG7
     columns:

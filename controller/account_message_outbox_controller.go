@@ -95,6 +95,9 @@ var accountMessageTemplates = map[string]func() Template{
 	(&SecurityNetworkAuthorityChangedTemplate{}).Name(): func() Template {
 		return &SecurityNetworkAuthorityChangedTemplate{}
 	},
+	(&SecurityRecoveryCodeUsedTemplate{}).Name(): func() Template {
+		return &SecurityRecoveryCodeUsedTemplate{}
+	},
 	// the service reminders (service_reminders_controller.go)
 	(&ProEndingTemplate{}).Name(): func() Template {
 		return &ProEndingTemplate{}

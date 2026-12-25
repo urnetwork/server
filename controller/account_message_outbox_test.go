@@ -506,6 +506,7 @@ func TestModelAccountMessageTemplatesAreRegistered(t *testing.T) {
 		model.SecurityPayoutWalletTemplateName,
 		model.SecuritySignInTemplateName,
 		model.SecurityApiKeyTemplateName,
+		model.SecurityRecoveryCodeTemplateName,
 	} {
 		template, err := decodeAccountMessageTemplate(templateName, "{}")
 		if err != nil {

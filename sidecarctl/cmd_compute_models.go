@@ -31,6 +31,7 @@ var computeModelsEnvRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // How long the files' check may take: an hour, 6 GB at under 2 MB a second.
 const computeModelsCheckTimeout = time.Hour
 
+// The command's registration.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute models check",
