@@ -95,6 +95,7 @@ type tierFacilitator struct {
 	transactions map[string]string
 }
 
+// Serves a facilitator for x402 payments, and configures the platform to settle credits through it.
 func openTierFacilitator(t testing.TB) *tierFacilitator {
 	t.Helper()
 	self := &tierFacilitator{calls: map[string]int{}, transactions: map[string]string{}}
@@ -140,6 +141,7 @@ func (self *tierFacilitator) counts(path string) (int, int) {
 	return self.calls[path], len(self.transactions)
 }
 
+// See http.Handler.
 func (self *tierFacilitator) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -226,6 +228,7 @@ func (self *tierStripeBook) close() {
 	self.server.Close()
 }
 
+// See http.Handler.
 func (self *tierStripeBook) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -288,7 +291,7 @@ func (self *tierX402Agent) topUp(ctx context.Context, count int, payment string)
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024))
 	if err != nil {
 		t.Fatal(err)
 	}

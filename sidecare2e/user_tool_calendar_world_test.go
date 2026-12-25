@@ -81,6 +81,7 @@ type userTool3Event struct {
 	Recurrence string
 }
 
+// The events as an iCalendar text.
 func userTool3Ics(method string, events ...*userTool3Event) string {
 	lines := []string{"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Studio Example//Booking//EN"}
 	if method != "" {
@@ -99,6 +100,7 @@ func userTool3Ics(method string, events ...*userTool3Event) string {
 	return strings.Join(append(lines, "END:VCALENDAR", ""), "\r\n")
 }
 
+// TOOL-3 with its calendars, and all that must stay out of an agent's sight.
 type userTool3 struct {
 	t        testing.TB
 	world    *userToolWorld
@@ -567,6 +569,7 @@ type userToolLetter struct {
 	ToName   string
 }
 
+// The letter as its sender puts it on the wire.
 func (self *userToolLetter) message(to string, id string) []byte {
 	named := func(name string, address string) string {
 		if name == "" {

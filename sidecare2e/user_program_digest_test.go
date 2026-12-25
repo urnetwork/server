@@ -68,14 +68,23 @@ const (
 	prog2RunLife = 2 * 365 * 24 * time.Hour
 	// How long a request of Sam's desktop waits, past the days between the real time and the mornings a call waits on.
 	prog2RequestLife = 10 * 24 * time.Hour
-	// How long a test waits for what the desktop already has under way.
-	prog2StepLimit = 2 * time.Minute
 )
+
+// How PROG-2's tests wait.
+type prog2Settings struct {
+	// How long a test waits for what the desktop already has under way.
+	StepTimeout time.Duration
+}
+
+func defaultProg2Settings() *prog2Settings {
+	return &prog2Settings{StepTimeout: 2 * time.Minute}
+}
 
 // Sam's devices.
 type prog2Sam struct {
 	*programPerson
-	clock *dueClock
+	settings *prog2Settings
+	clock    *dueClock
 	// where Sam lives, and the time past which he has a short night until his first morning
 	home    *time.Location
 	evening time.Time
@@ -112,7 +121,7 @@ func withProg2Sam(t *testing.T, run func(testing.TB, context.Context, *prog2Sam)
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 10*time.Minute)
 		defer cancel()
-		sam := &prog2Sam{clock: newDueClock(), home: home, evening: evening, changed: make(chan struct{}, 1), finished: make(chan *sidecar.ProgramFinishNotice, 16)}
+		sam := &prog2Sam{settings: defaultProg2Settings(), clock: newDueClock(), home: home, evening: evening, changed: make(chan struct{}, 1), finished: make(chan *sidecar.ProgramFinishNotice, 16)}
 		inbound := defaultWorldSmokeMailSettings()
 		inbound.Alias, inbound.Sender, inbound.Subject, inbound.Body = "sam", prog2Sender, prog2Subject, prog2Body
 		person, closePerson := openProgramPerson(ctx, t, &programPersonArgs{
@@ -363,7 +372,7 @@ func (self *prog2Sam) schedule(t testing.TB, program *sidecar.Program) *sidecar.
 // Waits until the last occurrence of program came to outcome, with its next one at next.
 func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sidecar.Program, outcome string, next time.Time) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	if err := s5Wait(ctx, func() error {
 		if row := self.schedule(t, program); row.LastOutcome != outcome || !row.NextRun.Equal(next) || row.State != "active" {
@@ -380,7 +389,7 @@ func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sideca
 // waiting for him.
 func (self *prog2Sam) givesUp(ctx context.Context, t testing.TB, program *sidecar.Program) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	if err := s5Wait(ctx, func() error {
 		if row := self.schedule(t, program); row.LastOutcome != sidecar.ProgramSchedulePausedTimeout || row.State != "paused" || row.WaitsOn != "approval" {
@@ -442,7 +451,7 @@ func (self *prog2Sam) requireRead(t testing.TB, call string) {
 // plan and is written at most once a minute, so a first status that went out before the plan is followed within one.
 func (self *prog2Sam) showsGoal(ctx context.Context, t testing.TB, program *sidecar.Program) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	var shown string
 	if err := s5WaitEvery(ctx, time.Second, func() error {
@@ -514,7 +523,7 @@ func (self *prog2Sam) notes(record *sidecar.SidecarRecord) string {
 // Waits until Sam's phone, told that his vault changed, opens the digest his desktop saved, which is the desktop's own copy.
 func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	for {
 		opened, err := self.digest(ctx, self.answers, text)
@@ -548,7 +557,7 @@ func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 // Waits until the desktop tells Sam that program reached its goal, and shows him that once.
 func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.Program) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	select {
 	case notice := <-self.finished:

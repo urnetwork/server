@@ -375,7 +375,7 @@ func cutCacheBroker(ctx context.Context, world *directComputeWorld, calls func()
 	if err := world.Stop(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
-	if err := dana.Broker.Get(ctx, "/v1/catalog", &protocol.InferCatalogAnswer{}, 1<<20); err == nil {
+	if err := dana.Broker.Get(ctx, "/v1/catalog", &protocol.InferCatalogAnswer{}, 1024*1024); err == nil {
 		t.Fatal("the broker answered while it was stopped")
 	}
 	if err := world.Start(worldBlockComputeLedger); err != nil {

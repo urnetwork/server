@@ -303,7 +303,7 @@ func TestE2eUserHome2(t *testing.T) {
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone", laptop.Binding.SidecarId: laptop.Name},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt",
-				versions: []*caseFileWrite{{"phone", len(note)}}}},
+				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(note)}}}},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "sidecar_revoke by phone"},
 		})
 		closing.finish(ctx, t)
@@ -483,7 +483,7 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 			// the two islands spoke through a relay to show Sam a number
 			network: world.Network, client: core.ConfigFollower().Client(), community: true, reached: true,
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone"},
-			files:       []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{{"phone", len(note)}}}},
+			files:       []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(note)}}}},
 			statements:  []string{"repo_create by phone"},
 		})
 		closing.finish(ctx, t)

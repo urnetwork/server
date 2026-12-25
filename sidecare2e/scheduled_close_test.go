@@ -1,5 +1,8 @@
 //go:build !sidecar_e2e
 
+// Reads the suite's own source to hold that every scheduled user test makes the shared close (INTEGRATION.md 10.3), or
+// has a reason here not to. It builds without the end-to-end tags, so it runs with the ordinary tests.
+
 package sidecare2e
 
 import (

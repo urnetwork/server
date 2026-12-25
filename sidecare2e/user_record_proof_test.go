@@ -45,6 +45,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The times of REC-5.
 type rec5Settings struct {
 	CaseTimeout time.Duration
 	// How long an entry, an erasure or a revocation takes at most to reach another device.

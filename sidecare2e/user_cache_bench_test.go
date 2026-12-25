@@ -68,12 +68,12 @@ func TestE2eUserCache5(t *testing.T) {
 			calls           int
 			evicted         bool
 		}{
-			{userPolicyTee, string(sidecar.PickerBuild), userCache5BenchCalls, false},
-			{userPolicyTee, string(sidecar.PickerResearch), userCache5BenchCalls, true},
+			{model: userPolicyTee, taskType: string(sidecar.PickerBuild), calls: userCache5BenchCalls, evicted: false},
+			{model: userPolicyTee, taskType: string(sidecar.PickerResearch), calls: userCache5BenchCalls, evicted: true},
 			// too short to count, whatever it read
-			{userPolicyTee, string(sidecar.PickerBuild), userCache5ShortBenchCalls, true},
-			{userCache5OtherModel, string(sidecar.PickerBuild), userCache5BenchCalls, false},
-			{userCache5OtherModel, string(sidecar.PickerResearch), userCache5BenchCalls, false},
+			{model: userPolicyTee, taskType: string(sidecar.PickerBuild), calls: userCache5ShortBenchCalls, evicted: true},
+			{model: userCache5OtherModel, taskType: string(sidecar.PickerBuild), calls: userCache5BenchCalls, evicted: false},
+			{model: userCache5OtherModel, taskType: string(sidecar.PickerResearch), calls: userCache5BenchCalls, evicted: false},
 		} {
 			usage := bench.run(t, ctx, task.model, task.calls, task.evicted)
 			runs[task.model] = append(runs[task.model], harnessbench.CacheRun{TaskType: task.taskType, Strength: userCache5Strength, Calls: usage})
@@ -185,7 +185,7 @@ func TestE2eUserCache5(t *testing.T) {
 		for _, person := range []struct {
 			device     *userCache5Device
 			agentCount int
-		}{{bench, bench.runs}, {dana, 1}} {
+		}{{device: bench, agentCount: bench.runs}, {device: dana, agentCount: 1}} {
 			wallet := paySoloWallet(person.device.network, closing.tierNote(ctx, t, person.device.network), directFixtureFunding, 0, nil)
 			wallet.statements = slices.Concat([]string{"repo_create(agents)"}, slices.Repeat([]string{"repo_create(agent)"}, person.agentCount), wallet.statements)
 			wallets = append(wallets, wallet)

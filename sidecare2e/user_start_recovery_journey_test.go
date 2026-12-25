@@ -49,6 +49,7 @@ func TestE2eUserStart5(t *testing.T) {
 	runUserStart5Hosted(t, run)
 }
 
+// See the file's comment.
 func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "START-5", nil)

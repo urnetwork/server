@@ -1344,7 +1344,7 @@ func TestE2eUserOpen6(t *testing.T) {
 			t.Fatal(err)
 		}
 		text = strings.Replace(offline, "on a Monday", "on a Tuesday", 1)
-		screen.awaitWithin(ctx, t, open6StoreWait, "the save made with the store back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
+		screen.awaitWithin(ctx, t, screen.settings.StoreTimeout, "the save made with the store back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
 		version++
 		notes.saved(open6Path, open6Phone, text)
 		notes.want(ctx, t, "after the store came back", open6Path, version, text)

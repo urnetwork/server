@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// INST-24: ur doctor on a laptop whose instance, keys, folder modes, clock and host are each wrong in their own way.
+
 package sidecare2e
 
 import (
@@ -41,6 +43,7 @@ func (self *userOffComputer) AwaitState(ctx context.Context, t testing.TB, state
 	}
 }
 
+// The state and the reason the daemon gives of the computer's one network.
 func (self *userOffComputer) networkState(ctx context.Context) (string, string, error) {
 	var status struct {
 		Networks []struct {

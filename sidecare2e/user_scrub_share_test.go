@@ -65,6 +65,7 @@ func (self *userRedactLog) V(level int32) sidecar.Verbose {
 	return self.Logger.V(level)
 }
 
+// The level the pass gives its reason at, which is on whatever the log is set to.
 type userRedactVerbose struct{ sidecar.Verbose }
 
 func (self userRedactVerbose) Enabled() bool { return true }

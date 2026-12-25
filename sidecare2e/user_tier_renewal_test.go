@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// TIER-3: a spent plan on each build of the app, which sells credits or says when they renew.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack
 
+// A Redis for the compute ledger alone, so that a case can lose it while the authorization services and the test's
+// environment keep theirs.
+
 package sidecare2e
 
 import (

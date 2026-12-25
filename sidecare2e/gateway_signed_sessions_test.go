@@ -168,7 +168,7 @@ func TestE2eGatewaySignedSessionsAcrossRestart(t *testing.T) {
 		if original.id == peer.id || original.delta != first.prefix || peer.delta != second.prefix {
 			t.Fatal("the overlapping calls did not have separate response identities and prefixes")
 		}
-		first.responseID, second.responseID = original.id, peer.id
+		first.responseId, second.responseId = original.id, peer.id
 		disconnect()
 		original.body.Close()
 		rejoined := openGate3SignedPrefix(t, client, post(requestCtx, first))
@@ -245,7 +245,7 @@ func TestE2eGatewaySignedSessionsAcrossRestart(t *testing.T) {
 }
 
 type gate3SignedSession struct {
-	id, token, handle, prefix, suffix, responseID string
+	id, token, handle, prefix, suffix, responseId string
 	inputTokens                                   uint64
 	stall                                         *computetest.ScriptedStall
 	runID                                         sidecar.Id
@@ -275,7 +275,7 @@ func openGate3SignedPrefix(t testing.TB, client *http.Client, request *http.Requ
 	}
 	reader := bufio.NewReader(res.Body)
 	var prefix bytes.Buffer
-	var responseID string
+	var responseId string
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -288,22 +288,22 @@ func openGate3SignedPrefix(t testing.TB, client *http.Client, request *http.Requ
 		}
 		var event struct {
 			Type, Delta string
-			Response    struct{ ID string }
+			Response    struct{ Id string }
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			t.Fatalf("decode a fixture stream event: %v", err)
 		}
 		switch event.Type {
 		case "response.created":
-			if responseID != "" || event.Response.ID == "" {
+			if responseId != "" || event.Response.Id == "" {
 				t.Fatal("the bound fixture stream did not create exactly one response ID")
 			}
-			responseID = event.Response.ID
+			responseId = event.Response.Id
 		case "response.output_text.delta":
-			if responseID == "" || event.Delta == "" {
+			if responseId == "" || event.Delta == "" {
 				t.Fatal("the bound fixture stream did not start with a response ID and a delta")
 			}
-			return &gate3SignedPrefix{id: responseID, delta: event.Delta, body: res.Body,
+			return &gate3SignedPrefix{id: responseId, delta: event.Delta, body: res.Body,
 				stream: io.MultiReader(bytes.NewReader(prefix.Bytes()), reader)}
 		case "response.completed", "response.failed":
 			t.Fatalf("the bound fixture stream reached %s before its first delta", event.Type)
@@ -332,9 +332,9 @@ func awaitGate3Drain(t testing.TB, ctx context.Context, fronts *sidecar.GatewayF
 	}
 }
 
-func checkGate3SignedAnswer(t testing.TB, s *gate3SignedSession, text, responseID string, err error) {
+func checkGate3SignedAnswer(t testing.TB, s *gate3SignedSession, text, responseId string, err error) {
 	t.Helper()
-	if err != nil || responseID != s.responseID || text != s.prefix+s.suffix {
+	if err != nil || responseId != s.responseId || text != s.prefix+s.suffix {
 		t.Fatalf("session %s did not receive its original completed response: %v", s.id, err)
 	}
 }
@@ -404,7 +404,7 @@ func checkGate3SignedHistory(t testing.TB, ctx context.Context, vaultID sidecar.
 	}
 	byResponse := make(map[string]*gate3SignedSession, len(sessions))
 	for i := range sessions {
-		byResponse[sessions[i].responseID] = &sessions[i]
+		byResponse[sessions[i].responseId] = &sessions[i]
 	}
 	type recordNode struct {
 		*protocol.SessionEntryBody
@@ -471,7 +471,7 @@ func readGatewayConcurrentTurn(client *http.Client, request *http.Request) (stri
 
 func readGatewayConcurrentTurnBody(body io.Reader) (string, string, error) {
 	var answer strings.Builder
-	var responseID, completedText string
+	var responseId, completedText string
 	lines := bufio.NewScanner(body)
 	for lines.Scan() {
 		data, ok := strings.CutPrefix(lines.Text(), "data: ")
@@ -482,7 +482,7 @@ func readGatewayConcurrentTurnBody(body io.Reader) (string, string, error) {
 			Type     string `json:"type"`
 			Delta    string `json:"delta"`
 			Response struct {
-				ID     string `json:"id"`
+				Id     string `json:"id"`
 				Output []struct {
 					Type    string `json:"type"`
 					Content []struct {
@@ -499,20 +499,20 @@ func readGatewayConcurrentTurnBody(body io.Reader) (string, string, error) {
 		case "response.output_text.delta":
 			answer.WriteString(event.Delta)
 		case "response.completed":
-			if responseID != "" || len(event.Response.Output) != 1 ||
+			if responseId != "" || len(event.Response.Output) != 1 ||
 				event.Response.Output[0].Type != "message" || len(event.Response.Output[0].Content) != 1 ||
 				event.Response.Output[0].Content[0].Type != "output_text" {
 				return "", "", fmt.Errorf("the local Responses stream did not produce one completed text item")
 			}
-			responseID = event.Response.ID
+			responseId = event.Response.Id
 			completedText = event.Response.Output[0].Content[0].Text
 		}
 	}
 	if err := lines.Err(); err != nil {
 		return "", "", err
 	}
-	if responseID == "" || completedText != answer.String() {
+	if responseId == "" || completedText != answer.String() {
 		return "", "", fmt.Errorf("the local Responses stream did not complete")
 	}
-	return answer.String(), responseID, nil
+	return answer.String(), responseId, nil
 }

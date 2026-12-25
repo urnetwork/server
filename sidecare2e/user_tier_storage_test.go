@@ -82,7 +82,7 @@ type userTierStorageSettings struct {
 
 func defaultUserTierStorageSettings() *userTierStorageSettings {
 	return &userTierStorageSettings{
-		FileByteCount:   8 << 20,
+		FileByteCount:   8 * 1024 * 1024,
 		GrantNanoUsd:    10 * computemodel.ComputeCreditNanoUsd,
 		PurchaseNanoUsd: 20 * computemodel.ComputeCreditNanoUsd,
 		CaseTimeout:     5 * time.Minute,
@@ -309,6 +309,7 @@ func (self *userTierStorageWorld) writeFile(ctx context.Context, device *sidecar
 		self.t.Fatal(err)
 	}
 	body := make([]byte, self.storage.FileByteCount)
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{seed, index}).Read(body); err != nil {
 		self.t.Fatal(err)
 	}

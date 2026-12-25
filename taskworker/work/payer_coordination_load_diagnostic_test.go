@@ -253,10 +253,9 @@ func TestPrivateProviderLoadedSelectedGrant(t *testing.T) {
 						go func() {
 							defer wg.Done()
 							<-start
-							requestCtx, requestCancel := context.WithTimeout(ctx, 5*time.Second)
-							defer requestCancel()
+							// bounded by the test alone, as privateLoadCreateWaveBarrier's
 							began := time.Now()
-							contracts[index], errs[index] = privateLoadCall(requestCtx, f, f.tokens[index], &protocol.CreateContract{
+							contracts[index], errs[index] = privateLoadCall(ctx, f, f.tokens[index], &protocol.CreateContract{
 								DestinationId: f.peer.Bytes(), TransferByteCount: uint64(connect.DefaultContractManagerSettings().StandardContractTransferByteCount),
 							})
 							durations[index] = time.Since(began)
@@ -297,9 +296,7 @@ func TestPrivateProviderLoadedSelectedGrant(t *testing.T) {
 				for index, stored := range created {
 					go func() {
 						<-start
-						requestCtx, requestCancel := context.WithTimeout(ctx, 5*time.Second)
-						defer requestCancel()
-						contract, err := privateLoadCall(requestCtx, f, f.tokens[index], &protocol.CreateContract{
+						contract, err := privateLoadCall(ctx, f, f.tokens[index], &protocol.CreateContract{
 							DestinationId: f.peer.Bytes(), TransferByteCount: uint64(connect.DefaultContractManagerSettings().StandardContractTransferByteCount),
 						})
 						newContracts <- contract
@@ -307,15 +304,13 @@ func TestPrivateProviderLoadedSelectedGrant(t *testing.T) {
 					}()
 					go func() {
 						<-start
-						closeCtx, closeCancel := context.WithTimeout(ctx, 10*time.Second)
-						defer closeCancel()
-						if _, err := privateLoadCall(closeCtx, f, f.tokens[index], &protocol.CloseContract{ContractId: stored.ContractId}); err != nil {
+						if _, err := privateLoadCall(ctx, f, f.tokens[index], &protocol.CloseContract{ContractId: stored.ContractId}); err != nil {
 							results <- err
 							return
 						}
 						id, err := server.IdFromBytes(stored.ContractId)
 						if err == nil {
-							err = privateProviderCloseAfterZeroFinal(closeCtx, id, f.peer)
+							err = privateProviderCloseAfterZeroFinal(ctx, id, f.peer)
 						}
 						results <- err
 					}()

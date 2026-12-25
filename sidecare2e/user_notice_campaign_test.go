@@ -48,6 +48,7 @@ type noticeBrevo struct {
 	strange []string
 }
 
+// Brevo for the test: takes a campaign's messages, or refuses them where the case says so.
 func (self *noticeBrevo) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Content-Type", "application/json")
 	body, err := io.ReadAll(request.Body)

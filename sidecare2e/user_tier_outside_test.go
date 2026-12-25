@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// What the TIER cases have beyond URnetwork: a search gateway, its chain, and models that ask for a search.
+
 package sidecare2e
 
 import (
@@ -46,6 +48,7 @@ type userTierSearch struct {
 	section  *protocol.InferCatalogSection
 }
 
+// Stands up the search gateway and its chain, and lists the search in the policy.
 func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	t := self.t
 	t.Helper()
@@ -184,7 +187,7 @@ type userTierSearchBroker struct{ device *userTierDevice }
 
 func (self *userTierSearchBroker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
-	if err := self.device.caller.Broker.Post(ctx, "/v1/search/authorize", request, answer, 64<<10); err != nil {
+	if err := self.device.caller.Broker.Post(ctx, "/v1/search/authorize", request, answer, 64*1024); err != nil {
 		return nil, err
 	}
 	return answer, nil
@@ -203,7 +206,7 @@ func (self *userTierSearchPricing) Line(context.Context) (*sidecar.WebSearchPoli
 
 func (self *userTierSearchPricing) Price(ctx context.Context, _ string, _ string) (*sidecar.WebSearchPrice, error) {
 	catalog := &protocol.InferCatalogAnswer{}
-	if err := self.device.caller.Broker.Get(ctx, "/v1/catalog", catalog, 1<<20); err != nil {
+	if err := self.device.caller.Broker.Get(ctx, "/v1/catalog", catalog, 1024*1024); err != nil {
 		return nil, err
 	}
 	return &sidecar.WebSearchPrice{CatalogVersion: catalog.Version, NanoUsdPerSearch: userTierSearchPrice}, nil
@@ -259,6 +262,7 @@ func userTierGroupLinked(group computeservice.ComputeMigrationGroup) bool {
 	return false
 }
 
+// Has the broker launch enclaves for the person: their Mac asks, and their iPhone hears of it.
 func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPerson) *userTierEnclaves {
 	t := self.t
 	t.Helper()
@@ -442,7 +446,7 @@ func (self *userTierEnclaves) Run(ctx context.Context, review sidecar.EnclaveLau
 	if err := self.mac.caller.Broker.PostIdempotent(ctx, "/v1/enclaves", base64.RawURLEncoding.EncodeToString(effectKey), &protocol.EnclaveCreateRequest{
 		Action: canonical, Decisions: spend.Decisions, Shape: review.Shape, ProviderPreference: []string{review.Provider},
 		Role: protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS, Bootstrap: bootstrap, BootstrapSha256: digest[:],
-	}, view, 1<<20); err != nil {
+	}, view, 1024*1024); err != nil {
 		return nil, err
 	}
 	self.created = review.EnclaveId

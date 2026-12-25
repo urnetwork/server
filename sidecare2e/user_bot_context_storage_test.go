@@ -230,6 +230,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		// Dana works until the app warns. The first run is the largest. A chaos run loses evs's answer to a push of her
 		// history, whose bytes count once, or below to her erasure
 		filled := run.Disturb(t, world, 0, 2, userLostPush(1, vaultId))
+		// a fixed seed, so that every run writes prompts of the same sizes
 		random := rand.New(rand.NewPCG(4, 4))
 		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, userBot4ShareLargestCount, userBot4ShareLargestPromptByteCount)
 		index := 1

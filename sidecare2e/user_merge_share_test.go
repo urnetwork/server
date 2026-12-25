@@ -331,7 +331,7 @@ func merge14Gone(ctx context.Context, t testing.TB, visitor *programShareBrowser
 		return
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4*1024*1024))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +351,7 @@ type merge14WebRisk struct {
 	queries []string
 }
 
+// See http.RoundTripper.
 func (self *merge14WebRisk) RoundTrip(request *http.Request) (*http.Response, error) {
 	query := request.URL.Query()
 	answer := map[string]any{}

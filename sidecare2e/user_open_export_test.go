@@ -32,7 +32,7 @@ const (
 	open10ExportsWarn = "Exported files are no longer protected by sidecar."
 )
 
-// open10Picker is the platform's share sheet and folder picker, as the app hands ur's editor one. What the person picks
+// The platform's share sheet and folder picker, as the app hands ur's editor one. What the person picks
 // in it is set beforehand.
 type open10Picker struct {
 	stateLock sync.Mutex
@@ -53,6 +53,7 @@ func (self *open10Picker) Export(fileJson string) (string, error) {
 	return self.open("export", fileJson)
 }
 
+// Takes the file the app exports, and does with it what the person picked.
 func (self *open10Picker) open(action, fileJson string) (string, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -106,7 +107,7 @@ func (self *open6Files) export(t testing.TB, sessionId, action string) *sidecar.
 	return open6Decode[sidecar.FileDestination](t, "the "+action+" on the "+self.device, raw)
 }
 
-// open10Copy is one file that left sidecar's protection, as the person's vault has to tell of it.
+// One file that left sidecar's protection, as the person's vault has to tell of it.
 type open10Copy struct {
 	// the session it was opened from, nil for none
 	run         *sidecar.Id
@@ -117,14 +118,14 @@ type open10Copy struct {
 	text        string
 }
 
-// open10Place is a version of a file and where a copy of it went.
+// A version of a file and where a copy of it went.
 type open10Place struct {
 	path    string
 	version uint64
 	target  string
 }
 
-// open10Record follows the disclosures in Dana's vault.
+// Follows the disclosures in Dana's vault.
 type open10Record struct {
 	stack *userParStack
 	notes *open6Notes
@@ -317,7 +318,7 @@ func (self *userParDesk) handOver(ctx context.Context, t testing.TB, screen *use
 	}
 }
 
-// open10Lines are the file cards a Harness's sessions showed.
+// The file cards a Harness's sessions showed.
 type open10Lines struct {
 	stateLock sync.Mutex
 	lines     map[string][]string

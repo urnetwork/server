@@ -1057,12 +1057,15 @@ func (self *userEncPhone) awaitLongTurn(ctx context.Context, t testing.TB, agent
 	turn, from := &userToolTurn{calls: map[string]*userToolCall{}}, self.read[agentId]
 	var read []*sidecar.HarnessEvent
 	awaitPassiveVaultWithinT3(t, ctx, limit, "the turn of the enclave's agent", func(step context.Context) (bool, error) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.broken != nil {
-			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", self.broken, self.modelFaults())
+		events, broken := func() ([]*sidecar.HarnessEvent, error) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return slices.Clone(self.events), self.broken
+		}()
+		if broken != nil {
+			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", broken, self.modelFaults())
 		}
-		read = slices.DeleteFunc(slices.Clone(self.events), func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
+		read = slices.DeleteFunc(events, func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
 		return slices.ContainsFunc(read, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled }), step.Err()
 	})
 	for _, event := range read {
@@ -1164,7 +1167,7 @@ func userEncUsers(room *userImportRoom, text string) []string {
 // Prints the goroutines whose stacks hold one of texts, for a wait whose parts log nothing.
 func tellUserEncStacks(t testing.TB, texts ...string) {
 	t.Helper()
-	stacks := make([]byte, 64<<20)
+	stacks := make([]byte, 64*1024*1024)
 	stacks = stacks[:runtime.Stack(stacks, true)]
 	for _, stack := range strings.Split(string(stacks), "\n\n") {
 		if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(stack, text) }) {

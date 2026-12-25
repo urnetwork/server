@@ -269,6 +269,7 @@ func sitePublicNetRoots() []byte {
 	return bytes.Clone(userPublicNetRoots.roots)
 }
 
+// The browser's model and the phone's.
 func newUserSite3Models(t testing.TB) (browser *computetest.ScriptedModel, phone *computetest.ScriptedModel) {
 	t.Helper()
 	models := []*computetest.ScriptedModel{}
@@ -315,6 +316,7 @@ func TestE2eUserSite3(t *testing.T) {
 	run.Complete()
 }
 
+// See the file's comment.
 func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	// Sam's calendars, whose links the phone saves
@@ -461,6 +463,7 @@ type userSite3Written struct {
 	} `json:"start"`
 }
 
+// The events that reached Sam's calendar.
 func (self *userSite3) written(t testing.TB) []*userSite3Written {
 	t.Helper()
 	applied := []*userSite3Written{}

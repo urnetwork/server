@@ -860,6 +860,7 @@ type userScrubListFixture struct {
 	controls map[string]string
 }
 
+// One made-up secret of each kind the list knows.
 func newUserScrubListFixture() *userScrubListFixture {
 	values := map[string]string{
 		"github-pat":           userScrubListToken("fixture token"),

@@ -302,6 +302,7 @@ func userModel4Settings(count int) *teeComputeWorldSettings {
 	return settings
 }
 
+// Runs MODEL-4 with Dana at her laptop, and closes it.
 func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -543,6 +544,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	}
 }
 
+// One scheduled run of MODEL-4, and the faults it added.
 type userModel4Qualification struct {
 	seed      string
 	chaos     bool
@@ -550,6 +552,7 @@ type userModel4Qualification struct {
 	completed bool
 }
 
+// The run the schedule's environment names, nil for one no schedule started.
 func readUserModel4Qualification(t *testing.T) *userModel4Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -567,9 +570,9 @@ func readUserModel4Qualification(t *testing.T) *userModel4Qualification {
 }
 
 // Restarts the broker between two of Dana's chats, under chaos.
-func (run *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
+func (self *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 	t.Helper()
-	if run == nil || !run.chaos {
+	if self == nil || !self.chaos {
 		return
 	}
 	if err := world.Restart(worldBlockComputeLedger); err != nil {
@@ -577,24 +580,24 @@ func (run *userModel4Qualification) cutBroker(t testing.TB, ctx context.Context,
 	}
 	world.awaitBroker(ctx)
 	world.awaitCaller(ctx, dana.caller.device)
-	run.faults += 1
+	self.faults += 1
 }
 
-func (run *userModel4Qualification) finish() {
-	if run != nil {
-		run.completed = true
+func (self *userModel4Qualification) finish() {
+	if self != nil {
+		self.completed = true
 	}
 }
 
-func (run *userModel4Qualification) report(t *testing.T) {
+func (self *userModel4Qualification) report(t *testing.T) {
 	t.Helper()
-	if run == nil || t.Failed() || t.Skipped() {
+	if self == nil || t.Failed() || t.Skipped() {
 		return
 	}
-	if !run.completed || (run.chaos && run.faults != 1) {
+	if !self.completed || (self.chaos && self.faults != 1) {
 		t.Fatal("MODEL-4 did not complete its scheduled journey")
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, run.seed, run.chaos, run.faults)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, self.seed, self.chaos, self.faults)
 }
 
 // Says how the first chats were recorded, for a case whose calls are missing from the

@@ -225,6 +225,7 @@ func (self *userWeb3Blog) awaitLease(ctx context.Context, t testing.TB, server *
 	}).Candidate
 }
 
+// See the file's comment.
 func TestE2eUserWeb3Spread(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-3", userVariantHosted)
 	closing := newCaseClose(t, "WEB-3", defaultPebbleCaseCloseSettings("WEB-3"))

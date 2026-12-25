@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAILDNS-9: a laptop posts again the key its zone lost.
+
 package sidecare2e
 
 import (

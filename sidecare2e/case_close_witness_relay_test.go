@@ -22,7 +22,7 @@ import (
 // phone over the relay, in a case that says nothing of them, are found between those two. The same case passes where
 // nothing is sent (TestE2eUserStart4DevicesAgreeAtEachStart).
 func TestE2eCaseCloseFindsWhatLeaksOverARelay(t *testing.T) {
-	const leakCount, leakByteCount = 48, 64 << 10
+	const leakCount, leakByteCount = 48, 64 * 1024
 	requireUserSdkFixture(t)
 	recorder := &caseCloseRecorder{}
 	pair := caseClientPair{}

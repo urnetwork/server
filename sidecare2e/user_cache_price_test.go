@@ -144,7 +144,7 @@ func readCache20(ctx context.Context, t testing.TB, world *computeLedgerWorld, d
 		t.Fatalf("ur compute plan --prices: %v", err)
 	}
 	lists := []*computemodel.ComputePriceList{}
-	for _, surface := range []struct{ name, text string }{{"products page", string(page)}, {"app", app}, {"terminal", string(encoded)}} {
+	for _, surface := range []struct{ name, text string }{{name: "products page", text: string(page)}, {name: "app", text: app}, {name: "terminal", text: string(encoded)}} {
 		tiers := &sidecar.ComputeTiers{}
 		list := &computemodel.ComputePriceList{}
 		if err := json.Unmarshal([]byte(surface.text), tiers); err != nil || len(tiers.Plans) != 6 || json.Unmarshal(tiers.PriceList, list) != nil {
@@ -374,10 +374,10 @@ func TestE2eUserCache20(t *testing.T) {
 			listed *cache20Model
 			cached []int64
 		}{
-			{dana.Owner(), tenth, []int64{900_000, 450_000}},
-			{sam.Owner(), tenth, []int64{150_300}},
-			{dana.Owner(), half, []int64{270_000}},
-			{sam.Owner(), half, []int64{630_000, 99_000}},
+			{device: dana.Owner(), listed: tenth, cached: []int64{900_000, 450_000}},
+			{device: sam.Owner(), listed: tenth, cached: []int64{150_300}},
+			{device: dana.Owner(), listed: half, cached: []int64{270_000}},
+			{device: sam.Owner(), listed: half, cached: []int64{630_000, 99_000}},
 		}
 		served := map[string]int64{}
 		starts := []time.Time{}

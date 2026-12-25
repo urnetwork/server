@@ -52,6 +52,7 @@ const (
 //go:embed testdata/notice/team_answer.json
 var noticeAnswerCatalog []byte
 
+// What the page behind a notice's link says in one language, as its catalog has it.
 type noticeAnswerCopy struct {
 	Bill, Purpose, Save, Saved, Ask, Asked, Support string
 	Person, Agent                                   string
@@ -86,6 +87,7 @@ func openNoticeSite(t testing.TB, ctx context.Context) *noticeSite {
 	return self
 }
 
+// See http.Handler.
 func (self *noticeSite) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	lost := false
 	self.stateLock.Lock()
@@ -149,6 +151,7 @@ const noticeReadPage = `(async () => {
 	}
 })()`
 
+// The page behind a notice's link, open in a browser.
 type noticeAnswerPage struct {
 	*tierPage
 }
@@ -219,6 +222,7 @@ type noticeKept struct {
 	pendingCalls []*controller.OutboundCallEmailArgs
 }
 
+// What the platform kept of a reader's answers.
 func (self *noticeCampaign) kept(reader *noticeReader) *noticeKept {
 	self.t.Helper()
 	kept := &noticeKept{}
@@ -311,6 +315,7 @@ func (self *noticeCampaign) runCallMails() (sentCount int, putBackCount int) {
 	}
 }
 
+// See the file's comment.
 func TestE2eUserNotice4(t *testing.T) {
 	// The fault: the answer to the first press is lost, the answer to the yes is lost, or Brevo refuses the message.
 	run := qualifyUserReview(t, "NOTICE-4", 3)

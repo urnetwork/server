@@ -275,21 +275,33 @@ func TestE2eUserUpd8(t *testing.T) {
 		// 2. she updates once, at a computer left alone, whose keychain is locked as ten idle minutes lock it: ur knows her
 		// for the person still
 		on.Do(ctx, tb, 0, "ur", "lock")
-		losing := len(kit.Site.Requests())
-		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease3)...)
-		updating, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
+		losing, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
+		lost := updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease3)...)
+		updating := len(kit.Site.Requests())
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
 		userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now.")
 		updated := len(kit.Site.Requests())
-		downloads := []string{}
-		for _, request := range kit.Site.Requests()[updating:updated] {
-			if path.Base(request.Path) == archive {
-				downloads = append(downloads, request.Address())
+		downloaded := func(from int, to int) []string {
+			addresses := []string{}
+			for _, request := range kit.Site.Requests()[from:to] {
+				if path.Base(request.Path) == archive {
+					addresses = append(addresses, request.Address())
+				}
 			}
+			return addresses
 		}
-		if want := []string{computetest.FakeReleaseArtifactUrl + "/v" + updRelease3 + "/" + archive, computetest.FakeReleaseObjectUrl + "/v" + updRelease3 + "/" + archive}; !slices.Equal(downloads, want) {
-			tb.Errorf("her update downloaded %q, want %q", downloads, want)
+		downloads := []string{computetest.FakeReleaseArtifactUrl + "/v" + updRelease3 + "/" + archive, computetest.FakeReleaseObjectUrl + "/v" + updRelease3 + "/" + archive}
+		if read := downloaded(updating, updated); !slices.Equal(read, downloads) {
+			tb.Errorf("her update downloaded %q, want %q", read, downloads)
+		}
+		// the archive is the last file an update reads, so the one that lost a file asked for it only where it lost that
+		tried := []string{}
+		if lost == archive {
+			tried = downloads
+		}
+		if read := downloaded(losing, updating); !slices.Equal(read, tried) {
+			tb.Errorf("her update that lost %q downloaded %q, want %q", lost, read, tried)
 		}
 		// each daemon takes it at its idle minute
 		updPass(ctx, tb, on, 2*time.Minute, func() error {
@@ -381,7 +393,8 @@ func TestE2eUserUpd8(t *testing.T) {
 		}
 		for i, request := range requests[asked:] {
 			index := asked + i
-			if !slices.Contains(public, request.Address()) && !(updating <= index && index < updated && slices.Contains(downloads, request.Address())) {
+			// the archive is for her own ur update alone, the one that lost a file among them
+			if !slices.Contains(public, request.Address()) && !(losing <= index && index < updated && slices.Contains(downloads, request.Address())) {
 				tb.Errorf("a daemon or her update read %s", request.Address())
 			}
 			for header, values := range request.Header {

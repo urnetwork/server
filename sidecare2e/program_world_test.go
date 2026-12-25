@@ -274,10 +274,21 @@ func (self *programWorld) awaitParked(ctx context.Context, t testing.TB, callId 
 	return parked
 }
 
-// The next tool result, which must be callId's and hold or be an error as failed says.
+// The next tool result, which must be callId's and hold or be an error as failed says. A call that parks ends too, with
+// an answer that it waits and no error, but it did not run, so it does not pass for one that did.
 func (self *programWorld) awaitTool(ctx context.Context, t testing.TB, callId string, failed bool) {
 	t.Helper()
-	event := self.await(ctx, t, "a tool to end", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventToolExecutionEnd })
+	event := self.await(ctx, t, "a tool to end", func(event *sidecar.HarnessEvent) bool {
+		if event.Type == sidecar.HarnessEventCallParked {
+			parked := event.ParkedCall()
+			return parked != nil && parked.CallId == callId
+		}
+		return event.Type == sidecar.HarnessEventToolExecutionEnd
+	})
+	if event.Type == sidecar.HarnessEventCallParked {
+		parked := event.ParkedCall()
+		t.Fatalf("call %s waits on %s under %s and did not run; %s", callId, parked.WaitingOn, parked.Row, self.standing())
+	}
 	var id string
 	var isError bool
 	if !event.Decode("toolCallId", &id) || !event.Decode("isError", &isError) || id != callId || isError != failed {

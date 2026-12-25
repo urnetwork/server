@@ -151,8 +151,8 @@ func TestComputeEnclaveStateTimeouts(t *testing.T) {
 			after  time.Duration
 			states []protocol.EnclaveState
 		}{
-			{rooms.settings.Enclave.AttestingTimeout, steps},
-			{rooms.settings.Enclave.CreatingTimeout, []protocol.EnclaveState{
+			{after: rooms.settings.Enclave.AttestingTimeout, states: steps},
+			{after: rooms.settings.Enclave.CreatingTimeout, states: []protocol.EnclaveState{
 				protocol.EnclaveState_ENCLAVE_STATE_CREATING, protocol.EnclaveState_ENCLAVE_STATE_REQUESTED,
 			}},
 		} {

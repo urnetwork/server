@@ -54,6 +54,7 @@ func (self *userImportRoom) requireWaits(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The answer to the harness's open call. failed says that it came back as a refusal or an error.
 func (self *userImportRoom) awaitAnswer(ctx context.Context, t testing.TB) (reply *userFlHarnessReply, failed bool) {
 	t.Helper()
 	reply, err := self.turn(ctx, &userFlHarnessCall{Op: "answer"})

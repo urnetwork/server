@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-3: a stock ur imports a repository over a connection that drops.
+
 package sidecare2e
 
 import (
@@ -30,10 +32,10 @@ const (
 	// The repository's size, a tenth of the case's commits, and two large files past what a laptop may hold in memory in
 	// place of its 6 GB: the container's disk is 3 GB, and each byte is on it four times.
 	userStore3CommitCount    = 4000
-	userStore3LargeByteCount = 128 << 20
+	userStore3LargeByteCount = 128 * 1024 * 1024
 	// the pushes the import is cut into, and the plain file each one brings beside its commits
 	userStore3PushCount      = 5
-	userStore3PhotoByteCount = 1 << 20
+	userStore3PhotoByteCount = 1024 * 1024
 	// How much more a daemon may keep in memory while large files pass through it: a quarter of one file, so a daemon
 	// that held one, or its sealed segments, is past it.
 	userStore3GrowthByteCount = userStore3LargeByteCount / 4
@@ -135,6 +137,7 @@ func (self *userStore3Drops) calls() []userVariantCall {
 	return self.world.Ingress.Calls(self.world.Laptop.Name, "evs", self.repoPath())
 }
 
+// What the laptop sent and the store took from the call at from on.
 func (self *userStore3Drops) sentSince(from int) *userStore3Sent {
 	sent := &userStore3Sent{}
 	for _, call := range self.calls()[from:] {
@@ -163,6 +166,7 @@ func (self *userStore3Drops) makeSource(ctx context.Context, t testing.TB) {
 	if err := os.Mkdir(self.source.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// seeded, so a run repeats byte for byte, and no compression shrinks what it fills
 	random := rand.NewChaCha8([32]byte{3, byte(self.run.Seed)})
 	for _, arguments := range [][]string{
 		{"init", "--quiet", "--object-format=sha1", "--initial-branch=main"}, {"lfs", "install", "--local"}, {"lfs", "track", "*.raw"},
@@ -629,6 +633,7 @@ func userStore3HistoryGrowthByteCount() int64 {
 	return sidecar.DefaultEvsSettings().TreeCacheByteCount + userStore3GrowthByteCount
 }
 
+// Holds the daemon to at most mostByteCount more memory than it had, by what it kept after each collection.
 func (self *userStore3Memory) check(t testing.TB, what string, mostByteCount int64) {
 	t.Helper()
 	lived, _ := self.lived(t)

@@ -60,6 +60,7 @@ type userTeam1AppPerson struct {
 // The mail catcher: what Ana's mail to each address held.
 type userTeam1Mail map[string]*WorldTeamInvite
 
+// See the file's comment.
 func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture, storeClock *directFixtureClock, closing *caseClose, qualification *userTeamQualification) {
 	t := world.t
 	t.Helper()
@@ -627,6 +628,7 @@ func readUserTeam1Proposals(t testing.TB, app *sdk.Sidecar) ([]*userTeam1Proposa
 	return answer.Proposals, text
 }
 
+// A decision's answer where the Team asks for a second Admin.
 type userTeam1Cosigned struct {
 	userDecTeamAnswer
 	Cosign *struct {

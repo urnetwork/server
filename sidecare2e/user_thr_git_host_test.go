@@ -31,6 +31,7 @@ const (
 // What a person lets the connection do: the host's reads alone.
 var thrHostScopes = []string{"contents:read", "pull_requests:read", "checks:read", "statuses:read"}
 
+// The git host of the THR cases, on a clock of the case's own.
 type thrHost struct {
 	*computetest.FakeGitHost
 	t      testing.TB

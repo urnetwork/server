@@ -42,7 +42,7 @@ const (
 	eraseMoveAfterPath = "archive/after.txt"
 	// inline in the push's record, and past what a record holds
 	eraseMoveSmallByteCount = 900
-	eraseMoveLargeByteCount = 150 << 10
+	eraseMoveLargeByteCount = 150 * 1024
 )
 
 // The files before the erasure: two versions of the small one and of the large one, and one of the one that stays.
@@ -123,6 +123,7 @@ func exportedSegmentCount(t testing.TB, dir string, repoId sidecar.Id) int {
 	return count
 }
 
+// HOME-4 with files erased before the move. See the file's comment.
 func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore)
 	closing := newCaseClose(t, run.Case, nil)
@@ -250,6 +251,7 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 	})
 }
 
+// HOME-8 with files erased before the move. See the file's comment.
 func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "HOME-8", userHome8HostedToStore)

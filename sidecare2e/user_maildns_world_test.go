@@ -49,6 +49,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// What a case of a network's own mail records sets beside the managed world's own settings.
 type maildnsSetSettings struct {
 	*maildnsManagedSettings
 	// the blocks beside evs, gkm, sockets, mxedge, dns and dnsedge
@@ -178,6 +179,7 @@ func (self *maildnsSet) store() bool {
 	return self.run.Variant == userVariantStore
 }
 
+// Opens the DNS hosts, the certificates and the checks the settings ask for.
 func (self *maildnsSet) open(t testing.TB) {
 	t.Helper()
 	hostsSettings := DefaultWorldDnsHostsSettings()
@@ -296,6 +298,7 @@ type maildnsSetAsker struct {
 	ask       func(ctx context.Context, name string, rrtype uint16) (*dns.Msg, error)
 }
 
+// One client for each address and transport of the network's name servers.
 func (self *maildnsSet) askers() []*maildnsSetAsker {
 	askers := []*maildnsSetAsker{}
 	dial := self.hosts.Internet().Network().Dialer("the case")
@@ -550,6 +553,7 @@ type maildnsSetNetwork struct {
 	device string
 }
 
+// What a new network of the case is: whether it receives mail, what it paid and what its document grants.
 type maildnsSetNetworkArgs struct {
 	// the laptop receives mail
 	Receive bool

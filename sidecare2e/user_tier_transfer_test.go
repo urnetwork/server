@@ -78,6 +78,7 @@ func (self *userTierTransferMeter) of(networkId server.Id) (count userTierTransf
 // The front between the devices and evs. It passes each request on, counts the bodies that cross it by the token's
 // network, and holds every head and body to the case's forbidden bytes. Armed, it drops one upload's connection.
 type userTierTransferFront struct {
+	settings  *userTierTransferSettings
 	t         testing.TB
 	lb        http.Handler
 	stateLock sync.Mutex
@@ -105,12 +106,24 @@ type userTierTransferLeft struct {
 	unanswered        int
 }
 
+// How the front waits for evs's meter.
+type userTierTransferSettings struct {
+	// How long evs may take to meter what the front carried, a watch that waits for news included.
+	MeterTimeout time.Duration
+	// How often the meter is read meanwhile.
+	MeterInterval time.Duration
+}
+
+func defaultUserTierTransferSettings() *userTierTransferSettings {
+	return &userTierTransferSettings{MeterTimeout: time.Minute, MeterInterval: 50 * time.Millisecond}
+}
+
 // Puts the front in place of the world's own, over the same running evs.
 func newUserTierTransferFront(t testing.TB, world *World) *userTierTransferFront {
 	t.Helper()
 	block := world.Block(WorldBlockEvs)
 	front := &userTierTransferFront{
-		t: t, lb: &worldLb{block: block}, networks: map[server.Id]*userTierTransferCount{}, requests: map[server.Id]int{},
+		settings: defaultUserTierTransferSettings(), t: t, lb: &worldLb{block: block}, networks: map[server.Id]*userTierTransferCount{}, requests: map[server.Id]int{},
 		open: map[server.Id]int{}, segments: map[string]int64{}, forbid: map[string][]byte{},
 		left: map[server.Id]*userTierTransferLeft{}, unread: map[server.Id]int64{},
 	}
@@ -165,6 +178,7 @@ func (self *userTierTransferFront) forbidBytes(name string, value []byte) {
 	self.forbid[name] = bytes.Clone(value)
 }
 
+// Counts what a request and its answer carry each way, and drops an upload where the case says so.
 func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	networkId := userTierTransferNetwork(r)
 	segment := ""
@@ -314,6 +328,7 @@ type userTierTransferBody struct {
 	scan     userTierTransferScan
 }
 
+// Reads on, up to the byte the connection drops at.
 func (self *userTierTransferBody) Read(body []byte) (int, error) {
 	crossing := self.crossing
 	if 0 < crossing.cutAfter {
@@ -362,9 +377,9 @@ func (self *userTierTransferScan) check(chunk []byte) {
 // agree to the byte, but for the requests a device left before their end.
 func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) userTierTransferCount {
 	self.t.Helper()
-	settleCtx, cancel := context.WithTimeout(ctx, userTierTransferMeterTimeout)
+	settleCtx, cancel := context.WithTimeout(ctx, self.settings.MeterTimeout)
 	defer cancel()
-	tick := time.NewTicker(userTierTransferMeterInterval)
+	tick := time.NewTicker(self.settings.MeterInterval)
 	defer tick.Stop()
 	for {
 		// read last, so a request that ends meanwhile can only leave the front behind
@@ -407,14 +422,7 @@ func (self *userTierTransferFront) leftOf(networkId server.Id) userTierTransferL
 }
 
 // The most evs may have written for a request whose reply never reached the front: a refusal, or a page of a log.
-const userTierTransferUnseenByteCount = 64 << 10
-
-// How long evs may take to meter what the front carried, a watch that waits for news included, and how often it is
-// read.
-const (
-	userTierTransferMeterTimeout  = time.Minute
-	userTierTransferMeterInterval = 50 * time.Millisecond
-)
+const userTierTransferUnseenByteCount = 64 * 1024
 
 // How long the usage batches may take to land, one window of evs's producer and its report, and how often it is read.
 const (
@@ -511,6 +519,7 @@ func newUserTierTeamFile(ctx context.Context, t testing.TB, world *userTierStora
 		t.Fatalf("create the team's repo: %v", err)
 	}
 	file := &userTierTeamFile{repoId: repo.RepoId(), path: "reports/quarter.bin", body: make([]byte, byteCount)}
+	// seeded, so a run repeats byte for byte, and no compression shrinks it
 	if _, err := rand.NewChaCha8([32]byte{21, 0xff}).Read(file.body); err != nil {
 		t.Fatal(err)
 	}

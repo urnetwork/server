@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// INST-15: uninstall.sh on a Mac, over a bundle, its links, a LaunchAgent and a package's receipt.
+
 package sidecare2e
 
 import (

@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// STORE-1 on every variant, with a stock ur and stock git on both devices.
+
 package sidecare2e
 
 import (
@@ -30,7 +32,7 @@ const (
 	// how many clones push at once
 	userStore1CloneCount = 8
 	// the file whose push loses its network half way
-	userStore1CutFileByteCount = 6 << 20
+	userStore1CutFileByteCount = 6 * 1024 * 1024
 	// how many answers the network cuts in their middle as the other device reads that file: more than the tries of a read
 	// that keeps nothing of a cut answer (EvsSettings.ReadRetryCount)
 	userStore1CutAnswerCount = 5
@@ -320,6 +322,7 @@ func (self *userStore1Journey) arrangeClose(ctx context.Context, t testing.TB, c
 	})
 }
 
+// One repo and its devices as STORE-1 goes on with them.
 type userStore1Journey struct {
 	world  *userVariantWorld
 	run    *userVariantRun

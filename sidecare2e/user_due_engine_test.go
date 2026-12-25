@@ -34,7 +34,7 @@ const (
 	// The tokens of an answer nothing holds open.
 	due30TokenCount = 20
 	// What the loaded model holds in memory.
-	due30ModelBytes = int64(2 << 30)
+	due30ModelBytes = int64(2 * 1024 * 1024 * 1024)
 )
 
 // One call the engine ran.
@@ -343,7 +343,7 @@ func (self *due30Host) Measure(_ context.Context, sample *sidecar.HarnessHostSam
 	if self.engine.loaded() {
 		sample.Available -= due30ModelBytes
 	}
-	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 1 << 39}}
+	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1024 * 1024 * 1024 * 1024, Free: 512 * 1024 * 1024 * 1024}}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	sample.Pressure = self.short

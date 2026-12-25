@@ -1,5 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// PAY-7 with the ledger's Redis gone and an empty one in its place.
+
 package sidecare2e
 
 import (

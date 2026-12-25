@@ -37,7 +37,7 @@ const (
 	userHumanRegisterTouches = 1
 )
 
-// userHumanDesk is Dana's laptop with ur daemon on it, her touch as its presence check, and a Harness of its own.
+// Dana's laptop with ur daemon on it, her touch as its presence check, and a Harness of its own.
 type userHumanDesk struct {
 	dana    *userHumanWorld
 	core    *sidecar.Sidecar

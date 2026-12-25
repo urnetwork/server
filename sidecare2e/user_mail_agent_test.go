@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// MAIL-4 with an agent that writes to someone new: Dana's yes to the draft, and what that lets the agent send
+// afterwards.
+
 package sidecare2e
 
 import (

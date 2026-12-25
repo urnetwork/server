@@ -58,6 +58,7 @@ type userScope2Reader struct {
 	session *mcpclient.ClientSession
 }
 
+// SCOPE-2's run: each reader of a mailbox, and all that a model was given meanwhile.
 type userScope2 struct {
 	t       testing.TB
 	sam     *userTool3

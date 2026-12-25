@@ -1,5 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// HOME-6 (INTEGRATION.md): a store exported to a disk that is too small at first, and what a changed or a stranger's
+// export comes to. TestE2eUserHome6Restore reads one in on a new laptop.
+
 package sidecare2e
 
 import (
@@ -28,7 +31,7 @@ const (
 	// the container's own memory volume, small enough for a case to fill, stands for Sam's USB disk
 	userHome6Volume = "/dev/shm"
 	// a volume past this size is a person's, which the case must not fill
-	userHome6VolumeMaxByteCount = 2 << 30
+	userHome6VolumeMaxByteCount = 2 * 1024 * 1024 * 1024
 	// what the disk has free at first, less than the store, and what each later try adds while it is still too little
 	userHome6SmallRoomByteCount = 900 * 1024
 	// the photos Sam's store holds, of userHome5FileByteCount each
