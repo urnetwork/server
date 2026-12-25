@@ -125,7 +125,7 @@ func (self *userReviewMailbox) host(ctx context.Context, t testing.TB, run func(
 // additionally needs the original SDK item, including its private binding.
 func (self *userReviewDesk) decide(ctx context.Context, t testing.TB, id sidecar.Id, kind sidecar.SidecarActionKind, run sidecar.Id, decision string) *sdk.SidecarApprovalItem {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	approvals := self.app.GetApprovals()
@@ -154,7 +154,7 @@ func (self *userReviewDesk) decide(ctx context.Context, t testing.TB, id sidecar
 			approvals.Decide(shown.ApprovalId, decision, callback)
 		}
 	})
-	if err := self.answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.answers); err != nil {
 		t.Fatal(err)
 	}
 	self.decided(ctx, t, pending, self.app.Core(), decision)
