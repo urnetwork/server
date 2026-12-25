@@ -2078,7 +2078,10 @@ func AuthPasswordSet(
 	passwordHash := computePasswordHashV1([]byte(passwordSet.Password), passwordSalt)
 
 	operationId := server.NewId()
+	// another reset, or the removal of a sign-in, used the code since it was read
+	codeUsed := false
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		codeUsed = false
 		if hook, ok := clientSession.Ctx.Value(authPasswordSetBeforeLifecycleLockKey{}).(func()); ok {
 			hook()
 		}
@@ -2090,7 +2093,8 @@ func AuthPasswordSet(
 		var unused bool
 		server.Raise(tx.QueryRow(clientSession.Ctx, `SELECT NOT used FROM user_auth_reset WHERE user_auth_reset_id=$1 FOR UPDATE`, userAuthResetId).Scan(&unused))
 		if !unused {
-			panic(errors.New("Invalid login."))
+			codeUsed = true
+			return
 		}
 		server.Raise(session.JournalSessionRetirementInTx(clientSession.Ctx, tx, networkId, operationId, "reset", cutoff))
 		server.RaisePgResult(tx.Exec(clientSession.Ctx, `UPDATE auth_code SET remaining_uses=0 WHERE network_id=$1 AND create_time<$2 AND active`, networkId, cutoff))
@@ -2154,6 +2158,9 @@ func AuthPasswordSet(
 			}
 		})
 	}, server.TxReadCommitted)
+	if codeUsed {
+		return nil, errors.New("400 Invalid login.")
+	}
 
 	SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
 	// the reset proved the account's address: its earlier failed sign-ins and

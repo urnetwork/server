@@ -5,9 +5,12 @@ package model
 // network_user_auth_sso, ...), so the column names a sign-in only while
 //   - a row of the account has the address;
 //   - or the sign-in it was created with never got a row. An account like that
-//     has no row at all, or was created by an SSO provider that auth_type still
-//     names and has no row of that provider: RemoveAuth sets auth_type to a
-//     sign-in that has one.
+//     has no row at all, or auth_type still names what it was created with:
+//     'password' for an email or phone, or an SSO provider it has no row of.
+//     Every removal sets auth_type to a sign-in that has a row, 'email' or
+//     'phone' for one with a password, and none is ever set to 'password'.
+//     A removal of another sign-in keeps the auth_type of such an account
+//     (accountUserAuthUnstoredInTx).
 //
 // Any other account removed the sign-in, and the column holds nothing for it
 // (userAuthHold.removed). A removal moves or clears the column
@@ -35,6 +38,7 @@ const accountUserAuthSignsInSql = `
 				network_user_auth_sso.user_id = network_user.user_id AND
 				network_user_auth_sso.user_auth = network_user.user_auth
 		) OR
+		network_user.auth_type = 'password' OR
 		(
 			network_user.auth_type IN ('apple', 'google', 'microsoft', 'x') AND
 			NOT EXISTS (
@@ -80,6 +84,32 @@ func accountsCreatedWithUserAuth(ctx context.Context, query server.PgCanQuery, u
 		}
 	})
 	return legacyUsers
+}
+
+// Whether the account signs in with its own address and no row has that
+// address: the sign-in it was created with never got one.
+func accountUserAuthUnstoredInTx(ctx context.Context, tx server.PgTx, userId server.Id) bool {
+	var unstored bool
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT
+				network_user.user_auth IS NOT NULL AND
+				NOT EXISTS (
+					SELECT 1 FROM network_user_auth_password
+					WHERE user_id = $1 AND user_auth = network_user.user_auth
+				) AND
+				NOT EXISTS (
+					SELECT 1 FROM network_user_auth_sso
+					WHERE user_id = $1 AND user_auth = network_user.user_auth
+				) AND
+		`+accountUserAuthSignsInSql+`
+			FROM network_user
+			WHERE network_user.user_id = $1
+		`,
+		userId,
+	).Scan(&unstored))
+	return unstored
 }
 
 // Settles what the column alone holds, in the caller's transaction that locked

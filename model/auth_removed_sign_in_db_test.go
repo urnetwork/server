@@ -362,6 +362,9 @@ func TestAccountWithoutASignInRowKeepsItsAddress(t *testing.T) {
 			added   string
 		}{
 			{AuthTypePassword, ""},
+			{AuthTypePassword, AuthTypeSolana},
+			{AuthTypePassword, AuthTypeGoogle},
+			{AuthTypePassword, "phone"},
 			{AuthTypeApple, ""},
 			{AuthTypeGoogle, ""},
 			{AuthTypeApple, AuthTypeSolana},
@@ -409,6 +412,31 @@ func TestAccountWithoutASignInRowKeepsItsAddress(t *testing.T) {
 
 // An account's last sign-in is not removed, and its address goes on signing
 // in, as does one that another row of the account still has.
+// An account whose first sign-in never got a row removes another one: its own
+// address still signs in, also after a second removal.
+func TestAccountWithoutASignInRowKeepsItsAddressPastARemoval(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		test := &removedSignInTest{t: t, ctx: context.Background()}
+		for _, created := range []string{AuthTypePassword, AuthTypeGoogle} {
+			account := &removedSignInTestAccount{networkId: server.NewId(), userId: server.NewId(), address: test.address("email")}
+			server.Tx(test.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(test.ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`, account.networkId, emailClaimTestName("norow"), account.userId))
+				server.RaisePgResult(tx.Exec(test.ctx, `INSERT INTO network_user (user_id, user_name, auth_type, user_auth) VALUES ($1, 'norow', $2, $3)`, account.userId, created, account.address))
+			})
+			added := []string{"phone", AuthTypeApple, AuthTypeSolana}
+			for _, authType := range added {
+				test.add(account.userId, authType, test.address(authType), true)
+			}
+			for _, removed := range added[:2] {
+				test.remove(account.userId, removed)
+				if networkId := test.codeSignIn(account.address); networkId == nil || *networkId != account.networkId {
+					t.Errorf("created by %s without a row, removed %s: a code signs in to %v, want the account", created, removed, networkId)
+				}
+			}
+		}
+	})
+}
+
 func TestSignInAddressTheAccountStillHasStays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		test := &removedSignInTest{t: t, ctx: context.Background()}
@@ -625,6 +653,45 @@ func TestResetCodeRacingASignInRemovalIsRefused(t *testing.T) {
 		})
 		if <-answered {
 			t.Fatal("a reset code was made for an address the account removed")
+		}
+	})
+}
+
+// A reset whose code a removal used while it waited is refused as any used
+// code is, and changes nothing.
+func TestResetWithACodeARemovalUsedIsRefused(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		test := &removedSignInTest{t: t, ctx: context.Background()}
+		account := test.signUp("email", test.address("email"))
+		test.add(account.userId, "phone", test.address("phone"), true)
+		code := test.resetCode(account.address)
+		if code == nil {
+			t.Fatal("no reset code")
+		}
+
+		clientSession := test.session()
+		removed := false
+		clientSession.Ctx = context.WithValue(clientSession.Ctx, authPasswordSetBeforeLifecycleLockKey{}, func() {
+			if !removed {
+				removed = true
+				test.remove(account.userId, "email")
+			}
+		})
+		var err error
+		var raised any
+		func() {
+			defer func() { raised = recover() }()
+			_, err = AuthPasswordSet(AuthPasswordSetArgs{ResetCode: *code, Password: "another-" + removedSignInTestPassword}, clientSession)
+		}()
+		if raised != nil || err == nil || err.Error() != "400 Invalid login." {
+			t.Fatalf("the reset answered %v and raised %v, want 400 Invalid login.", err, raised)
+		}
+		var credentialChanged bool
+		server.Db(test.ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(test.ctx, `SELECT 'epoch' < credential_change_time FROM network_user WHERE user_id = $1`, account.userId).Scan(&credentialChanged))
+		})
+		if credentialChanged {
+			t.Error("the refused reset ended the account's credentials")
 		}
 	})
 }
