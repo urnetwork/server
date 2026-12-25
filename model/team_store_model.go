@@ -46,6 +46,9 @@ type TeamStorePeriod struct {
 	NetRevenue NanoCents
 	// the subscription renews, as far as the store says
 	Renews bool
+	// Renews is a guess, since the app's report of an App Store transaction doesn't say: a period
+	// credited before keeps what the store last said
+	RenewsUnknown bool
 	// Play's token that this subscription replaces, as its SHA-256; empty for none
 	ReplacesSubscriptionRef string
 }
@@ -101,7 +104,7 @@ func creditTeamStorePeriodInTx(ctx context.Context, tx server.PgTx, period *Team
 		period.TransactionId,
 	).Scan(&known))
 	if known {
-		if seat != nil && seat.Renews != period.Renews && seat.PeriodStartTime.Equal(period.StartTime.UTC()) {
+		if seat != nil && !period.RenewsUnknown && seat.Renews != period.Renews && seat.PeriodStartTime.Equal(period.StartTime.UTC()) {
 			seat.Renews = period.Renews
 			server.Raise(PutTeamSeatInTx(ctx, tx, seat))
 		}

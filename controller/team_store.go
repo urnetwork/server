@@ -191,7 +191,9 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 	if transaction.refusedSandbox(*networkId) {
 		return appleSandboxPurchaseRefusal(), nil
 	}
-	status, _, err := teamStoreCreditStatus(ctx, transaction.period(*networkId, true))
+	period := transaction.period(*networkId, true)
+	period.RenewsUnknown = true
+	status, _, err := teamStoreCreditStatus(ctx, period)
 	if err != nil && !errors.Is(err, model.ErrTeamStoreNotTeam) {
 		return nil, err
 	}
