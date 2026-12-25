@@ -396,6 +396,34 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 	return verifyStatusResult(VerifyPurchaseStatusAlreadyCredited), nil
 }
 
+// Settles a transaction from the claims the App Store answers for it now, where the reconciler found that its notice
+// was lost (payment_reconcile_apple_products.go), as the app's report of it would: credited to the network it names or
+// is bound to, or reversed where it was refunded. changed is that this call did it. A purchase that names no network
+// and that no report has bound yet waits for one, on file for support.
+func (self *ComputeAppleStore) Reconcile(ctx context.Context, claims map[string]any) (networkId *server.Id, changed bool, returnErr error) {
+	transaction, err := self.transactionOf(claims)
+	if err != nil {
+		return nil, false, err
+	}
+	if networkId = transaction.networkId; networkId == nil {
+		if networkId, err = computeAppleBoundNetworkId(ctx, transaction.originalTransactionId); err != nil {
+			return nil, false, err
+		}
+	}
+	if transaction.revoked {
+		return networkId, true, self.reverse(ctx, transaction)
+	}
+	if networkId == nil {
+		computeStoreRecordUnowned(ctx, model.SubscriptionMarketApple, transaction.transactionId, "destination_unresolved", nil)
+		return nil, false, nil
+	}
+	result, err := self.VerifyTransaction(ctx, claims, *networkId)
+	if err != nil {
+		return networkId, false, err
+	}
+	return networkId, result.Status == VerifyPurchaseStatusCredited, nil
+}
+
 // The app's report from clientSession (VerifyTransaction), and with it the device the plan is then changed on.
 func (self *ComputeAppleStore) VerifyReport(clientSession *session.ClientSession, claims map[string]any) (*VerifyStorePurchaseResult, error) {
 	result, err := self.VerifyTransaction(clientSession.Ctx, claims, clientSession.ByJwt.NetworkId)

@@ -47,11 +47,6 @@ type appleHistoryTestEnv struct {
 	transactions map[string]map[string]any
 	current      map[string]map[string]any
 	infoReads    map[string]int
-	// Get Transaction Info answers 500 while set
-	infoDown bool
-	// transaction id -> what Get All Subscription Statuses serves; no
-	// transactions for any other
-	statuses map[string]*appleSubscriptionStatusesResponse
 }
 
 func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
@@ -62,7 +57,6 @@ func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
 		transactions: map[string]map[string]any{},
 		current:      map[string]map[string]any{},
 		infoReads:    map[string]int{},
-		statuses:     map[string]*appleSubscriptionStatusesResponse{},
 	}
 	mux := http.NewServeMux()
 	// Get Transaction Info: the transaction's state now
@@ -74,13 +68,8 @@ func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
 		if !ok {
 			claims, ok = env.transactions[transactionId]
 		}
-		down := env.infoDown
 		env.mutex.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if down {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"errorCode":4040010,"errorMessage":"Transaction id not found."}`)
@@ -90,14 +79,7 @@ func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
 	})
 	// the renewal leg: nothing to conclude about any subscription
 	mux.HandleFunc("GET /inApps/v1/subscriptions/{transactionId}", func(w http.ResponseWriter, r *http.Request) {
-		env.mutex.Lock()
-		statuses := env.statuses[r.PathValue("transactionId")]
-		env.mutex.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if statuses != nil {
-			json.NewEncoder(w).Encode(statuses)
-			return
-		}
 		fmt.Fprint(w, `{"data":[]}`)
 	})
 	mux.HandleFunc("POST /inApps/v1/notifications/history", func(w http.ResponseWriter, r *http.Request) {
@@ -171,20 +153,6 @@ func (self *appleHistoryTestEnv) setCurrent(transactionId string, claims map[str
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 	self.current[transactionId] = claims
-}
-
-// Takes Get Transaction Info down, or up again.
-func (self *appleHistoryTestEnv) setInfoDown(down bool) {
-	self.mutex.Lock()
-	defer self.mutex.Unlock()
-	self.infoDown = down
-}
-
-// Sets what Get All Subscription Statuses serves for the transaction.
-func (self *appleHistoryTestEnv) setStatuses(transactionId string, statuses *appleSubscriptionStatusesResponse) {
-	self.mutex.Lock()
-	defer self.mutex.Unlock()
-	self.statuses[transactionId] = statuses
 }
 
 // How many times Get Transaction Info was read for the transaction.

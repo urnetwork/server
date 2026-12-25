@@ -37,10 +37,10 @@ package controller
 //     refund (a refused or undelivered notification), and the renewal leg
 //     ends only the latest renewal's window; a refunded purchase must not
 //     keep Pro. The end records the revocation, which a later
-//     REFUND_REVERSED reads to give the window back;
-//   - a compute tier's or a Team's transaction, which is no Pro: kept as owed
-//     where nothing credited it, or where its refund ended nothing, and
-//     settled once the run is over (payment_reconcile_owed.go).
+//     REFUND_REVERSED reads to give the window back.
+//
+// A Team's included seats and the compute tiers are products of their own,
+// which this leg alone repairs (payment_reconcile_apple_products.go).
 //
 // A notification carries the transaction as it was when the App Store signed
 // it, and a refund, a revocation or an upgrade can come later. So before the
@@ -286,7 +286,6 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 			Examined:    len(seenTransactionIds),
 		})
 	}
-	self.takeOwed(store)
 }
 
 // reconcileAppleHistoryNotification acts on one notification's transaction
@@ -330,13 +329,14 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 		return true
 	}
 	transactionId, _ := appleControllerStringClaim(claims, "transactionId")
-	if productId := appleClaimProductId(claims); appleOwedProduct(productId) {
-		// a compute tier or a Team: never Pro's credit or end (payment_reconcile_owed.go)
-		seenIds := seenTransactionIds
-		if refund {
-			seenIds = seenRefundIds
-		}
-		return self.reconcileAppleHistoryOwed(claims, productId, transactionId, refund, seenIds)
+	seenIds := seenTransactionIds
+	if refund {
+		seenIds = seenRefundIds
+	}
+	if ours, more := self.reconcileAppleHistoryProduct(claims, transactionId, refund, seenIds); ours {
+		// a Team's seats and a compute tier, which are no Pro
+		// (payment_reconcile_apple_products.go)
+		return more
 	}
 	if refund {
 		return self.reconcileAppleHistoryRefund(claims, transactionId, seenRefundIds)
