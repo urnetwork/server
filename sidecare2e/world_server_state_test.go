@@ -64,7 +64,7 @@ func worldVerifyNetwork(ctx context.Context, networkId server.Id, pro bool, byte
 
 // Puts a Community network on a compute plan, or takes the plan back: its row and the marker of its Pro, by which api
 // names the hosted store to the network's devices. It grants no data and no Pro cycle. Taken back, the network is on
-// Community and was never on credits.
+// Community and was never on credits, and the marker is a grant that ended years ago.
 func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) error {
 	return worldNameHostedStoreOver(ctx, networkId, named, model.NetworkTierFree)
 }
