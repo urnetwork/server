@@ -4,6 +4,8 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
@@ -13,7 +15,9 @@ import (
 )
 
 // Only the current subscription's own meter item and customer count.
-// The other lines may include the Team base, seats and transfer.
+// The other lines may include the Team base, seats and transfer. A setup
+// from before the current one keeps no item id, so its line is the one of
+// the meter's price.
 func computePaygoInvoiceLine(invoice *stripe.Invoice, row *sidecarmodel.ComputePaygoBilling, priceId string, kind string) (*sidecarmodel.ComputePaygoInvoice, error) {
 	if invoice.Lines == nil || invoice.Customer == nil || invoice.Customer.ID != row.CustomerId || invoice.ID == "" {
 		return nil, sidecarmodel.ErrComputePaygoInvoice
@@ -24,14 +28,18 @@ func computePaygoInvoiceLine(invoice *stripe.Invoice, row *sidecarmodel.ComputeP
 			continue
 		}
 		details := line.Parent.SubscriptionItemDetails
-		if details.SubscriptionItem != row.ItemId || details.Proration || line.Quantity == 0 {
+		itemId := row.ItemId
+		if itemId == "" && computePaygoLinePrice(line) == priceId {
+			itemId = details.SubscriptionItem
+		}
+		if itemId == "" || details.SubscriptionItem != itemId || details.Proration || line.Quantity == 0 {
 			continue
 		}
 		if result != nil || details.Subscription != "" && details.Subscription != row.StripeSub || line.Period == nil || line.Period.Start >= line.Period.End ||
-			line.Quantity < 0 || line.Pricing == nil || line.Pricing.PriceDetails == nil || line.Pricing.PriceDetails.Price == nil || line.Pricing.PriceDetails.Price.ID != priceId {
+			line.Quantity < 0 || computePaygoLinePrice(line) != priceId {
 			return nil, sidecarmodel.ErrComputePaygoInvoice
 		}
-		result = &sidecarmodel.ComputePaygoInvoice{NetworkId: row.NetworkId, InvoiceId: invoice.ID, StripeSub: row.StripeSub, ItemId: row.ItemId,
+		result = &sidecarmodel.ComputePaygoInvoice{NetworkId: row.NetworkId, InvoiceId: invoice.ID, StripeSub: row.StripeSub, ItemId: itemId, Team: row.Team,
 			Start: time.Unix(line.Period.Start, 0).UTC(), End: time.Unix(line.Period.End, 0).UTC(), Blocks: line.Quantity,
 			Paid: kind == "invoice.paid", Final: kind == "invoice.voided" || kind == "invoice.marked_uncollectible"}
 	}
@@ -39,6 +47,14 @@ func computePaygoInvoiceLine(invoice *stripe.Invoice, row *sidecarmodel.ComputeP
 		return nil, sidecarmodel.ErrComputePaygoInvoice
 	}
 	return result, nil
+}
+
+// The price an invoice line bills, "" for a line that names none.
+func computePaygoLinePrice(line *stripe.InvoiceLineItem) string {
+	if line.Pricing == nil || line.Pricing.PriceDetails == nil || line.Pricing.PriceDetails.Price == nil {
+		return ""
+	}
+	return line.Pricing.PriceDetails.Price.ID
 }
 
 // A setup activates only after the signed completed event. A zero-usage
@@ -99,8 +115,15 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	if err != nil {
 		return personal, err
 	}
-	if row == nil || row.Team != team || parent.Subscription == nil || parent.Subscription.ID != row.StripeSub {
+	if row == nil || parent.Subscription == nil {
 		return personal, nil
+	}
+	if row.Team != team || parent.Subscription.ID != row.StripeSub {
+		// a network that became a Team, or stopped being one, still owes the blocks its former subscription bills
+		row, err = sidecarcontroller.ComputePaygoFormer(self.deps.Env(), ctx, networkId, parent.Subscription.ID, team)
+		if err != nil || row == nil {
+			return personal, err
+		}
 	}
 	config, err := self.paygoConfig()
 	if err != nil {
@@ -120,4 +143,66 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 		InstallComputeNotices()
 	}
 	return personal, sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item)
+}
+
+// A dispute that takes funds, or a full refund the ledger did not make, on the payment of an invoice that billed blocks:
+// each is reversed, a chargeback suspending the network's compute (§9.11). A person's own metered invoice is handled
+// here; a Team's goes on to the handlers of its base and seats.
+func (self *ComputeServerStripe) paygoReversed(ctx context.Context, kind string, object *computeStripeEventObject, intentId string) (bool, error) {
+	chargeback := kind == "charge.dispute.created" || kind == "charge.dispute.funds_withdrawn"
+	if intentId == "" || !self.deps.Active() || !chargeback && kind != "charge.refunded" ||
+		chargeback && strings.HasPrefix(object.Status, stripeDisputeStatusInquiryPrefix) {
+		return false, nil
+	}
+	env := self.deps.Env()
+	invoiced, err := sidecarcontroller.ComputePaygoInvoiced(env, ctx)
+	if err != nil || !invoiced {
+		return false, err
+	}
+	client, err := self.client()
+	if err != nil {
+		return false, err
+	}
+	params := &stripe.InvoicePaymentListParams{Payment: &stripe.InvoicePaymentListPaymentParams{
+		Type: stripe.String("payment_intent"), PaymentIntent: stripe.String(intentId),
+	}}
+	params.AddExpand("data.invoice")
+	for payment, err := range client.V1InvoicePayments.List(ctx, params).All(ctx) {
+		if err != nil {
+			return false, fmt.Errorf("compute stripe: the invoice that %s paid: %w", intentId, err)
+		}
+		invoice := payment.Invoice
+		if invoice == nil || invoice.ID == "" || invoice.Parent == nil || invoice.Parent.SubscriptionDetails == nil {
+			continue
+		}
+		metadata := invoice.Parent.SubscriptionDetails.Metadata
+		personal := computeStripeMarked(metadata) && metadata[computeStripePaygo] == "1"
+		key := computeStripeMetadataNetwork
+		if !personal {
+			if !stripeTeamMarked(metadata) {
+				continue
+			}
+			key = stripeMetadataNetworkId
+		}
+		networkId, err := server.ParseId(metadata[key])
+		if err != nil {
+			return personal, err
+		}
+		if !chargeback {
+			byLedger, err := self.refundsByLedger(ctx, client, object.Id)
+			if err != nil || byLedger {
+				return personal, err
+			}
+			if object.Amount <= 0 || object.AmountRefunded < object.Amount {
+				if personal {
+					// in part, outside the ledger: a person settles which block it was with an adjustment
+					sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseRefundPartial)
+				}
+				return personal, nil
+			}
+		}
+		_, err = sidecarcontroller.ComputePaygoReverseInvoice(env, ctx, self.deps.Ledger, networkId, invoice.ID, chargeback)
+		return personal, err
+	}
+	return false, nil
 }

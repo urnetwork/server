@@ -245,3 +245,191 @@ func TestComputePaygoMarketTeamInvoiceCarriesSeatsAndBlocks(t *testing.T) {
 		}
 	})
 }
+
+// The network's setup as the ledger holds it.
+func (self *testComputePaygoMarket) billing() *sidecarmodel.ComputePaygoBilling {
+	self.tb.Helper()
+	row, err := sidecarcontroller.ComputePaygoRead(self.instance.deps.Env(), self.ctx, self.networkId)
+	if err != nil || row == nil {
+		self.tb.Fatalf("the setup: %+v %v", row, err)
+	}
+	return row
+}
+
+// Asks the market for a refund of amountCents of a block, twice, as a retry does.
+func (self *testComputePaygoMarket) refundBlock(lotId server.Id, invoiceId string, paid bool, amountCents int64) {
+	self.tb.Helper()
+	for range 2 {
+		if err := self.instance.RefundLot(self.ctx, &sidecarcontroller.ComputeStripeLotRefund{
+			PaymentIntentId: "paygo_synthetic_block", LotId: lotId, AmountCents: amountCents, Reason: sidecarcontroller.ComputeRefundReasonSelfServe,
+			Block: &sidecarmodel.ComputePaygoBlock{CustomerId: self.billing().CustomerId, InvoiceId: invoiceId, Paid: paid},
+		}); err != nil {
+			self.tb.Fatal(err)
+		}
+	}
+}
+
+// An unspent block no invoice has yet is given back off the next one, once, and the end of a deleted network's
+// subscription bills what is left at once: the card pays the spent part alone, and the subscription is gone.
+func TestComputePaygoMarketEndBillsTheSpentPartAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 0, computetest.FakeStripeCardSucceeds)
+		market.step()
+		row := market.billing()
+		market.refundBlock(server.NewId(), "", false, 300)
+		credits := market.stripe.BalanceCredits(row.CustomerId)
+		if len(credits) != 1 || credits[0].Amount != -300 || credits[0].Metadata[ComputeStripeMetadataRefund] != sidecarcontroller.ComputeRefundReasonSelfServe {
+			tb.Fatalf("the credits on the customer's balance: %+v", credits)
+		}
+		for range 2 {
+			if err := market.instance.PaygoEnd(market.ctx, row); err != nil {
+				tb.Fatal(err)
+			}
+		}
+		invoices := market.account.Invoices()
+		if len(invoices) != 1 || invoices[0].Blocks != 1 || invoices[0].Amount != 500 || invoices[0].AmountDue != 200 || invoices[0].Status != "paid" {
+			tb.Fatalf("the last invoice: %+v", invoices)
+		}
+		market.deliver("customer.subscription.deleted", true)
+		market.deliver("invoice.paid", true)
+		if bound, paid := market.blocks(); bound != 1 || paid != 1 || market.read().State != sidecarmodel.ComputePaygoStateOff {
+			tb.Fatalf("after the end: %d blocks bound and %d paid, %+v", bound, paid, market.read())
+		}
+		if len(market.stripe.NotBuiltRequests()) != 0 {
+			tb.Fatalf("unexpected Stripe calls %v", market.stripe.NotBuiltRequests())
+		}
+	})
+}
+
+// A block whose invoice was paid is given back on the card that paid it, once, and never on the customer's balance.
+func TestComputePaygoMarketRefundsAPaidBlockOnItsInvoice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 1, computetest.FakeStripeCardSucceeds)
+		market.step()
+		market.deliver("invoice.paid", true)
+		market.refundBlock(server.NewId(), market.account.Invoices()[0].Id, true, 300)
+		if count := market.stripe.RequestCount("POST /v1/refunds"); count != 1 || len(market.stripe.BalanceCredits(market.billing().CustomerId)) != 0 {
+			tb.Fatalf("%d refunds, credits %+v", count, market.stripe.BalanceCredits(market.billing().CustomerId))
+		}
+		// the ledger made it, so the market's word of it reverses nothing
+		market.deliver("charge.refunded", true)
+		if got := market.balance(); got != market.settings.PaygoBlockNanoUsd {
+			tb.Fatalf("the ledger's own refund moved the balance to %d", got)
+		}
+	})
+}
+
+// A payer whose subscription ended at the market sets pay as you go up again and gets a new one, which bills.
+func TestComputePaygoMarketSetsUpAgainAfterTheSubscriptionEnded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 1, computetest.FakeStripeCardSucceeds)
+		former := market.account.Subscription()
+		if err := market.account.Cancel(); err != nil {
+			tb.Fatal(err)
+		}
+		market.deliver("customer.subscription.deleted", true)
+		if market.read().State != sidecarmodel.ComputePaygoStateOff {
+			tb.Fatalf("after the subscription ended: %+v", market.read())
+		}
+		env := market.instance.deps.Env()
+		if _, err := sidecarcontroller.ComputePaygoSet(env, market.ctx, market.settings, &sidecarcontroller.ComputePaygoChange{
+			NetworkId: market.networkId, MemberId: market.billing().MemberId, On: true,
+		}, market.instance); err != nil {
+			tb.Fatal(err)
+		}
+		if err := market.account.CompleteSetup(); err != nil {
+			tb.Fatal(err)
+		}
+		market.deliver("checkout.session.completed", true)
+		if state := market.read(); state.State != sidecarmodel.ComputePaygoStateOn || state.StripeSub == former || state.StripeSub != market.account.Subscription() {
+			tb.Fatalf("after the second setup: %+v, the first subscription %s", state, former)
+		}
+		market.step()
+		if got := market.balance(); got != market.settings.PaygoBlockNanoUsd {
+			tb.Fatalf("the balance on the new subscription: %d", got)
+		}
+	})
+}
+
+// A person's own subscription bills its last block after the network moved to a Team's: the invoice pays that block, and
+// the Team's setup stands.
+func TestComputePaygoMarketFormerSubscriptionPaysItsBlock(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 0, computetest.FakeStripeCardSucceeds)
+		market.step()
+		person := market.billing()
+		team := *person
+		team.StripeSub, team.ItemId, team.CustomerId, team.SetupId, team.Team = "sub_test_team_"+market.networkId.String(), "si_test_team", "cus_test_team", "cs_test_team_"+market.networkId.String(), true
+		if err := sidecarcontroller.ComputePaygoActivate(market.instance.deps.Env(), market.ctx, market.settings, &team, person.SetupId); err != nil {
+			tb.Fatal(err)
+		}
+		market.clock.Advance(market.account.PeriodEnd().Sub(market.clock.Now()))
+		if _, err := market.account.Renew(); err != nil {
+			tb.Fatal(err)
+		}
+		market.deliver("invoice.paid", true)
+		if bound, paid := market.blocks(); bound != 1 || paid != 1 {
+			tb.Fatalf("%d blocks bound and %d paid", bound, paid)
+		}
+		if state := market.read(); state.StripeSub != team.StripeSub || state.State != sidecarmodel.ComputePaygoStateOn || !state.FirstPaid {
+			tb.Fatalf("the Team's setup: %+v", state)
+		}
+	})
+}
+
+// An invoice written off and then paid from the market's own page credits its block again, once.
+func TestComputePaygoMarketPaymentAfterAWriteOff(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 1, computetest.FakeStripeCardDeclines)
+		market.step()
+		market.deliver("invoice.payment_failed", true)
+		invoiceId := market.account.Invoices()[0].Id
+		if err := market.account.Uncollectible(invoiceId); err != nil {
+			tb.Fatal(err)
+		}
+		market.deliver("invoice.marked_uncollectible", true)
+		if err := market.account.SetCard(&computetest.FakeStripeCard{Label: "later", Behavior: computetest.FakeStripeCardSucceeds}); err != nil {
+			tb.Fatal(err)
+		}
+		if paid, err := market.account.PayWrittenOff(invoiceId); err != nil || !paid {
+			tb.Fatalf("the payment after the write-off: %t %v", paid, err)
+		}
+		market.deliver("invoice.paid", true)
+		market.deliver("invoice.marked_uncollectible", true)
+		if _, paid := market.blocks(); paid != 1 || market.balance() != market.settings.PaygoBlockNanoUsd {
+			tb.Fatalf("%d blocks paid, the balance %d", paid, market.balance())
+		}
+	})
+}
+
+// The bank takes back what paid a block's invoice: the block is reversed once, and compute is suspended for a person's
+// review, as after any chargeback.
+func TestComputePaygoMarketDisputeReversesItsBlocks(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		market := newTestComputePaygoMarket(tb, 0, 1, computetest.FakeStripeCardSucceeds)
+		market.step()
+		market.deliver("invoice.paid", true)
+		intentId, err := func() (string, error) {
+			client, err := market.instance.client()
+			if err != nil {
+				return "", err
+			}
+			return market.instance.invoiceIntent(market.ctx, client, market.account.Invoices()[0].Id)
+		}()
+		if err != nil || intentId == "" {
+			tb.Fatalf("the invoice's payment: %q %v", intentId, err)
+		}
+		if _, err := market.stripe.Dispute(intentId, "fraudulent"); err != nil {
+			tb.Fatal(err)
+		}
+		market.deliver("charge.dispute.created", true)
+		market.deliver("charge.dispute.funds_withdrawn", true)
+		if got := market.balance(); got != 0 {
+			tb.Fatalf("the balance after the chargeback: %d", got)
+		}
+		state, err := sidecarcontroller.ComputeAccountStateOf(market.instance.deps.Env(), market.ctx, market.networkId)
+		if err != nil || state != sidecarmodel.ComputeAccountStateSuspended {
+			tb.Fatalf("the account after the chargeback: %s %v", state, err)
+		}
+	})
+}

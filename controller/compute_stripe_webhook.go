@@ -27,6 +27,8 @@ package controller
 //	                                       a chargeback: the lot reversed, the network's compute suspended and its
 //	                                       promotions lapsed (ComputeReverseLot); an inquiry takes no funds and
 //	                                       reverses nothing
+//	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
+//	                                       reversed the same way (paygoReversed); a Team's goes on to its own handlers
 //	charge.dispute.closed                  a dispute won alarms for a person's review, who restores what it took
 //	refund.created, refund.updated, charge.refund.updated, charge.dispute.updated, charge.dispute.funds_reinstated
 //	                                       on a compute intent: acknowledged, charge.refunded and the dispute events
@@ -152,6 +154,9 @@ func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebho
 			return answer(err)
 		}
 		if !compute {
+			if handled, err := self.paygoReversed(ctx, event.Type, object, intentId); handled || err != nil {
+				return answer(err)
+			}
 			return false, nil, nil
 		}
 		switch event.Type {
