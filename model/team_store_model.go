@@ -246,6 +246,37 @@ func SetTeamStoreStatus(ctx context.Context, status *TeamStoreStatus, now time.T
 	}
 }
 
+// The Team and the paid period of a store's transaction, its end with the store's grace. It goes by
+// the Teams the market bills, since no index of subscription_renewal finds a transaction by itself,
+// and each voided payment of Play's asks this.
+func teamStoreTransactionInTx(ctx context.Context, tx server.PgTx, market SubscriptionMarket, transactionId string) (networkId server.Id, startTime time.Time, endTime time.Time, found bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT renewal.network_id, renewal.start_time, renewal.end_time
+			FROM team_seat
+			INNER JOIN subscription_renewal renewal ON
+				renewal.network_id = team_seat.network_id AND
+				renewal.subscription_type = $1 AND
+				renewal.market = team_seat.market AND
+				renewal.transaction_id = $3
+			WHERE team_seat.market = $2
+			LIMIT 1
+		`,
+		SubscriptionTypeTeam,
+		market,
+		transactionId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkId, &startTime, &endTime))
+			startTime, endTime = startTime.UTC(), endTime.UTC()
+			found = true
+		}
+	})
+	return
+}
+
 // The store gave a transaction's payment back: the period it paid for, when that is the one that
 // runs, ends now with its seats and its data. A refund of an earlier period ends nothing.
 func RefundTeamStoreTransaction(ctx context.Context, market SubscriptionMarket, transactionId string, now time.Time) (found bool, returnErr error) {
@@ -257,27 +288,8 @@ func RefundTeamStoreTransaction(ctx context.Context, market SubscriptionMarket, 
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			found, networkId, returnErr = false, nil, nil
-			var paidNetworkId server.Id
-			var startTime time.Time
-			result, err := tx.Query(
-				ctx,
-				`
-					SELECT network_id, start_time
-					FROM subscription_renewal
-					WHERE subscription_type = $1 AND market = $2 AND transaction_id = $3
-					LIMIT 1
-				`,
-				SubscriptionTypeTeam,
-				market,
-				transactionId,
-			)
-			server.WithPgResult(result, err, func() {
-				if result.Next() {
-					server.Raise(result.Scan(&paidNetworkId, &startTime))
-					found = true
-				}
-			})
-			if !found {
+			paidNetworkId, startTime, _, known := teamStoreTransactionInTx(ctx, tx, market, transactionId)
+			if found = known; !found {
 				return
 			}
 			if returnErr = LockPaymentNetworkInTx(tx, ctx, paidNetworkId); returnErr != nil {
