@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
@@ -668,16 +669,18 @@ func callUserNetMcp(ctx context.Context, t testing.TB, session *mcpclient.Client
 	return filing
 }
 
-// Waits until the tool answers the same call with a refusal that says why.
+// Waits until the tool refuses the same call and says why. A refusal is the call's one error, with the code of refusals
+// (D-MCP-3), never a result.
 func awaitUserNetMcpRefusal(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, tool string, arguments map[string]any, why string) {
 	t.Helper()
 	userRevokeWait(ctx, t, tool+" to be refused", func() (bool, error) {
 		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: tool, Arguments: arguments})
-		if err != nil || reply == nil {
-			return false, err
+		if err == nil {
+			said, err := json.Marshal(reply)
+			return false, fmt.Errorf("it answers %s: %v", said, err)
 		}
-		said, err := json.Marshal(reply.Content)
-		return err == nil && reply.IsError && strings.Contains(string(said), why), fmt.Errorf("it answers %s: %v", said, err)
+		code, _, ok := mcp.McpErrorCode(err)
+		return ok && code == mcp.McpCodeRefused && strings.Contains(err.Error(), why), err
 	})
 }
 
