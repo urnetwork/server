@@ -603,15 +603,19 @@ func (self *MailDnsJob) advance(ctx context.Context, networkId server.Id, root s
 }
 
 // Has the network the pass left checked again within the first retry's wait. A check that is still due waits as long, so
-// that the passes until then do not begin with it.
+// that the passes until then do not begin with it. Where the zone's row takes no write, which may be what failed the
+// check itself, the next pass begins with it: raised out of the run, the error would lose the pass's count of the
+// network's failures, and every other would wait for it.
 func (self *MailDnsJob) leave(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, now time.Time) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `
-			UPDATE network_dns_zone SET mail_records_due = CASE
-				WHEN mail_records_due <= $3 THEN $4::timestamp ELSE least(mail_records_due, $4::timestamp) END
-			WHERE network_id = $1 AND root = $2 AND mail_records_due IS NOT NULL
-		`, networkId, root, pass.Before, now.Add(self.Settings.FirstRetry)))
-	}, server.TxReadCommitted)
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_dns_zone SET mail_records_due = CASE
+					WHEN mail_records_due <= $3 THEN $4::timestamp ELSE least(mail_records_due, $4::timestamp) END
+				WHERE network_id = $1 AND root = $2 AND mail_records_due IS NOT NULL
+			`, networkId, root, pass.Before, now.Add(self.Settings.FirstRetry)))
+		}, server.TxReadCommitted)
+	})
 }
 
 // Advance one bounded batch only when the schema and a DNS root are available.
