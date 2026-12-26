@@ -7569,6 +7569,494 @@
         }
       ],
       "interval": "5m"
+    },
+    {
+      "type": "row",
+      "title": "full test: how many providers were tested in the last 8 hours",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 558
+      },
+      "id": 187
+    },
+    {
+      "type": "stat",
+      "title": "tested within 8 hours",
+      "description": "Share of the providers the current stage covers whose last full test (a real download after the web check) ended in the last 8 hours. Providers never tested count as not tested. A provider whose three turns in a row brought no figure counts as tested: target_age_figure in the panel below leaves those out. The goal is every provider every 8 hours; the first two stages run at 24 and 12 hours, so their share is lower by design. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max (last_over_time(urnetwork_stats_provider_full_test_target_age_share{env=\"$env\",job=\"taskworker\"}[5m]))",
+          "legendFormat": "share",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 559
+      },
+      "id": 188
+    },
+    {
+      "type": "stat",
+      "title": "stage",
+      "description": "The stage the schedule is in: offer_24h, offer_12h and offer_8h cover the providers on offer, all_8h every provider the web checks admit. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "name",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (stage) (last_over_time(urnetwork_stats_provider_full_test_stage{env=\"$env\",job=\"taskworker\"}[5m])) == 1",
+          "legendFormat": "{{stage}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 559
+      },
+      "id": 189
+    },
+    {
+      "type": "stat",
+      "title": "stopped because of",
+      "description": "The reason the schedule asks for no full test now: offer (no complete score export published the providers on offer), overdue (web checks fall behind), failures (too many downloads failed in the last half hour) or day_limit (the day has had its share). N/A while it runs. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "name",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (reason) (last_over_time(urnetwork_stats_provider_full_test_stop{env=\"$env\",job=\"taskworker\"}[5m])) == 1",
+          "legendFormat": "{{reason}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 559
+      },
+      "id": 190
+    },
+    {
+      "type": "stat",
+      "title": "oldest full test",
+      "description": "Age of the oldest last full test among the tested providers of the stage. Providers never tested are in the panel below. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max (last_over_time(urnetwork_stats_provider_full_test_oldest_age_seconds{env=\"$env\",job=\"taskworker\"}[5m]))",
+          "legendFormat": "age",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 559
+      },
+      "id": 191
+    },
+    {
+      "type": "timeseries",
+      "title": "providers by their last full test",
+      "description": "All providers the stage covers, and of those the ones tested within 8 hours (target_age), with a figure within 8 hours (target_age_figure; the others had three turns in a row whose web check or download failed), within the stage's own cadence, and never. The stage changes when 95 % are within its cadence. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (tested) (last_over_time(urnetwork_stats_provider_full_test_providers{env=\"$env\",job=\"taskworker\"}[5m]))",
+          "legendFormat": "{{tested}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 564
+      },
+      "id": 192
+    },
+    {
+      "type": "timeseries",
+      "title": "full test downloads of the day",
+      "description": "Downloads since 00:00 UTC and the most the day may take. At the limit the schedule stops until the next day. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (kind) (last_over_time(urnetwork_stats_provider_full_test_day{env=\"$env\",job=\"taskworker\"}[5m]))",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 564
+      },
+      "id": 193
+    },
+    {
+      "type": "stat",
+      "title": "stage since",
+      "description": "When the schedule entered its current stage. A stop does not change it. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max (last_over_time(urnetwork_stats_provider_full_test_stage_start_timestamp_seconds{env=\"$env\",job=\"taskworker\"}[5m])) * 1000",
+          "legendFormat": "time",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 572
+      },
+      "id": 194
+    },
+    {
+      "type": "stat",
+      "title": "schedule last advanced",
+      "description": "When the schedule was last advanced. It is advanced about every 5 minutes; after 20 minutes without, no turn is asked for a full test. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max (last_over_time(urnetwork_stats_provider_full_test_updated_timestamp_seconds{env=\"$env\",job=\"taskworker\"}[5m])) * 1000",
+          "legendFormat": "time",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 572
+      },
+      "id": 195
     }
   ]
 }
