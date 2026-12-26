@@ -59,6 +59,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar"
 )
 
 // Tunables of team IdPs.
@@ -263,6 +264,12 @@ type CreateNetworkIdpArgs struct {
 	ClientAuth string `json:"client_auth"`
 	// with client_secret only; sealed at once and never answered back
 	ClientSecret string `json:"client_secret,omitempty"`
+	// an admin token's command commits to the secret in its place
+	// (sidecar.AdminCommandSecret), and sends it beside the body once the person
+	// agreed to that
+	ClientSecretCommitment string `json:"client_secret_commitment,omitempty"`
+	// the secret of an admin token's command, from its header alone
+	HeaderSecret string `json:"-"`
 }
 
 // Never the secret.
@@ -273,6 +280,27 @@ func (self *CreateNetworkIdpArgs) String() string {
 // As String, for %#v.
 func (self *CreateNetworkIdpArgs) GoString() string {
 	return self.String()
+}
+
+// The client secret the caller gives: the body's, or for an admin token the
+// header's, which must be the one the consented command commits to. False for a
+// secret given any other way.
+func (self *CreateNetworkIdpArgs) secret(adminCommand *session.AdminCommandUse) (string, bool) {
+	if adminCommand == nil {
+		return self.ClientSecret, self.ClientSecretCommitment == ""
+	}
+	if self.ClientAuth != NetworkIdpClientAuthClientSecret {
+		return "", self.ClientSecret == "" && self.ClientSecretCommitment == ""
+	}
+	sent, err := sidecar.ParseAdminCommandSecret(self.HeaderSecret)
+	if err != nil {
+		return "", false
+	}
+	defer sent.Erase()
+	if self.ClientSecret != "" || !sent.Matches(self.ClientSecretCommitment) {
+		return "", false
+	}
+	return string(sent.Secret()), true
 }
 
 type CreateNetworkIdpError struct {
@@ -306,22 +334,27 @@ const (
 const (
 	networkIdpRefusedMessage = "Only the team's Owners may add its IdPs."
 	// an admin token's command never carries a client secret (checkNetworkIdpAdminCommandBody)
-	networkIdpAdminCommandSecretMessage = "A client_secret IdP is added from a signed-in session: an admin token's command shows its body in the authorization URL and on the consent page, and a client secret never rides there."
+	networkIdpAdminCommandSecretMessage = "A command never carries a client secret: its body shows in the authorization URL and on the consent page. It carries client_secret_commitment, and the secret follows once the person agreed."
+	// what came is not the secret the command commits to, or came another way
+	networkIdpSecretNotAgreedMessage = "The client secret is not the one that was agreed to. Run the command again."
 )
 
 func init() {
 	// `ur admin idp add` (TEAM-M6-08): a one-command admin token reaches the
 	// route, its use spent in the IdP's transaction, and a command carrying a
-	// client secret is refused before any consent shows it
+	// client secret, or none and no commitment to one, is refused before any
+	// consent shows it
 	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/idp", checkNetworkIdpAdminCommandBody)
 }
 
-// Refuses an admin command's body that carries a client secret or asks for a
-// client_secret IdP: ur-cli's authorization request carries the body in the
-// browser's URL, ur prints the URL and the consent page shows the body, and a
-// secret never rides there. Such an IdP is added from a signed-in session,
-// whose body goes to api alone. The body is read as the route reads it, so no
-// spelling of the member the route would take as the secret passes.
+// Refuses an admin command's body that carries a client secret, and one that
+// asks for a client_secret IdP without a commitment to its secret: ur-cli's
+// authorization request carries the body in the browser's URL, ur prints the URL
+// and the consent page shows the body, and a secret never rides there. What
+// rides there is the commitment, a hash under a salt ur keeps until the person
+// agreed (sidecar.AdminCommandSecret; owner decision 1451). The body is read as
+// the route reads it, so no spelling of the member the route would take as the
+// secret passes.
 func checkNetworkIdpAdminCommandBody(body []byte) error {
 	args := &CreateNetworkIdpArgs{}
 	if 0 < len(body) {
@@ -329,7 +362,11 @@ func checkNetworkIdpAdminCommandBody(body []byte) error {
 			return errors.New("The IdP's body does not parse.")
 		}
 	}
-	if args.ClientSecret != "" || args.ClientAuth == NetworkIdpClientAuthClientSecret {
+	if args.ClientSecret != "" {
+		return errors.New(networkIdpAdminCommandSecretMessage)
+	}
+	committed := sidecar.IsAdminCommandSecretCommitment(args.ClientSecretCommitment)
+	if (args.ClientAuth == NetworkIdpClientAuthClientSecret) != committed || args.ClientSecretCommitment != "" && !committed {
 		return errors.New(networkIdpAdminCommandSecretMessage)
 	}
 	return nil
@@ -339,9 +376,10 @@ func checkNetworkIdpAdminCommandBody(body []byte) error {
 // sealed under the vault key. Team only (§7.5's team routes), and the
 // Owner's: the route's role gate asks the Owner's permission, and the insert's
 // transaction checks it again. A one-command admin token with the all scope
-// adds a private_key_jwt IdP once (`ur admin idp add`, TEAM-M6-08), its use
-// spent in the insert's transaction and a replay answering the first; it never
-// adds a client_secret IdP (checkNetworkIdpAdminCommandBody).
+// adds an IdP once (`ur admin idp add`, TEAM-M6-08), its use spent in the
+// insert's transaction and a replay answering the first. A client_secret IdP's
+// command commits to the secret, which comes in the request's header and is
+// taken only where it is that one.
 func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *session.ClientSession) (*CreateNetworkIdpResult, error) {
 	refuse := func(message string) (*CreateNetworkIdpResult, error) {
 		return &CreateNetworkIdpResult{Error: &CreateNetworkIdpError{Message: message}}, nil
@@ -353,8 +391,9 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 		return nil, err
 	}
 	adminCommand := clientSession.AdminCommand
-	if adminCommand != nil && (createNetworkIdp.ClientSecret != "" || createNetworkIdp.ClientAuth == NetworkIdpClientAuthClientSecret) {
-		return refuse(networkIdpAdminCommandSecretMessage)
+	clientSecret, ok := createNetworkIdp.secret(adminCommand)
+	if !ok {
+		return refuse(networkIdpSecretNotAgreedMessage)
 	}
 	networkId := clientSession.ByJwt.NetworkId
 	if err := networkIdpRequireTeamTier(clientSession.Ctx, networkId); err != nil {
@@ -373,14 +412,14 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 	var sealed []byte
 	switch createNetworkIdp.ClientAuth {
 	case NetworkIdpClientAuthPrivateKeyJwt:
-		if createNetworkIdp.ClientSecret != "" {
+		if clientSecret != "" {
 			return refuse("A private_key_jwt IdP takes no client secret.")
 		}
 		if !networkIdpPrivateKeyJwtAvailable() {
 			return refuse("private_key_jwt is not available yet.")
 		}
 	case NetworkIdpClientAuthClientSecret:
-		if createNetworkIdp.ClientSecret == "" {
+		if clientSecret == "" {
 			return refuse("A client_secret IdP needs its secret.")
 		}
 		key := networkIdpSecretKey()
@@ -388,7 +427,7 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 			return refuse("Client secrets are not available yet.")
 		}
 		var err error
-		sealed, err = sealNetworkIdpSecret(key, idpId, createNetworkIdp.ClientSecret)
+		sealed, err = sealNetworkIdpSecret(key, idpId, clientSecret)
 		if err != nil {
 			return nil, err
 		}
