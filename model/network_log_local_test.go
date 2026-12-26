@@ -103,7 +103,7 @@ func TestNetworkLogLocal(t *testing.T) {
 		}
 
 		// a hosted network whose sidecar enrolled while it kept its own storage, as Community and on Pro: local until
-		// entry 0 lands at api
+		// it is adopted at api
 		for _, proBefore := range []bool{false, true} {
 			upgraded := server.NewId()
 			Testing_CreateNetwork(ctx, upgraded, "log-local-upgraded-"+upgraded.String(), server.NewId())
@@ -121,7 +121,12 @@ func TestNetworkLogLocal(t *testing.T) {
 			if refusal := ConfigLogBaseOneLocalCheck(ctx, upgraded); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
 				t.Fatalf("base 1 of a network whose sidecar enrolled before its compute plan (Pro before: %t): %v", proBefore, refusal)
 			}
+			// its adoption: entry 0 stands, and the head that ends the write marks the log as here
 			hasGenesis[upgraded] = true
+			chain := sha256.Sum256([]byte("log local upgraded"))
+			if _, err := AdvanceNetworkAclHead(ctx, upgraded, 1, chain[:], false); err != nil {
+				t.Fatal(err)
+			}
 			local, _, err = NetworkLogLocal(ctx, upgraded)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, local, false)

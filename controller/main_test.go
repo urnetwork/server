@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"net/netip"
 	"os"
 	"testing"
 
@@ -10,5 +11,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// the extenders of these tests are on loopback and documentation addresses
+	Testing_SetExtenderActivateAddresses(func(netip.Addr) bool { return true })
 	os.Exit(server.RunTests(m))
 }

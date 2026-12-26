@@ -115,7 +115,10 @@ func TestFrontE2eAnswersCorsPreflightsAndErrorHeaders(t *testing.T) {
 // Sidecar-Tls-Group stays ahead of the front's, as nginx's add_header
 // appends. The answers of an lb name, and TCP 80's, carry none.
 func TestFrontE2eNamesTheNegotiatedTlsGroup(t *testing.T) {
-	e2e := newE2eFront(t, nil, nil)
+	// the api's names keep TLS 1.2 for now, as every front runs (owner, 2026-12-07)
+	settings := e2eFrontSettings(t)
+	settings.Tls.ApiTakesTls12 = true
+	e2e := newE2eFront(t, settings, nil)
 	eth1 := e2e.iface(t, "eth1")
 	// an h1 client of api.service.example whose TLS offers only the given
 	// groups, up to maxVersion; nil and zero offer Go's defaults

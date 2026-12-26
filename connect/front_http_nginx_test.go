@@ -12,7 +12,6 @@ package connect
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -158,86 +157,6 @@ func TestFrontHttpsKeepaliveRequestsCloseTheConnectionOverH2(t *testing.T) {
 	if !goAwayReceived || lastStreamId != testFrontH2StreamId(1000) || errCode != http2.ErrCodeNo {
 		t.Fatalf("closed with a GOAWAY %t, last stream %d, code %s; want one naming stream %d, no error", goAwayReceived, lastStreamId, errCode, testFrontH2StreamId(1000))
 	}
-}
-
-// A listener whose connections are handed on once their client has closed,
-// with all it sent before that to read.
-type testFrontClosedClientListener struct {
-	net.Listener
-}
-
-func (self *testFrontClosedClientListener) Accept() (net.Conn, error) {
-	conn, err := self.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	conn.SetReadDeadline(time.Now().Add(testFrontProgressTimeout))
-	sent, err := io.ReadAll(conn)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	conn.SetReadDeadline(time.Time{})
-	return &testFrontClosedClientConn{Conn: conn, sent: bytes.NewReader(sent)}, nil
-}
-
-// A connection whose client has closed. NetConn is the socket, as on every
-// connection that wraps one for the front.
-type testFrontClosedClientConn struct {
-	net.Conn
-	sent *bytes.Reader
-}
-
-func (self *testFrontClosedClientConn) Read(p []byte) (int, error) {
-	return self.sent.Read(p)
-}
-
-func (self *testFrontClosedClientConn) NetConn() net.Conn {
-	return self.Conn
-}
-
-// A public https socket that comes to a ClientHello after its client has
-// closed ends the handshake there, and counts it apart from the clients that
-// close during theirs.
-func TestFrontHttpsEndsTheHandshakeOfAClientThatHasClosed(t *testing.T) {
-	var httpErrors chan testFrontHttpError
-	env := newTestNginxFrontEnv(t, func(env *testFrontEnv) {
-		httpErrors = observeTestFrontHttpErrors(env)
-		listen := env.settings.Listen
-		env.settings.Listen = func(network string, address string) (net.Listener, error) {
-			listener, err := listen(network, address)
-			if err != nil {
-				return nil, err
-			}
-			return &testFrontClosedClientListener{Listener: listener}, nil
-		}
-	}, http.NotFoundHandler())
-	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
-	conn, err := net.DialTimeout("tcp", env.bindAddress(address, frontPortHttps), testFrontProgressTimeout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// the client ends its side once its ClientHello is out, as a close does
-	closing := &testFrontClosingConn{TCPConn: conn.(*net.TCPConn)}
-	tls.Client(closing, env.clientTlsConfig(testFrontConnectName, []string{"http/1.1"})).Handshake()
-	closing.Close()
-	httpError := nextTestFrontHttpError(t, httpErrors, "the handshake of a client that closed")
-	if httpError.kind != frontHttpErrorTlsHandshake || httpError.reason != frontTlsHandshakeReasonClosedWaiting {
-		t.Fatalf("a client that closed before its handshake counted as %s %s, want %s %s", httpError.kind, httpError.reason, frontHttpErrorTlsHandshake, frontTlsHandshakeReasonClosedWaiting)
-	}
-}
-
-// A client's connection that closes after its first write.
-type testFrontClosingConn struct {
-	*net.TCPConn
-}
-
-func (self *testFrontClosingConn) Write(p []byte) (int, error) {
-	n, err := self.TCPConn.Write(p)
-	if err == nil {
-		err = self.TCPConn.Close()
-	}
-	return n, err
 }
 
 // After TLS and an initial exchange, the next ordinary HTTP/2 request

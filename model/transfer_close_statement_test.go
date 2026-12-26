@@ -236,8 +236,8 @@ func observeTransferCloseStatements(t testing.TB, ctx context.Context, body func
 // Requires each statement to run outside an explicit transaction or in a READ
 // COMMITTED one (the chunk read's own, which turns JIT off first), so its
 // snapshot ends with the statement, and to read at most one chunk of
-// transfer_contract rows by EXPLAIN ANALYZE of the recorded statement and
-// arguments.
+// transfer_contract rows, each by its close time and again by its id for its
+// size, by EXPLAIN ANALYZE of the recorded statement and arguments.
 func assertTransferCloseStatementsBounded(t testing.TB, ctx context.Context, reads []transferCloseStatement) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -277,20 +277,21 @@ func assertTransferCloseStatementsBounded(t testing.TB, ctx context.Context, rea
 		})
 		t.Logf("statement %d: transaction status %q, %.0f transfer_contract rows read", index, statement.txStatus, contractReads)
 		// a merge of two index branches may read one look-ahead key per branch
-		if transferCloseStatementContractLimit+2 < contractReads {
-			t.Errorf("statement %d read %.0f transfer_contract rows, more than one chunk of %d", index, contractReads, transferCloseStatementContractLimit)
+		if 2*transferCloseStatementContractLimit+2 < contractReads {
+			t.Errorf("statement %d read %.0f transfer_contract rows, more than one chunk of %d twice", index, contractReads, transferCloseStatementContractLimit)
 		}
 	}
 }
 
-// The single-statement sum the bounded reads must equal.
+// The single-statement sum the bounded reads must equal: each destination close,
+// at most its contract's size.
 func transferCloseStatementExpectedSum(ctx context.Context, start time.Time, end time.Time, terminalOnly bool) ByteCount {
 	var byteCount ByteCount
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(
 			ctx,
 			`
-			SELECT COALESCE(SUM(contract_close.used_transfer_byte_count), 0)::bigint
+			SELECT COALESCE(SUM(LEAST(contract_close.used_transfer_byte_count, transfer_contract.transfer_byte_count)), 0)::bigint
 			FROM transfer_contract
 			INNER JOIN contract_close ON
 				contract_close.contract_id = transfer_contract.contract_id AND

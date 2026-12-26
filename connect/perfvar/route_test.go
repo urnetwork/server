@@ -3,7 +3,6 @@
 package perfvar
 
 import (
-	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -465,7 +464,6 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 	// same outer IP packet boundary. Applying InnerMtu here fragments server
 	// QUIC packets before the directional link can model its configured MTU.
 	edgeSettings.Mtu = carrierTunMtu(profile)
-	edgeSettings.TcpCongestionControl = cmp.Or(profile.PlatformTcpCongestionControl, profile.TcpCongestionControl)
 	edgeTun, err := clientconnect.CreateTun(environmentCtx, edgeSettings)
 	if err != nil {
 		cancel()
@@ -771,7 +769,6 @@ func (self *routeEnvironment) newClientNodeWithProfileAt(
 	// nested inside the VPN. Using it here fragments a legal 1,200-byte QUIC
 	// UDP payload before the link simulator can enforce its 1,280-byte path.
 	settings.Mtu = carrierTunMtu(accessProfile)
-	settings.TcpCongestionControl = accessProfile.TcpCongestionControl
 	clientTun, err := clientconnect.CreateTun(self.ctx, settings)
 	if err != nil {
 		self.t.Fatalf("create %s TUN: %v", name, err)
