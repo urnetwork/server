@@ -197,6 +197,8 @@ func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
 		heldKey := addKey(heldUser, placed.Add(-time.Hour))
 		newKeysUser, _, newKeysMember := testLeaveJoin(t, ctx, id, "held-new-keys", NetworkMemberRoleMember)
 		addKey(newKeysUser, placed.Add(time.Minute))
+		loggedUser, _, loggedMember := testLeaveJoin(t, ctx, id, "held-logged", NetworkMemberRoleMember)
+		loggedKey := addKey(loggedUser, placed.Add(-time.Hour))
 		none := statementsOf(freeUser, freeMember)
 		answerNone := deny(freeMember)
 		if len(none) == 0 || len(answerNone.DeletedApiKeys) != 1 {
@@ -242,6 +244,15 @@ func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
 		copied := heldMemberRows(t, ctx, id, caseId)
 		if rows := copied["account_api_key"]; len(rows) != 1 || !strings.Contains(rows[0], heldKey.String()) {
 			t.Fatalf("the denials kept %d API keys' metadata, want the one key that is as old as the hold", len(rows))
+		}
+
+		// a member whom the log removes with no denial before it
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(removeConfigMemberInTx(ctx, tx, id, loggedMember, server.NowUtc(), newTestMemberRemovalEvent(id, loggedMember)))
+		})
+		copied = heldMemberRows(t, ctx, id, caseId)
+		if rows := copied["account_api_key"]; len(rows) != 2 || !strings.Contains(rows[1], loggedKey.String()) {
+			t.Fatalf("with the log's removal the hold keeps %d API keys' metadata, want both", len(rows))
 		}
 	})
 }
