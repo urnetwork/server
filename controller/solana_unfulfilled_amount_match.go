@@ -121,7 +121,7 @@ func reconcileSolanaUnfulfilledByAmount(run *paymentReconcileRun) {
 	if !ok {
 		return
 	}
-	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
+	rpc := run.solanaLegRpc(store, rpcUrl, nil)
 	lookups := solanaChainLookupsFor(run)
 	memoGrace := max(settings.MemoGrace, 0)
 

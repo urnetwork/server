@@ -50,6 +50,32 @@ func readForceCloseDeadlineOwner(ctx context.Context, contractId server.Id) (fou
 	return
 }
 
+// Bound to the contract's day, as the read above.
+var forceCloseRowReservationSql = `SELECT contract.dispute, escrow.balance_id
+			FROM (SELECT contract_id, dispute FROM transfer_contract
+				WHERE contract_id=$1 AND ` + contractIdDaysBoundSql("contract_id") + ` AND outcome IS NULL OFFSET 0) AS contract
+			CROSS JOIN LATERAL (SELECT balance_id FROM transfer_escrow
+				WHERE contract_id=contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
+				ORDER BY balance_id LIMIT $2) AS escrow`
+
+// The balances an open contract reserved from, and whether it is in dispute,
+// read without a transaction or lock. No balances for a closed or missing
+// contract and for one without a reservation.
+func readForceCloseReservation(ctx context.Context, contractId server.Id) (disputed bool, balanceIds []server.Id) {
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, renderContractIdDays(forceCloseRowReservationSql, contractId),
+			contractId, deadlineEscrowRowLimit+1)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				var balanceId server.Id
+				server.Raise(rows.Scan(&disputed, &balanceId))
+				balanceIds = append(balanceIds, balanceId)
+			}
+		})
+	}, server.OptNoRetry())
+	return
+}
+
 // Reconciles the contract at its deadline under the grants read before,
 // admitted with one try before any lock. Busy means another writer holds a
 // grant and nothing was locked, read under lock or written.
