@@ -123,7 +123,7 @@ func TestAppleRefundAfterItsReversalEndsNothingDb(t *testing.T) {
 						now.Add(-12*time.Hour),
 						transactionId,
 					))
-				}, server.TxReadCommitted)
+				}, server.TxReadCommitted, server.OptNoRetry())
 				assertPlan("the reconcile's end", 0, VerifyPurchaseStatusInvalid)
 			}
 

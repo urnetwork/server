@@ -128,6 +128,7 @@ func TestDisputeWonGivesAWaitingCardPlanBack(t *testing.T) {
 // came back.
 func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		setProCycleTestData(t, 10*model.Tib)
 		ctx := context.Background()
 		env := newStripeRefundTestEnv(t)
 
@@ -194,6 +195,7 @@ func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 // whole: every day the customer paid for, once.
 func TestDisputeWonGivesAMonthPaidLateBesideAGiftYearBack(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		setProCycleTestData(t, 10*model.Tib)
 		ctx := context.Background()
 		env := newStripeRefundTestEnv(t)
 
@@ -240,6 +242,7 @@ func TestDisputeWonGivesAMonthPaidLateBesideAGiftYearBack(t *testing.T) {
 // The App Store's reversal of a refund, in the month or after it, does the same.
 func TestAppleRefundReversedAfterTheMonthAddsItsRest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		setProCycleTestData(t, 10*model.Tib)
 		ctx := context.Background()
 		month := 30 * runningPlanTestDay
 
