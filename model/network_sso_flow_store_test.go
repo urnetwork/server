@@ -93,12 +93,13 @@ func TestNetworkSsoFlowStoreTakesAFlowOnce(t *testing.T) {
 		if err := json.Unmarshal(value, &fields); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"state", "idp_id", "network_id", "nonce", "code_verifier", "redirect_uri", "linking_user_id", "create_time", "expire_time"} {
+		for _, name := range []string{"state", "idp_id", "network_id", "nonce", "code_verifier", "redirect_uri", "app_state", "app_challenge", "create_time", "expire_time"} {
 			if _, ok := fields[name]; !ok {
 				t.Errorf("the stored flow has no %s", name)
 			}
 		}
-		if len(fields) != 9 {
+		// and names nobody: an identity is linked at the redeem of the answer
+		if len(fields) != 10 {
 			t.Errorf("the stored flow has %d fields", len(fields))
 		}
 
