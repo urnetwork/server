@@ -13,7 +13,8 @@ import (
 // Hosted proxies as a part of Pro (pro.yml community_hosted_proxies).
 //
 // From the launch time on, a hosted proxy needs Pro or an Embed allowance. A
-// network that existed by then keeps the free plan's hosted proxy for
+// network that existed by then and had an email address or phone number
+// (networkAddressTimeSql) keeps the free plan's hosted proxy for
 // CommunityHostedProxyGrace, and may replace it under the free plan's cap.
 // Without a launch time nothing here refuses or reports anything, but for the
 // new networks' time.
@@ -71,7 +72,7 @@ const HostedProxyProRequiredMessage = "Hosted proxies, including the browser ext
 const HostedProxyAgentMessage = "Hosted proxies need a plan that this network doesn't have. A person can add a plan at " + agentPlanUrl + ". For many proxies, ask about the Embed plan at " + agentPlanUrl + "/embed."
 
 // CommunityHostedProxyGrace is how long after the launch a network that
-// existed by then keeps its hosted proxy without Pro.
+// existed by then, and had an address, keeps its hosted proxy without Pro.
 const CommunityHostedProxyGrace = 30 * 24 * time.Hour
 
 // HostedProxies is what a network's plan says of hosted proxies at one time.
@@ -110,21 +111,21 @@ func (self HostedProxies) newProxyPlan() *HostedProxiesPlan {
 }
 
 // The rule with both times of pro.yml. included is Pro or an Embed allowance. A
-// zero networkCreateTime is one that could not be read: it is not held against
-// the network.
-func hostedProxiesAt(c *ProConfig, included bool, networkCreateTime time.Time, now time.Time) HostedProxies {
+// network that could not be read, one with a zero createTime, is not refused for
+// it.
+func hostedProxiesAt(c *ProConfig, included bool, network hostedProxyNetwork, now time.Time) HostedProxies {
 	newNetworksTime := c.CommunityHostedProxiesNewNetworksTime
 	if !included &&
 		hostedProxiesLaunched(newNetworksTime, now) &&
-		!networkCreateTime.IsZero() &&
-		!networkCreateTime.Before(newNetworksTime) {
+		!network.createTime.IsZero() &&
+		!network.createTime.Before(newNetworksTime) {
 		return HostedProxies{State: HostedProxiesProRequired}
 	}
-	return hostedProxiesPlanAt(c.CommunityHostedProxiesLaunchTime, included, networkCreateTime, now)
+	return hostedProxiesPlanAt(c.CommunityHostedProxiesLaunchTime, included, network, now)
 }
 
 // The rule of the launch time alone (hostedProxiesAt).
-func hostedProxiesPlanAt(launchTime time.Time, included bool, networkCreateTime time.Time, now time.Time) HostedProxies {
+func hostedProxiesPlanAt(launchTime time.Time, included bool, network hostedProxyNetwork, now time.Time) HostedProxies {
 	if !hostedProxiesLaunched(launchTime, now) {
 		return HostedProxies{}
 	}
@@ -134,14 +135,86 @@ func hostedProxiesPlanAt(launchTime time.Time, included bool, networkCreateTime 
 		return HostedProxies{State: HostedProxiesIncluded}
 	case !now.Before(endTime):
 		return HostedProxies{State: HostedProxiesProRequired}
-	case networkCreateTime.IsZero():
+	case network.createTime.IsZero():
 		return HostedProxies{}
-	case networkCreateTime.Before(launchTime):
+	case network.hasGrace(launchTime):
 		return HostedProxies{State: HostedProxiesGrace, EndTime: endTime.UTC()}
 	default:
 		return HostedProxies{State: HostedProxiesProRequired}
 	}
 }
+
+// What the rule reads of a network that has neither Pro nor an Embed allowance.
+// One statement reads both times, so either both are known or neither is.
+type hostedProxyNetwork struct {
+	// zero when the network could not be read: nothing is then held against it
+	createTime time.Time
+	// when the network got its first address (networkAddressTimeSql), zero when
+	// it has none
+	addressTime time.Time
+}
+
+// Whether the network existed at the launch and had an address by then. One it
+// got later changes nothing.
+func (self hostedProxyNetwork) hasGrace(launchTime time.Time) bool {
+	return self.createTime.Before(launchTime) &&
+		!self.addressTime.IsZero() &&
+		self.addressTime.Before(launchTime)
+}
+
+// Whether a later read can find a grace that this one did not: an address that
+// was added by the launch may be confirmed after it.
+func (self hostedProxyNetwork) mayGetGrace(launchTime time.Time, now time.Time) bool {
+	return !self.createTime.IsZero() &&
+		self.createTime.Before(launchTime) &&
+		!self.hasGrace(launchTime) &&
+		now.Before(launchTime.Add(CommunityHostedProxyGrace))
+}
+
+// networkAddressTimeSql is when a network got its first address, NULL when it
+// has none, in a statement that reads the table network. An address is an email
+// or phone sign-in that a code confirmed, an Apple, Google, Microsoft or X
+// sign-in with an email, or a confirmed product-updates email. A seed phrase, a
+// wallet and a guest are none.
+//
+// network_user.user_auth is the address an account was created with, for an
+// account from before the sign-in tables maybe the only record of it. An email
+// sign-up that nobody confirmed has it too, so it counts only when it was
+// confirmed there or came from a provider.
+//
+// The sign-in tables keep when an address was added, not when it was confirmed,
+// so one that is confirmed later counts from when it was added. Each part reads
+// the few rows of one user or network by an index.
+const networkAddressTimeSql = `LEAST(
+	(
+		SELECT MIN(password_auth.create_time)
+		FROM network_user_auth_password AS password_auth
+		WHERE password_auth.user_id = network.admin_user_id AND password_auth.verified
+	),
+	(
+		SELECT MIN(sso_auth.create_time)
+		FROM network_user_auth_sso AS sso_auth
+		WHERE sso_auth.user_id = network.admin_user_id AND sso_auth.user_auth LIKE '%@%'
+	),
+	(
+		SELECT network.create_time
+		FROM network_user AS admin_user
+		WHERE
+			admin_user.user_id = network.admin_user_id AND
+			(
+				(admin_user.verified AND admin_user.user_auth <> '') OR
+				(
+					admin_user.auth_type IN ('apple', 'google', 'microsoft', 'x') AND
+					admin_user.user_auth LIKE '%@%'
+				)
+			)
+	),
+	(
+		SELECT MIN(updates_email.confirm_time)
+		FROM network_product_updates_email AS updates_email
+		WHERE updates_email.network_id = network.network_id
+	)
+) AS network_address_time`
 
 // Whether the launch time has come. A pro.yml may name a time ahead, so that
 // every service starts at the same instant whenever each read its config.
@@ -181,25 +254,28 @@ func networkHostedProxies(ctx context.Context, networkId server.Id, now time.Tim
 	if !included {
 		_, included = networkClientLimitOverride(ctx, networkId)
 	}
-	var networkCreateTime time.Time
+	var network hostedProxyNetwork
 	if !included {
-		networkCreateTime = readNetworkCreateTime(ctx, networkId)
+		network = readHostedProxyNetwork(ctx, networkId)
 	}
-	return hostedProxiesAt(c, included, networkCreateTime, now)
+	return hostedProxiesAt(c, included, network, now)
 }
 
-// The network's create time, or zero for a network that does not exist.
-func readNetworkCreateTime(ctx context.Context, networkId server.Id) (createTime time.Time) {
+// Zero for a network that does not exist. A read that fails raises: a caller
+// that could not ask is not told that it needs Pro.
+func readHostedProxyNetwork(ctx context.Context, networkId server.Id) (network hostedProxyNetwork) {
 	server.Db(ctx, func(conn server.PgConn) {
-		createTime = time.Time{}
+		network = hostedProxyNetwork{}
 		result, err := conn.Query(
 			ctx,
-			`SELECT create_time FROM network WHERE network_id = $1`,
+			`SELECT network.create_time, `+networkAddressTimeSql+` FROM network WHERE network.network_id = $1`,
 			networkId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&createTime))
+				var addressTime *time.Time
+				server.Raise(result.Scan(&network.createTime, &addressTime))
+				network.addressTime = knownTime(addressTime)
 			}
 		})
 	})
@@ -255,11 +331,11 @@ func hostedProxyReissueRefusalInTx(ctx context.Context, tx server.PgTx, clientId
 		return nil
 	}
 	hosted := false
-	var networkCreateTime *time.Time
+	var createTime, addressTime *time.Time
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT network.create_time
+			SELECT network.create_time, `+networkAddressTimeSql+`
 			FROM network_client
 			LEFT JOIN network ON
 				network.network_id = network_client.network_id
@@ -280,11 +356,12 @@ func hostedProxyReissueRefusalInTx(ctx context.Context, tx server.PgTx, clientId
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&networkCreateTime))
+			server.Raise(result.Scan(&createTime, &addressTime))
 			hosted = true
 		}
 	})
-	if !hosted || hostedProxiesAt(c, false, knownTime(networkCreateTime), now).Allowed() {
+	network := hostedProxyNetwork{createTime: knownTime(createTime), addressTime: knownTime(addressTime)}
+	if !hosted || hostedProxiesAt(c, false, network, now).Allowed() {
 		return nil
 	}
 	return hostedProxyProRequiredRefusal()
@@ -416,16 +493,16 @@ func readEmbedAllowanceNetworkIds(ctx context.Context) (networkIds map[server.Id
 }
 
 // The rule for the network behind a proxy, on the proxy's own path: the network
-// and its create time come from the proxy's cache entry, and the Embed
+// and what the rule reads of it come from the proxy's cache entry, and the Embed
 // allowances from this process's set, so a warm connection reads nothing. A set
 // that was never read is not held against the network.
 func proxyHostedProxiesAllowed(ctx context.Context, owner proxyNetwork, isPro bool, now time.Time) bool {
 	c := Pro()
-	if hostedProxiesAt(c, isPro, owner.networkCreateTime, now).Allowed() {
+	if hostedProxiesAt(c, isPro, owner.network, now).Allowed() {
 		return true
 	}
 	embed, ok := embedAllowances.Contains(ctx, owner.networkId, now)
-	return !ok || hostedProxiesAt(c, embed, owner.networkCreateTime, now).Allowed()
+	return !ok || hostedProxiesAt(c, embed, owner.network, now).Allowed()
 }
 
 // ProxyHostedAllowed reports whether the network behind a proxy may use it at
