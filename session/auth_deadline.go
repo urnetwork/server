@@ -37,6 +37,9 @@ func (self *ClientSession) AuthUnlessAnswered(req *http.Request, answer BeforeSt
 	defer func() {
 		if !answered {
 			recordSessionAuth(method, self.ByJwt, returnErr)
+			if returnErr == nil {
+				recordAccountCall(req.Context(), self)
+			}
 		}
 	}()
 	defer func() {
