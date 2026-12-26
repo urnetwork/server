@@ -180,7 +180,11 @@ func TestMemberSuspendRefusals(t *testing.T) {
 			t.Errorf("an Admin didn't bring back a Member: %q %q", code, message)
 		}
 
-		// the identity provider alone suspends the last Owner
+		// the identity provider alone suspends the last Owner, whom an Admin
+		// brings back then, and not the Admin whom that Owner suspended
+		if code, message := self.setSuspended(t, owner, otherAdmin, true); code != "" || message != "" || self.signsIn(otherAdmin) {
+			t.Errorf("the Owner didn't suspend an Admin: %q %q", code, message)
+		}
 		secondOwner := self.person(t, "suspend-who-owner", model.NetworkMemberRoleOwner)
 		self.setSuspended(t, owner, secondOwner, true)
 		if _, message := self.setSuspended(t, admin, secondOwner, false); message != networkMemberRemoveAdminSetMessage {
@@ -197,8 +201,14 @@ func TestMemberSuspendRefusals(t *testing.T) {
 			})
 			server.Raise(err)
 		})
+		if _, message := self.setSuspended(t, admin, otherAdmin, false); message != networkMemberRemoveAdminSetMessage || self.signsIn(otherAdmin) {
+			t.Errorf("an Admin brought back an Admin while no Owner is left: %q", message)
+		}
 		if code, message := self.setSuspended(t, admin, owner, false); code != "" || message != "" || !self.signsIn(owner) {
 			t.Errorf("an Admin didn't bring back the Owner of a team with none: %q %q", code, message)
+		}
+		if code, message := self.setSuspended(t, owner, otherAdmin, false); code != "" || message != "" || !self.signsIn(otherAdmin) {
+			t.Errorf("the Owner didn't bring back an Admin: %q %q", code, message)
 		}
 	})
 }
