@@ -347,8 +347,8 @@ func (self *frontQuicSocketRun) close() {
 
 // Accepts connections until the transport ends or the front stops, each
 // dispatched on its own goroutine. A connection joins the ones close tells of
-// the close before the next is accepted: close follows the last accept, so it
-// misses none.
+// the close before the next is accepted. Close follows the last accept here and
+// takes what is left, so it misses none.
 func (self *frontQuicRun) serve() error {
 	for {
 		conn, err := self.listener.Accept(self.frontServer.ctx)
@@ -739,13 +739,13 @@ func (self *frontQuicRun) beginDrain(drainCtx context.Context) {
 	}
 }
 
-// Releases the transport in the drain's order: no new connections; every api
-// connection's server closed, so none is left shutting down gracefully, and
-// every api and connect connection closed, together bounded by
-// ForcedCloseTimeout; then the transport, which destroys what is left without
-// a word to its client; then the translation, and last the fan-in, which
-// closes the group's sockets, so the connections' closes still leave through
-// them.
+// Releases the transport in the drain's order, once serve returned or if it
+// never ran: no new connections; every api connection's server closed, so none
+// is left shutting down gracefully, and every api and connect connection
+// closed, together bounded by ForcedCloseTimeout; then the transport, which
+// destroys what is left without a word to its client; then the translation,
+// and last the fan-in, which closes the group's sockets, so the connections'
+// closes still leave through them.
 func (self *frontQuicRun) close() {
 	apiServers := func() []*http3.Server {
 		self.stateLock.Lock()
@@ -758,6 +758,16 @@ func (self *frontQuicRun) close() {
 		return apiServers
 	}()
 	self.listener.Close()
+	// the connections that were ready and not accepted yet are not served: they
+	// only hear of the close with the others. A closed listener's Accept
+	// returns what is left, then its error, and waits for no more.
+	for {
+		conn, err := self.listener.Accept(context.Background())
+		if err != nil {
+			break
+		}
+		self.addConn(conn)
+	}
 	forcedCloseTimeout := self.frontServer.settings.Front.Http.ForcedCloseTimeout
 	var closing sync.WaitGroup
 	closing.Go(func() {

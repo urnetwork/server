@@ -14,6 +14,7 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -354,6 +355,74 @@ func TestFrontCloseReachesEachConnectConnectionNotYetServed(t *testing.T) {
 			})
 			if arrived && code != 0 {
 				t.Fatalf("the connect connection was closed with %#x, want 0", code)
+			}
+		})
+	}
+}
+
+// Api and connect connections that were ready when the front stopped accepting
+// hear of its close at once too. They connect here between the last accept and
+// the transport's close, so none is ever accepted for serving.
+func TestFrontCloseReachesEachConnectionNotAccepted(t *testing.T) {
+	const connectionCount = 8
+	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+		t.Run(portKind, func(t *testing.T) {
+			stopped := make(chan struct{})
+			release := make(chan struct{})
+			var stoppedOnce, releaseOnce sync.Once
+			defer releaseOnce.Do(func() { close(release) })
+			env := newTestFrontEnv(t, func(env *testFrontEnv) {
+				env.settings.quicTransportServeEndObserverForTest = func(key frontSocketKey) {
+					if key.portKind == portKind && key.interfaceName == testFrontInterfaceA && key.family == frontFamilyIpv4 {
+						stoppedOnce.Do(func() { close(stopped) })
+						<-release
+					}
+				}
+				env.settings.dispatchObserverForTest = func(serverName string, _ nginx.NameClass) {
+					t.Errorf("a connection to %s was served", serverName)
+				}
+			})
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				env.frontServer.close()
+			}()
+			testFrontWait(t, stopped, "the last accept")
+
+			address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+			closes := make(chan error, connectionCount)
+			for i := range connectionCount {
+				serverName, nextProtos, wantCode := testFrontConnectName, []string(nil), quic.ApplicationErrorCode(0)
+				if i%2 == 0 {
+					serverName, nextProtos, wantCode = testFrontApiName, []string{http3.NextProtoH3}, quic.ApplicationErrorCode(http3.ErrCodeNoError)
+				}
+				conn, err := env.dialQuic(address, portKind, serverName, nextProtos)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.CloseWithError(0, "")
+				go func() {
+					code, arrived, err := testFrontCloseCode(conn, nil)
+					// one the listener had not made ready yet is refused
+					var transportErr *quic.TransportError
+					switch {
+					case errors.As(err, &transportErr) && transportErr.Remote && transportErr.ErrorCode == quic.ConnectionRefused:
+						closes <- nil
+					case err != nil:
+						closes <- fmt.Errorf("%s: %w", serverName, err)
+					case arrived && code != wantCode:
+						closes <- fmt.Errorf("%s: closed with %#x, want %#x", serverName, code, wantCode)
+					default:
+						closes <- nil
+					}
+				}()
+			}
+			releaseOnce.Do(func() { close(release) })
+			testFrontWait(t, closed, "the front's close")
+			for range connectionCount {
+				if err := <-closes; err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}
