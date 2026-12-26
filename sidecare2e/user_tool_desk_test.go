@@ -65,6 +65,8 @@ type userToolStation struct {
 	last *userToolAnswered
 	// what the person replies to a question a run asks them, by its title, as the app sends it
 	replies map[string]string
+	// the device's newest log lines, oldest first, nil where no world keeps them
+	deviceLog func() []string
 }
 
 // An agent and what it last answered.
@@ -156,6 +158,7 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	core := device.Sidecar()
 	self := &userToolDesk{device: device, record: prepareUserBotFileRecord(ctx, t, core)}
 	self.userToolStation = newUserToolStation(t, core)
+	self.deviceLog = func() []string { return world.SidecarLogLines(device.Name) }
 	var err error
 	if self.gate, err = world.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
@@ -429,9 +432,22 @@ func (self *userToolStation) send(ctx context.Context, agent sidecar.HarnessAgen
 	awaitPassiveVaultT3(self.t, ctx, agent.Name()+" to be idle", func(context.Context) (bool, error) { return !agent.Running(), nil })
 	from := self.events.count()
 	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
-		self.t.Fatalf("prompt %s: %v", agent.Name(), err)
+		self.t.Fatalf("prompt %s: %v%s", agent.Name(), err, self.harnessLog())
 	}
 	return from
+}
+
+// What the device's log last said of its agents, for a failure's text: a run that ended by itself says why only there.
+func (self *userToolStation) harnessLog() string {
+	if self.deviceLog == nil {
+		return ""
+	}
+	const lineCount = 20
+	lines := slices.DeleteFunc(self.deviceLog(), func(line string) bool { return !strings.Contains(line, "[harness]") })
+	if len(lines) == 0 {
+		return "\nthe device's log says nothing of its agents"
+	}
+	return "\nthe device's log of its agents:\n  " + strings.Join(lines[max(0, len(lines)-lineCount):], "\n  ")
 }
 
 // Runs one terminal command to its end and returns what it printed.
