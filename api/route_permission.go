@@ -116,6 +116,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-create":                  model.RolePermissionSelf,
 	// a person's own joining and switching (§7.5)
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
+	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
 	"GET /account/networks": model.RolePermissionSelf,
