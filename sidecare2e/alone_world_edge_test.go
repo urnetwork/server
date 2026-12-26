@@ -1,0 +1,130 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+// alone_world_edge_test.go -- public names in the server of the journeys (alone_world_test.go): our DNS and edge with an
+// authority of the tests' own behind the certificates, and a stranger's browser, which knows a name's address and nothing else.
+// The certificate, who gets in and when the name stops answering are the app's and our server's own doing.
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type aloneEdge struct {
+	stack *dnsCertsStack
+
+	stateLock sync.Mutex
+	// the cookies of each browser, by the name that a journey gives it
+	browsers map[string]http.CookieJar
+}
+
+// startAloneEdge starts DNS itself, with the keys that it gives it.
+func withoutDnsBlocks(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == WorldBlockDns || name == WorldBlockDnsedge })
+}
+
+func startAloneEdge(t testing.TB, world *World) *aloneEdge {
+	t.Helper()
+	settings := defaultDnsCertsSettings()
+	settings.NetworkCount = 0
+	settings.PebbleNonceRejectPercent = 0
+	// what our issuer signs a visitor's sign-in with
+	t.Cleanup(installUserWebIdSigner(t))
+	self := &aloneEdge{stack: startDnsCertsOnWorld(t, settings, world), browsers: map[string]http.CookieJar{}}
+	// the certificates' orders are worked on as they come, and not at the server's next round
+	ctx, cancel := context.WithCancel(world.T3().Context())
+	orders := sync.WaitGroup{}
+	orders.Go(func() {
+		for ctx.Err() == nil {
+			if _, err := dnsCertsKick(ctx, "tls_cert_orders"); err != nil && ctx.Err() == nil {
+				t.Errorf("the certificates' orders: %v", err)
+				return
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	})
+	world.T3().OnClose(func() {
+		cancel()
+		orders.Wait()
+	})
+	return self
+}
+
+func (self *aloneEdge) browser(name string) http.CookieJar {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	jar := self.browsers[name]
+	if jar == nil {
+		// never an error without a list of public suffixes
+		jar, _ = cookiejar.New(nil)
+		self.browsers[name] = jar
+	}
+	return jar
+}
+
+func (self *aloneEdge) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
+	// somebody opens url in the browser of that name: the status, where it sends them, and the page
+	of("/web/visit", func(ctx context.Context, value func(name string) string) (string, error) {
+		page, err := url.Parse(value("url"))
+		if err != nil || page.Scheme != "https" || page.Hostname() == "" {
+			return "", errors.New("a visit is to an https address")
+		}
+		settings := self.stack.settings.Tls
+		ctx, cancel := context.WithTimeout(ctx, settings.VisitTimeout)
+		defer cancel()
+		visitor := &http.Client{
+			Jar: self.browser(value("browser")),
+			Transport: &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
+				name, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return nil, err
+				}
+				conn, err := newS5TlsVisitor(ctx, self.stack.World, settings, self.stack.Pebble.Roots, name)
+				if err != nil {
+					return nil, err
+				}
+				if err := conn.HandshakeContext(ctx); err != nil {
+					conn.Close()
+					return nil, err
+				}
+				return conn, nil
+			}},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		seen := struct {
+			Status   int    `json:"status"`
+			Location string `json:"location"`
+			Body     string `json:"body"`
+			// why nothing answered, "" where something did
+			Refused string `json:"refused"`
+		}{}
+		if response, err := userWebNavigate(ctx, visitor, page.String(), cmp.Or(value("from"), "none")); err != nil {
+			seen.Refused = err.Error()
+		} else {
+			defer response.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
+			if err != nil {
+				return "", err
+			}
+			seen.Status, seen.Location, seen.Body = response.StatusCode, response.Header.Get("Location"), strings.ToValidUTF8(string(body), "")
+		}
+		answer, err := json.Marshal(seen)
+		return string(answer), err
+	})
+}

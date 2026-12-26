@@ -90,9 +90,14 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /test/balance-restore": model.RolePermissionOwner,
 
 	// the Owner's: deletion and the network's sessions
-	"POST /network/team-delete": model.RolePermissionOwner,
-	"POST /network/idp":         model.RolePermissionOwner,
-	"POST /network/scim-token":  model.RolePermissionOwner,
+	"POST /network/team-delete":  model.RolePermissionOwner,
+	"POST /network/idp":          model.RolePermissionOwner,
+	"POST /network/idp-secret":   model.RolePermissionOwner,
+	"POST /network/idp-remove":   model.RolePermissionOwner,
+	"POST /network/sso-required": model.RolePermissionOwner,
+	// whom the caller may not invite stays out (ReadmitNetworkMembers)
+	"POST /network/member-readmit": model.RolePermissionMembers,
+	"POST /network/scim-token":     model.RolePermissionOwner,
 	// Only the Owner may request an Embed pack and accept its terms.
 	"POST /network/embed/request": model.RolePermissionOwner,
 	"POST /network/embed/accept":  model.RolePermissionOwner,
@@ -116,17 +121,21 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-create":                  model.RolePermissionSelf,
 	// a person's own joining and switching (§7.5)
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
+	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
-	"GET /account/networks": model.RolePermissionSelf,
+	"GET /account/networks":      model.RolePermissionSelf,
+	"GET /account/removal-teams": model.RolePermissionAccount,
 
 	// members and invitations: whom a caller may remove, and as which role they
 	// may invite, the handler and the model ask further of one who holds people
 	// alone (network_member_remove_controller.go, network_invite_model.go)
-	"GET /network/members":        model.RolePermissionPeople,
-	"POST /network/member-invite": model.RolePermissionPeople,
-	"POST /network/member-remove": model.RolePermissionPeople,
-	"GET /network/scim-changes":   model.RolePermissionMembers,
+	"GET /network/members":         model.RolePermissionPeople,
+	"POST /network/member-invite":  model.RolePermissionPeople,
+	"POST /network/member-remove":  model.RolePermissionPeople,
+	"POST /network/member-suspend": model.RolePermissionPeople,
+	"POST /network/member-restore": model.RolePermissionPeople,
+	"GET /network/scim-changes":    model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
 	// whether the team pays at other networks' sites: every member reads it, and
@@ -438,6 +447,21 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				}
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
 				if oauth.IsUrcliOwnKeyDeviceRequest(r) {
+					return false
+				}
+			}
+		}
+		// And `ur`'s one command that ends the person's own membership of this
+		// team, which every role may (oauth/urcli_own_leave.go).
+		if refused && ok && credential.signedInPerson &&
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) {
+					return false
+				}
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) {
 					return false
 				}
 			}

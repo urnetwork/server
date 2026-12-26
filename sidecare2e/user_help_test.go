@@ -400,10 +400,10 @@ func userHelpPolicy(t testing.TB) (*sidecar.ComputePolicyStore, *sidecar.Compute
 	disclosure.GraceDays = 0
 	words := disclosure.Locales[0]
 	words.Summary = "Support reads messages and selected attachments."
-	words.Exposed = []string{"Synthetic review provider reads the selected submission."}
+	words.Exposed = []string{"Synthetic review provider reads the selected submission and keeps it 0 days."}
 	words.Private = []string{"Other synthetic workspace data stays on the device."}
 	policy.Support, err = json.Marshal(sidecar.SupportPolicyLine{
-		Host: userHelpHost, Subprocessors: []*sidecar.SupportSubprocessor{{Name: "Synthetic review provider", Purpose: "test triage", Retention: "no retention"}},
+		Host: userHelpHost, Subprocessors: []*sidecar.SupportSubprocessor{{Name: "Synthetic review provider", Purpose: "test triage", Retention: "0 days", Hosts: []string{"model.example.com"}}},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -7,8 +7,8 @@ package controller
 //
 //	own storage      the rule that a new network whose plan keeps its own storage keeps its log itself
 //	                 (OwnStorageRuleInstallPart)
-//	hard deny        §21's hard deny, on a network_abuse_state snapshot of the process's own (InstallAbuseHardDeny;
-//	                 ABUSE-M5-07)
+//	hard deny        §21's hard deny, on a network_abuse_state snapshot of the process's own, and the standing a
+//	                 share's contract asks of its sharing network (InstallAbuseHardDeny; ABUSE-M5-07)
 //	authorization    the contract gate while sidecar.yml's acl_contract_gate is on, over a gate cache that follows
 //	                 api's internal gate surface, since connect holds no metadata credentials
 //	                 (InstallConnectAuthorization)

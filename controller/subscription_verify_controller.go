@@ -63,10 +63,22 @@ type VerifyStorePurchaseResult struct {
 	// credit on, which the app's purchase events carry as their store_ref.
 	// Empty on every other answer and from the other verify endpoints.
 	InvoiceId string `json:"invoice_id,omitempty"`
+	// Beside wrong_network, for a compute or a Team purchase: the network the
+	// purchase belongs to was credited for it, so nothing waits for the store to
+	// tell of it again and the app can finish with the store. Without it the
+	// store's proof is all there is of the payment: the app leaves the purchase
+	// open and reports it again. Older clients ignore it.
+	Held bool `json:"held,omitempty"`
 }
 
 func verifyStatusResult(status string) *VerifyStorePurchaseResult {
 	return &VerifyStorePurchaseResult{Status: status}
+}
+
+// The answer to a report of another network's purchase, which held says that
+// network was credited for.
+func verifyWrongNetworkResult(held bool) *VerifyStorePurchaseResult {
+	return &VerifyStorePurchaseResult{Status: VerifyPurchaseStatusWrongNetwork, Held: held}
 }
 
 // NewVerifyStorePurchaseInvalid is the terminal "this proof will never

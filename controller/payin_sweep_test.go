@@ -168,11 +168,30 @@ type fakePayinExchange struct {
 	found     map[string]*payinSweepSendResult
 	// the next send fails in transport, with its outcome unknown
 	sendUnknown bool
+	// the network fee charged on top of each send, micro-USDC: a send the
+	// available balance cannot carry with it is refused, as the exchange does
+	sendFeeMicro int64
+	// the sends the exchange refuses
+	refuseSends bool
 	// how many book reads fail before one answers
 	bookFailures int
 	// orders the exchange refuses
 	refuseOrders bool
-	writes       int
+	// the next order is taken, but its answer is lost
+	orderUnknown bool
+	// orders are not listed yet
+	hideOrders bool
+	// when an order was made, by its id: the list starts at a time
+	orderTimes map[string]time.Time
+	writes     int
+	// what the key may not do, and how often it was asked
+	keyMayNot payinSweepKeyPermissions
+	keyChecks int
+}
+
+func (self *fakePayinExchange) KeyPermissions(ctx context.Context) (*payinSweepKeyPermissions, error) {
+	self.keyChecks += 1
+	return &payinSweepKeyPermissions{View: !self.keyMayNot.View, Trade: !self.keyMayNot.Trade, Transfer: !self.keyMayNot.Transfer}, nil
 }
 
 func newFakePayinExchange(store *fakePayinStore) *fakePayinExchange {
@@ -237,6 +256,9 @@ func (self *fakePayinExchange) GetOrder(ctx context.Context, orderId string) (*p
 
 func (self *fakePayinExchange) FindOrder(ctx context.Context, productId string, clientOrderId string, since time.Time) (*payinSweepOrder, error) {
 	for _, order := range self.orders {
+		if made, ok := self.orderTimes[order.OrderId]; self.hideOrders || ok && made.Before(since) {
+			continue
+		}
 		if order.ClientOrderId == clientOrderId {
 			copied := *order
 			return &copied, nil
@@ -251,10 +273,19 @@ func (self *fakePayinExchange) create(kind string, clientOrderId string, product
 		self.created = append(self.created, &payinTestCreated{kind: kind + " refused", clientOrderId: clientOrderId})
 		return "", &errPayinSweepOrderRefused{Reason: "INSUFFICIENT_FUND"}
 	}
+	for _, order := range self.orders {
+		if order.ClientOrderId == clientOrderId {
+			return "", errors.New("coinbase create order: the client order id is taken")
+		}
+	}
 	self.created = append(self.created, &payinTestCreated{kind: kind, clientOrderId: clientOrderId, product: productId, size: baseSize, price: limitPrice,
 		journaled: self.store.journaled(model.PayinSweepModeLive, clientOrderId)})
 	orderId := fmt.Sprintf("order-%d", len(self.created))
 	self.orders[orderId] = &payinSweepOrder{OrderId: orderId, ClientOrderId: clientOrderId, Status: "OPEN", FilledSize: "0", FilledValue: "0", TotalFees: "0"}
+	if self.orderUnknown {
+		self.orderUnknown = false
+		return "", errors.New("coinbase create order: transport failed")
+	}
 	return orderId, nil
 }
 
@@ -281,7 +312,15 @@ func (self *fakePayinExchange) CancelOrder(ctx context.Context, orderId string) 
 func (self *fakePayinExchange) SendUsdc(ctx context.Context, to string, amount string, idem string) (*payinSweepSendResult, error) {
 	self.writes += 1
 	self.sends = append(self.sends, &payinTestSend{to: to, amount: amount, idem: idem, journaled: self.store.journaled(model.PayinSweepModeLive, idem)})
-	result := &payinSweepSendResult{Id: fmt.Sprintf("send-%d", len(self.sends)), Status: "pending"}
+	micro, err1 := payinSweepMicro(amount)
+	availableMicro, err2 := payinSweepMicro(self.available["USDC"])
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, err
+	}
+	if self.refuseSends || availableMicro < micro+self.sendFeeMicro {
+		return nil, &errPayinSweepSendRefused{Reason: "http 400 validation_error"}
+	}
+	result := &payinSweepSendResult{Id: fmt.Sprintf("send-%d", len(self.sends)), Status: "pending", FeeMicro: self.sendFeeMicro}
 	self.found[idem] = result
 	if self.sendUnknown {
 		self.sendUnknown = false
@@ -402,7 +441,7 @@ func newPayinTestHarness(t *testing.T, payinsYaml string, withKey bool) *payinTe
 	return &payinTestHarness{
 		t: t, cfg: cfg, settings: defaultPayinSweepSettings(), store: store, ex: newFakePayinExchange(store),
 		zec: &fakePayinWallet{store: store}, xmr: &fakePayinWallet{store: store},
-		rates:        &fakePayinRates{rates: map[string]float64{model.CryptoAssetXmr: 150}},
+		rates:        &fakePayinRates{rates: map[string]float64{model.CryptoAssetXmr: 150, model.CryptoAssetBtc: 50000, model.CryptoAssetZec: 40}},
 		usdcReceiver: payinTestUsdcReceiver,
 	}
 }
@@ -620,6 +659,57 @@ func TestPayinSweepAttributesCreditedReceiptsOnce(t *testing.T) {
 	}
 }
 
+// A pay-in refunded after its sale was sold all the same. The coin's next
+// pay-ins make up for it before they are sold: otherwise the sweep would sell
+// more than its pay-ins, out of what else is in the account.
+func TestPayinSweepRefundAfterTheSaleComesOffTheNextPayins(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), false)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.settings.MinSliceMicro = 10_000_000
+	_, week := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 40_000_000, 40, payinTestStart.Add(time.Hour))
+	h.run(week)
+	h.run(week.Add(time.Minute))
+	state := h.state(model.PayinSweepModeShadow)
+	if len(state.Slices) != 1 || state.Slices[0].SoldBase8 != 100_000 || state.PendingBase8["btc"] != 0 || state.UsdcPendingMicro != 0 {
+		t.Fatalf("the sale: %+v, pending %v, usdc %d", state.Slices, state.PendingBase8, state.UsdcPendingMicro)
+	}
+	// both are refunded, and less than that comes in
+	h.store.receipts = nil
+	h.receipt(model.CryptoAssetBtc, 30_000, 15, week.Add(time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 10_000_000, 10, week.Add(time.Hour))
+	h.run(week.Add(2 * time.Hour))
+	state = h.state(model.PayinSweepModeShadow)
+	if state.PendingBase8["btc"] != 0 || state.UsdcPendingMicro != 0 || state.summary().ShortfallBase8["btc"] != 70_000 || state.summary().ShortfallBase8["usdc"] != 30_000_000 {
+		t.Fatalf("after the refund: pending %v, usdc %d, short %v", state.PendingBase8, state.UsdcPendingMicro, state.ShortfallBase8)
+	}
+	// the next ones cover the rest, and what is left of them waits
+	h.receipt(model.CryptoAssetBtc, 90_000, 45, week.Add(3*time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, week.Add(3*time.Hour))
+	h.run(week.Add(4 * time.Hour))
+	state = h.state(model.PayinSweepModeShadow)
+	if state.PendingBase8["btc"] != 20_000 || state.UsdcPendingMicro != 20_000_000 || len(state.ShortfallBase8) != 0 {
+		t.Fatalf("covered: pending %v, usdc %d, short %v", state.PendingBase8, state.UsdcPendingMicro, state.ShortfallBase8)
+	}
+}
+
+// A refund before the sale comes off what waits, and leaves no shortfall.
+func TestPayinSweepRefundBeforeTheSaleComesOffWhatWaits(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), false)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	// this week's batch is over: what comes in now waits for the next one
+	h.run(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetBtc, 60_000, 30, payinTestStart.Add(2*time.Hour))
+	h.run(payinTestStart.Add(3 * time.Hour))
+	h.store.receipts = h.store.receipts[:1]
+	h.run(payinTestStart.Add(4 * time.Hour))
+	if state := h.state(model.PayinSweepModeShadow); state.PendingBase8["btc"] != 100_000 || len(state.ShortfallBase8) != 0 {
+		t.Fatalf("pending %v, short %v", state.PendingBase8, state.ShortfallBase8)
+	}
+}
+
 // A week's batch is in even slices of about MaxSliceMicro, each due at a point
 // of its share drawn from the random source; together they take what waits.
 func TestPayinSweepWeeklyBatchSlicesSpreadWithJitter(t *testing.T) {
@@ -744,6 +834,245 @@ func TestPayinSweepLiveMakerThenIoc(t *testing.T) {
 	}
 }
 
+// A cancel that the exchange accepted and did not carry out is asked for again,
+// after a pause and until the order is over. Asked once, the order would rest
+// on, and its coin would sell nothing more.
+func TestPayinSweepRepeatsACancelThatDidNotHappen(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.run(start)
+	asked := start.Add(h.settings.MakerTimeout)
+	for _, c := range []struct {
+		after   time.Duration
+		cancels int
+	}{
+		{0, 1}, {time.Minute, 1}, {h.settings.CancelRetryInterval, 2}, {h.settings.CancelRetryInterval + time.Minute, 2}, {2 * h.settings.CancelRetryInterval, 3},
+	} {
+		h.run(asked.Add(c.after))
+		if len(h.ex.cancels) != c.cancels || len(h.ex.created) != 1 {
+			t.Fatalf("%s after the timeout: cancels %v, %d orders", c.after, h.ex.cancels, len(h.ex.created))
+		}
+	}
+	h.ex.orders["order-1"].Status = "CANCELLED"
+	h.run(asked.Add(3 * h.settings.CancelRetryInterval))
+	if len(h.ex.cancels) != 3 || len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" {
+		t.Fatalf("after the cancel: cancels %v, %+v", h.ex.cancels, h.ex.created[1:])
+	}
+}
+
+// The sale follows the market, not a broken book. While the bid is far below
+// the rate several sources agree on, or there is no such rate, no order goes
+// out, neither the maker nor the IOC after it, and the ledger says so once. A
+// market that fell everywhere is sold at pace.
+func TestPayinSweepSellsOnlyNearTheRate(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, shadowEnd := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	now := shadowEnd
+	step := func() *payinSweepSlice {
+		t.Helper()
+		now = now.Add(time.Minute)
+		h.run(now)
+		return h.state(model.PayinSweepModeLive).Slices[0]
+	}
+	book := func(bid string, ask string) {
+		h.ex.books["BTC-USDC"].Bid, h.ex.books["BTC-USDC"].Ask = bid, ask
+	}
+	waits := func() int {
+		return strings.Count(strings.Join(h.store.kinds(), ","), "price_waits")
+	}
+	// the batch is planned and due at once; the bid is 4% under the rate
+	book("48000", "50000.10")
+	step()
+	if slice := step(); len(h.ex.created) != 0 || slice.Stage != payinSweepSlicePlanned || slice.PriceWait == "" || waits() != 1 {
+		t.Fatalf("a thin book: %d orders, %+v, %d waits", len(h.ex.created), slice, waits())
+	}
+	book("50000", "50000.10")
+	delete(h.rates.rates, model.CryptoAssetBtc)
+	if step(); len(h.ex.created) != 0 {
+		t.Fatalf("%d orders without a rate", len(h.ex.created))
+	}
+	// near the rate the maker goes out, and does not follow the book down
+	h.rates.rates[model.CryptoAssetBtc] = 50000
+	if slice := step(); len(h.ex.created) != 1 || slice.PriceWait != "" {
+		t.Fatalf("near the rate: %d orders, %+v", len(h.ex.created), slice)
+	}
+	book("30000", "30000.10")
+	if step(); len(h.ex.edits) != 0 {
+		t.Fatalf("repriced into a broken book: %v", h.ex.edits)
+	}
+	// nor does the IOC after its timeout
+	now = now.Add(h.settings.MakerTimeout)
+	step()
+	h.ex.orders["order-1"].Status = "CANCELLED"
+	step()
+	if slice := step(); len(h.ex.cancels) != 1 || len(h.ex.created) != 1 || slice.IocAttempts != 0 {
+		t.Fatalf("an ioc into a broken book: %d orders, %+v", len(h.ex.created), slice)
+	}
+	// the other sources fell too: this is the price
+	h.rates.rates[model.CryptoAssetBtc] = 30000
+	if step(); len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" || h.ex.created[1].price != "29910" {
+		t.Fatalf("a fallen market: %+v", h.ex.created[1:])
+	}
+}
+
+// The status says why a due slice sells nothing, as long as it waits. Before,
+// only the ledger did, once.
+func TestPayinSweepStatusSaysWhyASliceWaits(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.books["BTC-USDC"].Bid = "48000"
+	h.run(start)
+	h.run(start.Add(time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if waits := state.summary().PriceWaits; len(state.Slices) != 1 || len(waits) != 1 || waits[state.Slices[0].Id] != "the bid is too far below the rate" {
+		t.Fatalf("a thin book: %d slices, waits %v", len(state.Slices), waits)
+	}
+	h.ex.books["BTC-USDC"].Bid = "50000"
+	h.run(start.Add(2 * time.Minute))
+	if waits := h.state(model.PayinSweepModeLive).summary().PriceWaits; len(h.ex.created) != 1 || len(waits) != 0 {
+		t.Fatalf("near the rate: %d orders, waits %v", len(h.ex.created), waits)
+	}
+}
+
+// A new key is tried in shadow, with reads alone: one that may not trade or
+// send, or that belongs to another account than the pay-ins arrive at, is told
+// before a live run needs it. Shadow made no signed request at all, so its week
+// proved nothing about the key.
+func TestPayinSweepShadowLooksAtTheKey(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.keyMayNot.Trade = true
+	h.ex.available["BTC"] = "0.0005"
+	h.ex.owned = map[string]bool{}
+	at := payinTestStart.Add(2 * time.Hour)
+	h.run(at)
+	check := h.state(model.PayinSweepModeShadow).summary().KeyCheck
+	if check == nil || check.Ok || len(check.Problems) != 3 {
+		t.Fatalf("the wrong key: %+v", check)
+	}
+	h.ex.keyMayNot = payinSweepKeyPermissions{}
+	h.ex.available["BTC"] = "0.001"
+	h.ex.owned["USDC/"+payinTestUsdcReceiver] = true
+	h.run(at.Add(time.Minute))
+	if h.ex.keyChecks != 1 {
+		t.Fatalf("looked %d times within the recheck interval", h.ex.keyChecks)
+	}
+	at = at.Add(h.settings.KeyRecheckInterval)
+	h.run(at)
+	h.run(at.Add(h.settings.KeyCheckInterval - time.Minute))
+	if check := h.state(model.PayinSweepModeShadow).summary().KeyCheck; h.ex.keyChecks != 2 || check == nil || !check.Ok || h.ex.writes != 0 {
+		t.Fatalf("the right key: %d looks, %d writes, %+v", h.ex.keyChecks, h.ex.writes, check)
+	}
+	// another key is looked at right away; without one there is nothing to say
+	h.cfg.Coinbase.KeyName += "-next"
+	h.run(at.Add(h.settings.KeyCheckInterval - time.Second))
+	if h.ex.keyChecks != 3 {
+		t.Fatalf("another key: %d looks", h.ex.keyChecks)
+	}
+	h.cfg.Coinbase = nil
+	h.run(at.Add(h.settings.KeyCheckInterval))
+	if check := h.state(model.PayinSweepModeShadow).KeyCheck; check != nil || h.ex.keyChecks != 3 {
+		t.Fatalf("without a key: %+v", check)
+	}
+}
+
+// setPaused writes the owner's stop into the live state, as payins pause does.
+func (self *payinTestHarness) setPaused(paused bool) {
+	self.t.Helper()
+	state := self.state(model.PayinSweepModeLive)
+	state.Paused = paused
+	self.saveLive(state)
+}
+
+// The owner's stop: the order that rests is canceled and what it filled is
+// kept, and then nothing is planned, ordered or sent, whatever comes due.
+// Pay-ins are still counted. After the resume the rest of the slice sells and
+// the week's USDC goes out.
+func TestPayinSweepPauseStopsEverything(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.cfg.WeeklyCapMicro = map[string]int64{"btc": 100_000_000, "usdc": 100_000_000}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.run(start)
+	if len(h.ex.created) != 1 || len(h.ex.sends) != 0 {
+		t.Fatalf("before the pause: %d orders, %d sends", len(h.ex.created), len(h.ex.sends))
+	}
+	h.setPaused(true)
+	if result := h.run(start.Add(time.Minute)); len(h.ex.cancels) != 1 || !result.Active {
+		t.Fatalf("the resting order: cancels %v, %+v", h.ex.cancels, result)
+	}
+	if open := h.state(model.PayinSweepModeLive).summary().OpenOrders; open != 1 {
+		t.Fatalf("%d open orders while the cancel is under way", open)
+	}
+	order := h.ex.orders["order-1"]
+	order.Status, order.FilledSize, order.FilledValue, order.TotalFees = "CANCELLED", "0.0006", "30", "0.1"
+	h.run(start.Add(2 * time.Minute))
+	if open := h.state(model.PayinSweepModeLive).summary().OpenOrders; open != 0 {
+		t.Fatalf("%d open orders after the cancel", open)
+	}
+	writes := h.ex.writes
+	next := start.AddDate(0, 0, 7)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, next.Add(-time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 40_000_000, 40, next.Add(-time.Hour))
+	for hour := 0; hour < 24; hour += 1 {
+		if result := h.run(next.Add(time.Duration(hour) * time.Hour)); result.Active {
+			t.Fatalf("still active %d hours into a paused week", hour)
+		}
+	}
+	state := h.state(model.PayinSweepModeLive)
+	if h.ex.writes != writes || len(state.Slices) != 1 || state.Slices[0].SoldBase8 != 60_000 || state.PendingBase8["btc"] != 100_000 || !state.summary().Paused {
+		t.Fatalf("paused: %d writes, %d slices, sold %d, pending %v", h.ex.writes-writes, len(state.Slices), state.Slices[0].SoldBase8, state.PendingBase8)
+	}
+	h.setPaused(false)
+	h.run(next.Add(25 * time.Hour))
+	if len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" || h.ex.created[1].size != "0.0004" || len(h.ex.sends) != 1 || h.ex.sends[0].amount != "40" {
+		t.Fatalf("after the resume: %+v, %d sends", h.ex.created[1:], len(h.ex.sends))
+	}
+}
+
+// A send journaled before the pause, whose request may never have left, is
+// looked for but not made; one that is out is followed to its end.
+func TestPayinSweepPauseMakesNoSend(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.sendUnknown = true
+	if _, err := h.runErr(start); err == nil {
+		t.Fatal("a send with an unknown outcome did not fail the run")
+	}
+	idem := h.ex.sends[0].idem
+	result := h.ex.found[idem]
+	delete(h.ex.found, idem)
+	h.setPaused(true)
+	h.run(start.Add(time.Minute))
+	if open := h.state(model.PayinSweepModeLive).summary().OpenSends; open != 1 {
+		t.Fatalf("%d open sends while one's outcome is unknown", open)
+	}
+	if len(h.ex.sends) != 1 || h.harnessJob().owedMicro() != 0 {
+		t.Fatalf("paused: %d sends, owed %d", len(h.ex.sends), h.harnessJob().owedMicro())
+	}
+	h.ex.found[idem] = result
+	result.Status = "completed"
+	h.run(start.Add(2 * time.Minute))
+	if state := h.state(model.PayinSweepModeLive); len(h.ex.sends) != 1 || state.Sends[0].Stage != payinSweepSendCompleted || state.SentMicro != 50_000_000 || state.summary().OpenSends != 0 {
+		t.Fatalf("a send that was out: %+v", state.Sends[0])
+	}
+}
+
 // harnessJob is a job over the harness's live state, for its derived ids.
 func (self *payinTestHarness) harnessJob() *payinSweepJob {
 	return &payinSweepJob{state: self.state(model.PayinSweepModeLive)}
@@ -801,6 +1130,57 @@ func TestPayinSweepCapHoldsAboveTwiceTheShadowWeek(t *testing.T) {
 	if sliced(released) != 1_100_000 || released.ReleasedBase8["btc"] != 0 || len(released.HeldBase8) != 0 ||
 		released.CommittedMicro[payinSweepWeek(nextWeek)+"/btc"] != 50_000_000 {
 		t.Fatalf("after the release: sliced %d, released %v, held %v, committed %v", sliced(released), released.ReleasedBase8, released.HeldBase8, released.CommittedMicro)
+	}
+}
+
+// A coin with no pay-ins in the shadow week has a cap of zero from it, so a
+// live week would hold all of the coin until the owner releases it, every
+// week. A cap its block names is its cap instead: that much of a live week
+// sells and the rest is held. The other coins keep the shadow week's.
+func TestPayinSweepNamedCapReplacesTheShadowWeeks(t *testing.T) {
+	yaml := strings.Replace(payinTestYaml("shadow", "", ""), "btc: {enabled: true}", "btc: {enabled: true, weekly_cap_usd: 60}", 1)
+	h := newPayinTestHarness(t, yaml, true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.approved()
+	_, shadowEnd := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 10_000_000, 10, payinTestStart.Add(time.Hour))
+	// $100, all of it after the shadow week
+	h.receipt(model.CryptoAssetBtc, 200_000, 100, shadowEnd.Add(time.Minute))
+	h.run(shadowEnd.Add(2 * time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	week := payinSweepWeek(shadowEnd)
+	if len(state.Slices) != 1 || state.Slices[0].SizeBase8 != 120_000 || state.HeldBase8[week+"/btc"] != 80_000 || state.CommittedMicro[week+"/btc"] != 60_000_000 {
+		t.Fatalf("slices %d, held %v, committed %v", len(state.Slices), state.HeldBase8, state.CommittedMicro)
+	}
+	job := &payinSweepJob{cfg: h.cfg, settings: h.settings, mode: model.PayinSweepModeLive, deps: payinSweepDeps{store: h.store}}
+	job.loadCaps(context.Background(), shadowEnd)
+	if job.caps["btc"] != 60_000_000 || job.caps["usdc"] != 20_000_000 {
+		t.Fatalf("caps %v", job.caps)
+	}
+}
+
+// A named cap is part of what the owner approves: another number is another
+// config. A config that names none keeps the hash it had. A cap that is no
+// sensible number of dollars is refused.
+func TestPayinSweepNamedCapIsApproved(t *testing.T) {
+	parse := func(block string) (*payinSweepConfig, error) {
+		return parsePayinSweepConfig([]byte("payins:\n  start: 2027-01-04T00:00:00Z\n  coins:\n    btc: "+block+"\n"), nil, []byte(payinTestDemandYaml))
+	}
+	hashes := map[string]bool{}
+	for _, block := range []string{"{enabled: true}", "{weekly_cap_usd: 60}", "{weekly_cap_usd: 61}"} {
+		cfg, err := parse(block)
+		if err != nil {
+			t.Fatalf("%s: %v", block, err)
+		}
+		hashes[cfg.approvalHash()] = true
+	}
+	if len(hashes) != 3 {
+		t.Fatalf("%d hashes for three caps", len(hashes))
+	}
+	for _, block := range []string{"{weekly_cap_usd: 0}", "{weekly_cap_usd: -5}", "{weekly_cap_usd: 1000001}", "{weekly_cap_usd: 12.5}"} {
+		if _, err := parse(block); err == nil {
+			t.Fatalf("%s parsed", block)
+		}
 	}
 }
 
@@ -1057,6 +1437,109 @@ func TestPayinSweepResumesJournaledSendBeforeSubmission(t *testing.T) {
 	h.run(start.Add(time.Minute))
 	if len(h.ex.sends) != 1 || h.ex.sends[0].idem != send.Idem || h.ex.sends[0].amount != "50" || h.harnessJob().owedMicro() != 30_000_000 {
 		t.Fatalf("journal recovery changed the send or its reservation, %v", h.ex.sends)
+	}
+}
+
+// The exchange charges its network fee on top of a send. With nothing in the
+// account but the week's own USDC, a send of all of it is refused, so the send
+// leaves room for the fee, goes out in whole cents, and books what was charged.
+func TestPayinSweepWeeklySendLeavesRoomForItsFee(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_123_456, 50.123456, payinTestStart.Add(time.Hour))
+	h.ex.available["USDC"] = "50.123456"
+	h.ex.sendFeeMicro = 235_500
+	h.run(start)
+	if len(h.ex.sends) != 1 || h.ex.sends[0].amount != "49.12" {
+		t.Fatalf("sends %+v", h.ex.sends)
+	}
+	h.ex.found[h.ex.sends[0].idem].Status = "completed"
+	h.run(start.Add(time.Minute))
+	h.run(start.Add(2 * time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if state.Sends[0].Stage != payinSweepSendCompleted || state.SentMicro != 49_120_000 || state.SendFeesMicro != 235_500 ||
+		h.harnessJob().owedMicro() != 50_123_456-49_120_000-235_500 {
+		t.Fatalf("send %+v, sent %d, fees %d, owed %d", state.Sends[0], state.SentMicro, state.SendFeesMicro, h.harnessJob().owedMicro())
+	}
+}
+
+// A send the exchange refuses sent nothing. It does not fail the run or hold
+// the later weeks up: the next week's send carries its amount, under its own
+// key.
+func TestPayinSweepRefusedSendWaitsForTheNextWeek(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.refuseSends = true
+	h.run(start)
+	h.run(start.Add(time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if len(h.ex.sends) != 1 || state.Sends[0].Stage != payinSweepSendCanceled || state.Sends[0].Status != payinSweepSendStatusRefused ||
+		state.Sends[0].Error == "" || h.harnessJob().owedMicro() != 50_000_000 || state.summary().CanceledSendsMicro[payinSweepWeek(start)] != 50_000_000 {
+		t.Fatalf("after the refusal: %d sends, %+v, owed %d", len(h.ex.sends), state.Sends[0], h.harnessJob().owedMicro())
+	}
+	h.ex.refuseSends = false
+	h.run(start.AddDate(0, 0, 7))
+	if len(h.ex.sends) != 2 || h.ex.sends[1].amount != "50" || h.ex.sends[1].idem == h.ex.sends[0].idem {
+		t.Fatalf("the next week's send: %+v", h.ex.sends[1:])
+	}
+}
+
+// A refusal after an unknown outcome is no proof that the first request sent
+// nothing. The send keeps its key and its reservation until the exchange's list
+// has not shown it for SendRefusedAfter, and ends then.
+func TestPayinSweepRefusalAfterAnUnknownSendKeepsItsReservation(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.sendUnknown = true
+	if _, err := h.runErr(start); err == nil {
+		t.Fatal("a send with an unknown outcome did not fail the run")
+	}
+	idem := h.ex.sends[0].idem
+	delete(h.ex.found, idem)
+	h.ex.refuseSends = true
+	if _, err := h.runErr(start.Add(h.settings.SendRefusedAfter - time.Second)); err == nil || h.harnessJob().owedMicro() != 0 {
+		t.Fatalf("the reservation went with the refusal: %v, owed %d", err, h.harnessJob().owedMicro())
+	}
+	h.run(start.Add(h.settings.SendRefusedAfter))
+	if state := h.state(model.PayinSweepModeLive); state.Sends[0].Stage != payinSweepSendCanceled || h.harnessJob().owedMicro() != 50_000_000 {
+		t.Fatalf("after the wait: %+v, owed %d", state.Sends[0], h.harnessJob().owedMicro())
+	}
+	for _, send := range h.ex.sends {
+		if send.idem != idem {
+			t.Fatalf("a second key in the same week: %+v", send)
+		}
+	}
+}
+
+// Every end of a send that did not go out releases its amount once. Only
+// canceled did: a failed or expired send was followed forever, and no later
+// week sent.
+func TestPayinSweepEndedSendReleasesItsReservation(t *testing.T) {
+	for _, status := range []string{"canceled", "failed", "expired"} {
+		h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+		h.cfg.Enabled = map[string]bool{"usdc": true}
+		h.approved()
+		_, start := payinSweepShadowWeek(payinTestStart)
+		h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+		h.run(start)
+		h.ex.found[h.ex.sends[0].idem].Status = status
+		h.run(start.Add(time.Minute))
+		h.run(start.Add(2 * time.Minute))
+		if state := h.state(model.PayinSweepModeLive); state.Sends[0].Stage != payinSweepSendCanceled || state.SentMicro != 0 || h.harnessJob().owedMicro() != 50_000_000 {
+			t.Fatalf("%s: %+v, sent %d, owed %d", status, state.Sends[0], state.SentMicro, h.harnessJob().owedMicro())
+		}
+		h.run(start.AddDate(0, 0, 7))
+		if len(h.ex.sends) != 2 || h.ex.sends[1].amount != "50" {
+			t.Fatalf("%s: the next week sent %+v", status, h.ex.sends[1:])
+		}
 	}
 }
 
@@ -1320,6 +1803,144 @@ func TestPayinCoinbaseClientRequestShapes(t *testing.T) {
 	if !send.auth || send.body["type"] != "send" || send.body["to"] != payinTestDestination || send.body["currency"] != "USDC" || send.body["network"] != "solana" ||
 		send.body["idem"] != "00000000-0000-4000-8000-000000000000" || send.body["amount"] != "12.5" {
 		t.Fatalf("the send: %+v", send)
+	}
+}
+
+// An answer that refuses a send is a refusal, one that says nothing about it
+// leaves its outcome unknown, and a completed send reads its network fee.
+func TestPayinCoinbaseClientTellsARefusedSend(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), deterministicPayinReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v3/brokerage/key_permissions":
+			w.Write([]byte(`{"can_view":true,"can_trade":true,"can_transfer":false,"portfolio_uuid":"p-1","portfolio_type":"DEFAULT"}`))
+		case r.URL.Path == "/v2/accounts/USDC":
+			w.Write([]byte(`{"data":{"id":"usdc-account"}}`))
+		case r.Method == http.MethodPost && status != http.StatusOK:
+			w.WriteHeader(status)
+			w.Write([]byte(`{"errors":[{"id":"validation_error","message":"not enough funds"}]}`))
+		default:
+			w.Write([]byte(`{"data":{"id":"t-1","status":"completed","network":{"hash":"h-1","transaction_fee":{"amount":"0.2355","currency":"USDC"}}}}`))
+		}
+	}))
+	defer server.Close()
+	previous := payinCoinbaseBaseUrl
+	payinCoinbaseBaseUrl = func(host string) string { return server.URL }
+	defer func() { payinCoinbaseBaseUrl = previous }()
+	client := newPayinCoinbaseClient(&cryptoCoinbaseSettings{Host: "coinbase.example", KeyName: "organizations/example/apiKeys/refusal-example",
+		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))})
+	if permissions, err := client.KeyPermissions(context.Background()); err != nil || *permissions != (payinSweepKeyPermissions{View: true, Trade: true}) {
+		t.Fatalf("the key's permissions: %+v %v", permissions, err)
+	}
+	send := func() (*payinSweepSendResult, error) {
+		return client.SendUsdc(context.Background(), payinTestDestination, "12.5", "00000000-0000-4000-8000-000000000000")
+	}
+	if result, err := send(); err != nil || result.Status != "completed" || result.FeeMicro != 235_500 {
+		t.Fatalf("a completed send: %+v %v", result, err)
+	}
+	for _, c := range []struct {
+		status  int
+		refused bool
+	}{
+		{http.StatusBadRequest, true}, {http.StatusForbidden, true},
+		{http.StatusRequestTimeout, false}, {http.StatusConflict, false}, {http.StatusTooManyRequests, false}, {http.StatusBadGateway, false},
+	} {
+		status = c.status
+		var refused *errPayinSweepSendRefused
+		if _, err := send(); err == nil || errors.As(err, &refused) != c.refused {
+			t.Fatalf("http %d: %v", c.status, err)
+		}
+	}
+}
+
+// An order is refused only when the answer says so. After a timeout, a conflict
+// or a rate limit it may have been taken, and a client order id that is taken
+// means that it was: neither may be forgotten, or its units are sold again.
+func TestPayinCoinbaseClientTellsARefusedOrder(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), deterministicPayinReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := http.StatusOK, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	previous := payinCoinbaseBaseUrl
+	payinCoinbaseBaseUrl = func(host string) string { return server.URL }
+	defer func() { payinCoinbaseBaseUrl = previous }()
+	client := newPayinCoinbaseClient(&cryptoCoinbaseSettings{Host: "coinbase.example", KeyName: "organizations/example/apiKeys/order-example",
+		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))})
+	for _, c := range []struct {
+		status  int
+		answer  string
+		refused bool
+	}{
+		{http.StatusOK, `{"success":false,"error_response":{"error":"INSUFFICIENT_FUND","message":"not enough"}}`, true},
+		{http.StatusOK, `{"success":false,"error_response":{"error":"DUPLICATE_CLIENT_ORDER_ID"}}`, false},
+		{http.StatusOK, `{"success":false,"error_response":{"error":"UNKNOWN_FAILURE_REASON","new_order_failure_reason":"DUPLICATE_CLIENT_ORDER_ID"}}`, false},
+		{http.StatusOK, `{"success":false,"failure_reason":"DUPLICATE_CLIENT_ORDER_ID"}`, false},
+		{http.StatusBadRequest, `{"error":"INVALID_ARGUMENT","message":"bad size"}`, true},
+		{http.StatusBadRequest, `{"error":"DUPLICATE_CLIENT_ORDER_ID"}`, false},
+		{http.StatusForbidden, `{}`, true},
+		{http.StatusRequestTimeout, `{}`, false}, {http.StatusConflict, `{}`, false}, {http.StatusTooEarly, `{}`, false},
+		{http.StatusTooManyRequests, `{}`, false}, {http.StatusBadGateway, `{}`, false},
+	} {
+		status, answer = c.status, c.answer
+		var refused *errPayinSweepOrderRefused
+		if _, err := client.CreateLimitGtc(context.Background(), "client-1", "BTC-USDC", "0.001", "50000"); err == nil || errors.As(err, &refused) != c.refused {
+			t.Fatalf("http %d %s: %v", c.status, c.answer, err)
+		}
+	}
+}
+
+// A maker order whose answer was lost, and that the exchange listed too late,
+// is tried again under the same client order id. The exchange says that the id
+// is taken: the first order is found, however old, and sells the slice once.
+func TestPayinSweepTakenOrderIdFindsTheFirstOrder(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, now := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.orderUnknown, h.ex.hideOrders = true, true
+	if _, err := h.runErr(now); err == nil || len(h.ex.orders) != 1 {
+		t.Fatalf("the lost answer: %v, %d orders", err, len(h.ex.orders))
+	}
+	h.ex.orderTimes = map[string]time.Time{"order-1": now}
+	h.run(now.Add(h.settings.OrderRecoverAfter + time.Minute))
+	if slice := h.state(model.PayinSweepModeLive).Slices[0]; slice.Stage != payinSweepSlicePlanned || len(slice.Orders) != 0 {
+		t.Fatalf("an order that is not listed: %+v", slice)
+	}
+	h.ex.hideOrders = false
+	now = now.Add(h.settings.MinSliceGap + time.Minute)
+	if _, err := h.runErr(now); err == nil {
+		t.Fatal("a taken client order id did not leave the order unknown")
+	}
+	h.run(now.Add(time.Minute))
+	if slice := h.state(model.PayinSweepModeLive).Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || slice.Refusals != 0 {
+		t.Fatalf("the first order is not followed: %+v", slice)
+	}
+	order := h.ex.orders["order-1"]
+	order.Status, order.FilledSize, order.FilledValue = "FILLED", "0.001", "50"
+	h.run(now.Add(2 * time.Minute))
+	if state := h.state(model.PayinSweepModeLive); len(h.ex.orders) != 1 || state.Slices[0].Stage != payinSweepSliceSold || state.Slices[0].SoldBase8 != 100_000 {
+		t.Fatalf("%d orders, slice %+v", len(h.ex.orders), state.Slices[0])
 	}
 }
 

@@ -38,6 +38,15 @@ func TestNetworkBridgeSharesAreUnavailableWithoutMg6(t *testing.T) {
 		if _, err := PutNetworkBridgeShareForSidecar(shareId, put, clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
 			t.Fatalf("write: %v", err)
 		}
+		if _, err := EndNetworkBridgeShareForSidecar(shareId, clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
+			t.Fatalf("end: %v", err)
+		}
+		if _, err := GetNetworkBridgeSharesForSidecar(clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
+			t.Fatalf("list: %v", err)
+		}
+		if err := EndNetworkBridgeShare(ctx, shareId, server.NewId()); !errors.Is(err, ErrNetworkBridgeShareUnavailable) {
+			t.Fatalf("end in the model: %v", err)
+		}
 		if _, err := GetNetworkBridgeShare(ctx, shareId); !errors.Is(err, ErrNetworkBridgeShareUnavailable) {
 			t.Fatalf("get: %v", err)
 		}

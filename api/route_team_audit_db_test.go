@@ -79,6 +79,9 @@ func TestAuditAndDomainRoutesAtTheRoleGate(t *testing.T) {
 				"POST /network/domain-add",
 				"POST /network/domain-verify",
 				"POST /network/domain-remove",
+				"POST /network/idp-secret",
+				"POST /network/idp-remove",
+				"POST /network/sso-required",
 				"POST /network/audit-webhook",
 			} {
 				if got, want := reaches(routeKey, role), role == model.NetworkMemberRoleOwner; got != want {

@@ -262,8 +262,15 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	resolverSettings := connect.DefaultUpgradeMuxSettings()
 	resolverSettings.Dns.Resolver.TlsConfig = &tls.Config{RootCAs: resolverRoots}
 	pageOrigin := net.ParseIP(config.PageOrigin)
-	device, err := NewConsumerDevice(space, settings, config.ByJwt,
-		&PoolDiscovery{ProviderIds: providerIds, QualityCount: config.QualityCount, Base: &ApiDiscovery{Strategy: strategy, ApiUrl: config.ApiUrl}},
+	var discovery connect.NetworkProviderDiscovery = &PoolDiscovery{ProviderIds: providerIds, QualityCount: config.QualityCount, Base: &ApiDiscovery{Strategy: strategy, ApiUrl: config.ApiUrl}}
+	oneExit := &oneExitDiscovery{base: discovery}
+	if config.OneExit {
+		if len(providerIds) != 1 || config.QualityCount != 1 {
+			return fmt.Errorf("one exit needs one quality provider, not %d of %d", config.QualityCount, len(providerIds))
+		}
+		discovery = oneExit
+	}
+	device, err := NewConsumerDevice(space, settings, config.ByJwt, discovery,
 		func(ip net.IP, port int, protocol connect.IpProtocol) bool {
 			return port == 443 && protocol == connect.IpProtocolTcp && ip.Equal(pageOrigin)
 		}, resolverSettings)
@@ -271,6 +278,7 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 		return err
 	}
 	defer device.Close()
+	oneExit.device.Store(device)
 	device.SetTransportSettings(&sdk.TransportSettings{Mode: config.TransportMode})
 	tunAddresses := []netip.Addr{}
 	for _, text := range config.TunAddresses {
@@ -329,6 +337,8 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 			MemoryDropLines:     log.takeDropLines(),
 			RootUsedByteCount:   usage.TransferRootUsedByteCount,
 			RootBudgetByteCount: usage.TransferRootBudgetByteCount,
+			Exits:               liveExits(device),
+			ProviderOfferCount:  oneExit.offerCount.Load(),
 		}
 		sampler.take(report)
 		return report

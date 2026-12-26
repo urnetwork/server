@@ -1,8 +1,6 @@
 package session
 
 import (
-	gojwt "github.com/golang-jwt/jwt/v5"
-
 	"github.com/urnetwork/server"
 )
 
@@ -59,12 +57,6 @@ func (self *ClientSession) LimitedSignIn() bool {
 // word, and one that does not cannot be one, since a changed claim breaks its
 // signature. The keyring's verified claims of the token answer without a decode.
 func ByJwtLimitedSignInUnverified(jwtStr string) bool {
-	if byJwt := defaultByJwtKeyring.verifiedClaims(jwtStr); byJwt != nil {
-		return byJwt.LimitedSignIn()
-	}
-	byJwt := &ByJwt{}
-	if _, _, err := gojwt.NewParser().ParseUnverified(jwtStr, byJwt); err != nil {
-		return false
-	}
-	return byJwt.LimitedSignIn()
+	byJwt := byJwtClaimsUnverified(jwtStr)
+	return byJwt != nil && byJwt.LimitedSignIn()
 }

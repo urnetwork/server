@@ -280,6 +280,33 @@ func teamStoreTransactionInTx(ctx context.Context, tx server.PgTx, market Subscr
 	return
 }
 
+// Whether networkId's Team was credited for a store's transaction, now or before.
+func TeamStoreTransactionHeld(ctx context.Context, market SubscriptionMarket, transactionId string, networkId server.Id) (held bool, returnErr error) {
+	if !server.SidecarMg6Linked() || transactionId == "" {
+		return false, nil
+	}
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(
+				ctx,
+				`
+					SELECT EXISTS (
+						SELECT 1 FROM subscription_renewal
+						WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4
+					)
+				`,
+				networkId,
+				SubscriptionTypeTeam,
+				market,
+				transactionId,
+			).Scan(&held))
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return
+}
+
 // The store gave a transaction's payment back: the period it paid for, when that is the one that
 // runs, ends now with its seats and its data. A refund of an earlier period ends nothing.
 func RefundTeamStoreTransaction(ctx context.Context, market SubscriptionMarket, transactionId string, now time.Time) (found bool, returnErr error) {
