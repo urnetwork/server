@@ -3069,9 +3069,14 @@ extends it, and is not tried when less than that is left. A later leg's failure
 **The download** (qualityprobe/download), first:
 - One random part of 1 MiB of a large public file, over https, in one
   connection. The first byte may take 7 s, and the read ends 3 s after it.
-- The first 512 KiB are left out of the figure. A connection starts slowly, and
-  how slowly depends on the distance. A provider too slow to pass them within
-  the 3 s is measured over everything it carried.
+- The figure is the bytes read over the time from the body's first byte to its
+  last, or over the 3 s when they run out. The slow start of a connection is in
+  it, so distance counts a little. In exchange, it repeats better from one
+  download to the next than the figure of a piece would.
+- A part this small says who is slow, not who is fastest, and one that arrives
+  almost at once gives a figure from a few milliseconds. So a rule that reads
+  the figure must treat everything above 8 MB/s, the metric's highest bucket,
+  as equally fast.
 - The files are the deployment's (`downloads` in qualityprobe.yml: `name`,
   `url`, `byte_count`), one per site. Each turn draws one at random, so a slow
   or refusing site shows in its own metrics. Without a list, no download is
@@ -3094,7 +3099,7 @@ extends it, and is not tried when less than that is left. A later leg's failure
 that tried none:
 
 ```json
-{"download": {"outcome": "measured", "host": "...", "byte_count": 1048576, "first_byte_ms": 210, "body_ms": 640, "bits_per_second": 14900000},
+{"download": {"outcome": "measured", "host": "...", "byte_count": 1048576, "first_byte_ms": 210, "body_ms": 640, "bits_per_second": 13107200},
  "speed_test": {"outcome": "served", "connect_ms": 120, "ping_ms": 60}}
 ```
 
