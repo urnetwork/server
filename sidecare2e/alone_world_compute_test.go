@@ -187,6 +187,20 @@ func newAloneCompute(t testing.TB, ctx context.Context, world *World, internet *
 	t.Helper()
 	self := &aloneCompute{world: world, model: newAloneModel(), computers: newAloneComputers(internet), ledger: computemodel.DefaultComputeLedgerSettings()}
 	self.keys = &aloneKeyService{model: self.model, keys: map[string]string{}}
+	chip := self.addProvider(t, internet)
+	internet.services[aloneKeyHost] = self.keys
+	self.servePolicy(t, chip, internet)
+	self.attach(t)
+	self.publish(t, ctx)
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		t.Fatalf("start compute: %v", err)
+	}
+	return self
+}
+
+// The provider of private models, and the chip makers behind it.
+func (self *aloneCompute) addProvider(t testing.TB, internet *aloneServices) *computetest.FakeTeeEvidence {
+	t.Helper()
 	chipSettings := computetest.DefaultFakeTeeEvidenceSettings()
 	chipSettings.IntelPcsHost, chipSettings.IntelCertificatesHost, chipSettings.AmdKdsHost = aloneChipHosts[0], aloneChipHosts[1], aloneChipHosts[2]
 	chip, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: alonePolicySeed, Settings: chipSettings, Clock: sidecar.RealClock{}})
@@ -203,14 +217,7 @@ func newAloneCompute(t testing.TB, ctx context.Context, world *World, internet *
 		}}
 	}
 	internet.services[aloneModelHost] = self.provider
-	internet.services[aloneKeyHost] = self.keys
-	self.signPolicy(t, chip, internet)
-	self.attach(t)
-	self.publish(t, ctx)
-	if err := world.Start(worldBlockComputeLedger); err != nil {
-		t.Fatalf("start compute: %v", err)
-	}
-	return self
+	return chip
 }
 
 // The build machine's public keys, which the journeys' programs are built with in the place of attest_policy_builder_keys.txt.
@@ -267,14 +274,40 @@ func alonePolicyTiers(t testing.TB, document *sidecar.ComputePolicy) {
 	}
 }
 
-// Signs the policy and today's ticket as the build machine does, and serves both where a release's are.
-func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvidence, internet *aloneServices) {
+// Each release carries the policy current at its build (DESIGN-COMPUTE 5.4), and the journeys' programs carry the first. The world serves
+// the next, which a device fetches with its first remote work.
+const (
+	aloneReleasePolicyVersion = 1
+	aloneServedPolicyVersion  = 2
+)
+
+// Where TestAloneReleasePolicy writes the policy that the journeys' programs are built with.
+const aloneReleasePolicyEnv = "URNETWORK_ALONE_RELEASE_POLICY"
+
+// Not a check: the build of the journeys' programs has their policy from it, as a release has its own from the build machine.
+func TestAloneReleasePolicy(t *testing.T) {
+	directory := os.Getenv(aloneReleasePolicyEnv)
+	if directory == "" {
+		t.Skip("the build of the journeys' programs sets " + aloneReleasePolicyEnv)
+	}
+	internet := &aloneServices{services: map[string]http.Handler{}}
+	self := &aloneCompute{model: newAloneModel(), computers: newAloneComputers(internet)}
+	_, signed := self.signPolicy(t, self.addProvider(t, internet), aloneReleasePolicyVersion)
+	for name, body := range map[string][]byte{"compute-policy.json": signed.Document, "compute-policy.json.sig": signed.Signature} {
+		if err := os.WriteFile(filepath.Join(directory, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The policy of version, signed as the build machine does.
+func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvidence, version uint64) (*computetest.FakeComputePolicy, *computetest.FakeSignedPolicy) {
 	t.Helper()
 	signer, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: alonePolicySeed, Clock: sidecar.RealClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	document := signer.NewPolicy(1)
+	document := signer.NewPolicy(version)
 	chip.ApplyPolicy(document)
 	self.provider.policy(document.Provider("chutes"))
 	// sold here: the private model alone
@@ -286,6 +319,13 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	if err != nil {
 		t.Fatal(err)
 	}
+	return signer, signed
+}
+
+// Signs the policy and today's ticket, and serves both where a release's are.
+func (self *aloneCompute) servePolicy(t testing.TB, chip *computetest.FakeTeeEvidence, internet *aloneServices) {
+	t.Helper()
+	signer, signed := self.signPolicy(t, chip, aloneServedPolicyVersion)
 	verifier, err := signer.Verifier(false)
 	if err != nil {
 		t.Fatal(err)
