@@ -87,6 +87,8 @@ type aloneModelAsk struct {
 type aloneModelTalk struct {
 	turns []*aloneModelTurn
 	asks  []*aloneModelAsk
+	// what the harness asked by itself and no turn was for
+	beside []*aloneModelAsk
 	// closed when the journey lets a held answer go on
 	release chan struct{}
 }
@@ -96,6 +98,32 @@ type aloneModel struct {
 	talks     map[string]*aloneModelTalk
 	// requests of no talk
 	strangers []*aloneModelAsk
+}
+
+// What a harness asks a model by itself, beside its work: whether a delivery is good, what a mentor says to it, and a long
+// talk in short. A journey about one of these has a turn whose Has fits it. In every other the answer lets the work go on,
+// and the talk's asks don't have it.
+var aloneHarnessAsks = []struct{ has, answer string }{
+	{has: "Independently judge the delivery.", answer: `{"pass":true,"severity":"none","criteria":["Is it what was asked for?"],"reasons":[]}`},
+	{has: "Check the answer against the task. Say PASS if it meets the criteria", answer: "PASS"},
+	{has: "Grade the result. Take the person's words first", answer: "[]"},
+	{has: "Summarize the conversation above for your own later use", answer: "The talk so far."},
+}
+
+// The harness' own ask of request, nil for its work.
+func aloneHarnessAsk(request *aloneModelRequest) *aloneModelTurn {
+	for i, message := range request.Messages {
+		if message.Role != "system" && i != len(request.Messages)-1 {
+			continue
+		}
+		text := aloneModelText(message.Content)
+		for _, own := range aloneHarnessAsks {
+			if strings.Contains(text, own.has) {
+				return &aloneModelTurn{Text: own.answer}
+			}
+		}
+	}
+	return nil
 }
 
 func newAloneModel() *aloneModel {
@@ -112,19 +140,21 @@ func (self *aloneModel) script(talk string, turns []*aloneModelTurn) {
 	self.talks[talk].turns = append(self.talks[talk].turns, turns...)
 }
 
-// What the talk's model was asked so far, and the turns nobody came for.
-func (self *aloneModel) heard(talk string) (asks []aloneModelAsk, left int) {
+// What the talk's model was asked so far, what the harness asked it beside, and the turns nobody came for.
+func (self *aloneModel) heard(talk string) (asks []aloneModelAsk, beside []aloneModelAsk, left int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	from := self.strangers
+	copied := func(from []*aloneModelAsk) []aloneModelAsk {
+		asks := []aloneModelAsk{}
+		for _, ask := range from {
+			asks = append(asks, *ask)
+		}
+		return asks
+	}
 	if found := self.talks[talk]; found != nil {
-		from, left = found.asks, len(found.turns)
+		return copied(found.asks), copied(found.beside), len(found.turns)
 	}
-	asks = []aloneModelAsk{}
-	for _, ask := range from {
-		asks = append(asks, *ask)
-	}
-	return asks, left
+	return copied(self.strangers), copied(nil), 0
 }
 
 func (self *aloneModel) letGo(talk string) error {
@@ -197,15 +227,22 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		self.strangers = append(self.strangers, ask)
 		return nil, request, ask, nil, nil
 	}
-	talk.asks = append(talk.asks, ask)
+	own := aloneHarnessAsk(request)
 	for i, turn := range talk.turns {
-		if (turn.After == "result") != (newest.Role == "tool") && turn.After != "" || !strings.Contains(ask.Text, turn.Has) {
+		if own != nil && turn.Has == "" || (turn.After == "result") != (newest.Role == "tool") && turn.After != "" || !strings.Contains(ask.Text, turn.Has) {
 			continue
 		}
 		talk.turns = slices.Delete(talk.turns, i, i+1)
+		talk.asks = append(talk.asks, ask)
 		ask.Answered = true
 		return turn, request, ask, talk.release, nil
 	}
+	if own != nil {
+		talk.beside = append(talk.beside, ask)
+		ask.Answered = true
+		return own, request, ask, talk.release, nil
+	}
+	talk.asks = append(talk.asks, ask)
 	return nil, request, ask, nil, nil
 }
 
