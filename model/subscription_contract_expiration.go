@@ -52,39 +52,42 @@ func contractExpirationDue(expirationTime *time.Time, created, lastReport, cutof
 // validateCompanionContractExpirationInTx's reads of the origin contract, bound
 // to the origin's day (contract_id_day_bound.go).
 var (
-	companionContractUnexpiredSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract
-		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC')`, "contract_id=$1", 1)
+	companionContractUnexpiredSql = boundContractIdEqualities(`SELECT count(*)=1,bool_and(usage_origin_is_source) FROM transfer_contract
+		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'`, "contract_id=$1", 1)
 	// with the database clock the shard deadline is checked against
-	companionContractUnexpiredAtSql = boundContractIdEqualities(`SELECT count(*)=1,clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_contract
+	companionContractUnexpiredAtSql = boundContractIdEqualities(`SELECT count(*)=1,bool_and(usage_origin_is_source),clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_contract
 		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'`, "contract_id=$1", 1)
 )
 
 // Origin selection precedes funding/client lock waits. Recheck its immutable
 // deadline after those waits, before publishing a new reverse reservation.
 // Missing deadlines use the same creation-based limit as cleanup. An early
-// close keeps the origin eligible within the caller's close linger.
-func validateCompanionContractExpirationInTx(ctx context.Context, tx server.PgTx, originContractId *server.Id, shardDeadline *time.Time) error {
+// close keeps the origin eligible within the caller's close linger. The same
+// read returns the origin contract's usage origin, which decides the
+// companion's (contractUsageOriginInsertArg): nil without an origin contract,
+// or when it recorded none.
+func validateCompanionContractExpirationInTx(ctx context.Context, tx server.PgTx, originContractId *server.Id, shardDeadline *time.Time) (originUsageOriginIsSource *bool, returnErr error) {
 	if originContractId == nil {
-		return nil
+		return nil, nil
 	}
 	var valid bool
 	var observedAt time.Time
 	var queryErr error
 	if shardDeadline == nil {
 		queryErr = tx.QueryRow(ctx, renderContractIdDays(companionContractUnexpiredSql, *originContractId),
-			*originContractId).Scan(&valid)
+			*originContractId).Scan(&valid, &originUsageOriginIsSource)
 	} else {
 		queryErr = tx.QueryRow(ctx, renderContractIdDays(companionContractUnexpiredAtSql, *originContractId),
-			*originContractId).Scan(&valid, &observedAt)
+			*originContractId).Scan(&valid, &originUsageOriginIsSource, &observedAt)
 	}
 	if queryErr != nil {
-		return queryErr
+		return nil, queryErr
 	}
 	if !valid {
-		return ErrMissingCompanionOrigin
+		return nil, ErrMissingCompanionOrigin
 	}
 	if shardDeadline != nil && !observedAt.Before(*shardDeadline) {
-		return ErrProberShardRetired
+		return nil, ErrProberShardRetired
 	}
-	return nil
+	return originUsageOriginIsSource, nil
 }
