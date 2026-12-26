@@ -341,30 +341,6 @@ func (self *testComputeStripeFake) callTotal() int {
 	return total
 }
 
-// A service that can spend credit for the networks a test opens: sales open for them alone.
-type testComputeSpendable struct {
-	stateLock  sync.Mutex
-	networkIds map[operator.Id]bool
-}
-
-func (self *testComputeSpendable) Spendable(env operator.Env, ctx context.Context, networkId operator.Id) (bool, error) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.networkIds[networkId], nil
-}
-
-func (self *testComputeSpendable) open(networkId server.Id) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.networkIds[networkId] = true
-}
-
-// Registered once a test binary: the registries take one each.
-var (
-	testComputeSpendableOnce sync.Once
-	testComputeSpendableSale = &testComputeSpendable{networkIds: map[operator.Id]bool{}}
-)
-
 // One test's compute: the fake Stripe, the ledger's env over the test's database and Redis, and an instance of
 // compute's Stripe at the fake, active.
 type testComputeStripeEnv struct {
