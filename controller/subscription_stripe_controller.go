@@ -304,6 +304,17 @@ type StripeLineItemProduct struct {
 	UnitAmount int    `json:"unit_amount"`
 }
 
+// stripePurchaseRecord is what a balance code keeps of the checkout line it was
+// bought with (purchase_record): what was bought and for how much, in the
+// currency's minor unit. The code's purchase event id names the checkout
+// session, where Stripe has the rest.
+type stripePurchaseRecord struct {
+	AmountTotal int    `json:"amount_total"`
+	Currency    string `json:"currency"`
+	Product     string `json:"product"`
+	Quantity    int    `json:"quantity"`
+}
+
 // Fails closed. stripe-go accepts a signature computed under an empty key,
 // which anyone can compute, so without a configured secret every webhook is
 // refused as unavailable, before its body is read.
@@ -854,7 +865,12 @@ func stripeFulfillCheckoutLineItemsForSale(
 				 * Otherwise user is purchasing balance
 				 */
 
-				stripeItemJsonBytes, err := json.Marshal(lineItem)
+				purchaseRecordJsonBytes, err := json.Marshal(&stripePurchaseRecord{
+					AmountTotal: lineItem.AmountTotal,
+					Currency:    lineItem.Currency,
+					Product:     stripeSku,
+					Quantity:    lineItem.Quantity,
+				})
 				if err != nil {
 					return err
 				}
@@ -882,7 +898,7 @@ func stripeFulfillCheckoutLineItemsForSale(
 					model.Pro().DataCodeDuration,
 					netRevenue,
 					purchaseEventId,
-					string(stripeItemJsonBytes),
+					string(purchaseRecordJsonBytes),
 					purchaseEmail,
 					redeemNetworkId,
 					appliedNetworkName,
