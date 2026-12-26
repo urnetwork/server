@@ -77,6 +77,8 @@ const (
 )
 
 type NetworkIdpChangeError struct {
+	// a NetworkIdpError* value that an app words itself, or none
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -105,6 +107,19 @@ type NetworkSsoRequiredArgs struct {
 }
 
 // The team's IdPs after a change.
+// Why a change was refused, for an app's own words (NetworkIdpChangeError.Code).
+const (
+	NetworkIdpErrorProviderGone = "provider_gone"
+	NetworkIdpErrorOwnSignIn    = "own_sign_in_first"
+	NetworkIdpErrorNoProvider   = "no_provider"
+)
+
+var networkIdpErrorCodes = map[string]string{
+	networkIdpGoneMessage:      NetworkIdpErrorProviderGone,
+	networkIdpOwnSignInMessage: NetworkIdpErrorOwnSignIn,
+	networkIdpNoneMessage:      NetworkIdpErrorNoProvider,
+}
+
 type NetworkIdpChangeResult struct {
 	Idp *NetworkTeamIdpState `json:"idp,omitempty"`
 	// after a removal, the members whose access ended before it and who can't
@@ -322,6 +337,8 @@ func networkTeamIdpStateInTx(ctx context.Context, tx server.PgTx, networkId serv
 	idp := &NetworkTeamIdpState{
 		SsoRequired: ssoRequired,
 		Providers:   []*NetworkTeamIdpProvider{},
+		// a part of a day is told as the whole one
+		AccessDays: int((DefaultNetworkIdpSettings().ReauthWindow + 24*time.Hour - 1) / (24 * time.Hour)),
 	}
 	rows, err := tx.Query(
 		ctx,
@@ -464,7 +481,7 @@ func changeNetworkIdp(clientSession *session.ClientSession, change func(self *ne
 			return
 		}
 		if refusal := change(self, tx, ssoRequired, result); refusal != "" {
-			result = &NetworkIdpChangeResult{Error: &NetworkIdpChangeError{Message: refusal}}
+			result = &NetworkIdpChangeResult{Error: &NetworkIdpChangeError{Code: networkIdpErrorCodes[refusal], Message: refusal}}
 			return
 		}
 		_, ssoRequired = self.lockTeamInTx(tx)

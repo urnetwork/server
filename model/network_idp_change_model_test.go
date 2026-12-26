@@ -85,7 +85,7 @@ func requireIdpChange(t testing.TB, what string, result *NetworkIdpChangeResult,
 		t.Fatalf("%s: %v", what, err)
 	case refusal == "" && (result.Error != nil || result.Idp == nil):
 		t.Fatalf("%s: %+v", what, result.Error)
-	case refusal != "" && (result.Error == nil || result.Error.Message != refusal || result.Idp != nil):
+	case refusal != "" && (result.Error == nil || result.Error.Message != refusal || result.Error.Code == "" || result.Idp != nil):
 		t.Fatalf("%s: %+v, want the refusal %q", what, result, refusal)
 	}
 }
@@ -114,6 +114,9 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 		}
 		if secret, err := GetNetworkIdp(ctx, self.second.IdpId).ClientSecret(); err != nil || secret != "first-secret" {
 			t.Fatalf("the other IdP's secret changed: %v", err)
+		}
+		if renewed.Idp.AccessDays != 7 {
+			t.Fatalf("a sign-in through the IdP gives %d days", renewed.Idp.AccessDays)
 		}
 		if used := usedOf(renewed.Idp); !slices.Equal(used, []server.Id{self.first.IdpId}) || len(renewed.Idp.Providers) != 2 {
 			t.Fatalf("the used IdPs are %v of %d", used, len(renewed.Idp.Providers))
@@ -202,6 +205,12 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 			if self.isIn(userId) {
 				t.Fatal("a member came back because an IdP went")
 			}
+		}
+
+		// they stay on the team's page until somebody lets them in
+		settings, err := GetNetworkTeamSettings(admin)
+		if err != nil || len(settings.LateMembers) != 3 || settings.LateMembers[0].ReauthDeadline.After(settings.LateMembers[2].ReauthDeadline) {
+			t.Fatalf("the team's page: %v %+v", err, settings)
 		}
 
 		// one act of an Admin's: the ones named, and only whom they could invite

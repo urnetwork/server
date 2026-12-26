@@ -92,6 +92,9 @@ type NetworkTeamIdpState struct {
 	Providers   []*NetworkTeamIdpProvider `json:"providers"`
 	// IdPs follow the last one listed
 	More bool `json:"more,omitempty"`
+	// for how many days a sign-in through the IdP gives access, so for how long
+	// somebody whom it turned off may still have it
+	AccessDays int `json:"access_days"`
 }
 
 // The team's SCIM state.
@@ -113,8 +116,12 @@ type NetworkTeamSeats struct {
 }
 
 type GetNetworkTeamSettingsResult struct {
-	Idp  *NetworkTeamIdpState  `json:"idp"`
-	Scim *NetworkTeamScimState `json:"scim"`
+	Idp *NetworkTeamIdpState `json:"idp"`
+	// the members whose access ended with an IdP that the team removed since, as
+	// its removal names them, the longest first
+	LateMembers     []*NetworkIdpLateMember `json:"late_members,omitempty"`
+	MoreLateMembers bool                    `json:"more_late_members,omitempty"`
+	Scim            *NetworkTeamScimState   `json:"scim"`
 	// in name order, verified or waiting to verify
 	Domains []*NetworkDomainState `json:"domains"`
 	// domains follow the last one listed
@@ -242,6 +249,8 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			MoreDomains: moreDomains,
 			Seats:       seats,
 		}
+		change := &networkIdpChange{ctx: ctx, networkId: networkId, now: now}
+		result.LateMembers, result.MoreLateMembers = change.lateMembersInTx(tx, networkIdpMemberReadmitMaxCount)
 	}, server.TxReadCommitted)
 	if refused {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkTeamSettingsRefusedMessage)
