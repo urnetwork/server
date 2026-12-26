@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -471,6 +472,11 @@ type GetNetworkMembersResult struct {
 	Members []*NetworkMemberResult `json:"members"`
 	// members follow the last one: read again after it
 	More bool `json:"more,omitempty"`
+	// on the first page: one_left where one more Owner or Admin who goes before
+	// the ends that are owed are signed leaves too few to change the team's
+	// admins, short where too few are left already; absent for a team that can
+	// lose one, and while its log doesn't read
+	AdminsStanding NetworkAdminsStanding `json:"admins_standing,omitempty"`
 }
 
 // The refusal of a member route to a caller that may not use it.
@@ -571,6 +577,14 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 	result := &GetNetworkMembersResult{
 		Members: []*NetworkMemberResult{},
 	}
+	var signatures *NetworkAdminSignatures
+	if args.After == nil {
+		// what the list says beside the members, so an unread log leaves it out
+		var err error
+		if signatures, err = GetNetworkAdminSignatures(ctx, byJwt.NetworkId); err != nil {
+			glog.Warningf("[team]%s the admins' signatures: %v\n", byJwt.NetworkId, err)
+		}
+	}
 	refused := false
 	read := func(query server.PgCanQuery) {
 		caller := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
@@ -579,6 +593,7 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 			return
 		}
 		suspensions := networkMemberSuspensionsWithQuery(ctx, query, byJwt.NetworkId)
+		result.AdminsStanding = networkAdminsStandingWithQuery(ctx, query, byJwt.NetworkId, signatures)
 		rows, err := query.Query(
 			ctx,
 			`

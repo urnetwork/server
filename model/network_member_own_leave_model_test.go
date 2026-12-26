@@ -49,6 +49,11 @@ func TestNetworkAdminSignaturesAreTheLogs(t *testing.T) {
 			}
 		})
 
+		// one signature is enough and the last Owner stays, so nothing is told
+		if standing := GetNetworkAdminsStanding(team.ctx, team.networkId, read()); standing != NetworkAdminsStandingFine {
+			t.Errorf("a team whose one Owner signs alone stands %q", standing)
+		}
+
 		if signatures, err := GetNetworkAdminSignatures(team.ctx, server.NewId()); err != nil || signatures != nil {
 			t.Fatalf("a team with no log yet asks %+v (%v)", signatures, err)
 		}

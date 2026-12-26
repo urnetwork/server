@@ -177,17 +177,20 @@ type NetworkAdminsLeft struct {
 // CountNetworkOwnersInTx takes the Owners', so of two who leave at once the
 // second counts without the first.
 func NetworkAdminsLeftInTx(ctx context.Context, tx server.PgTx, leaver *NetworkMember, signatures *NetworkAdminSignatures) *NetworkAdminsLeft {
+	return networkAdminsLeftWithQuery(ctx, tx, leaver, signatures, "FOR UPDATE")
+}
+
+func networkAdminsLeftWithQuery(ctx context.Context, query server.PgCanQuery, leaver *NetworkMember, signatures *NetworkAdminSignatures, lockClause string) *NetworkAdminsLeft {
 	left := &NetworkAdminsLeft{}
 	signerIds := []server.Id{}
-	result, err := tx.Query(
+	result, err := query.Query(
 		ctx,
 		`
 			SELECT member_id, role, pending
 			FROM network_member
 			WHERE network_id = $1 AND role = ANY($2::varchar[]) AND (NOT pending OR `+networkMemberSuspendedSql()+`)
 			ORDER BY member_id
-			FOR UPDATE
-		`,
+		`+lockClause,
 		leaver.NetworkId,
 		[]string{string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin)},
 	)
@@ -269,14 +272,17 @@ const (
 // The team's standing as its members and its log are now. Fine where every end
 // is signed, and where api keeps no log of the team.
 func GetNetworkAdminsStanding(ctx context.Context, networkId server.Id, signatures *NetworkAdminSignatures) (standing NetworkAdminsStanding) {
+	server.Db(ctx, func(conn server.PgConn) {
+		standing = networkAdminsStandingWithQuery(ctx, conn, networkId, signatures)
+	})
+	return
+}
+
+func networkAdminsStandingWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, signatures *NetworkAdminSignatures) NetworkAdminsStanding {
 	if signatures == nil || !server.SidecarMg6Linked() {
 		return NetworkAdminsStandingFine
 	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		left := NetworkAdminsLeftInTx(ctx, tx, &NetworkMember{NetworkId: networkId}, signatures)
-		standing = signatures.standing(left)
-	})
-	return
+	return signatures.standing(networkAdminsLeftWithQuery(ctx, query, &NetworkMember{NetworkId: networkId}, signatures, ""))
 }
 
 // Tells the team's Owners and Admins, once an Owner or Admin is gone whose end
@@ -345,7 +351,9 @@ func (self *NetworkAdminSignatures) standing(left *NetworkAdminsLeft) NetworkAdm
 		return NetworkAdminsStandingFine
 	case left.OtherSigners < self.Needed:
 		return NetworkAdminsStandingShort
-	case left.OtherSigners == self.Needed:
+	case left.OtherSigners == self.Needed && 1 < self.Needed:
+		// where one signature is enough the one who is left is the last Owner,
+		// who neither leaves nor is removed
 		return NetworkAdminsStandingOneLeft
 	default:
 		return NetworkAdminsStandingFine
