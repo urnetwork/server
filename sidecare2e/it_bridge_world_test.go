@@ -983,8 +983,21 @@ type itBridgeHeadWriter struct {
 }
 
 var _ sidecar.BridgeHeadWriter = (*itBridgeHeadWriter)(nil)
+var _ sidecar.BridgeShareSignerWriter = (*itBridgeHeadWriter)(nil)
 
 func (self *itBridgeHeadWriter) SaveHead(ctx context.Context, edit func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error)) (*bridge.AuthPin, error) {
+	return self.publish(ctx, func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error) {
+		return writer.SaveHead(ctx, edit)
+	})
+}
+
+func (self *itBridgeHeadWriter) RenewShareSigner(ctx context.Context, shareId sidecar.Id, file []byte) (*bridge.AuthPin, error) {
+	return self.publish(ctx, func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error) {
+		return writer.RenewShareSigner(ctx, shareId, file)
+	})
+}
+
+func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error)) (*bridge.AuthPin, error) {
 	device := self.device
 	follower := device.t3.Follower()
 	provider, ok := follower.Heads().(sidecar.ConfirmedAclConfigRefProvider)
@@ -1015,7 +1028,7 @@ func (self *itBridgeHeadWriter) SaveHead(ctx context.Context, edit func(head *si
 	waitCtx, cancel := context.WithTimeout(ctx, self.world.world.Settings().RateLimitWaitTimeout)
 	defer cancel()
 	for {
-		pin, err := writer.SaveHead(waitCtx, edit)
+		pin, err := act(waitCtx, writer)
 		var apiErr *sidecar.SidecarApiError
 		if err == nil {
 			version := follower.Client().Pin().GetVersion()
