@@ -1,6 +1,6 @@
 # Service image package inputs
 
-The seventeen Ubuntu service Dockerfiles pin both the base image and every added or
+The eighteen Ubuntu service Dockerfiles pin both the base image and every added or
 updated package payload. `prepare-runtime-packages.py` downloads the lock's exact
 URLs with four attempts for HTTP 429/500/502/503/504 only, four concurrent workers,
 a 300-second transfer budget and a 30-second socket timeout. An in-flight read
@@ -33,7 +33,7 @@ step; see [Taskworker headless shell](#taskworker-headless-shell).
 `runtime-packages.lock.json` records the same inputs, their versions, sizes,
 architectures and signed-index parents. It is a candidate input inventory, not a
 deployment approval, vulnerability assessment or proof of a reproducible image.
-Tests join all seventeen recipes to this lock and refuse moving package resolution,
+Tests join all eighteen recipes to this lock and refuse moving package resolution,
 missing hashes/payloads, online installation, tag-only bases, target omissions,
 loss of proxy's curl package or of the headless shell's libraries, and an
 unpinned, moved or online-unpacked archive. Existing binary paths and service
@@ -47,7 +47,7 @@ Inputs were selected from Ubuntu snapshot `20260927T000000Z`.
 
 | Services | Additional or updated packages per target |
 | --- | --- |
-| API, compute, Connect, DNS, DNS signer, evs, gkm, Gossip, MCP, mxedge, mxedge platform, searchsigner, smtpedge, sockets, tlsedge | `ca-certificates` `20260601~24.04.1`; `openssl` and `libssl3t64` `3.0.13-0ubuntu3.15` |
+| API, compute, Connect, DNS, DNS signer, evs, feedback, gkm, Gossip, MCP, mxedge, mxedge platform, searchsigner, smtpedge, sockets, tlsedge | `ca-certificates` `20260601~24.04.1`; `openssl` and `libssl3t64` `3.0.13-0ubuntu3.15` |
 | Proxy | The same three packages plus curl `8.5.0-2ubuntu10.15` and its complete selected dependency/recommendation closure: 22 packages per target |
 | Taskworker | The same three packages plus the headless shell's libraries, fontconfig's configuration and `unzip` `6.0-28ubuntu4.1`, with their dependency closure: 39 packages per target |
 
@@ -212,7 +212,7 @@ It retains `/etc/ld.so.cache`, the package database, libraries and certificates.
 Build logs retain package installation output for review. `SOURCE_DATE_EPOCH`
 alone does not normalize bytes inside a package log or an inode cache.
 
-All seventeen `warp_build_image` recipes pass a numeric `SOURCE_DATE_EPOCH` and use
+All eighteen `warp_build_image` recipes pass a numeric `SOURCE_DATE_EPOCH` and use
 the explicit image exporter with `push=true,rewrite-timestamp=true,unpack=false`.
 Explicitly disabling unpacking is required on Docker-backed builders: their
 default local unpack conflicts with timestamp rewriting because the original
@@ -246,7 +246,7 @@ OCI indexes differ because each retained provenance attestation describes a
 different build invocation. Compare and retain platform descriptors and
 attestations separately; do not drop or falsify attestations to make an index
 hash repeat. API's existing maximum-provenance and SBOM publication flags remain
-enabled. The other sixteen recipes retain their prior policy and are not claimed to
+enabled. The other seventeen recipes retain their prior policy and are not claimed to
 produce API-equivalent attestations; aligning that release policy is still open.
 
 ## Updating the inputs
