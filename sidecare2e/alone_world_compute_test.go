@@ -11,6 +11,7 @@ package sidecare2e
 //	                                             testdata/store5/attest_policy_builder_keys.txt, which the programs are built with
 //	api.chutes.ai                                the private model's provider (alone_world_model_test.go)
 //	*.trustedservices.intel.com, kdsintf.amd.com the chip makers' lists for its evidence
+//	cathedral.journeys.dev                       the seller of our cloud computers (alone_world_computers_test.go)
 //	inference.journeys.dev                       a company's service for a person's own key
 //	support.journeys.dev                         our own support service (alone_world_rest_test.go)
 //
@@ -82,7 +83,7 @@ const aloneServicesAddress = "11.22.33.45"
 
 // Every outside name of the container's /etc/hosts.
 func aloneServiceNames() []string {
-	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneSupportHost}, aloneChipHosts...)
+	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneSupportHost, aloneComputersHost}, aloneChipHosts...)
 }
 
 // The outside services by name.
@@ -165,13 +166,14 @@ func (self *aloneServices) trust(t testing.TB, caPath string) {
 
 // Models, credit and the block that sells them.
 type aloneCompute struct {
-	world    *World
-	env      *core.Env
-	model    *aloneModel
-	keys     *aloneKeyService
-	provider *alonePrivateProvider
-	policy   *sidecar.ComputePolicy
-	ledger   *computemodel.ComputeLedgerSettings
+	world     *World
+	env       *core.Env
+	model     *aloneModel
+	keys      *aloneKeyService
+	provider  *alonePrivateProvider
+	computers *aloneComputers
+	policy    *sidecar.ComputePolicy
+	ledger    *computemodel.ComputeLedgerSettings
 }
 
 func aloneComputeSettings(settings *WorldSettings) {
@@ -181,7 +183,7 @@ func aloneComputeSettings(settings *WorldSettings) {
 // Puts the block, its catalog and the outside services on world, on the wall clock.
 func newAloneCompute(t testing.TB, ctx context.Context, world *World, internet *aloneServices) *aloneCompute {
 	t.Helper()
-	self := &aloneCompute{world: world, model: newAloneModel(), ledger: computemodel.DefaultComputeLedgerSettings()}
+	self := &aloneCompute{world: world, model: newAloneModel(), computers: newAloneComputers(internet), ledger: computemodel.DefaultComputeLedgerSettings()}
 	self.keys = &aloneKeyService{model: self.model, keys: map[string]string{}}
 	chipSettings := computetest.DefaultFakeTeeEvidenceSettings()
 	chipSettings.IntelPcsHost, chipSettings.IntelCertificatesHost, chipSettings.AmdKdsHost = aloneChipHosts[0], aloneChipHosts[1], aloneChipHosts[2]
@@ -276,6 +278,7 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	// sold here: the private model alone
 	document.Direct.Providers = []*sidecar.ComputePolicyDirect{}
 	document.Support = aloneSupportPolicy()
+	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	alonePolicyTiers(t, document)
 	signed, err := signer.Sign(document, computetest.FakePolicySignerBuilder)
 	if err != nil {
@@ -320,7 +323,7 @@ func (self *aloneCompute) attach(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.env = env
+	self.env, self.computers.env = env, env
 	previous := operator.GlobalEnv()
 	operator.SetGlobalEnv(env)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previous) })
@@ -347,6 +350,7 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers.Environment = "local"
 	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{"local"}
+	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdCathedral] = []string{"local"}
 	chutes := computeservice.DefaultComputeChutesProviderSettings()
 	chutes.UsdcFallback = true
 	chutes.Tee.Usage = computeservice.ComputeChutesUsageStream
@@ -363,7 +367,7 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 		RegionLookup: aloneRegion{},
 		SecretFile: func(name string) ([]byte, error) {
 			if name == computeservice.ComputeProvidersSecretFileName {
-				return []byte("chutes:\n  api_key: " + aloneChutesKey + "\n"), nil
+				return []byte("chutes:\n  api_key: " + aloneChutesKey + "\n" + self.computers.credentials()), nil
 			}
 			return nil, fmt.Errorf("the journeys' server has no %s", name)
 		},
@@ -386,6 +390,7 @@ func (self *aloneCompute) publish(t testing.TB, ctx context.Context) {
 		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "journeys"}, now); err != nil {
 		t.Fatal(err)
 	}
+	self.computers.publish(t, ctx, db, now)
 	account := computemodel.ComputeUsdcAccountRef{Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: aloneChutesAccount, UnitId: aloneChutesUnit}
 	if err := computemodel.ComputeUsdcObserveBalance(self.env, ctx, account, computemodel.ComputeUsdcBalance{Units: 1_000_000_000_000_000, ReadTime: now}, nil); err != nil {
 		t.Fatal(err)
