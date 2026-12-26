@@ -31,8 +31,6 @@ type planChangeStripe struct {
 	*otherPlanStripe
 	// what the bank says: paid, declined, confirm or processing
 	card string
-	// voiding an invoice fails
-	refuseVoid bool
 	// the amounts charged, in order
 	charged []int64
 	// idempotency key -> its answer, nil while the first request runs
@@ -113,16 +111,12 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		answer(w, http.StatusOK, first)
 	})
 	mux.HandleFunc("POST /v1/invoices/{id}/void", func(w http.ResponseWriter, r *http.Request) {
-		fake.stateLock.Lock()
-		defer fake.stateLock.Unlock()
-		invoice := fake.invoiceFields[r.PathValue("id")]
-		if fake.refuseVoid || invoice["status"] != "open" {
-			refused(w, http.StatusBadRequest, "the invoice can't be voided")
-			return
+		httputil.NewSingleHostReverseProxy(rest).ServeHTTP(w, r)
+		if fake.invoiceStatus(r.PathValue("id")) == "void" {
+			fake.stateLock.Lock()
+			defer fake.stateLock.Unlock()
+			delete(fake.pending, r.PathValue("id"))
 		}
-		invoice["status"] = "void"
-		delete(fake.pending, r.PathValue("id"))
-		answer(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "invoice", "status": "void"})
 	})
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// stripe-go's calls carry the first, the server's own requests the second

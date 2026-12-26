@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v85"
+
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -39,10 +41,16 @@ type otherPlanStripe struct {
 	invoices map[string]string
 	// invoice id -> what the invoice says besides its subscription
 	invoiceFields map[string]map[string]any
-	// every change is refused
+	// every change of a subscription is refused
 	refuse bool
-	// "<subscription id> period end", "<subscription id> now" and "<subscription
-	// id> charge at <unix seconds>", in order
+	// voiding an invoice is refused
+	refuseVoid bool
+	// a subscription that ends by itself before the server's cancel arrives,
+	// which Stripe then answers with a 404
+	goneBeforeCancel string
+	// "<subscription id> period end", "<subscription id> renews", "<subscription
+	// id> now", "<subscription id> charge at <unix seconds>" and "<invoice id>
+	// void", in order
 	turnedOff []string
 }
 
@@ -73,6 +81,56 @@ func (self *otherPlanStripe) bill(invoiceId string, subscriptionId string, billi
 		}}},
 	}
 	return &StripeEventInvoiceObject{Id: invoiceId, BillingReason: billingReason, Total: total}
+}
+
+// The renewal invoice of the subscription's next period, whose payment failed, as
+// Stripe answers it, and the failure on record.
+func (self *otherPlanStripe) failRenewal(ctx context.Context, networkId server.Id, subscriptionId string, start time.Time, end time.Time) *StripeEventInvoiceObject {
+	invoice := self.bill("in_failed_"+server.NewId().String(), subscriptionId, stripeBillingReasonSubscriptionCycle, 500, start, end)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.invoiceFields[invoice.Id]["status"] = "open"
+	self.invoiceFields[invoice.Id]["amount_paid"] = 0
+	self.subs[subscriptionId]["status"] = "past_due"
+	self.subs[subscriptionId]["items"].(map[string]any)["data"].([]map[string]any)[0]["current_period_end"] = end.Unix()
+	server.Tx(ctx, func(tx server.PgTx) {
+		model.RecordStripeInvoicePaymentFailureInTx(ctx, tx, &model.StripeInvoicePaymentFailure{
+			InvoiceId:      invoice.Id,
+			NetworkId:      networkId,
+			CustomerId:     "cus_synthetic",
+			SubscriptionId: subscriptionId,
+			AttemptCount:   1,
+		}, stripeDunningNow())
+	})
+	return invoice
+}
+
+// The failed renewal is paid after all, and Stripe reports it.
+func (self *otherPlanStripe) payFailedRenewal(t testing.TB, clientSession *session.ClientSession, subscriptionId string, invoice *StripeEventInvoiceObject) {
+	t.Helper()
+	self.stateLock.Lock()
+	self.invoiceFields[invoice.Id]["status"] = "paid"
+	self.invoiceFields[invoice.Id]["amount_paid"] = invoice.Total
+	if self.subs[subscriptionId]["status"] == "past_due" {
+		self.subs[subscriptionId]["status"] = "active"
+	}
+	self.stateLock.Unlock()
+	stripeResolveInvoicePaymentFailure(clientSession.Ctx, invoice.Id, model.StripeInvoicePaymentFailureResolvePaid, stripeDunningNow())
+	_, err := stripeHandleInvoicePaid(invoice, clientSession)
+	connect.AssertEqual(t, err, nil)
+}
+
+func (self *otherPlanStripe) invoiceStatus(invoiceId string) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	status, _ := self.invoiceFields[invoiceId]["status"].(string)
+	return status
+}
+
+func (self *otherPlanStripe) setRefuseVoid(refuse bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.refuseVoid = refuse
 }
 
 func (self *otherPlanStripe) sub(id string) (sub *stripeCustomerSubscription) {
@@ -118,6 +176,11 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
 		sub, ok := fake.subs[id]
+		if ok && fake.goneBeforeCancel == id {
+			sub["status"] = "canceled"
+			answer(w, http.StatusNotFound, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "resource_missing"}})
+			return
+		}
 		if !ok || fake.refuse {
 			answer(w, http.StatusInternalServerError, map[string]any{})
 			return
@@ -135,6 +198,35 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 			subs = append(subs, fake.subs[id])
 		}
 		answer(w, http.StatusOK, map[string]any{"object": "list", "data": subs, "has_more": false})
+	})
+	mux.HandleFunc("GET /v1/invoices", func(w http.ResponseWriter, r *http.Request) {
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		subscriptionId := r.URL.Query().Get("subscription")
+		invoices := []map[string]any{}
+		for id, of := range fake.invoices {
+			if of == subscriptionId {
+				invoice := maps.Clone(fake.invoiceFields[id])
+				if invoice == nil {
+					invoice = map[string]any{"status": "paid"}
+				}
+				invoice["id"], invoice["subscription"] = id, subscriptionId
+				invoices = append(invoices, invoice)
+			}
+		}
+		answer(w, http.StatusOK, map[string]any{"object": "list", "data": invoices, "has_more": false})
+	})
+	mux.HandleFunc("POST /v1/invoices/{id}/void", func(w http.ResponseWriter, r *http.Request) {
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		invoice := fake.invoiceFields[r.PathValue("id")]
+		if fake.refuseVoid || invoice["status"] != "open" && invoice["status"] != "uncollectible" {
+			answer(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "the invoice can't be voided"}})
+			return
+		}
+		invoice["status"] = "void"
+		fake.turnedOff = append(fake.turnedOff, r.PathValue("id")+" void")
+		answer(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "invoice", "status": "void"})
 	})
 	mux.HandleFunc("GET /v1/invoices/{id}", func(w http.ResponseWriter, r *http.Request) {
 		fake.stateLock.Lock()
@@ -181,8 +273,11 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 			})
 			return
 		}
-		if err != nil || r.PostForm.Get("cancel_at_period_end") != "true" || len(r.PostForm) != 1 {
+		if value := r.PostForm.Get("cancel_at_period_end"); err != nil || value != "true" && value != "false" || len(r.PostForm) != 1 {
 			t.Errorf("an update of subscription %s sends %v", r.PathValue("id"), r.PostForm)
+		} else if value == "false" {
+			change(w, r.PathValue("id"), "renews", func(sub map[string]any) { sub["cancel_at_period_end"] = false })
+			return
 		}
 		change(w, r.PathValue("id"), "period end", func(sub map[string]any) { sub["cancel_at_period_end"] = true })
 	})
@@ -194,8 +289,14 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 	previousBaseUrl := stripeApiBaseUrl
 	previousTokenFunc := stripeApiTokenFunc
 	previousSkusFunc := stripeSkusFunc
+	previousToken, previousBackend := stripeApiToken, stripe.GetBackend(stripe.APIBackend)
 	stripeApiBaseUrl = testServer.URL
 	stripeApiTokenFunc = func() string { return "synthetic-other-plan" }
+	stripeApiToken = stripeApiTokenFunc
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL:               stripe.String(testServer.URL),
+		MaxNetworkRetries: stripe.Int64(0),
+	}))
 	stripeSkusFunc = func() map[string]*Sku {
 		return map[string]*Sku{"prod_pro": {Supporter: true}, "prod_data": {}}
 	}
@@ -203,6 +304,8 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 		stripeApiBaseUrl = previousBaseUrl
 		stripeApiTokenFunc = previousTokenFunc
 		stripeSkusFunc = previousSkusFunc
+		stripeApiToken = previousToken
+		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		testServer.Close()
 	})
 	return fake

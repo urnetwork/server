@@ -16,6 +16,9 @@ package controller
 //     (cancel_at_period_end). One whose payment failed is canceled at once, as
 //     the customer's own cancel does (stripeSetSubscriptionCancelAtPeriodEnd):
 //     its open invoice would still be collected, and its period was never paid.
+//     Then that invoice is voided, since its page would still take a payment. One
+//     that is paid before that is credited after the plan just bought
+//     (stripeCreditInvoicePaidInTx).
 //   - Google Play: subscriptionsv2.cancel with USER_REQUESTED_STOP_RENEWALS. The
 //     customer keeps what is paid and can restore the plan in Google Play.
 //   - Gamma: the account's automatic renewal.
@@ -39,6 +42,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 
@@ -106,9 +111,13 @@ type otherPlan struct {
 	Resumed bool `json:"resumed,omitempty"`
 	// the last attempt to turn it off failed
 	Failing bool `json:"failing,omitempty"`
+	// a card plan that is ended, with an invoice that could not be voided yet
+	InvoiceOpen bool `json:"invoice_open,omitempty"`
 
-	// a card plan's: the end of the last window that was credited from it and is
-	// not over, zero for none, and whether Stripe is retrying its renewal
+	// a card plan's: whether it is canceled; the end of the last window that was
+	// credited from it and is not over, zero for none; and whether Stripe is
+	// retrying its renewal
+	over        bool
 	creditedEnd time.Time
 	retrying    bool
 	// what the store says now
@@ -230,15 +239,16 @@ func turnOffOtherRenewals(ctx context.Context, args *TurnOffOtherRenewalsArgs, b
 	for _, plan := range found {
 		before := known[plan.Store+" "+plan.PlanId]
 		switch {
-		case before != nil && before.RenewalOff:
+		case before != nil && before.RenewalOff && !before.InvoiceOpen:
 			if plan.renews && !before.Resumed {
 				before.Resumed = true
 				otherPlanRenewalChanged(ctx, networkId, plan.Store, plan.PlanId, true)
 			}
 			result.Plans = append(result.Plans, before)
 			continue
-		case !plan.renews:
-			// over, or canceled by the customer
+		case !plan.renews && (before == nil || !before.InvoiceOpen && !(before.Failing && plan.over)):
+			// over, or canceled by the customer. A card plan that is over since
+			// an attempt that failed may still have an invoice to void
 			continue
 		case plan.turnOff == nil:
 			left = true
@@ -249,13 +259,16 @@ func turnOffOtherRenewals(ctx context.Context, args *TurnOffOtherRenewalsArgs, b
 			// bought, or turned on again, since the payment
 			continue
 		default:
-			turnOffCtx, cancel := context.WithTimeout(ctx, subscriptionStoreLookupTimeout)
+			// a card plan that fails takes several calls
+			turnOffCtx, cancel := context.WithTimeout(ctx, 3*subscriptionStoreLookupTimeout)
 			err := plan.turnOff(turnOffCtx)
 			cancel()
 			if err != nil {
 				glog.Infof("[cryptopay]could not turn off the %s renewal of network %s: %s\n", plan.Store, networkId, err)
 				cryptoPayOtherRenewals.WithLabelValues(plan.Store, "failed").Inc()
-				plan.Failing = true
+				plan.InvoiceOpen = errors.Is(err, errStripeInvoiceNotVoided)
+				plan.RenewalOff = plan.InvoiceOpen
+				plan.Failing = !plan.InvoiceOpen
 				failedStores[plan.Store] = true
 			} else {
 				glog.Infof("[cryptopay]turned off the %s renewal of network %s after a payment for another plan\n", plan.Store, networkId)
@@ -409,14 +422,19 @@ func otherPlanToShow(plans []*otherPlan, creditTime time.Time, age time.Duration
 // unread, by their names.
 func readOtherPlans(ctx context.Context, networkId server.Id, boughtStore string) (plans []*otherPlan, read []string, unread map[string]error) {
 	unread = map[string]error{}
+	now := server.NowUtc()
 	renewals := map[model.SubscriptionMarket][]*model.ActiveSubscriptionRenewal{}
-	for _, renewal := range model.GetOpenSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter, server.NowUtc()) {
+	for _, renewal := range model.GetOpenSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter, now) {
 		renewals[renewal.Market] = append(renewals[renewal.Market], renewal)
 	}
 	for _, market := range []model.SubscriptionMarket{model.SubscriptionMarketStripe, model.SubscriptionMarketGoogle, model.SubscriptionMarketApple} {
-		// a failed renewal is retried after the last paid window ended
-		if last := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, market); last != nil && len(renewals[market]) == 0 {
-			renewals[market] = append(renewals[market], last)
+		// a failed renewal is retried after the last paid window ended; a card
+		// plan's is, too, beside the one just bought
+		if market != model.SubscriptionMarketStripe && 0 < len(renewals[market]) {
+			continue
+		}
+		if ended := model.GetLastEndedSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, market, now); ended != nil {
+			renewals[market] = append(renewals[market], ended)
 		}
 	}
 	for _, store := range []struct {
@@ -454,8 +472,10 @@ func readOtherPlans(ctx context.Context, networkId server.Id, boughtStore string
 // cardPlansBesideBought is the card plans to turn off after another one was
 // credited. The one credited last goes on: its days start after all the others, so
 // its window ends last and its next charge comes after every paid day. Two that were
-// paid together agree on it, whichever check runs first. One that is not credited
-// yet is left to its own credit, unless it is an old one whose renewal failed.
+// paid together agree on it, whichever check runs first. A failed renewal that was
+// paid after another plan was gives way to that plan (renewal.PlanEndTime). One that is
+// not credited yet is left to its own credit, unless it is an old one whose renewal
+// failed, or one that is over, which may still have an invoice to void.
 func cardPlansBesideBought(plans []*otherPlan) []*otherPlan {
 	var bought *otherPlan
 	for _, plan := range plans {
@@ -464,7 +484,7 @@ func cardPlansBesideBought(plans []*otherPlan) []*otherPlan {
 		}
 	}
 	return slices.DeleteFunc(plans, func(plan *otherPlan) bool {
-		return bought == nil || plan.PlanId == bought.PlanId || plan.creditedEnd.IsZero() && !plan.retrying
+		return bought == nil || plan.PlanId == bought.PlanId || plan.creditedEnd.IsZero() && !plan.retrying && !plan.over
 	})
 }
 
@@ -498,8 +518,8 @@ func stripeOtherPlans(ctx context.Context, networkId server.Id, renewals []*mode
 			continue
 		}
 		subs = append(subs, sub)
-		if creditedEnds[sub.Id].Before(renewal.EndTime) && server.NowUtc().Before(renewal.EndTime) {
-			creditedEnds[sub.Id] = renewal.EndTime
+		if creditedEnds[sub.Id].Before(renewal.PlanEndTime) && server.NowUtc().Before(renewal.EndTime) {
+			creditedEnds[sub.Id] = renewal.PlanEndTime
 		}
 	}
 
@@ -516,6 +536,7 @@ func stripeOtherPlans(ctx context.Context, networkId server.Id, renewals []*mode
 			turnOff: func(ctx context.Context) error {
 				return stripeTurnOffRenewal(ctx, networkId, sub)
 			},
+			over:        sub.Status == stripeSubscriptionStatusCanceled,
 			creditedEnd: creditedEnds[sub.Id],
 			retrying:    sub.Status == stripeSubscriptionStatusPastDue,
 		}
@@ -563,12 +584,19 @@ func (self *stripeCustomerSubscription) endsWithPeriod() bool {
 	return self.CancelAtPeriodEnd || self.CancelAt != 0 && end != nil && self.CancelAt <= end.Unix()
 }
 
+// stripeTurnOffRenewal's error for a plan that is ended, with an invoice that a
+// customer can still pay. Its next run voids that one.
+var errStripeInvoiceNotVoided = errors.New("an unpaid invoice of an ended subscription is not voided")
+
 func stripeTurnOffRenewal(ctx context.Context, networkId server.Id, sub *stripeCustomerSubscription) error {
-	if sub.Status == stripeSubscriptionStatusPastDue {
+	switch sub.Status {
+	case stripeSubscriptionStatusCanceled:
+		return stripeVoidUnpaidInvoices(ctx, sub.Id)
+	case stripeSubscriptionStatusPastDue:
 		if _, err := stripeCancelSubscriptionNow(ctx, sub.Id); err != nil {
 			return err
 		}
-	} else {
+	default:
 		updated, err := stripeSetCancelAtPeriodEnd(ctx, sub.Id, true)
 		if err != nil {
 			return err
@@ -582,6 +610,31 @@ func stripeTurnOffRenewal(ctx context.Context, networkId server.Id, sub *stripeC
 		SubjectId: sub.Id,
 	})
 	clearSubscriptionDetailsCached(ctx, networkId)
+	if sub.Status == stripeSubscriptionStatusPastDue {
+		return stripeVoidUnpaidInvoices(ctx, sub.Id)
+	}
+	return nil
+}
+
+// stripeVoidUnpaidInvoices voids the invoices of an ended subscription that a
+// customer could still pay on Stripe's page. Stripe collects none of them any more.
+func stripeVoidUnpaidInvoices(ctx context.Context, subscriptionId string) error {
+	invoices, err := stripeListSubscriptionInvoices(ctx, subscriptionId)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errStripeInvoiceNotVoided, err)
+	}
+	for _, invoice := range invoices {
+		if invoice.Status != "open" && invoice.Status != "uncollectible" {
+			continue
+		}
+		voided, err := stripeClient().Invoices.VoidInvoice(invoice.Id, &stripe.InvoiceVoidInvoiceParams{Params: stripe.Params{Context: ctx}})
+		if err != nil {
+			return fmt.Errorf("%w: invoice %s: %w", errStripeInvoiceNotVoided, invoice.Id, err)
+		}
+		if voided.Status != stripe.InvoiceStatusVoid {
+			return fmt.Errorf("%w: Stripe did not confirm it for invoice %s", errStripeInvoiceNotVoided, invoice.Id)
+		}
+	}
 	return nil
 }
 
