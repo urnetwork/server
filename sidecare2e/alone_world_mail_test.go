@@ -133,6 +133,7 @@ type aloneInternet struct {
 	// why nothing outside answers here, "" where it does
 	missing  string
 	calendar *computetest.FakeCalendarServer
+	web      *aloneWeb
 	// what each name's A record is, but for the names of the mail's world
 	addresses map[string]net.IP
 
@@ -146,9 +147,9 @@ type aloneInternet struct {
 
 // The world's part with the addresses /mail/, /domain/ and /calendar/. caPath gets the root of the services outside, beside our
 // own.
-func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath string) *aloneInternet {
+func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath string, web *aloneWeb) *aloneInternet {
 	t.Helper()
-	self := &aloneInternet{t: t, ctx: ctx, world: world, sends: map[string]*aloneSend{}, left: map[string]int{}, texts: map[string][]string{}}
+	self := &aloneInternet{t: t, ctx: ctx, world: world, web: web, sends: map[string]*aloneSend{}, left: map[string]int{}, texts: map[string][]string{}}
 	calendar, err := computetest.NewFakeCalendarServer(&computetest.FakeCalendarServerArgs{Clock: sidecar.RealClock{}, Seed: "alone"})
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +162,7 @@ func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath st
 		self.missing = err.Error()
 		t.Logf("no journey reaches the internet: %v", err)
 	}
+	web.isClosed = self.missing == ""
 	return self
 }
 
@@ -194,7 +196,7 @@ func (self *aloneInternet) listen(caPath string) error {
 	if len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 {
 		return errors.New("this computer has a network, and the services outside are answered for in a closed container alone")
 	}
-	hosts := map[string]bool{aloneListHost: true}
+	hosts := map[string]bool{aloneListHost: true, aloneWebHost: true}
 	for _, host := range append([]string{computetest.FakeCalendarCaldavHost}, aloneDnsHosts...) {
 		hosts[host] = true
 	}
@@ -236,7 +238,7 @@ func aloneAddresses() (map[string]net.IP, error) {
 	if err != nil {
 		return nil, err
 	}
-	addresses := map[string]net.IP{aloneListHost: net.ParseIP(aloneSiteAddress), computetest.FakeCalendarCaldavHost: net.ParseIP(aloneSiteAddress)}
+	addresses := map[string]net.IP{aloneListHost: net.ParseIP(aloneSiteAddress), aloneWebHost: net.ParseIP(aloneSiteAddress), computetest.FakeCalendarCaldavHost: net.ParseIP(aloneSiteAddress)}
 	for line := range strings.Lines(string(hosts)) {
 		line, _, _ = strings.Cut(line, "#")
 		if fields := strings.Fields(line); 1 < len(fields) && net.ParseIP(fields[0]).To4() != nil {
@@ -268,6 +270,8 @@ func (self *aloneInternet) site() http.Handler {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			self.left[strings.TrimPrefix(r.URL.Path, "/leave/")] += 1
+		case host == aloneWebHost:
+			self.web.ServeHTTP(w, r)
 		case host == computetest.FakeCalendarCaldavHost:
 			calendar.ServeHTTP(w, r)
 		default:
