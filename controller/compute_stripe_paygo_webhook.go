@@ -57,7 +57,7 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 		if err := json.Unmarshal(event.Data.Object, session); err != nil {
 			return true, err
 		}
-		return true, self.paygoSetup(ctx, session)
+		return true, self.paygoSetupFinished(ctx, session, event.Created)
 	case "customer.subscription.deleted":
 		personal := computeStripeMarked(object.Metadata) && object.Metadata[computeStripePaygo] == "1"
 		team := stripeTeamMarked(object.Metadata)
