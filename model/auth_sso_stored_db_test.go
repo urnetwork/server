@@ -342,11 +342,13 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 			t.Fatalf("the count of google's sign-ins is %+v", googleSso)
 		}
 
-		// stopped after its first range
+		// stopped after the first range that rewrote something
 		stopCtx, stop := context.WithCancel(ctx)
 		defer stop()
-		stopped, err := ScrubStoredSsoTokens(stopCtx, true, testStoredSsoScrubSettings(2), func(string, *StoredSsoTokenScrubResult) {
-			stop()
+		stopped, err := ScrubStoredSsoTokens(stopCtx, true, testStoredSsoScrubSettings(2), func(_ string, result *StoredSsoTokenScrubResult) {
+			if 0 < result.Total().Rewrite {
+				stop()
+			}
 		})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("the stopped run ended with %v", err)
