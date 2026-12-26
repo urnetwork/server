@@ -62,9 +62,10 @@ func TestProviderDnsWaitsForAuthenticatedRoute(t *testing.T) {
 					monitor := connect.NewRemoteUserNatMultiClientMonitorWithDefaults()
 					ready := make(chan struct{})
 					admit := func() {
+						// before the event: it wakes the resolver, which may dial at once
+						close(ready)
 						id := connect.NewId()
 						monitor.AddProviderEvent(id, connect.ProviderStateAdded, id, nil, connect.IpFamilyV4Only)
-						close(ready)
 					}
 					if tc.admitAfter == 0 {
 						admit()
