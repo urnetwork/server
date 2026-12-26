@@ -58,9 +58,7 @@ func TestE2eUserDay2(t *testing.T) {
 			t.Fatalf("start Acme's Team: %v", err)
 		}
 		ana := team.Owner.Devices()[0]
-		ben, benInvite := userTeam3Admin(ctx, t, world.World, team, ana)
-		defer benInvite.invite.Erase()
-		benDevice := userTeamIdpAdmitDevice(t, ctx, team, ben, benInvite)
+		ben, benDevice := userTeam3Admin(ctx, t, world.World, team, ana)
 		cleo, cleoDevice := addUserDayTeamMember(ctx, t, world, team, ana, "cleo")
 		ed, edDevice := addUserDayTeamMember(ctx, t, world, team, ana, "ed")
 		edSidecarId := edDevice.Sidecar().Identity().SidecarId

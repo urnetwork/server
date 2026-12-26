@@ -102,6 +102,8 @@ var agentKeyRefusalOwnShapeRoutes = map[string]bool{
 	"GET /network/session-operations/([^/]+)": true,
 	"POST /oauth/authorize":                   true,
 	"POST /oauth/consent":                     true,
+	"POST /oauth/device_consent":              true,
+	"POST /oauth/device_approve":              true,
 }
 
 // Every admin route but the key's own answers the agent key 403, and the

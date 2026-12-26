@@ -195,7 +195,8 @@ func TestE2eItBridgeShares(t *testing.T) {
 		settings.SubnetCount = 1
 		settings.ForwardCount = 2
 		settings.ForwardHostCount = 1
-		settings.ClientCount = 1
+		// one for each forward: the document's matrix names no client for a second forward where the network has one
+		settings.ClientCount = 2
 		settings.CampusPrefix = netip.Prefix{}
 		settings.ShareTargets = true
 		// both networks on Pro, whose acl_network_shares X's invite and Y's claim each need (§20.4)

@@ -712,6 +712,13 @@ func stripeFulfillCheckoutSession(
 		return stripeCheckoutFulfilmentFulfilled, nil
 	}
 
+	// a Team's checkout sells no sku: the invoice.paid of its subscription
+	// makes the Team and its seats (team_stripe_events.go)
+	if stripeTeamCheckout(checkoutComplete) {
+		glog.Infof("[sub][team]checkout %s is paid: its subscription's invoice credits it\n", stripeSessionId)
+		return stripeCheckoutFulfilmentFulfilled, nil
+	}
+
 	// need to make a second call to get the line items for the order
 	// https://stripe.com/docs/api/checkout/sessions/line_items
 	url := fmt.Sprintf(

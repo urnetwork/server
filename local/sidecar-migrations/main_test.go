@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"go/ast"
-	"go/token"
+	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,11 +21,14 @@ import (
 // The server checkout this package sits in.
 const serverDirectory = "../.."
 
-// Copies the two files promote edits into a new directory.
+// The files promote edits.
+var promoteFileNames = append(slices.Clone(pendingFileNames), registeredFileName, migrationsFileName)
+
+// Copies them into a new directory.
 func copyPromoteFiles(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()
-	for _, name := range []string{pendingFileName, migrationsFileName} {
+	for _, name := range promoteFileNames {
 		data, err := os.ReadFile(filepath.Join(serverDirectory, name))
 		if err != nil {
 			t.Fatal(err)
@@ -56,8 +59,8 @@ func functionNames(t *testing.T, path string) []string {
 	return names
 }
 
-// Every string literal inside the named function, unquoted.
-func functionStrings(t *testing.T, path string, name string) []string {
+// Each function's text with its comment, by name.
+func functionTexts(t *testing.T, path string) map[string]string {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -67,105 +70,156 @@ func functionStrings(t *testing.T, path string, name string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	function, ok := source.functions()[name]
-	if !ok {
-		t.Fatalf("%s declares no %s", path, name)
+	texts := map[string]string{}
+	for name, function := range source.functions() {
+		textRange := source.declarationRange(function)
+		texts[name] = strings.TrimSpace(string(data[textRange.from:textRange.to]))
 	}
-	values := []string{}
-	ast.Inspect(function, func(node ast.Node) bool {
-		if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-			value, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			values = append(values, value)
-		}
-		return true
-	})
-	return values
+	return texts
+}
+
+// The groups a checkout holds pending, in order, and what they and their parts
+// are in it.
+func readPendingGroups(t *testing.T, directory string) []*pendingGroup {
+	t.Helper()
+	files, err := readServerFiles(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := files.pendingGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return groups
 }
 
 // Promoting MG0 takes exactly MG0's function out of the pending file and its
-// call out of sidecarPendingMigrations, and adds its entries, marker last, to
-// the end of the slice's literal, each SQL string byte for byte, so each entry's
-// identity is the one a database recorded while the group was pending.
+// call out of sidecarPendingMigrations, and adds both to the release, the
+// function byte for byte, so each entry's identity is the one a database
+// recorded while the group was pending.
 func TestPromoteMovesOnlyItsOwnGroup(t *testing.T) {
 	directory := copyPromoteFiles(t)
-	pendingPath := filepath.Join(directory, pendingFileName)
-	migrationsPath := filepath.Join(directory, migrationsFileName)
-	before := functionNames(t, pendingPath)
-	movedStrings := functionStrings(t, pendingPath, "sidecarMg0Migrations")
-	if len(movedStrings) == 0 {
-		t.Fatal("MG0 holds no SQL to move")
+	if groups := readPendingGroups(t, directory); len(groups) == 0 || groups[0].name != "MG0" {
+		t.Skip("this checkout registered MG0")
 	}
+	pendingPath := filepath.Join(directory, pendingFileNames[0])
+	before := functionNames(t, pendingPath)
+	want := functionTexts(t, pendingPath)["sidecarMg0Migrations"]
 
-	result, err := promote(directory, "MG0")
+	results, err := promote(directory, "MG0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	after := functionNames(t, pendingPath)
-	want := slices.DeleteFunc(slices.Clone(before), func(name string) bool { return name == "sidecarMg0Migrations" })
-	if !slices.Equal(after, want) {
-		t.Fatalf("the pending file now declares %v, want %v", after, want)
+	left := slices.DeleteFunc(slices.Clone(before), func(name string) bool { return name == "sidecarMg0Migrations" })
+	if !slices.Equal(after, left) {
+		t.Fatalf("the pending file now declares %v, want %v", after, left)
 	}
-	pendingData, err := os.ReadFile(pendingPath)
-	if err != nil {
-		t.Fatal(err)
+	if got := functionTexts(t, filepath.Join(directory, registeredFileName)); len(got) != 1 || got["sidecarMg0Migrations"] != want {
+		t.Fatal("MG0 is not byte for byte what the pending file held")
 	}
-	if bytes.Contains(pendingData, []byte("sidecarMg0Migrations")) {
-		t.Fatal("the pending file still names sidecarMg0Migrations")
-	}
-	if !bytes.Contains(pendingData, []byte("sidecarMg1Migrations(),")) {
-		t.Fatal("the pending file lost MG1's call")
-	}
-
-	migrationsData, err := os.ReadFile(migrationsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source, err := parseGoSource(migrationsPath, migrationsData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	literal, err := migrationsLiteral(source)
-	if err != nil {
-		t.Fatal(err)
+	if groups := readPendingGroups(t, directory); groups[0].name != "MG1" {
+		t.Fatalf("%s is the first group left", groups[0].name)
 	}
 	// MG0's six entries: the owner table, the two column changes, the index, the
 	// competition's permissive step and the marker
-	if result.lastVersion != len(literal.Elts) || result.firstVersion != result.lastVersion-5 {
-		t.Fatalf("versions %d-%d over a literal of %d", result.firstVersion, result.lastVersion, len(literal.Elts))
+	if len(results) != 1 || results[0].lastVersion-results[0].firstVersion != 5 {
+		t.Fatalf("MG0 took %+v", results)
 	}
-	moved := literal.Elts[result.firstVersion-1:]
-	last, ok := moved[len(moved)-1].(*ast.CallExpr)
-	if !ok || !isIdentNamed(last.Fun, "newCodeMigration") || !isIdentNamed(last.Args[0], "sidecarMg0MigrationId") {
-		t.Fatal("the slice does not end with MG0's marker")
+	data, err := os.ReadFile(filepath.Join(directory, registeredFileName))
+	if err != nil {
+		t.Fatal(err)
 	}
-	landed := []string{}
-	for _, element := range moved {
-		ast.Inspect(element, func(node ast.Node) bool {
-			if basic, ok := node.(*ast.BasicLit); ok && basic.Kind == token.STRING {
-				value, err := strconv.Unquote(basic.Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				landed = append(landed, value)
-			}
-			return true
-		})
+	for _, want := range []string{
+		"const sidecarRegisteredBase = " + strconv.Itoa(results[0].firstVersion-1) + "\n",
+		"sidecarMg0MigrationId: " + strconv.Itoa(results[0].lastVersion) + ",\n",
+	} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Fatalf("the registered file does not say %q", want)
+		}
 	}
-	if !slices.Equal(landed, movedStrings) {
-		t.Fatal("the moved SQL is not byte for byte what the pending group held")
+}
+
+// A promote that breaks off while it writes names what it wrote, so that somebody can put it back.
+func TestPromoteThatBreaksOffNamesWhatItWrote(t *testing.T) {
+	directory := t.TempDir()
+	first := &goSource{path: filepath.Join(directory, "first.go"), data: []byte("package first\n")}
+	second := &goSource{path: filepath.Join(directory, "gone", "second.go"), data: []byte("package second\n")}
+	third := &goSource{path: filepath.Join(directory, "third.go"), data: []byte("package third\n")}
+	broken := (*promoteWriteError)(nil)
+	if err := writeSources([]*goSource{first, second, third}); !errors.As(err, &broken) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a write into a folder that is gone: %v", err)
+	}
+	if !slices.Equal(broken.written, []string{first.path}) {
+		t.Fatalf("it names %v", broken.written)
+	}
+	if data, err := os.ReadFile(first.path); err != nil || string(data) != "package first\n" {
+		t.Fatalf("the first file holds %q, %v", data, err)
+	}
+	if _, err := os.Stat(third.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file after the break was written: %v", err)
+	}
+	if err := writeSources([]*goSource{second, first}); !errors.As(err, &broken) || len(broken.written) != 0 {
+		t.Fatalf("a break at the first file: %v, %v", err, broken.written)
+	}
+}
+
+// The release's groups, every one of them: each is promoted, takes the versions
+// that list named, and arrives as it stood.
+func TestPromoteAllTakesEveryGroupOfThisCheckout(t *testing.T) {
+	directory := copyPromoteFiles(t)
+	groups := readPendingGroups(t, directory)
+	if len(groups) == 0 {
+		t.Skip("this checkout registered every group")
+	}
+	var listed bytes.Buffer
+	if err := list(directory, &listed); err != nil {
+		t.Fatal(err)
+	}
+	texts := map[string]string{}
+	for _, name := range append(slices.Clone(pendingFileNames), registeredFileName) {
+		for function, text := range functionTexts(t, filepath.Join(directory, name)) {
+			texts[function] = text
+		}
+	}
+	delete(texts, pendingFunctionName)
+
+	results, err := promote(directory, "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != len(groups) {
+		t.Fatalf("%d of %d groups were promoted", len(results), len(groups))
+	}
+	for index, result := range results {
+		if result.groupName != groups[index].name || (0 < index && result.firstVersion != results[index-1].lastVersion+1) {
+			t.Fatalf("the groups took %+v", results)
+		}
+		if line := strconv.Itoa(result.firstVersion) + "-" + strconv.Itoa(result.lastVersion) + "\n"; !strings.Contains(listed.String(), line) {
+			t.Fatalf("list did not name %s's versions %s", result.groupName, line)
+		}
+	}
+	if left := readPendingGroups(t, directory); 0 < len(left) {
+		t.Fatalf("%d groups are left", len(left))
+	}
+	if got := functionTexts(t, filepath.Join(directory, registeredFileName)); !maps.Equal(got, texts) {
+		t.Fatal("the registered functions are not those that were pending")
+	}
+	if _, err := promote(directory, "all"); err == nil || !strings.Contains(err.Error(), "no group is pending") {
+		t.Fatalf("a second promotion: %v", err)
 	}
 }
 
 // Groups register in order, and a refused promotion writes nothing.
 func TestPromoteRefusesOutOfOrder(t *testing.T) {
 	directory := copyPromoteFiles(t)
+	if groups := readPendingGroups(t, directory); len(groups) < 2 || groups[0].name != "MG0" {
+		t.Skip("this checkout registered MG0")
+	}
 	read := func() [][]byte {
 		datas := [][]byte{}
-		for _, name := range []string{pendingFileName, migrationsFileName} {
+		for _, name := range promoteFileNames {
 			data, err := os.ReadFile(filepath.Join(directory, name))
 			if err != nil {
 				t.Fatal(err)
@@ -181,9 +235,11 @@ func TestPromoteRefusesOutOfOrder(t *testing.T) {
 	}{
 		{groupName: "MG1", want: "MG0 is still pending"},
 		{groupName: "MG9", want: "MG0 is still pending"},
+		{groupName: "MG-C2", want: "MG0 is still pending"},
+		{groupName: "TeamCharges", want: "MG0 is still pending"},
 		{groupName: "MG3", want: "creates nothing"},
-		{groupName: "MG10", want: "names no group"},
-		{groupName: "mg0", want: "names no group"},
+		{groupName: "MG10", want: "is not pending"},
+		{groupName: "mg0", want: "is not pending"},
 	} {
 		_, err := promote(directory, c.groupName)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -205,21 +261,31 @@ func TestPromoteRefusesOutOfOrder(t *testing.T) {
 	}
 }
 
-// What promote writes compiles on both legs: MG0 and then MG1 moved, built from
-// the real package through an overlay of the two files.
+// What promote writes compiles on both legs, tests included: the first group
+// moved and every group moved, built from the real package through an overlay of
+// the files.
 func TestPromoteResultCompilesOnBothLegs(t *testing.T) {
-	directory := copyPromoteFiles(t)
-	for _, groupName := range []string{"MG0", "MG1"} {
+	first := readPendingGroups(t, copyPromoteFiles(t))
+	if len(first) == 0 {
+		t.Skip("this checkout registered every group")
+	}
+	for _, groupName := range []string{first[0].name, "all"} {
+		directory := copyPromoteFiles(t)
 		if _, err := promote(directory, groupName); err != nil {
 			t.Fatal(err)
 		}
+		requirePromotedPackageCompiles(t, directory)
 	}
+}
+
+func requirePromotedPackageCompiles(t *testing.T, directory string) {
+	t.Helper()
 	absoluteServer, err := filepath.Abs(serverDirectory)
 	if err != nil {
 		t.Fatal(err)
 	}
 	overlay := map[string]map[string]string{"Replace": {}}
-	for _, name := range []string{pendingFileName, migrationsFileName} {
+	for _, name := range promoteFileNames {
 		overlay["Replace"][filepath.Join(absoluteServer, name)] = filepath.Join(directory, name)
 	}
 	overlayData, err := json.Marshal(overlay)
@@ -231,7 +297,7 @@ func TestPromoteResultCompilesOnBothLegs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tags := range []string{"", "sidecar_pending"} {
-		command := exec.CommandContext(t.Context(), "go", "build", "-tags", tags, "-overlay", overlayPath, ".")
+		command := exec.CommandContext(t.Context(), "go", "vet", "-unusedresult", "-tags", tags, "-overlay", overlayPath, ".")
 		command.Dir = absoluteServer
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("build with tags %q after promotion: %s\n%s", tags, err, output)
@@ -295,7 +361,7 @@ func writePromoteFixture(t *testing.T, pending string) string {
 	if err := os.WriteFile(filepath.Join(directory, migrationsFileName), []byte(fixtureMigrations), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, pendingFileName), []byte(pending), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, pendingFileNames[0]), []byte(pending), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return directory
@@ -318,29 +384,93 @@ func TestPromoteRefusesAHelperOnlyThePendingFileDeclares(t *testing.T) {
 }
 
 // The last group's promotion leaves sidecarPendingMigrations returning nil, with
-// imports nothing uses dropped, and the one-line literal gains its comma.
+// imports nothing uses dropped, and room after the group for later migrations. A
+// group that comes after some of those follows them.
 func TestPromoteOfTheLastGroupLeavesNil(t *testing.T) {
 	directory := writePromoteFixture(t, strings.Replace(fixturePending, "PENDING_SQL", "`CREATE TABLE t (id uuid)`", 1))
-	result, err := promote(directory, "MG1")
+	results, err := promote(directory, "MG1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.firstVersion != 2 || result.lastVersion != 3 {
-		t.Fatalf("versions %d-%d, want 2-3", result.firstVersion, result.lastVersion)
+	if results[0].firstVersion != 2 || results[0].lastVersion != 3 {
+		t.Fatalf("versions %d-%d, want 2-3", results[0].firstVersion, results[0].lastVersion)
 	}
-	pendingData, err := os.ReadFile(filepath.Join(directory, pendingFileName))
+	pendingPath := filepath.Join(directory, pendingFileNames[0])
+	pendingData, err := os.ReadFile(pendingPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Contains(pendingData, []byte("return nil")) || bytes.Contains(pendingData, []byte(`"context"`)) || bytes.Contains(pendingData, []byte(`"slices"`)) {
 		t.Fatalf("the pending file after the last group:\n%s", pendingData)
 	}
-	migrationsData, err := os.ReadFile(filepath.Join(directory, migrationsFileName))
+	migrationsPath := filepath.Join(directory, migrationsFileName)
+	migrationsData, err := os.ReadFile(migrationsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(migrationsData, []byte("newSqlMigration(`CREATE TABLE t (id uuid)`),")) {
+	want := `var migrations = append(slices.Concat([]any{
+	newSqlMigration("CREATE TABLE existing (id uuid)"),
+},
+	sidecarMg1Migrations(),
+	[]any{
+		// Add later migrations here. The groups above hold their versions for good.
+	},
+), sidecarPendingMigrations()...)`
+	if !bytes.Contains(migrationsData, []byte(want)) {
 		t.Fatalf("the migrations file after the last group:\n%s", migrationsData)
+	}
+
+	// a later release adds a migration, and then a group registers behind it
+	later := bytes.Replace(migrationsData, []byte("		// Add later"), []byte("		newSqlMigration(\"SELECT 1\"),\n		// Add later"), 1)
+	if err := os.WriteFile(migrationsPath, later, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next := strings.NewReplacer("PENDING_SQL", "`CREATE TABLE u (id uuid)`", "sidecarMg1", "sidecarMg2", "MG1", "MG2").Replace(fixturePending)
+	if err := os.WriteFile(pendingPath, []byte(next), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	results, err = promote(directory, "MG2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if results[0].firstVersion != 5 || results[0].lastVersion != 6 {
+		t.Fatalf("versions %d-%d, want 5-6", results[0].firstVersion, results[0].lastVersion)
+	}
+	registered, err := os.ReadFile(filepath.Join(directory, registeredFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sidecarRegisteredBase = 1\n", "sidecarMg1MigrationId: 3,\n", "sidecarMg2MigrationId: 6,\n"} {
+		if !bytes.Contains(registered, []byte(want)) {
+			t.Fatalf("the registered file does not say %q:\n%s", want, registered)
+		}
+	}
+}
+
+// A group is refused when it would leave the code that reads its tables off, or
+// when the tool can't tell what it holds.
+func TestPromoteRefusesAGroupItCannotRead(t *testing.T) {
+	good := strings.Replace(fixturePending, "PENDING_SQL", "`CREATE TABLE t (id uuid)`", 1)
+	marker := "newCodeMigration(sidecarMg1MigrationId, func(ctx context.Context) {}),"
+	for name, c := range map[string]struct {
+		replace []string
+		want    string
+	}{
+		"no marker":            {[]string{marker, ""}, "marker"},
+		"another's marker":     {[]string{"newCodeMigration(sidecarMg1MigrationId", "newCodeMigration(sidecarMg2MigrationId"}, "marker"},
+		"a follow-up unmarked": {[]string{marker, "", "sidecarMg1", "sidecarSomething"}, "ends with the marker"},
+		"another's part":       {[]string{"sidecarMg1CoreMigrations", "sidecarMg2CoreMigrations"}, "not one of its parts"},
+		"a helper's list":      {[]string{"[]any{newSqlMigration(`CREATE TABLE t (id uuid)`)}", "helper(1)"}, "other than one of its parts"},
+		"an unknown part": {
+			[]string{"[]any{newSqlMigration(`CREATE TABLE t (id uuid)`)}", "sidecarComputeMigrationValues(model.ComputeMigrationPart(model.ComputeMigrationGroupC9, model.ComputeMigrationOwnerBal))"},
+			"registers no part",
+		},
+	} {
+		changed := strings.NewReplacer(c.replace...).Replace(good)
+		directory := writePromoteFixture(t, changed)
+		if _, err := promote(directory, "all"); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
 	}
 }
 
@@ -358,7 +488,7 @@ func writeCheckTablesFixture(t *testing.T, tables map[string][]string, conf stri
 		}
 		pending.WriteString("\t}\n}\n")
 	}
-	if err := os.WriteFile(filepath.Join(directory, pendingFileName), []byte(pending.String()), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, pendingFileNames[0]), []byte(pending.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, migrationsFileName), []byte(fixtureMigrations), 0o600); err != nil {

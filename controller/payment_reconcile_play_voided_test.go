@@ -34,6 +34,7 @@ func playVoidedTestPurchase(
 	purchaseToken string,
 	orderId string,
 ) (*playWebhookTestEnv, server.Id) {
+	setPlayTestProcessEnv(t)
 	playEnv := newPlayWebhookTestEnv(t, playRevokeTestSupporterSkus())
 	previousHasCredentials := playReconcileHasCredentials
 	playReconcileHasCredentials = func() bool { return true }
@@ -214,6 +215,7 @@ func playVoidedTestDataPlan(
 	purchaseToken string,
 	orderId string,
 ) (*playWebhookTestEnv, server.Id) {
+	setPlayTestProcessEnv(t)
 	playEnv := newPlayPollTestEnv(t)
 	previousHasCredentials := playReconcileHasCredentials
 	playReconcileHasCredentials = func() bool { return true }

@@ -29,6 +29,7 @@ type playMoveDbEnv struct {
 }
 
 func newPlayMoveDbEnv(t testing.TB, ctx context.Context) *playMoveDbEnv {
+	setPlayTestProcessEnv(t)
 	setProCycleTestData(t, 10*model.Tib)
 	previousHasCredentials := playReconcileHasCredentials
 	playReconcileHasCredentials = func() bool { return true }
