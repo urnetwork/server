@@ -13,9 +13,10 @@ package controller
 //	suspend  refused for the team's last Owner, whom only the identity provider
 //	         suspends, and for a person not admitted yet, who reaches nothing. Of
 //	         a person suspended already it answers the same
-//	restore  a member of the AdminSet by an Owner, as they are suspended, and by
-//	         an Admin too while no live Owner is left, since nobody else could.
-//	         It takes back the identity provider's end too, which its next
+//	restore  a member of the AdminSet by an Owner, as they are suspended. While
+//	         no live Owner is left an Admin brings back an Owner, since nobody
+//	         else could, and nobody else of the AdminSet: they wait for that
+//	         Owner. It takes back the identity provider's end too, which its next
 //	         active=false makes again
 //	log      member.suspend and member.restore, by who did it, and a notice to
 //	         the Owners and Admins for somebody who may manage the network
@@ -117,7 +118,7 @@ func setNetworkMemberSuspended(args *SuspendNetworkMemberArgs, clientSession *se
 		// what the other changes
 		ownerCount := model.CountNetworkOwnersInTx(ctx, tx, networkId)
 		if refusal != nil && !suspended && target != nil && target.NetworkId == networkId &&
-			ownerCount == 0 && caller.Role == model.NetworkMemberRoleAdmin {
+			target.Role == model.NetworkMemberRoleOwner && ownerCount == 0 && caller.Role == model.NetworkMemberRoleAdmin {
 			refusal = nil
 		}
 		refuse := func(code string, message string) {
