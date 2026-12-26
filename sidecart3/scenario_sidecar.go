@@ -410,6 +410,25 @@ func (self *t3SidecarPlatform) ApiTransport() http.RoundTripper {
 	return self.api.Transport()
 }
 
+// Reads peerId's published key at api's /key route, as connect.NewOperatorClientSettings has a client of connect's own
+// platform read it: where a session learns the key of a peer whose contract was made before server held one.
+func (self *T3Api) peerClientPublicKeyFetcher(peerId connect.Id) func(ctx context.Context) ([]byte, error) {
+	return func(ctx context.Context) ([]byte, error) {
+		status, answer, err := self.Call(ctx, http.MethodGet, "/key/"+peerId.String(), "", nil)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("the key of a peer: status %d", status)
+		}
+		var result connect.GetClientKeyResult
+		if err := json.Unmarshal(answer, &result); err != nil {
+			return nil, err
+		}
+		return result.PublicKey, nil
+	}
+}
+
 // One generation's client on server's exchange: the generation's own client id, settings and token, loopback ICE
 // alone, server's controller as its control, readied as connect's platform readies one (args.ApplyProvide), and an h1
 // transport to server's handler, which checks the token. See sidecar.SidecarPlatform.
@@ -421,6 +440,11 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 		webRtcSettings.IceServerPoolUrls = nil
 		webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 		clientSettings.WebRtcSettings = &webRtcSettings
+	}
+	if clientSettings.EncryptionSettings != nil && clientSettings.EncryptionSettings.NewPeerClientPublicKeyFetcher == nil {
+		encryptionSettings := *clientSettings.EncryptionSettings
+		encryptionSettings.NewPeerClientPublicKeyFetcher = self.api.peerClientPublicKeyFetcher
+		clientSettings.EncryptionSettings = &encryptionSettings
 	}
 	client := connect.NewClient(
 		ctx,
