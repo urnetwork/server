@@ -299,6 +299,15 @@ func TestE2eUserImp14(t *testing.T) {
 		if shown := world.desk.mustRun(ctx, "import", "show", stack); !strings.Contains(shown, stack+"  removed") {
 			t.Fatalf("ur import show of a removed import: %s", shown)
 		}
+		// the phone's page, which reads the member's own vault with no daemon between
+		awaitPassiveVaultT3(t, ctx, "the phone's page of the removed import", func(context.Context) (bool, error) {
+			raw, err := world.phone.app.Programs().InstalledPacks(stack)
+			rows := []*sidecar.ProgramImportProgress{}
+			if err == nil {
+				err = json.Unmarshal([]byte(raw), &rows)
+			}
+			return err == nil && len(rows) == 1 && rows[0].Phase == "removed", err
+		})
 		if _, err := programs.ReviewPackRemoval(stack); err == nil {
 			t.Fatal("a removed import can be removed again")
 		}

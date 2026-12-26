@@ -220,6 +220,43 @@ func TestPlayTierCreditedOnceByReportOrRtdn(t *testing.T) {
 	})
 }
 
+// A database that does not answer says nothing of whose a tier's purchase is: the report fails and is sent again, where
+// an invalid answer would have the app finish a purchase that was paid.
+func TestPlayTierLookupFailsAndIsAskedAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		fake := newTestComputePlayFake(tb)
+		play := newTestComputePlayStore(store, fake)
+		networkId := store.network()
+		rename := func(from string, to string) {
+			server.Tx(store.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(store.ctx, `ALTER TABLE `+from+` RENAME TO `+to))
+			})
+		}
+		start := server.NowUtc()
+		for i, purchase := range []struct {
+			token   string
+			account string
+			table   string
+		}{
+			{"token_synthetic_named", networkId.String(), "subscription_payment"},
+			{"token_synthetic_unnamed", "", "play_purchase_binding"},
+		} {
+			orderId := fmt.Sprintf("GPA.0000-0000-0000-0001%d", i)
+			fake.subscription(purchase.token, testComputeMini, orderId, start, start.AddDate(0, 1, 0), purchase.account, "")
+			rename(purchase.table, purchase.table+"_away")
+			result := testPlayReport(store.ctx, play, networkId, testComputeMini, purchase.token)
+			rename(purchase.table+"_away", purchase.table)
+			if !strings.HasPrefix(result.Status, "error: ") {
+				tb.Fatalf("%s with no %s: %s", purchase.token, purchase.table, result.Status)
+			}
+			if result := testPlayReport(store.ctx, play, networkId, testComputeMini, purchase.token); result.Status != VerifyPurchaseStatusCredited {
+				tb.Fatalf("%s asked again: %s", purchase.token, result.Status)
+			}
+		}
+	})
+}
+
 // A subscription's periods are credited once each by their own order ids under one purchase token, never by the
 // token, which renewals share, and the purchase is acknowledged. Play's billing retry, the subscription in grace and
 // then on hold, credits nothing until SUBSCRIPTION_RECOVERED, whose period is credited once.

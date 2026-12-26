@@ -527,6 +527,9 @@ type userWeb1Wire struct {
 	up, down []byte
 	// the client of the listener the edge opened the stream to, the edge's side alone
 	listener sidecar.Id
+	// the stream opened on its Find's backup ticket, the edge's side alone: sockets picked another listener first, and
+	// the open to that one failed
+	backup bool
 }
 
 // Keeps what went up or came down.
@@ -580,7 +583,7 @@ func (self *userWeb1EdgeStream) Write(b []byte) (int, error) {
 
 // WorldSettings.TlsEdgeStream: the first of a visitor's bytes go with the open, the rest through Write.
 func (self *userWeb1EdgeTap) wrap(request *sidecar.SocketEdgeDialRequest, stream *sidecar.SocketEdgeStream) tlsedgeservice.TlsEdgeStream {
-	wire := &userWeb1Wire{up: slices.Clone(request.EarlyData)}
+	wire := &userWeb1Wire{up: slices.Clone(request.EarlyData), backup: stream.Ticket().GetBackup()}
 	if listener, err := sidecar.IdFromBytes(stream.Ticket().GetListenerClientId()); err == nil {
 		wire.listener = listener
 	}
