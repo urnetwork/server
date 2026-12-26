@@ -698,10 +698,15 @@ func TestE2eUserWeb6ZoneWatch(t *testing.T) {
 		quiet("with the network's own MX back")
 		t.Logf("with the network's own MX back, %d passes raised nothing", settings.QuietPassCount)
 		// each pass that meets the forged record says so, and no other alarm comes
-		alarmCount := len(watch.heard())
-		if err := closing.Surprises().Expect("the zone answers an MX nobody of the network set", sidecartest.CaseSurpriseAlarm,
-			"^"+string(sidecar.SidecarEventDnsAlarm)+"$", alarmCount, alarmCount); err != nil {
-			t.Fatal(err)
+		alarmCounts := map[sidecar.SidecarDnsAlarm]int{}
+		for _, alarm := range watch.heard() {
+			alarmCounts[alarm] += 1
+		}
+		for alarm, count := range alarmCounts {
+			if err := closing.Surprises().Expect("the zone answers an MX nobody of the network set", sidecartest.CaseSurpriseAlarm,
+				"^"+string(sidecar.SidecarEventDnsAlarm)+" "+string(alarm)+caseAlarmEnd, count, count); err != nil {
+				t.Fatal(err)
+			}
 		}
 		closing.finish(ctx, t)
 		run.Complete()
