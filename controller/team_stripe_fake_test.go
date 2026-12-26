@@ -51,6 +51,8 @@ type teamStripeTestEnv struct {
 	afterCheckoutList        func()
 	afterSubscriptionRead    func(string)
 	loseNextCheckoutResponse bool
+	// Stripe lists no checkout sessions: each listing is answered 503
+	refuseCheckoutLists bool
 	// a Team's further seats (team_seat_controller_db_test.go)
 	seats *fakeStripeTeamSeats
 
@@ -147,6 +149,11 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 	})
 	mux.HandleFunc("GET /v1/checkout/sessions", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
+		if env.refuseCheckoutLists {
+			env.stateLock.Unlock()
+			writeJson(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"type": "api_error", "message": "synthetic refused listing"}})
+			return
+		}
 		data := []any{}
 		minCreated, _ := strconv.ParseInt(r.URL.Query().Get("created[gte]"), 10, 64)
 		for i := len(env.checkouts) - 1; 0 <= i; i-- {

@@ -459,17 +459,20 @@ func TestAcceptAbuseMailReportSentAgainSetsWhatNoHaltHolds(t *testing.T) {
 			name string
 			// the label the message came from, empty for the network's own name
 			label string
-			// the labels halted since it was reported first, and whether a halt of the network that ended before is recorded
+			// the labels halted since it was reported first, whether a review lifted its own label's again, and whether a halt
+			// of the network that ended before is recorded
 			halted []string
+			lifted bool
 			ended  bool
 			// the scopes halted once it is sent again, the network's empty
 			want []string
 		}{
-			{"another label halted since", own, []string{other}, false, []string{"", own, other}},
-			{"its label halted, the network not yet", own, []string{own, other}, false, []string{"", own, other}},
-			{"its label halted, and no other", own, []string{own}, false, []string{own}},
-			{"the network's own name, a label halted since", "", []string{other}, false, []string{"", other}},
-			{"a halt that ended before, recorded since", "", nil, true, []string{""}},
+			{"another label halted since", own, []string{other}, false, false, []string{"", own, other}},
+			{"its label halted, the network not yet", own, []string{own, other}, false, false, []string{"", own, other}},
+			{"its label halted, and no other", own, []string{own}, false, false, []string{own}},
+			{"its label's halt lifted, another label's holds", own, []string{own, other}, true, false, []string{other}},
+			{"the network's own name, a label halted since", "", []string{other}, false, false, []string{"", other}},
+			{"a halt that ended before, recorded since", "", nil, false, true, []string{""}},
 		} {
 			world := newTestMailReportWorld(t, ctx)
 			world.label = test.label
@@ -481,8 +484,25 @@ func TestAcceptAbuseMailReportSentAgainSetsWhatNoHaltHolds(t *testing.T) {
 			if len(complaints) != 1 {
 				t.Fatalf("%s: %d complaints, want one", test.name, len(complaints))
 			}
+			// a review lifts halt, whose action stays on record
+			lift := func(halt *smtpedgeservice.SmtpHalt) {
+				t.Helper()
+				if err := model.DeleteSmtpHalt(ctx, server.Id(halt.HaltId)); err != nil {
+					t.Fatal(err)
+				}
+				if lift, err := LiftAbuseSmtpHaltOnRecheck(ctx, world.networkId, server.Id(halt.HaltId)); err != nil || lift == nil {
+					t.Fatalf("%s: the lift %+v, %v", test.name, lift, err)
+				}
+			}
 			for _, label := range test.halted {
-				testAbuseMailHalt(t, ctx, world.networkId, label, smtpedgeservice.SmtpHaltTriggerLabelComplaint, complaints[0].ArrivalTime)
+				// with its action, as the pass records each halt soon after it began
+				halt := testAbuseMailHalt(t, ctx, world.networkId, label, smtpedgeservice.SmtpHaltTriggerLabelComplaint, complaints[0].ArrivalTime)
+				if _, err := RecordAbuseSmtpHalt(ctx, halt, server.NowUtc(), settings, DefaultAbuseMailSettings()); err != nil {
+					t.Fatal(err)
+				}
+				if test.lifted && label == test.label {
+					lift(halt)
+				}
 			}
 			if test.ended {
 				halt := testAbuseMailHalt(t, ctx, world.networkId, "", smtpedgeservice.SmtpHaltTriggerRecordCuts, complaints[0].ArrivalTime.Add(-smtpedgeservice.SmtpHaltDuration-time.Minute))
@@ -522,12 +542,7 @@ func TestAcceptAbuseMailReportSentAgainSetsWhatNoHaltHolds(t *testing.T) {
 			if _, err := RecordAbuseSmtpHalt(ctx, halt, server.NowUtc(), settings, DefaultAbuseMailSettings()); err != nil {
 				t.Fatal(err)
 			}
-			if err := model.DeleteSmtpHalt(ctx, server.Id(halt.HaltId)); err != nil {
-				t.Fatal(err)
-			}
-			if lift, err := LiftAbuseSmtpHaltOnRecheck(ctx, world.networkId, server.Id(halt.HaltId)); err != nil || lift == nil {
-				t.Fatalf("%s: the lift %+v, %v", test.name, lift, err)
-			}
+			lift(halt)
 			if halt := again()[""]; halt != nil {
 				t.Fatalf("%s: the network's lifted halt began anew: %+v", test.name, halt)
 			}
