@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/smtp"
@@ -34,8 +35,9 @@ const (
 	userMail7LargeMonthMessageCount = 2000
 	userMail7LargeCount             = userMail7LargeMonthCount*userMail7LargeMonthMessageCount + 1
 	userMail7LargeSubjectPrefix     = "Log entry "
-	// how many files one push of them holds, a third of a month's with its list
-	userMail7LargePushCount = 667
+	// how many files one push of them holds: with the hundred directories they lie in and the search index's files, near
+	// the 1,024 entries of one part
+	userMail7LargePushCount = 800
 	// how many drives' writes the evs block is allotted
 	userMail7LargeDriveCount = 100
 	// what a relay may carry for each message where a home store has no direct path: its entry, record and key slot on
@@ -53,22 +55,28 @@ func userMail7LargeBody(number int) string {
 	return fmt.Sprintf("Entry %05d of the reading log.\r\nPages read: %d.", number, number*7%311)
 }
 
-// Puts the old months in Dana's mailbox as ingest leaves mail, each month's list with the last of its messages, so no
-// list names a message that is not there. extra is said by message 1 beside its own body. One push follows another, as
+// Puts the old months in Dana's mailbox as ingest leaves mail, each month's list right after the last of its messages, so
+// no list names a message that is not there. extra is said by message 1 beside its own body. One push follows another, as
 // one device's ingest pushes: evs merges a push onto a ref that moved under it ten times as slowly. Each push is about as
 // large as one part may be, so all of them stay within evs's window: past 128 a push waits for a fold of the oldest 64,
-// which writes one entry at a time.
+// which writes one entry at a time. A month's messages take its 256 directories one after another, so a directory is
+// written once, by the push that brings its messages, and not read and written again by every push of the month.
 func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId sidecar.Id, extra string) {
 	t.Helper()
 	repo := self.Phone.app.Core().EvsClient().Repo(repoId)
 	now := time.Now().UTC()
 	thisMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	fill := func(monthIndex int) error {
+	writes := []*sidecar.EvsPathWrite{}
+	add := func(monthIndex int) error {
 		start := thisMonth.AddDate(0, monthIndex-userMail7LargeMonthCount, 0)
 		month := sidecar.MailYearMonthOf(uint64(start.UnixMilli()))
 		segment := &protocol.MailIndexSegment{}
-		writes := []*sidecar.EvsPathWrite{}
-		for index := range userMail7LargeMonthMessageCount {
+		ids := map[string]sidecar.Id{}
+		for range userMail7LargeMonthMessageCount {
+			id := sidecar.NewId()
+			ids[sidecar.MailMessagePath(month, id)] = id
+		}
+		for index, path := range slices.Sorted(maps.Keys(ids)) {
 			number := monthIndex*userMail7LargeMonthMessageCount + index + 1
 			at := start.Add(time.Duration(index) * 20 * time.Minute)
 			subject, body := userMail7LargeSubject(number), userMail7LargeBody(number)
@@ -77,28 +85,28 @@ func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId
 			}
 			messageId := fmt.Sprintf("log-%05d@laptop.example", number)
 			message := worldMailMessageBytesAt(self.Address, self.Address, subject, messageId, body, at)
-			id := sidecar.NewId()
+			id := ids[path]
 			segment.Entries = append(segment.Entries, &protocol.IndexEntry{
 				Id: id.Bytes(), Address: self.Address, Time: uint64(at.UnixMilli()), From: self.Address, Subject: subject,
 				Snippet: "Entry of the reading log.", MessageId: messageId, ThreadKey: id.Bytes(), Size: uint64(len(message)),
 			})
-			writes = append(writes, &sidecar.EvsPathWrite{Path: sidecar.MailMessagePath(month, id), Content: bytes.NewReader(message)})
+			writes = append(writes, &sidecar.EvsPathWrite{Path: path, Content: bytes.NewReader(message)})
 		}
 		list, err := proto.Marshal(segment)
 		if err != nil {
 			return err
 		}
 		writes = append(writes, &sidecar.EvsPathWrite{Path: sidecar.MailIndexPath(month, 0), Content: bytes.NewReader(list)})
-		for push := range slices.Chunk(writes, userMail7LargePushCount) {
-			if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: push}); err != nil {
-				return fmt.Errorf("month %s: %w", month, err)
-			}
-		}
 		return nil
 	}
 	for monthIndex := range userMail7LargeMonthCount {
-		if err := fill(monthIndex); err != nil {
-			t.Fatalf("fill Dana's mailbox: %v", err)
+		if err := add(monthIndex); err != nil {
+			t.Fatalf("make Dana's mail of month %d: %v", monthIndex+1, err)
+		}
+	}
+	for push := range slices.Chunk(writes, userMail7LargePushCount) {
+		if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: push}); err != nil {
+			t.Fatalf("fill Dana's mailbox up to %s: %v", push[len(push)-1].Path, err)
 		}
 	}
 }
