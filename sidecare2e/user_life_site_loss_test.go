@@ -232,8 +232,23 @@ func (self *life5Site) loseStores(ctx context.Context, t testing.TB) int {
 	return lost
 }
 
-// Loses the site: the blocks and api stop, the buckets and Redis are empty and the database is yesterday's.
-func (self *life5Site) lose(ctx context.Context, t testing.TB, blocks []string) {
+// Waits until the network's phone has made its listeners repo, and device's log names it. The app of a config writer
+// files that repo by itself where the network has none (DESIGN-COMPUTE 26.6), at the latest ten seconds after it has read
+// the configuration, so no step of the story says when; a site lost meanwhile would lose it half made.
+func (self *life5Site) awaitListenersRepo(ctx context.Context, t testing.TB, device *life5Device) {
+	t.Helper()
+	filing := DefaultWorldTeamSettings()
+	waitCtx, cancel := context.WithTimeout(ctx, filing.RepoFilingTimeout)
+	defer cancel()
+	if _, err := worldAwaitTeamRepo(waitCtx, self.world, device.Follower().Client(), protocol.RepoKind_REPO_KIND_LISTENERS, filing.RepoPollInterval); err != nil {
+		t.Fatalf("the listeners repo that the phone makes, as %s reads the log: %v", device.Name, err)
+	}
+}
+
+// Loses the site: the blocks and api stop, the buckets and Redis are empty and the database is yesterday's. Answers where
+// networkId's log ended, as the site's own store held it once api was down: until then api takes entries, such as those
+// that people's devices write by themselves, so a position read any earlier need not be the last.
+func (self *life5Site) lose(ctx context.Context, t testing.TB, blocks []string, networkId server.Id) *bridge.AuthPin {
 	t.Helper()
 	for _, name := range blocks {
 		if err := self.world.Stop(name); err != nil {
@@ -242,6 +257,14 @@ func (self *life5Site) lose(ctx context.Context, t testing.TB, blocks []string) 
 	}
 	// api is down with the site, and its worker, which would write a revocation it still owes into the empty bucket
 	self.world.T3().StopApi()
+	first, err := self.world.T3().Host().Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := model.NewConfigLogSequencer(first, nil, nil).Tip(ctx, networkId)
+	if err != nil || end == nil {
+		t.Fatalf("the network's log in the site's store as api stopped: %v, %v", end, err)
+	}
 	self.setGates(true, false)
 	lost := self.loseStores(ctx, t)
 	if lost == 0 {
@@ -271,7 +294,8 @@ func (self *life5Site) lose(ctx context.Context, t testing.TB, blocks []string) 
 		t.Fatal(err)
 	}
 	self.incident = incident
-	t.Logf("the site lost %d objects, Redis and every row since the dump", lost)
+	t.Logf("the site lost %d objects, Redis and every row since the dump; the network's log had ended at %d", lost, end.GetVersion())
+	return end
 }
 
 // The operator's frame over the site's own stores: the steps the servers run, the rest ended by hand.
@@ -408,6 +432,14 @@ func (self *life5Device) reseedWhole(ctx context.Context, t testing.TB, site *li
 		t.Fatalf("%s re-seeds its network: %+v, %v", self.Name, result, err)
 	}
 	return result
+}
+
+// Holds that the device had read its network's log to its end as the site went: what no device read comes back from none.
+func (self *life5Device) readTo(t testing.TB, end *bridge.AuthPin) {
+	t.Helper()
+	if pin := self.Follower().Client().Pin(); pin.GetVersion() != end.GetVersion() || !bytes.Equal(pin.GetChain(), end.GetChain()) {
+		t.Fatalf("%s had read the log to %d as the site went, not to its end, %d", self.Name, pin.GetVersion(), end.GetVersion())
+	}
 }
 
 // Asks the exchange for a new token of audience, whatever the device kept.
@@ -689,6 +721,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop.T3Device, phone.app)
+		site.awaitListenersRepo(ctx, t, laptop)
 		if err := team.Sync(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
@@ -785,9 +818,11 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			t.Fatalf("close the closet's account: %s", removed.Outcome)
 		}
 		laptop.mirror(ctx, t, planRepoId, configRepoId)
-		before := laptop.Follower().Client().Pin()
 
-		site.lose(ctx, t, blocks)
+		before := site.lose(ctx, t, blocks, team.NetworkId)
+		for _, device := range []*life5Device{laptop, ben} {
+			device.readTo(t, before)
+		}
 		if model.IsNetworkDeleted(ctx, closet.NetworkId) {
 			t.Fatal("yesterday's dump already knows of today's deletion")
 		}
