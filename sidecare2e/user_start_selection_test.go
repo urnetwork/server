@@ -702,13 +702,30 @@ func newUserStartSelectionProfile(t testing.TB, binary string, world *World, set
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	proxy, caPath := startS5PlatformProxy(t, world, settings, dir)
+	proxy, caPath := startS5PlatformProxyWithIngress(t, world, settings, dir, userStartSelectionIngress(t, settings))
 	return &s5NativeUr{binary: binary, dir: dir, env: []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + proxy, connect.ExtraRootCAFileEnv + "=" + caPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}
+}
+
+// The world's TLS ingress on the port that the host table names, nil for a table that names none.
+func userStartSelectionIngress(t testing.TB, settings *sidecar.SidecarSettings) net.Listener {
+	t.Helper()
+	api, err := url.Parse(settings.ApiUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api.Port() == "" {
+		return nil
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", api.Port()))
+	if err != nil {
+		t.Fatalf("bind the private TLS ingress: %v", err)
+	}
+	return listener
 }
 
 // Runs the actual disk-backed daemon in a new process on the same profile.
