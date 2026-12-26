@@ -45,6 +45,9 @@ import (
 const (
 	// The card company's own host, which compute's part of our server asks.
 	aloneCardHost = "api.stripe.com"
+	// The App Store Server API: what our server asks of a subscription that a phone bought.
+	aloneAppStoreHost        = "api.storekit.itunes.apple.com"
+	aloneAppStoreSandboxHost = "api.storekit-sandbox.itunes.apple.com"
 	// Where the pages of the card company are. An app opens no payment page elsewhere.
 	aloneCheckoutBase = "https://checkout.stripe.com/c/pay/"
 	// What the App Store sells of ours: apple app/network/Shared/Billing/AppStoreSubscriptionManager.swift and
@@ -127,6 +130,19 @@ compute:
 	}
 	store := settings.AppStore
 	t.Cleanup(handlers.Testing_InstallAppleComputeVerifier(stores.AppStore.RootCertificate(), store.BundleId, store.AppAppleId, store.Environment, products...))
+
+	key, err := stores.AppStore.ApiKeyPem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := json.Marshal(map[string]any{"app_store_server_api_key_id": stores.AppStore.ApiKeyId(), "issuer_id": stores.AppStore.IssuerId(), "private_key": string(key),
+		"app_store_notifications": map[string]any{"bundle_id": store.BundleId, "app_apple_id": store.AppAppleId, "product_ids": products, "environments": []string{store.Environment}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Vault.PushSimpleResource("apple.yml", credentials))
+	appStore := aloneCompanyAt(t, stores.AppStore.Url())
+	internet.services[aloneAppStoreHost], internet.services[aloneAppStoreSandboxHost] = appStore, appStore
 
 	stores.Stripe.Events().SetEndpoint(world.apiOrigin()+"/pay/stripe", world.apiClient())
 	stores.AppStore.Notifications().SetEndpoint(world.apiOrigin()+"/apple/notification", world.apiClient())
