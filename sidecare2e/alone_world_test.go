@@ -73,7 +73,7 @@ func TestAloneWorld(t *testing.T) {
 		if internet != nil {
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t))
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
 		parts = append(parts, newAloneInternet(t, ctx, world, caPath))
