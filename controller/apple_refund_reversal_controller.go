@@ -14,6 +14,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -31,6 +32,9 @@ type appleRefundReversalTx interface {
 	// ended (model.RestoreRefundedAppleEntitlementInTx), or returns nil when
 	// there is no such window.
 	Restore(transaction *validatedAppleTransaction, now time.Time) (*model.ReconcileSubscriptionRenewal, error)
+	// GiveBackEndedPeriod adds the days of a paid period that is over from the refund to
+	// its paid end, and returns how much (model.GiveBackEndedStorePeriodInTx).
+	GiveBackEndedPeriod(transaction *validatedAppleTransaction, now time.Time) time.Duration
 	// RecordEvent writes the reversal's refund_reversed audit event.
 	RecordEvent(transaction *validatedAppleTransaction, details map[string]any)
 }
@@ -40,8 +44,10 @@ type appleRefundReversalTx interface {
 //   - a refund of this transaction ended its window here. A window that ended
 //     for another reason (a family-sharing REVOKE, an expiry) stays ended, and
 //     a reversal of a refund this server never processed changes nothing.
-//   - the paid period is still running. Once it is over there is nothing left
-//     to give back, and a renewal since then has its own window.
+//   - the paid period is still running; the days since the refund are added after
+//     everything the network has paid for. Once it is over its rest comes back as days
+//     after everything the network has paid for, and a renewal since then keeps its
+//     own window.
 //   - the window is still the cut one: a second reversal of the same refund
 //     finds it restored and changes nothing.
 //
@@ -54,12 +60,16 @@ func appleReverseRefund(
 	now time.Time,
 ) *model.ReconcileSubscriptionRenewal {
 	reason := ""
+	added := time.Duration(0)
 	var restored *model.ReconcileSubscriptionRenewal
 	switch {
 	case !store.RefundEnded(transaction.transactionId):
 		reason = "refund_ended_nothing"
 	case !now.Before(transaction.expiresTime):
-		reason = "paid_period_over"
+		added = store.GiveBackEndedPeriod(transaction, now)
+		if added == 0 {
+			reason = "paid_period_over"
+		}
 	default:
 		var err error
 		restored, err = store.Restore(transaction, now)
@@ -79,11 +89,14 @@ func appleReverseRefund(
 		"notification_type": notification.NotificationType,
 		"subtype":           notification.Subtype,
 		"signed_date":       appleSignedTime(notification),
-		"restored":          restored != nil,
+		"restored":          restored != nil || 0 < added,
 		"expires_date":      transaction.expiresTime.UTC().Format(time.RFC3339),
 	}
 	if transaction.originalTransactionId != "" {
 		details["original_transaction"] = transaction.originalTransactionId
+	}
+	if 0 < added {
+		details["added_days"] = math.Round(added.Hours()/24*100) / 100
 	}
 	if reason != "" {
 		details["reason"] = reason
@@ -136,6 +149,18 @@ func (self *appleRefundReversalDbTx) Restore(transaction *validatedAppleTransact
 	// hour)
 	model.GrantProCycleInTx(self.tx, self.ctx, transaction.networkId)
 	return restored, nil
+}
+
+func (self *appleRefundReversalDbTx) GiveBackEndedPeriod(transaction *validatedAppleTransaction, now time.Time) time.Duration {
+	return model.GiveBackEndedStorePeriodInTx(
+		self.tx,
+		self.ctx,
+		transaction.networkId,
+		model.SubscriptionMarketApple,
+		transaction.transactionId,
+		transaction.expiresTime,
+		now,
+	)
 }
 
 func (self *appleRefundReversalDbTx) RecordEvent(transaction *validatedAppleTransaction, details map[string]any) {

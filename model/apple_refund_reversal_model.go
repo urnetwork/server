@@ -176,9 +176,10 @@ func appleRefundEvent(action string, details string) (refund bool, ended bool) {
 // grant, and a second one would grant the same month twice. A balance that
 // retention already removed is not recreated here; the caller's
 // RepairReconciledProEntitlement adds its marker. A make-good the refund slid
-// up to the cut overlaps the restored window, and moves back after it
-// (restackMakeGoodsAfterRestoreInTx): the network gets exactly the paid time
-// and the make-good.
+// up to the cut overlaps the restored window, and moves back after it, and the days
+// without the window are added after everything the network has paid for
+// (settleRestoredStorePeriodInTx): the network gets exactly the paid time and the
+// make-good.
 //
 // It returns the restored renewal, or nil when there is no such window (the
 // refund ended nothing here, or a redelivery found it restored). The caller has
@@ -349,10 +350,7 @@ func RestoreRefundedAppleEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
-	// a make-good the refund slid up to the cut overlaps the window again
-	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
-	// and its overlap, taken back with the refund, is given back again
-	GiveBackStoreOverlapAgainInTx(tx, ctx, networkId, SubscriptionMarketApple, transactionId, server.NowUtc())
+	settleRestoredStorePeriodInTx(tx, ctx, networkId, SubscriptionMarketApple, transactionId, startTime, paidEndTime, cutTime, now)
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

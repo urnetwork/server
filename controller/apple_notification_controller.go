@@ -249,6 +249,7 @@ func ProcessAppleNotification(
 	// other, and nothing else is done for it
 	accountGone := false
 	refundTakenBack := false
+	reversed := false
 	var familyEndedNetworkIds []server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		processed = false
@@ -259,6 +260,7 @@ func ProcessAppleNotification(
 		familyEndedNetworkIds = nil
 		accountGone = false
 		refundTakenBack = false
+		reversed = false
 
 		if transaction != nil {
 			accountGone = !appleNetworkExistsInTx(tx, ctx, transaction.networkId)
@@ -309,6 +311,7 @@ func ProcessAppleNotification(
 				// only the days given back for it
 				model.GiveBackStoreOverlapAgainInTx(tx, ctx, transaction.networkId, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc())
 			}
+			reversed = true
 			return
 		}
 
@@ -364,7 +367,11 @@ func ProcessAppleNotification(
 			}
 			// a period that is over has nothing left to end, but the days given
 			// back for it can still wait
-			model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc())
+			for _, networkId := range model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc()) {
+				if !slices.Contains(revokedNetworkIds, networkId) {
+					revokedNetworkIds = append(revokedNetworkIds, networkId)
+				}
+			}
 			if eventErr := model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
 				RunId:     server.NewId(),
 				Store:     model.SubscriptionMarketApple,
@@ -408,8 +415,11 @@ func ProcessAppleNotification(
 		if _, err := model.RepairReconciledProEntitlement(ctx, model.SubscriptionMarketApple, restored, server.NowUtc(), false); err != nil {
 			glog.Errorf("[sub]apple refund reversal of transaction %s: could not repair the Pro marker: %v\n", transaction.transactionId, err)
 		}
-		model.UpdateProNetwork(ctx, restored.NetworkId)
 		glog.Infof("[sub]apple refund reversal: restored transaction %s on network %s\n", transaction.transactionId, restored.NetworkId)
+	}
+	if reversed {
+		// the window, or the days given back for a period that is over
+		model.UpdateProNetwork(ctx, transaction.networkId)
 	}
 	if refundTakenBack {
 		glog.Infof("[sub]apple refund of transaction %s: Apple took it back already, nothing ended\n", transaction.transactionId)
