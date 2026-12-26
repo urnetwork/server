@@ -91,6 +91,11 @@ func (self *testApprovalState) ApprovalCapable(sidecarId sidecar.Id, memberId si
 	return false
 }
 
+// Each device is an app's.
+func (self *testApprovalState) Browser(sidecarId sidecar.Id) bool {
+	return false
+}
+
 // No presence key.
 func (self *testApprovalState) PresenceKey(keyId []byte, memberId sidecar.Id) *bridge.KeyRow {
 	return nil
