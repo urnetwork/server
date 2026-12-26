@@ -28,7 +28,7 @@ func runTestComputeTables(t *testing.T, callback func(tb testing.TB, ctx context
 		t.Fatal("this binary links no compute tables: build it under sidecar_pending")
 	}
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		env, err := core.NewEnv(&sidecar.ServiceHost{Redis: sidecarhost.NewRedis(nil)}, &core.Grants{Db: true})
+		env, err := core.NewEnv(&sidecar.ServiceHost{Redis: sidecarhost.NewRedis(nil), Metrics: sidecarhost.NewMetrics()}, &core.Grants{Db: true})
 		if err != nil {
 			tb.Fatal(err)
 		}
