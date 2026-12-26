@@ -10,6 +10,9 @@
 // on average, BUSY on at most 0.1% of pushes, each committing within 5 s; no FOLD_BEHIND in either. A miss at the Team
 // limit blocks the gate (D-TEST-17), so a miss fails the test, and the owner hears then.
 //
+// The Net's clock follows real time through all of it (fault.Fs86CardsEvsSettings.ClockFollowInterval), so evs folds off
+// the reply path, caches and waits as production's does, and the log says what folds wrote on a push's path.
+//
 // It runs in sidecar-t3.sh nightly, never in the whole-suite scripts, and its numbers are a reading only with nothing
 // else running on the machine (owner decision 598): the hour is real time. Nothing here can tell a quiet machine, so it
 // logs the machine's load average when the hour begins and when it ends, beside the phases' numbers, and a miss names
@@ -43,6 +46,8 @@ func sidecarDirectoryLoadLayoutSettings(tb testing.TB) *sidecart3.Settings {
 	}
 	settings := sidecart3.DefaultSettings()
 	settings.Layout = layout
+	// the schedule's clock keeps up with the hour (fault.Fs86CardsEvsSettings.ClockFollowInterval)
+	settings.ClockFollowsRealTime = true
 	return settings
 }
 
