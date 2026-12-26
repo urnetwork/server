@@ -308,9 +308,16 @@ func (self *programWorld) awaitSettled(ctx context.Context, t testing.TB, reason
 	}
 }
 
-// Schedules program once, a minute or two from now, through the person's sheet and their approval on the phone. An
-// empty scheduleId files a new schedule, else a new approval of that one. It answers the schedule and its due time.
+// Schedules program once, 30 to 90 seconds from now: scheduleOnceWithin with the lead that a run at its time needs.
 func (self *programWorld) scheduleOnce(ctx context.Context, t testing.TB, program *sidecar.Program, scheduleId string, scope *sidecar.ProgramStandingScope) (sidecar.Id, time.Time) {
+	t.Helper()
+	return self.scheduleOnceWithin(ctx, t, program, scheduleId, scope, 90*time.Second)
+}
+
+// Schedules program once, at the last whole minute within lead, through the person's sheet and their approval on the
+// phone. An empty scheduleId files a new schedule, else a new approval of that one. It answers the schedule and its due
+// time.
+func (self *programWorld) scheduleOnceWithin(ctx context.Context, t testing.TB, program *sidecar.Program, scheduleId string, scope *sidecar.ProgramStandingScope, lead time.Duration) (sidecar.Id, time.Time) {
 	t.Helper()
 	sheet, err := self.core.ProgramSchedules()
 	if err != nil {
@@ -318,7 +325,7 @@ func (self *programWorld) scheduleOnce(ctx context.Context, t testing.TB, progra
 	}
 	pauseMinutes := uint32(programWorldPauseLimit / time.Minute)
 	runner := self.core.Identity().SidecarId
-	due := self.calendar.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)
+	due := self.calendar.Now().UTC().Add(lead).Truncate(time.Minute)
 	review, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
 		ScheduleId: scheduleId, Trigger: "once " + due.Format("2006-01-02 15:04"), Zone: "UTC", Runner: runner.String(), RunnerName: "Fixture desktop",
 		Scope: scope, Tools: program.Agents[0].Spec.Tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pauseMinutes,

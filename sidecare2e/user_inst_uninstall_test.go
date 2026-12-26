@@ -315,6 +315,9 @@ var (
 	// the keys, the configuration and what Dana keeps never go, whichever program removes them.
 	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
+	// A config head the daemon keeps for a restart, <version>-<chain> (evs_config_head_kept.go). The next base's takes the
+	// oldest one's place, which only a daemon may remove and only for that (userOffHeadReplaced).
+	userOffKeptHead = regexp.MustCompile(`/net/[0-9a-f-]+/evs/config-heads/[0-9]{20}-[0-9a-f]{16}$`)
 )
 
 // A look at <state>, and what tells afterwards which program changed it.
@@ -336,13 +339,14 @@ func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 // The changes of <state> that the kernel saw the daemons make since the look: what another device changes in the
 // network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
 // bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
-// a file a daemon removed, but for userOffDaemonDrops.
-func (self *userOffStateLook) daemonsWrote(on *userOffComputer) *regexp.Regexp {
+// a file a daemon removed, but for userOffDaemonDrops and a kept config head that newer ones replaced in after, the files
+// of <state> now.
+func (self *userOffStateLook) daemonsWrote(on *userOffComputer, after map[string]string) *regexp.Regexp {
 	written, dropped := []string{}, []string{}
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
 			written = append(written, regexp.QuoteMeta(name))
-			if userOffDaemonDrops.MatchString(name) {
+			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && userOffHeadReplaced(write.Path, after) {
 				dropped = append(dropped, regexp.QuoteMeta(name))
 			}
 		}
@@ -350,12 +354,28 @@ func (self *userOffStateLook) daemonsWrote(on *userOffComputer) *regexp.Regexp {
 	return regexp.MustCompile(`^(changed|new) (` + strings.Join(written, "|") + `)$|^gone (` + strings.Join(dropped, "|") + `)$`)
 }
 
+// Whether name, a path in a computer's <state>, is a kept config head whose place newer ones took: as many as a daemon
+// keeps stand beside it in files, each of a later version, so the network's policy is still known where the daemon starts
+// again with its store away.
+func userOffHeadReplaced(name string, files map[string]string) bool {
+	if !userOffKeptHead.MatchString(name) {
+		return false
+	}
+	newer := 0
+	for file := range files {
+		if userOffKeptHead.MatchString(file) && path.Dir(file) == path.Dir(name) && path.Base(name) < path.Base(file) {
+			newer++
+		}
+	}
+	return sidecar.DefaultEvsConfigHeadSettings().KeptHeadCount <= newer
+}
+
 // Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,
 // configuration and content byte for byte.
 func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffStateLook, allowed ...*regexp.Regexp) {
 	t.Helper()
 	after := userOffFiles(t, on, on.State(), nil)
-	allowed = append(allowed, before.daemonsWrote(on))
+	allowed = append(allowed, before.daemonsWrote(on, after))
 	for _, change := range userOffChanges(before.files, after) {
 		change = strings.Replace(change, on.State()+"/", "", 1)
 		if !slices.ContainsFunc(allowed, func(each *regexp.Regexp) bool { return each.MatchString(change) }) {

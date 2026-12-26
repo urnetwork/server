@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -36,7 +37,8 @@ const (
 // SCRUB-1. Dana pastes a file of nine credentials beside five things that only look like one. Each is found before its
 // entry is sealed, and she is asked about each once, however often a run meets it again: in a file her agent reads, in
 // the transcript of a recorded Claude Code session, or as the value of a variable of her shell. A token whose halves
-// come in two pieces of an answer never shows by halves.
+// come in two pieces of an answer never shows by halves. Until she answers each is sealed as written, and once she hides
+// them all, none stands in any form in what any device opens of her record.
 func TestE2eUserScrub1(t *testing.T) {
 	const (
 		prompt  = "Which of these lines hold a credential?"
@@ -157,13 +159,38 @@ func TestE2eUserScrub1(t *testing.T) {
 			t.Error("the app never showed the answer's token, which nobody has asked it to hide")
 		}
 
+		asking := dana.terminal(ctx, t, values)
+		dana.closing.Screens().Showed(userScrubListLaptop, "ur redactions", asking)
+		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions", "10 new secrets in run deploy-notes: redact them from history?")
+
 		// the paste, two reads of two calls each and the answer in pieces: finding a value asks no model
 		if requests := dana.requests(t, 0); len(requests) != 6 {
 			t.Errorf("the model got %d requests, want 6, the last of them %.300q", len(requests), requests[len(requests)-1])
 		}
 		dana.qualification.at(t, dana.World, userScrubListSealed)
 		history := dana.history(ctx, t, "It pushed with", runId, streaming.Run().Id())
-		// a recorded session's text is in the harness's own calls and transcript, and every copy has the nine markers
+		// nobody has answered, so the record has the paste, the variable and the answer's token as written, in the recorded
+		// session's own calls and transcript too. ur's own key never is
+		for what, text := range map[string]string{"the file as Dana pasted it": fixture.text, "the variable's value": variable, "the streamed token": streamed} {
+			if !userScrubListItemsHold(history, text) {
+				t.Errorf("before Dana answers, her record does not hold %s", what)
+			}
+		}
+		if found := userScrubListFound(history, map[string]string{"the streamed key": streamedKey}); len(found) != 0 {
+			t.Errorf("Dana's record holds a key of ur's own: %s", strings.Join(found, "; "))
+		}
+		for kind, text := range dana.recorded(ctx, t, recorded, sidecar.RecordKindToolCall, sidecar.RecordKindTranscript) {
+			for rule, value := range fixture.values {
+				item := &sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassLog, Name: "the recorded session", Body: []byte(text)}
+				if len(userScrubListFound([]*sidecartest.PrivacyItem{item}, map[string]string{rule: value})) == 0 {
+					t.Errorf("before Dana answers, the recorded session's entries of kind %d do not hold the value of %s", kind, rule)
+				}
+			}
+		}
+
+		// Dana hides every one of them, and each copy has its marker in the value's place
+		dana.hides(ctx, t, dana.list(t, values).Entries)
+		history = dana.history(ctx, t, "It pushed with", runId, streaming.Run().Id())
 		for kind, text := range dana.recorded(ctx, t, recorded, sidecar.RecordKindToolCall, sidecar.RecordKindTranscript) {
 			for rule, entry := range first {
 				if !strings.Contains(text, userScrubListMarker(entry)) {
@@ -190,14 +217,14 @@ func TestE2eUserScrub1(t *testing.T) {
 		}
 		dana.listedOnce(t, values, want...)
 		terminal := dana.terminal(ctx, t, values)
-		dana.closing.Screens().Showed(userScrubListLaptop, "ur redactions", terminal)
-		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions", "10 new secrets in run deploy-notes: redact them from history?")
+		dana.closing.Screens().Showed(userScrubListLaptop, "ur redactions once hidden", terminal)
+		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions once hidden", "redact by card, ", "no open questions")
 	})
 }
 
 // SCRUB-2. Three of ur's own formats and a private key never reach a model or the record as written, and Dana is not
-// asked about them. A GitHub token beside them goes to the model as written, and is asked about. A shared repo takes
-// none of ur's formats.
+// asked about them. A GitHub token beside them goes to the model and into the record as written, and is asked about. A
+// shared repo takes none of ur's formats.
 func TestE2eUserScrub2(t *testing.T) {
 	const (
 		said      = "Five credentials, four of them hidden from me."
@@ -281,17 +308,34 @@ func TestE2eUserScrub2(t *testing.T) {
 
 		dana.qualification.at(t, dana.World, userScrubListSealed)
 		history := dana.history(ctx, t, wrote, agent.Run().Id())
-		if found := userScrubListFound(history, values); len(found) != 0 {
+		ours := maps.Clone(values)
+		delete(ours, "the GitHub token")
+		if found := userScrubListFound(history, ours); len(found) != 0 {
 			t.Errorf("Dana's record holds values: %s", strings.Join(found, "; "))
 		}
 		for rule, entry := range entries {
-			if !userScrubListItemsHold(history, userScrubListMarker(entry)) {
-				t.Errorf("Dana's record has no marker for %s", rule)
+			if marked := userScrubListItemsHold(history, userScrubListMarker(entry)); marked != (rule != userScrubListGitHub) {
+				t.Errorf("Dana's record has a marker for %s: %t", rule, marked)
 			}
+		}
+		if !userScrubListItemsHold(history, "push "+token) {
+			t.Error("the GitHub token Dana has not answered for is not sealed as written")
 		}
 		terminal := dana.terminal(ctx, t, values)
 		dana.closing.Screens().Showed(userScrubListLaptop, "ur redactions", terminal)
 		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions", "1 new secret in run release: redact it from history?", "redact by rule")
+
+		// once she hides the token too, her record holds none of them
+		dana.hides(ctx, t, dana.list(t, values).Entries)
+		history = dana.history(ctx, t, wrote, agent.Run().Id())
+		if found := userScrubListFound(history, values); len(found) != 0 {
+			t.Errorf("once Dana hid the token, her record holds values: %s", strings.Join(found, "; "))
+		}
+		for rule, entry := range entries {
+			if !userScrubListItemsHold(history, userScrubListMarker(entry)) {
+				t.Errorf("once Dana hid the token, her record has no marker for %s", rule)
+			}
+		}
 	})
 }
 
@@ -311,7 +355,7 @@ func TestE2eUserScrub3(t *testing.T) {
 	token, password := userScrubListToken("login token"), userScrubListText("login password", userScrubListLetters, 24)
 	old := userScrubListText("old password", userScrubListLetters, 24)
 	values := map[string]string{"the GitHub token": token, "the database password": password, "an old password": old}
-	args := &userScrubListArgs{caseId: "SCRUB-3", name: "dana-scrub-question", checkpoints: []string{userScrubListSealed, userScrubListAnswered}, remote: true, asWritten: true}
+	args := &userScrubListArgs{caseId: "SCRUB-3", name: "dana-scrub-question", checkpoints: []string{userScrubListSealed, userScrubListAnswered}, remote: true}
 	runUserScrubList(t, args, func(ctx context.Context, t testing.TB, dana *userScrubListDana) {
 		dana.forbid(values)
 		// Dana gave her list a password of her own before, so both her devices hold the list
@@ -462,10 +506,10 @@ func TestE2eUserScrub3(t *testing.T) {
 	})
 }
 
-// SCRUB-4 for a token Dana never answered for, as ur ships: it is in nine runs, in a call that was refused, in a note and
-// in a thread, and nothing of the record holds it in any form, before Dana is asked or after. She answers Redact at her
-// terminal: from then on a model gets the marker, and an export carries it, and both her devices confirm that there was
-// nothing to rewrite. TestE2eUserScrub4Devices holds the rewrite of what was sealed as written.
+// SCRUB-4 for a token Dana has not answered for: it is in ten runs, in a call that was refused and in a thread, each
+// sealed as written, and in a note, which her agents' memory keeps with the marker alone. She answers Redact at her
+// terminal: it leaves every one of them in every form on both her devices, a model gets the marker from then on, and an
+// export carries it. TestE2eUserScrub4Devices holds the rewrite with a phone away and an enclave.
 func TestE2eUserScrub4(t *testing.T) {
 	const (
 		runCount = 9
@@ -516,6 +560,19 @@ func TestE2eUserScrub4(t *testing.T) {
 		}
 
 		dana.qualification.at(t, dana.World, userScrubListSealed)
+		// before she answers, the record holds it as written: in each run and in the thread
+		dana.history(ctx, t, noted, runs...)
+		forms := newUserRedactForms(t, token)
+		recorded := forms.recorded(ctx, t, dana.phoneRecord, dana.vaultId)
+		for _, runId := range runs {
+			if recorded[runId.String()] == 0 {
+				t.Errorf("run %s, which met a token nobody answered for, is not sealed as written", runId)
+			}
+		}
+		if recorded[""] == 0 || len(recorded) != len(runs)+1 {
+			t.Errorf("before Dana answers the token stands in %v, want the %d runs and the thread", recorded, len(runs))
+		}
+		signed := forms.held(ctx, t, dana.phoneRecord, dana.vaultId)
 		nowhere := func(when string, answer string, runs ...sidecar.Id) []string {
 			t.Helper()
 			history := dana.history(ctx, t, answer, runs...)
@@ -529,9 +586,6 @@ func TestE2eUserScrub4(t *testing.T) {
 				}
 			}
 			return names
-		}
-		if marked := nowhere("before she is asked", noted, runs...); len(marked) < runCount {
-			t.Errorf("Dana's record has the token's marker in %d places: %v", len(marked), marked)
 		}
 		view := dana.list(t, values)
 		entry, asks := userScrubListByRule(t, view)[userScrubListGitHub], userScrubListOpen(view)
@@ -554,7 +608,13 @@ func TestE2eUserScrub4(t *testing.T) {
 			t.Errorf("after Dana's Redact the list reads %+v with %d questions open, %+v", view.Entries[0], len(userScrubListOpen(view)), view)
 		}
 		dana.answered(ctx, t)
-		dana.redacted(ctx, t, entry.Id, 0)
+		dana.redacted(ctx, t, entry.Id, len(signed))
+		if marked := nowhere("after her answer", noted, runs...); len(marked) < runCount {
+			t.Errorf("Dana's record has the token's marker in %d places: %v", len(marked), marked)
+		}
+		if left := forms.recorded(ctx, t, dana.phoneRecord, dana.vaultId); len(signed) == 0 || len(left) != 0 {
+			t.Errorf("the token was in %d entries, and is left in %v", len(signed), left)
+		}
 
 		// From then on the marker goes in its place.
 		later, folder := dana.agent(t, "later", "read")
@@ -565,7 +625,7 @@ func TestE2eUserScrub4(t *testing.T) {
 		if !strings.Contains(request, userScrubListMarker(entry)) {
 			t.Error("the next run's model was not told that something stood there")
 		}
-		nowhere("after her answer", last, later.Run().Id())
+		nowhere("after a later run", last, later.Run().Id())
 		raw, err := dana.app.Redactions().Preview([]byte(token))
 		if err != nil {
 			t.Fatalf("look for the token in the app: %v", err)
@@ -584,7 +644,7 @@ func TestE2eUserScrub4(t *testing.T) {
 	})
 }
 
-// SCRUB-5. Dana keeps a database password: from then on it is sealed as written, and a shared repo takes it, while it
+// SCRUB-5. Dana keeps a database password: it stays sealed as written, and from then on a shared repo takes it, while it
 // refuses a token she has not kept. She drops the question about a GitHub token, which keeps it too, and it goes on
 // saying where it went. Weeks later she redacts the password after all: a model gets the marker, an export carries it,
 // and it leaves what both her devices have sealed. TestE2eUserScrub5Devices holds the second computer's half.
@@ -619,8 +679,8 @@ func TestE2eUserScrub5(t *testing.T) {
 			t.Fatalf("the settings left the values %+v", view.Entries)
 		}
 		dana.asked(ctx, t, "Review a new secret")
-		if history := dana.history(ctx, t, connects, runId); len(userScrubListFound(history, values)) != 0 || !userScrubListItemsHold(history, userScrubListMarker(entry)) {
-			t.Error("a password Dana has not answered for is not sealed as its marker")
+		if history := dana.history(ctx, t, connects, runId); !userScrubListItemsHold(history, password) || userScrubListItemsHold(history, userScrubListMarker(entry)) {
+			t.Error("a password Dana has not answered for is not sealed as written")
 		}
 		if decided := dana.decides(t, dana.app, map[string]string{entry.Id: sidecar.RedactionAnswerKeep}); len(decided.ClosedAskIds) != 1 || decided.HistoryRewritePending {
 			t.Errorf("Keep closed %v, with history to rewrite: %t", decided.ClosedAskIds, decided.HistoryRewritePending)
