@@ -17,11 +17,12 @@ import (
 // `bringyourctl db scrub-sign-in-tokens` rewrites the Google, Apple, Microsoft
 // and X identity tokens on the sign-in rows to what the server keeps of one, its
 // subject and email (model/auth_sso_stored.go): the name, the picture's address
-// and the signature go. Without --apply it is a read-only dry run that counts,
-// by table and provider. Run it after the release that stores only that is
-// deployed everywhere people sign in or make a network (api), and again after a
-// rollback of it. A stopped --apply is run again as it was: it passes over the
-// rows it has rewritten.
+// and the signature go. With them it empties network_user.user_name where that is
+// the name in one of the account's tokens. Without --apply it is a read-only dry
+// run that counts, the tokens by table and provider. Run it after the release
+// that stores only that is deployed everywhere people sign in or make a network
+// (api), and again after a rollback of it. A stopped --apply is run again as it
+// was: it passes over the rows it has rewritten.
 
 // The largest --batch.
 const dbScrubSignInTokensMaxBatch = 5000
@@ -64,7 +65,7 @@ func parseDbScrubSignInTokensSettings(batchStr string, batchPauseStr string) (*m
 }
 
 // Runs the dry run or the apply and returns the exit code. Prints counts only,
-// never an id, an email or anything else of a row.
+// never an id, an email, a name or anything else of a row.
 func runDbScrubSignInTokens(
 	ctx context.Context,
 	stdout io.Writer,
@@ -74,13 +75,13 @@ func runDbScrubSignInTokens(
 ) int {
 	start := time.Now()
 	lastReport := start
-	result, err := model.ScrubStoredSsoTokens(ctx, apply, settings, func(table string, result *model.StoredSsoTokenScrubResult) {
+	result, err := model.ScrubStoredSsoTokens(ctx, apply, settings, func(result *model.StoredSsoTokenScrubResult) {
 		if time.Since(lastReport) < 10*time.Second {
 			return
 		}
 		lastReport = time.Now()
 		total := result.Total()
-		fmt.Fprintf(stderr, "db scrub-sign-in-tokens: in %s, %d tokens to rewrite or rewritten so far\n", table, total.Rewrite)
+		fmt.Fprintf(stderr, "db scrub-sign-in-tokens: %d tokens to rewrite or rewritten so far\n", total.Rewrite)
 	})
 	switch {
 	case err != nil && apply:
@@ -104,7 +105,7 @@ func runDbScrubSignInTokens(
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "[audit]db scrub-sign-in-tokens rewritten=%d held=%d unreadable=%d changed=%d\n", total.Rewrite, total.Held, total.Unreadable, total.Changed)
+	fmt.Fprintf(stdout, "[audit]db scrub-sign-in-tokens rewritten=%d names_emptied=%d held=%d unreadable=%d changed=%d\n", total.Rewrite, result.UserNames.Empty, total.Held, total.Unreadable, total.Changed)
 	return 0
 }
 
@@ -123,9 +124,9 @@ func dbScrubSignInTokensFlags(settings *model.NetworkCreateAuditScrubSettings) s
 
 // Prints a line for each table and provider, and the sums that need a word.
 func writeDbScrubSignInTokensCounts(out io.Writer, result *model.StoredSsoTokenScrubResult, apply bool) {
-	rewrite := "to rewrite"
+	rewrite, empty := "to rewrite", "to empty"
 	if apply {
-		rewrite = "rewritten"
+		rewrite, empty = "rewritten", "emptied"
 	}
 	if len(result.Counts) == 0 {
 		fmt.Fprintf(out, "no sign-in row holds a token\n")
@@ -136,16 +137,14 @@ func writeDbScrubSignInTokensCounts(out io.Writer, result *model.StoredSsoTokenS
 	}
 	total := result.Total()
 	fmt.Fprintf(out, "tokens %s: %d\n", rewrite, total.Rewrite)
+	fmt.Fprintf(out, "names %s in network_user.user_name, the same as in the account's token: %d\n", empty, result.UserNames.Empty)
 	if 0 < total.Held {
-		fmt.Fprintf(out, "left as they are, their network is under a legal hold: %d; run again after it ends\n", total.Held)
+		fmt.Fprintf(out, "left as they are, their network is under a legal hold: %d tokens, %d names; run again after it ends\n", total.Held, result.UserNames.Held)
 	}
 	if 0 < total.Unreadable {
 		fmt.Fprintf(out, "left as they are, not readable as a token of their provider: %d\n", total.Unreadable)
 	}
-	if 0 < total.Changed {
-		fmt.Fprintf(out, "changed by somebody else meanwhile: %d; run again\n", total.Changed)
-	}
-	if 0 < result.UserNameCount {
-		fmt.Fprintf(out, "network_user rows whose user_name is the name in the token: %d; this command leaves that column\n", result.UserNameCount)
+	if 0 < total.Changed || 0 < result.UserNames.Changed {
+		fmt.Fprintf(out, "changed by somebody else meanwhile: %d tokens, %d names; run again\n", total.Changed, result.UserNames.Changed)
 	}
 }
