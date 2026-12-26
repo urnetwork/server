@@ -76,6 +76,35 @@ type ServerProxyConfigWg struct {
 	PrivateKey string `yaml:"private_key"`
 }
 
+// BlockServicePorts gives the ports, service -> port, of a (host, block) that
+// proxy clients already have. Hosts says where new proxies go, so a host that
+// takes no more of them is not in it, though it still runs, or another host
+// serves its clients under its name (ProxyAliasHosts). A block has the same
+// ports on every host, so for a (host, block) that is not listed they are those
+// of the listed hosts with the block. A service whose port differs between
+// those hosts is left out, since nothing says which one is right. Empty when no
+// listed host has the block. It does not say that the host runs: its own word
+// does (AnnounceProxyWgSecretCapability, AnnounceProxyOpenVpnCapability).
+func (self *ServerProxyConfig) BlockServicePorts(proxyHost string, block string) map[string]int {
+	if servicePorts, ok := self.Hosts[proxyHost][block]; ok {
+		return servicePorts
+	}
+	blockServicePorts := map[string]int{}
+	differing := map[string]bool{}
+	for _, hostBlocks := range self.Hosts {
+		for service, port := range hostBlocks[block] {
+			if blockPort, ok := blockServicePorts[service]; ok && blockPort != port {
+				differing[service] = true
+			}
+			blockServicePorts[service] = port
+		}
+	}
+	for service := range differing {
+		delete(blockServicePorts, service)
+	}
+	return blockServicePorts
+}
+
 var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
 	proxyConfigBytes := server.Vault.RequireBytes("proxy.yml")
 	var proxyConfig ServerProxyConfig
