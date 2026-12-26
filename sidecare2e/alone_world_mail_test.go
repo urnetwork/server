@@ -16,14 +16,20 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +96,65 @@ func TestAloneWorldRootIsTheAppsRoot(t *testing.T) {
 	held, err := os.ReadFile(aloneRootDsPath)
 	if err != nil || string(held) != want {
 		t.Fatalf("%s holds %q, not %q (%v)", aloneRootDsPath, held, want, err)
+	}
+}
+
+// The certificate authority of the services outside. The computer's programs read it from a file; a page's own TLS has only the
+// authorities that it was built with, so the journeys' page takes this one from here.
+const aloneAuthorityPath = "testdata/alone/authority.pem"
+
+// The authority's key, no secret either: only the journeys' programs trust it.
+func aloneAuthorityKey(t testing.TB) *ecdsa.PrivateKey {
+	t.Helper()
+	seed := sha512.Sum384([]byte("the certificate authority of the sidecar's one-app journeys"))
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), seed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// A certificate of authority's, a PEM, for hosts.
+func newAloneCertificate(t testing.TB, authority []byte, hosts map[string]bool) tls.Certificate {
+	t.Helper()
+	block, _ := pem.Decode(authority)
+	if block == nil {
+		t.Fatalf("%s holds no certificate", aloneAuthorityPath)
+	}
+	root, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(4 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: slices.Sorted(maps.Keys(hosts))}
+	signed, err := x509.CreateCertificate(rand.Reader, leaf, root, &key.PublicKey, aloneAuthorityKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{signed, block.Bytes}, PrivateKey: key}
+}
+
+// authority.pem is this authority's, and a client that trusts it takes a certificate of its.
+func TestAloneWorldAuthorityIsThePages(t *testing.T) {
+	held, err := os.ReadFile(aloneAuthorityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(held) {
+		t.Fatalf("%s holds no certificate", aloneAuthorityPath)
+	}
+	leaf, err := x509.ParseCertificate(newAloneCertificate(t, held, map[string]bool{aloneListHost: true}).Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: aloneListHost, Roots: roots}); err != nil {
+		t.Fatalf("%s doesn't hold the authority that signs: %v", aloneAuthorityPath, err)
 	}
 }
 
@@ -200,11 +265,11 @@ func (self *aloneInternet) listen(caPath string) error {
 	for _, host := range append([]string{computetest.FakeCalendarCaldavHost}, aloneDnsHosts...) {
 		hosts[host] = true
 	}
-	certificate, ownPath := newS5PlatformCertificate(self.t, self.t.TempDir(), hosts)
-	own, err := os.ReadFile(ownPath)
+	own, err := os.ReadFile(aloneAuthorityPath)
 	if err != nil {
 		return err
 	}
+	certificate := newAloneCertificate(self.t, own, hosts)
 	roots, err := os.OpenFile(caPath, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		return err
