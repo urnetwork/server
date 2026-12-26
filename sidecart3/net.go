@@ -46,6 +46,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/localstack"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/bridgetest"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -89,6 +92,9 @@ type Settings struct {
 	// The AclExchangeTier each Net names (acl_exchange_tier.go): FS-21's sidecars on an exchange of its own under
 	// server's contract gate. nil: its defaults.
 	AclExchangeTier *AclExchangeTierSettings
+	// Whether a row's BridgeNet on the Net runs on server's controller and tables (setBridgePlatform), as FS-38's and
+	// FS-56's need. false: on T2's fake platform, which a T3 Net refuses.
+	BridgePlatform bool
 	// The evs tier each Net names (evs_tier.go). nil: its defaults.
 	EvsTier *EvsTierSettings
 	// The tier each Net's sidecars run on (sidecar_tier.go): server's api and exchange, a T3World bound to the Net.
@@ -183,7 +189,15 @@ func NetSettings(t testing.TB, settings *Settings) *sidecartest.NetSettings {
 	netSettings.Postgres = PostgresReader()
 	clockWitness := sync.OnceFunc(func() { t.Logf("%s %s", fault.GateStoreClockWitness, t.Name()) })
 	netSettings.Engines = func(ctx context.Context, net *sidecartest.Net) (*sidecar.ServiceHost, func(), error) {
-		return newHost(ctx, t, net, settings, clockWitness)
+		host, closeHost, err := newHost(ctx, t, net, settings, clockWitness)
+		if err != nil || !settings.BridgePlatform {
+			return host, closeHost, err
+		}
+		removeBridge := setBridgePlatform(ctx, t, net)
+		return host, func() {
+			removeBridge()
+			closeHost()
+		}, nil
 	}
 	netSettings.Platform = func(ctx context.Context, net *sidecartest.Net) (sidecartest.NetPlatform, error) {
 		return newExchangePlatform(ctx, t, settings.Exchange)
@@ -197,6 +211,23 @@ func NetSettings(t testing.TB, settings *Settings) *sidecartest.NetSettings {
 	netSettings.ConfigLogSettings = ConfigLogSuiteSettings()
 	netSettingsStoreClocks.Store(&netSettings, settings.StoreClock != nil)
 	return &netSettings
+}
+
+// A bridge row's clients on server's controller and tables (package bridgetest), as controller's own bridge tests run
+// them, in place of T2's fake platform, which a T3 Net refuses. Only a BridgeNet on net asks it anything.
+func setBridgePlatform(ctx context.Context, t testing.TB, net *sidecartest.Net) (remove func()) {
+	notifications := model.NewContractOriginNotifications(ctx, model.DefaultContractOriginNotificationSettings())
+	bridgeSettings := sidecartest.DefaultBridgeNetSettings()
+	bridgeSettings.Platform = bridgetest.NewSharePlatform(t, model.WithContractOriginNotifications(ctx, notifications), &bridgetest.Controller{
+		ConnectControlFrames: controller.ConnectControlFrames,
+		NewAclContractGate:   controller.NewAclContractGate,
+		SetAclContractGate:   controller.SetAclContractGate,
+	})
+	sidecartest.SetNetBridgeSettings(net, bridgeSettings)
+	return func() {
+		sidecartest.SetNetBridgeSettings(net, nil)
+		notifications.Close()
+	}
 }
 
 // A Net on T3, which the caller closes. Building one needs the private test stores up: run it inside

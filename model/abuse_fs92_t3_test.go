@@ -64,6 +64,11 @@ type apiHoldApi struct {
 	networkIds map[server.Id]server.Id
 }
 
+// The one creation time of every network these apis make. The held network's run and its twin's are seconds apart, and a
+// new network's status names the time its internet mail starts, which follows from its creation: made at one time, the
+// two differ by the hold alone.
+var apiHoldNetworkCreateTime = sync.OnceValue(server.NowUtc)
+
 func newApiHoldApi(net *sidecartest.Net) *apiHoldApi {
 	return &apiHoldApi{net: net, networkIds: map[server.Id]server.Id{}}
 }
@@ -87,6 +92,9 @@ func (self *apiHoldApi) EnsureNetwork(ctx context.Context, networkId server.Id) 
 	}
 	adminUserId = server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, "hold"+strings.ReplaceAll(networkId.String()[24:], "-", ""), adminUserId)
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, apiHoldNetworkCreateTime()))
+	})
 	self.networkIds[networkId] = adminUserId
 	return adminUserId
 }
@@ -340,7 +348,8 @@ func TestFs92SealedHoldAnswersEqualANoHoldTwinOnT3(t *testing.T) {
 		}
 		statusRead, casesRead := false, false
 		for _, line := range twins.HeldAnswers.Lines() {
-			statusRead = statusRead || strings.HasPrefix(line, "api GET /abuse/status: 200")
+			// a new network waits for internet mail, so the status holds the time a hold must not change
+			statusRead = statusRead || strings.HasPrefix(line, "api GET /abuse/status: 200") && strings.Contains(line, `"internet_mail_time_ms":`)
 			casesRead = casesRead || strings.HasPrefix(line, "api GET /abuse/cases: 200")
 		}
 		if !statusRead || !casesRead {
@@ -350,8 +359,8 @@ func TestFs92SealedHoldAnswersEqualANoHoldTwinOnT3(t *testing.T) {
 }
 
 // fault.Fs92TierAnswers on T3: the network's row as enrollment leaves it, then api's GET /abuse/status and GET
-// /abuse/cases under the network's own bearer, each answer's status and body kept. A sealed hold's barred case and
-// its row must show in neither.
+// /abuse/cases under the network's own bearer, each answer's status, body, length and headers kept. A sealed hold's
+// barred case and its row must show in none.
 func apiAbuseAnswers(ctx context.Context, net *sidecartest.Net, networkId sidecar.Id, answers *fault.HoldAnswers) error {
 	value, ok := apiHoldApis.Load(net)
 	if !ok {
@@ -376,7 +385,10 @@ func apiAbuseAnswers(ctx context.Context, net *sidecartest.Net, networkId sideca
 		if !json.Valid(recorder.Body.Bytes()) {
 			return fmt.Errorf("api's %s answered a body that is not JSON", path)
 		}
-		answers.Add(fmt.Sprintf("api GET %s: %d %s", path, recorder.Code, strings.TrimSpace(recorder.Body.String())))
+		answers.Add(fmt.Sprintf(
+			"api GET %s: %d %s, %d bytes, headers %v",
+			path, recorder.Code, strings.TrimSpace(recorder.Body.String()), recorder.Body.Len(), recorder.Header(),
+		))
 	}
 	return nil
 }

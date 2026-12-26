@@ -23,8 +23,8 @@ package taskworker
 // that does not link a job's group schedules nothing for it, and a run of it queued elsewhere fails and waits. Every
 // job's name is bound in the registry either way, so a queued run never finds no function.
 //
-// What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
-// settings, compute_storage's
+// Web search's three runs are installed beside them (compute_search_jobs.go), with its row of compute_op_recover. What
+// the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the settings, compute_storage's
 // sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log.
 
 import (
@@ -117,10 +117,12 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	installComputeTeeRecoveryRun(deps, runtime.linked)
 	installComputeEnclaveMeterRun(ctx, lifetime, runtime.linked)
 	installComputeProviderPricesRun(ctx, lifetime, runtime.linked)
+	installComputeSearchRuns(ctx, lifetime, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
-	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
-	// (BAL-M12-11, BAL-M12-12)
+	// compute_auto_renew's Stripe and payer check, compute_refund_send's refunds, and the billing notices
+	// compute_auto_renew and compute_suspend owe (BAL-M12-11, BAL-M12-12)
 	controller.InstallComputeAutoRenew()
+	controller.InstallComputeRefunds()
 	controller.InstallComputeNotices()
 	controller.InstallComputeEnclaveWallet()
 	lifetime.Go(func() {

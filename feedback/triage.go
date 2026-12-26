@@ -27,6 +27,11 @@ const TriageAuthorizationPrefix = "Triage "
 
 // An absent or malformed digest closes triage without changing customer authentication.
 func (self *FeedbackService) triageRoute(serve http.HandlerFunc) http.HandlerFunc {
+	return self.triageRouteWithin(self.settings.RequestTimeout, serve)
+}
+
+// triageRoute with a bound of its own.
+func (self *FeedbackService) triageRouteWithin(timeout time.Duration, serve http.HandlerFunc) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		if !self.enter() {
@@ -42,7 +47,7 @@ func (self *FeedbackService) triageRoute(serve http.HandlerFunc) http.HandlerFun
 			feedbackWriteError(writer, http.StatusUnauthorized, "unauthorized", nil)
 			return
 		}
-		ctx, cancel := context.WithTimeout(request.Context(), self.settings.RequestTimeout)
+		ctx, cancel := context.WithTimeout(request.Context(), timeout)
 		defer cancel()
 		serve(writer, request.WithContext(ctx))
 	}

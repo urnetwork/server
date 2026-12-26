@@ -120,16 +120,18 @@ func TestRunDbScrubSignInTokens(t *testing.T) {
 			"  network_user google: 1 to rewrite, 0 hold only the subject and email already, 0 under a legal hold, 0 unreadable",
 			"tokens to rewrite: 2",
 			"left as they are, not readable as a token of their provider: 1",
-			"network_user rows whose user_name is the name in the token: 1; this command leaves that column",
+			"names to empty in network_user.user_name, the same as in the account's token: 1",
 			"to rewrite them: bringyourctl db scrub-sign-in-tokens --batch-pause=0s --apply",
 		)
 		requireLines(run(true),
 			"tokens rewritten: 2",
-			"[audit]db scrub-sign-in-tokens rewritten=2 held=0 unreadable=1 changed=0",
+			"names emptied in network_user.user_name, the same as in the account's token: 1",
+			"[audit]db scrub-sign-in-tokens rewritten=2 names_emptied=1 held=0 unreadable=1 changed=0",
 		)
 		requireLines(run(false),
 			"  network_user google: 0 to rewrite, 1 hold only the subject and email already, 0 under a legal hold, 0 unreadable",
 			"tokens to rewrite: 0",
+			"names to empty in network_user.user_name, the same as in the account's token: 0",
 		)
 	})
 }

@@ -34,8 +34,10 @@ var agentKeySpecOwnAnswerRoutes = map[string]bool{
 	"POST /sn/wallet/network-consent/history":   true,
 	"POST /sn/wallet/hotkey-consent/history":    true,
 	"POST /sn/wallet/hotkey-delegation/history": true,
-	// signs in the person whose address it is, whatever bearer came along
-	"POST /auth/sso-discover": true,
+	// reads a bearer only to link an identity, and answers a key own_sign_in
+	"POST /auth/sso-sign-in": true,
+	// reads the repair in its body alone, and answers any other word expired
+	"POST /auth/team-repair": true,
 	// a Team's SCIM bearer is a credential of its own kind, and any other is answered 401
 	"GET /scim/v2/([^/]+)/ServiceProviderConfig": true,
 	"GET /scim/v2/([^/]+)/ResourceTypes":         true,

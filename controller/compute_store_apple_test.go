@@ -445,7 +445,7 @@ func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {
 			tb.Fatal("the report bound nothing")
 		}
 		result, err = apple.VerifyTransaction(store.ctx, claims, other)
-		if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork {
+		if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork || !result.Held {
 			tb.Fatalf("another network's report: %+v %v", result, err)
 		}
 		// its renewal follows the binding through the chain
@@ -456,6 +456,40 @@ func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {
 		month := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
 		if !testComputeCreditedIs(store.credited(reporter), 2*month) || store.credited(other) != 0 {
 			tb.Fatalf("credited %v to the reporter, %v to the other", store.credited(reporter), store.credited(other))
+		}
+	})
+}
+
+// Another network's app that still has the transaction learns whether the server holds it for the network it names: not
+// before a notification or that network's own report credited it, so the app leaves it open in the store and reports it
+// again, and from then on. Its reports credit neither network.
+func TestAppleAnotherNetworksReportSaysWhetherItIsHeld(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		apple, _ := newTestComputeAppleStore(store)
+		payer, other := store.network(), store.network()
+		claims := (&testAppleTransaction{transactionId: "6500000000000001", productId: testComputeMini, networkId: &payer, purchase: server.NowUtc()}).claims()
+		for range 2 {
+			result, err := apple.VerifyTransaction(store.ctx, claims, other)
+			if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork || result.Held {
+				tb.Fatalf("before the notification: %+v %v", result, err)
+			}
+			if store.credited(payer) != 0 || store.credited(other) != 0 {
+				tb.Fatal("another network's report credited")
+			}
+		}
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims)); err != nil || !processed {
+			tb.Fatalf("the notification: %t %v", processed, err)
+		}
+		result, err := apple.VerifyTransaction(store.ctx, claims, other)
+		if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork || !result.Held {
+			tb.Fatalf("after the notification: %+v %v", result, err)
+		}
+		if result, err := apple.VerifyTransaction(store.ctx, claims, payer); err != nil || result.Status != VerifyPurchaseStatusAlreadyCredited || result.Held {
+			tb.Fatalf("the network's own report: %+v %v", result, err)
+		}
+		if store.credited(other) != 0 {
+			tb.Fatal("another network's report credited its own")
 		}
 	})
 }

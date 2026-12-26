@@ -187,8 +187,15 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 			return nil, err
 		}
 	}
-	if networkId == nil || *networkId != sessionNetworkId {
-		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+	if networkId == nil {
+		return verifyWrongNetworkResult(false), nil
+	}
+	if *networkId != sessionNetworkId {
+		held, err := model.TeamStoreTransactionHeld(ctx, model.SubscriptionMarketApple, transaction.transactionId, *networkId)
+		if err != nil {
+			return nil, err
+		}
+		return verifyWrongNetworkResult(held), nil
 	}
 	if transaction.refusedSandbox(*networkId) {
 		return appleSandboxPurchaseRefusal(), nil
@@ -323,49 +330,53 @@ func teamPlayPaidPeriod(sub *computePlaySubscription, product sidecar.TeamStoreP
 
 // Credits a subscription's current period, then acknowledges the purchase, without which Play
 // refunds it after three days. reporter is the reporting network, nil for a notice.
-func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken string, reporter *server.Id) (status string, returnErr error) {
+func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken string, reporter *server.Id) (status string, held bool, returnErr error) {
 	sub, err := store.subscription(ctx, purchaseToken)
 	if computePlayGone(err) {
-		return VerifyPurchaseStatusInvalid, nil
+		return VerifyPurchaseStatusInvalid, false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(sub.LineItems) == 0 || sub.LineItems[0] == nil {
-		return VerifyPurchaseStatusInvalid, nil
+		return VerifyPurchaseStatusInvalid, false, nil
 	}
 	product, ok := sidecar.TeamStoreProductOf(sub.LineItems[0].ProductId)
 	if !ok || sub.TestPurchase != nil && !teamStoreSettingsFunc().TestCredit {
-		return VerifyPurchaseStatusInvalid, nil
+		return VerifyPurchaseStatusInvalid, false, nil
 	}
 	switch sub.SubscriptionState {
 	case computePlayStateActive, computePlayStateCancelled:
 		// a cancelled subscription keeps the period it paid for
 	case computePlayStatePending, computePlayStateGrace:
-		return VerifyPurchaseStatusPending, nil
+		return VerifyPurchaseStatusPending, false, nil
 	default:
-		return VerifyPurchaseStatusInvalid, nil
+		return VerifyPurchaseStatusInvalid, false, nil
 	}
 	orderId := computePlayPeriodOrderId(sub)
 	if orderId == "" {
-		return VerifyPurchaseStatusPending, nil
+		return VerifyPurchaseStatusPending, false, nil
 	}
 	networkId, err := store.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
 	if errors.Is(err, errComputePlayNoNetwork) {
-		return VerifyPurchaseStatusInvalid, nil
+		return VerifyPurchaseStatusInvalid, false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if networkId == nil {
-		return "", errors.New("team play: a subscription no account id or binding names")
+		return "", false, errors.New("team play: a subscription no account id or binding names")
 	}
 	if reporter != nil && *networkId != *reporter {
-		return VerifyPurchaseStatusWrongNetwork, nil
+		held, err = model.TeamStoreTransactionHeld(ctx, model.SubscriptionMarketGoogle, orderId, *networkId)
+		if err != nil {
+			return "", false, err
+		}
+		return VerifyPurchaseStatusWrongNetwork, held, nil
 	}
 	start, end, err := teamPlayPaidPeriod(sub, product)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	status, _, err = teamStoreCreditStatus(ctx, &model.TeamStorePeriod{
 		NetworkId:               *networkId,
@@ -383,22 +394,22 @@ func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken 
 		ReplacesSubscriptionRef: teamPlaySubscriptionRef(sub.LinkedPurchaseToken),
 	})
 	if err != nil {
-		return status, err
+		return status, false, err
 	}
 	if status == VerifyPurchaseStatusInvalid {
 		// the network is gone: Play gives the money back
 		if err := store.refund(ctx, orderId); err != nil {
-			return "", err
+			return "", false, err
 		}
-		return status, nil
+		return status, false, nil
 	}
 	if sub.TestPurchase == nil {
 		setBilledRegion(ctx, *networkId, start, sub.RegionCode)
 	}
 	if err := store.acknowledge(ctx, product.ProductId, purchaseToken, sub); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return status, nil
+	return status, false, nil
 }
 
 // The app's report of a Team purchase, from clientSession's network.
@@ -407,9 +418,12 @@ func teamPlayVerifyPurchase(args *VerifyPlayPurchaseArgs, clientSession *session
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	reporter := clientSession.ByJwt.NetworkId
-	status, err := teamPlayPeriod(clientSession.Ctx, computePlayStoreProcess(), args.PurchaseToken, &reporter)
+	status, held, err := teamPlayPeriod(clientSession.Ctx, computePlayStoreProcess(), args.PurchaseToken, &reporter)
 	if err != nil && !errors.Is(err, model.ErrTeamStoreNotTeam) {
 		return nil, err
+	}
+	if status == VerifyPurchaseStatusWrongNetwork {
+		return verifyWrongNetworkResult(held), nil
 	}
 	return verifyStatusResult(status), nil
 }
@@ -427,7 +441,7 @@ func teamPlayRtdn(ctx context.Context, message *PlayRtdnMessage) (handled bool, 
 	notification := message.SubscriptionNotification
 	switch notification.NotificationType {
 	case computePlaySubscriptionPurchased, computePlaySubscriptionRenewed, computePlaySubscriptionRecovered, computePlaySubscriptionRestarted:
-		_, err := teamPlayPeriod(ctx, store, notification.PurchaseToken, nil)
+		_, _, err := teamPlayPeriod(ctx, store, notification.PurchaseToken, nil)
 		return true, err
 	}
 	sub, err := store.subscription(ctx, notification.PurchaseToken)

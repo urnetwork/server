@@ -152,8 +152,10 @@ Usage:
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
     bringyourctl payins status
+    bringyourctl payins events (shadow | live) [--limit=<n>]
     bringyourctl payins approve-config
     bringyourctl payins release --week=<week> --coin=<coin>
+    bringyourctl payins (pause | resume)
     bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
     bringyourctl payins settle-swap --transfer=<transfer> --btc-tx=<txid> --btc-amount=<amount>
 		bringyourctl wallets sync-circle
@@ -469,7 +471,7 @@ Options:
                    major or full, mildest first.
 
     --private-stdin  Read the bounded private expiry request from stdin.
-    --apply          Apply the scoped expiry request; omission is a read-only preview. With reengagement suppress, write the suppression of the dry run whose digest is --expect. With db scrub-network-create-secrets, rewrite the audit rows of the dry run whose digest is --expect. With db scrub-sign-in-tokens, rewrite the tokens; omission only counts them. With db contract-legacy-settle, settle the plan of the dry run whose token is --expect.
+    --apply          Apply the scoped expiry request; omission is a read-only preview. With reengagement suppress, write the suppression of the dry run whose digest is --expect. With db scrub-network-create-secrets, rewrite the audit rows of the dry run whose digest is --expect. With db scrub-sign-in-tokens, rewrite the tokens and empty the names that came from them; omission only counts both. With db contract-legacy-settle, settle the plan of the dry run whose token is --expect.
     --contract_id=<contract_id> The contract to close
     --target_id=<target_id>     The contract_close.party (either "destination" or "source")
     --used_transfer_byte_count=<used_transfer_byte_count>   Bytes used
@@ -504,7 +506,7 @@ Options:
     --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended; for a Google Play purchase, at most the end of its open window.
     --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed. With network reindex-names, index only the networks after this network id: a stopped or --max_networks --commit prints the last one it committed.
     --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed. With network reindex-names, the newest network id in scope; the dry run defaults to the newest network created 10 minutes or longer ago and prints it, and --commit needs the one the dry run printed.
-    --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default). With db scrub-sign-in-tokens, the user ids each transaction reads and rewrites, at most 5000 (default 500). With network reindex-names --commit, the networks each transaction indexes, at most 200 (default 10).
+    --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default). With db scrub-sign-in-tokens, the accounts each transaction reads and rewrites, at most 5000 (default 500). With network reindex-names --commit, the networks each transaction indexes, at most 200 (default 10).
     --batch-pause=<duration>  With db scrub-network-create-secrets, the wait after each batch (Go duration; default 2s). With db scrub-sign-in-tokens, the wait after each batch (default 500ms). With network reindex-names --commit, the wait after each batch (default 2s).
     --min-close-age=<duration>  With db contract-legacy-settle, settle only contracts that closed at least this long ago (Go duration; default 48h). With db contract-legacy-export, never drop a contract that closed less than this long ago (default 192h, at least 168h).
     --from-week=<date>  With db contract-legacy-export, the first archive week whose contracts are captured (a Monday, YYYY-MM-DD). Every contract of the legacy minted before it is kept. A run in progress carries its own.

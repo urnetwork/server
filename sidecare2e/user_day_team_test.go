@@ -50,6 +50,7 @@ func TestE2eUserDay2(t *testing.T) {
 		settings.Name = "acme-week"
 		settings.OwnerDeviceCount = 2
 		settings.OwnerDeviceSettings = world.configureStripeBuyer
+		settings.MemberDeviceSettings = turnOnUserTeamDirectory
 		settings.Tags = []string{"ci"}
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, settings)
@@ -269,7 +270,7 @@ func addUserDayTeamMember(ctx context.Context, t testing.TB, world *computeLedge
 	return member, userTeamIdpAdmitDevice(t, ctx, team, member, invite)
 }
 
-// The first unlinked attempt is refused. The invited identity uses the same
+// The first unlinked attempt signs nobody in. The invited identity uses the same
 // person's durable subject to obtain a real Team SSO credential.
 func joinUserDayTeamIdp(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam,
 	ana *sidecart3.T3Device) (*WorldTeamMember, *sidecart3.T3Device) {
@@ -280,11 +281,11 @@ func joinUserDayTeamIdp(ctx context.Context, t testing.TB, world *computeLedgerS
 	}
 	idp := newUserTeamIdp(t, world.World)
 	idp.connectProvider(ctx, t, team)
-	if err := idp.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: dee.Name, Subject: "acme-dee", Email: dee.Email}); err != nil {
+	if err := idp.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: dee.Name, Subject: "acme-dee", Email: "dee@" + userTeamIdpStaffDomain}); err != nil {
 		t.Fatal(err)
 	}
 	first := idp.signIn(t, ctx, dee.Name, "")
-	if first.ByJwt != "" || first.Error == nil || first.Error.Message != model.ErrNetworkSsoLinkRequired.Error() ||
+	if first.ByJwt != "" || first.Error != nil || !first.LinkRequired ||
 		model.GetNetworkMemberOfUser(ctx, team.NetworkId, dee.UserId) != nil {
 		t.Fatal("Dee's unlinked provider identity received Team membership before approval")
 	}
@@ -905,7 +906,7 @@ func openUserDayTeamShare(ctx context.Context, t testing.TB, world *World, team 
 	if err != nil || invite == nil {
 		t.Fatalf("invite Globex to Acme's demo share: %v", err)
 	}
-	accepted, err := y.owner.filer.AcceptInvite(ctx, origin, invite.Code)
+	accepted, err := itBridgeAcceptInvite(ctx, x, y, origin, invite, len(request.Targets))
 	if err != nil || accepted == nil || accepted.ShareId != invite.ShareId || accepted.SharingNetworkId != sidecar.Id(team.NetworkId) ||
 		accepted.Status != sidecar.BridgeShareAcceptStatusActive || len(accepted.Aliases) != 1 {
 		t.Fatalf("Globex did not accept the one-port Acme share: %v", err)
