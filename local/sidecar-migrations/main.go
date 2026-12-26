@@ -1,17 +1,19 @@
 // The sidecar migration groups' tools (§19.7, D-OPS-6), run from a server
 // checkout:
 //
-//	go run ./local/sidecar-migrations promote MG1
+//	go run ./local/sidecar-migrations list
+//	go run ./local/sidecar-migrations promote MG0
+//	go run ./local/sidecar-migrations promote all
 //	go run ./local/sidecar-migrations check-tables
 //
-// promote is the one edit a Gn-out makes to register its group: it moves the
-// group's entries, its marker last, from db_migrations_sidecar_pending.go into
-// db_migrations.go's slice, ahead of the pending tail, and removes the group's
-// functions from the pending file. It refuses a group while an earlier one is
+// promote is the one edit a Gn-out makes to register its group. It moves the
+// group's functions, as they stand, from the pending files into
+// db_migrations_sidecar_registered.go, and its call into db_migrations.go's
+// slice, ahead of the pending tail. It refuses a group while an earlier one is
 // still pending, and prints the versions the group now holds, which never change
-// again. It edits text and compiles nothing: build both legs and run the tests
-// after it, and move the group's release-test names (db_migrations_sidecar_
-// release_test.go) with it.
+// again and which a test holds from then on. It edits text and compiles nothing:
+// build both legs and run the tests after it. list prints the pending groups in
+// their order.
 //
 // check-tables compares the tables the groups create, pending or registered,
 // with xops's sidecar-tables.conf, the one list behind D-OPS-18's dumps, and
@@ -24,11 +26,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Where check-tables reads the sibling checkouts, relative to the server
@@ -46,7 +50,8 @@ func main() {
 // 64 usage.
 func run(args []string, out io.Writer, errOut io.Writer) int {
 	usage := func() int {
-		fmt.Fprintf(errOut, "usage: sidecar-migrations promote [-server <dir>] MG<n>\n")
+		fmt.Fprintf(errOut, "usage: sidecar-migrations list [-server <dir>]\n")
+		fmt.Fprintf(errOut, "       sidecar-migrations promote [-server <dir>] <group>|all\n")
 		fmt.Fprintf(errOut, "       sidecar-migrations check-tables [-server <dir>] [-tables <conf>] [-metadata <yml>]\n")
 		return 64
 	}
@@ -54,6 +59,18 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		return usage()
 	}
 	switch args[0] {
+	case "list":
+		flags := flag.NewFlagSet("list", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		serverDirectory := flags.String("server", ".", "the server checkout")
+		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+			return usage()
+		}
+		if err := list(*serverDirectory, out); err != nil {
+			fmt.Fprintf(errOut, "list could not read the groups: %s\n", err)
+			return 1
+		}
+		return 0
 	case "promote":
 		flags := flag.NewFlagSet("promote", flag.ContinueOnError)
 		flags.SetOutput(errOut)
@@ -61,13 +78,19 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 1 {
 			return usage()
 		}
-		result, err := promote(*serverDirectory, flags.Arg(0))
-		if err != nil {
-			fmt.Fprintf(errOut, "promote refused: %s\n", err)
+		results, err := promote(*serverDirectory, flags.Arg(0))
+		if broken := (*promoteWriteError)(nil); errors.As(err, &broken) && 0 < len(broken.written) {
+			fmt.Fprintf(errOut, "promote stopped midway: %s\nIt wrote these files and no other, so put them back before the next promote: %s\n", err, strings.Join(broken.written, ", "))
 			return 1
 		}
-		fmt.Fprintf(out, "%s is registered at versions %d-%d. Build both legs, run the tests, and move its names out of db_migrations_sidecar_release_test.go.\n",
-			result.groupName, result.firstVersion, result.lastVersion)
+		if err != nil {
+			fmt.Fprintf(errOut, "promote refused, and wrote nothing: %s\n", err)
+			return 1
+		}
+		for _, result := range results {
+			fmt.Fprintf(out, "%s is registered at versions %d-%d\n", result.groupName, result.firstVersion, result.lastVersion)
+		}
+		fmt.Fprintf(out, "Now build both legs and run the migration tests (local/sidecar-migrations/README.md).\n")
 		return 0
 	case "check-tables":
 		flags := flag.NewFlagSet("check-tables", flag.ContinueOnError)
@@ -103,4 +126,27 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		return 0
 	}
 	return usage()
+}
+
+// Prints the pending groups in the order they register, with the versions each
+// takes when every one before it is promoted.
+func list(serverDirectory string, out io.Writer) error {
+	files, err := readServerFiles(serverDirectory)
+	if err != nil {
+		return err
+	}
+	groups, err := files.pendingGroups()
+	if err != nil {
+		return err
+	}
+	version, err := files.releaseCount()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "The release registers %d migrations. %d groups are pending:\n", version, len(groups))
+	for _, group := range groups {
+		fmt.Fprintf(out, "%-26s %d-%d\n", group.name, version+1, version+group.entries.count)
+		version += group.entries.count
+	}
+	return nil
 }

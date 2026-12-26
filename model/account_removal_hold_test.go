@@ -161,10 +161,21 @@ func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
 		network := newTestConvertNetwork(t, ctx, "held-denial")
 		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
 		id := network.networkId
-		freeUser, _, freeMember := testLeaveJoin(t, ctx, id, "held-free", NetworkMemberRoleMember)
-		heldUser, _, heldMember := testLeaveJoin(t, ctx, id, "held-held", NetworkMemberRoleMember)
-		newKeysUser, _, newKeysMember := testLeaveJoin(t, ctx, id, "held-new-keys", NetworkMemberRoleMember)
-		loggedUser, _, loggedMember := testLeaveJoin(t, ctx, id, "held-logged", NetworkMemberRoleMember)
+		// as every way into a team does it: the log's event says since when they are a member, and the hold asks it
+		join := func(label string) (userId server.Id, memberId server.Id) {
+			userId, _, memberId = testLeaveJoin(t, ctx, id, label, NetworkMemberRoleMember)
+			server.Tx(ctx, func(tx server.PgTx) {
+				AddAdminEventInTx(ctx, tx, &AdminEvent{
+					NetworkId: id, ActorKind: AdminEventActorUser, ActorId: &userId, Action: AdminEventActionMemberAdd,
+					TargetKind: AdminEventTargetMember, TargetId: &memberId, Result: AdminEventResultOk,
+				})
+			})
+			return
+		}
+		freeUser, freeMember := join("held-free")
+		heldUser, heldMember := join("held-held")
+		newKeysUser, newKeysMember := join("held-new-keys")
+		loggedUser, loggedMember := join("held-logged")
 		// after they all joined, however long that took: the hold keeps what is of members of its time
 		placed := server.NowUtc().Add(time.Second).Truncate(time.Millisecond)
 		addKey := func(userId server.Id, createTime time.Time) server.Id {
@@ -222,7 +233,7 @@ func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
 		if complete, err := RunAbuseHoldCopy(ctx, id, caseId, placed, time.Now().Add(time.Minute), DefaultAbuseHoldCopySettings()); !complete || err != nil {
 			t.Fatalf("placement did not complete: %v", err)
 		}
-		lateUser, _, lateMember := testLeaveJoin(t, ctx, id, "held-late", NetworkMemberRoleMember)
+		lateUser, lateMember := join("held-late")
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `
 				UPDATE network_admin_event SET event_time = $3 WHERE network_id = $1 AND action = $4 AND target_id = $2

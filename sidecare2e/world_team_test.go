@@ -38,6 +38,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -220,6 +221,10 @@ type WorldTeam struct {
 	tagged []*sidecart3.T3Device
 	// the team directory (fileDirectory)
 	directoryId sidecar.Id
+
+	// taken around each inviting device's list of joins (admitInvited)
+	joinLock sync.Mutex
+	joins    map[sidecar.Id][]*sidecar.SidecarMemberJoin
 }
 
 // The team's members, its first Owner first, removed ones included, in join order.
@@ -488,6 +493,13 @@ func (self *WorldTeam) Invite(ctx context.Context, inviter *WorldTeamMember, dev
 	if err != nil {
 		return nil, err
 	}
+	if result.ExpireTime == nil {
+		return nil, errors.New("POST /network/member-invite answered no end")
+	}
+	// the inviting device keeps what it checks the invitee's first device with
+	if err := device.Sidecar().KeepMemberInvite(link, email, role, *result.ExpireTime); err != nil {
+		return nil, fmt.Errorf("%s keeps the invite: %w", device.Name, err)
+	}
 	return &WorldTeamInvite{
 		Email:    email,
 		Role:     role,
@@ -612,7 +624,7 @@ func (self *WorldTeam) EnrollMemberDevices(ctx context.Context, member *WorldTea
 }
 
 // Admits member's enrolled devices, then has each follow: the first, where invite is the member's, by the inviting
-// device with SIDECAR_CAPABILITY_INVITED once its join's MAC verifies under the invite's fragment (§7.5), else by the
+// device's own approval of its join (admitInvited, §7.5), else by the
 // first Owner's first device; the rest by that consented first device (§7.9's scoped row). A member who already has
 // a device admitted has each new one admitted by that device.
 func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, devices []*sidecart3.T3Device) error {
@@ -641,10 +653,9 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 			if err != nil {
 				return fmt.Errorf("%s's join: %w", first.Name, err)
 			}
-			if err := sidecar.VerifyMemberInviteJoin(invite.invite.Fragment(), join, mac); err != nil {
-				return fmt.Errorf("%s's join did not verify: %w", first.Name, err)
-			}
-			if err := self.admitBy(ctx, invite.Inviter, first, member.MemberId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED)); err != nil {
+			if err := self.admitInvited(ctx, invite.Inviter, first, &sidecar.SidecarMemberJoin{
+				SidecarId: join.SidecarId, MemberId: join.MemberId, InviteId: join.InviteId, Mac: mac,
+			}); err != nil {
 				return err
 			}
 		} else if err := self.admitBy(ctx, self.Owner.Devices()[0], first, member.MemberId, 0); err != nil {
@@ -673,6 +684,37 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	member.stateLock.Lock()
 	defer member.stateLock.Unlock()
 	member.devices = append(member.devices, pending...)
+	return nil
+}
+
+// inviter lets the first device of the person it invited in, as its app does (§7.5): it takes the join as api lists it,
+// beside every other join of its invites, verifies the MAC with what it kept of the invite, and its person approves the
+// item, which signs the SidecarAdmit with SIDECAR_CAPABILITY_INVITED. A first device is signed no other way.
+func (self *WorldTeam) admitInvited(ctx context.Context, inviter *sidecart3.T3Device, device *sidecart3.T3Device, join *sidecar.SidecarMemberJoin) error {
+	take := func() (*sidecar.SidecarMemberJoinResult, error) {
+		self.joinLock.Lock()
+		defer self.joinLock.Unlock()
+		if self.joins == nil {
+			self.joins = map[sidecar.Id][]*sidecar.SidecarMemberJoin{}
+		}
+		inviterId := inviter.Sidecar().Identity().SidecarId
+		self.joins[inviterId] = append(self.joins[inviterId], join)
+		results, err := inviter.Sidecar().TakeMemberJoins(ctx, self.joins[inviterId])
+		if err != nil {
+			return nil, err
+		}
+		return results[len(results)-1], nil
+	}
+	taken, err := take()
+	if err != nil {
+		return fmt.Errorf("%s takes %s's join: %w", inviter.Name, device.Name, err)
+	}
+	if taken.Err != nil {
+		return fmt.Errorf("%s's join did not verify on %s: %w", device.Name, inviter.Name, taken.Err)
+	}
+	if err := inviter.Sidecar().DecideApproval(ctx, *taken.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		return fmt.Errorf("%s's admission by %s: %w", device.Name, inviter.Name, err)
+	}
 	return nil
 }
 

@@ -45,7 +45,7 @@ func sidecarPendingGroups() []struct {
 // group marker reports the version it occupies immediately after its group.
 func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	pending := sidecarPendingMigrations()
-	head := len(migrations) - len(pending)
+	head := sidecarGroupsBase()
 	offset := 0
 	for _, group := range sidecarPendingGroups() {
 		if len(group.group) == 0 {
@@ -196,8 +196,9 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarMemberSuspensionMigrationVersion(); got != head+offset {
 		t.Fatalf("member suspension marker at %d, want %d", got, head+offset)
 	}
-	if offset != len(pending) {
-		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
+	// once a group is registered, the release's later migrations may follow it
+	if len(migrations) < head+offset || (sidecarRegisteredBase == 0 && offset != len(pending)) {
+		t.Fatalf("the groups hold %d migrations after version %d of %d and the pending tail %d", offset, head, len(migrations), len(pending))
 	}
 	for _, linked := range []func() bool{
 		SidecarMg0Linked, SidecarMg1Linked, SidecarMg2Linked, SidecarMg5Linked,
@@ -489,7 +490,7 @@ func requireRunningReleaseShapes(t testing.TB, ctx context.Context) {
 func TestSidecarMg0RunsBesideTheRunningRelease(t *testing.T) {
 	(&TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		running := MigrationCount() - len(sidecarPendingMigrations())
+		running := sidecarGroupsBase()
 		ApplyDbMigrationsUpTo(ctx, running)
 		requireRunningReleaseShapes(t, ctx)
 

@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/token"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -135,78 +134,54 @@ func readMetadataList(path string) (map[string]*metadataRow, error) {
 	return rows, nil
 }
 
-// The tables each group creates, by group name: the pending groups by the
-// function each CREATE TABLE sits in, the registered ones by the span from
-// promote's comment to the group's marker in db_migrations.go. A CREATE TABLE
-// reached through a constant declared elsewhere is not seen; the groups write
-// their SQL inline.
-func readCreatedTables(serverDirectory string) (map[string]string, error) {
-	created := map[string]string{}
-	add := func(table string, groupName string) error {
-		if other, ok := created[table]; ok && other != groupName {
-			return fmt.Errorf("%s is created by both %s and %s", table, other, groupName)
-		}
-		created[table] = groupName
-		return nil
-	}
+// The functions whose tables sidecar-tables.conf lists: those of MG0 to MG9 with
+// the number in group 1, and the follow-up that adds one to MG5's. The compute
+// ledger's, the feedback service's and the Services inquiries' tables stay in the
+// main dump, as the conf's header says of the ledger's.
+var listedFunctionPattern = regexp.MustCompile(`^sidecarMg([0-9])(?:[A-Z][A-Za-z0-9]*)?Migrations$`)
 
-	pendingPath := filepath.Join(serverDirectory, pendingFileName)
-	pendingData, err := os.ReadFile(pendingPath)
+const mailObservationFunctionName = "sidecarMailObservationMigrations"
+
+// The tables each listed group creates, by group name, pending or registered. A
+// CREATE TABLE reached through a constant declared elsewhere is not seen; the
+// groups write their SQL inline.
+func readCreatedTables(serverDirectory string) (map[string]string, error) {
+	files, err := readServerFiles(serverDirectory)
 	if err != nil {
 		return nil, err
 	}
-	pending, err := parseGoSource(pendingPath, pendingData)
-	if err != nil {
-		return nil, err
-	}
-	for name, function := range pending.functions() {
-		match := partFunctionPattern.FindStringSubmatch(name)
-		if match == nil {
-			match = groupFunctionPattern.FindStringSubmatch(name)
-		}
-		if match == nil {
-			continue
-		}
-		var walkErr error
-		ast.Inspect(function, func(node ast.Node) bool {
-			literal, ok := node.(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING || walkErr != nil {
-				return walkErr == nil
+	created := map[string]string{}
+	for _, source := range append(slices.Clone(files.pending), files.registered) {
+		for name, function := range source.functions() {
+			groupName := "MG5"
+			if match := listedFunctionPattern.FindStringSubmatch(name); match != nil {
+				groupName = "MG" + match[1]
+			} else if name != mailObservationFunctionName {
+				continue
 			}
-			value, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				walkErr = err
-				return false
-			}
-			for _, tableMatch := range createTablePattern.FindAllStringSubmatch(value, -1) {
-				if err := add(strings.ToLower(tableMatch[1]), "MG"+match[1]); err != nil {
+			var walkErr error
+			ast.Inspect(function, func(node ast.Node) bool {
+				literal, ok := node.(*ast.BasicLit)
+				if !ok || literal.Kind != token.STRING || walkErr != nil {
+					return walkErr == nil
+				}
+				value, err := strconv.Unquote(literal.Value)
+				if err != nil {
 					walkErr = err
 					return false
 				}
-			}
-			return true
-		})
-		if walkErr != nil {
-			return nil, walkErr
-		}
-	}
-
-	migrationsData, err := os.ReadFile(filepath.Join(serverDirectory, migrationsFileName))
-	if err != nil {
-		return nil, err
-	}
-	text := string(migrationsData)
-	registered := regexp.MustCompile(`// MG([0-9]) \(§19\.7\), registered by its Gn-out`)
-	for _, match := range registered.FindAllStringSubmatchIndex(text, -1) {
-		number := text[match[2]:match[3]]
-		marker := "newCodeMigration(sidecarMg" + number + "MigrationId"
-		end := strings.Index(text[match[1]:], marker)
-		if end < 0 {
-			return nil, fmt.Errorf("db_migrations.go registers MG%s without its marker", number)
-		}
-		for _, tableMatch := range createTablePattern.FindAllStringSubmatch(text[match[1]:match[1]+end], -1) {
-			if err := add(strings.ToLower(tableMatch[1]), "MG"+number); err != nil {
-				return nil, err
+				for _, tableMatch := range createTablePattern.FindAllStringSubmatch(value, -1) {
+					table := strings.ToLower(tableMatch[1])
+					if other, ok := created[table]; ok && other != groupName {
+						walkErr = fmt.Errorf("%s is created by both %s and %s", table, other, groupName)
+						return false
+					}
+					created[table] = groupName
+				}
+				return true
+			})
+			if walkErr != nil {
+				return nil, walkErr
 			}
 		}
 	}
