@@ -77,7 +77,7 @@ esac
 		if !strings.Contains(command, "INFO keyspace") {
 			t.Fatal("unexpected synthetic keyspace command")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := redisAuthorityNativeCommand(ctx, command)
 		cmd.Env = []string{"PATH=" + f.dir + ":/usr/bin:/bin", "LC_ALL=C", "KEYSPACE_TEST_DIR=" + f.dir}

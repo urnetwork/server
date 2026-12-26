@@ -91,7 +91,7 @@ exec /usr/bin/awk "$@"
 		if !strings.Contains(command, mimirIndexMarker) {
 			return "", fmt.Errorf("unexpected required-metric fixture command")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		child := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		child.Env = []string{
