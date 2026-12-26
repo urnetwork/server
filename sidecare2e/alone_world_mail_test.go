@@ -115,6 +115,15 @@ type aloneLetter struct {
 	List string `json:"list"`
 	// tries once, and doesn't come back later
 	Once bool `json:"once"`
+	// from an address that the shop's domain names nowhere, and changed after it was signed (worldSenderDmarcFail)
+	Forged bool `json:"forged"`
+}
+
+func (self *aloneLetter) kind() worldSenderKind {
+	if self.Forged {
+		return worldSenderDmarcFail
+	}
+	return worldSenderAligned
 }
 
 type aloneInternet struct {
@@ -384,7 +393,11 @@ func (self *aloneInternet) message(letter *aloneLetter) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]byte(signature), message...), nil
+	signed := append([]byte(signature), message...)
+	if shop.changesBody(letter.kind()) {
+		signed = append(signed, []byte(shop.settings.ChangedBodyLine+"\r\n")...)
+	}
+	return signed, nil
 }
 
 // The shop's server tries as mail servers do: again after a no for now, until a yes or a no for good.
@@ -393,7 +406,7 @@ func (self *aloneInternet) deliver(letter *aloneLetter, message []byte, send *al
 	defer cancel()
 	shop := self.world.dnssec.sender
 	settings := *DefaultWorldMailSettings()
-	settings.SenderAddress, settings.SenderHelo = shop.Source(worldSenderAligned), shop.settings.MtaHost
+	settings.SenderAddress, settings.SenderHelo = shop.Source(letter.kind()), shop.settings.MtaHost
 	_, domain, _ := strings.Cut(letter.To, "@")
 	for {
 		found, err := self.route(ctx, domain)

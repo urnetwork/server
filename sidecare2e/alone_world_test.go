@@ -8,7 +8,8 @@ package sidecare2e
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
 // sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
-// (alone_world_rest_test.go), and the mail and the calendars outside (alone_world_mail_test.go); and, with the internet's names
+// (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
+// (alone_world_mail_test.go); and, with the internet's names
 // in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
 // (alone_world_git_test.go). It approves nothing and lets no device in.
 
@@ -55,11 +56,14 @@ func TestAloneWorld(t *testing.T) {
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
 			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
 			// one, as at the release (session/AUTH.md, section 4)
-			sidecarYamlLines: []string{"  availability: {enabled: true}",
+			sidecarYamlLines: []string{"  availability: {enabled: true}", "  wake: {enabled: true}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		beta := newAloneBeta(t)
 		if internet != nil {
-			settings.world = aloneComputeSettings
+			settings.world = func(settings *WorldSettings) {
+				aloneComputeSettings(settings)
+				settings.Blocks = withoutDnsBlocks(settings.Blocks)
+			}
 		}
 		// with the real check of mail proofs where its program was built
 		world, client, listener := newUserTerminalWorld(t, settings)
@@ -70,11 +74,17 @@ func TestAloneWorld(t *testing.T) {
 		}
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
-		parts := []aloneControlled{people, rest, beta}
+		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
 		if internet != nil {
+			parts = append(parts, startAloneEdge(t, world))
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t), newAloneMoney(t, world, compute, internet, people))
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t))
+			// one App Store, since our server trusts one
+			money := newAloneMoney(t, world, compute, internet, people)
+			parts = append(parts, money, &aloneAppStore{stores: money.stores})
+		} else {
+			parts = append(parts, newAloneAppStore(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
 		parts = append(parts, newAloneInternet(t, ctx, world, caPath))

@@ -128,6 +128,9 @@ compute:
 	for _, tier := range []string{"mini", "pro", "ultra"} {
 		products = append(products, "compute."+tier+".monthly")
 	}
+	for _, product := range sidecar.TeamStoreProducts() {
+		products = append(products, product.ProductId)
+	}
 	store := settings.AppStore
 	t.Cleanup(handlers.Testing_InstallAppleComputeVerifier(stores.AppStore.RootCertificate(), store.BundleId, store.AppAppleId, store.Environment, products...))
 
