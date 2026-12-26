@@ -108,6 +108,28 @@ func TestCardRenewalOverAGiftYearAddsItsDays(t *testing.T) {
 // reads them.
 func cardRenewalOverlapTestFixture(t testing.TB, ctx context.Context, env *stripeRefundTestEnv, name string, start time.Time, paidEnd time.Time) *stripeDisputeWonFixture {
 	t.Helper()
+	givenEnd := start.Add(90 * runningPlanTestDay)
+	fixture := stripeDisputeTestFixture(t, ctx, env, name, stripeBillingReasonSubscriptionCycle, start, paidEnd, func(networkId server.Id) {
+		daysGivenBackTestAdd(t, ctx, networkId, start, givenEnd)
+	})
+	requirePaidUntil(t, ctx, name+" credited", fixture.networkId, givenEnd.Add(paidEnd.Sub(start)))
+	return fixture
+}
+
+// stripeDisputeTestFixture is a card period from `start` to `paidEnd`, with its charge,
+// as Stripe's API reads them, credited to a new network after `add` added what the
+// network has beside it.
+func stripeDisputeTestFixture(
+	t testing.TB,
+	ctx context.Context,
+	env *stripeRefundTestEnv,
+	name string,
+	billingReason string,
+	start time.Time,
+	paidEnd time.Time,
+	add func(networkId server.Id),
+) *stripeDisputeWonFixture {
+	t.Helper()
 	networkId := server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, name, server.NewId())
 	fixture := &stripeDisputeWonFixture{
@@ -120,12 +142,10 @@ func cardRenewalOverlapTestFixture(t testing.TB, ctx context.Context, env *strip
 		startTime: start,
 		periodEnd: paidEnd,
 	}
-	givenEnd := start.Add(90 * runningPlanTestDay)
-	daysGivenBackTestAdd(t, ctx, networkId, start, givenEnd)
-	credited, err := secondSubscriptionTestCredit(ctx, networkId, fixture.invoiceId, stripeBillingReasonSubscriptionCycle, start, paidEnd, model.UsdToNanoCents(28))
+	add(networkId)
+	credited, err := secondSubscriptionTestCredit(ctx, networkId, fixture.invoiceId, billingReason, start, paidEnd, model.UsdToNanoCents(28))
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, credited, true)
-	requirePaidUntil(t, ctx, name+" credited", networkId, givenEnd.Add(paidEnd.Sub(start)))
 	env.charges[fixture.chargeId] = map[string]any{
 		"id":              fixture.chargeId,
 		"invoice":         fixture.invoiceId,

@@ -981,6 +981,17 @@ type stripeInvoiceCredit struct {
 	givenBack *model.ProPeriodGivenBack
 }
 
+// startingAt is the credit with its period from startTime on, where the invoice's
+// window is: a card plan's first period can wait until the days paid for before it are
+// over (stripeCreditInvoicePaidInTx).
+func (self stripeInvoiceCredit) startingAt(startTime time.Time) *stripeInvoiceCredit {
+	wait := startTime.Sub(self.startTime)
+	self.startTime = startTime
+	self.paidEndTime = self.paidEndTime.Add(wait)
+	self.endTime = self.endTime.Add(wait)
+	return &self
+}
+
 // Whether the invoice's period starts a card plan: its first invoice, the one of
 // a change to another plan, or the first after days it charged nothing for, a
 // free trial or days paid ahead.
@@ -1799,7 +1810,8 @@ func stripeHandleDisputeFunds(
 //   - the charge is not refunded in full.
 //   - Stripe still bills the subscription: the hourly reconcile ends a window
 //     whose subscription is over, so a restore there would not last.
-//   - the paid period, with its manual-payment grace, is still running.
+//   - the paid period, with its manual-payment grace, is still running, or waits for
+//     its start behind days paid for before.
 //
 // The renewal and its Pro balance get the end the invoice's credit computes. A
 // balance retention already removed has a zero-byte Pro marker in its place
@@ -1978,8 +1990,6 @@ func stripeRestoreWonDisputeInConn(
 		details["subscription_status"] = sub.Status
 		if !stripeSubscriptionBilling(sub.Status) {
 			reason = "subscription_not_billing"
-		} else if !now.Before(credit.endTime) {
-			reason = "paid_period_over"
 		}
 	}
 
@@ -2020,6 +2030,15 @@ func stripeRestoreWonDisputeInConn(
 		handled = true
 
 		attemptReason := reason
+		credit := credit
+		if credit != nil {
+			if term := model.GetProTermInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice); term != nil {
+				credit = credit.startingAt(term.StartTime)
+			}
+			if attemptReason == "" && !now.Before(credit.endTime) {
+				attemptReason = "paid_period_over"
+			}
+		}
 		if attemptReason == "" && charge.Invoice == "" {
 			// a data pack: the codes the clawback voided are live again, and
 			// the balances it ended get their ends back, under one ownership

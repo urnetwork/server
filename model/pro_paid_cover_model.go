@@ -214,31 +214,36 @@ type ProTerm struct {
 // with, as it is now: a waiting one can have moved up, and one whose payment went
 // back ends where it was ended. nil for none.
 func GetProTerm(ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string) (term *ProTerm) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT start_time, COALESCE(paid_end_time, end_time), end_time
-				FROM subscription_renewal
-				WHERE
-					network_id = $1 AND
-					subscription_type = $2 AND
-					market = $3 AND
-					transaction_id = $4
-				ORDER BY end_time DESC
-				LIMIT 1
-			`,
-			networkId,
-			SubscriptionTypeSupporter,
-			market,
-			transactionId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				term = &ProTerm{}
-				server.Raise(result.Scan(&term.StartTime, &term.PaidEndTime, &term.EndTime))
-			}
-		})
+	server.Tx(ctx, func(tx server.PgTx) {
+		term = GetProTermInTx(tx, ctx, networkId, market, transactionId)
+	}, server.TxReadCommitted)
+	return
+}
+
+func GetProTermInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string) (term *ProTerm) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT start_time, COALESCE(paid_end_time, end_time), end_time
+			FROM subscription_renewal
+			WHERE
+				network_id = $1 AND
+				subscription_type = $2 AND
+				market = $3 AND
+				transaction_id = $4
+			ORDER BY end_time DESC
+			LIMIT 1
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		market,
+		transactionId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			term = &ProTerm{}
+			server.Raise(result.Scan(&term.StartTime, &term.PaidEndTime, &term.EndTime))
+		}
 	})
 	return
 }
