@@ -59,6 +59,7 @@ func TestNormalizeCrashReportFunctionFrames(t *testing.T) {
 	report.CallStacks[0].Frames[1].Line = -1
 	report.CallStacks[0].Frames = append(report.CallStacks[0].Frames,
 		&CrashReportFrame{Function: "open /home/jane: code=secret", File: "secret.go", Line: 7},
+		&CrashReportFrame{Function: "/home/jane/transfer.go", File: "transfer.go", Line: 7},
 		&CrashReportFrame{Function: strings.Repeat("f", 300)},
 	)
 	normal, err := NormalizeCrashReport(report, DefaultCrashReportSettings())

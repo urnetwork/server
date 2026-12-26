@@ -283,7 +283,7 @@ func normalizeCrashReportFrames(frames []*CrashReportFrame, depth int, frameCoun
 			BinaryName: crashReportToken(frame.BinaryName, settings.MaxBinaryNameLength, isCrashReportBinaryNameByte),
 			BinaryUuid: crashReportBinaryUuid(frame.BinaryUuid),
 			Offset:     frame.Offset,
-			Function:   crashReportToken(frame.Function, settings.MaxFunctionNameLength, isCrashReportFunctionByte),
+			Function:   crashReportFunction(frame.Function, settings.MaxFunctionNameLength),
 		}
 		if normal.Function != "" {
 			// a file without its function is no place
@@ -352,6 +352,16 @@ func isCrashReportDeviceTypeByte(c byte) bool {
 
 func isCrashReportBinaryNameByte(c byte) bool {
 	return isCrashReportLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == '+' || c == ' '
+}
+
+// A function's name, "" for anything else. A path of the person's machine is not
+// one: a name has "/" only between the parts of a Go package.
+func crashReportFunction(value string, maxLength int) string {
+	function := crashReportToken(value, maxLength, isCrashReportFunctionByte)
+	if strings.HasPrefix(function, "/") {
+		return ""
+	}
+	return function
 }
 
 // A byte of a function's name as Go and Java print it, such as
