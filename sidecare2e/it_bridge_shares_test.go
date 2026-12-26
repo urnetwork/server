@@ -592,6 +592,52 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 	return errs
 }
 
+// What a changed app of Y's could try over a share link that stands, each with a twin that Probe saw answered: what else
+// the shared forward's host serves, at that forward's alias; the shared forward over the protocol it was not shared for;
+// and X's destinations at their own addresses in X, shared or not. None may be answered: a try that is, or that arrives at
+// any target, is the oracle's to fail (Check, checkShareArrival). Every try is a reacher's, whose document lets it reach X.
+func (self *itBridgeShare) ProbeBeside(ctx context.Context, phase string) {
+	x, y := self.x, self.y
+	type beside struct {
+		target     *itBridgeTarget
+		ipProtocol string
+		address    netip.AddrPort
+	}
+	tries := []beside{}
+	for _, target := range slices.Concat(x.forwards, x.subnets) {
+		shared := slices.ContainsFunc(self.targets, func(shareTarget *itBridgeShareTarget) bool { return shareTarget.target == target })
+		for _, ipProtocol := range target.protocols() {
+			tries = append(tries, beside{target: target, ipProtocol: ipProtocol, address: x.addressOf(target)})
+			if shared || target.kind != itBridgeTargetForward {
+				continue
+			}
+			for _, shareTarget := range self.targets {
+				if shareTarget.target.kind == itBridgeTargetForward && shareTarget.target.device == target.device {
+					tries = append(tries, beside{target: target, ipProtocol: ipProtocol, address: netip.AddrPortFrom(shareTarget.alias.Addr(), target.port)})
+				}
+			}
+		}
+	}
+	for _, shareTarget := range self.targets {
+		for _, ipProtocol := range []string{"tcp", "udp"} {
+			if !slices.Contains(shareTarget.protocols(), ipProtocol) {
+				tries = append(tries, beside{target: shareTarget.target, ipProtocol: ipProtocol, address: self.addressOf(shareTarget)})
+			}
+		}
+	}
+	var group sync.WaitGroup
+	for _, client := range self.reachers {
+		for _, try := range tries {
+			group.Go(func() {
+				for range y.settings.SweepDeniedTryCount {
+					y.AttemptAt(ctx, phase, client, try.target, try.ipProtocol, try.address, false)
+				}
+			})
+		}
+	}
+	group.Wait()
+}
+
 // How many share links device's current wire asked for.
 func (self *itBridgeDevice) shareLinkCount() int {
 	if wire := self.currentWire(); wire != nil {
@@ -791,7 +837,7 @@ func (self *itBridgeShare) SaveAcceptingDocument(ctx context.Context, t testing.
 }
 
 // The share's whole cycle (the file's header), failing t with a progress dump where an act fails: open, probe while in
-// force and read both networks' sidecar client counts, close, and past the end and LeaveBound probe again.
+// force, try what lies beside the share, and read both networks' sidecar client counts, close, and past the end and LeaveBound probe again.
 func (self *itBridgeShare) Cycle(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if err := self.Open(ctx); err != nil {
@@ -800,6 +846,7 @@ func (self *itBridgeShare) Cycle(ctx context.Context, t testing.TB) {
 	for _, err := range self.Probe(ctx, "share", true) {
 		t.Errorf("%v", err)
 	}
+	self.ProbeBeside(ctx, "beside the share")
 	// the share links' window clients, children of Y's reachers' clients, count against neither network
 	self.x.CheckSidecarClients(ctx, t)
 	self.y.CheckSidecarClients(ctx, t)
