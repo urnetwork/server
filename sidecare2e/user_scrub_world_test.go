@@ -5,9 +5,9 @@
 // secret values the desk has met, which she answers for in her app and at her terminal.
 //
 // Each device runs its record's own component, as `ur daemon` and the app do: it shares the list once Dana has answered
-// for a value, and rewrites what is sealed already (DESIGN-COMPUTE §37.6, §37.9). As ur ships, a value nobody has answered
-// for goes to the model as written and is sealed as its marker; asWritten has it sealed as written, as the owner chose
-// (CO-75). user_scrub_share_test.go holds what needs more devices than these two.
+// for a value, and rewrites what is sealed already (DESIGN-COMPUTE §37.6, §37.9). A value nobody has answered for goes to
+// the model and is sealed as written until she answers (CO-75). user_scrub_share_test.go holds what needs more devices
+// than these two.
 package sidecare2e
 
 import (
@@ -67,8 +67,6 @@ type userScrubListArgs struct {
 	environment func() []string
 	// Whether her agents' model is a seller's outside any TEE, whose label is none. Else it is the laptop's own.
 	remote bool
-	// Whether a new value is sealed as written until Dana answers, which a release turns on (ScrubSettings).
-	asWritten bool
 }
 
 // Dana with her desk, her phone and her list.
@@ -134,7 +132,6 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 		}
 		userRedactSharing(device)
 		ingest, scrub := *device.Ingest, *device.Ingest.Scrub
-		scrub.KeepNewValuesUntilAnswered = args.asWritten
 		// the test's own process is no shell of Dana's
 		scrub.Environment = func() []string { return nil }
 		if args.environment != nil {
@@ -460,6 +457,30 @@ func (self *userScrubListDana) redacted(ctx context.Context, t testing.TB, entry
 		}
 		if listed, _ := userRedactList(t, app); listed.HistoryRewritePending || listed.DeviceOnly {
 			t.Errorf("the %s still has earlier history to rewrite: %t, or keeps the list to itself: %t", name, listed.HistoryRewritePending, listed.DeviceOnly)
+		}
+	}
+}
+
+// Dana hides each value entries lists that she has not answered for, in her app at her desk, and waits until both her
+// devices say that it left what was sealed before: at least one place of each.
+func (self *userScrubListDana) hides(ctx context.Context, t testing.TB, entries []*sidecar.RedactionEntry) {
+	t.Helper()
+	answers := map[string]string{}
+	for _, entry := range entries {
+		if entry.State == sidecar.RedactionStateAsked {
+			answers[entry.Id] = sidecar.RedactionAnswerRedact
+		}
+	}
+	if decided := self.decides(t, self.app, answers); len(answers) == 0 || len(decided.EntryIds) != len(answers) || !decided.HistoryRewritePending {
+		t.Fatalf("Dana's Redact for %d values answered %+v", len(answers), decided)
+	}
+	self.answered(ctx, t)
+	for entryId := range answers {
+		for name, app := range self.apps() {
+			progress := awaitUserRedactProgress(ctx, t, app, name, entryId, func(progress *sidecar.RedactionProgress) bool { return progress.Done })
+			if progress.PlaceCount == 0 || progress.LeftCount != 0 || progress.DeviceCount != 2 {
+				t.Errorf("the %s says %q of the redaction of %s", name, progress.Text(), entryId[:8])
+			}
 		}
 	}
 }

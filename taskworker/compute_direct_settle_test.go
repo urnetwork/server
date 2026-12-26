@@ -5,8 +5,11 @@ package taskworker
 // would have answered (DESIGN-COMPUTE §14.5, §6.6).
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	operator "github.com/urnetwork/operator-core"
@@ -127,6 +130,36 @@ func TestComputeDirectSettleIsQuietForAProviderItDoesNotServe(t *testing.T) {
 		if count := env.metrics.Value("urnetwork_compute_alarms_total", computeservice.ComputeAlarmDirectSettleUnread); count != 0 {
 			t.Fatalf("%s: %v alarms", name, count)
 		}
+	}
+}
+
+// A worker that follows no policy yet, as one that just restarted, leaves a call that is due for a later run and says
+// that it waits for its policy, which is no fault of a deployment's: nobody is paged.
+func TestComputeDirectSettleWaitsForItsPolicyWithACallDue(t *testing.T) {
+	env := newTestDirectSettleEnv(t)
+	args := testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy})
+	args.Policy = func() *sidecar.ComputePolicy { return nil }
+	// as the broker keeps a call whose lookup failed: a hash of nonce to record under the provider's hotkey
+	record, err := json.Marshal(map[string]any{
+		"op_key": sidecar.NewId().String(), "network_id": sidecar.NewId().String(), "sidecar_id": sidecar.NewId().String(),
+		"request_id": sidecar.NewId().String(), "provider": string(computeservice.ComputeProviderIdEngy), "model": "engy/synthetic", "catalog_version": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingKey := computeservice.ComputeDirectPendingRedisKey(bytes.Repeat([]byte{3}, 32)) + ":p"
+	nonce := strconv.FormatInt(env.clock.Now().UnixNano(), 10)
+	if err := env.redis.HashSet(t.Context(), pendingKey, map[string][]byte{nonce: record}); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewComputeDirectSettleRun(args).Run(t.Context()); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
+		t.Fatalf("a call due before the policy is known: %v", err)
+	}
+	if count := env.metrics.Value("urnetwork_compute_alarms_total", computeservice.ComputeAlarmDirectSettleUnread); count != 0 {
+		t.Fatalf("%v alarms while the worker waits for its policy", count)
+	}
+	if calls, err := env.redis.HashGetAll(t.Context(), pendingKey); err != nil || len(calls) != 1 {
+		t.Fatalf("the call due stands as %v, %v", calls, err)
 	}
 }
 

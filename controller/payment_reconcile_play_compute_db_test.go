@@ -81,3 +81,46 @@ func TestPaymentReconcilePlayVoidedReversesAComputeOrder(t *testing.T) {
 		connect.AssertEqual(t, model.IsProNetwork(store.ctx, keptNetworkId), true)
 	})
 }
+
+// A voided order that the compute ledger takes no refund of now is not settled: the run records an error, never an end,
+// and the next run settles it, since its lot still stands.
+func TestPaymentReconcilePlayVoidedComputeOrderWaitsForTheLedger(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		store := newTestComputeStoreEnv(t)
+		fake := newTestComputePlayFake(t)
+		play := newTestComputePlayStore(store, fake)
+		setProCycleTestData(t, reconcileTestProByteCount)
+		start := server.NowUtc()
+		const orderId = "GPA.6666-6666-6666-66666"
+		networkId := store.network()
+		model.Testing_CreateNetwork(store.ctx, networkId, "synthetic-play-waits", server.NewId())
+		fake.subscription("token_synthetic_waits", testComputeUltra, orderId, start, start.AddDate(0, 1, 0), networkId.String(), "")
+		if result := testPlayReport(store.ctx, play, networkId, testComputeUltra, "token_synthetic_waits"); result.Status != VerifyPurchaseStatusCredited {
+			t.Fatalf("the report: %s", result.Status)
+		}
+		previousStore := computePlayStoreProcess
+		computePlayStoreProcess = func() *ComputePlayStore { return play }
+		defer func() { computePlayStoreProcess = previousStore }()
+		takes := false
+		play.deps.Active = func() bool { return takes }
+		// what a run records of the order that it found voided
+		settle := func() map[string]int {
+			runId := server.NewId()
+			playVoidedComputeSettle(store.ctx, runId, []*playVoidedComputeOrder{{orderId: orderId, networkId: &networkId}})
+			actions := map[string]int{}
+			for _, event := range model.GetPaymentReconciliationEvents(store.ctx, runId) {
+				actions[event.Action] += 1
+			}
+			return actions
+		}
+		connect.AssertEqual(t, settle(), map[string]int{model.PaymentReconcileActionError: 1})
+		if lot := store.lot(sidecarmodel.ComputeMarketGooglePlay, orderId); lot == nil || lot.ReversedTime != nil {
+			t.Fatalf("the ledger took no refund, and the lot is %+v", lot)
+		}
+		takes = true
+		connect.AssertEqual(t, settle(), map[string]int{model.PaymentReconcileActionEnded: 1})
+		if lot := store.lot(sidecarmodel.ComputeMarketGooglePlay, orderId); lot == nil || lot.ReversedTime == nil {
+			t.Fatalf("the voided order's lot stands: %+v", lot)
+		}
+	})
+}

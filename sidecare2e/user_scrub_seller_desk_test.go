@@ -46,9 +46,6 @@ var scrubMarkerPattern = regexp.MustCompile(`\[REDACTED:([a-z0-9-]+):([0-9a-f]{8
 // See the file comment.
 type scrubDesk struct {
 	*safeDesk
-	// whether a value Dana is asked about is sealed as written until she answers, as the owner chose (CO-75), and not as
-	// its marker, the default
-	asWritten bool
 	// nil at a desk whose agents run on the laptop's own model alone
 	seller *cache21DeskSeller
 	// a provider's model in a TEE at label AP, userPolicyTee; nil at a desk without one
@@ -104,7 +101,6 @@ func runScrubDesk(t *testing.T, scrub *scrubDesk, args *safeDeskArgs, run func(t
 	device := args.Device
 	args.Device = func(name string, settings *sidecar.SidecarSettings) {
 		userRedactSharing(settings)
-		settings.Ingest.Scrub.KeepNewValuesUntilAnswered = scrub.asWritten
 		if device != nil {
 			device(name, settings)
 		}

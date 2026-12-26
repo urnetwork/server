@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -816,6 +817,60 @@ func TestTlsCertsInstallSubjectOnCommunityIsAVerifiedNetworksSidecar(t *testing.
 	if world.states.askedCount(network.networkId) != 0 {
 		t.Fatal("an order on Community asked for a projection api does not hold")
 	}
+}
+
+// With no reader given the install asks this process's own rows who a Community network's active sidecars are, as api's
+// own install does.
+func TestTlsCertsInstallReadsACommunityNetworksSidecarsFromItsRows(t *testing.T) {
+	if !server.SidecarMg2Linked() {
+		t.Skip("MG2 is pending: this case runs with -tags sidecar_pending")
+	}
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		world := newTlsInstallTestWorld(t)
+		network := world.network("home")
+		laptop, revoked, unknown := network.device(nil), network.device(nil), network.device(nil)
+		networkId := server.Id(network.networkId)
+		model.Testing_CreateNetwork(world.ctx, networkId, "certs-"+networkId.String(), server.NewId())
+		server.Tx(world.ctx, func(tx server.PgTx) {
+			for device, status := range map[*tlsTestDevice]string{laptop: model.SidecarIdentityStatusActive, revoked: model.SidecarIdentityStatusRevoked} {
+				server.RaisePgResult(tx.Exec(world.ctx, `INSERT INTO network_client (client_id, network_id, active) VALUES ($1, $2, true)`, server.Id(device.clientId), networkId))
+				server.RaisePgResult(tx.Exec(world.ctx, `
+					INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+					VALUES ($1, $2, $3, 'mldsa65-ed25519', $4, $5)
+				`, server.Id(device.sidecarId), networkId, device.identityKey.PublicKey(), status, server.NowUtc()))
+				server.RaisePgResult(tx.Exec(world.ctx, `
+					INSERT INTO sidecar_identity_binding (sidecar_id, generation, client_id, client_public_key, signatures, create_time)
+					VALUES ($1, 1, $2, $3, $4, $5)
+				`, server.Id(device.sidecarId), server.Id(device.clientId), make([]byte, 32), []byte("signatures"), server.NowUtc()))
+			}
+		})
+		settings := DefaultTlsCertsInstallSettings()
+		settings.SubjectLoadWait = 0
+		install := NewTlsCertsInstall(&TlsCertsInstallDeps{
+			SwitchOn:       func() bool { return true },
+			ReadConfigFile: func(string) ([]byte, error) { return world.certsConfig, nil },
+			Gate: func(ctx context.Context) (*TlsCertsGate, error) {
+				return &TlsCertsGate{Host: world.host.ServiceHost(), States: world.states, Abuse: world.abuse}, nil
+			},
+			Store: world.store,
+			Names: func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (string, []string, error) {
+				return world.labels[networkId], world.aliases[networkId], nil
+			},
+		}, settings)
+		defer install.Close()
+		if !install.Sync(world.ctx) {
+			tb.Fatal("not installed")
+		}
+		for when, device := range map[string]*tlsTestDevice{"a revoked sidecar": revoked, "a client of no sidecar": unknown} {
+			if _, err := world.order(device); !tlsTestStatus(err, "403") {
+				tb.Fatalf("an order of %s answered %v", when, err)
+			}
+		}
+		if result, err := world.order(laptop); err != nil || result.State != sidecar.TlsCertStateQueued {
+			tb.Fatalf("an order of an active sidecar: %+v, %v", result, err)
+		}
+	})
 }
 
 // A missing or refused certs.yml, and a gate that cannot be built, leave certs
