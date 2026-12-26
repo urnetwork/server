@@ -37,6 +37,8 @@ const (
 	userStore5OfflineTime  = time.Minute
 	// a file whose push is stopped half way: past what a commit carries inline
 	userStore5HalfFileByteCount = 1024 * 1024
+	// What git says on a machine that was removed from the network.
+	userStore5RemovedText = "this computer is no longer one of the network's devices"
 	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
 	// branch and on main, and every device fetches both refs from the NAS: 420 to 600 MiB in two runs, past the usual bound.
 	userStore5RelayMostByteCount = 1024 * 1024 * 1024
@@ -785,7 +787,8 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	self.requireOnMain(ctx, t, self.agents)
 }
 
-// Dana removes an agent whose merge is half sent. It never lands, and what the agent landed before stays.
+// Dana removes an agent whose merge is half sent. It never lands, git says so on the agent's machine, and what the agent
+// landed before stays.
 func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.TB) {
 	t.Helper()
 	agent := self.agents[len(self.agents)-1]
@@ -819,11 +822,22 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 	}
 	revoking.Answer("yes")
 	revoking.Finish()
+	select {
+	case early := <-pushed:
+		t.Fatalf("git answered before the removed machine had its network back: %v\n%s", early.err, early.output)
+	default:
+	}
 	self.world.Ingress.SetOffline(agent.native.Name, false)
 	last := <-pushed
 	t.Logf("STORE-5 git's answer to the removed agent's push: %v\n%s", last.err, last.output)
 	again, err := agent.clone.try(ctx, "push", "origin", "HEAD:"+userStore5MainRef)
 	t.Logf("STORE-5 git's answer to the removed agent's next push: %v\n%s", err, again)
+	// no store took either and none ever will, so git calls neither done and says why (DESIGN 11.11's queue and fresh rows)
+	for name, push := range map[string]answer{"push under way": last, "next push": {output: again, err: err}} {
+		if push.err == nil || !strings.Contains(push.output, userStore5RemovedText) {
+			t.Errorf("git's answer to the removed agent's %s: %v\n%s", name, push.err, push.output)
+		}
+	}
 	self.closing.Effects().Refused("commit", agent.commits[kept].message)
 	agent.commits, agent.bodies, agent.tip = agent.commits[:kept], agent.bodies[:kept], tip
 
