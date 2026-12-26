@@ -37,18 +37,25 @@ func TestHostedProxiesOfANewNetwork(t *testing.T) {
 		{"created between the two times, included, launched", true, launch.Add(-time.Second), launch, "", HostedProxiesIncluded},
 		{"created after the launch", false, launch.Add(time.Hour), launch.Add(time.Hour), HostedProxiesProRequired, HostedProxiesProRequired},
 	} {
-		alone := hostedProxiesAt(&ProConfig{CommunityHostedProxiesNewNetworksTime: newNetworksTime}, c.included, c.networkCreateTime, c.now)
+		network := hostedProxyNetwork{createTime: c.networkCreateTime, addressTime: c.networkCreateTime}
+		alone := hostedProxiesAt(&ProConfig{CommunityHostedProxiesNewNetworksTime: newNetworksTime}, c.included, network, c.now)
 		both := hostedProxiesAt(&ProConfig{
 			CommunityHostedProxiesNewNetworksTime: newNetworksTime,
 			CommunityHostedProxiesLaunchTime:      launch,
-		}, c.included, c.networkCreateTime, c.now)
+		}, c.included, network, c.now)
 		if alone.State != c.alone || both.State != c.both || !alone.EndTime.IsZero() || !both.EndTime.IsZero() {
 			t.Errorf("%s: %+v without a launch time and %+v with one, want %q and %q", c.name, alone, both, c.alone, c.both)
 		}
 	}
 
 	for _, launchTime := range []time.Time{{}, launch} {
-		for _, networkCreateTime := range []time.Time{{}, newNetworksTime.Add(-time.Nanosecond), newNetworksTime.AddDate(-2, 0, 0)} {
+		for _, network := range []hostedProxyNetwork{
+			{},
+			{createTime: newNetworksTime.Add(-time.Nanosecond)},
+			{createTime: newNetworksTime.Add(-time.Nanosecond), addressTime: newNetworksTime.Add(-time.Nanosecond)},
+			{createTime: newNetworksTime.AddDate(-2, 0, 0)},
+			{createTime: newNetworksTime.AddDate(-2, 0, 0), addressTime: newNetworksTime.AddDate(-2, 0, 0)},
+		} {
 			for _, included := range []bool{false, true} {
 				for _, now := range []time.Time{
 					newNetworksTime.Add(-time.Hour), newNetworksTime, launch.Add(-time.Second), launch,
@@ -57,11 +64,40 @@ func TestHostedProxiesOfANewNetwork(t *testing.T) {
 					got := hostedProxiesAt(&ProConfig{
 						CommunityHostedProxiesNewNetworksTime: newNetworksTime,
 						CommunityHostedProxiesLaunchTime:      launchTime,
-					}, included, networkCreateTime, now)
-					if want := hostedProxiesPlanAt(launchTime, included, networkCreateTime, now); got != want {
-						t.Errorf("an older network of %s at %s, launch %s: %+v, want %+v", networkCreateTime, now, launchTime, got, want)
+					}, included, network, now)
+					if want := hostedProxiesPlanAt(launchTime, included, network, now); got != want {
+						t.Errorf("an older network %+v at %s, launch %s: %+v, want %+v", network, now, launchTime, got, want)
 					}
 				}
+			}
+		}
+	}
+}
+
+// Pure: a new networks' time after the launch adds nothing to it. A network
+// created between the two needs Pro from the launch on, and an older one with an
+// address has its 30 days.
+func TestNewNetworksTimeAfterTheLaunchAddsNothing(t *testing.T) {
+	launch := time.Date(2027, 1, 20, 17, 0, 0, 0, time.UTC)
+	newNetworksTime := launch.Add(27 * time.Hour)
+	old := launch.AddDate(-1, 0, 0)
+	for _, network := range []hostedProxyNetwork{
+		{},
+		{createTime: old},
+		{createTime: old, addressTime: old},
+		{createTime: launch, addressTime: launch},
+		{createTime: newNetworksTime, addressTime: newNetworksTime},
+	} {
+		for _, now := range []time.Time{launch.Add(-time.Second), launch, newNetworksTime.Add(-time.Second), newNetworksTime, launch.Add(CommunityHostedProxyGrace)} {
+			if now.Before(network.createTime) {
+				continue
+			}
+			got := hostedProxiesAt(&ProConfig{
+				CommunityHostedProxiesNewNetworksTime: newNetworksTime,
+				CommunityHostedProxiesLaunchTime:      launch,
+			}, false, network, now)
+			if want := hostedProxiesPlanAt(launch, false, network, now); got != want {
+				t.Errorf("%+v at %s: %+v, want %+v", network, now, got, want)
 			}
 		}
 	}
