@@ -1,19 +1,22 @@
 package controller
 
 // An operator's suspension of a network's compute through the abuse role's staff route (DESIGN-COMPUTE §17.2,
-// D-CABUSE-1, D-CABUSE-2; CARCH-M12-01): two kinds of POST /abuse/action, which `sidecarctl compute suspend` and
-// `sidecarctl compute resume` post, as `sidecarctl abuse` posts §21's (§21.10):
+// D-CABUSE-1, D-CABUSE-2; CARCH-M12-01): three kinds of POST /abuse/action, which `sidecarctl compute suspend`,
+// `sidecarctl compute resume` and `sidecarctl compute hold` post, as `sidecarctl abuse` posts §21's (§21.10):
 //
 //	kind             roles     what it does
 //	compute_suspend  reviewer  {network_id, reason}: holds the network's compute for one reason class, so every broker
 //	                           admission refuses it `suspended`, and stops its enclaves (sidecar/controller's
 //	                           ComputeAbuseHoldSuspend)
 //	compute_resume   reviewer  {network_id}: ends the hold; nothing restarts on its own (ComputeAbuseHoldResume)
+//	compute_hold     reviewer  {network_id}: reads the hold and its reason, for who answers the person the card sends
+//	                           to support; changes nothing. The reason is for staff: a takedown's is never said to the
+//	                           person (§17.3)
 //
-// Both keep the reviewer's opaque id on the row (compute_abuse_hold) and touch no ledger row: a held network keeps
-// its balance and its records. Both are idempotent: a network held for that reason already, or not held at all, is
+// The two acts keep the reviewer's opaque id on the row (compute_abuse_hold) and touch no ledger row: a held network keeps
+// its balance and its records. All are idempotent: a network held for that reason already, or not held at all, is
 // answered as it stands, so a retry after a route that did not answer changes nothing twice. A binary that does not
-// link MG-C1, where the table lives, refuses both, unavailable, until M12's Gn-out registers the group.
+// link MG-C1, where the table lives, refuses them, unavailable, until M12's Gn-out registers the group.
 //
 // Nothing here logs a network id, a reason or a reviewer (I-13); the answer goes only to the caller.
 
@@ -34,6 +37,7 @@ import (
 const (
 	AbuseStaffKindComputeSuspend = "compute_suspend"
 	AbuseStaffKindComputeResume  = "compute_resume"
+	AbuseStaffKindComputeHold    = "compute_hold"
 )
 
 // A binary that does not link MG-C1, which holds compute_abuse_hold: the route answers it 503.
@@ -49,12 +53,14 @@ var abuseComputeHoldDeps = struct {
 	settings func() *sidecarmodel.ComputeAbuseHoldSettings
 	suspend  func(env operator.Env, ctx context.Context, settings *sidecarmodel.ComputeAbuseHoldSettings, request *sidecarcontroller.ComputeAbuseHoldRequest) (*sidecarcontroller.ComputeAbuseHoldAnswer, error)
 	resume   func(env operator.Env, ctx context.Context, settings *sidecarmodel.ComputeAbuseHoldSettings, request *sidecarcontroller.ComputeAbuseHoldRequest) (*sidecarcontroller.ComputeAbuseHoldAnswer, error)
+	read     func(env operator.Env, ctx context.Context, networkId operator.Id) (*sidecarmodel.ComputeAbuseHold, error)
 }{
 	linked:   server.SidecarMgC1Linked,
 	env:      operator.GlobalEnv,
 	settings: sidecarmodel.DefaultComputeAbuseHoldSettings,
 	suspend:  sidecarcontroller.ComputeAbuseHoldSuspend,
 	resume:   sidecarcontroller.ComputeAbuseHoldResume,
+	read:     sidecarmodel.ComputeAbuseHoldGet,
 }
 
 // compute_suspend's body.
@@ -64,13 +70,13 @@ type abuseStaffComputeSuspendArgs struct {
 	Reason    string `json:"reason"`
 }
 
-// compute_resume's body.
+// compute_resume's body, and compute_hold's.
 type abuseStaffComputeResumeArgs struct {
 	Kind      string `json:"kind"`
 	NetworkId string `json:"network_id"`
 }
 
-// What both kinds answer: the hold as it stands after the act.
+// What the two acts answer: the hold as it stands after the act.
 type AbuseStaffComputeHoldView struct {
 	NetworkId server.Id `json:"network_id"`
 	// Whether the network's compute is held after the act.
@@ -89,6 +95,16 @@ type AbuseStaffComputeHoldView struct {
 	Projected bool `json:"projected"`
 	// What the enclaves' stop came to: none, stopped, failed or untouched.
 	Enclaves string `json:"enclaves"`
+}
+
+// What compute_hold answers: the hold as it stands, with nothing of an act.
+type AbuseStaffComputeHoldRead struct {
+	NetworkId    server.Id `json:"network_id"`
+	Held         bool      `json:"held"`
+	Reason       string    `json:"reason"`
+	Version      int64     `json:"version"`
+	HoldTimeMs   int64     `json:"hold_time_ms"`
+	ResumeTimeMs int64     `json:"resume_time_ms"`
 }
 
 // The kinds' registrations.
@@ -134,6 +150,31 @@ func init() {
 			})
 		},
 	})
+	RegisterAbuseStaffKind(&AbuseStaffKind{
+		Name:  AbuseStaffKindComputeHold,
+		Roles: []AbuseStaffRole{AbuseStaffRoleReviewer},
+		Run: func(ctx context.Context, staff *AbuseStaff, body []byte) (any, error) {
+			args := &abuseStaffComputeResumeArgs{}
+			if err := decodeAbuseStaffArgs(body, args); err != nil {
+				return nil, err
+			}
+			networkId, err := parseAbuseStaffComputeNetworkId(args.NetworkId)
+			if err != nil {
+				return nil, err
+			}
+			if !abuseComputeHoldDeps.linked() {
+				return nil, ErrAbuseComputeHoldUnlinked
+			}
+			hold, err := abuseComputeHoldDeps.read(abuseComputeHoldDeps.env(), ctx, operator.Id(networkId))
+			if err != nil {
+				return nil, err
+			}
+			view := &AbuseStaffComputeHoldView{NetworkId: networkId}
+			view.set(hold)
+			return &AbuseStaffComputeHoldRead{NetworkId: networkId, Held: view.Held, Reason: view.Reason, Version: view.Version,
+				HoldTimeMs: view.HoldTimeMs, ResumeTimeMs: view.ResumeTimeMs}, nil
+		},
+	})
 }
 
 // A network id in its 8-4-4-4-12 form, never the zero id; the refusal never repeats the text.
@@ -167,14 +208,20 @@ func runAbuseStaffComputeHold(
 		Projected: answer.Projected,
 		Enclaves:  string(answer.Enclaves),
 	}
-	if hold := answer.Hold; hold != nil {
-		view.Held = hold.Held()
-		view.Reason = hold.Reason.String()
-		view.Version = hold.Version
-		view.HoldTimeMs = hold.HoldTime.UnixMilli()
-		if hold.ResumeTime != nil {
-			view.ResumeTimeMs = hold.ResumeTime.UnixMilli()
-		}
-	}
+	view.set(answer.Hold)
 	return view, nil
+}
+
+// The row's fields; nil for a network never held leaves them empty.
+func (self *AbuseStaffComputeHoldView) set(hold *sidecarmodel.ComputeAbuseHold) {
+	if hold == nil {
+		return
+	}
+	self.Held = hold.Held()
+	self.Reason = hold.Reason.String()
+	self.Version = hold.Version
+	self.HoldTimeMs = hold.HoldTime.UnixMilli()
+	if hold.ResumeTime != nil {
+		self.ResumeTimeMs = hold.ResumeTime.UnixMilli()
+	}
 }
