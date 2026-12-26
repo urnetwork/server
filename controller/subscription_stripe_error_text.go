@@ -28,14 +28,19 @@ import (
 // words of Stripe's codes (card_declined).
 var stripePaymentMethodIdPattern = regexp.MustCompile(`\b(pm|card|src|tok|ba)_[A-Za-z0-9]{14,}`)
 
+// The card a search of Stripe's asks for (subscription_stripe_trial_rule.go), as an
+// error names it: in the address of the request, or quoted from the query.
+var stripeSearchedCardPattern = regexp.MustCompile(`(?i)(fingerprint(?::|%3A|=)(?:\\*"|\\*'|%22|%27)*)[A-Za-z0-9]+`)
+
 // The start of the sample of an answer that stripe-go puts in the error of an
 // answer it cannot read.
 var stripeBodySamplePattern = regexp.MustCompile(`(?s), body sample: '.*$`)
 
-// stripeQuietText is a text of stripe-go without the ids of payment methods and
-// without the sample of an answer.
+// stripeQuietText is a text of stripe-go without the ids of payment methods,
+// without the card of a search and without the sample of an answer.
 func stripeQuietText(text string) string {
 	text = stripeBodySamplePattern.ReplaceAllString(text, ")")
+	text = stripeSearchedCardPattern.ReplaceAllString(text, "${1}...")
 	return stripePaymentMethodIdPattern.ReplaceAllString(text, "${1}_...")
 }
 

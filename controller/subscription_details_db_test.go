@@ -588,14 +588,14 @@ func TestSubscriptionDetailsDbLeavesAnEndedStripeSubscriptionUnlisted(t *testing
 	})
 }
 
-// A network that bought through web checkout has no Stripe customer on file. With
-// its renewal failing past its last window, nothing but that window leads to the
-// subscription Stripe is still retrying, and a new purchase would bill beside it.
-// A subscription that is over is no reason to refuse one, whether its last window
-// still runs, is in its grace, or ended. Nor is one canceled for the end of its period,
-// unless its last payment is still collected. Before, a canceled plan refused a new one
-// until its grace was over, and one canceled for its period's end until then.
-func TestStripePurchaseGuardSeesARetriedRenewalWithNoCustomer(t *testing.T) {
+// A network that bought through web checkout has no Stripe customer on file: nothing
+// but its last window leads to its card plan, and a new purchase would bill beside one
+// that goes on, though that window ended. A subscription that is over is no reason to
+// refuse one, whether its last window still runs, is in its grace, or ended. Nor is one
+// canceled for the end of its period, or one whose last payment failed, which the new
+// payment ends. Before, a canceled plan refused a new one until its grace was over, one
+// canceled for its period's end until then, and a failing one while Stripe retried it.
+func TestStripePurchaseGuardSeesTheLastWindowsPlanWithNoCustomer(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
@@ -607,7 +607,7 @@ func TestStripePurchaseGuardSeesARetriedRenewalWithNoCustomer(t *testing.T) {
 			off    bool
 			blocks bool
 		}{
-			{status: "past_due", end: -5 * 24 * time.Hour, blocks: true},
+			{status: "past_due", end: -5 * 24 * time.Hour, blocks: false},
 			{status: "active", end: -5 * 24 * time.Hour, blocks: true},
 			{status: "canceled", end: -5 * 24 * time.Hour, blocks: false},
 			{status: "unpaid", end: -5 * 24 * time.Hour, blocks: false},
@@ -616,7 +616,8 @@ func TestStripePurchaseGuardSeesARetriedRenewalWithNoCustomer(t *testing.T) {
 			{status: "active", end: 20 * 24 * time.Hour, off: true, blocks: false},
 			{status: "trialing", end: 10 * 24 * time.Hour, blocks: true},
 			{status: "trialing", end: 10 * 24 * time.Hour, off: true, blocks: false},
-			{status: "past_due", end: 20 * 24 * time.Hour, off: true, blocks: true},
+			{status: "past_due", end: 20 * 24 * time.Hour, blocks: false},
+			{status: "past_due", end: 20 * 24 * time.Hour, off: true, blocks: false},
 		}
 		env := newStripeSubscriptionTestEnv(t)
 		for i, c := range cases {
