@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -87,35 +90,85 @@ var (
 // concurrent use.
 type NetworkBridgeShareOutboundCheck func(ctx context.Context, networkId server.Id) (allowed bool, err error)
 
+// The two readings of one standing that a process installs together.
+type networkBridgeShareOutboundChecks struct {
+	// for a caller that holds a transaction: from memory alone, unknown for a
+	// network the process has not read
+	inTx NetworkBridgeShareOutboundCheck
+	// for every other caller: reads a network the memory cannot answer for
+	loaded NetworkBridgeShareOutboundCheck
+}
+
 var networkBridgeShareOutboundCheckLock sync.Mutex
-var networkBridgeShareOutboundCheck NetworkBridgeShareOutboundCheck
+var networkBridgeShareOutboundCheck networkBridgeShareOutboundChecks
 
 // Installs the standing check X's filings ask, which ABUSE supplies from
 // model.AbuseStandingLimits. Until one is installed every outbound filing is
 // refused.
 func SetNetworkBridgeShareOutboundCheck(check NetworkBridgeShareOutboundCheck) {
+	setNetworkBridgeShareOutboundChecks(networkBridgeShareOutboundChecks{inTx: check, loaded: check})
+}
+
+// Installs both readings and answers the ones before.
+func setNetworkBridgeShareOutboundChecks(checks networkBridgeShareOutboundChecks) (previous networkBridgeShareOutboundChecks) {
 	networkBridgeShareOutboundCheckLock.Lock()
 	defer networkBridgeShareOutboundCheckLock.Unlock()
-	networkBridgeShareOutboundCheck = check
+	previous = networkBridgeShareOutboundCheck
+	networkBridgeShareOutboundCheck = checks
+	return
 }
 
 // Installs a check for a test and returns what restores the one before.
 func Testing_SetNetworkBridgeShareOutboundCheck(check NetworkBridgeShareOutboundCheck) func() {
-	networkBridgeShareOutboundCheckLock.Lock()
-	defer networkBridgeShareOutboundCheckLock.Unlock()
-	previous := networkBridgeShareOutboundCheck
-	networkBridgeShareOutboundCheck = check
+	previous := setNetworkBridgeShareOutboundChecks(networkBridgeShareOutboundChecks{inTx: check, loaded: check})
 	return func() {
-		SetNetworkBridgeShareOutboundCheck(previous)
+		setNetworkBridgeShareOutboundChecks(previous)
+	}
+}
+
+// Installs the standing of gate as the check, and answers what puts the one
+// before back. A caller with no transaction reads a network the gate has not
+// cached, so the first invite, look, claim or contract about a network a process
+// has not met is judged by its standing and not refused for being the first.
+func installNetworkBridgeShareStanding(gate *NetworkAbuseGate, settings *AbuseSettings) (restore func()) {
+	checkOf := func(standingOf func(networkId connect.Id) (sidecar.AbuseStanding, bool)) NetworkBridgeShareOutboundCheck {
+		return func(ctx context.Context, networkId server.Id) (bool, error) {
+			standing, ok := standingOf(connect.Id(networkId))
+			if !ok {
+				return false, ErrAbuseStandingUnknown
+			}
+			return AbuseStandingLimits(standing, settings).OutboundShares, nil
+		}
+	}
+	previous := setNetworkBridgeShareOutboundChecks(networkBridgeShareOutboundChecks{
+		inTx:   checkOf(gate.Standing),
+		loaded: checkOf(gate.StandingLoaded),
+	})
+	return func() {
+		setNetworkBridgeShareOutboundChecks(previous)
 	}
 }
 
 // ErrNetworkBridgeShareOutboundRefused unless the installed check allows
-// networkId to share outbound.
+// networkId to share outbound. Not for a caller that holds a transaction.
 func checkNetworkBridgeShareOutbound(ctx context.Context, networkId server.Id) error {
 	networkBridgeShareOutboundCheckLock.Lock()
-	check := networkBridgeShareOutboundCheck
+	check := networkBridgeShareOutboundCheck.loaded
 	networkBridgeShareOutboundCheckLock.Unlock()
+	return networkBridgeShareOutboundError(ctx, check, networkId)
+}
+
+// checkNetworkBridgeShareOutbound for a caller that holds a transaction, and so
+// opens no second connection: the memory's answer, which the check before the
+// transaction has just filled.
+func checkNetworkBridgeShareOutboundInTx(ctx context.Context, networkId server.Id) error {
+	networkBridgeShareOutboundCheckLock.Lock()
+	check := networkBridgeShareOutboundCheck.inTx
+	networkBridgeShareOutboundCheckLock.Unlock()
+	return networkBridgeShareOutboundError(ctx, check, networkId)
+}
+
+func networkBridgeShareOutboundError(ctx context.Context, check NetworkBridgeShareOutboundCheck, networkId server.Id) error {
 	if check == nil {
 		return ErrNetworkBridgeShareOutboundRefused
 	}
@@ -167,7 +220,7 @@ func CreateNetworkBridgeShareInTx(
 	if err := checkNetworkBridgeShareTable(targetTable, version); err != nil {
 		return err
 	}
-	if err := checkNetworkBridgeShareOutbound(ctx, networkId); err != nil {
+	if err := checkNetworkBridgeShareOutboundInTx(ctx, networkId); err != nil {
 		return err
 	}
 	tag := server.RaisePgResult(tx.Exec(
