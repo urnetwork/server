@@ -553,19 +553,28 @@ func edgeMemberSignIn(ctx context.Context, networkId server.Id, user *Authorizin
 	if signIn == nil || (signIn.MemberId == nil && user.NetworkId != networkId) {
 		return nil, ErrEdgeVisitorRefused
 	}
-	if signIn.SsoRequired {
-		if user.NetworkId != networkId {
-			return nil, ErrEdgeVisitorRefused
-		}
-		sso, err := user.edgeCredential.AuthenticatedWithTeamIdp(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !sso {
-			return nil, ErrEdgeVisitorRefused
-		}
+	if err := refuseEdgeTeamSignIn(ctx, networkId, user, signIn); err != nil {
+		return nil, err
 	}
 	return signIn, nil
+}
+
+// Refuses a visitor whose sign-in a Team's rule does not take at an origin of
+// networkId: signIn's Team takes its IdP's sign-ins alone, made in that Team;
+// and a sign-in that a Team's IdP gave serves the origins of that Team alone,
+// since an IdP answers for its people nowhere else (session/team_sign_in.go).
+func refuseEdgeTeamSignIn(ctx context.Context, networkId server.Id, user *AuthorizingUser, signIn *model.NetworkSignIn) error {
+	viaIdp, err := user.edgeCredential.AuthenticatedWithTeamIdp(ctx)
+	if err != nil {
+		return err
+	}
+	if viaIdp && user.NetworkId != networkId {
+		return ErrEdgeVisitorRefused
+	}
+	if signIn.SsoRequired && !(viaIdp && user.NetworkId == signIn.NetworkId) {
+		return ErrEdgeVisitorRefused
+	}
+	return nil
 }
 
 // The visitor the endpoint's audience admits, with the endpoint: the origin's
@@ -591,13 +600,13 @@ func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *Author
 	endpoint = endpoint.withAudience(request.UrAudience)
 	switch endpoint.audienceClass() {
 	case EdgeAudienceAccounts:
-		visitor, err := edgeAccountSignIn(ctx, user, EdgeAudienceAccounts)
+		visitor, err := edgeAccountSignIn(ctx, origin.NetworkId, user, EdgeAudienceAccounts)
 		if err != nil {
 			return nil, nil, err
 		}
 		return endpoint, visitor, nil
 	case EdgeAudienceInvited:
-		visitor, err := edgeAccountSignIn(ctx, user, EdgeAudienceInvited)
+		visitor, err := edgeAccountSignIn(ctx, origin.NetworkId, user, EdgeAudienceInvited)
 		if err != nil {
 			return nil, nil, err
 		}

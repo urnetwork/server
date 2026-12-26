@@ -472,6 +472,19 @@ func (self *NetworkAbuseGate) Standing(networkId connect.Id) (sidecar.AbuseStand
 	return entry.standing(now), true
 }
 
+// Standing for a caller off the inline paths and holding no transaction: a network the cache cannot answer for is read
+// now, in one load of its own bounded by LoadTimeout, so that the first question about it is no refusal. Ok false when
+// the load failed, when no such network exists, or when no hard deny set is in force.
+func (self *NetworkAbuseGate) StandingLoaded(networkId connect.Id) (sidecar.AbuseStanding, bool) {
+	if standing, ok := self.Standing(networkId); ok {
+		return standing, true
+	}
+	if err := self.loadBatch([]server.Id{server.Id(networkId)}); err != nil {
+		return "", false
+	}
+	return self.Standing(networkId)
+}
+
 // See sidecar.AbuseGate and the file header. No I/O and no allocation.
 func (self *NetworkAbuseGate) Verified(networkId connect.Id) (bool, bool) {
 	entry := self.entry(server.Id(networkId), self.now())

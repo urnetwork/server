@@ -8,8 +8,10 @@
 // over the share routes:
 //
 //	invite    X's owner seals the two targets under the code's key and posts them (POST /acl/invite)
-//	accept    Y's owner claims the invite by the code's hash (POST /acl/accept-invite), opens the targets, plans an alias
-//	          of each in Y's block's upper /17 and files the BridgeAliases, writes the share's first ShareSigner into a
+//	look      Y's owner opens the invite by its code (POST /acl/accept-invite with look), which shows X and its targets
+//	          and takes no use
+//	accept    Y's owner claims the invite it looked at by the code's hash (POST /acl/accept-invite), plans an alias of each
+//	          target in Y's block's upper /17 and files the BridgeAliases, writes the share's first ShareSigner into a
 //	          head of Y's, and completes the share with its sealed alias table and ShareKey
 //	activate  X's owner previews the share (GET /network/bridge/share/<id>), then activates it as shown: ActivateShare
 //	          asks the share's inbound grant, a dial on both target hosts for Y's network under the document's shares
@@ -44,8 +46,8 @@
 // and network:* selector and Y's claim and network:X selector each need. X is aged past §21.7's probation, a network's
 // first 7 days, which gives no outbound share (worldAgeNetwork, as the World's mail steps age a sender), and §21.7's
 // standing reads api's process installs at its start, which the World's api does not, are installed for the case
-// (itBridgeInstallAbuseStanding); a first invite on that cold gate is refused 403 while it loads X's standing, and the
-// case files it again (ShareInviteTryCount). The platform settles a share's contracts by §8.10's contract gate, which
+// (itBridgeInstallAbuseStanding); an invite is refused 403 until those reads have loaded, and the case files it again
+// (ShareInviteTryCount). The platform settles a share's contracts by §8.10's contract gate, which
 // the World turns on (WorldSettings.AclContractGate), as FriendsAndFamily, escrowed from Y's network in both directions
 // (§20.6's share row), which the case's ledgers reconcile (it_bridge_test.go's Reconcile).
 
@@ -69,6 +71,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // The store directory and seal class an admin's device keeps its ShareKeys under (sidecar.NewBridgeShareKeyLocalStore). A
@@ -184,7 +187,7 @@ func (self *itBridgeShare) Open(ctx context.Context) error {
 		if err == nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
 			break
 		}
-		// §21.7's gate loads X's standing at its first ask and refuses that ask as unread (ShareInviteTryCount)
+		// §21.7's reads are not loaded yet (ShareInviteTryCount)
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
@@ -201,7 +204,7 @@ func (self *itBridgeShare) Open(ctx context.Context) error {
 		defer self.stateLock.Unlock()
 		self.shareId = invite.ShareId
 	}()
-	accepted, err := y.owner.filer.AcceptInvite(ctx, origin, invite.Code)
+	accepted, err := itBridgeAcceptInvite(ctx, x, y, origin, invite, len(requests))
 	if err != nil {
 		return fmt.Errorf("%s's accept: %w", self.name, err)
 	}
@@ -240,6 +243,22 @@ func (self *itBridgeShare) Open(ctx context.Context) error {
 		incarnation.AdoptedAt = time.Now()
 	})
 	return nil
+}
+
+// Y's owner takes invite as a person does: its code shows who shares and what, and what was shown is what is accepted.
+// The look must name X and its targets, take no use, and find room for them.
+func itBridgeAcceptInvite(ctx context.Context, x *ItBridgeWorld, y *ItBridgeWorld, origin *sidecar.BridgeFileOrigin, invite *sidecar.BridgeShareInvite, targetCount int) (*sidecar.BridgeShareAccepted, error) {
+	look, err := y.owner.filer.LookInvite(ctx, origin, invite.Code)
+	if err != nil {
+		return nil, fmt.Errorf("the look: %w", err)
+	}
+	if look.SharingNetworkId != sidecar.Id(x.network.NetworkId) || len(look.Targets) != targetCount || look.Refusal != nil {
+		return nil, fmt.Errorf("the look shows %d targets of network %s, refused by %v, where %s shares %d", len(look.Targets), look.SharingNetworkId, look.Refusal, x.network.NetworkId, targetCount)
+	}
+	if row, err := model.GetNetworkBridgeShare(ctx, server.Id(invite.ShareId)); err != nil || row.InvitedNetworkId != nil {
+		return nil, fmt.Errorf("the look bound the share: %v", err)
+	}
+	return y.owner.filer.AcceptInvite(ctx, origin, invite.Code, look.Digest)
 }
 
 // X's activation of the share as preview showed it (the file's header's activate row), answering the share grant's id.
@@ -573,6 +592,52 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 	return errs
 }
 
+// What a changed app of Y's could try over a share link that stands, each with a twin that Probe saw answered: what else
+// the shared forward's host serves, at that forward's alias; the shared forward over the protocol it was not shared for;
+// and X's destinations at their own addresses in X, shared or not. None may be answered: a try that is, or that arrives at
+// any target, is the oracle's to fail (Check, checkShareArrival). Every try is a reacher's, whose document lets it reach X.
+func (self *itBridgeShare) ProbeBeside(ctx context.Context, phase string) {
+	x, y := self.x, self.y
+	type beside struct {
+		target     *itBridgeTarget
+		ipProtocol string
+		address    netip.AddrPort
+	}
+	tries := []beside{}
+	for _, target := range slices.Concat(x.forwards, x.subnets) {
+		shared := slices.ContainsFunc(self.targets, func(shareTarget *itBridgeShareTarget) bool { return shareTarget.target == target })
+		for _, ipProtocol := range target.protocols() {
+			tries = append(tries, beside{target: target, ipProtocol: ipProtocol, address: x.addressOf(target)})
+			if shared || target.kind != itBridgeTargetForward {
+				continue
+			}
+			for _, shareTarget := range self.targets {
+				if shareTarget.target.kind == itBridgeTargetForward && shareTarget.target.device == target.device {
+					tries = append(tries, beside{target: target, ipProtocol: ipProtocol, address: netip.AddrPortFrom(shareTarget.alias.Addr(), target.port)})
+				}
+			}
+		}
+	}
+	for _, shareTarget := range self.targets {
+		for _, ipProtocol := range []string{"tcp", "udp"} {
+			if !slices.Contains(shareTarget.protocols(), ipProtocol) {
+				tries = append(tries, beside{target: shareTarget.target, ipProtocol: ipProtocol, address: self.addressOf(shareTarget)})
+			}
+		}
+	}
+	var group sync.WaitGroup
+	for _, client := range self.reachers {
+		for _, try := range tries {
+			group.Go(func() {
+				for range y.settings.SweepDeniedTryCount {
+					y.AttemptAt(ctx, phase, client, try.target, try.ipProtocol, try.address, false)
+				}
+			})
+		}
+	}
+	group.Wait()
+}
+
 // How many share links device's current wire asked for.
 func (self *itBridgeDevice) shareLinkCount() int {
 	if wire := self.currentWire(); wire != nil {
@@ -772,7 +837,7 @@ func (self *itBridgeShare) SaveAcceptingDocument(ctx context.Context, t testing.
 }
 
 // The share's whole cycle (the file's header), failing t with a progress dump where an act fails: open, probe while in
-// force and read both networks' sidecar client counts, close, and past the end and LeaveBound probe again.
+// force, try what lies beside the share, and read both networks' sidecar client counts, close, and past the end and LeaveBound probe again.
 func (self *itBridgeShare) Cycle(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if err := self.Open(ctx); err != nil {
@@ -781,6 +846,7 @@ func (self *itBridgeShare) Cycle(ctx context.Context, t testing.TB) {
 	for _, err := range self.Probe(ctx, "share", true) {
 		t.Errorf("%v", err)
 	}
+	self.ProbeBeside(ctx, "beside the share")
 	// the share links' window clients, children of Y's reachers' clients, count against neither network
 	self.x.CheckSidecarClients(ctx, t)
 	self.y.CheckSidecarClients(ctx, t)

@@ -2606,4 +2606,11 @@ END))`},
 		{kind: migrationSchemaConstraint, object: "services_inquiry", part: "services_inquiry_pkey", definition: "PRIMARY KEY (lead_id)"},
 		{kind: migrationSchemaIndex, object: "services_inquiry", part: "services_inquiry_create_time", definition: "CREATE INDEX services_inquiry_create_time ON public.services_inquiry USING btree (create_time)"},
 	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_member_suspension", 2}, name: "2 columns of network_member", items: []migrationSchemaItem{
+		{kind: migrationSchemaColumn, object: "network_member", part: "suspend_time", definition: "timestamp without time zone NULL"},
+		{kind: migrationSchemaColumn, object: "network_member", part: "removal_wait_time", definition: "timestamp without time zone NULL"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_member_suspension", 1}, name: "index network_member_removal_wait_time of network_member", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_member", part: "network_member_removal_wait_time", definition: "CREATE INDEX network_member_removal_wait_time ON public.network_member USING btree (network_id, member_id) WHERE (removal_wait_time IS NOT NULL)"},
+	}},
 }

@@ -39,7 +39,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 
-	deps := &hostDeps{TriageDigest: feedback.TriageDigest(os.Getenv("FEEDBACK_TRIAGE_SHA256"))}
+	deps := &hostDeps{TriageDigest: feedback.TriageDigest(os.Getenv("FEEDBACK_TRIAGE_SHA256")), Model: openSupportModel()}
 	if server.SidecarFeedbackTriageLinked() {
 		bucket, closeBucket := openHostBucket(ctx)
 		if closeBucket != nil {

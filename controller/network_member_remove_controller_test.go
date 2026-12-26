@@ -32,6 +32,9 @@ type memberRemoveFixture struct {
 	sessions      map[model.NetworkMemberRole]*session.ClientSession
 	removals      *networkMemberRemovals
 	now           time.Time
+	// what the team's log asks, nil for a log api doesn't keep, or why it did not read
+	signatures    *model.NetworkAdminSignatures
+	signaturesErr error
 }
 
 func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
@@ -55,6 +58,9 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 	self.removals = &networkMemberRemovals{
 		now:         func() time.Time { return self.now },
 		requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
+		adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+			return self.signatures, self.signaturesErr
+		},
 	}
 	owner := model.GetNetworkMemberOfUser(ctx, self.teamNetworkId, ownerUserId)
 	self.members[model.NetworkMemberRoleOwner] = owner
@@ -328,6 +334,7 @@ func TestMemberRemoveRefusals(t *testing.T) {
 			requireTier: func(ctx context.Context, networkId server.Id) error {
 				return model.RequireTeamTier(ctx, server.NewId())
 			},
+			adminSignatures: self.removals.adminSignatures,
 		}
 		if _, err := outside.remove(args, self.sessions[model.NetworkMemberRoleOwner]); err == nil {
 			t.Error("a network outside the team tier removed a member")

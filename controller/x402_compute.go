@@ -104,7 +104,8 @@ func x402ComputeSkuForConfig(c *X402Config, quantity int64) *X402Sku {
 
 // The sku purchase names, a compute credits purchase's checked for networkId (x402ComputePurchaseSku); every other sku
 // is sold one at a time. An agent key buys compute credit as its own skus (x402_agent_skus.go), whose record its spend
-// caps count.
+// caps count, and which are quoted and settled only while networkId has something to spend credit on, as every other
+// way to buy credit is (sidecar/controller's ComputeSalesOpen).
 func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402PurchaseArgs) (*X402Sku, error) {
 	if purchase.SkuId == X402SkuComputeCredits {
 		if purchase.ApiKeyId != nil {
@@ -124,7 +125,16 @@ func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402Pur
 		}
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: message}
 	}
+	if sku.Kind == X402SkuKindComputeCredit && !sidecarcontroller.ComputeSalesOpen(x402ComputeCreditDepsOf(nil).Env(), ctx, networkId) {
+		return nil, x402ComputeSalesClosed()
+	}
 	return sku, nil
+}
+
+// The refusal while nothing networkId may use can spend compute credit, by either of x402's ways to buy it: it says no
+// reason and claims nothing of an earlier payment, which may be presented again.
+func x402ComputeSalesClosed() *X402PaymentError {
+	return &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeSalesClosed, Message: computeSalesClosedMessage}
 }
 
 // The compute credits sku for quantity steps to networkId, or the refusal (see the file header). A refusal is an
@@ -153,7 +163,7 @@ func x402ComputePurchaseSku(ctx context.Context, networkId server.Id, quantity i
 	}
 	env := deps.Env()
 	if !sidecarcontroller.ComputeSalesOpen(env, ctx, networkId) {
-		return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeSalesClosed, Message: "Compute credits are not sold yet."}
+		return nil, x402ComputeSalesClosed()
 	}
 	limits, err := sidecarcontroller.ComputePurchaseCheck(env, ctx, deps.Ledger, deps.Secrets(), &sidecarcontroller.ComputePurchaseRequest{
 		NetworkId:     networkId,

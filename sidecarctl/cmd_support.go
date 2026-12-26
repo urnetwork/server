@@ -51,7 +51,8 @@ type supportCommandSettings struct {
 // Each operator uses a separate client without environment proxies or redirects.
 func defaultSupportCommandSettings() *supportCommandSettings {
 	return &supportCommandSettings{
-		timeout:                time.Minute,
+		// a draft takes as long as its model does
+		timeout:                feedback.DefaultFeedbackSettings().DraftTimeout,
 		credentialMaxByteCount: 4 * 1024,
 		responseMaxByteCount:   16 * 1024 * 1024,
 		feedback:               feedback.DefaultFeedbackSettings(),
@@ -97,6 +98,7 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 	case "list":
 		flags.StringVar(&status, "status", "", "only this status")
 		flags.Int64Var(&after, "after", 0, "last entry id")
+	case "draft":
 	case "show":
 		flags.Int64Var(&after, "after", 0, "last event sequence")
 	case "reply", "status":
@@ -148,6 +150,9 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 			return sidecarctlUsageErrorf("a numeric entry id is required")
 		}
 		path += "/" + positionals[0]
+		if action == "draft" {
+			path += "/draft"
+		}
 	}
 	if after != 0 {
 		query.Set("after", strconv.FormatInt(after, 10))
@@ -159,7 +164,9 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 	method := http.MethodGet
 	var payload []byte
 	var writeId string
-	if action == "reply" || action == "status" || action == "pause" {
+	if action == "draft" {
+		method = http.MethodPost
+	} else if action == "reply" || action == "status" || action == "pause" {
 		method = http.MethodPost
 		fmt.Fprintln(prompts, "Author name")
 		reader := bufio.NewReaderSize(input, self.feedback.TriageAuthorMaxLength+2)
@@ -233,6 +240,7 @@ func init() {
 	for _, command := range []struct{ action, usage, summary string }{
 		{action: "list", usage: "[--status=<state>] [--after=<entry>]", summary: "List URnetwork support entries."},
 		{action: "show", usage: "<entry> [--after=<seq>]", summary: "Read the entry, attachments and event history."},
+		{action: "draft", usage: "<entry>", summary: "Ask support's own model setting for a draft reply. Nothing is sent to the person."},
 		{action: "reply", usage: "<entry> --expected-seq=<seq>", summary: "Read the author and reply from standard input."},
 		{action: "status", usage: "<entry> <state> --expected-seq=<seq> [--fixed-in=<release>] [--reason=<reason>]", summary: "Read the author and optional note from standard input."},
 		{action: "pause", usage: "<network> [--agent=<name>]", summary: "Pause submissions for a network or one agent. Read the author from standard input."},
