@@ -269,13 +269,16 @@ func TestProviderFullTestStageEndsAfterAFullPass(t *testing.T) {
 		t.Errorf("beside short stops the stage lasts %s", short)
 	}
 	connect.AssertEqual(t, stageDuration(0, overdueEvery(4*time.Hour, 3*time.Hour)), time.Duration(0))
-	// a day's share used up at 10:00 every day: from 12:00 on the first day,
-	// 10 hours of each of the next two and 4 of the third
-	connect.AssertEqual(t, stageDuration(0, func(at time.Duration, inputs *providerFullTestInputs) {
+	// a day's share used up at 10:00 every day, from 12:00 on the first one: 10
+	// hours of each of the next two days and 4 of the third
+	usedUp := stageDuration(0, func(at time.Duration, inputs *providerFullTestInputs) {
 		if 10 <= start.Add(at).Hour() {
 			inputs.dayCount = 100
 		}
-	})/time.Hour, time.Duration(64))
+	})
+	if usedUp < 63*time.Hour+30*time.Minute || 64*time.Hour+30*time.Minute < usedUp {
+		t.Errorf("with a day's share used up early the stage lasts %s", usedUp)
+	}
 	// the stop itself is 35 minutes, and a pass of 24 hours follows it
 	if failed := stageDuration(0, failedAt(20*time.Hour)); failed < 44*time.Hour+30*time.Minute || 45*time.Hour < failed {
 		t.Errorf("after failed downloads at the 20th hour the stage lasts %s", failed)
