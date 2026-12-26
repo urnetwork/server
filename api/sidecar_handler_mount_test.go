@@ -340,14 +340,50 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 			// Invalid input reaches validation only after the caller passes authorization.
 			for _, request := range []struct{ method, path, body string }{
 				{method: http.MethodGet, path: "/compute/balance?unexpected=1"},
+				{method: http.MethodGet, path: "/compute/balance?with=charges"},
 				{method: http.MethodGet, path: "/compute/charges?limit=0"},
 				{method: http.MethodGet, path: "/compute/statement"},
+				{method: http.MethodGet, path: "/compute/statement?month=2026-12&part=rows"},
 				{method: http.MethodPost, path: "/compute/terms", body: "{}"},
 			} {
 				w := serve(request.method, request.path, credential.authorization, request.body)
 				if code, _, _ := testComputeApiRefusalOf(t, w); w.Code != http.StatusBadRequest || code != handler.ComputeApiRefusalBadRequest {
 					t.Errorf("%s %s with %s: %d %s", request.method, request.path, credential.name, w.Code, w.Body.String())
 				}
+			}
+		}
+		// the storage a plan includes comes with the period alone, and a read of it that fails refuses the whole answer
+		var bundle *model.NetworkStorageBundle
+		var bundleErr error
+		bundleReads := 0
+		setComputeApiRead(t, &computeApiStorageBundle, func(context.Context, server.Id) (*model.NetworkStorageBundle, error) {
+			bundleReads += 1
+			return bundle, bundleErr
+		})
+		for _, test := range []struct {
+			path    string
+			bundle  *model.NetworkStorageBundle
+			err     error
+			status  int
+			storage string
+			reads   int
+		}{
+			{path: "/compute/balance", bundle: &model.NetworkStorageBundle{IncludedByteCount: 10}, status: http.StatusOK},
+			{path: "/compute/balance?with=period", status: http.StatusOK, reads: 1},
+			{path: "/compute/balance?with=period", bundle: &model.NetworkStorageBundle{IncludedByteCount: 10_000_000_000, MonthNanoUsd: 500_000_000},
+				status: http.StatusOK, storage: `{"included_byte_count":10000000000,"held_byte_count":0,"month_nano_usd":500000000}`, reads: 1},
+			{path: "/compute/balance?with=period", bundle: &model.NetworkStorageBundle{IncludedByteCount: 10_000_000_000, HeldByteCount: 12_000_000_001, MonthNanoUsd: 500_000_000},
+				status: http.StatusOK, storage: `{"included_byte_count":10000000000,"held_byte_count":12000000001,"month_nano_usd":500000000}`, reads: 1},
+			{path: "/compute/balance?with=period", err: errors.New("did not read"), status: http.StatusServiceUnavailable, reads: 1},
+		} {
+			bundle, bundleErr, bundleReads = test.bundle, test.err, 0
+			w := serve(http.MethodGet, test.path, self.root(), "")
+			answer := map[string]json.RawMessage{}
+			if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != test.status || string(answer["storage"]) != test.storage || bundleReads != test.reads {
+				t.Errorf("%s with %+v, %v: %d %s, read %d times", test.path, test.bundle, test.err, w.Code, w.Body.String(), bundleReads)
+			}
+			if _, available := answer["available_nano_usd"]; available != (test.status == http.StatusOK) {
+				t.Errorf("%s with %+v: %s", test.path, test.bundle, w.Body.String())
 			}
 		}
 		if w := serve(http.MethodGet, "/compute/balance", "Bearer "+clientToken, ""); w.Code != http.StatusForbidden {

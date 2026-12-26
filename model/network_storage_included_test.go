@@ -8,6 +8,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -132,6 +133,37 @@ func requireStorageIncluded(t testing.TB, ctx context.Context, name string, netw
 	if state := testingNetworkQuotaState(t, ctx, networkId); state.StoredByteCount != storedByteCount {
 		t.Errorf("%s: %d bytes are left of %d", name, state.StoredByteCount, storedByteCount)
 	}
+	credit, err := ReadNetworkStorageCredit(ctx, networkId, 0, 0)
+	connect.AssertEqual(t, err, nil)
+	if !credit.Paid {
+		included = 0
+	}
+	requireStorageBundle(t, ctx, name, networkId, storedByteCount, included, read.sampled)
+}
+
+// Fails unless the balance's bar begins with storedByteCount of included, and the hour charges the bytes above them, sampled,
+// and no other. A network whose included is 0 or has no end has no such part.
+func requireStorageBundle(t testing.TB, ctx context.Context, name string, networkId server.Id, storedByteCount int64, included int64, sampled int64) {
+	t.Helper()
+	bundle, err := ReadNetworkStorageBundle(ctx, networkId)
+	connect.AssertEqual(t, err, nil)
+	if included <= 0 {
+		if bundle != nil {
+			t.Errorf("%s: the balance begins with storage: %+v", name, bundle)
+		}
+		return
+	}
+	ledger := sidecarmodel.DefaultComputeLedgerSettings()
+	want := NetworkStorageBundle{
+		IncludedByteCount: included, HeldByteCount: storedByteCount, MonthNanoUsd: ledger.StorageNanoUsd(included, ledger.StorageMonthTime),
+	}
+	if bundle == nil || *bundle != want {
+		t.Errorf("%s, %d stored: the balance begins with %+v, want %+v", name, storedByteCount, bundle, want)
+		return
+	}
+	if charged := max(0, bundle.HeldByteCount-bundle.IncludedByteCount); charged != sampled {
+		t.Errorf("%s: %d bytes above the included ones, and the hour charges %d", name, charged, sampled)
+	}
 }
 
 // Every plan at no credit at all: one byte, the amount itself and one byte more. A network without a compute account, as
@@ -230,6 +262,53 @@ func TestStorageIncludedWithoutEnd(t *testing.T) {
 		})
 		held := testingStorageIncludedNetwork(t, ctx)
 		requireStorageIncluded(t, ctx, "a log held before", held, 900*testStorageIncludedGb, proSidecarLimitNone, false)
+	})
+}
+
+// A network that keeps its own storage has the included storage once it may move here, at nothing used whatever of it lies
+// with us and no credit pays for; before that, without a plan and where the plan includes none it has no such part.
+func TestStorageBundleOfANetworkThatKeepsItsOwn(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingStorageIncluded(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
+		pro := testingSidecarLimitNetwork(t, ctx)
+		testingStorageIncludedPro(ctx, pro, true)
+		community := testingSidecarLimitNetwork(t, ctx)
+		for _, open := range []bool{false, true} {
+			restore := server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  storage_move: {enabled: %t}\n", open))
+			included := int64(0)
+			if open {
+				included = testStorageIncludedPro
+			}
+			for _, networkId := range []server.Id{pro, community} {
+				NetworkTierOfFresh(ctx, networkId)
+				networkDowngradeGraceSnapshotLocal.forget(networkId)
+			}
+			requireStorageBundle(t, ctx, fmt.Sprintf("Pro, the move open %t", open), pro, 0, included, 0)
+			requireStorageBundle(t, ctx, fmt.Sprintf("no plan, the move open %t", open), community, 0, 0, 0)
+			restore()
+		}
+
+		// what lies here of a log that is with its own devices is on no credit, so it uses nothing of the included bytes
+		restore := server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")
+		testingStorageChargeStored(ctx, pro, 4*testStorageIncludedGb)
+		if _, named := testingStoragePlanSampled(t, ctx, pro); named {
+			t.Errorf("the hour charges a network that keeps its own storage")
+		}
+		requireStorageBundle(t, ctx, "Pro with bytes no credit pays for", pro, 0, testStorageIncludedPro, 0)
+		restore()
+
+		// its log is here: the move matters no more
+		server.Tx(ctx, func(tx server.PgTx) {
+			holdNetworkLogInTx(ctx, tx, pro, server.NowUtc())
+		})
+		networkDowngradeGraceSnapshotLocal.forget(pro)
+		requireStorageIncluded(t, ctx, "Pro after its move", pro, 4*testStorageIncludedGb, testStorageIncludedPro, false)
+		requireStorageIncluded(t, ctx, "Pro after its move", pro, 0, testStorageIncludedPro, false)
+
+		t.Cleanup(Testing_SetNetworkStorageIncluded(0, testStorageIncludedNoPlan))
+		requireStorageBundle(t, ctx, "a plan that includes none", pro, 0, 0, 0)
 	})
 }
 

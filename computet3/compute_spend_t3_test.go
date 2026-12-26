@@ -739,3 +739,154 @@ func TestStatementShowsLotsAndLapses(t *testing.T) {
 		}
 	})
 }
+
+// The balance with its period counts what was used since the plan's last renewal, and without a plan in the last 30 UTC
+// days; what is set aside is the holds. Every role that sees the network's spend gets it when it asks, a Member and a
+// tagged sidecar never, and nobody unasked.
+func TestBalancePeriodByRoleAndPlan(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		now := computeT3Midday(time.Now().UTC())
+		spending := newComputeT3Spending(t3, now)
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		used := func(amount float64, start time.Time) server.Id {
+			return spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(amount), start: start, provider: 1})
+		}
+		used(1, today.AddDate(0, 0, -30).Add(23*time.Hour)) // the day before the 30 days
+		used(2, today.AddDate(0, 0, -29))
+		used(4, today.AddDate(0, 0, -3).Add(time.Hour))
+		returned := used(8, now.Add(-time.Hour))
+		spending.refund(returned, computeT3Usd(5))
+		spending.hold(computeT3Usd(2.5), nil)
+
+		memberA := spending.memberA
+		read := func(caller *handler.ComputeApiCaller, query url.Values) *handler.ComputeBalanceAnswer {
+			answer := &handler.ComputeBalanceAnswer{}
+			if status := spending.serve(http.MethodGet, "/compute/balance", caller, query, answer); status != http.StatusOK {
+				t.Fatalf("the balance answered %d", status)
+			}
+			return answer
+		}
+		asked := url.Values{"with": {handler.ComputeBalanceWithPeriod}}
+		// everything there was to use is what was used in the period, what is set aside and what is available
+		check := func(label string, answer *handler.ComputeBalanceAnswer, want handler.ComputePeriodBody) {
+			t.Helper()
+			if answer.Period == nil || *answer.Period != want {
+				t.Errorf("%s: the period %+v, want %+v", label, answer.Period, want)
+			}
+		}
+		recent := handler.ComputePeriodBody{StartTimeMs: today.AddDate(0, 0, -29).UnixMilli(), UsedNanoUsd: computeT3Usd(9), SetAsideNanoUsd: computeT3Usd(2.5)}
+		network := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
+		network.Credential, network.SidecarId = handler.ComputeApiCredentialNetwork, nil
+		check("the network's sign-in", read(network, asked), recent)
+		for _, role := range []bridge.MemberRole{bridge.MemberRole_MEMBER_ROLE_OWNER, bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN,
+			bridge.MemberRole_MEMBER_ROLE_ADMIN, bridge.MemberRole_MEMBER_ROLE_NETWORK_ADMIN, bridge.MemberRole_MEMBER_ROLE_IT_ADMIN,
+			bridge.MemberRole_MEMBER_ROLE_AUDITOR} {
+			viewer := spending.device(memberA, role)
+			check(role.String(), read(viewer, asked), recent)
+			if unasked := read(viewer, nil); unasked.Period != nil {
+				t.Errorf("%v got a period unasked: %+v", role, unasked.Period)
+			}
+		}
+		tagged := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED)
+		tagged.Tagged, tagged.MemberId = true, nil
+		for label, caller := range map[string]*handler.ComputeApiCaller{
+			"a Member": spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_MEMBER), "a tagged sidecar": tagged,
+		} {
+			if answer := read(caller, asked); answer.Period != nil {
+				t.Errorf("%s sees the network's use: %+v", label, answer.Period)
+			}
+		}
+
+		// a plan that renewed three days ago
+		renewed := today.AddDate(0, 0, -3).Add(9 * time.Hour)
+		t3.mustExec(`
+			INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+			VALUES ($1, 1, 1, $2, $3, $4, 1, now())
+		`, spending.networkId, "sub_test_"+spending.networkId.String(), renewed, renewed.AddDate(0, 1, 0))
+		check("a plan", read(network, asked), handler.ComputePeriodBody{
+			StartTimeMs: today.AddDate(0, 0, -3).UnixMilli(), Plan: true, UsedNanoUsd: computeT3Usd(7), SetAsideNanoUsd: computeT3Usd(2.5),
+		})
+		// one that renews today counts from today
+		t3.mustExec(`UPDATE compute_tier SET period_start = $2, period_end = $3 WHERE network_id = $1`, spending.networkId, now.Add(-time.Minute), now.AddDate(0, 1, 0))
+		check("a renewal today", read(network, asked), handler.ComputePeriodBody{
+			StartTimeMs: today.UnixMilli(), Plan: true, UsedNanoUsd: computeT3Usd(3), SetAsideNanoUsd: computeT3Usd(2.5),
+		})
+
+		// a network that never had credit
+		stranger := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
+		stranger.NetworkId = operator.Id(server.NewId())
+		check("no account", read(stranger, asked), handler.ComputePeriodBody{StartTimeMs: recent.StartTimeMs})
+	})
+}
+
+// The lots alone come newest first in whole months, a page's worth at once, with what was refunded of each and the month to
+// go on with; a Member is refused them.
+func TestStatementLotsAloneComeInWholeMonths(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		// November's one lot is the $100 the network starts with
+		spending := newComputeT3Spending(t3, time.Date(2026, time.November, 30, 23, 30, 0, 0, time.UTC))
+		at := func(month time.Month, day int) server.Id {
+			spending.clock.AdvanceTo(time.Date(2027, month, day, 12, 0, 0, 0, time.UTC))
+			return spending.purchase(spending.networkId, computeT3Usd(10), nil).Lot.LotId
+		}
+		january := []server.Id{at(time.January, 5), at(time.January, 20)}
+		february := at(time.February, 10)
+		t3.mustExec(`UPDATE compute_lot SET refunded_nano_usd = $2 WHERE lot_id = $1`, february, computeT3Usd(4))
+		memberA := spending.memberA
+		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(0.5),
+			start: time.Date(2027, time.February, 9, 8, 0, 0, 0, time.UTC), memberId: &memberA, provider: 1})
+		owner := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
+		read := func(caller *handler.ComputeApiCaller, month string, page int) *handler.ComputeStatementAnswer {
+			settings := *spending.settings
+			settings.LotsPageRowCount = page
+			answer, err := handler.NewComputeStatementHandler(&settings)(spending.env, t3.ctx, caller,
+				&handler.ComputeApiRequest{Query: url.Values{"month": {month}, "part": {handler.ComputeStatementPartLots}}})
+			if err != nil {
+				t.Fatalf("the lots up to %s: %v", month, err)
+			}
+			return answer.(*handler.ComputeStatementAnswer)
+		}
+		for _, step := range []struct {
+			month    string
+			page     int
+			lots     int
+			previous string
+		}{
+			{"2027-03", 20, 4, ""}, {"2027-03", 1, 1, "2027-01"},
+			// the second lot of the page is January's, whose other one comes with it
+			{"2027-02", 2, 3, "2026-11"}, {"2027-01", 1, 2, "2026-11"}, {"2026-11", 1, 1, ""}, {"2026-10", 20, 0, ""},
+		} {
+			answer := read(owner, step.month, step.page)
+			if len(answer.Rows) != 0 || len(answer.Lots) != step.lots || answer.PreviousLotMonth == nil || *answer.PreviousLotMonth != step.previous {
+				t.Errorf("up to %s by %d: %d rows, %d lots, then %v, want %d and %q", step.month, step.page, len(answer.Rows), len(answer.Lots),
+					answer.PreviousLotMonth, step.lots, step.previous)
+			}
+		}
+		lots := read(owner, "2027-02", 20).Lots
+		if want := []server.Id{february, january[1], january[0]}; len(lots) != 4 || lots[0].LotId != operator.Id(want[0]) || lots[1].LotId != operator.Id(want[1]) || lots[2].LotId != operator.Id(want[2]) {
+			t.Errorf("not newest first: %+v", lots)
+		}
+		if lots[0].RefundedNanoUsd == nil || *lots[0].RefundedNanoUsd != computeT3Usd(4) || lots[1].RefundedNanoUsd != nil {
+			t.Errorf("the refunds of %+v and %+v", lots[0], lots[1])
+		}
+		stranger := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
+		stranger.NetworkId = operator.Id(server.NewId())
+		if answer := read(stranger, "2027-02", 20); len(answer.Lots) != 0 || *answer.PreviousLotMonth != "" {
+			t.Errorf("another network's lots: %+v", answer)
+		}
+		// through the frame, by role
+		query := url.Values{"month": {"2027-02"}, "part": {handler.ComputeStatementPartLots}}
+		for role, want := range map[bridge.MemberRole]int{
+			bridge.MemberRole_MEMBER_ROLE_OWNER: http.StatusOK, bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN: http.StatusOK,
+			bridge.MemberRole_MEMBER_ROLE_ADMIN: http.StatusOK, bridge.MemberRole_MEMBER_ROLE_NETWORK_ADMIN: http.StatusOK,
+			bridge.MemberRole_MEMBER_ROLE_IT_ADMIN: http.StatusOK, bridge.MemberRole_MEMBER_ROLE_AUDITOR: http.StatusOK,
+			bridge.MemberRole_MEMBER_ROLE_MEMBER: http.StatusForbidden,
+		} {
+			if status := spending.serve(http.MethodGet, "/compute/statement", spending.device(memberA, role), query, nil); status != want {
+				t.Errorf("%v's lots answered %d, want %d", role, status, want)
+			}
+		}
+	})
+}
