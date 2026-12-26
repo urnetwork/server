@@ -300,8 +300,13 @@ func (self *himp9Dana) testSeveral(ctx context.Context, t testing.TB) {
 			}
 		}
 	}
-	if file := self.desk.read(ctx, t, self.desk.vaultId, userBot12Path); file.info == nil || strings.Contains(file.body, mark) || !strings.Contains(file.body, himp9Several) {
-		t.Error("the signed memory holds the token, or not the note")
+	switch file := self.desk.read(ctx, t, self.desk.vaultId, userBot12Path); {
+	case file.info == nil:
+		t.Error("the vault has no signed memory")
+	case strings.Contains(file.body, mark):
+		t.Error("the signed memory holds the token")
+	case !strings.Contains(file.body, himp9Several):
+		t.Error("the signed memory does not hold the note")
 	}
 }
 
