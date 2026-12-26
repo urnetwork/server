@@ -298,6 +298,8 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 	if self.parallel != 0 {
 		settings.Program.TemplateEval.ParallelCount = self.parallel
+		// the Harness lets as many agents work at once: at its 32 the rest of a batch of 54 stood in line, their rooms open
+		settings.Harness.AgentConcurrentCount = max(settings.Harness.AgentConcurrentCount, self.parallel)
 	}
 	self.link.configure(settings)
 	self.paid.configure(settings)
