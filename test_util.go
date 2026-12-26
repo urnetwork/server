@@ -1748,6 +1748,10 @@ func (self *TestEnv) setup() func() {
 		hex.EncodeToString(bytes),
 	)
 
+	if testEnvFixtureDepth() == 1 {
+		// a nested fixture finds its outer test's database configured
+		testPgTemplateMaintenance.Store(safeMaintenancePool.open().Config().ConnConfig)
+	}
 	reapOrphanedTestPgDbs(ctx)
 
 	pgTemplate := "template0"
@@ -1988,9 +1992,23 @@ func parseTestPgDbName(datname string) (int64, bool) {
 
 // A connection may arrive after catalog discovery. Let PostgreSQL atomically
 // refuse that live database instead of terminating its owner with force.
+//
+// A template has no session on it while its owner lives. Its lock tells
+// instead, at any age: held, the owner lives; free, it is gone, and holding the
+// lock over the drop keeps an owner that lost its session from taking the
+// template back meanwhile (test_util_template.go).
 func dropOrphanedTestPgDb(ctx context.Context, datname string, cutoffMillis int64) bool {
 	millis, ok := parseTestPgDbName(datname)
-	if !ok || cutoffMillis <= millis {
+	if !ok {
+		return false
+	}
+	if isTestPgTemplateName(datname) {
+		lock := lockTestPgTemplate(ctx, datname)
+		if lock == nil {
+			return false
+		}
+		defer closePgConnection(ctx, lock)
+	} else if cutoffMillis <= millis {
 		return false
 	}
 	dropped := false
@@ -2019,7 +2037,8 @@ func dropOrphanedTestPgDb(ctx context.Context, datname string, cutoffMillis int6
 //
 // Age comes from the UnixMilli stamp the name already carries, so no catalog
 // timestamp is needed. Runs once per test binary. Skip connected databases;
-// non-forced deletion also protects an owner that connects after discovery.
+// non-forced deletion also protects an owner that connects after discovery. A
+// template of any age is a candidate, since its lock decides.
 func reapOrphanedTestPgDbs(ctx context.Context) {
 	reapOrphanedTestPgDbsOnce.Do(func() {
 		HandleError(func() {
@@ -2045,7 +2064,7 @@ func reapOrphanedTestPgDbs(ctx context.Context) {
 						if !ok {
 							continue
 						}
-						if millis < cutoff {
+						if millis < cutoff || isTestPgTemplateName(datname) {
 							orphans = append(orphans, datname)
 						}
 					}
