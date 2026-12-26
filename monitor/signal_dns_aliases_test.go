@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -609,15 +608,8 @@ func TestAbsoluteDNSNamePreventsSearchSuffixFallback(t *testing.T) {
 }
 
 func TestDNSWireQueryRetriesTruncatedUDPOverTCP(t *testing.T) {
-	tcpListener, err := net.Listen("tcp", net.JoinHostPort("localhost", "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tcpListener, udpListener := listenDnsTcpUdp(t, "localhost")
 	defer tcpListener.Close()
-	udpListener, err := net.ListenPacket("udp", tcpListener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer udpListener.Close()
 
 	serverErrors := make(chan error, 2)

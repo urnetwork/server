@@ -347,6 +347,14 @@ func deduplicateLocationsWithSettings(
 		}
 		if 0 < len(memberIds) {
 			glog.Infof("[loc]resuming the sweep of %d merged %s rows at %s\n", len(memberIds), progress.LocationType, progress.Reference)
+			// a version before location_merge deleted the rows without keeping
+			// their ids; of a run that kept them these are the same pairs
+			for start := 0; start < len(memberIds); start += settings.MergeBatchSize {
+				end := min(start+settings.MergeBatchSize, len(memberIds))
+				server.Tx(ctx, func(tx server.PgTx) {
+					insertLocationMergesInTx(ctx, tx, memberIds[start:end], canonicalIds[start:end])
+				})
+			}
 			walk := &locationMergeWalk{
 				locationType: progress.LocationType,
 				memberIds:    memberIds,
