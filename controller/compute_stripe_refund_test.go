@@ -59,6 +59,36 @@ func TestComputeRefundLotRefundsOnceALot(t *testing.T) {
 	})
 }
 
+// What Stripe took and a card's company sent back is told apart from what arrived, and from refunds that are not the
+// ledger's.
+func TestComputeRefundsThatStripeSentBackAreTheLedgersAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, _ := newTestComputeRenew(tb)
+		refund := func(id string, created int64, status string, metadata map[string]any) map[string]any {
+			return map[string]any{"id": id, "object": "refund", "amount": 2500, "status": status, "failure_reason": "lost_or_stolen_card", "payment_intent": "pi_" + id, "created": created, "metadata": metadata}
+		}
+		lotId := server.NewId().String()
+		ours := map[string]any{ComputeStripeMetadataRefund: "self_serve", computeStripeMetadataRefundLot: lotId}
+		fake.stateLock.Lock()
+		fake.refundsByTime = []map[string]any{
+			refund("re_arrived", 1_790_000_000, "succeeded", ours), refund("re_waits", 1_790_000_000, "pending", ours), refund("re_back", 1_790_000_000, "failed", ours),
+			refund("re_elsewhere", 1_790_000_000, "failed", map[string]any{}), refund("re_stopped", 1_790_000_000, "canceled", map[string]any{ComputeStripeMetadataRefund: "closed"}),
+			refund("re_older", 1_780_000_000, "failed", ours),
+		}
+		fake.stateLock.Unlock()
+		failed, err := instance.FailedRefunds(context.Background(), time.Unix(1_789_000_000, 0))
+		if err != nil || len(failed) != 2 {
+			tb.Fatalf("read %v, %v", failed, err)
+		}
+		if want := (ComputeStripeFailedRefund{PaymentIntentId: "pi_re_back", LotId: lotId, AmountCents: 2500, Reason: "self_serve", FailureReason: "lost_or_stolen_card", CreateTime: time.Unix(1_790_000_000, 0).UTC()}); *failed[0] != want {
+			tb.Fatalf("read %+v, want %+v", *failed[0], want)
+		}
+		if failed[1].PaymentIntentId != "pi_re_stopped" || failed[1].LotId != "" {
+			tb.Fatalf("read %+v", *failed[1])
+		}
+	})
+}
+
 // An owed refund is one queued run a lot, due when it is said, exactly where the refund's transaction commits.
 func TestComputeRefundOwedIsQueuedWithItsTransaction(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
