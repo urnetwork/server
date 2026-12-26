@@ -101,6 +101,10 @@ func TestProviderDnsWaitsForAuthenticatedRoute(t *testing.T) {
 					settings := connect.DefaultDohSettings()
 					settings.Log = connect.NewNoopLogger()
 					settings.IpVersion = 4
+					// the tunnel's own (newTunnelDohCache), longer than any wave: the
+					// default is as long as the first wave, and the two then end at the
+					// same instant of the bubble's clock, in either order
+					settings.RequestTimeout = connect.DefaultTunSettings().DohRequestTimeout
 					settings.DnsResolverSettings = &connect.DnsResolverSettings{
 						EnableRemoteDoh: true,
 						RemoteDohUrlsIpv4: []string{
