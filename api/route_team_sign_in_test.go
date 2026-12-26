@@ -78,6 +78,14 @@ func TestATeamsProviderSignsInToTheTeamAlone(t *testing.T) {
 			if reached || w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Code != session.OwnSignInCode {
 				t.Errorf("%s: a team's IdP reached the handler = %t: %d %s", key, reached, w.Code, w.Body.String())
 			}
+			// the route as the api serves it, with its own handler, which the gate answers before
+			var served struct {
+				Code string `json:"code"`
+			}
+			w = team.serve(route.Method(), routeAccessTestPath(route.Pattern()), "Bearer "+viaIdp, map[string]any{})
+			if w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &served) != nil || served.Code != session.OwnSignInCode {
+				t.Errorf("%s: the api answers a team's IdP %d %s", key, w.Code, w.Body.String())
+			}
 			if w, reached := serveStubbed(route, "Bearer "+own, nil); !reached {
 				t.Errorf("%s: the person's own sign-in is refused: %d %s", key, w.Code, w.Body.String())
 			}
