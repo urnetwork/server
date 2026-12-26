@@ -28,8 +28,8 @@ import (
 //	                        reach now, as the contract gate reads it. Absent while
 //	                        that state is not loaded, so none is told from unknown
 //	paused                  why the share carries nothing now, though it stands: the
-//	                        caller's own plan or standing, or the other network. The
-//	                        other side's reason is never told
+//	                        caller's own plan, storage or standing, or the other
+//	                        network. The other side's reason is never told
 
 // Why a share is paused.
 type NetworkBridgeSharePaused string
@@ -37,6 +37,8 @@ type NetworkBridgeSharePaused string
 const (
 	// the caller's plan includes no shares with other networks
 	NetworkBridgeSharePausedOwnPlan NetworkBridgeSharePaused = "own_plan"
+	// the caller's own devices hold its log, so the contract gate finds no share
+	NetworkBridgeSharePausedOwnStorage NetworkBridgeSharePaused = "own_storage"
 	// the caller's standing gives it no outbound share
 	NetworkBridgeSharePausedOwnStanding NetworkBridgeSharePaused = "own_standing"
 	// the other network, for a reason that is not the caller's to know
@@ -234,6 +236,16 @@ func GetNetworkBridgeShares(ctx context.Context, networkId server.Id, now time.T
 		}
 		return answer
 	}
+	atHome := map[server.Id]bool{}
+	isAtHome := func(networkId server.Id) bool {
+		answer, found := atHome[networkId]
+		if !found {
+			// one that doesn't read is not told as a reason: the gate decides, not this
+			answer, _, _ = NetworkLogLocal(ctx, networkId)
+			atHome[networkId] = answer
+		}
+		return answer
+	}
 	sharingNetworkIds := []server.Id{}
 	for _, item := range items {
 		sharing := item.NetworkId == networkId
@@ -247,9 +259,11 @@ func GetNetworkBridgeShares(ctx context.Context, networkId server.Id, now time.T
 		switch {
 		case !isIncluded(networkId):
 			item.Paused = NetworkBridgeSharePausedOwnPlan
+		case isAtHome(networkId):
+			item.Paused = NetworkBridgeSharePausedOwnStorage
 		case sharing && !isOutbound(networkId):
 			item.Paused = NetworkBridgeSharePausedOwnStanding
-		case otherNetworkId != nil && !isIncluded(*otherNetworkId),
+		case otherNetworkId != nil && (!isIncluded(*otherNetworkId) || isAtHome(*otherNetworkId)),
 			!sharing && !isOutbound(item.NetworkId):
 			item.Paused = NetworkBridgeSharePausedOtherNetwork
 		}
