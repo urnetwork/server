@@ -279,7 +279,8 @@ func TestZeroEscrowContractSettlesWithoutPayout(t *testing.T) {
 // A companion needs its reverse origin: without one it is the retryable
 // missing origin and writes nothing. It links the earliest plain origin, and an
 // asymmetric reply carrier, whose only reverse contract is a companion, chains
-// to that companion. Companions take the destination's usage origin.
+// to that companion. All three take the client that opened the plain contract as
+// their usage origin: the destination of the reply, the source of the carrier.
 func TestZeroEscrowCompanionContractRequiresAndChainsOrigin(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -307,21 +308,22 @@ func TestZeroEscrowCompanionContractRequiresAndChainsOrigin(t *testing.T) {
 		requireZeroEscrowTestResult(t, ctx, carrier, err, Mib)
 
 		for _, test := range []struct {
-			name       string
-			contract   *TransferEscrow
-			wantOrigin *server.Id
+			name         string
+			contract     *TransferEscrow
+			wantOrigin   *server.Id
+			wantIsSource bool
 		}{
-			{name: "origin", contract: origin, wantOrigin: nil},
-			{name: "reply", contract: reply, wantOrigin: &origin.ContractId},
-			{name: "carrier", contract: carrier, wantOrigin: &reply.ContractId},
+			{name: "origin", contract: origin, wantOrigin: nil, wantIsSource: true},
+			{name: "reply", contract: reply, wantOrigin: &origin.ContractId, wantIsSource: false},
+			{name: "carrier", contract: carrier, wantOrigin: &reply.ContractId, wantIsSource: true},
 		} {
 			state := readZeroEscrowTestState(t, ctx, test.contract.ContractId)
 			if (state.companionContractId == nil) != (test.wantOrigin == nil) ||
 				(test.wantOrigin != nil && *state.companionContractId != *test.wantOrigin) {
 				t.Errorf("%s: origin %v, want %v", test.name, state.companionContractId, test.wantOrigin)
 			}
-			if state.usageOriginIsSource == nil || *state.usageOriginIsSource != (test.wantOrigin == nil) {
-				t.Errorf("%s: usage origin is source %v, want %t", test.name, state.usageOriginIsSource, test.wantOrigin == nil)
+			if state.usageOriginIsSource == nil || *state.usageOriginIsSource != test.wantIsSource {
+				t.Errorf("%s: usage origin is source %v, want %t", test.name, state.usageOriginIsSource, test.wantIsSource)
 			}
 		}
 	})

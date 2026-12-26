@@ -36,6 +36,10 @@ type Provider struct {
 	// The claim asked this turn to measure post-quantum: its tunnel opens an
 	// opportunistic end-to-end session (egresshealth url_e2e.go).
 	PostQuantum bool
+	// The claim asked this turn for the full test: a real download and the
+	// app's speed test, once its URL's result is fixed (fleetprobe
+	// url_fulltest.go).
+	FullTest bool
 }
 
 // Opens a tunnel to one provider and returns an http.Client that

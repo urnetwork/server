@@ -46,9 +46,10 @@ type ProviderUrlProbeDue struct {
 	// evidence (provider_url_probe_post_quantum.go). A prober that predates
 	// it ignores it and opens none.
 	PostQuantum bool `json:"post_quantum,omitempty"`
-	// The turn carries the provider's full test after its web check: a real
-	// download and the app's speed test (provider_url_probe_full_test_turns.go).
-	// A prober that predates it ignores it and runs neither.
+	// The turn makes the full test once its URL's result is fixed: a real
+	// download and the app's speed test, in the tunnel it already has, stored
+	// as full_test evidence (qualityprobe/egresshealth url_fulltest.go). A
+	// prober that predates it ignores it.
 	FullTest bool `json:"full_test,omitempty"`
 }
 

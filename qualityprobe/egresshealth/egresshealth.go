@@ -594,10 +594,14 @@ type Options struct {
 	// the normal pool. Their presence never disables normal URL observations.
 	SecurityDestinations []Destination
 	// Accepted durable outcome count is diagnostic progress, not source order.
-	// Normal selection independently draws general/country with equal probability;
-	// missing country coverage uses general URLs without an admission gate.
+	// Normal selection independently draws the country list with probability
+	// CountryTurnShare and the general list otherwise; missing country coverage
+	// uses general URLs without an admission gate.
 	OutcomeCount        int
 	CountryDestinations []Destination
+	// The share of normal turns drawn from CountryDestinations
+	// (Pool.CountryList). Zero uses DefaultCountryTurnShare.
+	CountryTurnShare float64
 	// Bounds each attempt of each load. Zero or negative
 	// uses DefaultPerRequestTimeout.
 	PerRequestTimeout time.Duration

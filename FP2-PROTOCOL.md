@@ -1388,6 +1388,17 @@ The 32-MiB tier keeps that half for now (§7.4).
 | `urnetwork_stats_provider_post_quantum` | `bucket`, `signal` (`positive`, `negative`, `none`) | stats collector | urnetwork / providers |
 | `urnetwork_findproviders2_post_quantum_requests_total` | `field` (`post_quantum_encryption`, `require_modern_provider`) | FP2 | urnetwork / providers |
 
+**The full test (§15):**
+
+| Metric | Labels | Source | Dashboard |
+|---|---|---|---|
+| `urnetwork_url_probe_full_tests_total` | `test` (`download`, `speed_test`), `country`, `outcome` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_downloads_by_site_total` | `host`, `outcome` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_download_bytes_per_second` | `host` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_download_bytes_total` | | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_full_tests_not_tested_total` | `test`, `reason` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_provider_download_site_at_rest` | `host` | taskworker prober and api, at each pool build | urnetwork / provider quality probes |
+
 The capability probe's metrics (capprobe/metrics.go) retire with it. Its
 dashboard, "capability-probes", is replaced by the URL-probe PQ panels, and
 its ./grafana tests move to them.
@@ -3038,3 +3049,77 @@ runner at the user's request. This work's overlapping broader run was
 stopped deliberately, not treated as a test failure or a blocked check. No
 production services, deployment or shared launcher repairs were part of
 these fixes.
+
+## 15. The full test of a URL turn
+
+A URL turn shows that a provider carries a page. It does not show how fast the
+provider carries an ordinary download, or whether the provider answers the
+app's speed test. The full test measures both. **Nothing reads its results
+yet**: no bucket, order or capability depends on them.
+
+**Which turns.** The claim marks a turn with `full_test`, and the mark travels
+to the prober with the due provider, as a PQ turn's does (§12.2).
+
+**When.** After the turn's result is fixed, and only when its IPv4 HTTPS leg
+passed. The test rides the turn's own tunnel, so it adds no tunnel, no client
+and no key registration. It takes at most 21 s of the turn's budget, never
+extends it, and is not tried when less than that is left. A later leg's failure
+(§3.2) does not prevent it.
+
+**The download** (qualityprobe/download), first:
+- One random part of 1 MiB of a large public file, over https, in one
+  connection. The first byte may take 7 s, and the read ends 3 s after it.
+- The first 512 KiB are left out of the figure. A connection starts slowly, and
+  how slowly depends on the distance. A provider too slow to pass them within
+  the 3 s is measured over everything it carried.
+- The files are the deployment's (`downloads` in qualityprobe.yml: `name`,
+  `url`, `byte_count`), one per site. Each turn draws one at random, so a slow
+  or refusing site shows in its own metrics. Without a list, no download is
+  made. An unusable entry is refused alone (`download_invalid`).
+- A site rests, which leaves it out of the served pool: for a day once it
+  refused a quarter of at least 20 answered downloads in an hour, or failed half
+  of at least 20 while the other sites failed less than a quarter of theirs, and
+  until the next UTC day once 6 GB of its files were read in one. The counts are
+  in Redis under `{provider_download_sites}` (model/provider_download_sites.go).
+  Without Redis no site rests.
+
+**The app's speed test** (qualityprobe/speedtest), last:
+- One `/ping` at a random address of 198.18.0.0/15, port 8080, which the
+  provider's NAT answers itself. The first connection gets the app's 3 s, and a
+  second one gets 3 s more when the first went unanswered.
+- A provider recognizes these addresses. So the result says that it answers,
+  and roughly how far away it is, never how it ranks.
+
+**Evidence.** `url_probe_evidence` gains `full_test`, omitted for every turn
+that tried none:
+
+```json
+{"download": {"outcome": "measured", "host": "...", "byte_count": 1048576, "first_byte_ms": 210, "body_ms": 640, "bits_per_second": 14900000},
+ "speed_test": {"outcome": "served", "connect_ms": 120, "ping_ms": 60}}
+```
+
+| Part | Outcome | Says |
+|---|---|---|
+| download | `measured` | a figure |
+| | `failed` | the provider's path did not carry it |
+| | `refused_by_site` | the site answered and did not serve the file; nothing about the provider |
+| | `not_tested` | the prober's side; `reason` says which |
+| speed test | `served` | answered as the app would find it |
+| | `late` | answered at the second try only; the app calls it "not supported" |
+| | `refused`, `no_answer`, `broken` | the provider does not serve it |
+| | `not_tested` | the prober's side; `reason` says which |
+
+**Before a rule reads `failed` or a figure.** A site can be blocked or slow in
+one country and fine in the others. It does not rest then, and its downloads
+there fail or read slow whatever the provider. So a rule first needs the
+failures by site and country together, and it takes the middle one of several
+figures from different sites, never one alone.
+
+`reason` is set for `not_tested` alone: `no_file` (the pool named none),
+`no_time` (the URL's loads left under 21 s of the turn), `turn_ended`,
+`path_gone` (the tunnel was gone), `stalled` (the probing process stood still)
+and `one_piece` (the body came at once, so no time passed to measure it by).
+
+The ingest decodes runs strictly, so an api that predates the field refuses the
+run. The prober then sends the run again without `full_test`, and sends that
+api no more of them for the rest of the pass, as it does for `dns`.

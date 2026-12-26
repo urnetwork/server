@@ -2,8 +2,8 @@ package model
 
 // st_close_runway_model.go — what the settlement close's wallets spent
 // recently, for the runway report (controller/st_close_runway.go): the gas a
-// signer's transactions cost, the price of the funder's newest swap and what
-// its bridge sends cost in SOL. Read-only.
+// signer's transactions cost or can cost, the price of the funder's newest swap
+// and what its bridge sends cost in SOL. Read-only.
 
 import (
 	"context"
@@ -16,36 +16,65 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// StSignerGasChargedSince is what the transactions an account created since a
-// time cost or may cost it in native gas, in wei: each transaction counts once,
-// at its settled native fee when one is recorded and otherwise at the most any
-// of its attempts could charge (gas limit times fee cap, or gas price). An
-// attempt that was only signed, or that another replaced, never charged.
-func StSignerGasChargedSince(ctx context.Context, chainId uint64, fromAddress string, since time.Time) (charged *big.Int, resultErr error) {
+// StSignerTransactionGas is what one transaction cost its signer in native gas,
+// or can still cost it, in wei.
+type StSignerTransactionGas struct {
+	// the native fee recorded for it; nil when none is
+	RecordedFeeWei *big.Int
+	// the most any of its attempts could charge: gas limit times fee cap, or
+	// gas price
+	HighestFeeWei *big.Int
+	// the attempt that is final on the chain, whose receipt holds the fee it
+	// paid; empty while none is
+	TxHash string
+}
+
+// StSignerTransactionGasSince is the gas of the transactions an account created
+// since a time, oldest first. An attempt that was only signed, or that another
+// replaced, never charged, so a transaction with no other attempt is left out.
+func StSignerTransactionGasSince(ctx context.Context, chainId uint64, fromAddress string, since time.Time) (transactions []StSignerTransactionGas, resultErr error) {
 	defer recoverStGasError(&resultErr)
 	if chainId == 0 || chainId > uint64(^uint64(0)>>1) {
 		return nil, errors.New("signer gas: the chain id is invalid")
 	}
-	var total string
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `
-			SELECT COALESCE(SUM(charge), 0)::text FROM (
-				SELECT
-					COALESCE(MAX(settlement.debit_wei), MAX(attempt.gas_limit::numeric * COALESCE(attempt.gas_fee_cap, attempt.gas_price)::numeric)) charge
-				FROM st_transaction_intent intent
-				JOIN st_transaction_attempt attempt ON attempt.intent_id = intent.intent_id
-					AND attempt.status NOT IN ('signed', 'replaced')
-				LEFT JOIN st_operator_native_fee_settlement settlement ON settlement.intent_id = intent.intent_id
-				WHERE intent.chain_id = $1 AND intent.from_address = $2 AND intent.create_time >= $3
-				GROUP BY intent.intent_id
-			) charges
-		`, int64(chainId), strings.ToLower(fromAddress), since.UTC()).Scan(&total))
+		result, err := conn.Query(ctx, `
+			SELECT
+				MAX(settlement.debit_wei)::text,
+				COALESCE(MAX(attempt.gas_limit::numeric * COALESCE(attempt.gas_fee_cap, attempt.gas_price)::numeric), 0)::text,
+				COALESCE(MAX(attempt.tx_hash) FILTER (WHERE attempt.status IN ('finalized', 'reverted', 'canceled')), '')
+			FROM st_transaction_intent intent
+			JOIN st_transaction_attempt attempt ON attempt.intent_id = intent.intent_id
+				AND attempt.status NOT IN ('signed', 'replaced')
+			LEFT JOIN st_operator_native_fee_settlement settlement ON settlement.intent_id = intent.intent_id
+			WHERE intent.chain_id = $1 AND intent.from_address = $2 AND intent.create_time >= $3
+			GROUP BY intent.intent_id
+			ORDER BY intent.create_time, intent.intent_id
+		`, int64(chainId), strings.ToLower(fromAddress), since.UTC())
+		server.WithPgResult(result, err, func() {
+			transactions = []StSignerTransactionGas{}
+			for result.Next() {
+				var recorded *string
+				var highest string
+				var transaction StSignerTransactionGas
+				server.Raise(result.Scan(&recorded, &highest, &transaction.TxHash))
+				if recorded != nil {
+					transaction.RecordedFeeWei = requireStSignerFeeWei(*recorded)
+				}
+				transaction.HighestFeeWei = requireStSignerFeeWei(highest)
+				transactions = append(transactions, transaction)
+			}
+		})
 	})
-	value, ok := new(big.Int).SetString(total, 10)
+	return transactions, nil
+}
+
+func requireStSignerFeeWei(text string) *big.Int {
+	value, ok := new(big.Int).SetString(text, 10)
 	if !ok || value.Sign() < 0 {
-		return nil, errors.New("signer gas: the total is invalid")
+		panic(errors.New("signer gas: a fee is invalid"))
 	}
-	return value, nil
+	return value
 }
 
 // StDemandSwapPrice is the newest swap of the funder's USDC for TAO: the USDC it

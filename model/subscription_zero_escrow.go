@@ -187,9 +187,9 @@ var zeroEscrowChainedOriginSql = `
 // The escrow insert of createTransferEscrowInTx without a payer. A null
 // payer_network_id and no transfer_escrow row are what settle the contract on
 // the no-escrow path (validateContractFreeSettlementOwnerInTx). $7 is the
-// companion origin, which also decides the usage origin unless $11, a
-// normalized same-network companion's explicit usage origin, is set
-// (subscription_network_escrow.go). $10 is the stream id bound at insert (see
+// companion origin, which also decides the usage origin unless $11, the usage
+// origin of a companion's chain or of a normalized same-network companion, is
+// set (subscription_network_escrow.go). $10 is the stream id bound at insert (see
 // contract_stream_binding.go), or null.
 const zeroEscrowContractInsertSql = `
 	WITH creation_clock AS MATERIALIZED (
@@ -405,7 +405,8 @@ func createZeroEscrowContractInTx(
 	if err := validateProberShardAdmissionDeadlineInTx(ctx, tx, shardDeadline); err != nil {
 		return nil, err
 	}
-	if err := validateCompanionContractExpirationInTx(ctx, tx, companionContractId, shardDeadline); err != nil {
+	companionOriginIsSource, err := validateCompanionContractExpirationInTx(ctx, tx, companionContractId, shardDeadline)
+	if err != nil {
 		return nil, err
 	}
 
@@ -427,7 +428,7 @@ func createZeroEscrowContractInTx(
 			retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
-			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId),
+			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId, companionOriginIsSource),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 		extenders, completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
 	})

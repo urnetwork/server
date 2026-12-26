@@ -35,6 +35,8 @@ type stTransactionReconcileRPC struct {
 	finalizedNonce uint64
 	receipts       map[string]*types.Receipt
 	sent           []*types.Transaction
+	// answers eth_getBalance; an account read without it is unexpected
+	balanceWei *big.Int
 }
 
 // Uses explicit nonzero hashes because Subtensor's RPC hash domain is not the
@@ -111,6 +113,12 @@ func (self *stTransactionReconcileRPC) ServeHTTP(writer http.ResponseWriter, req
 			result = stTransactionReconcileBlock(block)
 		case "eth_getTransactionCount":
 			result = hexutil.EncodeUint64(self.finalizedNonce)
+		case "eth_getBalance":
+			if self.balanceWei == nil {
+				self.t.Errorf("unexpected balance read: %s", body)
+				return
+			}
+			result = hexutil.EncodeBig(self.balanceWei)
 		case "eth_gasPrice":
 			result = "0x64"
 		case "eth_maxPriorityFeePerGas":

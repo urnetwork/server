@@ -592,6 +592,8 @@ func (self *egressProbeMetricsReporter) submitEgressHealthScored(
 		observeUrlProbeE2eOutcome(measured)
 		// and every HTTP/3 leg its provider's country turned off
 		observeUrlProbeUdpCountryDisabled(measured, func() string { return self.country(ctx, providerClientId) })
+		// and what a turn marked for the full test found beside its URL
+		observeUrlProbeFullTest(measured, func() string { return self.country(ctx, providerClientId) })
 	}
 	// A nil result is the ingest client's intentional no-request path.
 	if scored != nil {

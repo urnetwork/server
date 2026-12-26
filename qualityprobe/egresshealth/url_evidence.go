@@ -82,6 +82,11 @@ type UrlProbeEvidence struct {
 	// refuses the document, so the operator client drops it there
 	// (WithoutDns).
 	Dns *UrlProbeDnsEvidence `json:"dns,omitempty"`
+	// The full test (url_fulltest.go) of a turn the claim marked for it whose
+	// IPv4 HTTPS leg passed; its presence is what says the turn tried. It
+	// never changes the outcome. A server that predates it refuses the
+	// document, so the operator client drops it there (WithoutFullTest).
+	FullTest *UrlProbeFullTestEvidence `json:"full_test,omitempty"`
 }
 
 // The bits of FailedLaterLegs: each is a later leg of a failed outcome that
@@ -426,6 +431,9 @@ func (self *UrlProbeEvidence) Validate() error {
 			return err
 		}
 	}
+	if err := self.FullTest.validate(); err != nil {
+		return err
+	}
 	return self.Dns.validate("URL")
 }
 
@@ -582,6 +590,10 @@ func (self *UrlProbeEvidence) ValidateOutcome(ok, total int, tlsFailure bool) er
 	// through the sealed session, so it needs that leg's measured pass
 	if self.E2e != nil && self.E2e.Pq == UrlProbePqPositive && (total != 1 || !self.HttpsOk(ok)) {
 		return fmt.Errorf("URL end-to-end evidence is positive without a passed IPv4 HTTPS leg")
+	}
+	// the full test is made only over a path that just carried a page
+	if self.FullTest != nil && (total != 1 || !self.HttpsOk(ok)) {
+		return fmt.Errorf("URL full test evidence follows an IPv4 HTTPS leg that did not pass")
 	}
 	https := func(failureStage string) urlProbeLegEvidence {
 		return urlProbeLegEvidence{

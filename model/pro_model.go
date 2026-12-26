@@ -560,7 +560,7 @@ func networkForProxy(ctx context.Context, proxyId server.Id) (owner proxyNetwork
 //
 // This is the per-connection gate, and it is built to be free:
 //
-//   - While enforce_features is dark, and hosted proxies are not a part of Pro
+//   - While enforce_features is dark, and no network needs Pro for a hosted proxy
 //     (hosted_proxy_plan.go), it returns true immediately, touching neither redis nor
 //     the db. Shipping the gate costs nothing until the rollout.
 //   - Once on, every lookup it needs is served from in-process caches, so an accepted
@@ -583,8 +583,8 @@ func ProxyFeatureAllowed(ctx context.Context, proxyId server.Id, feature string)
 	// the not-enforcing case must not touch redis or the db.
 	c := Pro()
 	now := server.NowUtc()
-	launched := HostedProxiesPartOfPro(now)
-	if !c.EnforceFeatures && !launched {
+	limited := hostedProxiesLimited(c, now)
+	if !c.EnforceFeatures && !limited {
 		return true
 	}
 
@@ -594,7 +594,7 @@ func ProxyFeatureAllowed(ctx context.Context, proxyId server.Id, feature string)
 	}
 
 	isPro := IsProNetwork(ctx, owner.networkId)
-	if launched && !proxyHostedProxiesAllowed(ctx, owner, isPro, now) {
+	if limited && !proxyHostedProxiesAllowed(ctx, owner, isPro, now) {
 		return false
 	}
 	if c.FeatureAllowed(isPro, feature) {

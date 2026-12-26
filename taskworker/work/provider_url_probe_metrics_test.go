@@ -152,7 +152,7 @@ func TestUrlProbeMetricsExposeFiniteZeroCounterChildren(t *testing.T) {
 	want := map[string]map[string]bool{
 		"urnetwork_url_probe_turns_total":    {"attempted": false, "accepted": false, "local_failure": false},
 		"urnetwork_url_probe_outcomes_total": {"success": false, "error": false},
-		"urnetwork_url_probe_sources_total":  {"general": false, "country": false, "general_country_unavailable": false, "security_recheck": false},
+		"urnetwork_url_probe_sources_total":  {"general": false, "country": false, "general_country_unavailable": false, "general_post_quantum": false, "security_recheck": false},
 	}
 	capable, configured := false, false
 	for _, family := range families {

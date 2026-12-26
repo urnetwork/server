@@ -5032,8 +5032,8 @@
         {
             "id": 133,
             "type": "timeseries",
-            "title": "key exchange refusals / s, the dry run and the switch",
-            "description": "Refusals: connections of new app releases refused for a plain key exchange, while the Redis control's keyExchangeMinVersion is set. Dry run: admitted connections a minimum of 2026.12.1 would refuse, while none is set. Switch: the processes that have read a minimum, and all that report.",
+            "title": "key exchange refusals / s, those admitted and the switch",
+            "description": "Refusals: connections of new app releases refused for a plain key exchange. The minimum version is set in the code; the Redis control's keyExchangeMinVersion can move it later or turn it off. Admitted: connections the code's minimum would refuse, because the control loosened it or no post-quantum key exchange was seen on their carrier yet. Switch: the processes with a minimum, and all that report.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -5071,7 +5071,7 @@
                 {
                     "refId": "B",
                     "expr": "sum by (transport, version, platform) (rate(urnetwork_connect_key_exchange_would_refuse_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
-                    "legendFormat": "dry run {{transport}} {{version}} {{platform}}"
+                    "legendFormat": "admitted {{transport}} {{version}} {{platform}}"
                 },
                 {
                     "refId": "C",

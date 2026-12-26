@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/connect"
 
@@ -23,6 +24,28 @@ import (
 // hosted_proxy_plan.go).
 func hostedProxyTestRefusal() *model.AuthNetworkClientError {
 	return model.Testing_HostedProxyProRequiredRefusal()
+}
+
+// How often `request` was refused so far in this process, as the service
+// exports it.
+func hostedProxyTestRefusals(t testing.TB, request string) float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	connect.AssertEqual(t, err, nil)
+	for _, family := range families {
+		if family.GetName() != "urnetwork_hosted_proxy_plan_refusals_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "request" && label.GetValue() == request {
+					return metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	t.Fatalf("no refusal series for %s", request)
+	return 0
 }
 
 // x402 selling the Pro month, the Team month and the data packs, with no
@@ -244,6 +267,8 @@ func TestFetchRefusesANetworkThatNeedsProBeforeItPays(t *testing.T) {
 			connect.AssertEqual(t, len(listed.Clients), 0)
 		}
 
+		fetchRefusals := hostedProxyTestRefusals(t, "fetch")
+		createRefusals := hostedProxyTestRefusals(t, "create")
 		func() {
 			defer model.Testing_SetCommunityHostedProxiesLaunchTime(now.Add(-31 * day))()
 			requireRefused("out of data", nil)
@@ -259,6 +284,9 @@ func TestFetchRefusesANetworkThatNeedsProBeforeItPays(t *testing.T) {
 			connect.AssertEqual(t, json.Unmarshal(refusalJson, refusal), nil)
 			connect.AssertEqual(t, refusal.Reason, model.ReasonProxyProRequired)
 		}()
+		// a refused page load is a fetch; proxy_create is auth-client's create
+		connect.AssertEqual(t, hostedProxyTestRefusals(t, "fetch")-fetchRefusals, float64(2))
+		connect.AssertEqual(t, hostedProxyTestRefusals(t, "create")-createRefusals, float64(1))
 
 		// the same network and payment a day after the launch
 		func() {

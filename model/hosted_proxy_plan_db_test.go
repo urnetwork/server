@@ -108,7 +108,8 @@ func hostedProxyTestCheck(t testing.TB, ctx context.Context, name string, userSe
 // A pro.yml without a launch time, as it is until the owner names one, changes
 // nothing: networks old and new, with Pro, with an Embed allowance and with
 // neither, create, replace and use hosted proxies as before the rule, under the
-// same caps and the same features, and the answers have no field of it.
+// same caps and the same features, the answers have no field of it, and no
+// refusal is counted, the cap's neither.
 func TestHostedProxiesAreAsBeforeWithoutALaunchTime(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
@@ -127,6 +128,10 @@ func TestHostedProxiesAreAsBeforeWithoutALaunchTime(t *testing.T) {
 		launchTime := parseCommunityHostedProxiesLaunchTime(parsed.CommunityHostedProxies)
 		connect.AssertEqual(t, launchTime.IsZero(), true)
 		defer Testing_SetCommunityHostedProxiesLaunchTime(launchTime)()
+		refusals := hostedProxyTestRefusals()
+		defer func() {
+			hostedProxyTestRequireRefusals(t, "without a launch time", refusals, nil)
+		}()
 
 		fields := func(value any) []string {
 			t.Helper()
@@ -367,7 +372,8 @@ func TestHostedProxyIsReplacedInTheGraceUnderTheFreeCap(t *testing.T) {
 // it is refused for the plan before its proxy config is looked at. A refused
 // reissue changes nothing of the proxy's client. The network's other clients are
 // created and reissued as before, and an unknown client is still one that does
-// not exist.
+// not exist. Each refusal is counted once by what was asked for, and nothing
+// that went ahead is.
 func TestHostedProxyRefusalWritesNothingAndLeavesOtherClientsAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
@@ -387,6 +393,7 @@ func TestHostedProxyRefusalWritesNothingAndLeavesOtherClientsAlone(t *testing.T)
 		defer Testing_SetProxyClientCreateNow(func() time.Time { return createNow })()
 		clientCount, deviceCount, proxyCount := authClientTestNetworkCounts(ctx, networkId)
 		description, authTime, _ := authClientTestClientState(ctx, *proxy.ClientId)
+		refusals := hostedProxyTestRefusals()
 
 		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Error.Reason, ReasonProxyProRequired)
 		derived := testAuthDerivedClient(t, userSession, *deviceId, true)
@@ -431,6 +438,10 @@ func TestHostedProxyRefusalWritesNothingAndLeavesOtherClientsAlone(t *testing.T)
 		testProxyLimitAddPro(t, ctx, networkId)
 		connect.AssertEqual(t, testAuthProxyClient(t, userSession).Error == nil, true)
 		connect.AssertEqual(t, countedCreates(), int64(1))
+		hostedProxyTestRequireRefusals(t, "the refused requests", refusals, map[string]float64{
+			HostedProxyRefusedCreate:  3,
+			HostedProxyRefusedReissue: 1,
+		})
 	})
 }
 

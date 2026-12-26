@@ -15,10 +15,16 @@ import (
 // From the launch time on, a hosted proxy needs Pro or an Embed allowance. A
 // network that existed by then keeps the free plan's hosted proxy for
 // CommunityHostedProxyGrace, and may replace it under the free plan's cap.
-// Without a launch time nothing here refuses or reports anything.
+// Without a launch time nothing here refuses or reports anything, but for the
+// new networks' time.
 //
-// hostedProxiesPlanAt is the one place the rule is written. Everything that
-// enforces or reports it asks one of its readers:
+// The new networks' time (new_networks_time) can come before the launch. A
+// network created from then on needs Pro or an Embed allowance for a hosted
+// proxy, and gets no 30 days at the launch either. For every older network
+// nothing changes until the launch: no end time, no other limit, no other text.
+//
+// hostedProxiesAt and hostedProxiesPlanAt are the one place the rule is written.
+// Everything that enforces or reports it asks one of its readers:
 //   - creating: HostedProxyAdmission and hostedProxyReissueRefusalInTx
 //   - using: ProxyFeatureAllowed and ProxyHostedAllowed
 //   - reporting: NetworkHostedProxies (GET /network/proxies), and a new hosted
@@ -37,7 +43,8 @@ import (
 // new one only when the list no longer has its proxy.
 
 // The states of a network's hosted proxies, as GET /network/proxies names
-// them. Before the launch there is none, the empty string.
+// them. Before the launch there is none, the empty string, but for a new network
+// that needs Pro.
 const (
 	HostedProxiesIncluded    = "included"
 	HostedProxiesGrace       = "grace"
@@ -102,8 +109,21 @@ func (self HostedProxies) newProxyPlan() *HostedProxiesPlan {
 	}
 }
 
-// The rule. included is Pro or an Embed allowance. A zero networkCreateTime is
-// one that could not be read: it is not held against the network.
+// The rule with both times of pro.yml. included is Pro or an Embed allowance. A
+// zero networkCreateTime is one that could not be read: it is not held against
+// the network.
+func hostedProxiesAt(c *ProConfig, included bool, networkCreateTime time.Time, now time.Time) HostedProxies {
+	newNetworksTime := c.CommunityHostedProxiesNewNetworksTime
+	if !included &&
+		hostedProxiesLaunched(newNetworksTime, now) &&
+		!networkCreateTime.IsZero() &&
+		!networkCreateTime.Before(newNetworksTime) {
+		return HostedProxies{State: HostedProxiesProRequired}
+	}
+	return hostedProxiesPlanAt(c.CommunityHostedProxiesLaunchTime, included, networkCreateTime, now)
+}
+
+// The rule of the launch time alone (hostedProxiesAt).
 func hostedProxiesPlanAt(launchTime time.Time, included bool, networkCreateTime time.Time, now time.Time) HostedProxies {
 	if !hostedProxiesLaunched(launchTime, now) {
 		return HostedProxies{}
@@ -129,8 +149,15 @@ func hostedProxiesLaunched(launchTime time.Time, now time.Time) bool {
 	return !launchTime.IsZero() && !now.Before(launchTime)
 }
 
+// Whether any network may need Pro for a hosted proxy at now: the launch time or
+// the new networks' time has come. Until then no gate reads anything.
+func hostedProxiesLimited(c *ProConfig, now time.Time) bool {
+	return hostedProxiesLaunched(c.CommunityHostedProxiesLaunchTime, now) ||
+		hostedProxiesLaunched(c.CommunityHostedProxiesNewNetworksTime, now)
+}
+
 // NetworkHostedProxies is the network's hosted proxies at now. Pro is read
-// live. Before the launch it reads nothing.
+// live. While no network needs Pro for one it reads nothing.
 func NetworkHostedProxies(ctx context.Context, networkId server.Id, now time.Time) HostedProxies {
 	return networkHostedProxies(ctx, networkId, now, func() bool {
 		return IsProNetwork(ctx, networkId)
@@ -146,8 +173,8 @@ func NetworkHostedProxiesWithoutPro(ctx context.Context, networkId server.Id, no
 }
 
 func networkHostedProxies(ctx context.Context, networkId server.Id, now time.Time, isPro func() bool) HostedProxies {
-	launchTime := Pro().CommunityHostedProxiesLaunchTime
-	if !hostedProxiesLaunched(launchTime, now) {
+	c := Pro()
+	if !hostedProxiesLimited(c, now) {
 		return HostedProxies{}
 	}
 	included := isPro()
@@ -158,7 +185,7 @@ func networkHostedProxies(ctx context.Context, networkId server.Id, now time.Tim
 	if !included {
 		networkCreateTime = readNetworkCreateTime(ctx, networkId)
 	}
-	return hostedProxiesPlanAt(launchTime, included, networkCreateTime, now)
+	return hostedProxiesAt(c, included, networkCreateTime, now)
 }
 
 // The network's create time, or zero for a network that does not exist.
@@ -179,9 +206,17 @@ func readNetworkCreateTime(ctx context.Context, networkId server.Id) (createTime
 	return
 }
 
-// HostedProxiesPartOfPro reports whether the rule applies at now, to any network.
+// HostedProxiesPartOfPro reports whether hosted proxies are a part of Pro at now:
+// the launch time has come, and the rule applies to every network.
 func HostedProxiesPartOfPro(now time.Time) bool {
 	return hostedProxiesLaunched(Pro().CommunityHostedProxiesLaunchTime, now)
+}
+
+// HostedProxiesNeedProForNewNetworks reports whether a network created now needs
+// Pro or an Embed allowance for a hosted proxy: what an agent is told that pays
+// before it has a network.
+func HostedProxiesNeedProForNewNetworks(now time.Time) bool {
+	return hostedProxiesLimited(Pro(), now)
 }
 
 // HostedProxyAdmission is what a network that asks for a hosted proxy at now is
@@ -215,8 +250,8 @@ func embedIncludesProxyFeature(c *ProConfig, feature string, now time.Time) bool
 // that is no hosted proxy is never refused here. The caller holds the client's
 // row, and read included before the transaction.
 func hostedProxyReissueRefusalInTx(ctx context.Context, tx server.PgTx, clientId server.Id, included bool, now time.Time) *AuthNetworkClientError {
-	launchTime := Pro().CommunityHostedProxiesLaunchTime
-	if included || !hostedProxiesLaunched(launchTime, now) {
+	c := Pro()
+	if included || !hostedProxiesLimited(c, now) {
 		return nil
 	}
 	hosted := false
@@ -249,7 +284,7 @@ func hostedProxyReissueRefusalInTx(ctx context.Context, tx server.PgTx, clientId
 			hosted = true
 		}
 	})
-	if !hosted || hostedProxiesPlanAt(launchTime, false, knownTime(networkCreateTime), now).Allowed() {
+	if !hosted || hostedProxiesAt(c, false, knownTime(networkCreateTime), now).Allowed() {
 		return nil
 	}
 	return hostedProxyProRequiredRefusal()
@@ -385,22 +420,23 @@ func readEmbedAllowanceNetworkIds(ctx context.Context) (networkIds map[server.Id
 // allowances from this process's set, so a warm connection reads nothing. A set
 // that was never read is not held against the network.
 func proxyHostedProxiesAllowed(ctx context.Context, owner proxyNetwork, isPro bool, now time.Time) bool {
-	launchTime := Pro().CommunityHostedProxiesLaunchTime
-	if hostedProxiesPlanAt(launchTime, isPro, owner.networkCreateTime, now).Allowed() {
+	c := Pro()
+	if hostedProxiesAt(c, isPro, owner.networkCreateTime, now).Allowed() {
 		return true
 	}
 	embed, ok := embedAllowances.Contains(ctx, owner.networkId, now)
-	return !ok || hostedProxiesPlanAt(launchTime, embed, owner.networkCreateTime, now).Allowed()
+	return !ok || hostedProxiesAt(c, embed, owner.networkCreateTime, now).Allowed()
 }
 
 // ProxyHostedAllowed reports whether the network behind a proxy may use it at
 // all: the rule alone, for a path that opens the proxy's device and is not one
 // of the plan's proxy features (/warmup, /device-rpc, a flow trace, the
-// prewarm). ProxyFeatureAllowed answers it for the features. Before the launch
-// it is true and reads nothing, and it fails open as ProxyFeatureAllowed does.
+// prewarm). ProxyFeatureAllowed answers it for the features. While no network
+// needs Pro for a hosted proxy it is true and reads nothing, and it fails open
+// as ProxyFeatureAllowed does.
 func ProxyHostedAllowed(ctx context.Context, proxyId server.Id) bool {
 	now := server.NowUtc()
-	if !HostedProxiesPartOfPro(now) {
+	if !hostedProxiesLimited(Pro(), now) {
 		return true
 	}
 	owner, ok := networkForProxy(ctx, proxyId)

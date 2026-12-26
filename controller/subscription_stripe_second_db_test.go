@@ -145,6 +145,112 @@ func TestTwoPaidCardPlansRunOneAfterTheOther(t *testing.T) {
 	})
 }
 
+// A customer who turned the renewal of a card plan off can pay by card again: the new
+// days start after the ones already paid for, Stripe's next charge comes after both,
+// and the old plan stays canceled as it was. The new plan refuses a second tap, before
+// its payment is credited and after. Before, the old plan refused every card until its
+// days were over.
+func TestCardPlanWithItsRenewalOffTakesAnotherPayment(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		stripeFake := installPlanChangeStripe(t)
+		now := server.NowUtc().Truncate(time.Second)
+		start, end := now.Add(-time.Minute), now.Add(30*runningPlanTestDay)
+		oldStart, oldEnd := now.Add(-10*runningPlanTestDay), now.Add(20*runningPlanTestDay)
+
+		for field, value := range map[string]any{
+			"cancel_at_period_end": true,
+			"cancel_at":            oldEnd.Unix(),
+		} {
+			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "payagain-"+server.NewId().String())
+			customerId := "cus_" + networkId.String()
+			connect.AssertEqual(t, model.CreateStripeCustomerForNetwork(ctx, networkId, customerId), nil)
+			customerHas := func(subIds ...string) {
+				stripeFake.stateLock.Lock()
+				defer stripeFake.stateLock.Unlock()
+				stripeFake.customers[customerId] = subIds
+			}
+			oldId, oldInvoiceId := stripeFake.sellMonth(t, clientSession, oldStart, oldEnd, nil)
+			customerHas(oldId)
+			connect.AssertEqual(t, besidePlanTestRun(t, ctx, networkId, model.SubscriptionMarketStripe).Again, time.Duration(0))
+
+			// while it renews, another tap would charge twice
+			connect.AssertEqual(t, stripeNewSubscriptionRefusal(clientSession, customerId), stripeAlreadySubscribedMessage)
+			stripeFake.setField(oldId, field, value)
+			if refusal := stripeNewSubscriptionRefusal(clientSession, customerId); refusal != "" {
+				t.Fatalf("a card plan with its %s set refuses a payment: %s", field, refusal)
+			}
+			old := stripeFake.sub(oldId)
+
+			invoiceId := "in_" + networkId.String()
+			subId := stripeFake.set(invoiceId, otherPlanTestSub("active", end, map[string]any{
+				"metadata": map[string]any{stripeMetadataNetworkId: networkId.String()},
+			}))
+			customerHas(oldId, subId)
+			connect.AssertEqual(t, stripeNewSubscriptionRefusal(clientSession, customerId), stripeAlreadySubscribedMessage)
+			before := len(stripeFake.changes())
+			invoice := stripeFake.bill(invoiceId, subId, stripeInvoiceBillingReasonSubscriptionCreate, 500, start, end)
+			for range 2 {
+				// Stripe delivers it twice
+				_, err := stripeHandleInvoicePaid(invoice, clientSession)
+				connect.AssertEqual(t, err, nil)
+			}
+			newEnd := oldEnd.Add(end.Sub(start))
+			paidAheadTestTerm(t, ctx, networkId, oldInvoiceId, oldStart, oldEnd)
+			paidAheadTestTerm(t, ctx, networkId, invoiceId, oldEnd, newEnd)
+			moveChargeTestRun(t, ctx, networkId)
+			connect.AssertEqual(t, besidePlanTestRun(t, ctx, networkId, model.SubscriptionMarketStripe).Again, time.Duration(0))
+			connect.AssertEqual(t, stripeFake.changes()[before:], []string{fmt.Sprintf("%s charge at %d", subId, newEnd.Unix())})
+			connect.AssertEqual(t, stripeFake.sub(oldId), old)
+			connect.AssertEqual(t, stripeFake.sub(subId).CancelAtPeriodEnd, false)
+
+			// nothing was turned off for the customer to hear about
+			connect.AssertEqual(t, cardOtherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
+			details, err := SubscriptionDetails(clientSession)
+			connect.AssertEqual(t, err, nil)
+			if len(details.Subscriptions) != 1 || details.Subscriptions[0].TransactionId != invoiceId || !*details.Subscriptions[0].AutoRenew || !details.Subscriptions[0].EndTime.Equal(newEnd) {
+				t.Fatalf("the details name %+v, want the plan that goes on", details.Subscriptions)
+			}
+			connect.AssertEqual(t, stripeNewSubscriptionRefusal(clientSession, customerId), stripeAlreadySubscribedMessage)
+		}
+	})
+}
+
+// A new plan beside the free trial of a card plan is paid at once: it starts no second
+// trial. A trial that is over, one of another store, and the monthly plan are as before.
+func TestPurchaseBesideACardTrialStartsNoSecondTrial(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc().Truncate(time.Second)
+		for _, entry := range []struct {
+			name      string
+			market    string
+			paidEnd   time.Time
+			trialDays int
+		}{
+			{"a running card trial", model.SubscriptionMarketStripe, now.Add(5 * runningPlanTestDay), 0},
+			{"a card trial that is over, in its grace", model.SubscriptionMarketStripe, now.Add(-time.Hour), StripeSubscriptionTrialDays},
+			{"a Google Play trial", model.SubscriptionMarketGoogle, now.Add(5 * runningPlanTestDay), StripeSubscriptionTrialDays},
+		} {
+			networkId := secondSubscriptionTestNetwork(t, ctx)
+			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, networkId, model.PlanYearly), StripeSubscriptionTrialDays)
+			connect.AssertEqual(t, model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
+				NetworkId:          networkId,
+				SubscriptionType:   model.SubscriptionTypeSupporter,
+				StartTime:          now.Add(-9 * runningPlanTestDay),
+				EndTime:            entry.paidEnd.Add(runningPlanTestDay),
+				SubscriptionMarket: entry.market,
+				TransactionId:      "synthetic-" + networkId.String(),
+				PaidEndTime:        &entry.paidEnd,
+			}), nil)
+			if trialDays := stripePurchaseTrialDays(ctx, networkId, model.PlanYearly); trialDays != entry.trialDays {
+				t.Errorf("beside %s the yearly plan starts with %d free days, want %d", entry.name, trialDays, entry.trialDays)
+			}
+			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, networkId, model.PlanMonthly), 0)
+		}
+	})
+}
+
 // Which of the account's card plans are turned off after another one was paid.
 func TestCardPlansBesideTheBoughtOne(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
