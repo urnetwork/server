@@ -7,9 +7,9 @@ package sidecare2e
 // The apps are processes of their own and reach it as they reach the real one.
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
-// sign-up's code, a payment that has arrived, and days that pass; and, with the internet's names in its container, for what
-// a scripted model says (alone_world_compute_test.go) and what a person does at a git host (alone_world_git_test.go). It
-// approves nothing and lets no device in.
+// sign-up's code, a payment that has arrived, and days that pass (alone_world_people_test.go); and, with the internet's names
+// in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
+// (alone_world_git_test.go). It approves nothing and lets no device in.
 
 import (
 	"context"
@@ -62,7 +62,7 @@ func TestAloneWorld(t *testing.T) {
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
 			t.Fatal(err)
 		}
-		parts := []aloneControlled{}
+		parts := []aloneControlled{newAlonePeople(t, world)}
 		if internet != nil {
 			parts = append(parts, newAloneCompute(t, ctx, world, internet), newAloneGit(t))
 		}
