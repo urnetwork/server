@@ -1359,6 +1359,18 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 	if err != nil {
 		var refused *errPayinSweepOrderRefused
 		if errors.As(err, &refused) {
+			if self.settings.MaxRefusals <= slice.Refusals+1 {
+				// the last try: an earlier one may have been taken after all
+				// and listed too late, and it has the same client order id
+				order, err := self.findOrder(ctx, slice, record)
+				if err != nil {
+					return err
+				}
+				if order != nil {
+					record.OrderId = order.OrderId
+					return nil
+				}
+			}
 			// nothing rests: priced afresh next run, until the exchange has
 			// refused it too often; then it waits for the next week
 			slice.Orders = slice.Orders[:len(slice.Orders)-1]
@@ -1379,16 +1391,21 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 	return nil
 }
 
-// recoverOrder finds an order whose acceptance is unknown by its client order
-// id, or drops its record once the exchange cannot have it. A slice's maker
-// order has the same id each time it is tried, so it is looked for from the
-// slice's first try on.
-func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, now time.Time) error {
+// findOrder looks an order up by its client order id. A slice's maker order has
+// the same id each time it is tried, so it is looked for from the slice's first
+// try on.
+func (self *payinSweepJob) findOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord) (*payinSweepOrder, error) {
 	since := record.CreatedAt
 	if !slice.DueAt.IsZero() && slice.DueAt.Before(since) {
 		since = slice.DueAt
 	}
-	order, err := self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, since.Add(-5*time.Minute))
+	return self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, since.Add(-5*time.Minute))
+}
+
+// recoverOrder finds an order whose acceptance is unknown by its client order
+// id, or drops its record once the exchange cannot have it.
+func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, now time.Time) error {
+	order, err := self.findOrder(ctx, slice, record)
 	if err != nil {
 		return err
 	}

@@ -1963,6 +1963,38 @@ func TestPayinSweepRefusedOrdersWaitForTheNextWeek(t *testing.T) {
 	}
 }
 
+// A maker order whose answer was lost and that was listed too late still holds
+// its units, so the slice's next tries are refused for want of funds. Before the
+// slice gives up, the first order is looked for once more: given up, its units
+// would wait for another sale although it sells them.
+func TestPayinSweepLooksForAnEarlierOrderBeforeGivingUp(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, now := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.orderUnknown, h.ex.hideOrders = true, true
+	if _, err := h.runErr(now); err == nil || len(h.ex.orders) != 1 {
+		t.Fatalf("the lost answer: %v, %d orders", err, len(h.ex.orders))
+	}
+	h.run(now.Add(h.settings.OrderRecoverAfter + time.Minute))
+	h.ex.hideOrders, h.ex.refuseOrders = false, true
+	now = now.Add(h.settings.MinSliceGap + time.Minute)
+	for i := 0; i < h.settings.MaxRefusals; i += 1 {
+		h.run(now.Add(time.Duration(i) * time.Minute))
+	}
+	state := h.state(model.PayinSweepModeLive)
+	if slice := state.Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || state.PendingBase8["btc"] != 0 {
+		t.Fatalf("the first order is not followed: %+v, pending %v", slice, state.PendingBase8)
+	}
+	order := h.ex.orders["order-1"]
+	order.Status, order.FilledSize, order.FilledValue = "FILLED", "0.001", "50"
+	h.run(now.Add(time.Hour))
+	if state = h.state(model.PayinSweepModeLive); len(h.ex.orders) != 1 || state.Slices[0].Stage != payinSweepSliceSold || state.Slices[0].SoldBase8 != 100_000 || state.PendingBase8["btc"] != 0 {
+		t.Fatalf("%d orders, slice %+v, pending %v", len(h.ex.orders), state.Slices[0], state.PendingBase8)
+	}
+}
+
 // The spending monero-wallet-rpc: the unlocked balance in 1e-8 units, and a
 // transfer of the week to one address with the fee taken from it; the
 // daemon's error is a refusal.
