@@ -325,8 +325,8 @@ func TestSelfServeRefundOnlyStripeUnspentWithinThirtyDays(t *testing.T) {
 	})
 }
 
-// A self-serve refund retried answers its first refund: settled moved once and Stripe refunded once, though asked
-// again.
+// A self-serve refund returns the amount that was confirmed or nothing, and retried answers its first refund: settled
+// moved once and Stripe refunded once, though asked again.
 func TestSelfServeRefundRetriedReturnsOnce(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -336,6 +336,14 @@ func TestSelfServeRefundRetriedReturnsOnce(t *testing.T) {
 		// $10 of the first lot and $25 of this one paid $30.004: what is left of this one is $4.996, whose whole cents go back
 		settledBefore := refunding.settled()
 		request := &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: stripe.LotId}
+		// the amount the person confirmed, before more of it was spent
+		confirmed := computeT3Usd(5)
+		request.AmountNanoUsd = &confirmed
+		if changed, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request); err != nil || changed.Refusal != controller.ComputeRefundRefusalChanged ||
+			refunding.settled() != settledBefore {
+			t.Fatalf("another amount than the confirmed one: %+v %v", changed, err)
+		}
+		confirmed = computeT3Usd(4.99)
 		first, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request)
 		if err != nil || !first.Refunded || first.RefundedNanoUsd != computeT3Usd(4.99) || refunding.remaining(stripe.LotId) != computeT3Usd(0.006) {
 			t.Fatalf("the first: %+v %v, %d left", first, err, refunding.remaining(stripe.LotId))
