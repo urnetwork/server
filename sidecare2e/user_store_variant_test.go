@@ -199,6 +199,11 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		if onHosted {
 			hints.check(ctx, t, userStore1HintLeast, userStore1HintLimit)
 			restart := sidecart3.NewRedisRestart()
+			// a poll that meets several cut connections of its pool one after the other says so and is made again
+			if err := closing.Surprises().Expect("the case cuts every connection to Redis: a listener's poll in that moment fails, and its next one reads again",
+				sidecartest.CaseSurpriseError, `Unexpected error: \{"error":"[^"]*(EOF|connection reset by peer|broken pipe)".*server\.redisWithClient\.`, 0, 8); err != nil {
+				t.Fatal(err)
+			}
 			if err := restart.Disrupt(ctx); err != nil || restart.KilledCount() == 0 {
 				t.Fatalf("Redis was not lost: %v (%d connections cut)", err, restart.KilledCount())
 			}
