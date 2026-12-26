@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -68,6 +70,9 @@ func TestOnlyADeletedAccountsOwnTokensHearOfTheDeletion(t *testing.T) {
 		sidecar := client.Client(*client.DeviceId, clientId)
 		sidecar.StrictExp, sidecar.RootClientId = true, &clientId
 		sidecar.RegisteredClaims = expired(gone, 10*day).RegisteredClaims
+		// the same sidecar's token before its exp, on the routes that want a proof of the client's key
+		current := client.Client(*client.DeviceId, clientId)
+		current.StrictExp, current.RootClientId = true, &clientId
 		// a Team's member, whose membership goes with the Team
 		member := session.NewByJwt(gone.networkId, server.NewId(), gone.networkName, false, false)
 		memberId := server.NewId()
@@ -87,6 +92,10 @@ func TestOnlyADeletedAccountsOwnTokensHearOfTheDeletion(t *testing.T) {
 		hearsNothing("a removed client of an account that stands", refresh(removed.Testing_Sign()))
 		hearsNothing("a sidecar's expired token of an account that stands", refresh(sidecar.Testing_Sign()))
 
+		if w := refresh(current.Testing_Sign()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.StrictExpProofRefusedMessage) {
+			t.Errorf("a sidecar's token with no proof, of an account that stands = %d: %s, want 403 for the proof", w.Code, w.Body.String())
+		}
+
 		if success, _ := model.RemoveNetwork(ctx, gone.networkId, &gone.userId); !success {
 			t.Fatal("the account was not deleted")
 		}
@@ -94,6 +103,7 @@ func TestOnlyADeletedAccountsOwnTokensHearOfTheDeletion(t *testing.T) {
 		hears("a client's token", refresh(client.Testing_Sign()))
 		hears("the sign-in's token", gone.serve(http.MethodPost, "/auth/network-refresh", gone.root(), nil))
 		hears("the same token again", gone.serve(http.MethodPost, "/auth/network-refresh", gone.root(), nil))
+		hears("a sidecar's token", refresh(current.Testing_Sign()))
 		hears("a sidecar's token that expired meanwhile", refresh(sidecar.Testing_Sign()))
 		hears("a token within the limit", refresh(expired(gone, limit-day).Testing_Sign()))
 		hears("a member's token of a deleted Team", refresh(member.Testing_Sign()))
