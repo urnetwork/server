@@ -11,7 +11,9 @@ import (
 
 // An adapter on an instance of its own reads that instance's keys and what it keeps, and serves no key events.
 func TestRedisOnAnInstanceOfItsOwn(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RedisInstanceDbs = 1
+	env.Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		const fileName = "redis-instance-example.yml"

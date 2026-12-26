@@ -114,7 +114,9 @@ type computeSearchWorld struct {
 // Runs one case on a private world whose clock stands at noon of the coming UTC day.
 func runComputeSearchCase(t *testing.T, timeout time.Duration, run func(context.Context, *computeSearchWorld)) {
 	t.Helper()
-	e2eTestEnv().Run(t, func(t testing.TB) {
+	env := e2eTestEnv()
+	env.RedisInstanceDbs = 2 // the admissions' and the signer's
+	env.Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, "")
