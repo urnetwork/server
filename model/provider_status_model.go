@@ -28,7 +28,10 @@ import (
 // The first reason a provider is not offered, in the order the selection
 // applies its rules. A provider that passes them all is "none".
 const (
-	ProviderStatusReasonNotProviding         = "not_providing"
+	ProviderStatusReasonNotProviding = "not_providing"
+	// not connected because the client limit closed the connection of a
+	// provider that failed its checks
+	ProviderStatusReasonClientLimit          = "client_limit"
 	ProviderStatusReasonNotConnected         = "not_connected"
 	ProviderStatusReasonLocationInvalid      = "location_invalid"
 	ProviderStatusReasonNetworkOnly          = "network_only"
@@ -60,6 +63,7 @@ const (
 // The reasons in the order they apply.
 var ProviderStatusReasons = []string{
 	ProviderStatusReasonNotProviding,
+	ProviderStatusReasonClientLimit,
 	ProviderStatusReasonNotConnected,
 	ProviderStatusReasonLocationInvalid,
 	ProviderStatusReasonNetworkOnly,
@@ -80,6 +84,7 @@ var ProviderStatusReasons = []string{
 var providerStatusReasonTexts = map[string]string{
 	ProviderStatusReasonNotProviding:         "This device isn't set to share its connection.",
 	ProviderStatusReasonNotConnected:         "This device isn't connected right now. Clients are offered only connected devices.",
+	ProviderStatusReasonClientLimit:          "This device failed its last network checks, and your account has no free place for it, so its connection was closed. It tries again on its own, connects once a place is free, and gets its next network check by itself.",
 	ProviderStatusReasonLocationInvalid:      "This device is connecting from more than one address, or its location is unknown. Clients are offered only devices with one address and a known location.",
 	ProviderStatusReasonNetworkOnly:          "This device provides only to your own devices. Choose Always to share with everyone.",
 	ProviderStatusReasonReliabilityWarmingUp: "Building reliability. This device has been steady for the last hour; clients are offered it once its 12-hour reliability reaches the minimum, about 8 hours after a fresh start.",
@@ -158,7 +163,10 @@ var ProviderStatusCodes = []string{
 // never leaves this file; providerStatusOutcomes tells it as a reason and a
 // code.
 const (
-	providerStatusCauseNotProviding         = "not_providing"
+	providerStatusCauseNotProviding = "not_providing"
+	// not connected, and over the client limit after a failed qualification
+	// (ProviderIntentStatusOverLimit)
+	providerStatusCauseClientLimit          = "client_limit"
 	providerStatusCauseNotConnected         = "not_connected"
 	providerStatusCauseLocationInvalid      = "location_invalid"
 	providerStatusCauseNetworkOnly          = "network_only"
@@ -179,6 +187,7 @@ const (
 // The status's own causes. The others are ProviderExcludedReasons.
 var providerStatusRuleCauses = []string{
 	providerStatusCauseNotProviding,
+	providerStatusCauseClientLimit,
 	providerStatusCauseNotConnected,
 	providerStatusCauseLocationInvalid,
 	providerStatusCauseNetworkOnly,
@@ -210,6 +219,7 @@ var providerStatusWithheld = providerStatusOutcome{
 // TestProviderStatusOutcomesCoverEveryCause holds the table to both lists.
 var providerStatusOutcomes = map[string]providerStatusOutcome{
 	providerStatusCauseNotProviding:         {ProviderStatusReasonNotProviding, ProviderStatusCodeNotProviding},
+	providerStatusCauseClientLimit:          {ProviderStatusReasonClientLimit, ProviderStatusCodeNotConnected},
 	providerStatusCauseNotConnected:         {ProviderStatusReasonNotConnected, ProviderStatusCodeNotConnected},
 	providerStatusCauseLocationInvalid:      {ProviderStatusReasonLocationInvalid, ProviderStatusCodeLocationInvalid},
 	providerStatusCauseNetworkOnly:          {ProviderStatusReasonNetworkOnly, ProviderStatusCodeNetworkOnly},
@@ -585,7 +595,10 @@ type providerStatusFacts struct {
 	providePublic  bool
 	provideNetwork bool
 	// the provider has a location rollup row
-	hasRollup                bool
+	hasRollup bool
+	// the client limit turned the client away: its qualification failed and
+	// its network had no free slot
+	clientLimited            bool
 	connected                bool
 	valid                    bool
 	netTypeScore             int
@@ -834,6 +847,8 @@ func evaluateProviderStatus(
 	switch {
 	case !facts.providePublic && !facts.provideNetwork:
 		evaluation.cause = providerStatusCauseNotProviding
+	case (!facts.hasRollup || !facts.connected) && facts.clientLimited:
+		evaluation.cause = providerStatusCauseClientLimit
 	case !facts.hasRollup || !facts.connected:
 		evaluation.cause = providerStatusCauseNotConnected
 	case !facts.valid:
@@ -902,6 +917,7 @@ func formatProviderStatusBytesPerSecond(bytesPerSecond ByteCount) string {
 var providerStatusOutOfPoolReasons = map[string]bool{
 	ProviderStatusReasonNotProviding:    true,
 	ProviderStatusReasonNotConnected:    true,
+	ProviderStatusReasonClientLimit:     true,
 	ProviderStatusReasonLocationInvalid: true,
 	ProviderStatusReasonNotEligible:     true,
 	ProviderStatusReasonEgressNoSuccess: true,
@@ -1146,8 +1162,16 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 		return statuses
 	}
 	factClientIds := make([]server.Id, 0, len(allFacts))
+	disconnectedClientIds := []server.Id{}
 	for _, facts := range allFacts {
 		factClientIds = append(factClientIds, facts.clientId)
+		if !facts.hasRollup || !facts.connected {
+			disconnectedClientIds = append(disconnectedClientIds, facts.clientId)
+		}
+	}
+	clientLimitedIds := getProviderIntentClientLimitedIds(ctx, networkId, disconnectedClientIds)
+	for _, facts := range allFacts {
+		facts.clientLimited = clientLimitedIds[facts.clientId]
 	}
 
 	egressSettings := egressIndexSettings()

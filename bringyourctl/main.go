@@ -186,6 +186,7 @@ Usage:
     bringyourctl proxy inspect <proxy_id>
     bringyourctl provider inspect --client_id=<client_id>
     bringyourctl provider subnet-latency-split [--ratio=<ratio>]
+    bringyourctl provider failed-exempt [--connect_groups=<connect_groups> --share=<percent> | --off]
     bringyourctl model migrate provide-mode
     bringyourctl model migrate proxy-device-config
     bringyourctl model migrate client-reliability-partition [--dry-run] [--finalize] [--parallel=<n>] [--oneshot]
@@ -236,6 +237,11 @@ Options:
     --ratio=<ratio>  provider subnet-latency-split: list the providers at or
                    over this multiple of their subnet's lowest latency
                    [default: 2].
+    --connect_groups=<connect_groups>  provider failed-exempt: the connect
+                   groups whose failed providers may be exempt from the client
+                   limit in their address group, comma separated, or all.
+    --share=<percent>  provider failed-exempt: the share of the address
+                   groups, a whole percent from 1 to 100.
     --version     Show version.
     -r --realm=<realm>  Search realm.
     -t --type=<type>    Search type.
@@ -923,6 +929,8 @@ func main() {
 			providerInspect(opts)
 		} else if subnetLatencySplit, _ := opts.Bool("subnet-latency-split"); subnetLatencySplit {
 			providerSubnetLatencySplit(opts)
+		} else if failedExempt, _ := opts.Bool("failed-exempt"); failedExempt {
+			providerFailedExempt(opts)
 		}
 	} else if model_, _ := opts.Bool("model"); model_ {
 		if migrate, _ := opts.Bool("migrate"); migrate {

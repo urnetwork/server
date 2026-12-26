@@ -100,9 +100,10 @@ func Testing_SetMaxSessions(maxSessions int) func() {
 // exempts (owner decision 2026-11-18, ~23:50Z): a top-level client that
 // declared provide intent, while its qualification (a registered Public
 // provide key, a passing egress probe, the reliability floor) is pending or
-// qualified and its intent connection is live: ClientCapExemptUntil, the one
-// predicate both apply. A client with only a Stream key (every connected app),
-// a hosted proxy, and a network-only or friends-and-family provider count.
+// qualified, or it failed and is exempt in its address group, and its intent
+// connection is live: ClientCapExemptUntil, the one predicate both apply. A
+// client with only a Stream key (every connected app), a hosted proxy, and a
+// network-only or friends-and-family provider count.
 //
 // A provider install, a top-level client created with provide intent, skips
 // the creation gates of the client limits (AuthNetworkClientArgs.ProvideIntent)
