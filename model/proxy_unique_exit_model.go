@@ -817,8 +817,15 @@ func drawUniqueExitCandidates(
 	// A place kept by an id whose row was merged away since is drawn as the row
 	// it was merged into, by the table: the search follows its process's
 	// location directory, which can be older than the merge or not loaded yet,
-	// and a strict draw by the merged id then finds nothing.
-	specs = getKeptLocationSpecs(ctx, specs)
+	// and a strict draw by the merged id then finds nothing. It is drawn by the
+	// merged id as well: until the next score export after the merge, the
+	// providers of the merged row are still listed under that id alone.
+	drawSpecs := getKeptLocationSpecs(ctx, specs)
+	for i, spec := range specs {
+		if drawSpecs[i] != spec {
+			drawSpecs = append(drawSpecs, spec)
+		}
+	}
 	excluded := map[server.Id]bool{}
 	excludeList := []server.Id{}
 	exclude := func(clientId server.Id) {
@@ -844,7 +851,7 @@ func drawUniqueExitCandidates(
 	seenKeys := map[string]bool{}
 	var drawErr error
 	for draw := 0; draw < settings.CandidateDraws && preferredCount < want; draw += 1 {
-		providers, err := source(clientSession, specs, excludeList, settings.CandidateCount, exitClass)
+		providers, err := source(clientSession, drawSpecs, excludeList, settings.CandidateCount, exitClass)
 		if err != nil {
 			drawErr = err
 			break
