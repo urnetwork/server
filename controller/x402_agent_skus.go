@@ -628,7 +628,9 @@ func WriteX402ListingSafeShort(w http.ResponseWriter) {
 // month. A listing-safe client is offered nothing (mcp/listing_safe.go).
 
 // The sku fetch offers at the plan's proxy cap: the Team month when x402 sells
-// it, else "" (the plain refusal).
+// it, else "" (the plain refusal). The fetch texts in mcp/ (the instructions in
+// server.go, the description in tools.go) name only the data pack: they change
+// together with this answer.
 func X402FetchProxyCapSkuId() string {
 	if X402SkuById(model.TeamX402SkuMonth) != nil {
 		return model.TeamX402SkuMonth
