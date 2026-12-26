@@ -1813,6 +1813,11 @@ func stripeHandleDisputeFunds(
 //   - the paid period, with its manual-payment grace, is still running, or waits for
 //     its start behind days paid for before.
 //
+// A period that was cut before its paid end and is over by now gets no window back. The
+// time from the cut to its paid end is added after everything the network has paid
+// for instead, whatever became of the subscription since
+// (model.GiveBackEndedStorePeriodInTx).
+//
 // The renewal and its Pro balance get the end the invoice's credit computes. A
 // balance retention already removed has a zero-byte Pro marker in its place
 // (RepairReconciledProEntitlement), and data comes with the monthly Pro grant,
@@ -1995,6 +2000,7 @@ func stripeRestoreWonDisputeInConn(
 
 	handled := false
 	var restored *model.ReconcileSubscriptionRenewal
+	added := time.Duration(0)
 	var codesRestored *model.BalanceCodeClawbackRestoration
 	var eventNetworkId *server.Id
 	if credit != nil {
@@ -2006,6 +2012,7 @@ func stripeRestoreWonDisputeInConn(
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		handled = false
 		restored = nil
+		added = 0
 		codesRestored = nil
 		outcome = &stripeDisputeWonOutcome{}
 		// after a clawback in flight, so what it took is read below
@@ -2031,15 +2038,19 @@ func stripeRestoreWonDisputeInConn(
 
 		attemptReason := reason
 		credit := credit
+		disputeEnded := false
 		if credit != nil {
 			if term := model.GetProTermInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice); term != nil {
 				credit = credit.startingAt(term.StartTime)
 			}
-			if attemptReason == "" && !now.Before(credit.endTime) {
-				attemptReason = "paid_period_over"
+			disputeEnded = model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id)
+			if disputeEnded {
+				added = model.GiveBackEndedStorePeriodInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, credit.paidEndTime, now)
 			}
 		}
-		if attemptReason == "" && charge.Invoice == "" {
+		switch {
+		case attemptReason != "" || 0 < added:
+		case charge.Invoice == "":
 			// a data pack: the codes the clawback voided are live again, and
 			// the balances it ended get their ends back, under one ownership
 			// admission (model.RestoreBalanceCodeClawbackInTx)
@@ -2051,10 +2062,11 @@ func stripeRestoreWonDisputeInConn(
 					attemptReason = "nothing_to_restore"
 				}
 			}
-		} else if attemptReason == "" && !model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id) {
+		case !now.Before(credit.endTime):
+			attemptReason = "paid_period_over"
+		case !disputeEnded:
 			attemptReason = "dispute_ended_nothing"
-		}
-		if attemptReason == "" && charge.Invoice != "" {
+		default:
 			var restoreErr error
 			restored, restoreErr = model.RestoreDisputedStripeEntitlementInTx(
 				tx,
@@ -2078,10 +2090,16 @@ func stripeRestoreWonDisputeInConn(
 			// the dispute took back the days given back for the period too, and those
 			// are after it: they come again though no window does, whatever became of
 			// the subscription since
-			model.GiveBackStoreOverlapAgainInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, now)
+			added += model.GiveBackStoreOverlapAgainInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, now)
+		}
+		if 0 < added {
+			attemptReason = ""
 		}
 
-		eventDetails := map[string]any{"restored": restored != nil}
+		eventDetails := map[string]any{"restored": restored != nil || 0 < added}
+		if 0 < added {
+			eventDetails["added_days"] = math.Round(added.Hours()/24*100) / 100
+		}
 		for key, value := range details {
 			eventDetails[key] = value
 		}
@@ -2140,6 +2158,10 @@ func stripeRestoreWonDisputeInConn(
 		}
 		model.UpdateProNetworkInConn(connOwner, ctx, restored.NetworkId)
 		glog.Infof("[sub]won dispute %s (charge %s, found by the %s): restored invoice %s\n", dispute.Id, charge.Id, audit.source, charge.Invoice)
+	}
+	if handled && 0 < added {
+		model.UpdateProNetworkInConn(connOwner, ctx, credit.networkId)
+		glog.Infof("[sub]won dispute %s (charge %s, found by the %s): added %s for invoice %s\n", dispute.Id, charge.Id, audit.source, added, charge.Invoice)
 	}
 	if charge.Invoice == "" && reason == "" && connOwner == nil {
 		// a data pack the dispute kept from its fulfilment (its funds were
@@ -2358,7 +2380,7 @@ func stripeHandleRefundInConn(
 				)
 				// a period that is over has nothing left to end, but the days
 				// given back for it can still wait
-				model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketStripe, invoiceId, now)
+				endedNetworkIds = append(endedNetworkIds, model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketStripe, invoiceId, now)...)
 				details["ended"] = 0 < len(endedNetworkIds)
 			} else {
 				// the invoice never credited here -- nothing was granted,

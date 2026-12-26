@@ -28,6 +28,10 @@ package model
 // period that is refunded or revoked gives its days back up, and when the other
 // plan is cut short, what remains is its overlap up to the cut
 // (trimStoreOverlapsInTx).
+//
+// A refund or a dispute shuts a period: its window ends then. When the money comes
+// back after the period is over, its window has nothing left to run, so the time it
+// was shut is given back the same way, with the period's overlap (storeShut).
 
 import (
 	"context"
@@ -43,28 +47,60 @@ import (
 )
 
 // The days given back for a store's period, a card plan's, or an x402 month:
-// makegood:store:<market>:<unix start>:<unix paid end>.
+// makegood:store:<market>:<unix start>:<unix paid end>, and for a period that was
+// shut also :<unix shut>:<unix back>.
 const storeOverlapTransactionPrefix = makeGoodTransactionPrefix + "store:"
 
 // A shorter overlap is a store's clock and another's not agreeing on the second.
 const storeOverlapMin = time.Minute
 
-func storeOverlapTransactionId(market SubscriptionMarket, startTime time.Time, paidEndTime time.Time) string {
-	return fmt.Sprintf("%s%s:%d:%d", storeOverlapTransactionPrefix, market, startTime.Unix(), paidEndTime.Unix())
+// The part of a period without its window: from the refund or the dispute that ended
+// it to the time its money came back, or to its paid end.
+type storeShut struct {
+	startTime time.Time
+	endTime   time.Time
+}
+
+func storeOverlapTransactionId(market SubscriptionMarket, startTime time.Time, paidEndTime time.Time, shut *storeShut) string {
+	transactionId := fmt.Sprintf("%s%s:%d:%d", storeOverlapTransactionPrefix, market, startTime.Unix(), paidEndTime.Unix())
+	if shut != nil {
+		transactionId += fmt.Sprintf(":%d:%d", shut.startTime.Unix(), shut.endTime.Unix())
+	}
+	return transactionId
 }
 
 func parseStoreOverlapTransactionId(transactionId string) (market SubscriptionMarket, startTime time.Time, paidEndTime time.Time, ok bool) {
+	market, times, ok := storeOverlapTransactionTimes(transactionId)
+	if !ok {
+		return
+	}
+	return market, times[0], times[1], true
+}
+
+// The time the period of the days given back was shut; nil when it wasn't.
+func storeOverlapTransactionShut(transactionId string) *storeShut {
+	_, times, ok := storeOverlapTransactionTimes(transactionId)
+	if !ok || len(times) != 4 {
+		return nil
+	}
+	return &storeShut{startTime: times[2], endTime: times[3]}
+}
+
+// The market and the 2 or 4 times that the transaction id names.
+func storeOverlapTransactionTimes(transactionId string) (market SubscriptionMarket, times []time.Time, ok bool) {
 	name, found := strings.CutPrefix(transactionId, storeOverlapTransactionPrefix)
 	parts := strings.Split(name, ":")
-	if !found || len(parts) != 3 {
+	if !found || len(parts) != 3 && len(parts) != 5 {
 		return
 	}
-	start, startErr := strconv.ParseInt(parts[1], 10, 64)
-	paidEnd, paidEndErr := strconv.ParseInt(parts[2], 10, 64)
-	if startErr != nil || paidEndErr != nil {
-		return
+	for _, part := range parts[1:] {
+		unix, err := strconv.ParseInt(part, 10, 64)
+		if err != nil {
+			return
+		}
+		times = append(times, time.Unix(unix, 0).UTC())
 	}
-	return parts[0], time.Unix(start, 0).UTC(), time.Unix(paidEnd, 0).UTC(), true
+	return parts[0], times, true
 }
 
 // GiveBackStoreOverlapInTx gives back the days of a store's charged period, of one a
@@ -80,6 +116,21 @@ func GiveBackStoreOverlapInTx(
 	market SubscriptionMarket,
 	startTime time.Time,
 	paidEndTime time.Time,
+	now time.Time,
+) (added time.Duration) {
+	return giveBackStorePeriodInTx(tx, ctx, networkId, market, startTime, paidEndTime, nil, now)
+}
+
+// giveBackStorePeriodInTx is GiveBackStoreOverlapInTx for a period that can have been
+// shut: it gives that time back as well.
+func giveBackStorePeriodInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	market SubscriptionMarket,
+	startTime time.Time,
+	paidEndTime time.Time,
+	shut *storeShut,
 	now time.Time,
 ) (added time.Duration) {
 	if !startTime.Before(paidEndTime) || !isReadCommittedInTx(tx, ctx) {
@@ -100,13 +151,13 @@ func GiveBackStoreOverlapInTx(
 			startTime = givenPaidEndTime
 		}
 	}
-	transactionId := storeOverlapTransactionId(market, startTime, paidEndTime)
-	overlap := paidOverlap(rows, market, transactionId, startTime, paidEndTime)
-	if overlap < storeOverlapMin {
+	transactionId := storeOverlapTransactionId(market, startTime, paidEndTime, shut)
+	added = storePeriodOwed(rows, market, transactionId, startTime, paidEndTime, shut)
+	if added < storeOverlapMin {
 		return 0
 	}
 	addStartTime := paidProCoverEnd(rows, nil, now)
-	addEndTime := addStartTime.Add(overlap)
+	addEndTime := addStartTime.Add(added)
 	server.Raise(AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
 		NetworkId:          networkId,
 		SubscriptionType:   SubscriptionTypeSupporter,
@@ -118,8 +169,24 @@ func GiveBackStoreOverlapInTx(
 	}))
 	// the days start now when the period was credited after it ended
 	grantProCycleInTx(tx, ctx, networkId, now)
-	glog.Infof("[sub]network %s: %s of a %s period were paid for already and are added from %s\n", networkId, overlap, market, addStartTime.UTC().Format(time.RFC3339))
-	return overlap
+	glog.Infof("[sub]network %s: %s of a %s period were paid for already or shut and are added from %s\n", networkId, added, market, addStartTime.UTC().Format(time.RFC3339))
+	return added
+}
+
+// storePeriodOwed is how much of the period, paid for up to paidTo, the network has to
+// get back: all of the time it was shut, and of the rest what other windows pay for.
+func storePeriodOwed(rows []proRenewalRow, market SubscriptionMarket, transactionId string, startTime time.Time, paidTo time.Time, shut *storeShut) (owed time.Duration) {
+	if shut == nil {
+		return paidOverlap(rows, market, transactionId, startTime, paidTo)
+	}
+	owed = paidOverlap(rows, market, transactionId, startTime, server.MinTime(shut.startTime, paidTo))
+	if shut.startTime.Before(paidTo) {
+		owed += server.MinTime(shut.endTime, paidTo).Sub(shut.startTime)
+	}
+	if shut.endTime.Before(paidTo) {
+		owed += paidOverlap(rows, market, transactionId, shut.endTime, paidTo)
+	}
+	return
 }
 
 // trimStoreOverlapsInTx takes back, after a window of the network ended early,
@@ -151,14 +218,16 @@ func trimStoreOverlapsInTx(tx server.PgTx, ctx context.Context, networkId server
 			continue
 		}
 		overlap := time.Duration(0)
-		if storePeriodStands(rows, market, paidEndTime) {
+		shut := storeOverlapTransactionShut(row.transactionId)
+		// a period that was over when its money came back stands with its window cut
+		if shut != nil && !shut.endTime.Before(paidEndTime) || storePeriodStands(rows, market, paidEndTime) {
 			paidTo := paidEndTime
 			for _, period := range returned {
 				if period.market == market && period.paidEndTime.Unix() == paidEndTime.Unix() {
 					paidTo = period.paidTo
 				}
 			}
-			overlap = paidOverlap(rows, market, row.transactionId, startTime, paidTo)
+			overlap = storePeriodOwed(rows, market, row.transactionId, startTime, paidTo, shut)
 		}
 		if row.endTime.Sub(row.startTime) < overlap+storeOverlapMin {
 			continue
@@ -299,9 +368,11 @@ func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId 
 // transaction paid for (an App Store transaction, a Stripe invoice) when its payment
 // was refunded, disputed or revoked, for a period that is over too: the end has
 // nothing left to cut then (endReconciledEntitlementInTx does this for the periods it
-// cuts). Days that already run stay. A transaction a goodwill marker keeps past now
-// keeps them all, as it keeps its window.
-func RevokeStoreOverlapInTx(tx server.PgTx, ctx context.Context, market SubscriptionMarket, transactionId string, now time.Time) {
+// cuts). Days that already run stay, but not those of a period that was shut: they are
+// the period itself, and end now. A transaction a goodwill marker keeps past now
+// keeps them all, as it keeps its window. It returns the networks whose running days
+// ended; the caller refreshes their Pro cache after the commit.
+func RevokeStoreOverlapInTx(tx server.PgTx, ctx context.Context, market SubscriptionMarket, transactionId string, now time.Time) (endedNetworkIds []server.Id) {
 	returned := map[server.Id][]storePeriod{}
 	for _, period := range storePeriodsInTx(tx, ctx, market, transactionId) {
 		period.paidTo = period.startTime
@@ -319,7 +390,17 @@ func RevokeStoreOverlapInTx(tx server.PgTx, ctx context.Context, market Subscrip
 		if changedFrom := trimStoreOverlapsInTx(tx, ctx, networkId, now, periods...); changedFrom != nil {
 			slideStackedMakeGoodsInTx(tx, ctx, networkId, *changedFrom, now)
 		}
+		for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, now) {
+			givenMarket, _, paidEndTime, _ := parseStoreOverlapTransactionId(row.transactionId)
+			if storeOverlapTransactionShut(row.transactionId) == nil || givenMarket != market || now.Before(row.startTime) {
+				continue
+			}
+			if slices.ContainsFunc(periods, func(period storePeriod) bool { return period.paidEndTime.Unix() == paidEndTime.Unix() }) {
+				endedNetworkIds = append(endedNetworkIds, endReconciledEntitlementInTx(tx, ctx, &networkId, SubscriptionMarketManual, []string{row.transactionId}, "", now)...)
+			}
+		}
 	}
+	return
 }
 
 // GiveUpStoreOverlapInTx takes back, of the days given back for the period `given`,
@@ -349,7 +430,7 @@ func storeOverlapRowsBeside(rows []proRenewalRow, given *ProPeriodGivenBack, now
 		if !ok || !now.Before(row.startTime) || market != given.Market || paidEndTime.Unix() != given.PaidEndTime.Unix() {
 			continue
 		}
-		overlap := paidOverlap(rows, market, row.transactionId, startTime, given.StartTime)
+		overlap := storePeriodOwed(rows, market, row.transactionId, startTime, given.StartTime, storeOverlapTransactionShut(row.transactionId))
 		if row.endTime.Sub(row.startTime) < overlap+storeOverlapMin {
 			return rows
 		}
@@ -376,16 +457,91 @@ func storeOverlapRowsBeside(rows []proRenewalRow, given *ProPeriodGivenBack, now
 // the dispute took it back, for a period that is over too (RevokeStoreOverlapInTx). A
 // period that is still cut gives nothing, and one whose days are there gives nothing
 // twice.
-func GiveBackStoreOverlapAgainInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string, now time.Time) {
+func GiveBackStoreOverlapAgainInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string, now time.Time) (added time.Duration) {
 	if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
 		// the network was removed
-		return
+		return 0
 	}
 	for _, period := range storePeriodsInTx(tx, ctx, market, transactionId) {
 		if period.networkId == networkId && storePeriodStands(readProRenewalRowsInTx(tx, ctx, networkId, period.startTime), market, period.paidEndTime) {
-			GiveBackStoreOverlapInTx(tx, ctx, networkId, market, period.startTime, period.paidEndTime, now)
+			added += GiveBackStoreOverlapInTx(tx, ctx, networkId, market, period.startTime, period.paidEndTime, now)
 		}
 	}
+	return
+}
+
+// GiveBackEndedStorePeriodInTx gives back a period whose money came back after its paid
+// end: the time from the end of its window, by a refund or a dispute, to its paid end,
+// and its overlap before. The caller has established that the refund or the dispute
+// ended the window, and refreshes the Pro cache after the commit when days were added.
+// paidEndTime is the period's paid end for a row from before paid_end_time; the row gets
+// it, so that a later refund finds the days. 0 while the period runs, when its window
+// wasn't cut before the paid end, or for a network that was removed.
+func GiveBackEndedStorePeriodInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	market SubscriptionMarket,
+	transactionId string,
+	paidEndTime time.Time,
+	now time.Time,
+) (added time.Duration) {
+	if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
+		// the network was removed
+		return 0
+	}
+	var period *proRenewalRow
+	for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, time.Time{}) {
+		if row.market == market && row.transactionId == transactionId && row.paidFor() && (period == nil || period.endTime.Before(row.endTime)) {
+			period = &row
+		}
+	}
+	if period == nil {
+		return 0
+	}
+	if period.paidEndTime != nil {
+		paidEndTime = *period.paidEndTime
+	}
+	shut := newStoreShut(period.startTime, paidEndTime, period.endTime, now)
+	if shut == nil || now.Before(paidEndTime) {
+		return 0
+	}
+	if period.paidEndTime == nil {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE subscription_renewal
+				SET paid_end_time = $6
+				WHERE
+					network_id = $1 AND
+					subscription_type = $2 AND
+					market = $3 AND
+					transaction_id = $4 AND
+					start_time = $5 AND
+					paid_end_time IS NULL
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			market,
+			transactionId,
+			period.startTime,
+			paidEndTime.UTC(),
+		))
+	}
+	return giveBackStorePeriodInTx(tx, ctx, networkId, market, period.startTime, paidEndTime, shut, now)
+}
+
+// The time a period was shut whose window ended at cutTime and whose money came back
+// at backTime; nil for less than storeOverlapMin.
+func newStoreShut(startTime time.Time, paidEndTime time.Time, cutTime time.Time, backTime time.Time) *storeShut {
+	shut := &storeShut{
+		startTime: server.MaxTime(startTime, cutTime),
+		endTime:   server.MinTime(paidEndTime, backTime),
+	}
+	if shut.endTime.Sub(shut.startTime) < storeOverlapMin {
+		return nil
+	}
+	return shut
 }
 
 // A period a store transaction paid for.
