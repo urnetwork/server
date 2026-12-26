@@ -225,6 +225,25 @@ func (self *userWeb3Blog) awaitSite(ctx context.Context, t testing.TB, article *
 	return content.Bytes()
 }
 
+// How many of the visits server has only as the backup of their Find: sockets picked the other of two servers, the open to
+// it failed, and the edge opened the backup's before the visitor's first byte, which §9.6 allows. A visit on a primary
+// ticket is where the pick itself sent it, and is not counted.
+func (self *userWeb3Blog) failedOver(t testing.TB, visits map[*bloggerWriter][]*userWeb3Visit, server *bloggerWriter) int {
+	t.Helper()
+	count := 0
+	for _, visit := range visits[server] {
+		up, _ := visit.conn.wire.both()
+		carried := self.edge.find(up)
+		if carried == nil {
+			t.Fatal("the edge opened no stream for a visitor's connection")
+		}
+		if carried.backup {
+			count++
+		}
+	}
+	return count
+}
+
 // What the picks went by, for a spread that is not as it should be: each server's lease as sockets holds it now, the
 // primary tickets given for it since its last report, and how long each of the visits took to stand. A server that reported
 // none and has a ticket for each new visitor, but not each visitor, was picked every time and an open to it failed: that
@@ -293,6 +312,7 @@ func TestE2eUserWeb3Spread(t *testing.T) {
 
 		// by load: two servers of one weight are each compared for every stream, so the one that holds fewer gets it
 		held := blog.stay(ctx, t, article, content, 10)
+		stayed := time.Now()
 		if len(held[first]) < 3 || len(held[second]) < 3 {
 			t.Fatalf("ten visitors went %d and %d to two servers of one weight", len(held[first]), len(held[second]))
 		}
@@ -301,9 +321,19 @@ func TestE2eUserWeb3Spread(t *testing.T) {
 		blog.awaitLease(ctx, t, first, "reported empty", func(lease *socketsservice.SocketCandidate) bool {
 			return left.UnixMilli() < lease.ReportMillis && lease.ReportedInflight == 0
 		})
+		// a pick adds to a server's report the tickets given since, so a visitor who came while the report was on its way is
+		// in neither: the other server's own count is waited for too, and each pick then compares none with all it holds
+		blog.awaitLease(ctx, t, second, "reported its visitors", func(lease *socketsservice.SocketCandidate) bool {
+			return stayed.UnixMilli() < lease.ReportMillis && lease.ReportedInflight == len(held[second])
+		})
 		next := blog.stay(ctx, t, article, content, 3)
-		if len(next[first]) != 3 {
-			t.Fatalf("%d of three new visitors went to the server that held none, the other holding %d: %s", len(next[first]), len(held[second]), blog.describePicks(ctx, next))
+		failedOverCount := blog.failedOver(t, next, second)
+		if len(next[first])+failedOverCount != 3 || 1 < failedOverCount {
+			t.Fatalf("%d of three new visitors went to the server that held none and %d to the other, holding %d, after an open to the first failed: %s",
+				len(next[first]), failedOverCount, len(held[second]), blog.describePicks(ctx, next))
+		}
+		if 0 < failedOverCount {
+			t.Logf("sockets picked the server that held none for each new visitor, and an open to it failed: %s", blog.describePicks(ctx, next))
 		}
 
 		// by weight: a server of twice the share joins
@@ -312,7 +342,7 @@ func TestE2eUserWeb3Spread(t *testing.T) {
 		}
 		blog.awaitLease(ctx, t, large, "serving at its weight", func(lease *socketsservice.SocketCandidate) bool { return lease.Weight == 200 })
 		joined := blog.stay(ctx, t, article, content, 24)
-		counts := map[*bloggerWriter]int{first: 3 + len(joined[first]), second: len(held[second]) + len(joined[second]), large: len(joined[large])}
+		counts := map[*bloggerWriter]int{first: len(next[first]) + len(joined[first]), second: len(held[second]) + len(next[second]) + len(joined[second]), large: len(joined[large])}
 		t.Logf("streams held at weights 100, 100 and 200: %d, %d and %d", counts[first], counts[second], counts[large])
 		if counts[large] <= counts[first] || counts[large] <= counts[second] || counts[large] < 10 {
 			t.Fatalf("the server of twice the weight holds %d streams, the others %d and %d", counts[large], counts[first], counts[second])
