@@ -167,10 +167,9 @@ type frontQuicRun struct {
 	quicTransport     *quic.Transport
 	listener          *quic.EarlyListener
 
-	// the connect connections, from their dispatch to their end
+	// the connect and the api connections, each from its acceptance to its end
 	connectConns *quicConns
-	// the api connections, from their acceptance to their end
-	apiConns *quicConns
+	apiConns     *quicConns
 
 	stateLock sync.Mutex
 	// the h3 servers of the api connections being served
@@ -347,31 +346,36 @@ func (self *frontQuicSocketRun) close() {
 }
 
 // Accepts connections until the transport ends or the front stops, each
-// dispatched on its own goroutine. An api connection joins the ones close
-// tells of the close before the next is accepted: close follows the last
-// accept, so it misses none.
+// dispatched on its own goroutine. A connection joins the ones close tells of
+// the close before the next is accepted: close follows the last accept, so it
+// misses none.
 func (self *frontQuicRun) serve() error {
 	for {
 		conn, err := self.listener.Accept(self.frontServer.ctx)
 		if err != nil {
 			return err
 		}
-		removeApiConn := self.addApiConn(conn)
+		removeConn := self.addConn(conn)
 		go server.HandleError(func() {
-			defer removeApiConn()
+			defer removeConn()
 			self.dispatch(conn)
 		})
 	}
 }
 
-// Adds an accepted connection to the api connections, if it is one, until the
-// returned remove. A connection is accepted once its ClientHello is
-// processed, so the name the client presented is known.
-func (self *frontQuicRun) addApiConn(conn *quic.Conn) (remove func()) {
-	if self.frontServer.front.ClassifyName(conn.ConnectionState().TLS.ServerName) != nginx.NameClassApi {
+// Adds an accepted connection to the connect or the api connections, by the
+// name it presented, until the returned remove. One of neither is refused, so
+// close need not tell it. A connection is accepted once its ClientHello is
+// processed, so the name is known.
+func (self *frontQuicRun) addConn(conn *quic.Conn) (remove func()) {
+	switch self.frontServer.front.ClassifyName(conn.ConnectionState().TLS.ServerName) {
+	case nginx.NameClassConnect:
+		return self.connectConns.add(conn)
+	case nginx.NameClassApi:
+		return self.apiConns.add(conn)
+	default:
 		return func() {}
 	}
-	return self.apiConns.add(conn)
 }
 
 // The carrier connect's resident sees for a connection of this transport
@@ -577,7 +581,6 @@ func frontQuicVersionLabel(version quic.Version) string {
 // does with it, serving it or refusing it while it drains or closes, is
 // connect's to count.
 func (self *frontQuicRun) serveConnect(conn *quic.Conn) bool {
-	defer self.connectConns.add(conn)()
 	if !self.awaitHandshake(conn) {
 		return false
 	}

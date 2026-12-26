@@ -313,17 +313,7 @@ func TestFrontCloseReachesEachApiConnectionNotYetServed(t *testing.T) {
 	for _, step := range []string{"accepted", "admitted"} {
 		for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
 			t.Run(step+" on "+portKind, func(t *testing.T) {
-				reached := make(chan struct{})
-				release := make(chan struct{})
-				var reachedOnce, releaseOnce sync.Once
-				defer releaseOnce.Do(func() { close(release) })
-				// the connection's dispatch stands still here until the front
-				// has closed
-				hold := func() {
-					reachedOnce.Do(func() { close(reached) })
-					<-release
-				}
-				env := newTestFrontEnv(t, func(env *testFrontEnv) {
+				code, arrived := testFrontCloseWhileHeld(t, portKind, testFrontApiName, []string{http3.NextProtoH3}, func(env *testFrontEnv, hold func()) {
 					switch step {
 					case "accepted":
 						env.settings.dispatchObserverForTest = func(string, nginx.NameClass) {
@@ -337,20 +327,6 @@ func TestFrontCloseReachesEachApiConnectionNotYetServed(t *testing.T) {
 						}
 					}
 				})
-				address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
-				conn, err := env.dialQuic(address, portKind, testFrontApiName, []string{http3.NextProtoH3})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer conn.CloseWithError(0, "")
-				testFrontWait(t, reached, "the api connection's dispatch")
-
-				env.frontServer.close()
-				releaseOnce.Do(func() { close(release) })
-				code, arrived, err := testFrontCloseCode(conn, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
 				// a connection only accepted may not have completed its
 				// handshake at the front, and such a close carries no code
 				// (RFC 9000 §10.2.3)
@@ -363,6 +339,62 @@ func TestFrontCloseReachesEachApiConnectionNotYetServed(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A connect connection the front accepted hears of the forced close at once
+// before its dispatch hands it on, as one connect serves does
+// (TestConnectH3FailureFrontCloseEndsEveryStep).
+func TestFrontCloseReachesEachConnectConnectionNotYetServed(t *testing.T) {
+	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+		t.Run(portKind, func(t *testing.T) {
+			code, arrived := testFrontCloseWhileHeld(t, portKind, testFrontConnectName, nil, func(env *testFrontEnv, hold func()) {
+				env.settings.dispatchObserverForTest = func(string, nginx.NameClass) {
+					hold()
+				}
+			})
+			if arrived && code != 0 {
+				t.Fatalf("the connect connection was closed with %#x, want 0", code)
+			}
+		})
+	}
+}
+
+// Closes the front while the dispatch of one connection stands still where
+// configure has it call hold, and returns how the front closed the connection
+// (testFrontCloseCode).
+func testFrontCloseWhileHeld(
+	t *testing.T,
+	portKind string,
+	serverName string,
+	nextProtos []string,
+	configure func(env *testFrontEnv, hold func()),
+) (quic.ApplicationErrorCode, bool) {
+	t.Helper()
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var reachedOnce, releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	env := newTestFrontEnv(t, func(env *testFrontEnv) {
+		configure(env, func() {
+			reachedOnce.Do(func() { close(reached) })
+			<-release
+		})
+	})
+	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+	conn, err := env.dialQuic(address, portKind, serverName, nextProtos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	testFrontWait(t, reached, "the connection's dispatch")
+
+	env.frontServer.close()
+	releaseOnce.Do(func() { close(release) })
+	code, arrived, err := testFrontCloseCode(conn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, arrived
 }
 
 // A QUIC socket lost while the drain shuts its api connections down
