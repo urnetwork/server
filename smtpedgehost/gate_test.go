@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/quotahost"
 	"github.com/urnetwork/server/sidecarhost"
@@ -211,6 +212,40 @@ func TestHostGateForgetsNamesAfterFailedRefresh(t *testing.T) {
 	if ok || facts != nil {
 		t.Fatalf("failed refresh retained %+v", facts)
 	}
+}
+
+// A quota whose cache still holds a network's old limits, beside the ones a reload reads.
+type testCachedQuota struct {
+	sidecar.Quota
+	cached   *sidecar.QuotaLimits
+	reloaded *sidecar.QuotaLimits
+}
+
+func (self *testCachedQuota) Limits(context.Context, connect.Id) (*sidecar.QuotaLimits, error) {
+	return self.cached, nil
+}
+
+func (self *testCachedQuota) ReloadLimits(context.Context, connect.Id) (*sidecar.QuotaLimits, error) {
+	return self.reloaded, nil
+}
+
+// The block's own source reads the limits of a reread past the quota's cache, so a plan bought while the cache stands
+// counts, and a refresh's from the cache.
+func TestModelGateSourceRereadsPastTheQuotasCache(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		quota := &testCachedQuota{cached: &sidecar.QuotaLimits{Tier: "free"}, reloaded: &sidecar.QuotaLimits{Tier: "pro"}}
+		source := NewModelGateSource("zone.example.", quota)
+		networkId := sidecar.NewId()
+		for _, read := range []struct {
+			reread bool
+			tier   string
+		}{{reread: false, tier: "free"}, {reread: true, tier: "pro"}} {
+			facts, err := source.Facts(t.Context(), networkId, read.reread)
+			if err != nil || facts.Limits == nil || facts.Limits.Tier != read.tier {
+				t.Fatalf("reread %t: %+v, %v", read.reread, facts, err)
+			}
+		}
+	})
 }
 
 // Community's limits carry enforce_sidecar_limits's state as NetworkQuotaLimits sets it, beside the plan, which
