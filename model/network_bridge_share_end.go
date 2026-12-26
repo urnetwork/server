@@ -41,7 +41,7 @@ var (
 	ErrNetworkBridgeShareStateUnavailable = errors.New("The network's verified state is not loaded. Try again.")
 )
 
-// Where this process reads a network's verified state to end a share: api's
+// Where this process reads a network's verified state for the share routes: api's
 // sidecar.AclGateCache (C-09).
 type NetworkBridgeShareStates interface {
 	sidecar.AclContractStateSource
@@ -51,7 +51,7 @@ type NetworkBridgeShareStates interface {
 var networkBridgeShareStates atomic.Pointer[NetworkBridgeShareStates]
 
 // Installs the states and answers what puts the ones before back. With none, no
-// network whose log api holds ends a share.
+// network whose log api holds ends a share, and the list names no granted host.
 func SetNetworkBridgeShareStates(states NetworkBridgeShareStates) (restore func()) {
 	previous := networkBridgeShareStates.Load()
 	if states == nil {

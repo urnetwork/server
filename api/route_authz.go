@@ -476,6 +476,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
 	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // the invited network's sealed table (§17.16)
 	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a device of an Owner or Admin of either network ends the share (§17.16)
+	"GET /network/bridge/shares":                    routeAccessClient,   // a sidecar's own network's shares (§17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
@@ -641,7 +642,7 @@ var lagGuestRoutes = map[string]bool{
 // it before its handler runs, whatever its class, a new or unclassified route
 // included, so an omission here fails closed. A route classified sidecar by
 // §5-§21 joins this list when it lands; §7.4 names those it knows
-// (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
+// (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
 // GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
 // that is not here. The route's own class still applies, so /smtp/appeal,
@@ -730,6 +731,7 @@ var strictExpRoutes = map[string]bool{
 	"GET /network/bridge/share/([^/]+)":    true,
 	"PUT /network/bridge/share/([^/]+)":    true,
 	"DELETE /network/bridge/share/([^/]+)": true,
+	"GET /network/bridge/shares":           true,
 	// §7.9's authorization log (TEAM-M2-13); an unadmitted client reads it and
 	// posts a recovery-signed statement only (the controller)
 	"POST /network/config/delta":      true,

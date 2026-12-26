@@ -66,14 +66,20 @@ type NetworkBridgeShareSettings struct {
 	// The largest sealed table either side stores: §17.9's targets and aliases,
 	// each padded to a multiple of 256 B, with room for a share of many hosts.
 	TableMaxByteCount int
-	// How long DELETE waits for a network's verified state to load.
+	// How long DELETE and the list wait for a network's verified state to load.
 	StateLoadWait time.Duration
+	// The most shares GET /network/bridge/shares answers, and the most granted
+	// hosts of one sharing network in it.
+	ListMaxCount    int
+	GrantedMaxCount int
 }
 
 func DefaultNetworkBridgeShareSettings() *NetworkBridgeShareSettings {
 	return &NetworkBridgeShareSettings{
 		TableMaxByteCount: 256 * 1024,
 		StateLoadWait:     2 * time.Second,
+		ListMaxCount:      1000,
+		GrantedMaxCount:   1000,
 	}
 }
 
@@ -454,11 +460,13 @@ func removeNetworkBridgeSharesInTx(ctx context.Context, tx server.PgTx, networkI
 }
 
 // GET and PUT /network/bridge/share/<share_id>'s answer: both tables, base64 in
-// JSON, as stored.
+// JSON, as stored, and what the two networks are called.
 type NetworkBridgeShareResult struct {
 	ShareId            server.Id                      `json:"share_id"`
 	NetworkId          server.Id                      `json:"network_id"`
+	NetworkName        string                         `json:"network_name"`
 	InvitedNetworkId   *server.Id                     `json:"invited_network_id,omitempty"`
+	InvitedNetworkName string                         `json:"invited_network_name,omitempty"`
 	TargetTable        []byte                         `json:"target_table"`
 	TargetTableVersion int64                          `json:"target_table_version"`
 	AliasTable         []byte                         `json:"alias_table,omitempty"`
@@ -516,9 +524,10 @@ func getNetworkBridgeShareForNetwork(ctx context.Context, shareId server.Id, net
 	return share, nil
 }
 
-// The share's row as GET and PUT answer it.
-func (self *NetworkBridgeShare) result() *NetworkBridgeShareResult {
-	return &NetworkBridgeShareResult{
+// The share's row as GET, PUT, a claim and a completion answer it to one of its
+// two networks.
+func (self *NetworkBridgeShare) result(ctx context.Context) *NetworkBridgeShareResult {
+	shareResult := &NetworkBridgeShareResult{
 		ShareId:            self.ShareId,
 		NetworkId:          self.NetworkId,
 		InvitedNetworkId:   self.InvitedNetworkId,
@@ -528,6 +537,31 @@ func (self *NetworkBridgeShare) result() *NetworkBridgeShareResult {
 		AliasTableVersion:  self.AliasTableVersion,
 		AcceptStatus:       self.AcceptStatus,
 	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT network_id, network_name
+				FROM network
+				WHERE network_id = $1 OR network_id = $2
+			`,
+			self.NetworkId,
+			self.InvitedNetworkId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var networkId server.Id
+				var networkName string
+				server.Raise(result.Scan(&networkId, &networkName))
+				if networkId == self.NetworkId {
+					shareResult.NetworkName = networkName
+				} else {
+					shareResult.InvitedNetworkName = networkName
+				}
+			}
+		})
+	})
+	return shareResult
 }
 
 // GET /network/bridge/share/<share_id> (§17.16): both tables, to a sidecar of
@@ -539,11 +573,12 @@ func GetNetworkBridgeShareForSidecar(shareId server.Id, clientSession *session.C
 	if !networkBridgeShareCallerIsSidecar(clientSession) {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Bridge shares are a sidecar's.")
 	}
-	share, err := getNetworkBridgeShareForNetwork(clientSession.Ctx, shareId, clientSession.ByJwt.NetworkId)
+	ctx := clientSession.Ctx
+	share, err := getNetworkBridgeShareForNetwork(ctx, shareId, clientSession.ByJwt.NetworkId)
 	if err != nil {
 		return nil, networkBridgeShareHttpError(err)
 	}
-	return share.result(), nil
+	return share.result(ctx), nil
 }
 
 // PUT /network/bridge/share/<share_id> (§17.16): replaces the invited network's
@@ -574,5 +609,5 @@ func PutNetworkBridgeShareForSidecar(
 	if err != nil {
 		return nil, networkBridgeShareHttpError(err)
 	}
-	return share.result(), nil
+	return share.result(ctx), nil
 }

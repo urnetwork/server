@@ -11,9 +11,10 @@ import (
 
 // §17.16's share tables, Client class on the strict_exp allowlist
 // (api/route_authz.go): a sidecar of either network reads both sealed tables, the
-// invited network replaces its own at a higher version, and a device of an Owner or
-// Admin of either ends the share. POST /acl/invite and POST /acl/accept-invite,
-// which file and bind a share, are ACL-M6-03's.
+// invited network replaces its own at a higher version, a device of an Owner or
+// Admin of either ends the share, and each network lists the shares it is a side
+// of. POST /acl/invite and POST /acl/accept-invite, which file and bind a share,
+// are ACL-M6-03's.
 
 // GET /network/bridge/share/<share_id>. Any sidecar of either network reads it,
 // whoever may end the share: each host reads the share it serves or reaches, and
@@ -54,4 +55,9 @@ func EndNetworkBridgeShare(w http.ResponseWriter, r *http.Request) {
 		return model.EndNetworkBridgeShareForSidecar(shareId, clientSession)
 	}
 	router.WrapRequireClient(impl, w, r)
+}
+
+// GET /network/bridge/shares.
+func GetNetworkBridgeShares(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireClient(model.GetNetworkBridgeSharesForSidecar, w, r)
 }

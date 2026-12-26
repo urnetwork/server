@@ -830,5 +830,5 @@ func AclAcceptInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientS
 	if err != nil {
 		return nil, networkAclShareHttpError(err)
 	}
-	return share.result(), nil
+	return share.result(ctx), nil
 }

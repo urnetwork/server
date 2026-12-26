@@ -277,7 +277,8 @@ func registry() []specEndpoint {
 			model.NetworkBridgeShareResult
 			ExpireTime time.Time `json:"expire_time"`
 		}{})},
-		{"DELETE", "/network/bridge/share/{share_id}", nil, rt(model.EndNetworkBridgeShareResult{})},
+		{"GET", "/network/bridge/shares", nil, rt(model.NetworkBridgeSharesResult{})},
+		{"DELETE", "/network/bridge/share/{shareId}", nil, rt(model.EndNetworkBridgeShareResult{})},
 		{"POST", "/account/payout-wallet", rt(model.SetPayoutWalletArgs{}), rt(model.SetPayoutWalletResult{})},
 		{"GET", "/account/payout-wallet", nil, rt(controller.GetPayoutWalletResult{})},
 		{"GET", "/account/points", nil, rt(controller.AccountPointsResult{})},
