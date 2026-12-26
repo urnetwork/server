@@ -146,16 +146,18 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 		}
 		t.Log("not run: a forged KeyPackage, since no stock device asks for one while the MLS groups are a draft (GkmGroupClientArgs takes no engine)")
 
-		// api refuses the forged admission itself, and a taken-over api that sequences it is refused by the device
+		// api refuses the forged admission itself, and a taken-over api that sequences it is refused by the device. The forger
+		// makes a new second entry for each read, and each is a fork of its own (DESIGN.md 6.4's alarms).
+		victims := []*sidecart3.T3Device{laptop, desktop}
+		forkMostCount := len(victims) * sidecar.DefaultConfigClientSettings().HeadForkAlarmCount
 		if err := closing.Surprises().Expect("api puts an admission nobody signed whole into the log, which each device it is served to raises",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1000); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmFork)+`\b`, len(victims), forkMostCount); err != nil {
 			t.Fatal(err)
 		}
 		if err := closing.Surprises().Expect("each device that api serves the second entry refuses its log there, and says so in its own log",
-			sidecartest.CaseSurpriseError, `\[config\]\S+ run refused at [0-9]+: a second A_n at a position this log holds$`, 1, 1000); err != nil {
+			sidecartest.CaseSurpriseError, `\[config\]\S+ run refused at [0-9]+: a second A_n at a position this log holds$`, len(victims), forkMostCount); err != nil {
 			t.Fatal(err)
 		}
-		victims := []*sidecart3.T3Device{laptop, desktop}
 		for i, forger := range forgers.forgers {
 			intruder := forger.admission(network.MemberId())
 			intruderId, err := sidecar.IdFromBytes(intruder.GetSidecarId())

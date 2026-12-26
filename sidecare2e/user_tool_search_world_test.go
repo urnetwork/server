@@ -160,7 +160,7 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 		search.install(ctx, world.phone.app.Core())
 		if world.closing != nil {
 			world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
-				`compute_search_float's pass failed`, 1, 1)
+				`\[searchsigner\] compute_search_float's pass failed: failed$`, 1, 1)
 		}
 		run(ctx, t, world, search)
 	})

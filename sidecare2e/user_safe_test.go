@@ -1563,8 +1563,8 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		// theirs are every head alarm of the case: a device nobody lied to raises none
 		headAlarms := int(headAlarmCount.Load())
-		const servedTwice = "two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off"
-		if err := closing.Surprises().Expect(servedTwice, sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b",
+		const servedTwice = "two devices are each served a second entry at one position of acme's log, and say so once for each such entry until they are taken out and switched off"
+		if err := closing.Surprises().Expect(servedTwice, sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmFork)+`\b`,
 			headAlarms, headAlarms); err != nil {
 			t.Fatal(err)
 		}

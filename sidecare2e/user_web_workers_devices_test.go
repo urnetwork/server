@@ -194,7 +194,8 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			heavy.app.Core().Identity().ClientId, light.app.Core().Identity().ClientId)
 		first.ping(t)
 		second.ping(t)
-		journey.awaitStore(ctx, t)
+		journey.awaitStore(ctx, t, world.Laptop.Binding.ClientId, world.Phone.app.Core().Identity().ClientId, heavy.app.Core().Identity().ClientId,
+			light.app.Core().Identity().ClientId, drained.Binding.ClientId, killed.Binding.ClientId)
 		journey.dialsBySdk(ctx, t)
 		first.finish(t)
 		second.finish(t)
@@ -628,20 +629,28 @@ func (self *userWeb4Journey) awaitDevicesKnown(ctx context.Context, t testing.TB
 }
 
 // Where the network keeps its own store, waits until Dana's phone reads the network's log from it again, as it does
-// beside every act of hers, and accounts for the sessions that had to be begun twice.
-func (self *userWeb4Journey) awaitStore(ctx context.Context, t testing.TB) {
+// beside every act of hers, and accounts for the sessions of clientIds and of the store that had to be begun twice.
+func (self *userWeb4Journey) awaitStore(ctx context.Context, t testing.TB, clientIds ...sidecar.Id) {
 	t.Helper()
+	if self.world.Nas != nil {
+		clientIds = append(clientIds, self.world.Nas.Binding.ClientId)
+	}
+	ids := []string{}
+	for _, clientId := range clientIds {
+		ids = append(ids, clientId.String())
+	}
+	device := "(" + strings.Join(ids, "|") + ")"
 	lossCount := 1
 	if self.run.Chaos {
 		lossCount += 1
 	}
-	// Dana's six devices and her store, each toward each other one, for each loss. Each end of a session says so, by the
+	// only a session begun in the seconds between: one of each device at each loss, whose two ends each say so, by the
 	// phase it had come to: the handshake, or the proof of who the other is
 	if err := self.closing.Surprises().Expect(
 		"a session one of Dana's devices began after Redis was lost and before the other's key was listed again ends unproved after a minute",
-		sidecartest.CaseSurpriseError, `^E([0-9]{4} \S+ +[0-9]+ transfer_encrypt\.go:[0-9]+\])? ?\[tls\][0-9a-f-]{36} (client|server) c=false [0-9a-f-]{36} `+
+		sidecartest.CaseSurpriseError, `^E([0-9]{4} \S+ +[0-9]+ transfer_encrypt\.go:[0-9]+\])? ?\[tls\]`+device+` (client|server) c=false `+device+` `+
 			`(completeHandshake failed: tls handshake timeout after 1m0s|identity proof timeout after 1m0s; epoch left unauthenticated)$`,
-		0, 2*7*6*lossCount); err != nil {
+		0, 2*len(clientIds)*lossCount); err != nil {
 		t.Fatal(err)
 	}
 	if self.world.Nas == nil {

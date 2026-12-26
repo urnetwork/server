@@ -29,9 +29,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The most alarms one split group may raise on the device it was told to. Each thing the device then asks of the group
-// raises one, its own upkeep's asks among them, so how many come is not the case's to say.
-const userTeam5SplitAlarmMaxCount = 32
+// The most alarms one split group may raise on the device it was told to, however often the device asks (DESIGN.md 6.4:
+// each standing fork once): two of its keys, for the service that has nothing at that generation and then another's, and
+// the stop of its sealing once for the service and once for each device that shows another, five at most.
+const userTeam5SplitAlarmMaxCount = 8
 
 // What the lying key service does now, each lie to the devices it names.
 type userTeam5Lies struct {
@@ -448,7 +449,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		})
 		_, heads := alarms.raised()
 		if err := closing.Surprises().Expect("the service told Ben a generation stands that nobody else has", sidecartest.CaseSurpriseAlarm,
-			"^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", min(heads, 1), userTeam5SplitAlarmMaxCount); err != nil {
+			"^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmFork)+`\b`, min(heads, 1), userTeam5SplitAlarmMaxCount); err != nil {
 			t.Fatal(err)
 		}
 		closing.finish(ctx, t)

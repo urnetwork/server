@@ -255,7 +255,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		anaPhoneId := anaPhone.app.Core().Identity().SidecarId
 		alarms := make(chan *sdk.SidecarEvent, 16)
 		if err := closing.Surprises().Expect("Ben's phone says that api keeps something from it, and a day later that no device agreed with it since, each once",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 2, 2); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" ("+string(sidecar.SidecarHeadAlarmWithheld)+"|"+string(sidecar.SidecarHeadAlarmUnwitnessed)+`)\b`, 2, 2); err != nil {
 			t.Fatal(err)
 		}
 		if err := closing.Surprises().Expect("once Ben's phone holds the removal, the plan has been overdue for the key without the tablet for days by its clock",

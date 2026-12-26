@@ -370,12 +370,12 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 			t.Fatalf("close the app: %v", err)
 		}
 
-		if err := closing.Surprises().Expect("the api serves another genesis, which the phone must raise on each page that carries it",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1000); err != nil {
+		if err := closing.Surprises().Expect("the api serves another genesis, which the phone raises once, however many pages carry it (DESIGN.md 6.4)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmFork)+`\b`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 		if err := closing.Surprises().Expect("the phone refuses the log the api serves on the other genesis, and says so in its log",
-			sidecartest.CaseSurpriseError, `the network's log is refused, and nothing on it is judged: .* api serves another genesis than the anchored one$`, 1, 1000); err != nil {
+			sidecartest.CaseSurpriseError, `the network's log is refused, and nothing on it is judged: .* api serves another genesis than the anchored one$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 		another := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, world.NetworkId(), world.Network.MemberId(), sidecar.NewId())

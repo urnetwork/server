@@ -590,7 +590,7 @@ func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
 		kind    sidecartest.CaseSurpriseKind
 		pattern string
 	}{
-		{"Ed's laptop is refused and has no signature that says why", sidecartest.CaseSurpriseAlarm, "^" + string(sidecar.SidecarEventRefused) + caseAlarmEnd},
+		{"Ed's laptop is refused and has no signature that says why", sidecartest.CaseSurpriseAlarm, "^" + string(sidecar.SidecarEventRefused) + "$"},
 	} {
 		if err := self.closing.Surprises().Expect(surprise.reason, surprise.kind, surprise.pattern, 0, 2); err != nil {
 			t.Fatal(err)
