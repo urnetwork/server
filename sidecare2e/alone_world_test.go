@@ -64,7 +64,8 @@ func TestAloneWorld(t *testing.T) {
 		}
 		parts := []aloneControlled{newAlonePeople(t, world)}
 		if internet != nil {
-			parts = append(parts, newAloneCompute(t, ctx, world, internet), newAloneGit(t))
+			compute := newAloneCompute(t, ctx, world, internet)
+			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
 		trustPath := ""
