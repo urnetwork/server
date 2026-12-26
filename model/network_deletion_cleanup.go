@@ -17,6 +17,8 @@
 //     log upload records, the email campaigns' state, where the sign-up came
 //     from and the app analytics events, device associations, reset and
 //     verification codes;
+//   - at once, what they wrote to support, with its replies, files and logs
+//     (network_deletion_cleanup_support.go);
 //   - at once, its Top 200 claim: its authorization, devices, generations,
 //     members, top-up and the relays final on chain; a relay still owed stays
 //     for the relay to settle (RemoveExpiredSnFleetAuto);
@@ -96,6 +98,9 @@ type DeletedNetwork struct {
 	// the network's users at its deletion; their own rows go once their user
 	// rows are gone
 	UserIds []server.Id `json:"user_ids,omitempty"`
+	// those users' memberships at the deletion, which their support entries
+	// name (network_deletion_cleanup_support.go)
+	MemberIds []server.Id `json:"member_ids,omitempty"`
 }
 
 type DeletedNetworkCleanupSettings struct {
@@ -861,10 +866,35 @@ func RemoveDeletedNetworkData(
 		cleanupResult.More = true
 		return
 	}
+	// what these people and this network wrote to support; the network's own
+	// entries only once its row is gone, which each batch checks
+	supportWaits := false
+	removeSupport := func(networkIds []server.Id) (done bool) {
+		for budgetLeft() {
+			full, waits := removeDeletedSupportEntries(ctx, networkIds, deletedNetwork.MemberIds, now, settings, cleanupResult)
+			if !full {
+				supportWaits = waits
+				return true
+			}
+		}
+		cleanupResult.More = true
+		return false
+	}
+	finish := func(userIds []server.Id) {
+		finishDeletedUserCleanup(ctx, userIds, now, settings, cleanupResult)
+		if supportWaits {
+			checkTime := now.UTC().Add(settings.HoldCheckInterval)
+			cleanupResult.Complete = false
+			cleanupResult.NextClientDueTime = &checkTime
+		}
+	}
 	if deletedNetwork.UserOnly {
+		if !removeSupport(nil) {
+			return
+		}
 		for budgetLeft() {
 			if !removeDeletedNetworkRows(ctx, nil, deletedNetwork.UserIds, false, now, settings, cleanupResult) {
-				finishDeletedUserCleanup(ctx, deletedNetwork.UserIds, now, settings, cleanupResult)
+				finish(deletedNetwork.UserIds)
 				return
 			}
 		}
@@ -882,6 +912,9 @@ func RemoveDeletedNetworkData(
 	}
 
 	held := HeldNetworkIds(ctx, now)[networkId]
+	if !removeSupport([]server.Id{networkId}) {
+		return
+	}
 
 	// the network's and its users' own rows; the users the deletion handed
 	// over, and those the network's rows name, found before those rows go
@@ -978,7 +1011,7 @@ func RemoveDeletedNetworkData(
 		}
 	}
 
-	finishDeletedUserCleanup(ctx, userIds, now, settings, cleanupResult)
+	finish(userIds)
 	return
 }
 

@@ -85,6 +85,8 @@ type FeedbackSettings struct {
 	HintTimeout time.Duration
 	// How long a request's store work may take.
 	RequestTimeout time.Duration
+	// How long a draft may take, the model's answer included.
+	DraftTimeout time.Duration
 	// QD-076. The retry delay for new requests during a restore.
 	RestoreRetryAfter time.Duration
 }
@@ -135,6 +137,7 @@ func DefaultFeedbackSettings() *FeedbackSettings {
 
 		HintTimeout:       5 * time.Second,
 		RequestTimeout:    30 * time.Second,
+		DraftTimeout:      DefaultSupportModelTimeout + 10*time.Second,
 		RestoreRetryAfter: time.Minute,
 	}
 }

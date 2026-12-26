@@ -668,7 +668,7 @@ func publishUserFlReaders(t testing.TB, f *userSafetySupportFixture, triage bool
 	summary := "A person on URnetwork's support team will read this message."
 	if triage {
 		summary = "A person on URnetwork's support team, the AI agent and its model's provider will read this message."
-		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: "Synthetic review provider", Purpose: "test triage", Retention: "none"})
+		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: "Synthetic review provider", Purpose: "test triage", Retention: "0 days", Hosts: []string{"model.example.com"}})
 	}
 	support, err := json.Marshal(line)
 	if err != nil {
@@ -679,6 +679,9 @@ func publishUserFlReaders(t testing.TB, f *userSafetySupportFixture, triage bool
 	notice.Version, notice.Revision, notice.GraceDays = uint32(version), 0, 0
 	notice.Locales[0].Summary = summary
 	notice.Locales[0].Exposed = []string{"The support conversation includes only the submitted fixture."}
+	if triage {
+		notice.Locales[0].Exposed = append(notice.Locales[0].Exposed, "Synthetic review provider reads it and keeps it 0 days.")
+	}
 	notice.Locales[0].Private = []string{"Other fixture records stay private."}
 	signed, err := f.release.Sign(current, computetest.FakePolicySignerPolicy)
 	if err != nil {

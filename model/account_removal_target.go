@@ -253,6 +253,7 @@ func removeAccountUserInTx(ctx context.Context, tx server.PgTx, networkId server
 		NetworkId: networkId,
 		UserIds:   []server.Id{userId},
 		UserOnly:  networkId == (server.Id{}),
+		MemberIds: deletedUserMemberIdsInTx(ctx, tx, userId),
 	}
 	if !deleted.UserOnly {
 		copyHeldNetworkRowsBeforeRemovalInTx(ctx, tx, networkId, deleted.UserIds, server.NowUtc())
