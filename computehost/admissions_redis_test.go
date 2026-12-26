@@ -10,7 +10,9 @@ import (
 
 // The block opens {cmpa}'s instance from its own vault file, with what it keeps, and none where the vault holds none.
 func TestComputeAdmissionsRedisOpensFromTheVault(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RedisInstanceDbs = 1
+	env.Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		if admissions, persistence, closeAdmissions := openAdmissionsRedis(); admissions != nil || persistence != nil || closeAdmissions != nil {

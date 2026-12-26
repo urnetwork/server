@@ -10,7 +10,9 @@ import (
 
 // An instance opened from its own vault file keeps its keys apart from the platform's, and opens again after a close.
 func TestRedisInstanceIsApartFromThePlatform(t *testing.T) {
-	DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := DefaultTestEnv()
+	env.RedisInstanceDbs = 1
+	env.Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		const fileName = "redis-instance-example.yml"
