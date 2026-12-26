@@ -25,6 +25,7 @@ type PreparedEvidence struct {
 // Snapshot the input before the existing identity, hash and signature checks.
 // The original envelope and its payload may be changed after this returns
 // without changing either the verified bytes or their publication namespace.
+// Evidence is published in the exact form a signer writes.
 func PrepareEvidence(envelope *EvidenceEnvelope) (*PreparedEvidence, error) {
 	if envelope == nil {
 		return nil, errors.New("evidence envelope is missing")
@@ -34,6 +35,9 @@ func PrepareEvidence(envelope *EvidenceEnvelope) (*PreparedEvidence, error) {
 	encoded, err := EvidenceBytes(&snapshot)
 	if err != nil {
 		return nil, err
+	}
+	if !evidenceSignatureAsSigned(snapshot.Signature) {
+		return nil, errors.New("evidence signature is not in the form a signer writes")
 	}
 	// Do not retain a second payload beside its complete signed carrier.
 	snapshot.Payload = nil

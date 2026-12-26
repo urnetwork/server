@@ -910,6 +910,10 @@ func VerifyEthereumSignature(publicKey string, message string, signature string)
 	if sig[64] >= 27 {
 		sig[64] -= 27
 	}
+	// the recovery code is 0 to 3
+	if 3 < sig[64] {
+		return false, fmt.Errorf("signature recovery code is out of range")
+	}
 
 	pubKey, err := crypto.SigToPub(msgHash.Bytes(), sig)
 	if err != nil {
