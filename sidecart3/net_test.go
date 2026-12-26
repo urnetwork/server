@@ -461,24 +461,3 @@ func TestT3AFailedAttemptIsNotRetried(t *testing.T) {
 		}
 	})
 }
-
-// Every FS row registered on T3, under §22.8's rules with the nightly seeds (sidecar-t3.sh's rows).
-func TestT3Rows(t *testing.T) {
-	registrations := []*fault.Registration{}
-	for _, registration := range fault.Registered() {
-		for _, tier := range registration.Tiers {
-			if tier == fault.TierT3 {
-				registrations = append(registrations, registration)
-			}
-		}
-	}
-	if len(registrations) == 0 {
-		t.Fatal("no FS row registered on T3")
-	}
-	// a row's clients run on server's exchange, which needs the schema
-	testEnvWithSchema().Run(t, func(tb testing.TB) {
-		for _, registration := range registrations {
-			RunRow(tb, registration.Row, registration.Case, nil)
-		}
-	})
-}
