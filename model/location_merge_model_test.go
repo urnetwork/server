@@ -467,3 +467,47 @@ func TestAUniqueExitInACityMergedAMomentAgoMovesWithinTheCity(t *testing.T) {
 		}
 	})
 }
+
+// A run that a version without the merged ids left stopped had deleted its
+// merged rows without keeping their ids. The run that finishes it keeps them,
+// so an app that still names one of those places finds it. A pair whose kept
+// row is gone too leads nowhere, and is left as it is.
+func TestAPlaceMergedByAnEarlierStoppedRunIsStillFound(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer pushTestPlaces(testPlacesYaml)()
+		dorking, legacyCityId := testMergingDorking(ctx)
+		goneCityId := server.NewId()
+		againCityId := server.NewId()
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `DELETE FROM location WHERE location_id = $1`, legacyCityId))
+			// merged by a run that kept its ids, and its kept row merged since
+			server.RaisePgResult(conn.Exec(
+				ctx,
+				`INSERT INTO location_merge (merged_id, location_id, merge_time) VALUES ($1, $2, $3)`,
+				againCityId, dorking.LocationId, server.NowUtc(),
+			))
+		})
+		settings := DefaultLocationDeduplicationSettings()
+		memberIds := []server.Id{legacyCityId, againCityId}
+		canonicalIds := []server.Id{dorking.LocationId, goneCityId}
+		saveLocationWalkProgress(ctx, &locationWalkProgress{
+			Digest:       locationMergeMappingDigest(LocationTypeCity, memberIds, canonicalIds),
+			LocationType: LocationTypeCity,
+			Pass:         locationWalkPassSweep,
+			MemberIds:    memberIds,
+			CanonicalIds: canonicalIds,
+		}, settings)
+
+		_, err := DeduplicateLocations(ctx)
+		connect.AssertEqual(t, err, nil)
+		for name, mergedId := range map[string]server.Id{
+			"merged by the stopped run": legacyCityId,
+			"merged again since":        againCityId,
+		} {
+			if location := GetLocation(ctx, mergedId); location == nil || location.LocationId != dorking.LocationId {
+				t.Errorf("the place %s names %+v, want the kept city", name, location)
+			}
+		}
+	})
+}
