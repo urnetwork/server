@@ -31,20 +31,70 @@ package model
 // last      a team with no IdP cannot require one, so the last one's removal ends
 //           the requirement too, and says so
 //
+// command   an Owner makes each of the first three in a terminal too (`ur admin
+//           idp`), by a one-command admin token with the all scope. Its use is
+//           spent in the change's transaction, and a replay answers what the
+//           first use did. A new secret's command commits to the secret, which
+//           comes in the request's header, as an added IdP's does
+//
 // Every change is an admin event, and owes the team's Owners and Admins the
 // network authority notice. The first three are the Owner's, and an Owner whom
 // the requirement keeps out has them alone (network_team_repair_model.go).
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
+
+func init() {
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/idp-secret", func(body []byte) error {
+		args := &NetworkIdpSecretArgs{}
+		if !adminCommandBodyNames(body, args, "idp_id", "client_secret_commitment") || args.IdpId == (server.Id{}) ||
+			!sidecar.IsAdminCommandSecretCommitment(args.ClientSecretCommitment) {
+			return errors.New("A new secret's command names idp_id and client_secret_commitment alone. The secret follows once the person agreed.")
+		}
+		return nil
+	})
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/idp-remove", func(body []byte) error {
+		args := &NetworkIdpRemoveArgs{}
+		if !adminCommandBodyNames(body, args, "idp_id") || args.IdpId == (server.Id{}) {
+			return errors.New("A removal's command names idp_id alone.")
+		}
+		return nil
+	})
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/sso-required", func(body []byte) error {
+		if !adminCommandBodyNames(body, &NetworkSsoRequiredArgs{}, "required") {
+			return errors.New("This command names required alone, true or false.")
+		}
+		return nil
+	})
+}
+
+// Whether a command's body is an object with exactly these members, none of
+// them null, that reads into args. encoding/json takes a member's name in any
+// case and leaves out a missing one, and the consent page shows the body as it
+// is: what the person read is what runs.
+func adminCommandBodyNames(body []byte, args any, names ...string) bool {
+	members := map[string]json.RawMessage{}
+	if json.Unmarshal(body, &members) != nil || len(members) != len(names) {
+		return false
+	}
+	for _, name := range names {
+		if value, found := members[name]; !found || string(value) == "null" {
+			return false
+		}
+	}
+	return json.Unmarshal(body, args) == nil
+}
 
 // The IdP a team's sign-ins go to: the first it added that it still holds.
 // networkIdSql is a SQL expression of the team's id.
@@ -85,7 +135,16 @@ type NetworkIdpChangeError struct {
 type NetworkIdpSecretArgs struct {
 	IdpId server.Id `json:"idp_id"`
 	// sealed at once and never answered back
-	ClientSecret string `json:"client_secret"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	// an admin token's command alone: what the secret in its header must match
+	ClientSecretCommitment string `json:"client_secret_commitment,omitempty"`
+	// the request's sidecar.AdminCommandSecretHeader
+	HeaderSecret string `json:"-"`
+}
+
+// The secret the caller gives (networkIdpSecretOf).
+func (self *NetworkIdpSecretArgs) secret(adminCommand *session.AdminCommandUse) (string, bool) {
+	return networkIdpSecretOf(adminCommand, self.ClientSecret, self.ClientSecretCommitment, self.HeaderSecret)
 }
 
 // Never the secret.
@@ -201,21 +260,21 @@ func (self *networkIdpChange) lockTeamInTx(tx server.PgTx) (team bool, ssoRequir
 
 // The new secret, sealed for the IdP, or why it can't be. The IdP is read
 // before, so a wrong one costs no seal.
-func sealNetworkIdpNewSecret(ctx context.Context, networkId server.Id, args *NetworkIdpSecretArgs) (sealed []byte, refusal string, err error) {
-	idp := GetNetworkIdp(ctx, args.IdpId)
+func sealNetworkIdpNewSecret(ctx context.Context, networkId server.Id, idpId server.Id, clientSecret string) (sealed []byte, refusal string, err error) {
+	idp := GetNetworkIdp(ctx, idpId)
 	switch {
 	case idp == nil || idp.NetworkId != networkId:
 		return nil, networkIdpGoneMessage, nil
 	case idp.ClientAuth != NetworkIdpClientAuthClientSecret:
 		return nil, "This IdP takes no client secret.", nil
-	case args.ClientSecret == "":
+	case clientSecret == "":
 		return nil, "The new secret is missing.", nil
 	}
 	key := networkIdpSecretKey()
 	if key == nil {
 		return nil, "Client secrets are not available yet.", nil
 	}
-	sealed, err = sealNetworkIdpSecret(key, idp.IdpId, args.ClientSecret)
+	sealed, err = sealNetworkIdpSecret(key, idp.IdpId, clientSecret)
 	return
 }
 
@@ -452,14 +511,15 @@ func (self *networkIdpChange) otherOwnerInTx(tx server.PgTx, ssoRequired bool, s
 	return
 }
 
-// Runs one change of a full sign-in: the team's tier, then in one transaction
-// the caller's Owner membership, the team's lock and the change, whose refusal
-// changes nothing.
+// Runs one change of a full sign-in, or of a command the Owner agreed to: the
+// team's tier, then in one transaction the caller's Owner membership, the team's
+// lock and the change, whose refusal changes nothing. A command's use is spent
+// on the answer, a refusal too, and a refused caller spends none.
 func changeNetworkIdp(clientSession *session.ClientSession, change func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) (refusal string)) (*NetworkIdpChangeResult, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
-	if err := requirePersonNetworkSignIn(clientSession); err != nil {
+	if err := requirePersonOrAdminCommand(clientSession); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
@@ -467,6 +527,7 @@ func changeNetworkIdp(clientSession *session.ClientSession, change func(self *ne
 		return nil, err
 	}
 	self := newNetworkIdpChange(clientSession)
+	adminCommand := clientSession.AdminCommand
 	var result *NetworkIdpChangeResult
 	refused := false
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -480,12 +541,25 @@ func changeNetworkIdp(clientSession *session.ClientSession, change func(self *ne
 			refused = true
 			return
 		}
+		if adminCommand != nil {
+			replayed := &NetworkIdpChangeResult{}
+			replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, self.now, replayed)
+			server.Raise(err)
+			if replay {
+				// the first use's answer, and nothing runs
+				result = replayed
+				return
+			}
+		}
 		if refusal := change(self, tx, ssoRequired, result); refusal != "" {
 			result = &NetworkIdpChangeResult{Error: &NetworkIdpChangeError{Code: networkIdpErrorCodes[refusal], Message: refusal}}
-			return
+		} else {
+			_, ssoRequired = self.lockTeamInTx(tx)
+			result.Idp = networkTeamIdpStateInTx(ctx, tx, self.networkId, ssoRequired, DefaultNetworkTeamSettingsReadSettings().IdpReadLimit)
 		}
-		_, ssoRequired = self.lockTeamInTx(tx)
-		result.Idp = networkTeamIdpStateInTx(ctx, tx, self.networkId, ssoRequired, DefaultNetworkTeamSettingsReadSettings().IdpReadLimit)
+		if adminCommand != nil {
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, result))
+		}
 	}, server.TxReadCommitted)
 	if refused {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkIdpChangeRefusedMessage)
@@ -498,7 +572,15 @@ func SetNetworkIdpSecret(args *NetworkIdpSecretArgs, clientSession *session.Clie
 	if !server.SidecarMg6Linked() || clientSession.ByJwt == nil {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
-	sealed, refusal, err := sealNetworkIdpNewSecret(clientSession.Ctx, clientSession.ByJwt.NetworkId, args)
+	if err := requirePersonOrAdminCommand(clientSession); err != nil {
+		return nil, err
+	}
+	clientSecret, ok := args.secret(clientSession.AdminCommand)
+	if !ok {
+		// nothing ran, so nothing is spent
+		return &NetworkIdpChangeResult{Error: &NetworkIdpChangeError{Message: networkIdpSecretNotAgreedMessage}}, nil
+	}
+	sealed, refusal, err := sealNetworkIdpNewSecret(clientSession.Ctx, clientSession.ByJwt.NetworkId, args.IdpId, clientSecret)
 	if err != nil {
 		return nil, err
 	}

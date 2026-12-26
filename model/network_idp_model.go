@@ -286,18 +286,25 @@ func (self *CreateNetworkIdpArgs) GoString() string {
 // header's, which must be the one the consented command commits to. False for a
 // secret given any other way.
 func (self *CreateNetworkIdpArgs) secret(adminCommand *session.AdminCommandUse) (string, bool) {
-	if adminCommand == nil {
-		return self.ClientSecret, self.ClientSecretCommitment == ""
-	}
-	if self.ClientAuth != NetworkIdpClientAuthClientSecret {
+	if adminCommand != nil && self.ClientAuth != NetworkIdpClientAuthClientSecret {
 		return "", self.ClientSecret == "" && self.ClientSecretCommitment == ""
 	}
-	sent, err := sidecar.ParseAdminCommandSecret(self.HeaderSecret)
+	return networkIdpSecretOf(adminCommand, self.ClientSecret, self.ClientSecretCommitment, self.HeaderSecret)
+}
+
+// The client secret of a request: its body's, or for an admin token its
+// header's, which must be the one the consented command commits to. False for a
+// secret given any other way.
+func networkIdpSecretOf(adminCommand *session.AdminCommandUse, bodySecret string, commitment string, headerSecret string) (string, bool) {
+	if adminCommand == nil {
+		return bodySecret, commitment == ""
+	}
+	sent, err := sidecar.ParseAdminCommandSecret(headerSecret)
 	if err != nil {
 		return "", false
 	}
 	defer sent.Erase()
-	if self.ClientSecret != "" || !sent.Matches(self.ClientSecretCommitment) {
+	if bodySecret != "" || !sent.Matches(commitment) {
 		return "", false
 	}
 	return string(sent.Secret()), true

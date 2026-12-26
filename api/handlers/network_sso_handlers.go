@@ -38,9 +38,14 @@ func NetworkSsoSignIn(w http.ResponseWriter, r *http.Request) {
 	}, controller.NetworkSsoSignIn, w, r)
 }
 
-// POST /network/idp-secret: a new client secret for a team's IdP.
+// POST /network/idp-secret: a new client secret for a team's IdP. ur-cli's
+// command sends it in a header, as an added IdP's.
 func SetNetworkIdpSecret(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputRequireAuth(model.SetNetworkIdpSecret, w, r)
+	impl := func(args *model.NetworkIdpSecretArgs, clientSession *session.ClientSession) (*model.NetworkIdpChangeResult, error) {
+		args.HeaderSecret = r.Header.Get(sidecar.AdminCommandSecretHeader)
+		return model.SetNetworkIdpSecret(args, clientSession)
+	}
+	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
 // POST /network/idp-remove: removes a team's IdP.

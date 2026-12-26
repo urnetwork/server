@@ -400,7 +400,7 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 	var sealed []byte
 	if args.Action == NetworkTeamRepairSecret {
 		var refusal string
-		sealed, refusal, err = sealNetworkIdpNewSecret(ctx, record.NetworkId, &NetworkIdpSecretArgs{IdpId: *args.IdpId, ClientSecret: args.ClientSecret})
+		sealed, refusal, err = sealNetworkIdpNewSecret(ctx, record.NetworkId, *args.IdpId, args.ClientSecret)
 		if err != nil {
 			return nil, err
 		}
