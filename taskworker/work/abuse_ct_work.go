@@ -217,10 +217,9 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 			sourceCtx, sourceCancel := context.WithTimeout(ctx, sourceMaxTime)
 			for call := range self.settings.CallMaxCount {
 				certificates, next, sourceErr := source.Issuances(sourceCtx, root, cursor)
-				if sourceErr != nil && sourceCtx.Err() != nil {
-					// its time ended, which says nothing of the source
-					result.More = true
-				} else if sourceErr != nil {
+				// its time ended, which says nothing of the source
+				timeEnded := sourceErr != nil && sourceCtx.Err() != nil
+				if sourceErr != nil && !timeEnded {
 					glog.Warningf("[abuse]the ct watch could not read %s to its end, so it acts on %d certificates of this batch: %v\n", source.Name(), len(certificates), sourceErr)
 					result.Failed = true
 				}
@@ -228,6 +227,10 @@ func (self *abuseCtWatch) run(ctx context.Context, args *AbuseCtWatchArgs) (resu
 					glog.Warningf("[abuse]a name the ct watch refused could not reach intake, so its batch is read again: %v\n", err)
 					result.Failed = true
 					break
+				}
+				if timeEnded {
+					// only now: a batch that could not reach intake is read again after RetryInterval, not at once
+					result.More = true
 				}
 				if len(certificates) == 0 || next == cursor {
 					break
