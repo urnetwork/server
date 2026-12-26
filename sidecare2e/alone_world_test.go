@@ -85,7 +85,9 @@ func TestAloneWorld(t *testing.T) {
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
 		if internet != nil {
-			parts = append(parts, startAloneEdge(t, world))
+			edge := startAloneEdge(t, world)
+			defer edge.stop()
+			parts = append(parts, edge)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t))
