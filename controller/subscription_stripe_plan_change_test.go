@@ -61,6 +61,7 @@ func TestPlanChangeOutcome(t *testing.T) {
 		{stripe.InvoiceStatusVoid, stripe.PaymentIntentStatusCanceled, stripePlanChangeDeclined},
 		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusRequiresPaymentMethod, stripePlanChangeDeclined},
 		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusRequiresAction, stripePlanChangeConfirm},
+		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusRequiresConfirmation, stripePlanChangeConfirm},
 		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusProcessing, stripePlanChangeProcessing},
 		{stripe.InvoiceStatusOpen, "", stripePlanChangeProcessing},
 		{stripe.InvoiceStatusDraft, "", stripePlanChangeProcessing},
