@@ -401,6 +401,42 @@ func TestAbuseCtWatchEndsARunInsideItsTaskWithItsCursors(t *testing.T) {
 	})
 }
 
+// A batch cut short by the end of the source's time that then cannot reach intake is a failed run's, read again after
+// RetryInterval. Taken for one with more to read, it was asked of CT again each minute for as long as intake was down.
+func TestAbuseCtWatchFailsWhereABatchCutShortCannotReachIntake(t *testing.T) {
+	pushTestAbuseScanConfig(t, testAbuseScanConfig)
+	// read before the bubble, whose clock is its own
+	config := server.GetAbuseConfig()
+	settings := DefaultAbuseCtWatchSettings()
+	crtSh := newTestAbuseCtSlowCrtSh(t, "paypal.zephyr."+testAbuseScanRoot, settings.Client.CertificateMaxCount, 8*time.Second)
+	if crtSh.answerTime*time.Duration(crtSh.count) <= settings.RunMaxTime {
+		t.Fatalf("%d answers of %s fit in one run", crtSh.count, crtSh.answerTime)
+	}
+	client, err := sidecar.NewTlsCtClient(&sidecar.TlsCtClientArgs{Transport: crtSh, Settings: settings.Client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	synctest.Test(t, func(t *testing.T) {
+		intake := &testAbuseCtIntake{labelNetworks: map[string]server.Id{"zephyr": server.NewId()}}
+		deps := intake.deps(newTestAbuseScanClock(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)), client.Sources()[1])
+		deps.config = func() *server.AbuseConfig {
+			return config
+		}
+		deps.accept = func(ctx context.Context, report *model.AbuseReport) (*controller.AbuseIntakeResult, error) {
+			return nil, errors.New("abuse intake: the store did not answer")
+		}
+		watch := &abuseCtWatch{settings: settings, deps: deps}
+		result := watch.run(t.Context(), &AbuseCtWatchArgs{})
+		if given := len(crtSh.given()); given == 0 || crtSh.count <= given {
+			t.Fatalf("%d of %d certificates given: the source's time did not cut its batch short", given, crtSh.count)
+		}
+		if !result.Failed || result.More || len(result.Cursors) != 0 {
+			t.Fatalf("a batch cut short whose report failed: %+v", result)
+		}
+	})
+}
+
 // Cursors read under another version of the lists are dropped, so the watch reads CT again from the start; with no
 // root the watch idles and keeps its cursors; a cursor for a source no longer watched goes.
 func TestAbuseCtWatchReadsAgainWhenTheListsChange(t *testing.T) {
