@@ -1,0 +1,202 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+// alone_world_test.go -- our server for the journeys of a person who has one app (sdk's cgo/alone/, INTEGRATION.md). It runs
+// until it is told to stop, at the addresses of the host table this program and the apps are built with, and has no account.
+// The apps are processes of their own and reach it as they reach the real one.
+//
+// Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
+// sign-up's code, a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
+// (alone_world_rest_test.go), and the mail and the calendars outside (alone_world_mail_test.go); and, with the internet's names
+// in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
+// (alone_world_git_test.go). It approves nothing and lets no device in.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+)
+
+// The folder in which the server says where it is, absolute.
+const aloneWorldEnv = "URNETWORK_ALONE_WORLD_DIRECTORY"
+
+// How long it runs at most.
+const aloneWorldTimeout = 2 * time.Hour
+
+func TestAloneWorld(t *testing.T) {
+	directory := os.Getenv(aloneWorldEnv)
+	if directory == "" {
+		t.Skip("set " + aloneWorldEnv + ": the sdk's journeys run beside this one")
+	}
+	// before anything reads the platform's authorities
+	internet := (*aloneServices)(nil)
+	if os.Getenv(aloneWorldInternetEnv) != "" {
+		internet = newAloneServices(t, directory)
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
+		defer cancel()
+		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
+			// enrollment is open to everybody, as at the release (session/AUTH.md, section 4): the build's tag and a time that has passed
+			sidecarYamlLines: []string{"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
+		if internet != nil {
+			settings.world = aloneComputeSettings
+		}
+		// with the real check of mail proofs where its program was built
+		world, client, listener := newUserTerminalWorld(t, settings)
+		if !model.SidecarStage2Live() {
+			t.Fatal("a new account can't set a device up on this server: build it with the tag sidecar_stage2")
+		}
+		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
+		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		rest := newAloneRest(t, world)
+		parts := []aloneControlled{newAlonePeople(t, world), rest}
+		if internet != nil {
+			internet.services[aloneSupportHost] = rest.support.Handler()
+			compute := newAloneCompute(t, ctx, world, internet)
+			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t))
+		}
+		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
+		parts = append(parts, newAloneInternet(t, ctx, world, caPath))
+		trustPath := ""
+		if internet != nil {
+			internet.trust(t, caPath)
+			trustPath = internet.trustPath
+		}
+
+		mailbox := &aloneMailbox{codes: map[string]chan string{}}
+		previous := controller.GetAWSMessageSender()
+		controller.SetMessageSender(mailbox)
+		t.Cleanup(func() { controller.SetMessageSender(previous) })
+
+		stopped := make(chan struct{})
+		control := httptest.NewServer(aloneControl(mailbox, sync.OnceFunc(func() { close(stopped) }), parts...))
+		t.Cleanup(control.Close)
+		api, err := url.Parse(client.ApiUrl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(map[string]string{"host_name": strings.TrimPrefix(api.Hostname(), "api."), "api_url": client.ApiUrl,
+			"platform_url": client.PlatformUrl, "ca_file": caPath, "control_url": control.URL, "trust_file": trustPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(directory, "world.json")
+		if err := os.WriteFile(path+".new", encoded, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+			t.Fatal("nobody stopped the server")
+		}
+	})
+}
+
+// The mail of every account: each address and the sign-up codes sent to it.
+type aloneMailbox struct {
+	stateLock sync.Mutex
+	codes     map[string]chan string
+}
+
+func (self *aloneMailbox) of(address string) chan string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.codes[address] == nil {
+		self.codes[address] = make(chan string, 8)
+	}
+	return self.codes[address]
+}
+
+func (self *aloneMailbox) SendAccountMessageTemplate(address string, template controller.Template, _ ...any) error {
+	verification, ok := template.(*controller.AuthVerifyTemplate)
+	if !ok {
+		return nil
+	}
+	select {
+	case self.of(address) <- verification.VerifyCode:
+		return nil
+	default:
+		return errors.New("nobody reads this mailbox")
+	}
+}
+
+// A part of the world with addresses of its own.
+type aloneControlled interface {
+	control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error)))
+}
+
+func aloneControl(mailbox *aloneMailbox, stop func(), parts ...aloneControlled) http.Handler {
+	mux := http.NewServeMux()
+	of := func(path string, do func(ctx context.Context, value func(name string) string) (string, error)) {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			answer, err := do(r.Context(), r.URL.Query().Get)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, answer)
+		})
+	}
+	of("/code", func(ctx context.Context, value func(name string) string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		select {
+		case code := <-mailbox.of(value("address")):
+			return code, nil
+		case <-ctx.Done():
+			return "", errors.New("no code has come")
+		}
+	})
+	of("/pay", func(ctx context.Context, value func(name string) string) (string, error) {
+		networkId, err := server.ParseId(value("network_id"))
+		if err != nil {
+			return "", err
+		}
+		if value("plan") != "pro" {
+			return "", fmt.Errorf("no payment for %q here yet", value("plan"))
+		}
+		return "", worldVerifyNetwork(ctx, networkId, true, 1024*1024*1024, 100_000_000, 30*24*time.Hour)
+	})
+	of("/age", func(ctx context.Context, value func(name string) string) (string, error) {
+		networkId, err := server.ParseId(value("network_id"))
+		if err != nil {
+			return "", err
+		}
+		days, err := strconv.Atoi(value("days"))
+		if err != nil {
+			return "", err
+		}
+		return "", worldAgeNetwork(ctx, networkId, time.Duration(days)*24*time.Hour)
+	})
+	for _, part := range parts {
+		part.control(of)
+	}
+	of("/stop", func(context.Context, func(name string) string) (string, error) {
+		stop()
+		return "", nil
+	})
+	return mux
+}

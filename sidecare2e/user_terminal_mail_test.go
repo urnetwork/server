@@ -15,6 +15,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,12 @@ type userTerminalSettings struct {
 	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
 	// added.
 	internet bool
+	// the DNS root's key, for programs that hold its DS themselves
+	rootKey *ecdsa.PrivateKey
+	// Changes the world before it starts; nil changes nothing.
+	world func(*WorldSettings)
+	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
+	sidecarYamlLines []string
 }
 
 // One person's computer with nothing but `ur`.
@@ -189,6 +196,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
+	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.Hosts.TlsEdgeRoot = client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
@@ -198,6 +206,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
+	settings.Dnssec.RootKey = terminalSettings.rootKey
 	if terminalSettings.internet {
 		check := os.Getenv(userTerminalProofCheckEnv)
 		if !filepath.IsAbs(check) {
@@ -211,6 +220,9 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 			}
 			return verifier
 		}
+	}
+	if terminalSettings.world != nil {
+		terminalSettings.world(settings)
 	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
