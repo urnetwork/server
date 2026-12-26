@@ -16,6 +16,8 @@ import (
 // The routes that a sign-in of a team's IdP is refused, written out: what the
 // person's own account is asked for.
 var teamSignInRefusedRouteList = []string{
+	// what the person's own account and their other Teams hold, before its deletion
+	"GET /account/removal-teams",
 	"GET /auth/email-change",
 	"GET /oauth/applications",
 	"GET /oauth/charge-grants",
