@@ -854,9 +854,9 @@ func TestE2eUserHome3OlderHead(t *testing.T) {
 			t.Errorf("%d alarms before the old disk is in", count)
 		}
 
-		// the old disk goes in, and each device says so
+		// the old disk goes in, and each device says so: once of the older head and once of the forked one
 		if err := closing.Surprises().Expect("the NAS comes back with an older disk, and then writes on from it",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 1, 40); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmFork)+" repo "+store.repoId.String()+`\b`, 2, 8); err != nil {
 			t.Fatal(err)
 		}
 		nas.Stop()

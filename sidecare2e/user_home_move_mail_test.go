@@ -69,7 +69,7 @@ func TestE2eUserHome4MailMerges(t *testing.T) {
 
 		// the computer's app is closed, and the phone, back again, receives. Open again, the computer leaves it to the phone
 		if err := closing.Surprises().Expect("the computer's receiver stays listed after its app has closed, and lists itself again as the app opens, until it leaves the mail to the phone: each device that lists two says so at every look, 5 seconds apart here",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventMailReceiverAlarm)+`\b`, 1, 24); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventMailReceiverAlarm)+" "+string(sidecar.SidecarMailReceiverAlarmListed)+caseAlarmEnd, 1, 24); err != nil {
 			t.Fatal(err)
 		}
 		desktop.Stop(ctx, t)

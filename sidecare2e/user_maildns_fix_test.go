@@ -954,11 +954,12 @@ func maildnsFixDeskPrompts(records *sidecar.MailRecords) map[string]string {
 	return prompts
 }
 
-// Has the closing expect the zone watch's alarm, which a device raises at each look at a key that is not its own.
+// Has the closing expect the alarm of a zone that answers another key, which a device raises at each look at a key that
+// is not its own.
 func (self *maildnsFix) expectZoneAlarm(t testing.TB) {
 	t.Helper()
-	if err := self.closing.Surprises().Expect("the zone watch's alarm at a key that is not the laptop's", sidecartest.CaseSurpriseAlarm,
-		"^"+string(sidecar.SidecarEventDnsAlarm)+`\b`, 1, 10000); err != nil {
+	if err := self.closing.Surprises().Expect("the alarm at a key that is not the laptop's", sidecartest.CaseSurpriseAlarm,
+		"^"+string(sidecar.SidecarEventDnsAlarm)+" "+string(sidecar.SidecarDnsAlarmZoneMismatch)+caseAlarmEnd, 1, 10000); err != nil {
 		t.Fatal(err)
 	}
 }
