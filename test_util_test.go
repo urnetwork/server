@@ -1426,21 +1426,11 @@ func TestRedisLeaseConnectionOperationStopsAfterCancellation(t *testing.T) {
 }
 
 func TestRedisDatabaseLeaseRenewsWhileOwnerIsActive(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	lease := leaseTestRedisDb(t, token, 180*time.Millisecond)
+	defer lease.release(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		token,
-		0,
-		180*time.Millisecond,
-	)
-	defer lease.release(context.Background())
 
 	time.Sleep(550 * time.Millisecond)
 	value, err := lease.client.Get(ctx, lease.key).Result()
@@ -1483,24 +1473,31 @@ func testRedisLeaseToken() string {
 	return strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
+// Leases one database for a test of the lease itself. The test stands in the
+// same line as every setup on the host, behind all that asked before it, so it
+// waits as long as a setup does, before its own time begins. A wait that ends
+// in vain fails this test alone: raised out of it, it ended the whole program.
+func leaseTestRedisDb(t *testing.T, token string, ttl time.Duration) *testRedisDbLease {
+	t.Helper()
+	authority, password, reservedDb := testRedisLeaseConfig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testRedisLeaseAcquireTimeout())
+	defer cancel()
+	defer func() {
+		if raised := recover(); raised != nil {
+			t.Fatalf("lease a redis test database: %v", raised)
+		}
+	}()
+	return acquireTestRedisDbLease(ctx, authority, password, reservedDb, token, 0, ttl)
+}
+
 // TestRedisDatabaseLeaseReleaseSurvivesRetriedRelease simulates the release
 // script executing server-side while its response is lost on a broken
 // connection: go-redis then retries the script, and the retry must read the
 // released marker as success instead of misreporting the lease as not owned.
 func TestRedisDatabaseLeaseReleaseSurvivesRetriedRelease(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	lease := leaseTestRedisDb(t, testRedisLeaseToken(), time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		testRedisLeaseToken(),
-		0,
-		time.Minute,
-	)
 
 	first, err := lease.client.Eval(
 		ctx,
@@ -1526,80 +1523,38 @@ func TestRedisDatabaseLeaseReleaseSurvivesRetriedRelease(t *testing.T) {
 // token, and acquisition must claim the lease instead of skipping the db.
 func TestRedisDatabaseLeaseAcquireClaimsOwnTokenAfterLostSetResponse(t *testing.T) {
 	authority, password, reservedDb := testRedisLeaseConfig(t)
+	token := testRedisLeaseToken()
+
+	// a database under this token, as the answer that was lost left it
+	staged := leaseTestRedisDb(t, token, time.Minute)
+	defer staged.release(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	token := testRedisLeaseToken()
-
-	// Logical db 0 sends no SELECT; only the guard keeps a redial local.
-	options := &redis.Options{
-		Addr:     authority,
-		Password: password,
-		DB:       testRedisLeaseCoordinatorDb,
-	}
-	configureTestEnvRedisDial(currentTestEnvDialGuard(), options, NewDialer(5*time.Second).DialContext)
-	client := redis.NewClient(options)
-	defer client.Close()
-
-	config, err := client.ConfigGet(ctx, "databases").Result()
-	if err != nil {
-		t.Fatal(err)
-	}
-	databaseCount, err := strconv.Atoi(config["databases"])
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// write the lost-response state into the first free candidate db
-	preOwnedDb := -1
-	for _, db := range testRedisDbCandidates(databaseCount, reservedDb, 0) {
-		key := fmt.Sprintf("urnetwork:server-test:redis-db-lease:%d", db)
-		acquired, err := client.SetNX(ctx, key, token, time.Minute).Result()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if acquired {
-			preOwnedDb = db
-			break
-		}
-	}
-	if preOwnedDb < 0 {
-		t.Fatal("no free redis test db to stage the lost-response state")
-	}
-
-	// an offset of preOwnedDb-1 makes preOwnedDb the first candidate scanned
+	// an offset of staged.db-1 makes it the first candidate scanned
 	lease := acquireTestRedisDbLease(
 		ctx,
 		authority,
 		password,
 		reservedDb,
 		token,
-		preOwnedDb-1,
+		staged.db-1,
 		time.Minute,
 	)
 	defer lease.release(context.Background())
 
-	if lease.db != preOwnedDb {
-		t.Fatalf("acquire leased db %d; want it to claim its own token on db %d", lease.db, preOwnedDb)
+	if lease.db != staged.db {
+		t.Fatalf("acquire leased db %d; want it to claim its own token on db %d", lease.db, staged.db)
 	}
 }
 
 // TestRedisDatabaseLeaseReleaseDetectsForeignOwner: a lease key rewritten by
 // another owner must fail release with the foreign-owner diagnostic.
 func TestRedisDatabaseLeaseReleaseDetectsForeignOwner(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	authority, password, _ := testRedisLeaseConfig(t)
+	lease := leaseTestRedisDb(t, testRedisLeaseToken(), time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		testRedisLeaseToken(),
-		0,
-		time.Minute,
-	)
 
 	err := lease.client.Set(ctx, lease.key, "foreign-token", time.Minute).Err()
 	if err != nil {
@@ -1633,19 +1588,9 @@ func TestRedisDatabaseLeaseReleaseDetectsForeignOwner(t *testing.T) {
 // entirely (flush, expiry) must still fail release with the not-owned
 // diagnostic.
 func TestRedisDatabaseLeaseReleaseDetectsMissingKey(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	lease := leaseTestRedisDb(t, testRedisLeaseToken(), time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		testRedisLeaseToken(),
-		0,
-		time.Minute,
-	)
 
 	if err := lease.client.Del(ctx, lease.key).Err(); err != nil {
 		t.Fatal(err)
