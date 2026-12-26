@@ -64,6 +64,51 @@ func TestValidateMeasuredPackFailuresAllowsOnlyProviderRecoverable(t *testing.T)
 			allowProviderDatagrams: true,
 		},
 		{
+			name: "provider acknowledgement repeated on a closed connection",
+			end: perfvarPackFailureCounts{
+				deviceFailureCount:              1,
+				providerFailureCount:            3,
+				providerRecoverableFailureCount: 1,
+				providerEndedReturnRefusalCount: 1,
+				providerRefusedRetainedCount:    1,
+				providerRefusedRepeatedAckCount: 1,
+			},
+		},
+		{
+			name: "provider return refused with news for the source",
+			end: perfvarPackFailureCounts{
+				deviceFailureCount:              1,
+				providerFailureCount:            3,
+				providerRecoverableFailureCount: 1,
+				providerEndedReturnRefusalCount: 1,
+				providerRefusedRetainedCount:    1,
+			},
+			wantErrorPart: "provider-unrecoverable=1",
+		},
+		{
+			name: "repeated acknowledgement cannot mask another refused return",
+			end: perfvarPackFailureCounts{
+				deviceFailureCount:              1,
+				providerFailureCount:            4,
+				providerRecoverableFailureCount: 1,
+				providerEndedReturnRefusalCount: 2,
+				providerRefusedRetainedCount:    2,
+				providerRefusedRepeatedAckCount: 1,
+			},
+			wantErrorPart: "provider-unrecoverable=2",
+		},
+		{
+			name: "repeated acknowledgement cannot mask a failure after admission",
+			end: perfvarPackFailureCounts{
+				deviceFailureCount:              1,
+				providerFailureCount:            3,
+				providerRecoverableFailureCount: 1,
+				providerRefusedRetainedCount:    1,
+				providerRefusedRepeatedAckCount: 1,
+			},
+			wantErrorPart: "provider-unrecoverable=1",
+		},
+		{
 			name: "device failure",
 			end: perfvarPackFailureCounts{
 				deviceFailureCount:              2,

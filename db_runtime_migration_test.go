@@ -187,12 +187,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (play_purchase_move_schema.go): a new table that the api and the taskworker
 // that ship with it read on every Google Play purchase; a head without it fails
 // those reads, so it takes no allowance.
-// Binaries require the full head 1082. Pinned to this list: whoever appends
-// migration 1083 updates this test, and decides there whether binaries with it
+// Then the ids of the merged location rows, 1083 (location_merge_schema.go): a
+// new empty table that the api and the taskworker that ship with it read with
+// every load of the location directory, and the taskworker writes with every
+// merge; a head without it fails those statements, so it takes no allowance.
+// Binaries require the full head 1083. Pinned to this list: whoever appends
+// migration 1084 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1082 || required != 1082 {
-		t.Fatalf("%d migrations require head %d, want 1082 requiring 1082", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1083 || required != 1083 {
+		t.Fatalf("%d migrations require head %d, want 1083 requiring 1083", count, required)
 	}
 }
 

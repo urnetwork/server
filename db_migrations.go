@@ -12567,6 +12567,13 @@ var migrations = append([]any{
 	// taskworker that read the table.
 	newSqlMigration(playPurchaseMoveSchemaSql),
 
+	// The ids of the merged location rows, each with the row it was merged into
+	// (location_merge_schema.go): one new empty table, created only when absent,
+	// under a five-second lock bound. Nothing existing is locked or rewritten. The
+	// running taskworker merges no locations until it is replaced. Apply before
+	// deploying the api and the taskworker that read and write it.
+	newSqlMigration(locationMergeSchemaSql),
+
 	// The outbound campaigns' measures on the re-engagement results
 	// (reengagement_results_schema.go; QD-1482, QD-1493): thirteen integer
 	// columns with constant defaults under a two-second lock bound, so no

@@ -43,7 +43,12 @@ type providerReturnSendTracker struct {
 	completedByteCount   atomic.Int64
 	failures             atomic.Int64
 	failureByteCount     atomic.Int64
-	retainedEntryCount   atomic.Int64
+	// Retained returns that were not sent, and those of them that only repeated
+	// an acknowledgement on a connection that had closed
+	// (providerReturnTcpFlow.repeatsAck).
+	refusedRetainedCount    atomic.Uint64
+	refusedRepeatedAckCount atomic.Uint64
+	retainedEntryCount      atomic.Int64
 
 	beforeObserverPublishForTest atomic.Pointer[providerReturnObserverTestHook]
 	beforeTerminalReleaseForTest atomic.Pointer[providerReturnObserverTestHook]
@@ -67,9 +72,36 @@ type providerReturnSendEntry struct {
 	flowKey         clientconnect.RemoteUserNatProviderReturnFlowKey
 	packetCount     int
 	packetByteCount clientconnect.ByteCount
+	retained        bool
+	tcp             clientconnect.RemoteUserNatProviderReturnTcp
 	inActiveWindow  bool
 	state           atomic.Uint32
 	sent            atomic.Bool
+}
+
+// What a TCP connection's source has been told, owned by the tracker's owner.
+type providerReturnTcpFlow struct {
+	// Both directions have closed: the site and the source have each sent
+	// their FIN and had it acknowledged, with every byte before it.
+	closed bool
+	// The greatest acknowledgement number queued for the source.
+	ack    uint32
+	ackSet bool
+}
+
+// Whether a refused retained return told the source nothing new: a bare acknowledgement,
+// of no more than one already queued for the source, on a connection that had
+// closed in both directions. The exit builds acknowledgements on a worker of
+// their own, so one of them can still be on its way when its connection ends.
+// Everything else stays a failure: data, a FIN, the acknowledgement of the
+// source's FIN (no number as great is queued before it), a second copy of data
+// that the source has already acknowledged, and any refusal on a connection
+// that is open or that ended in another way.
+func (self providerReturnTcpFlow) repeatsAck(entry *providerReturnSendEntry) bool {
+	tcp := entry.tcp
+	return self.closed && entry.packetCount == 1 &&
+		tcp.Ack && !tcp.Syn && !tcp.Fin && !tcp.Rst && tcp.PayloadByteCount == 0 &&
+		self.ackSet && int32(tcp.AckSequenceNumber-self.ack) <= 0
 }
 
 // A public window identifies one expected flow after a flushed start boundary.
@@ -144,7 +176,9 @@ type providerReturnResponse struct {
 // Observer events and control requests share one owner queue.
 type providerReturnSendEvent struct {
 	observation clientconnect.RemoteUserNatProviderReturnSendObservation
-	request     *providerReturnRequest
+	// Valid only when the event is a connection that closed.
+	closedFlowKey clientconnect.RemoteUserNatProviderReturnFlowKey
+	request       *providerReturnRequest
 }
 
 // Construction starts the single map and window owner.
@@ -183,6 +217,26 @@ func (self *providerReturnSendTracker) observe(
 	if hook := self.beforeObserverPublishForTest.Load(); hook != nil {
 		hook.call(observation)
 	}
+	self.publish(providerReturnSendEvent{observation: observation})
+}
+
+// The exit reports a closed connection before it ends the connection's
+// context, so this event precedes the completion of every return refused for
+// that end.
+func (self *providerReturnSendTracker) observeFlowClosed(
+	flowKey clientconnect.RemoteUserNatProviderReturnFlowKey,
+) {
+	self.publishing.Add(1)
+	defer func() {
+		self.publishing.Add(-1)
+		self.notify()
+	}()
+	if flowKey.Valid {
+		self.publish(providerReturnSendEvent{closedFlowKey: flowKey})
+	}
+}
+
+func (self *providerReturnSendTracker) publish(event providerReturnSendEvent) {
 	select {
 	case <-self.ctx.Done():
 		return
@@ -191,7 +245,7 @@ func (self *providerReturnSendTracker) observe(
 	select {
 	case <-self.ctx.Done():
 		return
-	case self.events <- providerReturnSendEvent{observation: observation}:
+	case self.events <- event:
 	default:
 		self.invalid.Store(true)
 		self.notify()
@@ -202,6 +256,7 @@ func (self *providerReturnSendTracker) observe(
 func (self *providerReturnSendTracker) run() {
 	defer close(self.done)
 	entries := map[uint64]*providerReturnSendEntry{}
+	tcpFlows := map[clientconnect.RemoteUserNatProviderReturnFlowKey]providerReturnTcpFlow{}
 	var active *providerReturnFlowState
 	var nextWindowId uint64
 	cleanTerminalEntries := func() {
@@ -230,6 +285,12 @@ func (self *providerReturnSendTracker) run() {
 			event.request.response <- response
 			continue
 		}
+		if event.closedFlowKey.Valid {
+			tcpFlow := tcpFlows[event.closedFlowKey]
+			tcpFlow.closed = true
+			tcpFlows[event.closedFlowKey] = tcpFlow
+			continue
+		}
 		observation := event.observation
 		switch observation.Phase {
 		case clientconnect.RemoteUserNatProviderReturnSendPhaseStarted:
@@ -247,6 +308,12 @@ func (self *providerReturnSendTracker) run() {
 				flowKey:         observation.FlowKey,
 				packetCount:     observation.PacketCount,
 				packetByteCount: observation.PacketByteCount,
+				retained:        observation.Retained,
+				tcp:             observation.Tcp,
+			}
+			if entry.tcp.Syn {
+				// a new connection on the same addresses and ports
+				delete(tcpFlows, entry.flowKey)
 			}
 			entries[entry.token] = entry
 			self.retainedEntryCount.Add(1)
@@ -276,9 +343,20 @@ func (self *providerReturnSendTracker) run() {
 			entry.sent.Store(observation.Sent)
 			self.completedPacketCount.Add(int64(entry.packetCount))
 			self.completedByteCount.Add(int64(entry.packetByteCount))
+			tcpFlow := tcpFlows[entry.flowKey]
 			if !observation.Sent {
 				self.failures.Add(int64(entry.packetCount))
 				self.failureByteCount.Add(int64(entry.packetByteCount))
+				if entry.retained {
+					self.refusedRetainedCount.Add(1)
+					if tcpFlow.repeatsAck(entry) {
+						self.refusedRepeatedAckCount.Add(1)
+					}
+				}
+			} else if ack := entry.tcp.AckSequenceNumber; entry.tcp.Ack &&
+				(!tcpFlow.ackSet || int32(ack-tcpFlow.ack) > 0) {
+				tcpFlow.ack, tcpFlow.ackSet = ack, true
+				tcpFlows[entry.flowKey] = tcpFlow
 			}
 			if hook := self.beforeTerminalReleaseForTest.Load(); hook != nil {
 				hook.call(observation)

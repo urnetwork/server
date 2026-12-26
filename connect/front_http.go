@@ -332,6 +332,12 @@ type frontTrackedConn struct {
 	boundWriteDeadline time.Time
 }
 
+// The connection it wraps, whose socket the front's TLS config looks at
+// (nginx.ErrTlsClientClosed).
+func (self *frontTrackedConn) NetConn() net.Conn {
+	return self.Conn
+}
+
 // Writes p, or, after a write has failed on its deadline, fails at once.
 func (self *frontTrackedConn) Write(p []byte) (int, error) {
 	if writeTimeoutErr := self.writeTimeoutErr.Load(); writeTimeoutErr != nil {
@@ -477,9 +483,9 @@ func (self *frontHttpErrorLog) Write(message []byte) (int, error) {
 // ": ", which an IPv6 address in brackets never holds, and it may quote the
 // connection's addresses, which never reach a label. The error is
 // crypto/tls's, the kernel's through the connection, or the front's own
-// (nginx.TlsNoCertificateMessage), and net/http says "client sent an HTTP
-// request to an HTTPS server" for a request on the TLS port. The specific
-// texts are checked before the client's other alerts.
+// (nginx.TlsNoCertificateMessage, nginx.TlsClientClosedMessage), and net/http
+// says "client sent an HTTP request to an HTTPS server" for a request on the
+// TLS port. The specific texts are checked before the client's other alerts.
 func frontTlsHandshakeReason(text string) string {
 	_, addressError, found := strings.Cut(text, "TLS handshake error from ")
 	if !found {
@@ -501,6 +507,8 @@ func frontTlsHandshakeReason(text string) string {
 	switch {
 	case containsAny(nginx.TlsNoCertificateMessage):
 		return frontTlsHandshakeReasonUnknownName
+	case containsAny(nginx.TlsClientClosedMessage):
+		return frontTlsHandshakeReasonClosedWaiting
 	case containsAny("i/o timeout", "deadline exceeded"):
 		return frontTlsHandshakeReasonTimeout
 	case handshakeError == "EOF" || containsAny("unexpected EOF", "connection reset by peer", "broken pipe"):
