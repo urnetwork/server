@@ -34,14 +34,15 @@ type SpeedRunSettings struct {
 	ProxyInterval time.Duration
 }
 
-// Eight runs: a run tests one provider at a time, at most 4 MiB each, so eight
-// are at most eight downloads at once on a host that relays for thousands of
-// devices. Three runs of a proxy in three minutes: a person who taps right
-// after a new window's own run, and once more, gets each run, while a client
-// that asks in a loop gets one a minute.
+// Two runs in a process. A host runs several blocks, each a process of its own
+// with this bound, so the host's bound is two for each block. A run tests one
+// provider at a time, at most 4 MiB each, so a process has at most two test
+// downloads at once. Three runs of a proxy in three minutes: a person who taps
+// right after a new window's own run, and once more, gets each run, while a
+// client that asks in a loop gets one a minute.
 func DefaultSpeedRunSettings() SpeedRunSettings {
 	return SpeedRunSettings{
-		Concurrency:   8,
+		Concurrency:   2,
 		ProxyRunCount: 3,
 		ProxyInterval: 3 * time.Minute,
 	}
@@ -49,9 +50,9 @@ func DefaultSpeedRunSettings() SpeedRunSettings {
 
 // The outcomes a run is counted by.
 const (
-	speedRunStarted    = "started"
-	speedRunProxyLimit = "proxy_limit"
-	speedRunHostBusy   = "host_busy"
+	speedRunStarted     = "started"
+	speedRunProxyLimit  = "proxy_limit"
+	speedRunProcessBusy = "process_busy"
 )
 
 var speedRunCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -66,7 +67,7 @@ var speedRunGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 
 func init() {
 	prometheus.MustRegister(speedRunCounter, speedRunGauge)
-	for _, outcome := range []string{speedRunStarted, speedRunProxyLimit, speedRunHostBusy} {
+	for _, outcome := range []string{speedRunStarted, speedRunProxyLimit, speedRunProcessBusy} {
 		speedRunCounter.WithLabelValues(outcome)
 	}
 }
@@ -125,7 +126,7 @@ func (self *speedRuns) tryStart(proxyId server.Id, now time.Time) string {
 		return speedRunProxyLimit
 	}
 	if 0 < self.settings.Concurrency && self.settings.Concurrency <= self.runCount {
-		return speedRunHostBusy
+		return speedRunProcessBusy
 	}
 	self.runCount += 1
 	if proxyBounded {

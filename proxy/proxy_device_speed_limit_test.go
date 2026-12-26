@@ -16,7 +16,7 @@ import (
 func TestSpeedRunsBoundTheRunsOfAProcess(t *testing.T) {
 	runs := newSpeedRuns(SpeedRunSettings{Concurrency: 2, ProxyRunCount: 1, ProxyInterval: time.Minute})
 	now := time.Unix(1_800_000_000, 0)
-	refused := testutil.ToFloat64(speedRunCounter.WithLabelValues(speedRunHostBusy))
+	refused := testutil.ToFloat64(speedRunCounter.WithLabelValues(speedRunProcessBusy))
 	running := testutil.ToFloat64(speedRunGauge)
 
 	releaseFirst, ok := runs.start(server.NewId(), now)
@@ -30,7 +30,7 @@ func TestSpeedRunsBoundTheRunsOfAProcess(t *testing.T) {
 	if release, ok := runs.start(waiting, now); ok || release != nil {
 		t.Fatal("a third run is taken at a limit of two")
 	}
-	if delta := testutil.ToFloat64(speedRunCounter.WithLabelValues(speedRunHostBusy)) - refused; delta != 1 {
+	if delta := testutil.ToFloat64(speedRunCounter.WithLabelValues(speedRunProcessBusy)) - refused; delta != 1 {
 		t.Fatalf("%v refusals counted, want 1", delta)
 	}
 	if delta := testutil.ToFloat64(speedRunGauge) - running; delta != 2 {
