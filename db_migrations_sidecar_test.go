@@ -116,8 +116,8 @@ func sidecarParseProbe(t *testing.T, output string) (int, []bool) {
 	return count, linked
 }
 
-// Both build tags compile, a release build links main's migrations and no group
-// whatever its env, a build with the tag links every pending group after main's,
+// Both build tags compile, a release build links main's migrations and the
+// registered groups alone whatever its env, a build with the tag links every pending group after main's,
 // and a build with the tag refuses to start anywhere but local or canary (FS-54's
 // first two cases). The tagged tests hold the pending tail entry by entry.
 func TestSidecarPendingBuildTags(t *testing.T) {
@@ -143,8 +143,9 @@ func TestSidecarPendingBuildTags(t *testing.T) {
 		}
 		count, linked := sidecarParseProbe(t, output)
 		for index, groupLinked := range linked {
-			if groupLinked {
-				t.Fatalf("release build, WARP_ENV %q links %s", env, sidecarGroupMarkerIds[index])
+			id := sidecarGroupMarkerIds[index]
+			if registered := 0 < sidecarRegisteredVersions[id]; groupLinked != registered {
+				t.Fatalf("release build, WARP_ENV %q: %s linked = %t, registered = %t", env, id, groupLinked, registered)
 			}
 		}
 		if releaseCount != 0 && count != releaseCount {
@@ -159,8 +160,14 @@ func TestSidecarPendingBuildTags(t *testing.T) {
 			t.Fatalf("pending build, WARP_ENV %q: %s\n%s", env, err, stderr)
 		}
 		count, linked := sidecarParseProbe(t, output)
-		// each group adds at least its marker
-		if count < releaseCount+len(sidecarGroupMarkerIds) {
+		// each group still pending adds at least its marker
+		pendingCount := 0
+		for _, id := range sidecarGroupMarkerIds {
+			if sidecarRegisteredVersions[id] == 0 {
+				pendingCount += 1
+			}
+		}
+		if count < releaseCount+pendingCount {
 			t.Fatalf("pending build, WARP_ENV %q links %d migrations over main's %d", env, count, releaseCount)
 		}
 		for index, groupLinked := range linked {
@@ -226,6 +233,32 @@ var sidecarGroupRefusedConditions = map[string][]string{
 // group's, which the release running when a pending group applies has applied.
 func sidecarGroupRegisteredMigrations() []any {
 	return migrations[:RegisteredMigrationCount()]
+}
+
+// The version before the first sidecar group, registered or pending: what the
+// release running when the groups apply has applied.
+func sidecarGroupsBase() int {
+	if 0 < sidecarRegisteredBase {
+		return sidecarRegisteredBase
+	}
+	return RegisteredMigrationCount()
+}
+
+// A registered group holds its versions for good. A migration added before one,
+// as to the end of db_migrations.go's first list, would move them, and a database
+// that applied them would no longer match.
+func TestRegisteredSidecarGroupsKeepTheirVersions(t *testing.T) {
+	for id, version := range sidecarRegisteredVersions {
+		if got := CodeMigrationVersion(id); got != version {
+			t.Errorf("%s stands at version %d and was registered at %d: add later migrations after the registered groups", id, got, version)
+		}
+		if version <= sidecarRegisteredBase {
+			t.Errorf("%s was registered at version %d, not after %d", id, version, sidecarRegisteredBase)
+		}
+	}
+	if (0 < sidecarRegisteredBase) != (0 < len(sidecarRegisteredVersions)) {
+		t.Errorf("%d groups are registered after version %d", len(sidecarRegisteredVersions), sidecarRegisteredBase)
+	}
 }
 
 // Each function a statement list creates, by lower-case name, as its text from
