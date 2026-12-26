@@ -17,6 +17,15 @@
 //     routes that can tell the same, the email change and adding a sign-in,
 //     spend this budget too (auth_address_lookup.go).
 //
+// The two counts of an account are kept for each kind of attempt on its own
+// (userAuthAttemptKind): its sign-ins, the codes sent to it, and the codes
+// entered for it. One ordinary sign-in takes several steps, the address, the
+// password, a code sent, a code entered, and any of them may be repeated once
+// or twice. In one count they spent it together, and the last step, the right
+// code, was the one refused. A guess is bounded as before: the passwords by the
+// sign-ins' count, the codes by the codes entered's and by the limits of
+// auth_verify_code_limit.go. The lookup budget is one for all kinds.
+//
 // An attempt with no user auth (an SSO, wallet or seed phrase sign-in or
 // sign-up, a password set) names no address to look up, and is counted per
 // caller subnet bucket alone.
@@ -115,7 +124,32 @@ const AttemptFailedCountThreshold2 = 300
 
 const userAuthAttemptRedisKeyPrefix = "auth_attempt."
 
+// What an attempt that names an email or phone does. The account's histories
+// of a kind are named by it, after userAuthAttemptRedisKeyPrefix. An attempt
+// with no user auth is always a sign-in.
+type userAuthAttemptKind string
+
+const (
+	// the address looked up, a password, a sign-up
+	userAuthAttemptSignIn userAuthAttemptKind = ""
+	// a verification or password reset code asked for
+	userAuthAttemptCodeSend userAuthAttemptKind = "code_send."
+	// a verification code entered
+	userAuthAttemptCodeTry userAuthAttemptKind = "code_try."
+)
+
+var userAuthAttemptKinds = []userAuthAttemptKind{
+	userAuthAttemptSignIn,
+	userAuthAttemptCodeSend,
+	userAuthAttemptCodeTry,
+}
+
 type userAuthAttemptSettings struct {
+	// which histories of the account count the attempt; the zero value is a
+	// sign-in
+	kind userAuthAttemptKind
+
+	// the limits of each kind
 	addressLookback time.Duration
 	addressLimit    int
 	globalLookback  time.Duration
@@ -236,6 +270,9 @@ type UserAuthAttemptId struct {
 	// the history of a known extender's attempts with no user auth, beside
 	// addressRedisKey; empty otherwise
 	extenderRedisKey string
+	// the account's histories of the other kinds, which a success clears too;
+	// empty for an attempt with no user auth
+	otherKinds [2]server.IpRateLimitAttemptId
 	// the caller ip's lookup history, which a success never clears
 	lookupRedisKey string
 	// the refusal of an attempt the lookup budget refused; nil otherwise
@@ -252,14 +289,32 @@ func (self UserAuthAttemptId) refusal(userAuth *string) error {
 }
 
 func userAuthAttemptRedisKeys(
+	kind userAuthAttemptKind,
 	userAuth *string,
 	clientAddressHashHex string,
 ) (addressRedisKey string, globalRedisKey string) {
 	return server.IpRateLimitAttemptRedisKeys(
-		userAuthAttemptRedisKeyPrefix,
+		userAuthAttemptRedisKeyPrefix+string(kind),
 		userAuthAttemptGlobalHashTag(userAuth),
 		clientAddressHashHex,
 	)
+}
+
+// The histories of one kind of the account's attempts from rateLimitClient. An
+// excluded caller has no address history (server.CheckIpRateLimitAttempt).
+func userAuthAttemptHistories(
+	kind userAuthAttemptKind,
+	userAuth *string,
+	rateLimitClient *server.RateLimitClient,
+) server.IpRateLimitAttemptId {
+	addressRedisKey, globalRedisKey := userAuthAttemptRedisKeys(kind, userAuth, rateLimitClient.IpHashHex())
+	if rateLimitClient.Excluded() {
+		addressRedisKey = ""
+	}
+	return server.IpRateLimitAttemptId{
+		AddressRedisKey: addressRedisKey,
+		GlobalRedisKey:  globalRedisKey,
+	}
 }
 
 func userAuthAttemptGlobalHashTag(userAuth *string) string {
@@ -278,11 +333,32 @@ func userAuthAttemptGlobalHashTag(userAuth *string) string {
 	return "user_" + userAuthHashHex
 }
 
+// Counts an attempt to sign in.
 func UserAuthAttempt(
 	userAuth *string,
 	clientSession *session.ClientSession,
 ) (userAuthAttemptId UserAuthAttemptId, allow bool) {
 	return userAuthAttempt(userAuth, clientSession, defaultUserAuthAttemptSettings())
+}
+
+// UserAuthAttempt for a verification or password reset code asked for.
+func userAuthCodeSendAttempt(
+	userAuth *string,
+	clientSession *session.ClientSession,
+) (userAuthAttemptId UserAuthAttemptId, allow bool) {
+	settings := defaultUserAuthAttemptSettings()
+	settings.kind = userAuthAttemptCodeSend
+	return userAuthAttempt(userAuth, clientSession, settings)
+}
+
+// UserAuthAttempt for a verification code entered.
+func userAuthCodeTryAttempt(
+	userAuth *string,
+	clientSession *session.ClientSession,
+) (userAuthAttemptId UserAuthAttemptId, allow bool) {
+	settings := defaultUserAuthAttemptSettings()
+	settings.kind = userAuthAttemptCodeTry
+	return userAuthAttempt(userAuth, clientSession, settings)
 }
 
 // UserAuthAttempt for an attempt that creates an account
@@ -404,8 +480,12 @@ func userAuthAttemptAtForClient(
 		}
 	}
 
+	kind := settings.kind
+	if globalHashTag == "" {
+		kind = userAuthAttemptSignIn
+	}
 	attemptSettings := server.IpRateLimitAttemptSettings{
-		KeyPrefix:       userAuthAttemptRedisKeyPrefix,
+		KeyPrefix:       userAuthAttemptRedisKeyPrefix + string(kind),
 		AddressLookback: settings.addressLookback,
 		AddressLimit:    settings.addressLimit,
 		GlobalLookback:  settings.globalLookback,
@@ -423,6 +503,15 @@ func userAuthAttemptAtForClient(
 		addressRedisKey: attemptId.AddressRedisKey,
 		globalRedisKey:  attemptId.GlobalRedisKey,
 		lookupRedisKey:  lookupRedisKey,
+	}
+	if globalHashTag != "" {
+		i := 0
+		for _, otherKind := range userAuthAttemptKinds {
+			if otherKind != kind {
+				userAuthAttemptId.otherKinds[i] = userAuthAttemptHistories(otherKind, userAuth, rateLimitClient)
+				i += 1
+			}
+		}
 	}
 	// With a user auth the address history is the account's at this address,
 	// and an account's limits are the same everywhere.
@@ -442,8 +531,8 @@ func userAuthAttemptAtForClient(
 	return userAuthAttemptId, allow
 }
 
-// Clears the account's histories after a successful sign-in. The caller ip's
-// lookup history stays: a success must not give back the budget, or one
+// Clears the account's histories of every kind after a successful sign-in, or a
+// right code. The caller ip's lookup history stays: a success must not give back the budget, or one
 // account's sign-in would reset the budget of every lookup made before it.
 func SetUserAuthAttemptSuccess(
 	ctx context.Context,
@@ -466,10 +555,13 @@ func SetUserAuthAttemptSuccess(
 			AddressRedisKey: userAuthAttemptId.extenderRedisKey,
 		},
 	))
+	for _, histories := range userAuthAttemptId.otherKinds {
+		server.Raise(server.ClearIpRateLimitAttempt(ctx, histories))
+	}
 }
 
-// Clears the histories of `userAuths`, every email and phone one account signs
-// in with, at the caller's address and from anywhere, after a password reset
+// Clears the histories of every kind of `userAuths`, every email and phone one
+// account signs in with, at the caller's address and from anywhere, after a password reset
 // that proved the account's address (AuthPasswordSet): the failed sign-ins and
 // the reset sends before it no longer count, as they would not after a
 // successful sign-in. Before this a person who reached the limit, reset the
@@ -486,20 +578,14 @@ func setUserAuthAttemptsResetSuccess(
 		return
 	}
 	for _, userAuth := range userAuths {
-		addressRedisKey, globalRedisKey := userAuthAttemptRedisKeys(&userAuth, rateLimitClient.IpHashHex())
-		if rateLimitClient.Excluded() {
-			// as CheckIpRateLimitAttempt: an excluded caller has no address history
-			addressRedisKey = ""
-		}
-		err := server.ClearIpRateLimitAttempt(
-			clientSession.Ctx,
-			server.IpRateLimitAttemptId{
-				AddressRedisKey: addressRedisKey,
-				GlobalRedisKey:  globalRedisKey,
-			},
-		)
-		if err != nil {
-			glog.Infof("[auth]password set: attempt histories not cleared: %s\n", err)
+		for _, kind := range userAuthAttemptKinds {
+			err := server.ClearIpRateLimitAttempt(
+				clientSession.Ctx,
+				userAuthAttemptHistories(kind, &userAuth, rateLimitClient),
+			)
+			if err != nil {
+				glog.Infof("[auth]password set: attempt histories not cleared: %s\n", err)
+			}
 		}
 	}
 }
