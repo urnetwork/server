@@ -25,18 +25,22 @@ package model
 //	         active within 30 days, whom its meter counts
 //
 // The caller is the team's Owner or Admin, the roles RolePermissionMembers
-// holds, which the route's role gate asks too, signed in as a person
-// (requirePersonNetworkSignIn): any other role, a JIT pending member and a
-// personal network's owner are refused 403, as are a client token, an API key,
-// an admin token and a network OAuth client's token. A network outside the team
-// tier is refused with the Team routes' QuotaRefusal, upgrade set (402), and a
-// binary that does not link MG6 answers 503.
+// holds, which the route's role gate asks too, signed in as a person, or by the
+// one command they agreed to on ur.io (requirePersonOrAdminCommand; `ur admin
+// idp`): any other role, a JIT pending member and a personal network's owner are
+// refused 403, as are a client token, an API key and a network OAuth client's
+// token. A network outside the team tier is refused with the Team routes'
+// QuotaRefusal, upgrade set (402), and a binary that does not link MG6 answers
+// 503.
 //
 // The caller's membership and every row are read in one transaction, which
-// writes nothing. The answer names no person: no member, email or user.
+// writes nothing but a command's use, whose replay answers the first read. The
+// only people the answer names are its late members, those whom a removed IdP
+// left outside (network_idp_change_model.go).
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -55,6 +59,15 @@ type NetworkTeamSettingsReadSettings struct {
 	// DomainLimit of 20, so an answer lists every domain a team may hold.
 	// Past it the answer sets more_domains. Non-positive lists one.
 	DomainReadLimit int
+}
+
+func init() {
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodGet, "/network/team-settings", func(body []byte) error {
+		if 0 < len(body) {
+			return errors.New("The Team settings' command has no body.")
+		}
+		return nil
+	})
 }
 
 // The defaults, a fresh value each call.
@@ -158,7 +171,7 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
-	if err := requirePersonNetworkSignIn(clientSession); err != nil {
+	if err := requirePersonOrAdminCommand(clientSession); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
@@ -171,13 +184,24 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	domainReadLimit := max(self.settings.DomainReadLimit, 1)
 	includedSeats := max(self.includedSeats(), 0)
 	now := self.now().UTC()
+	adminCommand := clientSession.AdminCommand
+	change := &networkIdpChange{ctx: ctx, networkId: networkId, userId: clientSession.ByJwt.UserId, now: now}
 	var result *GetNetworkTeamSettingsResult
 	refused := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		result, refused = nil, false
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionMembers) {
+		if !change.callerPermitsInTx(tx, clientSession, RolePermissionMembers) {
 			refused = true
 			return
+		}
+		if adminCommand != nil {
+			replayed := &GetNetworkTeamSettingsResult{}
+			replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, now, replayed)
+			server.Raise(err)
+			if replay {
+				result = replayed
+				return
+			}
 		}
 		team := false
 		ssoRequired := false
@@ -249,8 +273,10 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			MoreDomains: moreDomains,
 			Seats:       seats,
 		}
-		change := &networkIdpChange{ctx: ctx, networkId: networkId, now: now}
 		result.LateMembers, result.MoreLateMembers = change.lateMembersInTx(tx, networkIdpMemberReadmitMaxCount)
+		if adminCommand != nil {
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, result))
+		}
 	}, server.TxReadCommitted)
 	if refused {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkTeamSettingsRefusedMessage)
