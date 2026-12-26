@@ -81,6 +81,30 @@ func serveStubbed(route *router.Route, authorization string, edit func(r *http.R
 	return w, reached
 }
 
+// Sends one request to the route behind its gates, whose handler signs the caller
+// in as every handler does, and tells how that ended in authErr, which stays nil
+// where a gate answered.
+func serveStubbedSignIn(route *router.Route, authorization string, authErr *error) *httptest.ResponseRecorder {
+	stubbed := router.Testing_WithHandler(route, func(w http.ResponseWriter, r *http.Request) {
+		clientSession, err := session.NewClientSessionFromRequest(r)
+		if err != nil {
+			*authErr = err
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer clientSession.Cancel()
+		*authErr = clientSession.Auth(r)
+		if *authErr != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	return serveRouteAccess(router.NewRouter(ctx, []*router.Route{stubbed}), route.Method(), routeAccessTestPath(route.Pattern()), authorization)
+}
+
 // the 27 app admin and 10 own client payout routes (§7.4)
 func clientAdminRoutes() []*router.Route {
 	routes := []*router.Route{}

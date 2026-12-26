@@ -115,13 +115,33 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wire map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &wire); err != nil || len(wire) != 1 || len(wire["networks"]) != len(want) {
+		if err := json.Unmarshal(encoded, &wire); err != nil || len(wire) != 2 || len(wire["networks"]) != len(want) || len(wire["closed"]) != 2 {
 			t.Fatalf("unexpected membership wire envelope: %v", err)
 		}
 		for _, membership := range wire["networks"] {
 			if len(membership) != 5 || membership["network_id"] == nil || membership["network_name"] == nil || membership["role"] == nil ||
 				membership["rights"] == nil || membership["tier"] == nil {
 				t.Fatal("the membership response did not carry exactly the five account fields")
+			}
+		}
+		// the two teams that are closed to the person now are told apart from
+		// those, with the reason, and open nothing
+		wantClosed := map[server.Id]ClosedNetworkMembership{
+			otherTeamId:   {NetworkId: otherTeamId, NetworkName: "team-" + otherTeamId.String(), Role: NetworkMemberRoleMember, Reason: ClosedNetworkAwaitsAdmin},
+			expiredTeamId: {NetworkId: expiredTeamId, NetworkName: "team-" + expiredTeamId.String(), Role: NetworkMemberRoleAdmin, Reason: ClosedNetworkSignInDue},
+		}
+		for _, closed := range result.Closed {
+			if closed != wantClosed[closed.NetworkId] {
+				t.Fatalf("unexpected closed team %+v", closed)
+			}
+			delete(wantClosed, closed.NetworkId)
+			if signed, signIn, err := MintNetworkSignIn(ctx, userId, closed.NetworkId, "network_switch", false); signed != "" || signIn != nil && err == nil {
+				t.Fatalf("a closed team signs the person in: %v", err)
+			}
+		}
+		for _, closed := range wire["closed"] {
+			if len(closed) != 4 || closed["network_id"] == nil || closed["network_name"] == nil || closed["role"] == nil || closed["reason"] == nil {
+				t.Fatal("a closed team did not carry exactly its four fields")
 			}
 		}
 	})
