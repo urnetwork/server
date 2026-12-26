@@ -6,12 +6,15 @@ package controller
 // D-ACL-10, owner decision 11): a Public pair whose two halves hold, each in its own network's state, toward a marked
 // sidecar is FriendsAndFamily, escrowed from the dialer's network in both directions; an sdk device client never
 // gets it, whatever it advertises; a share is never a Network contract; and either half missing leaves today's
-// Public path, which a sidecar that provides no Public refuses. Each network's state is hand-made (sidecartest's
-// fakes) and its head row network_acl_head's. Run under -tags sidecar_pending through .stack/server-test.sh.
+// Public path, which a sidecar that provides no Public refuses. A share also needs both networks' plans and the
+// sharing one's standing at each contract (decision 1438), and pauses without them. Each network's state is hand-made
+// (sidecartest's fakes) and its head row network_acl_head's. Run under -tags sidecar_pending through
+// .stack/server-test.sh.
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -37,6 +40,11 @@ type aclShareTestPair struct {
 
 func newAclShareTestPair(t testing.TB, ctx context.Context, states *sidecartest.FakeAclContractStates) *aclShareTestPair {
 	t.Helper()
+	// a process answers for a sharing network's standing, as api and connect each install it (decision 1438): with no
+	// check installed every share is paused
+	t.Cleanup(model.Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
+		return true, nil
+	}))
 	self := &aclShareTestPair{
 		x: newAclGateTestNet(t, ctx, states, true),
 		y: newAclGateTestNet(t, ctx, states, true),
@@ -125,6 +133,77 @@ func TestCreateContractAclShareIsFriendsAndFamily(t *testing.T) {
 		if payer := testingAclContractPayer(t, ctx, companion); payer != pair.y.networkId {
 			t.Errorf("b's companion escrowed from %s, want the dialer's %s", payer, pair.y.networkId)
 		}
+	})
+}
+
+// A lapsed plan on either side, a sharing network held or on probation, a standing that does not read and a process
+// that installed no check each refuse a's next contract to b, though both networks' states still cover the pair, and
+// the contract after the plan or the standing is back goes on with nothing granted again. The invited network's own
+// standing pauses nothing, since it shares nothing outbound.
+func TestCreateContractAclSharePausesWithEitherPlanAndResumes(t *testing.T) {
+	testingAclRun(t, func(t testing.TB, ctx context.Context) {
+		states := sidecartest.NewFakeAclContractStates()
+		pair := newAclShareTestPair(t, ctx, states)
+		pair.x.install()
+		pair.y.install()
+		gate := testingAclContractGate(t, ctx, states)
+		const limitKey = "acl_network_shares"
+		t.Cleanup(model.Testing_SetEnforceSidecarLimits(true))
+		t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{limitKey: 1}))
+
+		lapse := func(networkId server.Id) func() func() {
+			return func() func() {
+				if err := model.SetNetworkSidecarLimit(ctx, networkId, limitKey, 0, "a lapsed plan"); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if _, err := model.ClearNetworkSidecarLimit(ctx, networkId, limitKey); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		standing := func(networkId server.Id, outbound bool, err error) func() func() {
+			return func() func() {
+				return model.Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, askedNetworkId server.Id) (bool, error) {
+					if askedNetworkId == networkId {
+						return outbound, err
+					}
+					return true, nil
+				})
+			}
+		}
+		carries := func(when string) {
+			t.Helper()
+			result := testingAclCreateContract(t, ctx, pair.a, pair.b, false)
+			if !testingAclContractCreated(result) || result.Contract.ProvideMode != protocol.ProvideMode_FriendsAndFamily {
+				t.Errorf("%s: %+v", when, result)
+			}
+		}
+		carries("before any pause")
+		for _, c := range []struct {
+			name  string
+			pause func() (restore func())
+		}{
+			{"the sharing network's plan lapsed", lapse(pair.x.networkId)},
+			{"the invited network's plan lapsed", lapse(pair.y.networkId)},
+			{"the sharing network's standing refuses", standing(pair.x.networkId, false, nil)},
+			{"the sharing network's standing does not read", standing(pair.x.networkId, true, errors.New("unreadable"))},
+			{"no check is installed", func() func() { return model.Testing_SetNetworkBridgeShareOutboundCheck(nil) }},
+		} {
+			restore := c.pause()
+			if result := testingAclCreateContract(t, ctx, pair.a, pair.b, false); !testingAclContractRefused(result) {
+				t.Errorf("%s: %+v", c.name, result)
+			}
+			if verdict := testingAclVerdict(t, ctx, gate, pair.a, pair.b, false); !verdict.Shared() {
+				t.Errorf("%s: the grants went with the pause: %+v", c.name, verdict)
+			}
+			restore()
+			carries("after " + c.name + " and came back")
+		}
+		restore := standing(pair.y.networkId, false, nil)()
+		carries("with the invited network's standing refusing")
+		restore()
 	})
 }
 

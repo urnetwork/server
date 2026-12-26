@@ -713,3 +713,15 @@ func InstallAbuseStanding(ctx context.Context) (hardDeny *AbuseHardDenySnapshot,
 	}
 	return
 }
+
+// Installs the standing check an outbound share asks, over hardDeny, in a process that installs nothing else of
+// InstallAbuseStanding's: connect, whose CreateContract asks it of a share's sharing network (CheckNetworkShareCarries).
+// Answers what puts the previous check back and stops the gate.
+func InstallNetworkShareStanding(ctx context.Context, hardDeny *AbuseHardDenySnapshot) (restore func()) {
+	gate := NewAbuseGate(ctx, hardDeny, nil)
+	restoreShares := installNetworkBridgeShareStanding(gate, DefaultAbuseSettings())
+	return func() {
+		restoreShares()
+		gate.Close()
+	}
+}

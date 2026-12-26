@@ -674,6 +674,23 @@ func AclShareBetween(details *ProvideRelationshipDetails, verdict sidecar.AclCon
 // never ended, so what comes back carries again with no act. What does not read
 // refuses.
 //
+// CreateContract asks it once for each contract a share covers. Both reads are of
+// the process's own caches (NetworkSidecarLimits, NetworkAbuseGate), and a network
+// they do not hold is read once. Not for a caller that holds a transaction.
+func CheckNetworkShareCarries(ctx context.Context, sharingNetworkId server.Id, invitedNetworkId server.Id) (returnErr error) {
+	if r := server.HandleError(func() {
+		for _, networkId := range []server.Id{sharingNetworkId, invitedNetworkId} {
+			if returnErr = checkNetworkAclShareIncluded(ctx, networkId); returnErr != nil {
+				return
+			}
+		}
+		returnErr = checkNetworkBridgeShareOutbound(ctx, sharingNetworkId)
+	}); r != nil {
+		return ErrNetworkAclShareUnavailable
+	}
+	return
+}
+
 // POST /acl/invite's body (§8.11, C11).
 type AclInviteArgs struct {
 	// SHA-256 of the invite's 256-bit code, 32 bytes; the code never reaches a
