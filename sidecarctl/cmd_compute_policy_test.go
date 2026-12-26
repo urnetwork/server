@@ -732,7 +732,7 @@ func TestComputePolicyBuildRefusesAPreviousThatDoesNotVerify(t *testing.T) {
 	if err := os.WriteFile(other+".sig", signatures[0], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	world.publishStaging(t, nil, nil)
+	world.publishStaging(t, []string{"--changes=" + world.firstChanges(t)}, nil)
 	for _, previous := range []string{unsigned, other, filepath.Join(world.stagingTree, "1.json")} {
 		out := filepath.Join(world.directory, "next-"+filepath.Base(filepath.Dir(previous))+"-"+filepath.Base(previous))
 		if _, err := world.run("build", out, "--previous="+previous); err == nil || testComputePolicyExists(out) {
