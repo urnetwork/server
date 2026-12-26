@@ -31,7 +31,7 @@ func TestContractUsageOriginInsertArgOnlyForSameNetworkPlainContracts(t *testing
 		{name: "same network, destination origin", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: networkId, want: &no},
 		{name: "same network, source origin", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, want: &yes},
 		{name: "cross network", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: otherNetworkId},
-		{name: "companion of a contract without a recorded origin", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, companionContractId: &companionId},
+		{name: "companion of a contract whose origin is not known", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, companionContractId: &companionId},
 		{name: "companion of a plain contract", ctx: context.Background(), destinationNetworkId: otherNetworkId, companionContractId: &companionId, companionOriginIsSource: &yes, want: &no},
 		{name: "reply carrier", ctx: context.Background(), destinationNetworkId: otherNetworkId, companionContractId: &companionId, companionOriginIsSource: &no, want: &yes},
 		{name: "reply carrier in one network ignores the explicit origin", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: networkId, companionContractId: &companionId, companionOriginIsSource: &no, want: &yes},

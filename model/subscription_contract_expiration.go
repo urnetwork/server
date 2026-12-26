@@ -49,13 +49,22 @@ func contractExpirationDue(expirationTime *time.Time, created, lastReport, cutof
 	return !lastReport.After(cutoff) || !now.Before(deadline)
 }
 
+// Whether a contract's usage origin is its source, in a read of transfer_contract
+// that a companion of it follows. Between two networks the origin is the paying
+// side, whatever the row recorded; without a payer, and between two clients of
+// one network, it is what the row recorded.
+const contractUsageOriginIsSourceSql = `CASE
+			WHEN source_network_id <> destination_network_id AND payer_network_id = source_network_id THEN true
+			WHEN source_network_id <> destination_network_id AND payer_network_id = destination_network_id THEN false
+			ELSE usage_origin_is_source END`
+
 // validateCompanionContractExpirationInTx's reads of the origin contract, bound
 // to the origin's day (contract_id_day_bound.go).
 var (
-	companionContractUnexpiredSql = boundContractIdEqualities(`SELECT count(*)=1,bool_and(usage_origin_is_source) FROM transfer_contract
+	companionContractUnexpiredSql = boundContractIdEqualities(`SELECT count(*)=1,bool_and(`+contractUsageOriginIsSourceSql+`) FROM transfer_contract
 		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'`, "contract_id=$1", 1)
 	// with the database clock the shard deadline is checked against
-	companionContractUnexpiredAtSql = boundContractIdEqualities(`SELECT count(*)=1,bool_and(usage_origin_is_source),clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_contract
+	companionContractUnexpiredAtSql = boundContractIdEqualities(`SELECT count(*)=1,bool_and(`+contractUsageOriginIsSourceSql+`),clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_contract
 		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'`, "contract_id=$1", 1)
 )
 
@@ -65,7 +74,7 @@ var (
 // close keeps the origin eligible within the caller's close linger. The same
 // read returns the origin contract's usage origin, which decides the
 // companion's (contractUsageOriginInsertArg): nil without an origin contract,
-// or when it recorded none.
+// or when neither its payer nor the row tells it.
 func validateCompanionContractExpirationInTx(ctx context.Context, tx server.PgTx, originContractId *server.Id, shardDeadline *time.Time) (originUsageOriginIsSource *bool, returnErr error) {
 	if originContractId == nil {
 		return nil, nil

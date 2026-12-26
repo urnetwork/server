@@ -167,3 +167,72 @@ func TestCompanionOfAReplyCarrierServesTheSameClient(t *testing.T) {
 		}
 	})
 }
+
+// A reply carrier may have recorded the serving client as its usage origin.
+// Between two networks its payer tells the origin, so a return companion that
+// answers it still serves the client. In one network, where the payer is on
+// both sides, the recorded origin decides.
+func TestCompanionTakesTheOriginFromThePayingSide(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := WithProviderWorkSessionSource(t.Context(), nil)
+		// a linger that ends in the future finds no closed contract
+		const openOnly = -time.Hour
+		requireCompanion := func(name string, escrow *TransferEscrow, err error, anchorId server.Id, wantIsSource bool) {
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if escrow.CompanionContractId == nil || *escrow.CompanionContractId != anchorId {
+				t.Fatalf("%s: it answers %v, want %s", name, escrow.CompanionContractId, anchorId)
+			}
+			isSource := readZeroEscrowTestState(t, ctx, escrow.ContractId).usageOriginIsSource
+			if isSource == nil {
+				t.Errorf("%s: no usage origin, want source %t", name, wantIsSource)
+			} else if *isSource != wantIsSource {
+				t.Errorf("%s: usage origin is source %t, want %t", name, *isSource, wantIsSource)
+			}
+		}
+		for _, way := range []struct {
+			name      string
+			companion func(context.Context, server.Id, server.Id, server.Id, server.Id, ByteCount, time.Duration) (*TransferEscrow, error)
+		}{
+			{name: "redis escrow", companion: CreateCompanionTransferEscrow},
+			{name: "ledger escrow", companion: createCompanionTransferEscrow},
+			{name: "zero escrow", companion: CreateZeroEscrowCompanionContract},
+		} {
+			clients := newEscrowSelectionTestClients(t, ctx)
+			addContractPayoutTestBalance(ctx, clients.payerNetworkId, 8192)
+			forward, err := CreateTransferEscrow(ctx, clients.payerNetworkId, clients.payerId, clients.providerNetworkId, clients.providerId, 1024)
+			if err != nil {
+				t.Fatalf("%s: %v", way.name, err)
+			}
+			back, err := CreateCompanionTransferEscrow(ctx, clients.providerNetworkId, clients.providerId, clients.payerNetworkId, clients.payerId, 1024, time.Hour)
+			requireCompanion(way.name+", return companion", back, err, forward.ContractId, false)
+			carrier, err := CreateCompanionTransferEscrow(ctx, clients.payerNetworkId, clients.payerId, clients.providerNetworkId, clients.providerId, 1024, time.Hour)
+			requireCompanion(way.name+", reply carrier", carrier, err, back.ContractId, true)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET usage_origin_is_source=false WHERE contract_id=$1`, carrier.ContractId))
+			})
+			settledUsageChainTestCredits(t, ctx, clients, forward.ContractId, 1)
+
+			next, err := way.companion(ctx, clients.providerNetworkId, clients.providerId, clients.payerNetworkId, clients.payerId, 1024, openOnly)
+			requireCompanion(way.name+", next return companion", next, err, carrier.ContractId, false)
+			credits := settledUsageChainTestCredits(t, ctx, clients, next.ContractId, 1000)
+			if !maps.Equal(credits, map[server.Id]ByteCount{clients.providerId: 1000}) {
+				t.Errorf("%s, next return companion: usage credits %v, want the provider %s with 1000", way.name, credits, clients.providerId)
+			}
+		}
+
+		clients := newEscrowSelectionTestClients(t, ctx)
+		networkId, consumerId, providerId := clients.payerNetworkId, clients.payerId, server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), providerId, "", "")
+		addContractPayoutTestBalance(ctx, networkId, 8192)
+		reply, err := CreateTransferEscrow(WithContractUsageOrigin(ctx, false), networkId, providerId, networkId, consumerId, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		companion, err := CreateCompanionTransferEscrow(ctx, networkId, consumerId, networkId, providerId, 1024, time.Hour)
+		requireCompanion("one network, companion", companion, err, reply.ContractId, true)
+	})
+}
