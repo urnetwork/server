@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"testing"
@@ -62,12 +63,28 @@ func (self userVariantGuardedClock) Read() sidecar.StorageOsClockReading {
 	return reading
 }
 
-// Watches the clock from now to the test's end. Begun just before a daemon starts, it sees each step the daemon does.
+// Watches the clock from now to the test's end, and says at a failed one's whether it stepped. Begun just before a daemon
+// starts, it sees each step the daemon does.
 func watchUserVariantClock(t testing.TB) *userVariantClockWatch {
 	t.Helper()
-	check := sidecar.NewStorageClockCheck(t.Context(), nil, userVariantGuardedClock{sidecar.NewStorageOsClock()}, nil)
-	t.Cleanup(check.Close)
-	return &userVariantClockWatch{check: check}
+	return watchUserVariantOsClock(t, sidecar.NewStorageOsClock())
+}
+
+// The same watch of another clock, for a test of what follows a step.
+func watchUserVariantOsClock(t testing.TB, osClock sidecar.StorageOsClock) *userVariantClockWatch {
+	t.Helper()
+	began := time.Now()
+	// the test's own context ends before its cleanups run
+	check := sidecar.NewStorageClockCheck(context.WithoutCancel(t.Context()), nil, userVariantGuardedClock{osClock}, nil)
+	watch := &userVariantClockWatch{check: check}
+	t.Cleanup(func() {
+		defer check.Close()
+		if t.Failed() {
+			step, stepped := watch.stepped()
+			t.Logf("the machine's clock stepped since %s, as a guarded daemon started: %t (%s)", began.Format("15:04:05.000"), stepped, step)
+		}
+	})
+	return watch
 }
 
 // Whether the clock stepped since the watch began, so that a daemon started then deletes nothing now, and the newest
@@ -79,4 +96,14 @@ func (self *userVariantClockWatch) stepped() (time.Duration, bool) {
 	}
 	// unknown until the watch has read the clock twice
 	return deletion.Offset()
+}
+
+// Waits until a daemon's check has read the clock once more, as this one has by then, or until a step shows.
+func (self *userVariantClockWatch) awaitReading(ctx context.Context) {
+	readCtx, cancel := context.WithTimeout(ctx, 2*sidecar.DefaultStorageClockSettings().SampleInterval)
+	defer cancel()
+	select {
+	case <-self.check.DeletionCheck().UnsureChannel():
+	case <-readCtx.Done():
+	}
 }

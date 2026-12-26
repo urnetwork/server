@@ -147,6 +147,8 @@ type userVariantNative struct {
 	Binding *sidecar.SidecarIdentityBinding
 	world   *userVariantWorld
 	profile *s5NativeUr
+	// the machine's clock since the daemon last started, nil for a device that is not ClockGuarded
+	clockWatch *userVariantClockWatch
 }
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
@@ -713,6 +715,9 @@ func (self *userVariantNative) ServiceCalls(t testing.TB) []string {
 // alone: the daemon runs until Stop or the test's end, whichever step opened it.
 func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
+	if self.profile.clockGuarded {
+		self.clockWatch = watchUserVariantClock(t)
+	}
 	self.s5NativeUr = startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, self.profile)
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
@@ -768,6 +773,69 @@ func (self *userVariantNative) EndSpawned(ctx context.Context, t testing.TB) boo
 		}
 	}
 	return ended
+}
+
+// Starts a ClockGuarded device's daemon again where the machine's clock stepped since it started: the store it holds
+// deletes nothing and answers no dry run for an hour then (§11.13.1's work row; QD-1726), and the next daemon saw no
+// step. back waits for the devices that ask that store. False, with nothing done, where the clock did not step, and for
+// the nil device of a hosted store.
+func (self *userVariantNative) ReopenAfterClockStep(ctx context.Context, t testing.TB, back func()) bool {
+	t.Helper()
+	if self == nil || self.clockWatch == nil {
+		return false
+	}
+	step, stepped := self.clockWatch.stepped()
+	if !stepped {
+		return false
+	}
+	t.Logf("the machine's clock stepped by %s, so the %s's store deletes nothing for an hour: it opens again", step, self.Name)
+	self.Stop()
+	self.EndSpawned(ctx, t)
+	self.Start(ctx, t)
+	self.AwaitStorage(ctx, t, self.world.mode())
+	// a check is unsure until its second reading
+	self.clockWatch.awaitReading(ctx)
+	back()
+	return true
+}
+
+// What a refused dry run says on every surface: its code in an app, its words at a terminal and to an agent.
+var userVariantClockRefusal = regexp.MustCompile(`EVS_DROP_PREVIEW_FAILED|its clock is not known to be right`)
+
+// Runs ask, which the store on this device answers by a dry run. Where the machine's clock stepped before it, the store
+// opens again first, as ReopenAfterClockStep says. Where it stepped meanwhile and the store refused the dry run for it,
+// the store opens again and ask runs once more. Any other failure is ask's own.
+func (self *userVariantNative) AskPastClockStep(ctx context.Context, t testing.TB, back func(), ask func() error) error {
+	t.Helper()
+	self.ReopenAfterClockStep(ctx, t, back)
+	err := ask()
+	if self == nil || self.clockWatch == nil || err == nil || !userVariantClockRefusal.MatchString(err.Error()) {
+		return err
+	}
+	// the daemon may have seen the step a reading before the watch does
+	self.clockWatch.awaitReading(ctx)
+	if !self.ReopenAfterClockStep(ctx, t, back) {
+		return err
+	}
+	t.Logf("asked once more past the step, after: %v", err)
+	return ask()
+}
+
+// Waits until Dana's phone and each of natives read the repo from the store again, whose device has just come back. One
+// may ask on a stream that device left, and gives it up once it has been silent.
+func (self *userVariantWorld) awaitStoreAgain(ctx context.Context, t testing.TB, repoId *sdk.Id, natives ...*userVariantNative) {
+	t.Helper()
+	evs := self.Phone.app.Core().EvsClient()
+	userRecoveryWait(ctx, t, "Dana's repo on the phone", func() (bool, error) {
+		if _, err := evs.Repo(sidecar.Id(repoId.Bytes())).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true}); err != nil {
+			return false, err
+		}
+		_, known := evs.Format2Gate()
+		return known, errors.New("the phone does not know yet what its store takes")
+	})
+	for _, native := range natives {
+		(&userStore1Journey{repoId: repoId}).awaitRepo(ctx, t, native)
+	}
 }
 
 // Waits until the device's configuration stands and `ur storage status` shows mode.
@@ -942,21 +1010,30 @@ func (self *userVariantTerminal) screen() string {
 // What the screen showed since the last Await, once it shows text.
 func (self *userVariantTerminal) Await(text string) string {
 	self.t.Helper()
+	shown, err := self.await(text)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return shown
+}
+
+// Await for a command that may be refused before it shows text.
+func (self *userVariantTerminal) await(text string) (string, error) {
 	for {
 		screen := self.screen()
 		if at := strings.Index(screen[self.seen:], text); 0 <= at {
 			shown := screen[self.seen : self.seen+at+len(text)]
 			self.seen += at + len(text)
-			return shown
+			return shown, nil
 		}
 		select {
 		case <-self.changed:
 		case <-self.done:
 			if !strings.Contains(self.screen()[self.seen:], text) {
-				self.t.Fatalf("%s ended before it showed %q: %v\n%s\n%s", self.name, text, self.waitErr, self.screen(), self.native.recentLogs())
+				return "", fmt.Errorf("%s ended before it showed %q: %v\n%s\n%s", self.name, text, self.waitErr, self.screen(), self.native.recentLogs())
 			}
 		case <-self.ctx.Done():
-			self.t.Fatalf("%s did not show %q: %v\n%s\n%s", self.name, text, self.ctx.Err(), self.screen(), self.native.recentLogs())
+			return "", fmt.Errorf("%s did not show %q: %v\n%s\n%s", self.name, text, self.ctx.Err(), self.screen(), self.native.recentLogs())
 		}
 	}
 }

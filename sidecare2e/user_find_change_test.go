@@ -546,19 +546,24 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	}
 	// the others are gone since the plan was renamed, and their kept versions go now as the app erases them
 	erasedPaths := []string{userFindPlanPath, userFindOldPath, userFindSparePath}
+	back := func() { self.awaitOnline(ctx, t, docs) }
 	for _, path := range erasedPaths {
 		var preview *sidecar.EvsFileErasePreview
-		var err error
-		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
-		if err != nil || preview.Removed == (path == userFindSparePath) || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
+		if err := self.Nas.AskPastClockStep(ctx, t, back, func() (err error) {
+			self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
+			return err
+		}); err != nil || preview.Removed == (path == userFindSparePath) || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
 			t.Fatalf("preview the erasure of %s: %+v, %v\n%s", path, preview, err, self.Laptop.recentLogs())
 		}
+		// a dry run of its own comes before the drop, and the same erasure run again goes on where that one stopped
 		var erased *sidecar.EvsFileErased
-		self.withDryRuns(ctx, t, func() {
-			erased, err = repo.EraseFile(ctx, &sidecar.EvsFileEraseArgs{PreviewId: preview.PreviewId, ConfirmPath: path, ConfirmWord: sidecar.EvsFileEraseConfirmWord})
-		})
 		// the store serves none of the versions from now on, and deletes their segments a day later
-		if err != nil || erased.State != sidecar.SidecarErasureRewriting {
+		if err := self.Nas.AskPastClockStep(ctx, t, back, func() (err error) {
+			self.withDryRuns(ctx, t, func() {
+				erased, err = repo.EraseFile(ctx, &sidecar.EvsFileEraseArgs{PreviewId: preview.PreviewId, ConfirmPath: path, ConfirmWord: sidecar.EvsFileEraseConfirmWord})
+			})
+			return err
+		}); err != nil || erased.State != sidecar.SidecarErasureRewriting {
 			t.Fatalf("erase %s: %+v, %v", path, erased, err)
 		}
 	}
