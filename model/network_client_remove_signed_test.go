@@ -379,6 +379,7 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, _ := newTestSignInTeam(t, ctx, false)
+		payTestTeam(t, ctx, networkId)
 		newTestRemoveSignedNetwork(t, ctx, networkId)
 		memberSession := func(role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
 			userId := server.NewId()
@@ -405,6 +406,10 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 		b2 := newTestRemoveSignedDevice(t, ctx, memberBSession, false)
 		formerBinding := newTestRemoveSignedDevice(t, ctx, memberASession, false)
 		currentBinding := bindTestRemoveSignedDevice(t, ctx, memberBSession, false, formerBinding.sidecarId, formerBinding.identityKey, 2, &memberA.MemberId)
+		// the devices came while the team was paid for; now it lapses, and its log is with its devices by Community's rule
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1 AND tier = 'team'`, networkId, server.NowUtc().Add(-time.Minute)))
+		})
 
 		requireRemoveSignedRefused(t, "another member's device", &RemoveNetworkClientArgs{
 			Signed: a1.sidecarRevoke(t, networkId, b1.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED),
