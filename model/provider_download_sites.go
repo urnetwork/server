@@ -3,6 +3,11 @@
 // a site that turns many downloads away, or fails far more of them than the
 // others do, is left alone for a day, and none carries more than a day's bytes.
 // A resting site leaves the served pool, so the next turns draw from the others.
+//
+// A network counts once at a site in a window, with the first of its downloads:
+// what a site did to twenty networks is about the site, while twenty downloads
+// may all be one network's, and then say as much about it. A provider whose
+// network is not known counts for nothing but its bytes.
 package model
 
 import (
@@ -19,15 +24,17 @@ import (
 )
 
 type ProviderDownloadSiteSettings struct {
-	// A site rests for RestDuration once at least MinAnswerCount downloads of
-	// an hour got its answer and it refused RefusedShare of them. One refusal
+	// The time the networks of a site are counted over.
+	WindowDuration time.Duration
+	// A site rests for RestDuration once at least MinAnswerCount networks of a
+	// window got its answer and it refused RefusedShare of them. One refusal
 	// says little: a site may turn away a single provider's address.
 	MinAnswerCount int64
 	RefusedShare   float64
 	RestDuration   time.Duration
 	// A site that drops connections without a word fails downloads as a bad
 	// provider does. It rests for RestDuration once at least MinTryCount
-	// downloads of an hour asked it and FailedShare of them failed, while the
+	// networks of a window asked it and FailedShare of them failed, while the
 	// other sites, over as many, failed less than OthersFailedShare: when all
 	// fail alike, the fault is not the site's.
 	MinTryCount       int64
@@ -42,6 +49,7 @@ type ProviderDownloadSiteSettings struct {
 
 func DefaultProviderDownloadSiteSettings() *ProviderDownloadSiteSettings {
 	return &ProviderDownloadSiteSettings{
+		WindowDuration:    4 * time.Hour,
 		MinAnswerCount:    20,
 		RefusedShare:      0.25,
 		RestDuration:      24 * time.Hour,
@@ -68,52 +76,82 @@ func providerDownloadSiteDayKey(now time.Time) string {
 	return "{provider_download_sites}day:" + now.UTC().Format("20060102")
 }
 
-// host + outcome -> downloads of the hour; without a host, those of all sites
-func providerDownloadSiteHourKey(now time.Time) string {
-	return "{provider_download_sites}hour:" + strconv.FormatInt(now.Unix()/3600, 10)
+// host + outcome -> networks of the window; without a host, those of all sites
+func (self *ProviderDownloadSiteSettings) windowKey(now time.Time) string {
+	return "{provider_download_sites}window:" + strconv.FormatInt(self.windowStart(now).Unix(), 10)
 }
 
-// After a stored outcome: counts its download at its site. It may not fail the
-// ingest, whose outcome is already committed.
-func recordProviderEgressHealthDownloadSite(ctx context.Context, now time.Time, health *ProviderEgressHealth, stored ProviderEgressHealthStored) {
+// host + network -> the outcome it counts with in the window
+func (self *ProviderDownloadSiteSettings) windowNetworksKey(now time.Time) string {
+	return "{provider_download_sites}networks:" + strconv.FormatInt(self.windowStart(now).Unix(), 10)
+}
+
+func (self *ProviderDownloadSiteSettings) windowStart(now time.Time) time.Time {
+	return now.UTC().Truncate(self.WindowDuration)
+}
+
+// Whether a stored outcome says how a site served a download.
+func providerDownloadTested(health *ProviderEgressHealth, stored ProviderEgressHealthStored) bool {
 	if !stored.Stored || !health.UrlProbeEvidence.HasFullTest() {
+		return false
+	}
+	result := health.UrlProbeEvidence.FullTest.Download
+	return result.Host != "" && result.Outcome != download.OutcomeNotTested
+}
+
+// The network of the provider that a stored outcome's download was made
+// through; nil without a tested download, and when it is not known.
+func providerFullTestNetworkId(ctx context.Context, health *ProviderEgressHealth, stored ProviderEgressHealthStored) (networkId *server.Id) {
+	if providerDownloadTested(health, stored) {
+		server.HandleError(func() {
+			networkId = GetNetworkClientNetwork(ctx, health.ClientId)
+		})
+	}
+	return
+}
+
+// After a stored outcome: counts its download at its site, for the provider's
+// network. It may not fail the ingest, whose outcome is already committed.
+func recordProviderEgressHealthDownloadSite(ctx context.Context, now time.Time, networkId *server.Id, health *ProviderEgressHealth, stored ProviderEgressHealthStored) {
+	if !providerDownloadTested(health, stored) {
 		return
 	}
 	result := health.UrlProbeEvidence.FullTest.Download
 	server.HandleError(func() {
-		if err := recordProviderDownloadSite(ctx, now, result.Host, result.Outcome, result.ByteCount, DefaultProviderDownloadSiteSettings()); err != nil {
+		if err := recordProviderDownloadSite(ctx, now, networkId, result.Host, result.Outcome, result.ByteCount, DefaultProviderDownloadSiteSettings()); err != nil {
 			glog.Warningf("[egress]a download was not counted at its site: %s\n", err)
 		}
 	})
 }
 
-func recordProviderDownloadSite(ctx context.Context, now time.Time, host string, outcome download.Outcome, byteCount int64, settings *ProviderDownloadSiteSettings) error {
-	if host == "" || outcome == download.OutcomeNotTested {
-		return nil
-	}
+// A nil networkId is a network that is not known.
+func recordProviderDownloadSite(ctx context.Context, now time.Time, networkId *server.Id, host string, outcome download.Outcome, byteCount int64, settings *ProviderDownloadSiteSettings) error {
 	redisCtx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
 	return server.RedisWithDeadline(redisCtx, func(r server.RedisClient) error {
-		dayKey, hourKey := providerDownloadSiteDayKey(now), providerDownloadSiteHourKey(now)
+		dayKey, networksKey := providerDownloadSiteDayKey(now), settings.windowNetworksKey(now)
 		var dayBytes *redis.IntCmd
-		var siteCounts, allCounts *redis.SliceCmd
-		siteFields, allFields := []string{}, []string{}
-		for _, counted := range []download.Outcome{download.OutcomeMeasured, download.OutcomeFailed, download.OutcomeRefusedBySite} {
-			siteFields, allFields = append(siteFields, host+" "+string(counted)), append(allFields, " "+string(counted))
-		}
+		var counted *redis.BoolCmd
 		if _, err := r.TxPipelined(redisCtx, func(pipe redis.Pipeliner) error {
 			dayBytes = pipe.HIncrBy(redisCtx, dayKey, host, byteCount)
 			pipe.Expire(redisCtx, dayKey, 48*time.Hour)
-			pipe.HIncrBy(redisCtx, hourKey, host+" "+string(outcome), 1)
-			pipe.HIncrBy(redisCtx, hourKey, " "+string(outcome), 1)
-			pipe.Expire(redisCtx, hourKey, 2*time.Hour)
-			siteCounts = pipe.HMGet(redisCtx, hourKey, siteFields...)
-			allCounts = pipe.HMGet(redisCtx, hourKey, allFields...)
+			if networkId != nil {
+				counted = pipe.HSetNX(redisCtx, networksKey, host+" "+networkId.String(), string(outcome))
+				pipe.Expire(redisCtx, networksKey, 2*settings.WindowDuration)
+			}
 			return nil
 		}); err != nil {
 			return err
 		}
-		reason, until := settings.rest(now, dayBytes.Val(), providerDownloadSiteCountsOf(siteCounts.Val()), providerDownloadSiteCountsOf(allCounts.Val()))
+		var site, all providerDownloadSiteCounts
+		if counted != nil && counted.Val() {
+			var err error
+			if site, all, err = countProviderDownloadSite(redisCtx, r, settings.windowKey(now), host, outcome, 2*settings.WindowDuration); err != nil {
+				return err
+			}
+		}
+		// the counts of a network that counted before were judged then
+		reason, until := settings.rest(now, dayBytes.Val(), site, all)
 		if reason == "" {
 			return nil
 		}
@@ -131,7 +169,28 @@ func recordProviderDownloadSite(ctx context.Context, now time.Time, host string,
 	})
 }
 
-// The downloads of an hour, by how they ended.
+// Counts one more network at the host, and returns the window's counts of the
+// host and of all sites.
+func countProviderDownloadSite(ctx context.Context, r server.RedisClient, windowKey string, host string, outcome download.Outcome, ttl time.Duration) (site providerDownloadSiteCounts, all providerDownloadSiteCounts, returnErr error) {
+	siteFields, allFields := []string{}, []string{}
+	for _, counted := range []download.Outcome{download.OutcomeMeasured, download.OutcomeFailed, download.OutcomeRefusedBySite} {
+		siteFields, allFields = append(siteFields, host+" "+string(counted)), append(allFields, " "+string(counted))
+	}
+	var siteCounts, allCounts *redis.SliceCmd
+	if _, returnErr = r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.HIncrBy(ctx, windowKey, host+" "+string(outcome), 1)
+		pipe.HIncrBy(ctx, windowKey, " "+string(outcome), 1)
+		pipe.Expire(ctx, windowKey, ttl)
+		siteCounts = pipe.HMGet(ctx, windowKey, siteFields...)
+		allCounts = pipe.HMGet(ctx, windowKey, allFields...)
+		return nil
+	}); returnErr != nil {
+		return
+	}
+	return providerDownloadSiteCountsOf(siteCounts.Val()), providerDownloadSiteCountsOf(allCounts.Val()), nil
+}
+
+// The networks of a window, by how the download they count with ended.
 type providerDownloadSiteCounts struct {
 	Measured int64
 	Failed   int64
@@ -156,8 +215,8 @@ func (self providerDownloadSiteCounts) tries() int64 {
 // Whether a site with these counts, among those of all sites, rests, and until
 // when; "" for not.
 func (self *ProviderDownloadSiteSettings) rest(now time.Time, dayByteCount int64, site providerDownloadSiteCounts, all providerDownloadSiteCounts) (reason string, until time.Time) {
-	// the hour's end, so its later downloads do not each start a rest
-	restEnd := now.UTC().Truncate(time.Hour).Add(time.Hour + self.RestDuration)
+	// from the window's end, so its later downloads do not each start a rest
+	restEnd := self.windowStart(now).Add(self.WindowDuration + self.RestDuration)
 	if answered := site.Measured + site.Refused; self.MinAnswerCount <= answered && self.RefusedShare*float64(answered) <= float64(site.Refused) {
 		return ProviderDownloadSiteRefused, restEnd
 	}

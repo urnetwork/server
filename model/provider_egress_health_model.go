@@ -283,9 +283,7 @@ func setProviderEgressHealthAt(ctx context.Context, health *ProviderEgressHealth
 		store()
 	}()
 	if partitionMissingErr == nil {
-		recordProviderEgressHealthE2e(ctx, health, stored)
-		recordProviderEgressHealthFullTest(ctx, health, stored)
-		recordProviderEgressHealthDownloadSite(ctx, server.NowUtc(), health, stored)
+		recordStoredProviderEgressHealth(ctx, server.NowUtc(), health, stored)
 		return
 	}
 	// a day older than the ingest takes is a day retention may have dropped
@@ -296,10 +294,17 @@ func setProviderEgressHealthAt(ctx context.Context, health *ProviderEgressHealth
 	_, err = providerEgressHealthHistoryPartitionFamily.EnsureRangeFor(ctx, health.MeasuredAt)
 	server.Raise(err)
 	store()
+	recordStoredProviderEgressHealth(ctx, server.NowUtc(), health, stored)
+	return
+}
+
+// What is counted of a stored outcome, once it is committed. None of it may
+// fail the ingest.
+func recordStoredProviderEgressHealth(ctx context.Context, now time.Time, health *ProviderEgressHealth, stored ProviderEgressHealthStored) {
 	recordProviderEgressHealthE2e(ctx, health, stored)
 	recordProviderEgressHealthFullTest(ctx, health, stored)
-	recordProviderEgressHealthDownloadSite(ctx, server.NowUtc(), health, stored)
-	return
+	networkId := providerFullTestNetworkId(ctx, health, stored)
+	recordProviderEgressHealthDownloadSite(ctx, now, networkId, health, stored)
 }
 
 // The store's transaction (see SetProviderEgressHealth).

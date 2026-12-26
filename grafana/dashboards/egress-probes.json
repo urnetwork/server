@@ -7676,7 +7676,7 @@
       "id": 185,
       "type": "timeseries",
       "title": "downloads not measured by site, share (1h, top 15)",
-      "description": "The share of each site's downloads that failed or that the site refused, over the last hour; not_tested turns are left out, and so is a site with under 20 downloads. Every turn draws its site at random, so the sites should read alike: one above the others is at fault itself, and its file (qualityprobe.yml downloads) needs another. A site at 100 % that \"rests\" is left out of the served pool: for a day once it refused a quarter of an hour's downloads or failed half of them while the others did not, or until the next UTC day once it carried its day's bytes.",
+      "description": "The share of each site's downloads that failed or that the site refused, over the last hour; not_tested turns are left out, and so is a site with under 20 downloads. Every turn draws its site at random, so the sites should read alike: one above the others is at fault itself, and its file (qualityprobe.yml downloads) needs another. A site at 100 % that \"rests\" is left out of the served pool: for a day once it refused a quarter of the networks that asked it within four hours, or failed half of them while the others did not (a network counts once), or until the next UTC day once it carried its day's bytes.",
       "gridPos": {
         "h": 8,
         "w": 12,
