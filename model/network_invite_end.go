@@ -91,18 +91,12 @@ func endRemovedMembersNetworkInvitesSql() string {
 // Ends the invites a member made to a role that their access invites nobody as
 // any more.
 func endInviterNetworkInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, access NetworkMemberAccess) error {
-	roles := []string{}
-	for role := range networkMemberRoleBridgeRoles {
-		if access.InvitesAs(role) {
-			roles = append(roles, string(role))
-		}
-	}
 	_, err := tx.Exec(
 		ctx,
 		`DELETE FROM network_invite WHERE network_id = $1 AND inviter_member_id = $2 AND NOT (role = ANY($3))`,
 		networkId,
 		memberId,
-		roles,
+		access.invitedRoles(),
 	)
 	return err
 }

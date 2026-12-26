@@ -215,6 +215,8 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 		{"GET", "/network/admin-events"},
 		{"GET", "/network/members"},
 		{"POST", "/network/member-invite"},
+		{"GET", "/network/member-invites"},
+		{"POST", "/network/member-invite-revoke"},
 		{"GET", "/network/scim-changes"},
 		{"GET", "/network/oauth-clients"},
 		{"POST", "/network/oauth-clients"},
