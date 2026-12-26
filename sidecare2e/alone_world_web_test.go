@@ -30,7 +30,8 @@ import (
 // A baker's site, where alone_world_mail_test.go has the services outside.
 const aloneWebHost = "cakes.example"
 
-const aloneWebOpenTimeout = 2 * time.Minute
+// Under the time that a journey waits for the answer (sdk/cgo/alone world_test.go), so it hears what was waited for.
+const aloneWebOpenTimeout = 100 * time.Second
 
 type aloneWeb struct {
 	ctx   context.Context
@@ -41,6 +42,7 @@ type aloneWeb struct {
 
 	open    sync.Once
 	openErr error
+	openEnd time.Time
 
 	stateLock sync.Mutex
 	heard     []string
@@ -90,6 +92,7 @@ func (self *aloneWeb) control(of func(path string, do func(ctx context.Context, 
 			return "", errors.New("a provider runs in a closed container alone: here it would reach the internet")
 		}
 		self.open.Do(func() {
+			self.openEnd = time.Now().Add(aloneWebOpenTimeout)
 			if raised := server.HandleError(func() { self.openErr = self.start() }); raised != nil {
 				self.openErr = fmt.Errorf("the provider didn't start: %v", raised)
 			}
@@ -203,27 +206,51 @@ func (self *aloneWeb) list(clientId server.Id) error {
 	if placeErr != nil {
 		return placeErr
 	}
-	now := server.NowUtc()
-	model.UpdateClientLocationReliabilities(self.ctx, now.Add(-time.Hour), now)
-	if err := model.UpdateClientScores(self.ctx, aloneWorldTimeout, 1); err != nil {
-		return err
-	}
-	if err := model.UpdateClientLocations(self.ctx, aloneWorldTimeout); err != nil {
-		return err
-	}
 	// as an app's way out asks for one
 	asking := session.Testing_CreateClientSession(self.ctx, session.NewByJwt(server.NewId(), server.NewId(), "journeys-search", false, false))
 	asking.ClientAddress = "127.0.0.1:0"
-	return self.until("a search finds it", func() bool {
+	// the server's rounds come again and again, and so do these
+	var roundErr error
+	if err := self.until("a search finds it", func() bool {
+		now := server.NowUtc()
+		model.UpdateClientLocationReliabilities(self.ctx, now.Add(-time.Hour), now)
+		if roundErr = errors.Join(model.UpdateClientScores(self.ctx, aloneWorldTimeout, 1), model.UpdateClientLocations(self.ctx, aloneWorldTimeout)); roundErr != nil {
+			return false
+		}
 		answer, err := model.FindProviders2(&model.FindProviders2Args{Specs: []*model.ProviderSpec{{BestAvailable: true}}, Count: 1,
 			RankMode: model.RankModeQuality, RequireModernProvider: true}, asking)
+		roundErr = err
 		return err == nil && slices.ContainsFunc(answer.Providers, func(provider *model.FindProvidersProvider) bool { return provider.ClientId == clientId })
+	}); err != nil {
+		return fmt.Errorf("%w, by the server: %s: %w", err, self.known(clientId), roundErr)
+	}
+	return nil
+}
+
+// What the server has written down of the provider, for a search that doesn't find it.
+func (self *aloneWeb) known(clientId server.Id) (known string) {
+	server.Db(self.ctx, func(conn server.PgConn) {
+		result, err := conn.Query(self.ctx, `
+			SELECT json_build_object(
+				'client', (SELECT json_agg(json_build_object('active', active, 'of another', source_client_id IS NOT NULL)) FROM network_client WHERE client_id = $1),
+				'offers', (SELECT json_agg(provide_mode) FROM provide_key WHERE client_id = $1),
+				'connections', (SELECT json_agg(json_build_object('connected', connected, 'address', client_address_hash IS NOT NULL,
+					'handler', (SELECT heartbeat_time FROM network_client_handler WHERE network_client_handler.handler_id = network_client_connection.handler_id),
+					'places', (SELECT count(*) FROM network_client_location WHERE network_client_location.connection_id = network_client_connection.connection_id)))
+					FROM network_client_connection WHERE client_id = $1),
+				'row', (SELECT json_agg(row_to_json(network_client_location_reliability)) FROM network_client_location_reliability WHERE client_id = $1))::text`, clientId)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				server.Raise(result.Scan(&known))
+			}
+		})
 	})
+	return known
 }
 
 func (self *aloneWeb) until(what string, is func() bool) error {
-	for end := time.Now().Add(aloneWebOpenTimeout); !is(); time.Sleep(200 * time.Millisecond) {
-		if self.ctx.Err() != nil || !time.Now().Before(end) {
+	for ; !is(); time.Sleep(200 * time.Millisecond) {
+		if self.ctx.Err() != nil || !time.Now().Before(self.openEnd) {
 			return fmt.Errorf("the journeys' provider waited until %s", what)
 		}
 	}
