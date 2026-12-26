@@ -10,8 +10,9 @@ package controller
 //
 // The app checks first that the network never let the device in, and the server asks the log itself: a device the log
 // names, or one whose removal would cut such a device off, is refused here and stays. It is taken out by a signed
-// removal alone. Where the network keeps its log in a store of its own, the server has none to ask, and the caller's
-// check stands alone, as it does for a signed removal there.
+// removal alone. Where the network keeps its log in a store of its own, the server has none to ask: the caller's check
+// stands alone, as it does for a signed removal there, and only for those who may sign one. Whoever invited the
+// device's person may not refuse it there.
 
 import (
 	"fmt"
@@ -104,7 +105,7 @@ func SidecarWaitingRefuse(args *SidecarWaitingRefuseArgs, clientSession *session
 			}
 		}
 	}
-	switch model.RefuseWaitingSidecar(ctx, byJwt.NetworkId, *byJwt.ClientId, args.SidecarId) {
+	switch model.RefuseWaitingSidecar(ctx, byJwt.NetworkId, *byJwt.ClientId, args.SidecarId, !local) {
 	case model.SidecarWaitingRefused:
 		return &SidecarWaitingRefuseResult{}, nil
 	case model.SidecarWaitingRefusalNotWaiting:

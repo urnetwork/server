@@ -132,18 +132,26 @@ func TestWhoRefusesAWaitingDevice(t *testing.T) {
 			`, askingId, self.teamNetworkId, member.MemberId, inviteId, make([]byte, 32), self.now))
 		})
 		caller := self.callers[model.NetworkMemberRoleAuditor]
+		joins := func() (count int) {
+			server.Db(self.ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(self.ctx, `SELECT COUNT(*) FROM network_invite_join WHERE network_id = $1`, self.teamNetworkId).Scan(&count))
+			})
+			return
+		}
+		// in a network that keeps its log itself the join says nothing of whether the device still waits
+		sidecarWaitingLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return true, false, nil }
+		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: askingId}, caller); err != nil || result.Error == nil || result.Error.Code != SidecarWaitingRefuseCodeForbidden || !self.clientActive(t, asking) || joins() != 1 {
+			t.Errorf("the inviter, by a local log: %+v, %v", result, err)
+		}
+		sidecarWaitingLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return false, false, nil }
 		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: otherId}, caller); err != nil || result.Error == nil || result.Error.Code != SidecarWaitingRefuseCodeForbidden {
 			t.Errorf("another device of the invited person: %+v, %v", result, err)
 		}
 		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: askingId}, caller); err != nil || result.Error != nil || self.clientActive(t, asking) {
 			t.Errorf("the inviter refuses it: %+v, %v", result, err)
 		}
-		joins := 0
-		server.Db(self.ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(self.ctx, `SELECT COUNT(*) FROM network_invite_join WHERE network_id = $1`, self.teamNetworkId).Scan(&joins))
-		})
-		if joins != 0 {
-			t.Errorf("%d joins stay", joins)
+		if count := joins(); count != 0 {
+			t.Errorf("%d joins stay", count)
 		}
 	})
 }
@@ -203,10 +211,15 @@ func TestAnAdmittedDeviceIsNeverRefused(t *testing.T) {
 		expect("no state", owner, waitingId, "", 503, waiting)
 		self.stateErr = nil
 
-		// a network that keeps its log itself: the caller's own check stands, and the server's rows say who may
+		// a network that keeps its log itself: the caller's own check stands, and the server's rows say who may, the
+		// device's own member and an admin
 		self.stateErr = errors.New("the log is asked")
 		sidecarWaitingLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return true, false, nil }
 		expect("a Billing admin, by a local log", self.callers[model.NetworkMemberRoleBillingAdmin], waitingId, SidecarWaitingRefuseCodeForbidden, 0, waiting)
+		own, ownId := self.device(t, member, "Member tablet")
+		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: ownId}, memberComputer); err != nil || result.Error != nil || self.clientActive(t, own) {
+			t.Errorf("their own, by a local log: %+v, %v", result, err)
+		}
 		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: waitingId}, owner); err != nil || result.Error != nil || self.clientActive(t, waiting) || self.clientActive(t, child) {
 			t.Errorf("a local log: %+v, %v", result, err)
 		}

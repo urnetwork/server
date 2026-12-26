@@ -4,17 +4,21 @@ package model
 // its network's list, where a person said on a device of theirs that they don't know it.
 //
 //	who      whoever the device is asked about: its own member, on another device of theirs; an Owner, Admin or IT admin
-//	         of the team, who may let it in; and the member who invited its person, whose device alone may let it in
-//	         (D-UI-83). The caller is an active, untagged, top-level client bound to an active sidecar of the network,
-//	         as a signed removal's is (network_client_remove_signed.go), and its member's role is the server's row
+//	         of the team, who may let it in; and, where the server asked the network's log, the member who invited its
+//	         person, whose device alone may let it in (D-UI-83). The caller is an active, untagged, top-level client
+//	         bound to an active sidecar of the network, as a signed removal's is (network_client_remove_signed.go), and
+//	         its member's role is the server's row
 //	effect   the active clients the waiting sidecar is bound to are deactivated with their descendants, as
 //	         POST /network/remove-client does, and with them goes the join its person's invite had it send. An admin
 //	         event names the two devices
 //	kept     the sidecar's identity stays active and no statement is signed: the device can sign in again, bind the
 //	         client it gets then and wait once more
 //
-// Whether the network let the device in is the log's to say, which the controller asks before this runs. A device that
-// is let in between that answer and this transaction loses its client and has to sign in again, and is in then.
+// Whether the network let the device in is the log's to say, which the controller asks before this runs, and logAsked
+// says that it answered. A device that is let in between that answer and this transaction loses its client and has to
+// sign in again, and is in then. Where the network keeps its log itself nobody answers: the server can't tell a device
+// that waits from one that is in, and an invite's join outlives the device's admission there. So an inviter has no right
+// by it, and a device is refused by whoever may take it out with a signed removal alone.
 
 import (
 	"context"
@@ -107,8 +111,9 @@ func sidecarInvitedByInTx(ctx context.Context, tx server.PgTx, networkId server.
 	return invited
 }
 
-// Takes sidecarId off networkId's list for the device callerClientId is bound to (the file header).
-func RefuseWaitingSidecar(ctx context.Context, networkId server.Id, callerClientId server.Id, sidecarId server.Id) SidecarWaitingRefusal {
+// Takes sidecarId off networkId's list for the device callerClientId is bound to (the file header). logAsked is whether
+// the network's log answered that it names neither sidecarId nor one that goes with it.
+func RefuseWaitingSidecar(ctx context.Context, networkId server.Id, callerClientId server.Id, sidecarId server.Id, logAsked bool) SidecarWaitingRefusal {
 	var caller *removeClientSignedCaller
 	server.Db(ctx, func(conn server.PgConn) {
 		caller = readRemoveClientSignedCaller(ctx, conn, networkId, callerClientId, false)
@@ -142,7 +147,8 @@ func RefuseWaitingSidecar(ctx context.Context, networkId server.Id, callerClient
 			return
 		}
 		ownMember := memberId != nil && *memberId == caller.memberId
-		if !ownMember && !slices.Contains(removeClientSignedAdminRoles, role) && !sidecarInvitedByInTx(ctx, tx, networkId, sidecarId, caller.memberId) {
+		if !ownMember && !slices.Contains(removeClientSignedAdminRoles, role) &&
+			(!logAsked || !sidecarInvitedByInTx(ctx, tx, networkId, sidecarId, caller.memberId)) {
 			refusal = SidecarWaitingRefusalForbidden
 			return
 		}
