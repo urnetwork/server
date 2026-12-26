@@ -750,6 +750,7 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			websocket.ServeHTTP(w, r)
 			return
 		}
+		aloneComputeAsked.saw(r, compute != "" && host == compute)
 		if compute != "" && host == compute {
 			computeIngress.ServeHTTP(w, r)
 			return

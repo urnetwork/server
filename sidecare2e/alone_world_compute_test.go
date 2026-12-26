@@ -453,12 +453,3 @@ func (self *aloneCompute) control(of func(path string, do func(ctx context.Conte
 		return "", self.credit(ctx, networkId, nanoUsd)
 	})
 }
-
-// The block's origin on the server's own ingress, with answers that stream and connections that change their protocol.
-func aloneComputeIngress(transport http.RoundTripper) http.Handler {
-	return &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
-		r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "https", r.In.Host, r.In.Host
-	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-		http.Error(w, "local platform error", http.StatusBadGateway)
-	}}
-}
