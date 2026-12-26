@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -418,7 +419,6 @@ func removeNetworkMembershipsOfUserInTx(ctx context.Context, tx server.PgTx, use
 	})
 	for _, member := range members {
 		now := server.NowUtc()
-		copyHeldMemberKeysInTx(ctx, tx, member, now)
 		event := &AdminEvent{
 			NetworkId:  member.NetworkId,
 			ActorKind:  AdminEventActorUser,
@@ -457,9 +457,14 @@ type NetworkMemberResult struct {
 	Role     NetworkMemberRole `json:"role"`
 	// by name: read, policy, devices, people, keys, billing; for display, since
 	// an app decides by the signed state
-	Rights         []string   `json:"rights"`
-	Pending        bool       `json:"pending,omitempty"`
-	WaitingForSeat bool       `json:"waiting_for_seat,omitempty"`
+	Rights         []string `json:"rights"`
+	Pending        bool     `json:"pending,omitempty"`
+	WaitingForSeat bool     `json:"waiting_for_seat,omitempty"`
+	// their access was ended and the team can bring them back
+	// (network_member_suspend_model.go), pending then too, and whether it is the
+	// identity provider's end of the membership, which waits
+	Suspended      bool       `json:"suspended,omitempty"`
+	RemovalWaits   bool       `json:"removal_waits,omitempty"`
 	ReauthDeadline *time.Time `json:"reauth_deadline,omitempty"`
 }
 
@@ -467,6 +472,11 @@ type GetNetworkMembersResult struct {
 	Members []*NetworkMemberResult `json:"members"`
 	// members follow the last one: read again after it
 	More bool `json:"more,omitempty"`
+	// on the first page: one_left where one more Owner or Admin who goes before
+	// the ends that are owed are signed leaves too few to change the team's
+	// admins, short where too few are left already; absent for a team that can
+	// lose one, and while its log doesn't read
+	AdminsStanding NetworkAdminsStanding `json:"admins_standing,omitempty"`
 }
 
 // The refusal of a member route to a caller that may not use it.
@@ -567,6 +577,14 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 	result := &GetNetworkMembersResult{
 		Members: []*NetworkMemberResult{},
 	}
+	var signatures *NetworkAdminSignatures
+	if args.After == nil {
+		// what the list says beside the members, so an unread log leaves it out
+		var err error
+		if signatures, err = GetNetworkAdminSignatures(ctx, byJwt.NetworkId); err != nil {
+			glog.Warningf("[team]%s the admins' signatures: %v\n", byJwt.NetworkId, err)
+		}
+	}
 	refused := false
 	read := func(query server.PgCanQuery) {
 		caller := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
@@ -574,6 +592,8 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 			refused = true
 			return
 		}
+		suspensions := networkMemberSuspensionsWithQuery(ctx, query, byJwt.NetworkId)
+		result.AdminsStanding = networkAdminsStandingWithQuery(ctx, query, byJwt.NetworkId, signatures)
 		rows, err := query.Query(
 			ctx,
 			`
@@ -602,6 +622,8 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 					Rights:         member.Access().RightNames(),
 					Pending:        member.Pending,
 					WaitingForSeat: member.WaitingForSeat,
+					Suspended:      suspensions[member.MemberId].Any(),
+					RemovalWaits:   suspensions[member.MemberId].RemovalWaits,
 					ReauthDeadline: member.ReauthDeadline,
 				})
 			}

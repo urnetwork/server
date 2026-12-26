@@ -78,6 +78,23 @@ func RemoveNetworkMember(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.RemoveNetworkMember, w, r)
 }
 
+// POST /network/member-leave: the caller's own membership ends at once, as a
+// removal ends it (owner decision 1431).
+func LeaveNetworkTeam(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.LeaveNetworkTeam, w, r)
+}
+
+// POST /network/member-suspend: ends a member's access at once and keeps the
+// membership, as a removal that has to wait offers (owner decision 1446).
+func SuspendNetworkMember(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.SuspendNetworkMember, w, r)
+}
+
+// POST /network/member-restore: gives a suspended member's access back.
+func RestoreNetworkMember(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.RestoreNetworkMember, w, r)
+}
+
 // POST /network/scim-token {remove?}: the team's new SCIM bearer, answered once
 // and kept only as its SHA-256, or with remove SCIM turned off; the Owner's
 // (QD-828).

@@ -53,9 +53,15 @@ package model
 //	rev/     §7.10's chain on the member itself owes rev/<network>/member/
 //	         <member_id> (TEAM-M1-07), which voids its service tokens at evs and
 //	         gkm within their 15 minutes
+//	hold     what a legal hold on the network keeps of the keys, their issuance
+//	         and never a secret, is copied before they are deleted, whoever ends
+//	         the membership (account_removal_hold.go)
 //	network  a person the removal leaves with no network to sign in to, the
 //	         first Owner of a network converted into this team, is given a new,
 //	         empty personal network (network_member_leave_model.go; QD-1722)
+//	admins   once an Owner or Admin is gone, a task tells the others where one
+//	         more who goes before the end is signed would leave too few to
+//	         change the team's admins (network_member_own_leave_model.go)
 //	event    the removal's own admin event, member.remove or scim.deactivate,
 //	         recorded last
 //
@@ -229,6 +235,8 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 			denied.DeactivatedClientCount = count
 		}
 	}
+	// before the keys go
+	copyHeldMemberKeysInTx(ctx, tx, member, denial.Time)
 	denied.RevokedAuthKeys = endNetworkMemberAuthKeysInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Event, denial.Time)
 	denied.DeletedApiKeys = endNetworkMemberApiKeysInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Event, denial.Time)
 	denied.EndedApplicationCount = endNetworkMemberApplicationsInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Time)
@@ -247,6 +255,9 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 		denial.NetworkId,
 	))
 	keepNetworkOfLeftUserInTx(ctx, tx, member.UserId, denial.Time)
+	if member.Role.SignsForAdmins() {
+		scheduleNoticeNetworkAdminsStandingInTx(ctx, tx, denial.NetworkId)
+	}
 	AddAdminEventInTx(ctx, tx, denial.Event)
 	return denied, nil
 }

@@ -182,6 +182,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := CodeMigrationVersion(servicesInquiryMigrationId); got != head+offset {
 		t.Fatalf("services inquiry marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarMemberSuspensionMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the member suspension group: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := SidecarMemberSuspensionMigrationVersion(); got != head+offset {
+		t.Fatalf("member suspension marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -191,7 +205,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
-		SidecarMgF1Linked, SidecarTeamChargesLinked, ServicesInquiryLinked,
+		SidecarMgF1Linked, SidecarTeamChargesLinked, ServicesInquiryLinked, SidecarMemberSuspensionLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -240,6 +254,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("services inquiry", servicesInquiryMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("member suspension", sidecarMemberSuspensionMigrations()) {
 		t.Error(finding)
 	}
 }

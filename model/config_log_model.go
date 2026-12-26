@@ -129,6 +129,9 @@ type ConfigLogSettings struct {
 	// tick that passed at state, the tip, sequenced at timeMs; a *QuotaRefusalError is answered as the
 	// QuotaRefusal itself. nil limits nothing.
 	ActivationCap func(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error
+	// Refuses a statement, and a tick's activation, that rests on the signature of one of memberIds whom the team
+	// suspended (network_member_suspend_model.go). nil asks nobody.
+	SuspendedSignatures func(ctx context.Context, networkId server.Id, memberIds []sidecar.Id) error
 	// Told each base at its pin, after this instance lands it and again when a retry finds it in the log: after a
 	// site loss, the base past a network's adopted run sets its resumed marker (§7.9, QD-724;
 	// config_log_reseed_redis.go). Best effort. nil tells nothing.
@@ -720,6 +723,11 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				if err := state.CheckOwnerSigned(signed, timeMs); err != nil {
 					return err
 				}
+				if self.settings.SuspendedSignatures != nil {
+					if err := self.settings.SuspendedSignatures(ctx, server.Id(networkId), state.SignatureMemberIds(signed)); err != nil {
+						return err
+					}
+				}
 			}
 			if self.settings.AdmissionCap != nil {
 				if err := self.settings.AdmissionCap(ctx, server.Id(networkId), state, signed, verdict, timeMs); err != nil {
@@ -732,10 +740,8 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 			return nil
 		},
 		CheckTick: func(ctx context.Context, networkId sidecar.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error {
-			if self.settings.ActivationCap != nil && 0 < len(tick.GetActivatedProposalIds()) {
-				if err := self.settings.ActivationCap(ctx, server.Id(networkId), state, tick, timeMs); err != nil {
-					return err
-				}
+			if err := self.checkActivations(ctx, server.Id(networkId), state, tick, timeMs); err != nil {
+				return err
 			}
 			if fixture.CheckTick != nil {
 				return fixture.CheckTick(ctx, networkId, state, tick, timeMs)

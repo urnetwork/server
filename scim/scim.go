@@ -17,6 +17,12 @@
 //	          ServiceSettings.scim_signer names, signs it (D-TEAM-25); until then members still encrypt to its
 //	          devices, which the console lists. The deactivated user reads active=false while its queued change
 //	          lasts. Of a queued create, active=false or a DELETE withdraws it
+//	waits     the end of an Owner or Admin whose signature a change of the team's admins still needs, of the last
+//	          Owner, and of one whose team's log did not read, waits (model.NetworkAdminsLeft.Waits; owner decision
+//	          1446). Their access ends at once all the same, as a suspension (model/network_member_suspend_model.go),
+//	          and the answer is a deactivation's: active=false, or 204 of a DELETE, and the same again of a repeat.
+//	          The Owners and Admins are told why it waits, and the end goes on by itself once it strands the team no
+//	          longer. active=true before that brings the person back, unless somebody of the team suspended them too
 //	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
 //	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
 //	roles     never sync (§7.6): no attribute here sets one
@@ -136,21 +142,35 @@ type service struct {
 	settings    *ScimSettings
 	now         func() time.Time
 	requireTier func(ctx context.Context, networkId server.Id) error
+	// the signatures a change of the team's admins takes
+	adminSignatures func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error)
 }
 
 var defaultService atomic.Pointer[service]
 
 func init() {
 	defaultService.Store(&service{
-		settings:    DefaultScimSettings(),
-		now:         server.NowUtc,
-		requireTier: model.RequireTeamTier,
+		settings:        DefaultScimSettings(),
+		now:             server.NowUtc,
+		requireTier:     model.RequireTeamTier,
+		adminSignatures: model.GetNetworkAdminSignatures,
 	})
 }
 
 // Replaces the handlers' service for a test, until the returned restore.
 func testingSetService(settings *ScimSettings, now func() time.Time, requireTier func(ctx context.Context, networkId server.Id) error) func() {
-	previous := defaultService.Swap(&service{settings: settings, now: now, requireTier: requireTier})
+	previous := defaultService.Swap(&service{settings: settings, now: now, requireTier: requireTier, adminSignatures: model.GetNetworkAdminSignatures})
+	return func() {
+		defaultService.Store(previous)
+	}
+}
+
+// Replaces what the handlers' service reads of the team's log for a test, until the returned restore.
+func testingSetAdminSignatures(adminSignatures func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error)) func() {
+	previous := defaultService.Load()
+	changed := *previous
+	changed.adminSignatures = adminSignatures
+	defaultService.Store(&changed)
 	return func() {
 		defaultService.Store(previous)
 	}
@@ -448,13 +468,14 @@ func normalizeScimEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// The User of a member.
-func (self *scimRequest) memberUser(member *model.NetworkMember) *scimUser {
+// The User of a member. Active is the IdP's own word: false while the end it made waits, and true of somebody whom the
+// team suspended by itself, so the IdP does not set again what it never changed.
+func (self *scimRequest) memberUser(member *model.NetworkMember, removalWaits bool) *scimUser {
 	user := &scimUser{
 		Schemas:  []string{schemaUser},
 		Id:       member.MemberId.String(),
 		UserName: member.MemberId.String(),
-		Active:   true,
+		Active:   !removalWaits,
 		Meta:     scimMeta{ResourceType: "User", Location: self.location("Users", member.MemberId.String())},
 	}
 	if member.Email != nil {
@@ -503,14 +524,16 @@ func (self *scimRequest) createdUser(change *model.NetworkScimChange) *scimUser 
 
 // What a User id names: a member, a deactivated member's queued revoke, a queued create, or nothing.
 type scimUserTarget struct {
-	member      *model.NetworkMember
-	deactivated *model.NetworkScimChange
-	created     *model.NetworkScimChange
+	member *model.NetworkMember
+	// the end of the member's membership waits
+	removalWaits bool
+	deactivated  *model.NetworkScimChange
+	created      *model.NetworkScimChange
 }
 
 func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id server.Id) *scimUserTarget {
 	if member := model.GetNetworkMemberInTx(ctx, tx, id); member != nil && member.NetworkId == self.networkId {
-		return &scimUserTarget{member: member}
+		return &scimUserTarget{member: member, removalWaits: model.GetNetworkMemberSuspensionsInTx(ctx, tx, self.networkId)[id].RemovalWaits}
 	}
 	if change := model.GetNetworkScimChangeInTx(ctx, tx, self.networkId, id, self.minCreateTime()); change != nil && change.Kind == model.NetworkScimChangeKindUserCreate {
 		return &scimUserTarget{created: change}
@@ -526,7 +549,7 @@ func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id 
 func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	switch {
 	case target.member != nil:
-		return self.memberUser(target.member)
+		return self.memberUser(target.member, target.removalWaits)
 	case target.deactivated != nil:
 		return self.deactivatedUser(target.deactivated)
 	default:
@@ -534,31 +557,55 @@ func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	}
 }
 
-// Denies a member at once and queues its MemberRevoke, in tx (the package header). The denial records the
-// deactivation's admin event, after the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM
-// as their actor.
-func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember) (*model.NetworkScimChange, error) {
+// The code of an end that waits since the team's log did not read, beside the model's NetworkMemberEnd*.
+const scimEndLogUnread = "log_unread"
+
+// Why the end of target's membership waits, "" where it goes on at once, in tx. Somebody who is no Owner or Admin takes
+// no signature from the team.
+func (self *scimRequest) endWaitsInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember, signatures *model.NetworkAdminSignatures, signaturesErr error) string {
+	if !member.Role.SignsForAdmins() {
+		return ""
+	}
+	left := model.NetworkAdminsLeftInTx(ctx, tx, member, signatures)
+	code := left.Waits(member, signatures)
+	if code == "" && left.Role != "" && signaturesErr != nil {
+		code = scimEndLogUnread
+	}
+	if code != model.NetworkMemberEndLastOwner && !server.SidecarMemberSuspensionLinked() {
+		// with no suspension the access ends by the membership's end alone
+		return ""
+	}
+	return code
+}
+
+// Ends a member's access at once, in tx: their membership with its MemberRevoke queued, or, where code says that its end
+// waits, the access alone. Answers the User as deactivated. The denial records the deactivation's admin event, after
+// the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM as their actor.
+func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, target *scimUserTarget, code string) (*scimUser, error) {
 	now := self.service.now().UTC().Truncate(time.Microsecond)
-	memberId := member.MemberId
-	denied, err := model.DenyNetworkMemberInTx(ctx, tx, &model.NetworkMemberDenial{
-		NetworkId: self.networkId,
-		MemberId:  memberId,
-		Time:      now,
-		Event:     self.adminEvent(model.AdminEventActionScimDeactivate, model.AdminEventTargetMember, &memberId),
-	})
-	if err != nil {
-		return nil, err
+	memberId := target.member.MemberId
+	if code == "" {
+		change, err := model.RemoveProvidedNetworkMemberInTx(ctx, tx, self.networkId, memberId,
+			self.adminEvent(model.AdminEventActionScimDeactivate, model.AdminEventTargetMember, &memberId), now)
+		if err != nil {
+			return nil, err
+		}
+		return self.deactivatedUser(change), nil
 	}
-	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, &memberId, model.NetworkScimChangeKindMemberRevoke, &model.NetworkScimMemberRevokeDetail{
-		Email:  denied.Member.Email,
-		Role:   denied.Member.Role,
-		Rights: denied.Member.Access().RightNames(),
-	}, now)
-	if err != nil {
-		return nil, err
+	if !target.removalWaits {
+		member, err := model.SuspendNetworkMemberInTx(ctx, tx, &model.NetworkMemberSuspend{
+			NetworkId:    self.networkId,
+			MemberId:     memberId,
+			Time:         now,
+			RemovalWaits: true,
+			Event:        self.adminEvent(model.AdminEventActionMemberSuspend, model.AdminEventTargetMember, &memberId),
+		})
+		if err != nil {
+			return nil, err
+		}
+		model.OweNetworkMemberSuspensionNoticeInTx(ctx, tx, self.networkId, member.Access(), true, code, now)
 	}
-	model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, self.networkId, denied.Member.Access(), now)
-	return change, nil
+	return self.memberUser(target.member, true), nil
 }
 
 // Withdraws a queued create, in tx.
@@ -661,13 +708,14 @@ func (self *scimRequest) listUsers(w http.ResponseWriter) {
 		users, totalResults = []*scimUser{}, 0
 		deactivated := model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindMemberRevoke)
 		created := model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindUserCreate)
+		suspensions := model.GetNetworkMemberSuspensionsInTx(ctx, tx, self.networkId)
 		if filter != nil {
 			matches := []*scimUser{}
 			candidates := []*scimUser{}
 			switch filter.attribute {
 			case "username", "emails":
 				for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, normalizeScimEmail(filter.value)) {
-					candidates = append(candidates, self.memberUser(member))
+					candidates = append(candidates, self.memberUser(member, suspensions[member.MemberId].RemovalWaits))
 				}
 			case "id":
 				if id, err := server.ParseId(filter.value); err == nil {
@@ -701,7 +749,7 @@ func (self *scimRequest) listUsers(w http.ResponseWriter) {
 		offset := startIndex - 1
 		if offset < memberCount {
 			for _, member := range model.GetNetworkMembersPageInTx(ctx, tx, self.networkId, offset, count) {
-				users = append(users, self.memberUser(member))
+				users = append(users, self.memberUser(member, suspensions[member.MemberId].RemovalWaits))
 			}
 		}
 		rest := []*scimUser{}
@@ -906,6 +954,14 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 	found := true
 	ended := false
 	lastOwner := false
+	// before the transaction, since the log is read over connections of its own
+	var signatures *model.NetworkAdminSignatures
+	signaturesErr := errors.New("the team's log was not read")
+	if active != nil && !*active {
+		if member := model.GetNetworkMember(ctx, id); member != nil && member.NetworkId == self.networkId && member.Role.SignsForAdmins() {
+			signatures, signaturesErr = self.service.adminSignatures(ctx, self.networkId)
+		}
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		user, found, ended, lastOwner = nil, true, false, false
 		target := self.userTargetInTx(ctx, tx, id)
@@ -914,21 +970,32 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 			return
 		}
 		switch {
+		case active != nil && *active && target.removalWaits:
+			restored, err := model.RestoreNetworkMemberInTx(ctx, tx, self.networkId, id, true,
+				self.adminEvent(model.AdminEventActionMemberRestore, model.AdminEventTargetMember, &id))
+			server.Raise(err)
+			if restored {
+				model.OweNetworkMemberSuspensionNoticeInTx(ctx, tx, self.networkId, target.member.Access(), false, "", self.service.now())
+			}
+			target.removalWaits = false
+			user = self.targetUser(target)
 		case active == nil || *active && target.deactivated == nil:
 			user = self.targetUser(target)
 		case *active:
 			ended = true
-		case target.member != nil && target.member.Role == model.NetworkMemberRoleOwner && !target.member.Pending &&
-			model.CountNetworkOwnersInTx(ctx, tx, self.networkId) <= 1:
-			lastOwner = true
 		case target.member != nil:
-			change, err := self.deactivateInTx(ctx, tx, target.member)
+			code := self.endWaitsInTx(ctx, tx, target.member, signatures, signaturesErr)
+			if code != "" && !server.SidecarMemberSuspensionLinked() {
+				lastOwner = true
+				return
+			}
+			var err error
+			user, err = self.deactivateInTx(ctx, tx, target, code)
 			if errors.Is(err, model.ErrNetworkMemberNotFound) {
 				found = false
 				return
 			}
 			server.Raise(err)
-			user = self.deactivatedUser(change)
 		case target.created != nil:
 			self.withdrawInTx(ctx, tx, target.created)
 			user = self.createdUser(target.created)
@@ -943,6 +1010,7 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 	case ended:
 		writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The membership ended: the person joins again by invite.")
 	case lastOwner:
+		// a binary that doesn't link the suspension's migration group
 		writeScimError(w, http.StatusConflict, "", "This person is the team's last Owner. Make another member an Owner first.")
 	case self.r.Method == http.MethodDelete:
 		writeScim(w, http.StatusNoContent, nil)
