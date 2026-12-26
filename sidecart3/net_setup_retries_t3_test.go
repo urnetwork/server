@@ -6,7 +6,7 @@
 // through them and its stores answer, and its twin with none is not, failing on its first admin read as every T3 Net
 // did on a reset before. Small steps of a T3 Net's clock, summing to AdminInfoRereadAfter, reread nothing and leave
 // every write answered on admin info still fresh, while the step past it and a jump past CheckStaleAfter each reread
-// once. Like net_test.go these fail rather than skip without the stack.
+// once; with Settings.ClockFollowsRealTime none does. Like net_test.go these fail rather than skip without the stack.
 
 package sidecart3
 
@@ -134,5 +134,34 @@ func TestT3SmallStepsRereadOncePerThresholdAndAJumpRereads(t *testing.T) {
 		expectRereads(1, "a step past AdminInfoRereadAfter")
 		stepAndWrite(settings.FileClusters.CheckStaleAfter+time.Second, "a jump past CheckStaleAfter")
 		expectRereads(2, "a jump past CheckStaleAfter")
+	})
+}
+
+// A T3 Net whose clock follows real time leaves admin info to the clusters' own check: past the first request's, no
+// request rereads it, each step past AdminInfoRereadAfter though it is. The steps stay short of CheckStaleAfter
+// together, so what the first request read serves every write whether or not the clusters' own check has run.
+func TestT3NoRequestRereadsAdminInfoWhileTheClockFollowsRealTime(t *testing.T) {
+	testEnv().Run(t, func(tb testing.TB) {
+		settings := DefaultSettings()
+		settings.ClockFollowsRealTime = true
+		driven := newDrivenCatchUps("")
+		net, cluster := newDrivenT3Net(t, settings, driven)
+		defer net.Close()
+		rereads := driven.workCount("admin info reread")
+		step := settings.AdminInfoRereadAfter + time.Second
+		if settings.FileClusters.CheckStaleAfter <= 2*step {
+			t.Fatalf("two steps of %s reach CheckStaleAfter, %s", step, settings.FileClusters.CheckStaleAfter)
+		}
+		for range 2 {
+			if err := Advance(net.Context(), net, step); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cluster.PutIfNoneMatch(net.Context(), runKey("reread/"), []byte("a write"), nil); err != nil {
+				t.Fatalf("a write after a step past AdminInfoRereadAfter read %v", err)
+			}
+		}
+		if got := driven.workCount("admin info reread") - rereads; got != 0 {
+			t.Errorf("requests reread admin info %d times", got)
+		}
 	})
 }

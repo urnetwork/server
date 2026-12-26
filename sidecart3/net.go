@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -114,6 +115,12 @@ type Settings struct {
 	// below FileClusters.CheckStaleAfter, or a request after a move just short of it would find admin info stale: a Net
 	// whose threshold reaches CheckStaleAfter is not built. Non-positive: every move rereads.
 	AdminInfoRereadAfter time.Duration
+	// The Net's clock follows real time in small steps and is never moved by a jump, as under a load that arrives in
+	// real time (fault.EvsWorldSettings.ClockFollowInterval). The file clusters' own check, each CheckInterval of that
+	// clock, then keeps admin info fresh beside the requests, as a server's does, so past the first no request rereads
+	// it: one that did would wait for every host's answer about twice a minute, which a server's requests never do.
+	// false: AdminInfoRereadAfter says when.
+	ClockFollowsRealTime bool
 
 	// What this package's tests see of each Net's catch-ups with its clock: the admin info reread (faults.go) and
 	// the store clock's aging (clock.go). nil: nothing.
@@ -239,6 +246,10 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 		buckets.remove()
 		return nil, nil, err
 	}
+	adminInfoRereadAfter := settings.AdminInfoRereadAfter
+	if settings.ClockFollowsRealTime {
+		adminInfoRereadAfter = math.MaxInt64
+	}
 	clocks := &netClocks{store: settings.Store}
 	var blobs sidecar.BlobStore = clusters
 	if settings.StoreClock != nil {
@@ -253,7 +264,7 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 	fakes := net.Fakes()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
 		Postgres:      true,
-		Blobs:         newFaultBlobs(blobs, clusters.Check, net, layoutFaults, settings.AdminInfoRereadAfter, settings.catchUpHooks),
+		Blobs:         newFaultBlobs(blobs, clusters.Check, net, layoutFaults, adminInfoRereadAfter, settings.catchUpHooks),
 		Push:          fakes.Push,
 		Quota:         fakes.Quota,
 		ServiceClient: fakes.ServiceClient,

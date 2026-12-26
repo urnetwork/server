@@ -38,7 +38,8 @@ func hearCaseApp(t testing.TB, app *sdk.Sidecar) {
 			if event.SidecarId != nil {
 				peerId = event.SidecarId.String()
 			}
-			surprises.Alarm(name, event.Kind, caseAlarmWords(event.Reason+" "+event.HeadAlarm+event.RecordAlarm, repoId, peerId, [2][]byte{event.FirstEvidence, event.SecondEvidence}))
+			surprises.Alarm(name, event.Kind, caseAlarmWords(caseAlarmSaid(event.Reason, event.HeadAlarm, event.RecordAlarm,
+				event.SearchAlarm, event.EvsAlarm, event.BridgeAlarm, event.DnsAlarm, event.CtAlarm, event.MailReceiverAlarm), repoId, peerId, [2][]byte{event.FirstEvidence, event.SecondEvidence}))
 		}
 	}))
 	// read once the listener is there, so whatever changes after this read is raised to it
