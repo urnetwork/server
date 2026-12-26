@@ -814,6 +814,11 @@ func drawUniqueExitCandidates(
 	now time.Time,
 	want int,
 ) ([]*uniqueExitCandidate, error) {
+	// A place kept by an id whose row was merged away since is drawn as the row
+	// it was merged into, by the table: the search follows its process's
+	// location directory, which can be older than the merge or not loaded yet,
+	// and a strict draw by the merged id then finds nothing.
+	specs = getKeptLocationSpecs(ctx, specs)
 	excluded := map[server.Id]bool{}
 	excludeList := []server.Id{}
 	exclude := func(clientId server.Id) {

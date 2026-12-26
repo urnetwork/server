@@ -15,7 +15,8 @@ import (
 // of hosted proxies, unique exits and agent keys, all as text that a merge does
 // not rewrite. So an id is followed where it is asked for: a provider search
 // follows the location directory's (findProviders2WithKeptLocations), and a
-// read of a location row the table's own (GetLocations). An id that was never a
+// read of a location row (GetLocations) and a draw of unique exits
+// (drawUniqueExitCandidates) the table's own. An id that was never a
 // location's is in neither and is answered as before.
 //
 // The rows merged before the table was added are not in it: their ids are only
