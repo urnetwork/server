@@ -17,10 +17,14 @@ package model
 //	           (D-TEAM-23); an email alone, verified or not, links nothing, so a
 //	           password account registered with a team's email before its domain
 //	           was verified is never handed to the IdP
+//	address    an identity links only with an address of a domain the team
+//	           holds verified, so a public IdP's other people begin nothing
 //	JIT        a linked user's first sign-in to the team makes it a pending
 //	           member (§7.6): unsigned IdP data adds no reader, so it reaches
-//	           nothing until an admin's device admits it and invites the
-//	           IdP-verified email
+//	           nothing until an admin invites the IdP-verified email, which
+//	           counts as the person's own for that team's invite alone
+//	           (network_invite_model.go), the person accepts, and an admin's
+//	           device admits theirs
 //	reauth     each IdP sign-in moves the member's reauth_deadline 7 days on,
 //	           which bounds access after the IdP disables the user where no
 //	           SCIM runs
@@ -531,6 +535,29 @@ type NetworkOidcIdentity struct {
 // user's own sign-in to link it to (D-TEAM-23).
 var ErrNetworkSsoLinkRequired = errors.New("Sign in with your URnetwork account first, then sign in with your team's IdP to link them.")
 
+// Refused: the identity belongs to nobody yet, and the IdP gives it no address in
+// a domain the team holds verified.
+var ErrNetworkSsoOtherAddress = errors.New("This isn't an account of your team. Use the one your team gave you.")
+
+// Whether the IdP's address for an identity is in a domain that the team holds
+// verified. An IdP may hold other people than the team's, a public one above
+// all, so an identity of another address begins nothing here.
+func networkSsoTeamAddressInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string) (teamAddress bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1
+				FROM network_domain
+				WHERE network_id = $1 AND domain = $2 AND verify_time IS NOT NULL
+			)
+		`,
+		networkId,
+		NetworkSsoDomainOfEmail(email),
+	).Scan(&teamAddress))
+	return
+}
+
 // One IdP sign-in's result.
 type NetworkSsoLogin struct {
 	NetworkId server.Id
@@ -546,7 +573,10 @@ type NetworkSsoLogin struct {
 // linkingUserId when it has none and the flow carried that user's own sign-in;
 // that user's membership of the IdP's network, made pending at its first
 // sign-in; and its reauth_deadline moved a window on. ErrNetworkSsoLinkRequired
-// for an unlinked identity with no linking user, whatever email it asserts.
+// for an unlinked identity with no linking user, whatever email it asserts, and
+// ErrNetworkSsoOtherAddress for one whose address is not the team's, before
+// anybody is asked to link it. A linked identity is its sub alone, so a new
+// address changes nothing for it.
 func ResolveNetworkSsoLoginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -559,6 +589,9 @@ func ResolveNetworkSsoLoginInTx(
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
 	if !linked {
+		if !networkSsoTeamAddressInTx(ctx, tx, idp.NetworkId, identity.Email) {
+			return nil, ErrNetworkSsoOtherAddress
+		}
 		if linkingUserId == nil {
 			return nil, ErrNetworkSsoLinkRequired
 		}

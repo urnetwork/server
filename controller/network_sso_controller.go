@@ -143,6 +143,8 @@ const (
 	NetworkSsoErrorOwnSignIn = "own_sign_in"
 	// the identity belongs to another account
 	NetworkSsoErrorOtherAccount = "other_account"
+	// the identity's address is in none of the team's domains
+	NetworkSsoErrorOtherAddress = "other_address"
 	// the person has no access to the team
 	NetworkSsoErrorNoAccess = "no_access"
 )
@@ -490,10 +492,23 @@ func (self *httpNetworkOidcClient) AuthorizationUrl(ctx context.Context, idp *mo
 
 // The claims of an IdP's ID token api reads.
 type networkOidcIdTokenClaims struct {
-	Nonce         string `json:"nonce"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
+	Nonce         string                 `json:"nonce"`
+	Email         string                 `json:"email"`
+	EmailVerified networkOidcClaimedBool `json:"email_verified"`
 	gojwt.RegisteredClaims
+}
+
+// A claim that is true, false or absent. Some IdPs write it as a string; any
+// other value is false.
+type networkOidcClaimedBool struct {
+	claimed bool
+	value   bool
+}
+
+func (self *networkOidcClaimedBool) UnmarshalJSON(b []byte) error {
+	text := strings.Trim(string(b), `"`)
+	self.claimed, self.value = text != "null", text == "true"
+	return nil
 }
 
 func (self *httpNetworkOidcClient) Exchange(ctx context.Context, idp *model.NetworkIdp, flow *model.NetworkSsoFlow, code string) (*model.NetworkOidcIdentity, error) {
@@ -572,5 +587,10 @@ func VerifyNetworkOidcIdToken(idToken string, keySet *jose.JSONWebKeySet, idp *m
 	if claims.Subject == "" || model.DefaultNetworkIdpSettings().SubMaxLength < len(claims.Subject) {
 		return nil, errors.New("the ID token names no sub")
 	}
-	return &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified}, nil
+	identity := &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified.value}
+	if claims.EmailVerified.claimed && !claims.EmailVerified.value {
+		// an address the IdP itself says is not proven is none
+		identity.Email = ""
+	}
+	return identity, nil
 }

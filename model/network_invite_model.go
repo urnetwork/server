@@ -20,7 +20,9 @@ package model
 //	accept   POST /network/member-invite-accept {invite_bearer}, the invitee's
 //	         network credential, never a client's or an API key: one of the
 //	         person's verified emails is the invite's, the invite is unexpired,
-//	         and the person holds no membership of the team. The membership
+//	         and the person holds no membership of the team, or only the one
+//	         that a sign-in through its IdP left waiting for an admin, whose
+//	         address that IdP verified counts for this team. The membership
 //	         starts as member: roles are signed in the config repo and mirrored
 //	         from it, never set from a request (TEAM-M6-03), so the invite's
 //	         role is answered for the device that admits the person's first
@@ -554,7 +556,7 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 				answer = refusal(networkInviteInvalidMessage)
 				return
 			}
-		} else if !standing || !networkInviteEmailOfUserInTx(ctx, tx, byJwt.UserId, invite.email) {
+		} else if !standing || !networkInviteEmailOfUserInTx(ctx, tx, invite.networkId, byJwt.UserId, invite.email) {
 			answer = refusal(networkInviteOtherEmailMessage)
 			return
 		} else if inviterRefusal != "" {
@@ -675,6 +677,8 @@ func invitedMemberStateInTx(ctx context.Context, tx server.PgTx, networkId serve
 // joined is false for a user who already holds a membership of the team.
 func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId server.Id, invite *networkInviteRow, userId server.Id, now time.Time) (memberId server.Id, waiting bool, joined bool) {
 	email := invite.email
+	// a person who waited already had the notice of their seat then
+	waited := false
 	member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 		NetworkId: invite.networkId,
 		UserId:    userId,
@@ -682,9 +686,16 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 		Role:      NetworkMemberRoleMember,
 	}, invite.role, now)
 	if errors.Is(err, ErrNetworkMemberExists) {
-		return server.Id{}, false, false
+		// a person who came by the team's IdP and waits for an admin: the
+		// invite is that admin's word
+		waited = true
+		member, waiting = joinPendingNetworkMemberInTx(ctx, tx, invite, userId)
+		if member == nil {
+			return server.Id{}, false, false
+		}
+	} else {
+		server.Raise(err)
 	}
-	server.Raise(err)
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -699,11 +710,49 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 	))
 	endJoinedUserNetworkInvitesInTx(ctx, tx, invite.networkId, userId, email)
 	AddAdminEventInTx(ctx, tx, networkInviteAcceptEvent(ctx, invite.networkId, userId, AdminEventActionMemberAdd, AdminEventTargetMember, member.MemberId))
-	if waiting {
+	if waiting && !waited {
 		addTeamSeatWaitNoticeInTx(ctx, tx, invite.networkId, member.MemberId, email, now)
 	}
 	return member.MemberId, waiting, true
 }
+
+// Makes the membership that a sign-in through the team's IdP left waiting for an
+// admin (§7.6) the one the invite gives: it waits for nobody but its seat, which
+// it holds, or waits for, since that sign-in, unless the invite's role takes
+// none. Nil for any other membership of the user's.
+func joinPendingNetworkMemberInTx(ctx context.Context, tx server.PgTx, invite *networkInviteRow, userId server.Id) (member *NetworkMember, waiting bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE network_member
+			SET
+				email = $3,
+				invited_role = $4,
+				pending = $5 AND seat_wait_time IS NOT NULL,
+				seat_wait_time = CASE WHEN $5 THEN seat_wait_time ELSE NULL END,
+				seat_wait_pending = false
+			WHERE network_id = $1 AND user_id = $2 AND `+networkMemberAwaitsAdminSql+`
+			RETURNING member_id, pending
+		`,
+		invite.networkId,
+		userId,
+		invite.email,
+		string(invite.role),
+		NetworkMemberRoleTakesSeat(invite.role),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			member = &NetworkMember{NetworkId: invite.networkId, UserId: userId}
+			server.Raise(result.Scan(&member.MemberId, &waiting))
+		}
+	})
+	return
+}
+
+// The memberships a sign-in through the team's IdP made, that no admin has let
+// in: an invited one is pending too while it waits for a paid seat, and only the
+// first kind is pending beside that wait.
+const networkMemberAwaitsAdminSql = `network_member.pending AND (network_member.seat_wait_time IS NULL OR network_member.seat_wait_pending)`
 
 // An event of the team the user joins, which is not the network their
 // credential names.
@@ -736,9 +785,11 @@ func RemoveExpiredNetworkInvites(ctx context.Context, now time.Time) (removedCou
 	return
 }
 
-// Whether one of the user's verified sign-in emails is email, already
-// normalized: a verified email password sign-in or an IdP identity's email.
-func networkInviteEmailOfUserInTx(ctx context.Context, tx server.PgTx, userId server.Id, email string) bool {
+// Whether one of the user's verified emails is email, already normalized: a
+// verified email password sign-in, an SSO sign-in's email, or, for this team
+// alone, the address its own IdP verified for them when they came by it and an
+// admin has not let them in yet.
+func networkInviteEmailOfUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email string) bool {
 	found := false
 	server.Raise(tx.QueryRow(
 		ctx,
@@ -751,11 +802,16 @@ func networkInviteEmailOfUserInTx(ctx context.Context, tx server.PgTx, userId se
 				SELECT 1
 				FROM network_user_auth_sso
 				WHERE user_id = $1 AND lower(user_auth) = $3
+				UNION ALL
+				SELECT 1
+				FROM network_member
+				WHERE network_id = $4 AND user_id = $1 AND lower(email) = $3 AND `+networkMemberAwaitsAdminSql+`
 			)
 		`,
 		userId,
 		string(UserAuthTypeEmail),
 		email,
+		networkId,
 	).Scan(&found))
 	return found
 }

@@ -438,3 +438,79 @@ func TestMemberInviteAdminTokenWorksOnce(t *testing.T) {
 		}
 	})
 }
+
+// A person who came by the team's IdP waits for an admin, who lets them in with an invite to the address the IdP
+// verified: that address counts as theirs for this team's invite, though their own account has another, and the
+// membership that waited is the one they get. It counts for no other team, and for nobody else.
+func TestAPersonWhoWaitsForAnAdminAcceptsTheirInvite(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self, other := newInviteFixture(t), newInviteFixture(t)
+		testWriteTeamDomain(self.ctx, self.teamNetworkId, "company.example")
+		idp := &NetworkIdp{IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+		join := func(name string) (userId server.Id, person *session.ClientSession, memberId server.Id) {
+			t.Helper()
+			_, userId, _, person = testTeamPersonalNetwork(t, self.ctx, name)
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				login, err := ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &NetworkOidcIdentity{Sub: name, Email: name + "@Company.example", EmailVerified: true},
+					&userId, self.now, DefaultNetworkIdpSettings())
+				server.Raise(err)
+				memberId = login.MemberId
+			})
+			if ResolveNetworkSignIn(self.ctx, userId, self.teamNetworkId, self.now) != nil {
+				t.Fatal("a person who waits for an admin signed in")
+			}
+			return
+		}
+		accept := func(invited *CreateNetworkMemberInviteResult, person *session.ClientSession) *AcceptNetworkMemberInviteResult {
+			t.Helper()
+			result, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: invited.InviteBearer}, person)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		userId, person, memberId := join("employee")
+
+		_, _, _, stranger := testTeamPersonalNetwork(t, self.ctx, "stranger")
+		invited := self.invite(t, "employee@company.example", NetworkMemberRoleAdmin)
+		if refused := accept(invited, stranger); refused.Error == nil || refused.Error.Message != networkInviteOtherEmailMessage {
+			t.Fatalf("somebody else accepted: %+v", refused)
+		}
+		if refused := accept(other.invite(t, "employee@company.example", NetworkMemberRoleMember), person); refused.Error == nil || refused.Error.Message != networkInviteOtherEmailMessage {
+			t.Fatalf("the IdP's address counted for another team: %+v", refused)
+		}
+		accepted := accept(invited, person)
+		if accepted.Error != nil || *accepted.MemberId != memberId || accepted.InvitedRole != NetworkMemberRoleAdmin || accepted.WaitingForSeat {
+			t.Fatalf("the invited person: %+v", accepted)
+		}
+		member := GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, userId)
+		if member == nil || member.MemberId != memberId || member.Pending || member.Role != NetworkMemberRoleMember {
+			t.Fatalf("the membership that waited: %+v", member)
+		}
+		if signIn := ResolveNetworkSignIn(self.ctx, userId, self.teamNetworkId, self.now); signIn == nil || *signIn.MemberId != memberId {
+			t.Fatal("the invited person can't sign in to the team")
+		}
+		// they are in: the IdP's address is no longer a way to accept
+		if refused := accept(self.invite(t, "employee@company.example", NetworkMemberRoleMember), person); refused.Error == nil {
+			t.Fatalf("a member accepted once more: %+v", refused)
+		}
+
+		// where every seat is taken they still wait for theirs, and for nobody
+		testPutTeamSeats(self.ctx, self.teamNetworkId, 2, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour))
+		secondUserId, second, _ := join("second")
+		if waits := accept(self.invite(t, "second@company.example", NetworkMemberRoleMember), second); waits.Error != nil || !waits.WaitingForSeat {
+			t.Fatalf("the person with no seat: %+v", waits)
+		}
+		if ResolveNetworkSignIn(self.ctx, secondUserId, self.teamNetworkId, self.now) != nil {
+			t.Fatal("a person with no seat signed in")
+		}
+		connect.AssertEqual(t, testMessageCount(self.ctx, self.teamNetworkId, TeamSeatWaitTemplateName), 1)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE member_id = $1`, memberId))
+			AdmitWaitingTeamMembersInTx(self.ctx, tx, self.teamNetworkId, self.now)
+		})
+		if ResolveNetworkSignIn(self.ctx, secondUserId, self.teamNetworkId, self.now) == nil {
+			t.Fatal("the person still waits, though a seat is free and an admin let them in")
+		}
+	})
+}

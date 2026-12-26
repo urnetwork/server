@@ -159,6 +159,12 @@ func newTestSsoTeam(t testing.TB) *testSsoTeam {
 	model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), server.NewId())
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, teamId))
+		// the domain of the provider's people
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO network_domain (network_id, domain, challenge, verify_time, check_time) VALUES ($1, 'team.example', 'synthetic-challenge', $2, $2)`,
+			teamId, server.NowUtc(),
+		))
 	})
 	t.Cleanup(model.Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{9}, 32)))
 	t.Cleanup(model.Testing_SetNetworkIdpRequireTeamTier(func(ctx context.Context, networkId server.Id) error { return nil }))

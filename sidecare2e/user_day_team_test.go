@@ -280,7 +280,7 @@ func joinUserDayTeamIdp(ctx context.Context, t testing.TB, world *computeLedgerS
 	}
 	idp := newUserTeamIdp(t, world.World)
 	idp.connectProvider(ctx, t, team)
-	if err := idp.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: dee.Name, Subject: "acme-dee", Email: dee.Email}); err != nil {
+	if err := idp.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: dee.Name, Subject: "acme-dee", Email: "dee@" + userTeamIdpStaffDomain}); err != nil {
 		t.Fatal(err)
 	}
 	first := idp.signIn(t, ctx, dee.Name, "")

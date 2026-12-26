@@ -6,6 +6,8 @@ package controller
 // challenge, so a code read from the browser, a forwarded link or a second
 // browser signs nobody in.
 //
+//	address    an identity that belongs to nobody yet needs an address of one
+//	           of the team's verified domains, or it is refused other_address
 //	unlinked   an identity the server has not seen links to nobody by itself:
 //	           the answer is link_required, with a new code for the same
 //	           sign-in, which ends when the first one would have
@@ -151,6 +153,8 @@ func NetworkSsoSignIn(args *NetworkSsoSignInArgs, clientSession *session.ClientS
 	case errors.Is(loginErr, model.ErrNetworkSsoLinkRequired):
 		// the account is gone since the caller signed in
 		return refuseNetworkSsoSignIn(NetworkSsoErrorOwnSignIn, "Sign in to your own URnetwork account first."), nil
+	case errors.Is(loginErr, model.ErrNetworkSsoOtherAddress):
+		return refuseNetworkSsoSignIn(NetworkSsoErrorOtherAddress, loginErr.Error()), nil
 	case errors.Is(loginErr, model.ErrIdpIdentityLinkedElsewhere):
 		return refuseNetworkSsoSignIn(NetworkSsoErrorOtherAccount, loginErr.Error()), nil
 	case loginErr != nil:

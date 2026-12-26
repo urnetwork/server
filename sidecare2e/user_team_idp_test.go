@@ -158,11 +158,11 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 			t.Fatal(err)
 		}
 		for _, user := range []*computetest.FakeOauthUserArgs{
-			{Name: "dee", Subject: "synthetic-dee-subject", Email: dee.Email},
-			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: dee.Email},
-			{Name: "riley", Subject: "synthetic-riley-subject", Email: riley.Email},
+			{Name: "dee", Subject: "synthetic-dee-subject", Email: "dee@" + userTeamIdpStaffDomain},
+			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: "dee@" + userTeamIdpStaffDomain},
+			{Name: "riley", Subject: "synthetic-riley-subject", Email: "riley@" + userTeamIdpStaffDomain},
 			{Name: "riley-renamed", Subject: "synthetic-riley-subject", Email: "riley-renamed@" + userTeamIdpStaffDomain},
-			{Name: "ed", Subject: "synthetic-ed-subject", Email: ed.Email},
+			{Name: "ed", Subject: "synthetic-ed-subject", Email: "ed@" + userTeamIdpStaffDomain},
 		} {
 			if err := oidc.issuer.AddUser(user); err != nil {
 				t.Fatal(err)
