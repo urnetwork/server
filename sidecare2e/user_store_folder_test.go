@@ -106,8 +106,19 @@ func runUserStore2FolderAt(t *testing.T, run *userVariantRun, lan netip.Addr) {
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		if lan.IsValid() {
+			// The phone begins a session with the laptop once it has settled, about now. What it sent for that can reach the
+			// daemon that stops, which answers no more: the phone gives such an attempt its minute, while the daemon that
+			// comes back opens a session of its own with it.
+			if err := closing.Surprises().Expect("the phone was opening a session with the laptop as its daemon stopped to listen on the LAN too",
+				sidecartest.CaseSurpriseError, `\[tls\]`+world.Phone.app.Core().Identity().ClientId.String()+` client c=false `+
+					world.Laptop.Binding.ClientId.String()+caseHandshakeUnanswered, 0, 1); err != nil {
+				t.Fatal(err)
+			}
+			stopTime := time.Now()
 			world.Laptop.Stop()
 			world.Laptop.listenOn(ctx, t, "127.0.0.1", lan.String())
+			t.Logf("the laptop, client %s, stopped its daemon at %s and has it back since %s", world.Laptop.Binding.ClientId,
+				stopTime.Format("15:04:05.000000"), time.Now().Format("15:04:05.000000"))
 			world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		}
 		journey := &userStore2Folder{closing: closing, disk: disk, lan: lan, userStore1Journey: &userStore1Journey{world: world, run: run, git: git,
