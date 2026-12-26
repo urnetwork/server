@@ -242,7 +242,7 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 type configLogHeldCluster struct {
 	sidecar.BlobCluster
 	stateLock sync.Mutex
-	hold      func()
+	hold      func(ctx context.Context)
 }
 
 // See sidecar.BlobCluster. hold runs once, before the first object under proj/ is written.
@@ -254,7 +254,7 @@ func (self *configLogHeldCluster) PutIfNoneMatch(ctx context.Context, key string
 	}
 	self.stateLock.Unlock()
 	if hold != nil && strings.HasPrefix(key, "proj/") {
-		hold()
+		hold(ctx)
 	}
 	return self.BlobCluster.PutIfNoneMatch(ctx, key, body, options)
 }
@@ -331,7 +331,10 @@ func TestConfigLogReleaseLeavesNoEntryBehindItsStop(t *testing.T) {
 		appendSettings := *test.settings
 		appending := model.NewConfigLogSequencer(held, &appendSettings, nil)
 		admitted, recorded, landed := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		held.hold = func() {
+		// the store takes the create within AppendPutTimeout or not at all, which is what makes the settle wait enough
+		var putDeadline time.Time
+		held.hold = func(ctx context.Context) {
+			putDeadline = sidecar.BlobRequestDeadline(ctx, time.Now(), time.Hour)
 			close(admitted)
 			<-recorded
 		}
@@ -356,7 +359,15 @@ func TestConfigLogReleaseLeavesNoEntryBehindItsStop(t *testing.T) {
 			}
 			return nil
 		}
+		releaseTime := time.Now()
 		_, err := release(test.adopted)
+		// the stop's id holds its time in whole milliseconds
+		if settled := time.Since(releaseTime) + time.Millisecond; settled < test.settings.ReleaseSettleTimeout {
+			t.Fatalf("the release answered %s after the stop, before an entry on its way must have landed", settled)
+		}
+		if time.Now().Add(appendSettings.AppendPutTimeout).Before(putDeadline) {
+			t.Fatalf("the entry's create may land until %s", putDeadline)
+		}
 		refused := &model.ConfigLogError{}
 		if landedErr != nil || !errors.As(err, &refused) || refused.Status != http.StatusConflict || !proto.Equal(refused.Tip, landedPin) {
 			t.Fatalf("the release under a landing entry %v (%v) answered %v", landedPin, landedErr, err)

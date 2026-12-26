@@ -443,6 +443,32 @@ func TestNetworkAclInviteRefusals(t *testing.T) {
 	})
 }
 
+// An invite and a claim that find x's standing still being read wait for it rather than refuse (NET-4).
+func TestNetworkAclInviteAndClaimWaitForTheStanding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		x := newBridgeShareTestSide(t, ctx)
+		y := newBridgeShareTestSide(t, ctx)
+		unknownCount := 0
+		defer Testing_SetNetworkBridgeShareOutboundCheck(func(context.Context, server.Id) (bool, error) {
+			if 0 < unknownCount {
+				unknownCount -= 1
+				return false, ErrAbuseStandingUnknown
+			}
+			return true, nil
+		})()
+		_, codeHash := aclShareTestCode(t)
+		unknownCount = 2
+		if _, err := CreateNetworkAclInvite(ctx, x.networkId, codeHash, 1, 0, bridgeShareTestSeal(t, []byte("targets of the invite")), 1, server.NowUtc()); err != nil || unknownCount != 0 {
+			t.Fatalf("an invite ahead of its standing, %d asks unanswered: %v", unknownCount, err)
+		}
+		unknownCount = 2
+		if share, err := ClaimNetworkAclInvite(ctx, y.networkId, codeHash, server.NowUtc()); err != nil || share.NetworkId != x.networkId || unknownCount != 0 {
+			t.Fatalf("a claim ahead of the standing, %d asks unanswered: %+v, %v", unknownCount, share, err)
+		}
+	})
+}
+
 // The invites a network filed go with it.
 func TestNetworkAclInviteGoesWithItsNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
