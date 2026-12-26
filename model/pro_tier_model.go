@@ -189,21 +189,36 @@ func NetworkTierOfInTx(ctx context.Context, tx server.PgTx, networkId server.Id)
 	return networkTierOfWithQuery(ctx, tx, networkId)
 }
 
-// NetworkTierOfInTx for any connection or transaction the caller holds.
+// NetworkTierOfInTx for any connection or transaction the caller holds. A miss reads the tier alone, never a Team's
+// seats: nobody gets them from here, and smtpedge's role, whose abuse gate asks for the tier, may not read them.
 func networkTierOfWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) NetworkTier {
-	return networkTierEntitlementOfWithQuery(ctx, query, networkId).tier
+	if entitlement, ok := networkTierEntitlementCached(ctx, networkId); ok {
+		return entitlement.tier
+	}
+	if !server.SidecarMg6Linked() {
+		return networkTierOfProEntitlement(loadProNetworkWithConn(ctx, query, networkId)).tier
+	}
+	_, entitlement := loadNetworkTierOnlyAtWithConn(ctx, query, networkId, server.NowUtc())
+	return entitlement.tier
 }
 
 func networkTierEntitlementOfWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) networkTierEntitlement {
-	if entitlement, ok := networkTierLocal.get(networkId); ok {
-		return entitlement
-	}
-	if entitlement, ok := getNetworkTierCached(ctx, networkId); ok {
-		networkTierLocal.set(networkId, entitlement)
+	if entitlement, ok := networkTierEntitlementCached(ctx, networkId); ok {
 		return entitlement
 	}
 	_, entitlement := loadNetworkTierWithConn(ctx, query, networkId)
 	return entitlement
+}
+
+// The entitlement as either cache holds it, ok false on a miss in both.
+func networkTierEntitlementCached(ctx context.Context, networkId server.Id) (entitlement networkTierEntitlement, ok bool) {
+	if entitlement, ok = networkTierLocal.get(networkId); ok {
+		return entitlement, true
+	}
+	if entitlement, ok = getNetworkTierCached(ctx, networkId); ok {
+		networkTierLocal.set(networkId, entitlement)
+	}
+	return entitlement, ok
 }
 
 // Reads the current billing tier without consulting or updating either cache or network verification. Pass a
@@ -299,6 +314,15 @@ func loadNetworkTierWithConn(ctx context.Context, query server.PgCanQuery, netwo
 // loadNetworkTierWithConn at now, where MG6 is linked: for an answer that is all of one time, as a
 // Team's seats are.
 func loadNetworkTierAtWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (entitlement proEntitlement, tierEntitlement networkTierEntitlement) {
+	entitlement, tierEntitlement = loadNetworkTierOnlyAtWithConn(ctx, query, networkId, now)
+	if tierEntitlement.tier == NetworkTierTeam {
+		tierEntitlement.seatCount = paidTeamSeatCountWithQuery(ctx, query, networkId, now)
+	}
+	return
+}
+
+// loadNetworkTierAtWithConn without a Team's seats, whose count it leaves zero.
+func loadNetworkTierOnlyAtWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (entitlement proEntitlement, tierEntitlement networkTierEntitlement) {
 	now = now.UTC()
 	team := false
 	result, err := query.Query(
@@ -339,7 +363,6 @@ func loadNetworkTierAtWithConn(ctx context.Context, query server.PgCanQuery, net
 	tierEntitlement = networkTierOfProEntitlement(entitlement)
 	if team {
 		tierEntitlement.tier = NetworkTierTeam
-		tierEntitlement.seatCount = paidTeamSeatCountWithQuery(ctx, query, networkId, now)
 	}
 	return
 }

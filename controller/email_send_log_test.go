@@ -285,13 +285,15 @@ func TestAuthPasswordResetSendFailureLogsNoAddress(t *testing.T) {
 
 // A data purchase's balance code email that fails answers the webhook with an
 // error naming the code and the kind, which the router logs, and the Stripe
-// checkout's line names the purchase event where it named the purchase email.
+// checkout's line names the product and the amounts, neither the purchase
+// email nor the purchase event (owner 2026-12-08: "logs should not include
+// unhashed ids").
 func TestBalanceCodeSendFailureLogsNoAddress(t *testing.T) {
 	capture, facts := emailSendLogOutput(t, "balance-code")
 	if facts["balance_code_id"] == "" {
 		t.Fatalf("the subprocess reported no balance code: %v", facts)
 	}
-	requireEmailSendLogText(t, capture, "[sub]create balance code: cs_test_synthetic_email_send_log {")
+	requireEmailSendLogText(t, capture, "[sub]create balance code: prod_synthetic_email_send_log x1 (1000 usd)")
 	requireEmailSendLogText(t, capture, "[h]request impl error (*controller.StripeWebhookArgs)")
 	requireEmailSendLogText(t, capture, fmt.Sprintf("balance code %s email send failed", facts["balance_code_id"]))
 	requireEmailSendLogOmits(t, capture, "@"+emailSendLogDomain)
@@ -425,6 +427,7 @@ func TestEmailSendLogChild(t *testing.T) {
 			lineItems := []*StripeLineItem{{
 				Id:          "li_synthetic_email_send_log",
 				AmountTotal: 1000,
+				Currency:    "usd",
 				Quantity:    1,
 				Price:       &StripeLineItemProduct{Product: "prod_synthetic_email_send_log"},
 			}}
