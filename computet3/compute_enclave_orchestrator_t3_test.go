@@ -357,7 +357,7 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 			t3.t.Fatalf("observe: %v", err)
 		}
 		observed, err := fixture.store.Read(t3.ctx, ref)
-		if err != nil || observed.LastSeenTime.Before(running.LastSeenTime) || fixture.orchestrator.Unreachable(observed) {
+		if err != nil || !observed.LastSeenTime.After(running.LastSeenTime) || fixture.orchestrator.Unreachable(observed) {
 			t3.t.Fatalf("observed: %+v, %v", observed, err)
 		}
 

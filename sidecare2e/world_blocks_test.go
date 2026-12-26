@@ -186,6 +186,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.Purger = evsservice.DefaultPurgerSettings()
 		settings.Purger.DrainTimeout = drain
 	}
+	if clock := self.settings.EvsQuotaClock; clock != nil {
+		settings.QuotaGate = evsservice.DefaultQuotaGateSettings()
+		settings.QuotaGate.Clock = clock
+	}
 	clusters := self.clusters()
 	if wrap := self.settings.EvsStore; wrap != nil {
 		clusters.BlobStore = wrap(clusters.BlobStore)

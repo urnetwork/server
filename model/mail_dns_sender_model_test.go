@@ -192,7 +192,11 @@ func TestMailDnsMailHostRows(t *testing.T) {
 			}
 		}
 		var serving sync.WaitGroup
-		reader.dial = func(_ context.Context, _, address string) (net.Conn, error) {
+		reader.dial = func(ctx context.Context, _, address string) (net.Conn, error) {
+			// as any dialer: a policy host that took all of the check's time leaves none for the mail host
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			client, server := sidecartest.NewMxPipe(
 				&net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 40000}, &net.TCPAddr{IP: net.IPv4(198, 51, 100, 25), Port: 25})
 			var timed *mailDnsTimedConn

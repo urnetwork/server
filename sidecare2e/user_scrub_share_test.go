@@ -407,8 +407,8 @@ func (self *userRedactPhone) back(ctx context.Context, t testing.TB) {
 	self.record = userBot5ApprovalReplica(ctx, t, self.app, self.desk.laptop.device, self.desk.vaultId)
 }
 
-// SCRUB-4's rewrite. Dana kept a deploy token, and since then it was sealed as written in nine runs, one of them her
-// enclave's: in what they read, in a thread, in a call she denied and in a prompt her memory keeps. She redacts it with
+// SCRUB-4's rewrite. Dana kept a deploy token, which was sealed as written in ten runs, the one that asked her about it
+// first and one of them her enclave's: in what they read, in a thread, in a call she denied and in a prompt her memory keeps. She redacts it with
 // her phone away. Each place reads as its marker on the laptop and the enclave meanwhile, the list says that it waits for
 // the phone, and once the phone is back and confirms, no device holds a form of the token. An old desktop that never
 // confirmed is waited for until she removes it.
@@ -439,7 +439,8 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 		forms := newUserRedactForms(t, token)
 		desk.private(token)
 		line := func(index int) string { return fmt.Sprintf("12:00:%02d deploy used %s for the push\n", index, token) }
-		userRedactReads(ctx, t, laptop, "deploy-0", model, "push.log", line(0)).finish(t)
+		met := userRedactReads(ctx, t, laptop, "deploy-0", model, "push.log", line(0))
+		met.finish(t)
 		asked := userRedactAsked(t, app)
 		marker := userScrubListMarker(asked)
 		userRedactDecides(t, app, asked.Id, sidecar.RedactionAnswerKeep)
@@ -450,8 +451,8 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 		awaitUserRedactList(ctx, t, buildApp, "what Dana kept, on the enclave", kept)
 		awaitUserRedactList(ctx, t, phone.app, "what Dana kept, on the phone", kept)
 
-		// six runs that read it, and the enclave's own
-		runs, files := []sidecar.Id{}, []string{}
+		// six runs more that read it, and the enclave's own
+		runs, files := []sidecar.Id{met.redactRunId()}, []string{line(0)}
 		for index := 1; index <= 6; index++ {
 			agent := userRedactReads(ctx, t, laptop, fmt.Sprintf("deploy-%d", index), model, "push.log", line(index))
 			agent.finish(t)
@@ -505,7 +506,7 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 		recorded := forms.recorded(ctx, t, phone.record, desk.vaultId)
 		for _, runId := range runs {
 			if recorded[runId.String()] == 0 {
-				t.Errorf("run %s, which met a kept token, is not sealed as written", runId)
+				t.Errorf("run %s, which met the token, is not sealed as written", runId)
 			}
 		}
 		if recorded[""] == 0 || len(recorded) != len(runs)+1 {
