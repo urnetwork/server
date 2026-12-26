@@ -1215,6 +1215,12 @@ type perfvarPackFailureCounts struct {
 	providerRecoverableFailureCount         uint64
 	providerDatagramFailureCount            uint64
 	providerRecoverableDatagramFailureCount uint64
+	// Retained returns refused on their way into a send sequence; all refused
+	// retained returns; and those of all that only repeated an acknowledgement
+	// on a closed connection.
+	providerEndedReturnRefusalCount uint64
+	providerRefusedRetainedCount    uint64
+	providerRefusedRepeatedAckCount uint64
 }
 
 // A boundary retains Client identity so lifetime receive and send-recovery
@@ -2141,6 +2147,12 @@ func snapshotPerfvarPackFailures(path *fullTunPath) perfvarPackFailureCounts {
 			path.providerPackSends.workloadDatagramFailures.Load()
 		counts.providerRecoverableDatagramFailureCount =
 			path.providerPackSends.workloadRecoverableDatagramFailures.Load()
+		counts.providerEndedReturnRefusalCount =
+			path.providerPackSends.workloadEndedReturnRefusals.Load()
+	}
+	if path.providerReturns != nil {
+		counts.providerRefusedRetainedCount = path.providerReturns.refusedRetainedCount.Load()
+		counts.providerRefusedRepeatedAckCount = path.providerReturns.refusedRepeatedAckCount.Load()
 	}
 	return counts
 }
