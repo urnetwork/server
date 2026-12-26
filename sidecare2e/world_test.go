@@ -251,6 +251,9 @@ type WorldSettings struct {
 	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout), for a
 	// case that reads nothing of what they leave. 0: production's, over a minute.
 	EvsPurgeDrainTimeout time.Duration
+	// What evs's block counts by how long it has taken a network's writes (evsservice.QuotaGateSettings.Clock), for a case
+	// that moves its devices' clock alone past a session claim's term. nil: production's.
+	EvsQuotaClock sidecar.Clock
 	// How far ahead of its own clock evs's block takes a device's statements (evsservice.EvsSettings.PushTimeBound and
 	// SealTimeBound), for a case that moves its devices' clock alone and has them write on. 0: production's.
 	EvsTimeBound time.Duration

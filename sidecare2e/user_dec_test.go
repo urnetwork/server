@@ -3,7 +3,8 @@
 // DEC-6 (QD-1759, QD-2094): Dana's desktop holds a conversation and her phone reads who holds it, cannot take it while
 // the hold lasts, and can once it has lapsed. Both are enrolled devices with the app's or the daemon's own Harness on a
 // real local EVS store. Each Harness has a clock of the case's, by which its leases alone run, and the two clocks do
-// not agree. No clock of a service or of a signed write moves.
+// not agree. No clock of a service or of a signed write moves, but that of evs's count of how long it has taken the
+// network's writes, which goes on with the phone's: a taker compares its own wait with that.
 package sidecare2e
 
 import (
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +34,20 @@ const (
 	dec6ClockDistance = 9 * time.Minute
 	dec6Conversation  = "a conversation"
 )
+
+// The system's clock, moved ahead as the case moves the phone's. Its timers run on real time.
+type userDec6StoreClock struct {
+	sidecar.RealClock
+	ahead atomic.Int64
+}
+
+func (self *userDec6StoreClock) Now() time.Time {
+	return self.RealClock.Now().Add(time.Duration(self.ahead.Load()))
+}
+
+func (self *userDec6StoreClock) advance(by time.Duration) {
+	self.ahead.Add(int64(by))
+}
 
 // Puts a device's Harness on clock. It renews what it holds renewAfter into each term.
 func userDec6Harness(clock sidecar.Clock, renewAfter time.Duration) func(core *sidecar.SidecarSettings) {
@@ -125,7 +141,12 @@ func TestE2eUserDec6(t *testing.T) {
 		desktopClock, phoneClock := sidecartest.NewFakeClock(start), sidecartest.NewFakeClock(start.Add(dec6ClockDistance))
 		desktopModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4FirstPrompt, bot4FirstAnswer))
 		sidecar.UseInferReleaseManifestForTest(t, desktopModel.Manifest())
-		world, space := newUserSdkWorld(t, closing.join)
+		storeClock := &userDec6StoreClock{}
+		phoneAdvance := func(by time.Duration) {
+			storeClock.advance(by)
+			phoneClock.Advance(by)
+		}
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.EvsQuotaClock = storeClock })
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
@@ -206,7 +227,7 @@ func TestE2eUserDec6(t *testing.T) {
 		}
 		landed()
 		desktopClock.Advance(2 * time.Second)
-		phoneClock.Advance(term + time.Second)
+		phoneAdvance(term + time.Second)
 		train.requireHeld(ctx, t, "past the first deadline")
 		renewed := userDecStoredClaim(t, ctx, world, phoneCore, core.Identity(), vaultId, runId)
 		if renewed <= claimed {
@@ -217,9 +238,9 @@ func TestE2eUserDec6(t *testing.T) {
 		}
 
 		// 3. The desktop falls asleep: its clock stops, and no renewal comes. The phone waits a full term of its own.
-		phoneClock.Advance(term - time.Second)
+		phoneAdvance(term - time.Second)
 		train.requireHeld(ctx, t, "a second before the lapse")
-		phoneClock.Advance(2 * time.Second)
+		phoneAdvance(2 * time.Second)
 		if holders := train.holders(t); len(holders) != 0 {
 			t.Fatalf("a lapsed hold still names %q", holders)
 		}
