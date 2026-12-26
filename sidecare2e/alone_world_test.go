@@ -7,7 +7,9 @@ package sidecare2e
 // The apps are processes of their own and reach it as they reach the real one.
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
-// sign-up's code, a payment that has arrived, and days that pass. It approves nothing and lets no device in.
+// sign-up's code, a payment that has arrived, and days that pass; and, with the internet's names in its container, for what
+// a scripted model says (alone_world_compute_test.go) and what a person does at a git host (alone_world_git_test.go). It
+// approves nothing and lets no device in.
 
 import (
 	"context"
@@ -41,17 +43,35 @@ func TestAloneWorld(t *testing.T) {
 	if directory == "" {
 		t.Skip("set " + aloneWorldEnv + ": the sdk's journeys run beside this one")
 	}
+	// before anything reads the platform's authorities
+	internet := (*aloneServices)(nil)
+	if os.Getenv(aloneWorldInternetEnv) != "" {
+		internet = newAloneServices(t, directory)
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
+		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != ""}
+		if internet != nil {
+			settings.world = aloneComputeSettings
+		}
 		// with the real check of mail proofs where its program was built
-		world, client, listener := newUserTerminalWorld(t, &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != ""})
+		world, client, listener := newUserTerminalWorld(t, settings)
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
 			t.Fatal(err)
 		}
+		parts := []aloneControlled{}
+		if internet != nil {
+			parts = append(parts, newAloneCompute(t, ctx, world, internet), newAloneGit(t))
+		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
+		trustPath := ""
+		if internet != nil {
+			internet.trust(t, caPath)
+			trustPath = internet.trustPath
+		}
 
 		mailbox := &aloneMailbox{codes: map[string]chan string{}}
 		previous := controller.GetAWSMessageSender()
@@ -59,14 +79,14 @@ func TestAloneWorld(t *testing.T) {
 		t.Cleanup(func() { controller.SetMessageSender(previous) })
 
 		stopped := make(chan struct{})
-		control := httptest.NewServer(aloneControl(mailbox, sync.OnceFunc(func() { close(stopped) })))
+		control := httptest.NewServer(aloneControl(mailbox, sync.OnceFunc(func() { close(stopped) }), parts...))
 		t.Cleanup(control.Close)
 		api, err := url.Parse(client.ApiUrl)
 		if err != nil {
 			t.Fatal(err)
 		}
 		encoded, err := json.Marshal(map[string]string{"host_name": strings.TrimPrefix(api.Hostname(), "api."), "api_url": client.ApiUrl,
-			"platform_url": client.PlatformUrl, "ca_file": caPath, "control_url": control.URL})
+			"platform_url": client.PlatformUrl, "ca_file": caPath, "control_url": control.URL, "trust_file": trustPath})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +133,12 @@ func (self *aloneMailbox) SendAccountMessageTemplate(address string, template co
 	}
 }
 
-func aloneControl(mailbox *aloneMailbox, stop func()) http.Handler {
+// A part of the world with addresses of its own.
+type aloneControlled interface {
+	control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error)))
+}
+
+func aloneControl(mailbox *aloneMailbox, stop func(), parts ...aloneControlled) http.Handler {
 	mux := http.NewServeMux()
 	of := func(path string, do func(ctx context.Context, value func(name string) string) (string, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +181,9 @@ func aloneControl(mailbox *aloneMailbox, stop func()) http.Handler {
 		}
 		return "", worldAgeNetwork(ctx, networkId, time.Duration(days)*24*time.Hour)
 	})
+	for _, part := range parts {
+		part.control(of)
+	}
 	of("/stop", func(context.Context, func(name string) string) (string, error) {
 		stop()
 		return "", nil

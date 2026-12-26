@@ -57,6 +57,8 @@ type userTerminalSettings struct {
 	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
 	// added.
 	internet bool
+	// Changes the world before it starts; nil changes nothing.
+	world func(*WorldSettings)
 }
 
 // One person's computer with nothing but `ur`.
@@ -211,6 +213,9 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 			}
 			return verifier
 		}
+	}
+	if terminalSettings.world != nil {
+		terminalSettings.world(settings)
 	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
