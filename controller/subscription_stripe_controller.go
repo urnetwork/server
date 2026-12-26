@@ -1186,6 +1186,7 @@ func stripeLinesGiveBack(lines []*StripeLineItem) *model.ProPeriodGivenBack {
 		if line != nil && line.Proration && line.Amount < 0 && line.Period != nil {
 			return &model.ProPeriodGivenBack{
 				Market:      model.SubscriptionMarketStripe,
+				StartTime:   time.Unix(line.Period.Start, 0).UTC(),
 				PaidEndTime: time.Unix(line.Period.End, 0).UTC(),
 			}
 		}
@@ -1481,6 +1482,10 @@ func stripeCreditInvoicePaidInTx(
 	startsPaidPlan := 0 < netRevenue && credit.startsPlan(invoice.BillingReason)
 	paidLate := 0 < netRevenue && model.StripeInvoicePaymentFailedInTx(tx, ctx, invoiceId)
 	if startsPaidPlan || paidLate {
+		if credit.givenBack != nil {
+			// what the period before added for those days goes with them
+			model.GiveUpStoreOverlapInTx(tx, ctx, networkId, credit.givenBack, server.NowUtc())
+		}
 		startTime = model.PaidProCoverEndBesideInTx(tx, ctx, networkId, credit.givenBack, credit.startTime)
 	}
 	wait := startTime.Sub(credit.startTime)
@@ -1520,9 +1525,15 @@ func stripeCreditInvoicePaidInTx(
 		tx,
 		transferBalance,
 	)
+	now := server.NowUtc()
+	if !startsPaidPlan && 0 < netRevenue {
+		// a renewal starts where the period before it ended, also when days given
+		// back or a gift year start there: the days it covers of them are added
+		// after them (model/store_overlap_model.go)
+		model.GiveBackStoreOverlapInTx(tx, ctx, networkId, model.SubscriptionMarketStripe, startTime, paidEndTime, now)
+	}
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
-	now := server.NowUtc()
 	taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
 	if 0 < wait {
 		planInvoiceId := ""
@@ -2071,6 +2082,12 @@ func stripeRestoreWonDisputeInConn(
 				attemptReason = "window_not_found"
 			}
 		}
+		if credit != nil && !now.Before(credit.paidEndTime) {
+			// the dispute took back the days given back for the period too, and those
+			// are after it: they come again though no window does, whatever became of
+			// the subscription since
+			model.GiveBackStoreOverlapAgainInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, now)
+		}
 
 		eventDetails := map[string]any{"restored": restored != nil}
 		for key, value := range details {
@@ -2347,6 +2364,9 @@ func stripeHandleRefundInConn(
 					[]string{invoiceId},
 					now,
 				)
+				// a period that is over has nothing left to end, but the days
+				// given back for it can still wait
+				model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketStripe, invoiceId, now)
 				details["ended"] = 0 < len(endedNetworkIds)
 			} else {
 				// the invoice never credited here -- nothing was granted,

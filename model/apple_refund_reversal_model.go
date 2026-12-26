@@ -60,37 +60,74 @@ func AppleRefundEndedEntitlementInTx(tx server.PgTx, ctx context.Context, transa
 // AppleRefundStandsInTx reports whether a refund of the App Store transaction is on
 // record that no later reversal took back: the REFUND notification, whether or not it
 // found a window to end, or the reconcile's end of a transaction the store reported
-// revoked. Dry runs count for nothing.
-func AppleRefundStandsInTx(tx server.PgTx, ctx context.Context, transactionId string) (stands bool) {
+// revoked. since is a time before the first refund the transaction can have. Dry runs
+// count for nothing.
+func AppleRefundStandsInTx(tx server.PgTx, ctx context.Context, transactionId string, since time.Time) bool {
+	refundTime, reversalTime := appleRefundTimesInTx(tx, ctx, transactionId, since)
+	return refundTime.After(reversalTime)
+}
+
+// AppleRefundTakenBackInTx reports whether Apple took back the refund whose
+// notification it signed at signedTime. Apple repeats a notification for days, so a
+// refund's can come after its reversal's.
+func AppleRefundTakenBackInTx(tx server.PgTx, ctx context.Context, transactionId string, signedTime time.Time, since time.Time) bool {
+	_, reversalTime := appleRefundTimesInTx(tx, ctx, transactionId, since)
+	return signedTime.Before(reversalTime)
+}
+
+// The times of the last refund and of the last reversal on record of the App Store
+// transaction, zero without one. A notification's is the time Apple signed it, not
+// the time it was processed; the reconcile, which reads the store as it is, and an
+// event that names no signed date have the event's.
+func appleRefundTimesInTx(tx server.PgTx, ctx context.Context, transactionId string, since time.Time) (refundTime time.Time, reversalTime time.Time) {
 	result, err := tx.Query(
 		ctx,
 		`
-		SELECT action, details FROM payment_reconciliation_event
+		SELECT action, details, event_time FROM payment_reconciliation_event
 		WHERE store = $1
 		  AND action = ANY($2::varchar[])
 		  AND evidence = $3
 		  AND NOT dry_run
-		ORDER BY event_time
+		  AND $4 <= event_time
 		`,
 		SubscriptionMarketApple,
 		[]string{PaymentReconcileActionRevoked, PaymentReconcileActionEnded, PaymentReconcileActionRefundReversed},
 		transactionId,
+		since.UTC(),
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			var action string
 			var details *string
-			server.Raise(result.Scan(&action, &details))
+			var eventTime time.Time
+			server.Raise(result.Scan(&action, &details, &eventTime))
+			if details != nil {
+				eventTime = appleRefundEventTime(*details, eventTime)
+			}
 			if action == PaymentReconcileActionRefundReversed {
-				stands = false
+				if eventTime.After(reversalTime) {
+					reversalTime = eventTime
+				}
 			} else if details != nil {
-				if refund, _ := appleRefundEvent(action, *details); refund {
-					stands = true
+				if refund, _ := appleRefundEvent(action, *details); refund && eventTime.After(refundTime) {
+					refundTime = eventTime
 				}
 			}
 		}
 	})
 	return
+}
+
+// The signed date a refund's or a reversal's event names in its details, or
+// eventTime without one.
+func appleRefundEventTime(details string, eventTime time.Time) time.Time {
+	var parsed struct {
+		SignedDate time.Time `json:"signed_date"`
+	}
+	if json.Unmarshal([]byte(details), &parsed) != nil || parsed.SignedDate.IsZero() {
+		return eventTime
+	}
+	return parsed.SignedDate
 }
 
 // Whether one payment reconciliation event of an App Store transaction records
@@ -315,7 +352,7 @@ func RestoreRefundedAppleEntitlementInTx(
 	// a make-good the refund slid up to the cut overlaps the window again
 	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
 	// and its overlap, taken back with the refund, is given back again
-	giveBackRestoredStoreOverlapInTx(tx, ctx, networkId, SubscriptionMarketApple, transactionId, server.NowUtc())
+	GiveBackStoreOverlapAgainInTx(tx, ctx, networkId, SubscriptionMarketApple, transactionId, server.NowUtc())
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

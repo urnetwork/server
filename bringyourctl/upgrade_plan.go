@@ -4,6 +4,15 @@
 // (controller.AddRefreshTransferBalanceInTx). Support grants paid years that
 // a payment path could not deliver, and make-good years, with it.
 //
+// Every grant names its kind, and there is no default:
+//   - --given-back: the network paid for these days, or is owed them. They
+//     count as paid for (the renewal's transaction id is
+//     makegood:upgrade-plan:<audit event id>), so a plan bought later starts
+//     after them, a gift year waits behind them, and a card or store plan that
+//     renews over them gives them back again (model/store_overlap_model.go).
+//   - --free-gift: a present. Nobody paid for these days, so they delay
+//     nothing: a plan bought later starts at once and runs beside them.
+//
 // The id must name a live network (model.LiveNetworkRefusal). On 2025-09-14 a
 // paid year was granted to a user's id, which shares its leading digits with
 // its network's: the command wrote a renewal and a balance for any id, and
@@ -20,9 +29,9 @@
 // PostgreSQL refuses any write on its path. It prints the network (id, name,
 // admin sign-in), its open supporter renewals, its paid Pro end, the window a
 // commit writes, and the digest a commit must name. The digest binds the
-// network, the days, the window's start (the paid Pro end, or "the commit's
-// time") and the identity of each open supporter renewal, so a renewal that
-// lands, ends or moves between the dry run and the commit changes it, and a
+// network, the kind, the days, the window's start (the paid Pro end, or "the
+// commit's time") and the identity of each open supporter renewal, so a renewal
+// that lands, ends or moves between the dry run and the commit changes it, and a
 // stale dry run or a repeated commit writes nothing.
 //
 // A commit takes the lock every credit path takes before it writes
@@ -56,6 +65,24 @@ import (
 
 // The audit_network_event type of a commit, recorded on the network.
 const auditEventTypeUpgradePlanGranted model.AuditEventType = "upgrade_plan_granted"
+
+// What the granted days are.
+type upgradePlanKind string
+
+const (
+	// days the network paid for or is owed: they count as paid for
+	upgradePlanKindGivenBack upgradePlanKind = "given-back"
+	// days nobody paid for: they delay nothing
+	upgradePlanKindFreeGift upgradePlanKind = "free-gift"
+)
+
+// What the kind means for a plan bought later, for the printed plan.
+func (self upgradePlanKind) text() string {
+	if self == upgradePlanKindGivenBack {
+		return "days given back: a plan bought later starts after them"
+	}
+	return "free gift: a plan bought later starts at once, beside it"
+}
 
 // The command's tunables.
 type upgradePlanSettings struct {
@@ -102,6 +129,7 @@ type upgradePlanRenewal struct {
 type upgradePlanPlan struct {
 	Time      time.Time
 	NetworkId server.Id
+	Kind      upgradePlanKind
 	Days      int
 	State     string
 	// why the grant is refused; empty unless the state is refused
@@ -139,17 +167,24 @@ func (self *upgradePlanPlan) refuse(format string, args ...any) {
 
 // The audit_network_event details of a commit.
 type upgradePlanAudit struct {
-	Command     string    `json:"command"`
-	Digest      string    `json:"digest"`
-	Days        int       `json:"days"`
-	Stacked     bool      `json:"stacked"`
-	StartTime   time.Time `json:"start_time"`
-	PaidEndTime time.Time `json:"paid_end_time"`
-	EndTime     time.Time `json:"end_time"`
+	Command     string          `json:"command"`
+	Digest      string          `json:"digest"`
+	Kind        upgradePlanKind `json:"kind"`
+	Days        int             `json:"days"`
+	Stacked     bool            `json:"stacked"`
+	StartTime   time.Time       `json:"start_time"`
+	PaidEndTime time.Time       `json:"paid_end_time"`
+	EndTime     time.Time       `json:"end_time"`
 }
 
 func upgradePlanCommand(opts docopt.Opts, stdout io.Writer, stderr io.Writer) int {
 	networkIdValue, _ := opts.String("--network_id")
+	kind := upgradePlanKind("")
+	if givenBack, _ := opts.Bool("--given-back"); givenBack {
+		kind = upgradePlanKindGivenBack
+	} else if freeGift, _ := opts.Bool("--free-gift"); freeGift {
+		kind = upgradePlanKindFreeGift
+	}
 	daysValue, _ := opts.String("--days")
 	commit, _ := opts.Bool("--commit")
 	expect, _ := opts.String("--expect")
@@ -158,7 +193,7 @@ func upgradePlanCommand(opts docopt.Opts, stdout io.Writer, stderr io.Writer) in
 	if !commit {
 		server.RequirePgReadOnly()
 	}
-	return runUpgradePlan(context.Background(), stdout, stderr, defaultUpgradePlanSettings(), networkIdValue, daysValue, commit, expect)
+	return runUpgradePlan(context.Background(), stdout, stderr, defaultUpgradePlanSettings(), networkIdValue, kind, daysValue, commit, expect)
 }
 
 // Prints the plan and returns the exit code: 0 for a dry run that can grant
@@ -171,6 +206,7 @@ func runUpgradePlan(
 	stderr io.Writer,
 	settings *upgradePlanSettings,
 	networkIdValue string,
+	kind upgradePlanKind,
 	daysValue string,
 	commit bool,
 	expect string,
@@ -178,6 +214,10 @@ func runUpgradePlan(
 	networkId, err := server.ParseId(strings.TrimSpace(networkIdValue))
 	if err != nil {
 		fmt.Fprintf(stderr, "upgrade-plan: --network_id %q: %s\n", networkIdValue, err)
+		return 2
+	}
+	if kind != upgradePlanKindGivenBack && kind != upgradePlanKindFreeGift {
+		fmt.Fprintf(stderr, "upgrade-plan: name the days: --given-back (paid for or owed) or --free-gift (a present)\n")
 		return 2
 	}
 	days := settings.DefaultDays
@@ -191,9 +231,9 @@ func runUpgradePlan(
 
 	var plan *upgradePlanPlan
 	if commit {
-		plan, err = commitUpgradePlan(ctx, settings, networkId, days, expect)
+		plan, err = commitUpgradePlan(ctx, settings, networkId, kind, days, expect)
 	} else {
-		plan, err = planUpgradePlan(ctx, settings, networkId, days)
+		plan, err = planUpgradePlan(ctx, settings, networkId, kind, days)
 	}
 	if plan != nil {
 		fmt.Fprint(stdout, upgradePlanText(plan, commit))
@@ -217,10 +257,11 @@ func runUpgradePlan(
 		}
 		// the audit line, also in the process log
 		line := fmt.Sprintf(
-			"audit %s event_id=%s network_id=%s days=%d stacked=%t start_time=%s paid_end_time=%s end_time=%s digest=%s",
+			"audit %s event_id=%s network_id=%s kind=%s days=%d stacked=%t start_time=%s paid_end_time=%s end_time=%s digest=%s",
 			auditEventTypeUpgradePlanGranted,
 			*plan.AuditEventId,
 			plan.NetworkId,
+			plan.Kind,
 			plan.Days,
 			plan.Stacked,
 			plan.StartTime.UTC().Format(time.RFC3339Nano),
@@ -234,8 +275,9 @@ func runUpgradePlan(
 	}
 	fmt.Fprintf(
 		stdout,
-		"to grant exactly this: bringyourctl upgrade-plan --network_id=%s --days=%d --commit --expect=%s\n",
+		"to grant exactly this: bringyourctl upgrade-plan --network_id=%s --%s --days=%d --commit --expect=%s\n",
 		plan.NetworkId,
+		plan.Kind,
 		plan.Days,
 		plan.Digest,
 	)
@@ -247,11 +289,12 @@ func planUpgradePlan(
 	ctx context.Context,
 	settings *upgradePlanSettings,
 	networkId server.Id,
+	kind upgradePlanKind,
 	days int,
 ) (plan *upgradePlanPlan, returnErr error) {
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			plan = readUpgradePlan(ctx, tx, settings, networkId, days, server.NowUtc())
+			plan = readUpgradePlan(ctx, tx, settings, networkId, kind, days, server.NowUtc())
 		}, pgx.ReadOnly)
 	}, func(err error) {
 		returnErr = err
@@ -266,12 +309,13 @@ func commitUpgradePlan(
 	ctx context.Context,
 	settings *upgradePlanSettings,
 	networkId server.Id,
+	kind upgradePlanKind,
 	days int,
 	expect string,
 ) (plan *upgradePlanPlan, returnErr error) {
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			plan, returnErr = commitUpgradePlanInTx(ctx, tx, settings, networkId, days, expect, server.NowUtc())
+			plan, returnErr = commitUpgradePlanInTx(ctx, tx, settings, networkId, kind, days, expect, server.NowUtc())
 		}, server.TxReadCommitted, server.OptNoRetry())
 	}, func(err error) {
 		if plan != nil {
@@ -302,6 +346,7 @@ func commitUpgradePlanInTx(
 	tx server.PgTx,
 	settings *upgradePlanSettings,
 	networkId server.Id,
+	kind upgradePlanKind,
 	days int,
 	expect string,
 	now time.Time,
@@ -313,7 +358,7 @@ func commitUpgradePlanInTx(
 			return nil, err
 		}
 	}
-	plan := readUpgradePlan(ctx, tx, settings, networkId, days, now)
+	plan := readUpgradePlan(ctx, tx, settings, networkId, kind, days, now)
 	if plan.State == upgradePlanStateRefused {
 		return plan, errUpgradePlanRefused
 	}
@@ -321,6 +366,12 @@ func commitUpgradePlanInTx(
 		return plan, errUpgradePlanDigestMismatch
 	}
 
+	eventId := server.NewId()
+	transactionId := ""
+	if kind == upgradePlanKindGivenBack {
+		// what makes the days count as paid for (model/pro_paid_cover_model.go)
+		transactionId = model.MakeGoodTransactionId("upgrade-plan", eventId)
+	}
 	paidEndTime := plan.PaidEndTime
 	server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
 		NetworkId:          networkId,
@@ -329,6 +380,7 @@ func commitUpgradePlanInTx(
 		EndTime:            plan.EndTime,
 		NetRevenue:         0,
 		SubscriptionMarket: model.SubscriptionMarketManual,
+		TransactionId:      transactionId,
 		// the period the Pro cycles are cut from
 		PaidEndTime: &paidEndTime,
 	}))
@@ -341,6 +393,7 @@ func commitUpgradePlanInTx(
 	details, err := json.Marshal(&upgradePlanAudit{
 		Command:     "bringyourctl upgrade-plan",
 		Digest:      plan.Digest,
+		Kind:        plan.Kind,
 		Days:        plan.Days,
 		Stacked:     plan.Stacked,
 		StartTime:   plan.StartTime,
@@ -348,7 +401,6 @@ func commitUpgradePlanInTx(
 		EndTime:     plan.EndTime,
 	})
 	server.Raise(err)
-	eventId := server.NewId()
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -381,12 +433,14 @@ func readUpgradePlan(
 	tx server.PgTx,
 	settings *upgradePlanSettings,
 	networkId server.Id,
+	kind upgradePlanKind,
 	days int,
 	now time.Time,
 ) *upgradePlanPlan {
 	plan := &upgradePlanPlan{
 		Time:      now,
 		NetworkId: networkId,
+		Kind:      kind,
 		Days:      days,
 		State:     upgradePlanStateRefused,
 		Renewals:  []*upgradePlanRenewal{},
@@ -471,8 +525,9 @@ func upgradePlanDigest(plan *upgradePlanPlan, settings *upgradePlanSettings) str
 		start = formatTime(plan.StartTime)
 	}
 	lines := []string{
-		"urnetwork upgrade-plan v1",
+		"urnetwork upgrade-plan v2",
 		"network " + plan.NetworkId.String(),
+		"kind " + string(plan.Kind),
 		fmt.Sprintf("days %d", plan.Days),
 		fmt.Sprintf("grace %s", settings.Grace),
 		"start " + start,
@@ -550,6 +605,7 @@ func upgradePlanText(plan *upgradePlanPlan, commit bool) string {
 		start = formatTime(plan.StartTime) + ", the paid Pro end"
 	}
 	fmt.Fprintf(b, "insert one manual supporter renewal of %d days, no revenue:\n", plan.Days)
+	fmt.Fprintf(b, "  %s\n", plan.Kind.text())
 	fmt.Fprintf(b, "  from %s\n", start)
 	fmt.Fprintf(b, "  paid to %s, Pro to %s with its grace\n", formatTime(plan.PaidEndTime), formatTime(plan.EndTime))
 	fmt.Fprintf(b, "state %s\n", plan.State)
