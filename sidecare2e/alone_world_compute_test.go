@@ -56,6 +56,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/core"
@@ -447,6 +448,9 @@ func (self *aloneCompute) credit(ctx context.Context, networkId sidecar.Id, nano
 		Kind: computemodel.ComputeLotKindPurchase, Market: computemodel.ComputeMarketGooglePlay, MarketRef: "journey-" + connect.NewId().String(), AmountNanoUsd: nanoUsd})
 	if err == nil && !credited.Credited {
 		err = errors.New("the payment was not credited")
+	}
+	if err == nil {
+		err = alonePaidFromHome(ctx, server.Id(networkId))
 	}
 	return err
 }
