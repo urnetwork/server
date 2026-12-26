@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -58,10 +59,12 @@ func newX402ErrorTextFacilitator(t testing.TB, failing string) string {
 func newX402ErrorTextRequest(tb testing.TB, target string, body string) *http.Request {
 	tb.Helper()
 	networkId, userId := server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(tb.Context(), networkId, "x402errortext", userId)
+	// a test may ask for more than one, and a network's name is its own
+	name := "x402errortext" + networkId.String()
+	model.Testing_CreateNetwork(tb.Context(), networkId, name, userId)
 	request := httptest.NewRequest(http.MethodPost, target, bytes.NewReader([]byte(body)))
 	request.RemoteAddr = "192.0.2.53:4500"
-	request.Header.Set("Authorization", "Bearer "+session.NewByJwt(networkId, userId, "x402errortext", false, false).Testing_Sign())
+	request.Header.Set("Authorization", "Bearer "+session.NewByJwt(networkId, userId, name, false, false).Testing_Sign())
 	payment, _ := x402CdpTestEvmPayment(tb, "base", x402CdpTestPayToBase, "10000000")
 	request.Header.Set(X402V1PaymentHeader, payment)
 	return request
@@ -118,6 +121,40 @@ func TestX402InlineUpgradeHidesFacilitatorFailure(t *testing.T) {
 			tb.Fatal("a failed upgrade continued the request")
 		}
 		requireX402Answer(tb, w, http.StatusBadGateway, "x402 verify failed")
+	})
+}
+
+// A payment the facilitator finds invalid is the payer's to answer for: 402 with
+// the terms again, and no error in the api's log, which an operator's monitor
+// would raise. A facilitator that fails is one.
+func TestX402RefusedPaymentIsNoErrorOfTheApi(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"isValid":false,"invalidReason":"insufficient_funds"}`))
+		}))
+		tb.Cleanup(refusing.Close)
+		errorLine := regexp.MustCompile(`(?m)^E\d{4} .*\[x402\](purchase|inline upgrade) `)
+		for _, c := range []struct {
+			facilitator string
+			status      int
+			logged      bool
+		}{
+			{facilitator: refusing.URL, status: http.StatusPaymentRequired},
+			{facilitator: newX402ErrorTextFacilitator(tb, "/verify"), status: http.StatusBadGateway, logged: true},
+		} {
+			x402ErrorTextConfig(tb, c.facilitator)
+			for _, serve := range []func(http.ResponseWriter, *http.Request){
+				X402PurchaseHandler,
+				func(w http.ResponseWriter, r *http.Request) { X402SettleInlineUpgrade(w, r) },
+			} {
+				w := httptest.NewRecorder()
+				request := newX402ErrorTextRequest(tb, "/x402/purchase", `{"sku_id":"data_1tib"}`)
+				log := captureControllerStderr(tb, func() { serve(w, request) })
+				if w.Code != c.status || errorLine.MatchString(log) != c.logged {
+					tb.Errorf("want %d and an error logged: %t, got %d and:\n%s", c.status, c.logged, w.Code, log)
+				}
+			}
+		}
 	})
 }
 
