@@ -48,6 +48,7 @@ import (
 	"flag"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/urnetwork/glog"
@@ -203,8 +204,20 @@ type routerPoolClients struct {
 	*sidecar.EdgeClientPool
 }
 
-// The router's own deps: Quota over api's internal gate at apiUrl on the mxedge bearer, the store on the
-// block's Postgres role, the source on the edge bearer, the direct-MX prober's store recording through that
+// The hints' resolver: api's internal sidecar identity clients route at apiUrl on the block's mxedge bearer.
+func newPushResolver(apiUrl string) (*server.SidecarIdentityClientsResolver, error) {
+	if apiUrl == "" {
+		return nil, errors.New("no api url for the internal gate")
+	}
+	bearer, err := server.LoadInternalGateCredential(server.InternalGateCallerMxedge)
+	if err != nil {
+		return nil, err
+	}
+	return server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{ApiUrl: strings.TrimSuffix(apiUrl, "/"), Bearer: bearer})
+}
+
+// The router's own deps: Quota and the hints' resolver over api's internal gate at apiUrl on the mxedge bearer, the
+// store on the block's Postgres role, the source on the edge bearer, the direct-MX prober's store recording through that
 // source, and the pool and the dialer over it with Find at socketsUrl. Each is left out, and said, when what it
 // needs is missing, which leaves the block not ready; with no source no prober runs, as it could record nothing.
 // quotaCtx outlives the drain, so the open usage window is sent. The returned call ends the quota's and
@@ -226,6 +239,12 @@ func routerBlockDeps(quotaCtx context.Context, mxEdgeSettings *mxedgeservice.MxE
 	} else {
 		deps.Quota = quota
 		ends = append(ends, func() { quota.Drain(context.Background()) })
+	}
+	if resolver, err := newPushResolver(apiUrl); err != nil {
+		// the error names what is missing, never the bearer
+		glog.Errorf("[mxedge]no sidecar_id resolver, so no sleeping receiver is woken for a delivery: %v\n", err)
+	} else {
+		deps.PushResolver = resolver
 	}
 	bearer, err := server.LoadInternalGateCredential(server.InternalGateCallerEdge)
 	if err != nil {
