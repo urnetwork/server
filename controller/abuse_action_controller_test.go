@@ -792,11 +792,21 @@ func TestAbuseActionLiftedWhileOwedWithholdsNothing(t *testing.T) {
 			t.Fatalf("the lift: %+v, %v", lift, err)
 		}
 
+		// the zone's write fails still, so the kill's own effect, tried again, would set the kill and end there, before
+		// the look for a lift that follows an effect
+		owners.takeOps()
+		owners.failures["dns.host"] = errors.New("the zone's write failed")
 		if pass := testRunAbuseActionPass(ctx); pass.AppliedCount != 1 || pass.OwedCount != 0 {
-			t.Fatalf("the pass %+v", pass)
+			t.Fatalf("the pass %+v, held %s", pass, owners.held())
 		}
 		if _, killed := owners.tlsKills["shop"]; killed || owners.dnsHosts["shop"] {
 			t.Fatalf("a lifted action's effect withheld again: %s", owners.held())
+		}
+		// not for a moment either: the pass only returns
+		for _, op := range owners.takeOps() {
+			if strings.HasPrefix(op, "tls.set") || strings.HasPrefix(op, "dns.host") {
+				t.Fatalf("the pass withheld a lifted action's host: %s", op)
+			}
 		}
 		if action := model.GetAbuseAction(ctx, args.ActionId); action.AppliedTime == nil || action.ReviewState != model.AbuseReviewStateLiftedWrong {
 			t.Fatalf("the lifted action stays owed: %+v", action)
