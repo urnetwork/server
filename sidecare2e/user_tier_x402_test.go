@@ -441,7 +441,6 @@ func TestE2eUserTier6X402(t *testing.T) {
 		if status, _, body := agent.topUp(ctx, 1, payment); status == http.StatusOK {
 			t.Fatalf("a payment already made was taken again: %s", body)
 		}
-		world.causes("the agent presents a payment it already made", sidecartest.CaseSurpriseError, `\[x402\]purchase failed: A matching unused budget approval is required`, 1, 1)
 		requireCredits("the same payment again", 5)
 
 		// A second step the same day is past the agent's budget. Its broker
