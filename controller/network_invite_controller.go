@@ -74,6 +74,12 @@ func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession
 	if byJwt == nil || byJwt.ClientId != nil || byJwt.ApiKeyId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSwitchCredentialMessage)
 	}
+	// nor is one that a team's IdP gave, which answers for that team alone
+	if viaIdp, err := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx); err != nil {
+		return nil, err
+	} else if viaIdp {
+		return nil, session.OwnSignInRequired()
+	}
 	refuse := func(message string) (*NetworkSwitchResult, error) {
 		return &NetworkSwitchResult{Error: &NetworkSwitchError{Message: message}}, nil
 	}

@@ -965,6 +965,9 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 				return !strictExpProofHolds(r, bearerToken, byJwt) && refuseP0Call(routeKey, p0RefusalProof, byJwt)
 			})
 		}
+		if teamSignInRefused(routeKey) {
+			route = router.RefuseTeamSignIns(route)
+		}
 		if limitedSignInRefused(routeKey, access) {
 			// nearest the handler of the gates that read a credential but the
 			// proof's, so nobody is asked to sign in again for what their role or

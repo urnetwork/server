@@ -118,17 +118,21 @@ func getAccountNetworks(clientSession *session.ClientSession, settings *AccountN
 	result := &GetAccountNetworksResult{Networks: []AccountNetworkMembership{}}
 	server.Db(ctx, func(conn server.PgConn) {
 		signIns, more := getNetworkSignInsOfUserWithQuery(ctx, conn, byJwt.UserId, now, max(settings.NetworkReadLimit, 1))
-		networks := make([]AccountNetworkMembership, len(signIns))
-		for i, signIn := range signIns {
+		networks := make([]AccountNetworkMembership, 0, len(signIns))
+		for _, signIn := range signIns {
+			if byJwt.TeamSso && signIn.NetworkId != byJwt.NetworkId {
+				// a team's IdP learns nothing of the person's other networks
+				continue
+			}
 			// Load the current entitlement on this connection without updating caches.
 			_, tier := loadNetworkTierWithConn(ctx, conn, signIn.NetworkId)
-			networks[i] = AccountNetworkMembership{
+			networks = append(networks, AccountNetworkMembership{
 				NetworkId:   signIn.NetworkId,
 				NetworkName: signIn.NetworkName,
 				Role:        signIn.Role,
 				Rights:      signIn.Access().RightNames(),
 				Tier:        tier.tier,
-			}
+			})
 		}
 		result.Networks = networks
 		result.More = more

@@ -51,6 +51,8 @@ type Route struct {
 	// set by RefuseLagGuestCredentials: the route refuses a lag.dev guest's
 	// token before its handler runs
 	lagGuestRefused bool
+	// refuses the sign-ins of a team's IdP (team_sign_in_credential.go)
+	teamSignInRefused bool
 	// set by RefuseIntendedNetworkMismatch: the route refuses a request whose
 	// X-UR-Intended-Network-Id names another network than its credential's,
 	// before its handler runs

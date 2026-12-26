@@ -176,6 +176,11 @@ Every route has a class in `api/route_authz.go`: 241 routes as of 2026-10-13.
 - **Never limited:** an API key, a sidecar token, an admin token and an OAuth client's token.
 - **An account with no way to sign in** (a legacy guest network) may add its first one with a limited sign-in.
 
+**A sign-in of a team's IdP** (`team_sso`, `session/team_sign_in.go`) is the person's in that team alone, since an IdP answers for its own team's people there and never for their accounts.
+
+- **Refused:** every route of `model.RolePermissionAccount`, and `POST /auth/network-switch`, `POST /network/team-create` and `POST /network/member-invite-accept` (`api/route_team_sign_in.go`): **403** with the code `own_sign_in`, before the handler. `GET /account/networks` answers that team alone, and at the TLS edge it signs in to the sites of that team alone (`oauth/edge_login.go`'s `refuseEdgeTeamSignIn`).
+- **Kept** by every renewal and by every credential made from it. `TestATeamsProviderSignsInToTheTeamAlone` walks every route.
+
 **The P0 auth fix (DESIGN.md §7.4, stage 1 and D-TEAM-14).** Each of the three `refusal` values below refuses the call and is counted in `urnetwork_auth_child_admin_calls_total{route,refusal,result}` with `result="refused"`. M0 ran them log-only behind `p0_enforce` (§8), counting `result="logged"` and letting the call through, for stage 1's 14 days in production; since M1 they refuse in code, whatever `sidecar.yml` says or whether it is there, and the key is retired (§8). None of this changes what a network credential does.
 
 - **Marks.** `POST /network/auth-client` takes `admin_refused: true` and `strict_exp: true` and confirms them in its reply. `strict_exp` implies `admin_refused`. A new client keeps them for life, its children inherit both, and a re-auth may repeat them but never add one. A binary that does not link migration group MG0 refuses a request for a mark rather than dropping it.
