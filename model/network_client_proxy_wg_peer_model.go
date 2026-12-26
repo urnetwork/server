@@ -520,8 +520,9 @@ func allocateProxyClientIpv4InTx(
 	// A host that also serves alias hosts (ProxyAliasHosts) holds its own
 	// and its aliases' clients in one WireGuard peer table keyed by tunnel
 	// address, so a new client of any of them takes only an address none of the
-	// others uses in the block. A host that shares with none runs the plain
-	// query.
+	// others uses in the block. The peers are asked for by one list of hosts:
+	// with the host itself behind an OR, the index is searched without the host.
+	// A host that shares with none runs the plain query.
 	if sharedHosts := proxyTunnelAddressHosts(serverProxyConfig, proxyAliasHosts, proxyHost, block); 0 < len(sharedHosts) {
 		query = `
 		SELECT
@@ -546,7 +547,7 @@ func allocateProxyClientIpv4InTx(
 				SELECT 1
 				FROM proxy_client_wg_peer
 				WHERE
-					(proxy_client_wg_peer.proxy_host = $1 OR proxy_client_wg_peer.proxy_host = ANY($4)) AND
+					proxy_client_wg_peer.proxy_host = ANY(array_append($4, $1)) AND
 					proxy_client_wg_peer.block = $2 AND
 					proxy_client_wg_peer.client_ipv4 = proxy_client_ipv4.client_ipv4
 			)
