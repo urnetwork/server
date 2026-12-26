@@ -101,7 +101,8 @@ type aloneServices struct {
 func newAloneServices(t testing.TB, directory string) *aloneServices {
 	t.Helper()
 	self := &aloneServices{services: map[string]http.Handler{}, trustPath: filepath.Join(directory, "platform-trust.pem")}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// the core takes no weaker key from a service of ours, as apt.ur.io is (sidecar service_tls.go)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func newAloneServices(t testing.TB, directory string) *aloneServices {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
