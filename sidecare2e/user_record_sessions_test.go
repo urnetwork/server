@@ -165,20 +165,33 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 			t.Errorf("a session with no daemon prints %q", reply.Output)
 		}
 		missed.finish(t)
-		requireUserRecHooks(ctx, t, laptop, missed)
+		ran := requireUserRecHooks(ctx, t, laptop, missed)
 		missed.close(t)
 		// a daemon a hook starts ends again without the instance's lock, and none ever answers
 		if client, err := laptop.dial(ctx); err == nil {
 			client.Close()
 			t.Error("a daemon answers through the session none was to see")
 		}
+		// each of its hooks left a note of the event no daemon took, the one at its end too
+		left := laptop.hookNotes(t)
+		if left <= ran {
+			t.Errorf("%d hooks ran and one more at the session's end, and %d notes are left", ran, left)
+		}
 		let()
+		// a command starts a daemon, which takes the notes before it answers and before any event or call of a harness's
+		output, err := laptop.run(ctx, "record", "log", "status")
+		if standing := laptop.hookNotes(t); standing != 0 {
+			t.Errorf("%d of the %d notes stand once a daemon has started: %v\n%s", standing, left, err, output)
+		}
 		missed = laptop.open(ctx, t, userFlClaude, missedId, folder, userRecHarnessSourceEnv+"="+userRecSourceResume)
 		missed.prompt(t, heard)
 		missed.finish(t)
 		missed.close(t)
 		lapsed := desk.awaitRun(ctx, t, laptop, missedId, userRecClosed)
 		requireUserRecUnvouched(t, lapsed, first.id, sidecar.RecordCoverageGapMissedEvent, heard)
+		if gaps := lapsed.gaps(); gaps[sidecar.RecordCoverageGapMissedEvent] < uint64(left) {
+			t.Errorf("the coverage names %v, not a missed event for each of the %d hooks no daemon answered", gaps, left)
+		}
 		desk.open(ctx, t, lapsed.lines)
 		if !strings.Contains(lapsed.transcript(t), unheard) {
 			t.Error("the resumed session's transcript does not hold what was asked with no daemon")

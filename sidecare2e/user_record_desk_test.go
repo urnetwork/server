@@ -683,8 +683,25 @@ func (self *inst7Laptop) keepDaemonsOut(t testing.TB) func() {
 	return let
 }
 
+// How many notes of events that reached no daemon the laptop's hooks left and no daemon has taken.
+func (self *inst7Laptop) hookNotes(t testing.TB) int {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(self.profile.dir, "ur", "s5", "hook-notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".json") {
+			count++
+		}
+	}
+	return count
+}
+
 // Fails the case for each hook that held its session up longer than ur allows, past what one start of `ur` costs here.
-func requireUserRecHooks(ctx context.Context, t testing.TB, laptop *inst7Laptop, session *userFlSession) {
+// Answers how many hooks the session has run.
+func requireUserRecHooks(ctx context.Context, t testing.TB, laptop *inst7Laptop, session *userFlSession) int {
 	t.Helper()
 	began := time.Now()
 	if output, err := laptop.command(ctx, "version").CombinedOutput(); err != nil {
@@ -715,4 +732,5 @@ func requireUserRecHooks(ctx context.Context, t testing.TB, laptop *inst7Laptop,
 			t.Errorf("the %s hook held the session for %s, past %s and %s for its start", hook.Event, took, bound, start)
 		}
 	}
+	return len(hooks)
 }
