@@ -6,7 +6,8 @@
 #                           of T3 itself, and, when lock.yml's connect pin moved since the last run here,
 #                           the T3 rows at once (Q-TEST-1: a connect pin change reruns both tiers; T2's
 #                           run every merge in sidecar/test.sh)
-#   sidecar-t3.sh nightly   the suites, then every FS row and clause registered on T3, under §22.8's rules with the
+#   sidecar-t3.sh nightly [phase ...]
+#                           the suites, then every FS row and clause registered on T3, under §22.8's rules with the
 #                           100 nightly explorer seeds, then §22.7's scenarios and CC3's leak self-test, then
 #                           FS-86's card commits on the 4-host file-cluster layouts
 #                           (server/local/file-cluster-t3/t3.sh up), a whole peak hour at the Team limit's
@@ -19,12 +20,15 @@
 #                           §22.8's disruption rows (TEST-M2-15), which use real time and real processes, and
 #                           last FS-41's storage losses on the same layouts (EVSB-M2-20;
 #                           local/file-cluster-t3/wipe.sh), which remove every drive the layouts have and leave
-#                           them up and empty
+#                           them up and empty. Its phases, in this order, are suites, rows, clauses, scenarios,
+#                           card_commits, cluster_faults, disruptions and site_loss; named ones run alone, in the
+#                           same order, so a run goes on from the phase that failed, and it says which it left out
 #
 # Everything builds with -tags sidecar_testhooks,sidecar_pending, so the hooks and the pending migration
 # groups are in, and runs with -count=1 and WARP_TEST_ENV_FAIL_FAST=1: server's TestEnv reruns a failed
 # attempt 4 times otherwise, and a failed attempt must fail the run (R-TEST-9). Nothing is retried, and a
-# phase that fails ends the run. The tests that need the local stack's MinIO (sidecar/local, Docker) carry
+# phase that fails ends the run, or with KEEP_GOING=1 the run goes on with its next step and fails at its end,
+# naming each step that failed. The tests that need the local stack's MinIO (sidecar/local, Docker) carry
 # sidecar_localstack: nightly runs them and fails when the stack is down; suites runs them when the stack
 # answers and says "not run" otherwise, which is never a pass.
 #
@@ -32,9 +36,20 @@
 # dial outside the attested list, never port 5432, 6432 or 6379-6427. This takes no suite lock, as
 # sidecar/test.sh takes none: tests/run-all.sh holds the network-intensive lock around both.
 #
+# Each step's whole output is a file of the run's log directory, named as the step starts. What is printed here is
+# that without the blocks' own log lines: each test's verdict, its time and what it logged. A test that skipped itself
+# is named as not run.
+#
 # GO names the go command (as in GO=lowgo), TEST_TIMEOUT go test's -timeout, CARD_COMMITS_TIMEOUT the card
-# commits' -timeout, past their hour, SIDECAR_T3_STATE_DIR where the last connect pin run is kept (a lost one
+# commits' -timeout, past their hour, ROWS_TIMEOUT and CLAUSE_TIMEOUT those of the rows and of each clause, which run
+# 100 seeds each and for FS-1 a run more for each of its writes (on 2026-12-22, on a busy machine, FS-1 took 2 h 40 min
+# and the 55 rows 10 hours together), SIDECAR_T3_STATE_DIR where the logs and the last connect pin run are kept (a lost one
 # only reruns the rows).
+#
+# ROWS_PARTS and CLAUSES_PARTS split the rows and the clauses into that many parts, at most as many as there are rows
+# or clauses, and ROWS_JOBS and CLAUSES_JOBS run so many parts at once, each a process of its own with its own
+# database, Redis database and buckets. Every part runs, whichever fails. PARTS_RESUME=1 leaves out a part that
+# passed before on the same build, and says so.
 #
 # exit: 0 every phase that ran passed; the failing phase's status otherwise; 64 usage.
 
@@ -42,8 +57,16 @@ set -u
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GO=${GO:-go}
-TEST_TIMEOUT=${TEST_TIMEOUT:-30m}
+TEST_TIMEOUT=${TEST_TIMEOUT:-90m}
 CARD_COMMITS_TIMEOUT=${CARD_COMMITS_TIMEOUT:-90m}
+ROWS_TIMEOUT=${ROWS_TIMEOUT:-16h}
+CLAUSE_TIMEOUT=${CLAUSE_TIMEOUT:-6h}
+ROWS_PARTS=${ROWS_PARTS:-1}
+ROWS_JOBS=${ROWS_JOBS:-1}
+CLAUSES_PARTS=${CLAUSES_PARTS:-1}
+CLAUSES_JOBS=${CLAUSES_JOBS:-1}
+PARTS_RESUME=${PARTS_RESUME:-0}
+KEEP_GOING=${KEEP_GOING:-0}
 state_dir=${SIDECAR_T3_STATE_DIR:-${TMPDIR:-/tmp}/sidecar-t3-state}
 export WARP_TEST_ENV_FAIL_FAST=1
 tags=sidecar_testhooks,sidecar_pending
@@ -51,13 +74,36 @@ minio_health=http://127.0.0.1:59000/minio/health/cluster
 # the first host of T3's meta-1 layout (local/file-cluster-t3/clusters.yml)
 layout_health=http://127.0.0.1:52101/minio/health/cluster
 
+# nightly's phases, each a function below, in the order they run
+nightly_phases="suites rows clauses scenarios card_commits cluster_faults disruptions site_loss"
+
+usage() {
+  echo "usage: sidecar-t3.sh suites | nightly [phase ...], the phases: $nightly_phases" >&2
+  exit 64
+}
+
+# Whether the first argument is one of the others.
+one_of() {
+  local name=$1 other
+  shift
+  for other in "$@"; do
+    [ "$other" != "$name" ] || return 0
+  done
+  return 1
+}
+
 cadence=${1:-}
+[ $# -eq 0 ] || shift
+named_phases=$*
 case $cadence in
-  suites|nightly) ;;
-  *)
-    echo "usage: sidecar-t3.sh suites|nightly" >&2
-    exit 64
+  suites) [ $# -eq 0 ] || usage ;;
+  nightly)
+    for name in "$@"; do
+      # shellcheck disable=SC2086
+      one_of "$name" $nightly_phases || usage
+    done
     ;;
+  *) usage ;;
 esac
 
 say() {
@@ -67,17 +113,69 @@ say() {
 # shellcheck source=test-env.sh
 source "$here/test-env.sh" || exit $?
 
+log_dir=$state_dir/logs/$(date +%m%d-%H%M%S)-$$
+mkdir -p "$log_dir" || exit $?
+step_count=0
+
+# What a step's log says without the blocks' own log lines and go test's marks of where a test goes on.
+quiet() {
+  grep -vE '^([IWEF][0-9]{4} [0-9:.]+ |=== (RUN|PAUSE|CONT|NAME) )' "$1"
+}
+
+failed=""
+failed_status=0
+
+# A step failed with a status: $1, then what it was. Nothing is retried, so it fails the run, here or with
+# KEEP_GOING=1 at the run's end.
+step_failed() {
+  local status=$1
+  shift
+  say "$* failed with status $status; nothing is retried, so the run fails"
+  failed="${failed:+$failed; }$*"
+  [ "$failed_status" -ne 0 ] || failed_status=$status
+  [ "$KEEP_GOING" = 1 ] || exit "$status"
+}
+
+# The run's status is its first failure's, wherever it ends.
+finish() {
+  local status=$?
+  if [ -n "$failed" ]; then
+    say "cadence $cadence: failed: $failed; the logs are in $log_dir"
+    [ "$status" -ne 0 ] || status=$failed_status
+  fi
+  exit "$status"
+}
+trap finish EXIT
+
 # One go test in server's tree: a directory, then go test's arguments. A failure ends the run.
 go_t3() {
-  local directory=$1 status
+  local directory=$1 status name log skipped
   shift
-  say "go test $directory $*"
-  (cd "$here" && "$GO" test -count=1 -timeout "$TEST_TIMEOUT" "$@" "$directory")
+  name=${directory#./}
+  [ "$name" != . ] || name=server
+  step_count=$((step_count + 1))
+  log=$log_dir/$(printf '%02d' "$step_count")-${name//\//-}.log
+  say "go test $directory $*, its whole output in $log"
+  # into the file, not a pipe, which a process a test left behind would hold open
+  (cd "$here" && "$GO" test -v -count=1 -timeout "$TEST_TIMEOUT" "$@" "$directory") >"$log" 2>&1
   status=$?
+  quiet "$log"
+  while IFS= read -r skipped; do
+    skip "$skipped"
+  done < <(skipped_tests "$directory" "$log")
   if [ "$status" -ne 0 ]; then
-    say "$directory failed with status $status; nothing is retried, so the run fails"
-    exit "$status"
+    step_failed "$status" "$directory $*"
   fi
+  return "$status"
+}
+
+# Each test of the log $2 that skipped itself, with the reason it gave, in the package $1.
+skipped_tests() {
+  awk -v directory="$1" '
+    /^=== RUN / { reason = "" }
+    /^ +[^ ]+\.go:[0-9]+: / { reason = $0; sub(/^ +[^ ]+\.go:[0-9]+: /, "", reason); sub(/^not run(, which is no pass)?: /, "", reason) }
+    /^--- SKIP: / { print directory " " $3 ": " reason }
+  ' "$2"
 }
 
 stack_up() {
@@ -94,7 +192,9 @@ skip() {
 suites() {
   go_t3 ./sidecart3 -tags "$tags" -run '^(TestEveryStoreSuiteRunsOnT3|TestSuiteProblemsFailAFakeWithNoSuite|TestSidecarT3RunsEverySuiteTest|TestFailFastLeavesNoRerun|TestCrossslotKeysSpreadOverTheMasters|TestCrossslotCallsKeepEachShapeOnce|TestRunCrossslotRefusesOneNode|TestADialOutsideTheAttestedListIsRefused|TestInlinePathFailsAPlantedPostgresRead|TestInlinePathFailsOneRedisCallOverItsRow|TestInlinePathReadsAnUnsetLimitAsMissing|TestEveryPathRowResolvesOrReadsMissing|TestCapturePartReaderMakesAPartOnlyWhenTheScanReachesIt|TestCapturePartReaderEndsWithAPartsError|TestCapturePartReaderClosedPartWayEndsItsProducer)$'
   go_t3 ./sidecarhost -tags "$tags" -run '^(TestRedisConformsOnTheTestStore|TestCountingRedisConformsOnTheTestStore)$'
-  go_t3 ./model -tags "$tags" -run '^(TestSidecarPushStorePassesItsSuite|TestSocketStorePassesItsSuite|TestMxEdgeStorePassesTheSuite|TestTlsEdgeStorePassesItsSuite|TestSmtpEdgeStorePassesTheSuite|TestConfigLogSequencerPassesTheStoreSuite)$'
+  go_t3 ./model -tags "$tags" -run '^(TestSidecarPushStorePassesItsSuite|TestSocketStorePassesItsSuite|TestMxEdgeStorePassesTheSuite|TestTlsEdgeStorePassesItsSuite|TestSmtpEdgeStorePassesTheSuite|TestConfigLogSequencerPassesTheStoreSuite|TestCertsStorePassesTheSuite)$'
+  # on model by itself, and again with api's handlers between
+  go_t3 ./quotahost -tags "$tags" -run '^(TestLocalQuotaConformsToTheSuite|TestApiQuotaOverHttpConformsToTheSuite)$'
   go_t3 ./dnshost -tags "$tags" -run '^(TestStoreRunsTheDnsStoreSuite|TestRestoreStoreRunsItsSuite|TestCustomHostMapsRunsItsSuite|TestEdgeReportsRunsItsSuite)$'
   # §12 on T3 (DNS-M5-24): §22.5's §12 row through DnsHarness on dnshost.Store, R-DNS-7, CC4 and the static
   # CROSSSLOT lint; FS-42's and FS-41's dns and labels steps; FS-52; and §22.9's validators, each saying not run
@@ -110,12 +210,139 @@ suites() {
   fi
 }
 
-# Each registered case, then each registered clause in the package that supplies its real test host.
+# Runs the function $1 for each part from 1 to $2, $3 at once, each worker taking the next part nobody has, and fails
+# when a part failed. Every part runs, whichever fails.
+run_parts() {
+  local run_part=$1 count=$2 jobs=$3 claims worker pids="" pid result=0
+  claims=$(mktemp -d "$log_dir/$run_part.XXXXXX") || return 1
+  for worker in $(seq "$jobs"); do
+    (
+      worker_result=0
+      for part in $(seq "$count"); do
+        # the directory is the claim: one worker makes it
+        mkdir "$claims/$part" 2>/dev/null || continue
+        "$run_part" "$part" "$count" || worker_result=1
+      done
+      exit "$worker_result"
+    ) &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || result=1
+  done
+  return "$result"
+}
+
+# The end of one part: its name, status, log, and the file that says it passed on this build.
+part_ended() {
+  local name=$1 status=$2 log=$3 passed=$4 seconds=$5
+  if [ "$status" -eq 0 ]; then
+    : >"$passed"
+    say "$name passed in $seconds s"
+    return 0
+  fi
+  say "$name failed with status $status after $seconds s, its whole output in $log; what it said:"
+  quiet "$log" | tail -n 120
+  return "$status"
+}
+
+# Where the parts of $1 that passed on the build $2 are noted, $3 parts in all.
+passed_parts() {
+  local directory=$state_dir/passed/$1-$2-of-$3
+  mkdir -p "$directory" && printf '%s\n' "$directory"
+}
+
+# connect's pin when $1, the rows or the clauses, last passed whole here.
+keep_pin() {
+  local pin
+  pin=$(connect_pin)
+  [ -z "$pin" ] || printf '%s\n' "$pin" >"$state_dir/$1-connect-pin"
+}
+
+row_part() {
+  local part=$1 count=$2 log=$log_dir/rows-$1-of-$2.log start=$SECONDS status
+  if [ "$PARTS_RESUME" = 1 ] && [ -e "$rows_passed/$part" ]; then
+    say "rows $part/$count passed before on this build, so it is left out"
+    return 0
+  fi
+  (cd "$here/sidecart3" && SIDECAR_T3_ROWS_PART=$part/$count \
+    "$rows_binary" -test.v -test.count=1 -test.timeout "$ROWS_TIMEOUT" -test.run '^TestT3Rows$') >"$log" 2>&1
+  status=$?
+  # a binary that holds no such test passes having run nothing
+  if [ "$status" -eq 0 ] && ! grep -q '^--- PASS: TestT3Rows ' "$log"; then
+    status=1
+  fi
+  part_ended "rows $part/$count" "$status" "$log" "$rows_passed/$part" $((SECONDS - start)) || return $?
+  grep -E ' on T3: ' "$log"
+}
+
+# Each case registered on T3: the ones server/controller runs, on a platform only its tests hold (sidecart3's
+# t3RowsElsewhere), then the rest.
 rows() {
-  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -run '^TestT3Rows$'
-  (cd "$here" && GO="$GO" TEST_TIMEOUT="$TEST_TIMEOUT" \
+  local before=$failed status
+  go_t3 ./controller -tags "$tags" -run '^(TestFs38OnT3|TestFs38ShareOnT3|TestFs56OnT3)$'
+  if [ "$ROWS_PARTS" = 1 ]; then
+    [ -z "${SIDECAR_T3_ROWS_PART:-}" ] || skip "the rows outside part $SIDECAR_T3_ROWS_PART (SIDECAR_T3_ROWS_PART)"
+    TEST_TIMEOUT=$ROWS_TIMEOUT go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -run '^TestT3Rows$'
+  else
+    rows_binary=$log_dir/sidecart3.test
+    say "go test -c ./sidecart3, then TestT3Rows in $ROWS_PARTS parts, $ROWS_JOBS at once, each with a log in $log_dir"
+    (cd "$here" && "$GO" test -c -o "$rows_binary" -tags "$tags,sidecar_localstack" ./sidecart3)
+    status=$?
+    if [ "$status" -ne 0 ]; then
+      step_failed "$status" "the build of ./sidecart3's TestT3Rows"
+    else
+      rows_passed=$(passed_parts rows "$(git hash-object --no-filters "$rows_binary")" "$ROWS_PARTS")
+      run_parts row_part "$ROWS_PARTS" "$ROWS_JOBS" || step_failed $? "./sidecart3's TestT3Rows, in the parts named above"
+    fi
+  fi
+  if [ "$failed" = "$before" ] && [ -z "${SIDECAR_T3_ROWS_PART:-}" ]; then
+    keep_pin rows
+  fi
+}
+
+run_clauses() {
+  (cd "$here" && GO="$GO" TEST_TIMEOUT="$CLAUSE_TIMEOUT" SIDECAR_T3_CLAUSES_PART="$1" \
     SIDECAR_GATE_STORE_WRAPPER="${SIDECAR_GATE_STORE_WRAPPER:-$here/local/sidecar-gate/test-stores.sh}" \
-    "$GO" run ./local/sidecar-gate nightly-clauses) || exit $?
+    "$GO" run ./local/sidecar-gate nightly-clauses)
+}
+
+clause_part() {
+  local part=$1 count=$2 log=$log_dir/clauses-$1-of-$2.log start=$SECONDS
+  if [ "$PARTS_RESUME" = 1 ] && [ -e "$clauses_passed/$part" ]; then
+    say "clauses $part/$count passed before on this build, so it is left out"
+    return 0
+  fi
+  run_clauses "$part/$count" >"$log" 2>&1
+  part_ended "clauses $part/$count" $? "$log" "$clauses_passed/$part" $((SECONDS - start)) || return $?
+  grep -E '^FS-[0-9]+ .*: pass$' "$log"
+}
+
+# Each registered clause, in the package that supplies its real test host.
+clauses() {
+  local before=$failed
+  if [ "$CLAUSES_PARTS" = 1 ]; then
+    [ -z "${SIDECAR_T3_CLAUSES_PART:-}" ] || skip "the clauses outside part $SIDECAR_T3_CLAUSES_PART (SIDECAR_T3_CLAUSES_PART)"
+    run_clauses "${SIDECAR_T3_CLAUSES_PART:-}" || step_failed $? "sidecar-gate nightly-clauses"
+  else
+    say "sidecar-gate nightly-clauses in $CLAUSES_PARTS parts, $CLAUSES_JOBS at once, each with a log in $log_dir"
+    clauses_passed=$(passed_parts clauses "$(source_state)" "$CLAUSES_PARTS")
+    run_parts clause_part "$CLAUSES_PARTS" "$CLAUSES_JOBS" || step_failed $? "sidecar-gate nightly-clauses, in the parts named above"
+  fi
+  if [ "$failed" = "$before" ] && [ -z "${SIDECAR_T3_CLAUSES_PART:-}" ]; then
+    keep_pin clauses
+  fi
+}
+
+# The sources the clauses' packages build from, as one name: the commit and the changes of this checkout and of each
+# sibling its go.mod replaces.
+source_state() {
+  local repo
+  for repo in . $(sed -n 's|^replace .*=> \.\./\([^/ ]*\).*|../\1|p' "$here/go.mod" | sort -u); do
+    git -C "$here/$repo" rev-parse HEAD
+    git -C "$here/$repo" status --porcelain
+    git -C "$here/$repo" diff HEAD
+  done 2>/dev/null | git hash-object --stdin
 }
 
 layout_up() {
@@ -189,31 +416,50 @@ connect_pin() {
   awk '/path: connect$/ { found = 1; next } found && /ref:/ { print $2; exit }' "$here/local/source-graph/lock.yml"
 }
 
-suites
+# One phase of the cadence, with its footer.
+phase() {
+  local failed_before=$failed not_run_before=$not_run start=$SECONDS outcome=ok
+  "$1"
+  if [ "$failed" != "$failed_before" ]; then
+    outcome=failed
+  elif [ "$not_run" != "$not_run_before" ]; then
+    outcome="passed what ran, and not all of it did"
+  fi
+  say "phase $1: $outcome, in $((SECONDS - start)) s"
+}
+
 if [ "$cadence" = nightly ]; then
-  rows
-  scenarios
-  card_commits
-  cluster_faults
-  disruptions
-  site_loss
+  for name in $nightly_phases; do
+    # shellcheck disable=SC2086
+    if [ -z "$named_phases" ] || one_of "$name" $named_phases; then
+      phase "$name"
+    else
+      skip "phase $name, which this run was not asked for"
+    fi
+  done
 else
+  phase suites
   pin=$(connect_pin)
-  last_pin=$(cat "$state_dir/connect-pin" 2>/dev/null || true)
+  rows_pin=$(cat "$state_dir/rows-connect-pin" 2>/dev/null || true)
+  clauses_pin=$(cat "$state_dir/clauses-connect-pin" 2>/dev/null || true)
   if [ -z "$pin" ]; then
     say "lock.yml names no connect pin, so the rows run as for a changed one"
   fi
-  if [ -z "$pin" ] || [ "$pin" != "$last_pin" ]; then
+  if [ -z "$pin" ] || [ "$pin" != "$rows_pin" ] || [ "$pin" != "$clauses_pin" ]; then
     if stack_up; then
-      say "connect's pin is ${pin:-unknown}, last run at ${last_pin:-none}: T3's rows run now (Q-TEST-1)"
-      rows
-      mkdir -p "$state_dir" && printf '%s\n' "$pin" >"$state_dir/connect-pin"
+      say "connect's pin is ${pin:-unknown}, last run at ${rows_pin:-none}, the clauses at ${clauses_pin:-none}: T3's rows run now (Q-TEST-1)"
+      phase rows
+      phase clauses
     else
       skip "T3's rows after connect's pin moved to ${pin:-unknown}: the local stack's MinIO does not answer"
     fi
   fi
 fi
 
+if [ -n "$failed" ]; then
+  # finish names what failed
+  exit "$failed_status"
+fi
 if [ -n "$not_run" ]; then
   say "cadence $cadence: passed what ran; not run: $not_run"
 else

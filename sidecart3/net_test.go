@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -466,7 +468,7 @@ func TestT3AFailedAttemptIsNotRetried(t *testing.T) {
 }
 
 // Which rows TestT3Rows takes, as i/n: every nth from the ith, so n runs with i from 1 to n hold each row once. A
-// machine with other work on it takes hours over all of them in one process. Unset takes them all, as sidecar-t3.sh does.
+// machine takes hours over all of them in one process. Unset takes them all, as sidecar-t3.sh does without ROWS_PARTS.
 const t3RowsPartEnv = "SIDECAR_T3_ROWS_PART"
 
 // The registrations of part, t3RowsPartEnv's form.
@@ -541,8 +543,13 @@ func t3RowRegistrations() []*fault.Registration {
 	return registrations
 }
 
-// A case TestT3Rows leaves out is registered on T3, and the test named for it is in the package that runs it.
+// A case TestT3Rows leaves out is registered on T3, the test named for it is in the package that runs it, and
+// sidecar-t3.sh's rows run it there.
 func TestT3RowsElsewhereHaveATest(t *testing.T) {
+	script, err := os.ReadFile("../sidecar-t3.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, other := range t3RowsElsewhere {
 		if fault.Lookup(other.row, other.caseName, fault.TierT3) == nil {
 			t.Errorf("%s %q is not registered on T3", other.row, other.caseName)
@@ -553,6 +560,10 @@ func TestT3RowsElsewhereHaveATest(t *testing.T) {
 		}
 		if !strings.Contains(string(source), "func "+other.testName+"(") {
 			t.Errorf("%s has no %s, which runs %s %q on T3", other.file, other.testName, other.row, other.caseName)
+		}
+		step := regexp.MustCompile(`(?m)^ +go_t3 \./` + filepath.Base(filepath.Dir(other.file)) + ` .*\b` + other.testName + `\b`)
+		if !step.Match(script) {
+			t.Errorf("sidecar-t3.sh does not run %s, which runs %s %q on T3", other.testName, other.row, other.caseName)
 		}
 	}
 }
