@@ -430,8 +430,8 @@ func (self *aloneCompute) control(of func(path string, do func(ctx context.Conte
 		return "", nil
 	})
 	of("/model/heard", func(ctx context.Context, value func(name string) string) (string, error) {
-		asks, left := self.model.heard(value("talk"))
-		encoded, err := json.Marshal(map[string]any{"asks": asks, "left": left})
+		asks, beside, left := self.model.heard(value("talk"))
+		encoded, err := json.Marshal(map[string]any{"asks": asks, "beside": beside, "left": left})
 		return string(encoded), err
 	})
 	of("/model/go", func(ctx context.Context, value func(name string) string) (string, error) {
