@@ -176,6 +176,14 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 		minValue: sidecar.DefaultQuotaRateKeySettings().ErasurePushesMinPerMin,
 	},
 	{key: "evs_drop_previews_per_day", block: proSidecarBlockAbuse, kind: proSidecarKindRate},
+	// What a network's drops upload past its storage limit a day, the newest versions they keep: at least one
+	// whole segment, so that a full network can always make some room by deleting old versions.
+	{
+		key:      "evs_drop_upload_bytes_per_day",
+		block:    proSidecarBlockAbuse,
+		kind:     proSidecarKindBytes,
+		minValue: sidecar.QuotaDropUploadMinByteCount,
+	},
 	{key: "evs_subscribers_per_repo", block: proSidecarBlockAbuse, kind: proSidecarKindCount},
 	{key: "evs_repos_per_client", block: proSidecarBlockAbuse, kind: proSidecarKindCount},
 	{key: "evs_read_receipts_per_repo_day", block: proSidecarBlockAbuse, kind: proSidecarKindRate},
