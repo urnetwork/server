@@ -987,6 +987,20 @@ func writeX402PurchaseError(w http.ResponseWriter, err error) {
 	WriteX402PaymentRequired(w, terms)
 }
 
+// A purchase that was not made, for the log. What the payer answers for, a
+// payment the facilitator finds invalid, one past a limit or one whose approval
+// is used, is told to the payer and is no error of this service. Its own
+// failure or the facilitator's is, and a payment that settled and granted
+// nothing is logged where it is recorded for the reconciler.
+func x402LogPurchaseFailure(what string, err error) {
+	paymentError := &X402PaymentError{}
+	if errors.As(err, &paymentError) && paymentError.Status < http.StatusInternalServerError {
+		glog.Infof("[x402]%s refused with %d: %s\n", what, paymentError.Status, err)
+		return
+	}
+	glog.Errorf("[x402]%s failed: %s\n", what, err)
+}
+
 // The outcomes of a presented x402 payment, by protocol version, so the share
 // of v1 payments is known before v1 is retired.
 var x402PaymentsCounter = prometheus.NewCounterVec(
@@ -1619,7 +1633,7 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		x402AuthClientResource,
 	)
 	if err != nil {
-		glog.Errorf("[x402]inline upgrade failed: %s\n", err)
+		x402LogPurchaseFailure("inline upgrade", err)
 		writeX402PurchaseError(w, err)
 		return false
 	}
@@ -2201,7 +2215,7 @@ func x402PurchaseHandler(w http.ResponseWriter, r *http.Request, device bool) {
 		result, err = X402Purchase(clientSession.Ctx, clientSession.ByJwt.NetworkId, payment, purchase, x402PurchaseResource)
 	}
 	if err != nil {
-		glog.Errorf("[x402]purchase failed: %s\n", err)
+		x402LogPurchaseFailure("purchase", err)
 		writeX402PurchaseError(w, err)
 		return
 	}
