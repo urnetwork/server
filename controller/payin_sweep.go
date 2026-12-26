@@ -402,8 +402,11 @@ type payinSweepState struct {
 	// what waits in our own wallet for its weekly transfer, 1e-8 units
 	WalletBase8 map[string]uint64 `json:"wallet_base8"`
 	// USDC pay-ins credited but not yet committed, micro-USDC
-	UsdcPendingMicro int64                 `json:"usdc_pending_micro"`
-	Transfers        []*payinSweepTransfer `json:"transfers"`
+	UsdcPendingMicro int64 `json:"usdc_pending_micro"`
+	// pay-ins that stopped being credited after they were sold or sent, by
+	// coin, in the units of what waits: the coin's next pay-ins cover them
+	ShortfallBase8 map[string]uint64     `json:"shortfall_base8,omitempty"`
+	Transfers      []*payinSweepTransfer `json:"transfers"`
 	// exchange deposits taken in already, by their id
 	CountedDeposits map[string]bool `json:"counted_deposits"`
 	// Unattributed btc from the old journal, outside the sale plan.
@@ -455,6 +458,7 @@ func newPayinSweepState(mode string, random func() float64) *payinSweepState {
 		AttributedAtomic: map[string]string{},
 		PendingBase8:     map[string]uint64{},
 		WalletBase8:      map[string]uint64{},
+		ShortfallBase8:   map[string]uint64{},
 		CountedDeposits:  map[string]bool{},
 		BatchedWeek:      map[string]string{},
 		LastSliceStart:   map[string]time.Time{},
@@ -509,6 +513,7 @@ func decodePayinSweepState(raw []byte, mode string) (*payinSweepState, error) {
 	payinSweepFill(&state.AttributedAtomic, empty.AttributedAtomic)
 	payinSweepFill(&state.PendingBase8, empty.PendingBase8)
 	payinSweepFill(&state.WalletBase8, empty.WalletBase8)
+	payinSweepFill(&state.ShortfallBase8, empty.ShortfallBase8)
 	payinSweepFill(&state.CountedDeposits, empty.CountedDeposits)
 	payinSweepFill(&state.BatchedWeek, empty.BatchedWeek)
 	payinSweepFill(&state.LastSliceStart, empty.LastSliceStart)
@@ -745,9 +750,31 @@ func payinSweepAtomicToBase8(atomic *big.Int, decimals int) uint64 {
 	return v.Uint64()
 }
 
+// takeIn is what waits of a coin after a change of its credited pay-ins. What
+// stopped being credited comes off what waits. The part that is no longer there
+// was sold or sent: it is the coin's shortfall, and the next pay-ins make up for
+// it before any of them waits for a sale.
+func (self *payinSweepJob) takeIn(coin string, waits uint64, units uint64, credited bool) uint64 {
+	short := self.state.ShortfallBase8[coin]
+	if credited {
+		covered := min(units, short)
+		waits += units - covered
+		short -= covered
+	} else {
+		taken := min(units, waits)
+		waits -= taken
+		short += units - taken
+	}
+	if short == 0 {
+		delete(self.state.ShortfallBase8, coin)
+	} else {
+		self.state.ShortfallBase8[coin] = short
+	}
+	return waits
+}
+
 // attribute takes in each enabled coin's credited pay-ins since the start that
-// it has not taken yet. A receipt that stopped being credited is taken back
-// from what still waits, never below zero.
+// it has not taken yet, and takes back those that stopped being credited.
 func (self *payinSweepJob) attribute(ctx context.Context, now time.Time) {
 	assets := []string{}
 	for _, coin := range payinSweepCoins {
@@ -777,25 +804,13 @@ func (self *payinSweepJob) attribute(ctx context.Context, now time.Time) {
 		switch {
 		case coin.Name == "usdc":
 			micro := payinSweepAtomicToBase8(new(big.Int).Abs(delta), decimals) / 100
-			if delta.Sign() > 0 {
-				self.state.UsdcPendingMicro += int64(micro)
-			} else {
-				self.state.UsdcPendingMicro = max(0, self.state.UsdcPendingMicro-int64(micro))
-			}
+			self.state.UsdcPendingMicro = int64(self.takeIn(coin.Name, uint64(max(0, self.state.UsdcPendingMicro)), micro, delta.Sign() > 0))
 		case coin.Wallet:
 			units := payinSweepAtomicToBase8(new(big.Int).Abs(delta), decimals)
-			if delta.Sign() > 0 {
-				self.state.WalletBase8[coin.Name] += units
-			} else {
-				self.state.WalletBase8[coin.Name] -= min(units, self.state.WalletBase8[coin.Name])
-			}
+			self.state.WalletBase8[coin.Name] = self.takeIn(coin.Name, self.state.WalletBase8[coin.Name], units, delta.Sign() > 0)
 		default:
 			units := payinSweepAtomicToBase8(new(big.Int).Abs(delta), decimals)
-			if delta.Sign() > 0 {
-				self.state.PendingBase8[coin.Name] += units
-			} else {
-				self.state.PendingBase8[coin.Name] -= min(units, self.state.PendingBase8[coin.Name])
-			}
+			self.state.PendingBase8[coin.Name] = self.takeIn(coin.Name, self.state.PendingBase8[coin.Name], units, delta.Sign() > 0)
 		}
 		self.event(ctx, now, "attributed", map[string]any{"coin": coin.Name, "atomic_delta": delta.String(), "receipts": total.Count})
 	}

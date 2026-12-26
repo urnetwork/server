@@ -116,9 +116,11 @@ type PayinSweepSwapSummary struct {
 
 // Per-mode balances and unsettled operations.
 type PayinSweepStateSummary struct {
-	PendingBase8       map[string]uint64 `json:"pending_base8"`
-	WalletBase8        map[string]uint64 `json:"wallet_base8"`
-	UsdcPendingMicro   int64             `json:"usdc_pending_micro"`
+	PendingBase8     map[string]uint64 `json:"pending_base8"`
+	WalletBase8      map[string]uint64 `json:"wallet_base8"`
+	UsdcPendingMicro int64             `json:"usdc_pending_micro"`
+	// what was sold or sent of pay-ins no longer credited, by coin
+	ShortfallBase8     map[string]uint64 `json:"shortfall_base8,omitempty"`
 	ProceedsMicro      int64             `json:"proceeds_micro"`
 	UsdcPayinMicro     int64             `json:"usdc_payin_micro"`
 	UsdcInPlaceMicro   int64             `json:"usdc_in_place_micro"`
@@ -197,7 +199,7 @@ func GetPayinSweepStatus(ctx context.Context) (*PayinSweepStatus, error) {
 // Keep cancellations and unverified swap proceeds visible after restart.
 func (self *payinSweepState) summary() *PayinSweepStateSummary {
 	summary := &PayinSweepStateSummary{
-		PendingBase8: self.PendingBase8, WalletBase8: self.WalletBase8, UsdcPendingMicro: self.UsdcPendingMicro,
+		PendingBase8: self.PendingBase8, WalletBase8: self.WalletBase8, UsdcPendingMicro: self.UsdcPendingMicro, ShortfallBase8: self.ShortfallBase8,
 		ProceedsMicro: self.ProceedsMicro, UsdcPayinMicro: self.UsdcPayinMicro, UsdcInPlaceMicro: self.UsdcInPlaceMicro, SentMicro: self.SentMicro,
 		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped, Paused: self.Paused, KeyCheck: self.KeyCheck,
 		OwedMicro: (&payinSweepJob{state: self}).owedMicro(), CanceledSendsMicro: map[string]int64{},

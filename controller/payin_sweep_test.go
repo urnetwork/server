@@ -659,6 +659,57 @@ func TestPayinSweepAttributesCreditedReceiptsOnce(t *testing.T) {
 	}
 }
 
+// A pay-in refunded after its sale was sold all the same. The coin's next
+// pay-ins make up for it before they are sold: otherwise the sweep would sell
+// more than its pay-ins, out of what else is in the account.
+func TestPayinSweepRefundAfterTheSaleComesOffTheNextPayins(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), false)
+	h.cfg.Enabled = map[string]bool{"btc": true, "usdc": true}
+	h.settings.MinSliceMicro = 10_000_000
+	_, week := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 40_000_000, 40, payinTestStart.Add(time.Hour))
+	h.run(week)
+	h.run(week.Add(time.Minute))
+	state := h.state(model.PayinSweepModeShadow)
+	if len(state.Slices) != 1 || state.Slices[0].SoldBase8 != 100_000 || state.PendingBase8["btc"] != 0 || state.UsdcPendingMicro != 0 {
+		t.Fatalf("the sale: %+v, pending %v, usdc %d", state.Slices, state.PendingBase8, state.UsdcPendingMicro)
+	}
+	// both are refunded, and less than that comes in
+	h.store.receipts = nil
+	h.receipt(model.CryptoAssetBtc, 30_000, 15, week.Add(time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 10_000_000, 10, week.Add(time.Hour))
+	h.run(week.Add(2 * time.Hour))
+	state = h.state(model.PayinSweepModeShadow)
+	if state.PendingBase8["btc"] != 0 || state.UsdcPendingMicro != 0 || state.summary().ShortfallBase8["btc"] != 70_000 || state.summary().ShortfallBase8["usdc"] != 30_000_000 {
+		t.Fatalf("after the refund: pending %v, usdc %d, short %v", state.PendingBase8, state.UsdcPendingMicro, state.ShortfallBase8)
+	}
+	// the next ones cover the rest, and what is left of them waits
+	h.receipt(model.CryptoAssetBtc, 90_000, 45, week.Add(3*time.Hour))
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, week.Add(3*time.Hour))
+	h.run(week.Add(4 * time.Hour))
+	state = h.state(model.PayinSweepModeShadow)
+	if state.PendingBase8["btc"] != 20_000 || state.UsdcPendingMicro != 20_000_000 || len(state.ShortfallBase8) != 0 {
+		t.Fatalf("covered: pending %v, usdc %d, short %v", state.PendingBase8, state.UsdcPendingMicro, state.ShortfallBase8)
+	}
+}
+
+// A refund before the sale comes off what waits, and leaves no shortfall.
+func TestPayinSweepRefundBeforeTheSaleComesOffWhatWaits(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), false)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	// this week's batch is over: what comes in now waits for the next one
+	h.run(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetBtc, 60_000, 30, payinTestStart.Add(2*time.Hour))
+	h.run(payinTestStart.Add(3 * time.Hour))
+	h.store.receipts = h.store.receipts[:1]
+	h.run(payinTestStart.Add(4 * time.Hour))
+	if state := h.state(model.PayinSweepModeShadow); state.PendingBase8["btc"] != 100_000 || len(state.ShortfallBase8) != 0 {
+		t.Fatalf("pending %v, short %v", state.PendingBase8, state.ShortfallBase8)
+	}
+}
+
 // A week's batch is in even slices of about MaxSliceMicro, each due at a point
 // of its share drawn from the random source; together they take what waits.
 func TestPayinSweepWeeklyBatchSlicesSpreadWithJitter(t *testing.T) {
