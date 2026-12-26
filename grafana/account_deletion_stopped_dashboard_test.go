@@ -9,7 +9,7 @@ import (
 // (controller/network_remove_stopped.go) is counted per hour, and the panel
 // tells support how to find the network and finish the deletion.
 func TestApiDashboardShowsTheStoppedAccountDeletions(t *testing.T) {
-	panel := dashboardPanelById(readTestDashboard(t, "api.json"), 174)
+	panel := dashboardPanelById(readTestDashboard(t, "api.json"), 178)
 	if panel == nil {
 		t.Fatal("the api dashboard has no panel of stopped account deletions")
 	}
