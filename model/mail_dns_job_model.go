@@ -630,7 +630,13 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 	}
 	root = dnsLabelRoot(root)
 	if pass == nil {
-		purgeMailPolicies(ctx, root, now, self.Settings.BatchSize)
+		if err := purgeMailPolicies(ctx, root, now, self.Settings.BatchSize); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			// one former domain's, which the next pass takes up again: neither the others nor any network waits for it
+			glog.Errorf("[maildns] the policy host of a departed domain is not removed: %v\n", err)
+		}
 		if err := removeDepartedMailDomains(ctx, root, now, self.Settings.BatchSize); err != nil {
 			if ctx.Err() != nil {
 				return nil, err
