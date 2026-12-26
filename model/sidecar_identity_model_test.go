@@ -317,6 +317,16 @@ func TestClientBindingKeyIsTheNewestGenerations(t *testing.T) {
 		if key, err := ClientProofPublicKey(ctx, second.ClientId); err != nil || !bytes.Equal(key, second.ClientPublicKey) {
 			t.Fatalf("the proof key: %v", err)
 		}
+		// and where the binding alone cannot be read, the key its enrollment stored does not stand in for the binding's
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO network_client_owner (client_id, client_public_key) VALUES ($1, $2)
+			`, second.ClientId, testSidecarKey(t)))
+			server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE sidecar_identity_binding RENAME TO sidecar_identity_binding_unread`))
+		})
+		if key, err := ClientProofPublicKey(ctx, second.ClientId); len(key) != 0 || !errors.Is(err, ErrClientKeyUnread) {
+			t.Fatalf("an unread binding beside a stored key: %d bytes, %v", len(key), err)
+		}
 	})
 }
 
