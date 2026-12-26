@@ -378,7 +378,9 @@ func requireUserEnc4AppNotice(t testing.TB, whose string, app *sdk.Sidecar, targ
 func (self *userEnc4Phone) administers(ctx context.Context, t testing.TB, mailbox sidecar.Id) {
 	t.Helper()
 	phoneId := self.core.Identity().SidecarId
-	awaitPassiveVaultT3(t, ctx, "Cleo's phone to be an admin of her mailbox", func(context.Context) (bool, error) {
+	// A phone whose first look came before its seat looks again only after this interval.
+	limit := sidecar.DefaultMailSettings().UnboundCheckInterval + 30*time.Second
+	awaitPassiveVaultWithinT3(t, ctx, limit, "Cleo's phone to be an admin of her mailbox", func(context.Context) (bool, error) {
 		state := self.core.ConfigFollower().Client().State()
 		return slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
 			return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)

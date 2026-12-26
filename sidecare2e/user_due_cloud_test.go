@@ -202,6 +202,8 @@ func (self *due27Cloud) launch(ctx context.Context, t testing.TB, desk *due26Des
 
 	// Her laptop reaches it by a key it registers and the relay carries its session.
 	registerUserBot5DaemonKey(ctx, t, core)
+	// build1 lets in no key it has not read of yet, and nothing tells it of this one before the dial
+	syncUserBot5(ctx, t, core, guest.device.Sidecar())
 	relay := &userTeeRelay{ctx: ctx, binding: guest.binding, phoneId: core.Identity().SidecarId, enclave: guest.id()}
 	core.UseEnclaveSshDialForTest(t, relay.dial)
 	if err := desk.view.Manage(due27Harness); err != nil {
