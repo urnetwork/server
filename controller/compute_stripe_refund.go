@@ -30,6 +30,7 @@ import (
 
 	"github.com/stripe/stripe-go/v85"
 
+	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
@@ -60,6 +61,20 @@ func (self *ComputeServerStripe) OweInTx(env operator.Env, ctx context.Context, 
 
 // See sidecarcontroller.ComputeStripeRefunds (and the file header).
 func (self *ComputeServerStripe) RefundLot(ctx context.Context, request *sidecarcontroller.ComputeStripeLotRefund) error {
+	err := self.refundLot(ctx, request)
+	if err != nil {
+		// Stripe's code alone: its words may name the payment
+		code := ""
+		var refusal *stripe.Error
+		if errors.As(err, &refusal) {
+			code = string(refusal.Code)
+		}
+		glog.Errorf("[compute]stripe has not taken the %s refund of lot %s: %T %s\n", request.Reason, request.LotId, err, code)
+	}
+	return err
+}
+
+func (self *ComputeServerStripe) refundLot(ctx context.Context, request *sidecarcontroller.ComputeStripeLotRefund) error {
 	if request.PaymentIntentId == "" || request.AmountCents <= 0 || request.Reason == "" {
 		return fmt.Errorf("%w: a refund names its PaymentIntent, a positive amount and its reason", sidecarcontroller.ErrComputeRefundArgs)
 	}
