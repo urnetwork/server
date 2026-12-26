@@ -258,7 +258,7 @@ func (self *userStore3Drops) awaitCut(ctx context.Context, t testing.TB, importi
 	case <-cut:
 		self.cuts += 1
 	case <-importing.done:
-		t.Fatalf("the import ended before %s: %v\n%s", what, importing.waitErr, importing.screen())
+		t.Fatalf("the import ended before %s with %q: %v\n%s", what, strings.TrimSpace(importing.screen()), importing.waitErr, importing.native.recentLogs())
 	case <-ctx.Done():
 		t.Fatalf("the import never came to %s: %v\n%s", what, ctx.Err(), self.world.recentCalls(self.world.Laptop.Name))
 	}
@@ -290,8 +290,9 @@ func (self *userStore3Drops) stopWhileUploading(ctx context.Context, t testing.T
 		userStore3LargeByteCount, self.largeSegments, len(sent.segments)-sent.firstSegments)
 }
 
-// The same command again sends the second large file alone, over a network that goes and comes back by itself and loses
-// the answers of two uploads and two pushes. Then the laptop loses its power in the middle of the history.
+// The same command again, typed as soon as the stopped one gave the terminal back, sends the second large file alone, over a
+// network that goes and comes back by itself and loses the answers of two uploads and two pushes. Then the laptop loses its
+// power in the middle of the history.
 func (self *userStore3Drops) losePowerWhilePushing(ctx context.Context, t testing.TB) {
 	t.Helper()
 	laptop, ingress := self.world.Laptop, self.world.Ingress
@@ -312,7 +313,7 @@ func (self *userStore3Drops) losePowerWhilePushing(ctx context.Context, t testin
 		select {
 		case <-interval.C:
 		case <-importing.done:
-			t.Fatalf("the import ended before the history: %v\n%s", importing.waitErr, importing.screen())
+			t.Fatalf("the import ended before the history with %q: %v\n%s", strings.TrimSpace(importing.screen()), importing.waitErr, laptop.recentLogs())
 		case <-ctx.Done():
 			t.Fatalf("the second large file did not arrive: %v\n%s", ctx.Err(), self.world.recentCalls(laptop.Name))
 		}
