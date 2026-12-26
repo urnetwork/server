@@ -25,30 +25,39 @@ import (
 // share's row (network_bridge_share) with X's targets sealed under K, which the
 // code derives and api, holding only its hash, cannot (§17.9's share seal).
 //
-// Accepting is Y's, in two calls to POST /acl/accept-invite, since Y must open
-// the target table and plan its aliases under the share's id before it can file
-// them (DESIGN-DETAILS 12.2.7; question acl-m6-03-accept-invite-claim):
+// Accepting is Y's, in three calls to POST /acl/accept-invite, since Y sees what
+// it is offered before it takes it (decision 1438), and must open the target table
+// and plan its aliases under the share's id before it can file them
+// (DESIGN-DETAILS 12.2.7; question acl-m6-03-accept-invite-claim):
 //
-//	claim     the code's hash alone: one use taken, and Y bound to a share as
-//	          its invited network, the invite's own row for its first claim and
-//	          a new row holding the same target table for each later one; the
-//	          answer is the share, X's sealed targets with it. A claim Y repeats
-//	          answers the share it holds and takes no use. The invite's row goes
-//	          when its last use is taken, and is refused and goes once its
-//	          window closes.
+//	look      the code's hash with look: X's id and name, its sealed targets and
+//	          when the invite ends. It takes no use, binds nobody, writes nothing
+//	          and leaves X no trace. A code that is unknown, spent, expired or
+//	          withdrawn, and one whose X may not share outbound now, all answer
+//	          the same 404, so a look says nothing about X beyond a live code. A
+//	          network that claimed the code already is answered as before while
+//	          its share stands, so an accept that was cut off can be finished.
+//	claim     the code's hash alone, or with the SHA-256 of the target table the
+//	          person looked at, which refuses another table with 409: one use
+//	          taken, and Y bound to a share as its invited network, the invite's
+//	          own row for its first claim and a new row holding the same target
+//	          table for each later one; the answer is the share, X's sealed
+//	          targets with it. A claim Y repeats answers the share it holds and
+//	          takes no use. The invite's row stands at no uses until its window
+//	          closes, for those repeats alone, and goes then.
 //	complete  the share's id with Y's alias table sealed under K and the accept
 //	          status §17.9's preflight reached: stored once, for the share Y
 //	          claimed; a retry of the same bytes answers as the first did, and
 //	          anything later is BRIDGE's PUT at a higher version.
 //
-// Neither call grants anything. Each network activates the share by a
+// No call grants anything. Each network activates the share by a
 // GrantActivate in its own log, which an admin approves (owner decision 74),
 // and the contract gate reads only those projections (AclShareBetween), never
 // these rows, which go long before a share ends.
 //
 // Every route refuses a bearer that is no sidecar of its network, and
 // acl_network_shares refuses a network whose plan does not include shares,
-// X's at its invite and Y's at its claim (§20.4). The table belongs to MG6
+// X's at its invite and Y's at its look and its claim (§20.4). The table belongs to MG6
 // (server.SidecarMg6Linked): with it unlinked every function here refuses and
 // touches nothing.
 
@@ -84,12 +93,15 @@ var (
 	// A code hash that is not 32 bytes, a use count or window out of range, a
 	// code already filed, or a network accepting its own invite.
 	ErrNetworkAclShareInvalid = errors.New("Invalid network share invite.")
-	// No such invite: never filed, its uses run out, or its window closed.
+	// No such invite: never filed, its uses run out, its window closed, or its
+	// share withdrawn.
 	ErrNetworkAclShareNotFound = errors.New("No such network share invite.")
 	// The network's plan does not include network shares (§20.4).
 	ErrNetworkAclShareNotIncluded = errors.New("This network's plan does not include network shares.")
 	// The share is accepted already, with other tables than the ones posted.
 	ErrNetworkAclShareAccepted = errors.New("This network share is accepted already.")
+	// The claim names another target table than the invite's.
+	ErrNetworkAclShareTargetsChanged = errors.New("This invite no longer offers what was looked at.")
 )
 
 // One invite's row.
@@ -100,7 +112,8 @@ type NetworkAclInvite struct {
 	NetworkId server.Id
 	// The share the invite filed, with X's target table: the first claim's.
 	ShareId server.Id
-	// The uses left.
+	// The uses left. A row at none stands until its window closes, for the
+	// networks that claimed it (the file header).
 	UseCount   int
 	CreateTime time.Time
 	ExpireTime time.Time
@@ -262,14 +275,167 @@ func removeNetworkAclInviteInTx(ctx context.Context, tx server.PgTx, codeHash []
 	))
 }
 
-// Y's claim (see the file header): one use of a live invite taken and Y bound
-// to a share, or the share Y holds of it already with no use taken. The answer
-// is the share's row, X's sealed targets in it.
-func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, codeHash []byte, now time.Time) (*NetworkBridgeShare, error) {
+// The share an invite filed, its target table being what every claim of the code
+// binds, and the id of the share of that table networkId holds already, nil for
+// none. A nil template: X withdrew the invite's share. The query is the caller's
+// transaction with forUpdate, which locks the template.
+func getNetworkAclInviteShares(
+	ctx context.Context,
+	query server.PgCanQuery,
+	invite *NetworkAclInvite,
+	networkId server.Id,
+	forUpdate bool,
+) (template *NetworkBridgeShare, heldShareId *server.Id) {
+	lock := ""
+	if forUpdate {
+		lock = " FOR UPDATE"
+	}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT
+				invited_network_id,
+				target_table,
+				target_table_version
+			FROM network_bridge_share
+			WHERE share_id = $1`+lock,
+		invite.ShareId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			template = &NetworkBridgeShare{ShareId: invite.ShareId, NetworkId: invite.NetworkId}
+			server.Raise(result.Scan(&template.InvitedNetworkId, &template.TargetTable, &template.TargetTableVersion))
+		}
+	})
+	if template == nil {
+		return
+	}
+	if template.InvitedNetworkId != nil && *template.InvitedNetworkId == networkId {
+		// the network's first claim
+		heldShareId = &template.ShareId
+		return
+	}
+	// a later claim: the share of the invite's targets the network holds
+	result, err = query.Query(
+		ctx,
+		`
+			SELECT share_id
+			FROM network_bridge_share
+			WHERE
+				network_id = $1 AND
+				invited_network_id = $2 AND
+				target_table = $3
+			LIMIT 1
+		`,
+		invite.NetworkId,
+		networkId,
+		template.TargetTable,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var shareId server.Id
+			server.Raise(result.Scan(&shareId))
+			heldShareId = &shareId
+		}
+	})
+	return
+}
+
+// What a look shows of an invite (see the file header).
+type NetworkAclInviteLook struct {
+	// X, and what it is called.
+	NetworkId   server.Id
+	NetworkName string
+	// X's targets, sealed under K, as a claim binds them.
+	TargetTable        []byte
+	TargetTableVersion int64
+	// When the invite's window closes.
+	ExpireTime time.Time
+}
+
+// Y's look (see the file header): what a claim of the code would bind, for a code
+// networkId could claim now or holds the share of. It reads alone.
+// ErrNetworkAclShareNotFound for every code that is not live, whatever ended it.
+func LookNetworkAclInvite(ctx context.Context, networkId server.Id, codeHash []byte, now time.Time) (*NetworkAclInviteLook, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, ErrNetworkAclShareUnavailable
 	}
+	// the caller's own plan first, so what follows tells nothing to a network that
+	// could not accept
+	if err := checkNetworkAclShareIncluded(ctx, networkId); err != nil {
+		return nil, err
+	}
 	if len(codeHash) != sha256.Size {
+		return nil, ErrNetworkAclShareInvalid
+	}
+	var look *NetworkAclInviteLook
+	own := false
+	server.Db(ctx, func(conn server.PgConn) {
+		invite := getNetworkAclInvite(ctx, conn, codeHash, false)
+		if invite == nil {
+			return
+		}
+		if invite.NetworkId == networkId {
+			own = true
+			return
+		}
+		if !now.Before(invite.ExpireTime) {
+			return
+		}
+		template, heldShareId := getNetworkAclInviteShares(ctx, conn, invite, networkId, false)
+		if template == nil || (invite.UseCount < 1 && heldShareId == nil) {
+			return
+		}
+		look = &NetworkAclInviteLook{
+			NetworkId:          invite.NetworkId,
+			TargetTable:        template.TargetTable,
+			TargetTableVersion: template.TargetTableVersion,
+			ExpireTime:         invite.ExpireTime,
+		}
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT network_name
+				FROM network
+				WHERE network_id = $1
+			`,
+			invite.NetworkId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&look.NetworkName))
+			}
+		})
+	})
+	if own {
+		return nil, ErrNetworkAclShareInvalid
+	}
+	if look == nil {
+		return nil, ErrNetworkAclShareNotFound
+	}
+	// §21.7: which standing X is in is not Y's to learn from its code
+	if err := checkNetworkBridgeShareOutbound(ctx, look.NetworkId); err != nil {
+		return nil, ErrNetworkAclShareNotFound
+	}
+	return look, nil
+}
+
+// Y's claim (see the file header): one use of a live invite taken and Y bound
+// to a share, or the share Y holds of it already with no use taken. The answer
+// is the share's row, X's sealed targets in it. A targetTableSha256 of the
+// table Y looked at refuses any other with ErrNetworkAclShareTargetsChanged, and
+// nil asks nothing of it.
+func ClaimNetworkAclInvite(
+	ctx context.Context,
+	invitedNetworkId server.Id,
+	codeHash []byte,
+	targetTableSha256 []byte,
+	now time.Time,
+) (*NetworkBridgeShare, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, ErrNetworkAclShareUnavailable
+	}
+	if len(codeHash) != sha256.Size || (len(targetTableSha256) != 0 && len(targetTableSha256) != sha256.Size) {
 		return nil, ErrNetworkAclShareInvalid
 	}
 	// the checks that read another store run before the transaction, on the
@@ -292,6 +458,7 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 	var shareId server.Id
 	var returnErr error
 	server.Tx(ctx, func(tx server.PgTx) {
+		returnErr = nil
 		invite := getNetworkAclInvite(ctx, tx, codeHash, true)
 		if invite == nil {
 			returnErr = ErrNetworkAclShareNotFound
@@ -306,68 +473,27 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 			returnErr = ErrNetworkAclShareInvalid
 			return
 		}
-		var template *NetworkBridgeShare
-		result, err := tx.Query(
-			ctx,
-			`
-				SELECT
-					invited_network_id,
-					target_table,
-					target_table_version
-				FROM network_bridge_share
-				WHERE share_id = $1
-				FOR UPDATE
-			`,
-			invite.ShareId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				template = &NetworkBridgeShare{ShareId: invite.ShareId, NetworkId: invite.NetworkId}
-				server.Raise(result.Scan(&template.InvitedNetworkId, &template.TargetTable, &template.TargetTableVersion))
-			}
-		})
+		template, heldShareId := getNetworkAclInviteShares(ctx, tx, invite, invitedNetworkId, true)
 		if template == nil {
 			// X revoked the invite's share: nothing is left to bind
 			removeNetworkAclInviteInTx(ctx, tx, codeHash)
 			returnErr = ErrNetworkAclShareNotFound
 			return
 		}
-		if template.InvitedNetworkId != nil && *template.InvitedNetworkId == invitedNetworkId {
-			// a repeat of Y's first claim
-			shareId = template.ShareId
-			return
-		}
-		// a repeat of a later claim: the share of the invite's targets Y holds
-		var held *server.Id
-		result, err = tx.Query(
-			ctx,
-			`
-				SELECT share_id
-				FROM network_bridge_share
-				WHERE
-					network_id = $1 AND
-					invited_network_id = $2 AND
-					target_table = $3
-				LIMIT 1
-			`,
-			invite.NetworkId,
-			invitedNetworkId,
-			template.TargetTable,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				var heldShareId server.Id
-				server.Raise(result.Scan(&heldShareId))
-				held = &heldShareId
-			}
-		})
-		if held != nil {
-			shareId = *held
-			return
-		}
-		if invite.UseCount < 1 {
-			removeNetworkAclInviteInTx(ctx, tx, codeHash)
+		if heldShareId == nil && invite.UseCount < 1 {
+			// spent: the row stands for the networks that claimed it
 			returnErr = ErrNetworkAclShareNotFound
+			return
+		}
+		if len(targetTableSha256) != 0 {
+			if tableSha256 := sha256.Sum256(template.TargetTable); !bytes.Equal(tableSha256[:], targetTableSha256) {
+				returnErr = ErrNetworkAclShareTargetsChanged
+				return
+			}
+		}
+		if heldShareId != nil {
+			// a repeat of a claim that was answered or lost
+			shareId = *heldShareId
 			return
 		}
 		if template.InvitedNetworkId == nil {
@@ -407,19 +533,15 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 				template.TargetTableVersion,
 			))
 		}
-		if invite.UseCount <= 1 {
-			removeNetworkAclInviteInTx(ctx, tx, codeHash)
-		} else {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_acl_share
-					SET use_count = use_count - 1
-					WHERE code_hash = $1
-				`,
-				codeHash,
-			))
-		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_acl_share
+				SET use_count = use_count - 1
+				WHERE code_hash = $1
+			`,
+			codeHash,
+		))
 	})
 	if returnErr != nil {
 		return nil, returnErr
@@ -545,6 +667,30 @@ func AclShareBetween(details *ProvideRelationshipDetails, verdict sidecar.AclCon
 	return details.Mode == ProvideModePublic && details.DestinationStrictExp && verdict.Shared()
 }
 
+// nil while a share from invitedNetworkId to a host of sharingNetworkId may carry a
+// new contract (owner decision 1438): both networks' plans include shares with
+// other networks, read as an invite and a claim read them, and the sharing
+// network's standing gives it an outbound share. A share is paused by either and
+// never ended, so what comes back carries again with no act. What does not read
+// refuses.
+//
+// CreateContract asks it once for each contract a share covers. Both reads are of
+// the process's own caches (NetworkSidecarLimits, NetworkAbuseGate), and a network
+// they do not hold is read once. Not for a caller that holds a transaction.
+func CheckNetworkShareCarries(ctx context.Context, sharingNetworkId server.Id, invitedNetworkId server.Id) (returnErr error) {
+	if r := server.HandleError(func() {
+		for _, networkId := range []server.Id{sharingNetworkId, invitedNetworkId} {
+			if returnErr = checkNetworkAclShareIncluded(ctx, networkId); returnErr != nil {
+				return
+			}
+		}
+		returnErr = checkNetworkBridgeShareOutbound(ctx, sharingNetworkId)
+	}); r != nil {
+		return ErrNetworkAclShareUnavailable
+	}
+	return
+}
+
 // POST /acl/invite's body (§8.11, C11).
 type AclInviteArgs struct {
 	// SHA-256 of the invite's 256-bit code, 32 bytes; the code never reaches a
@@ -568,10 +714,16 @@ type AclInviteResult struct {
 	ExpireTime time.Time `json:"expire_time"`
 }
 
-// POST /acl/accept-invite's body: a claim names the code's hash alone, and a
+// POST /acl/accept-invite's body: a look names the code's hash with look, a claim
+// the code's hash alone or with the hash of the target table looked at, and a
 // completion the share's id with Y's alias table and the accept status.
 type AclAcceptInviteArgs struct {
 	CodeHash []byte `json:"code_hash,omitempty"`
+	// Show what the code offers and take nothing.
+	Look bool `json:"look,omitempty"`
+	// SHA-256 of the sealed target table a look answered, 32 bytes: a claim of an
+	// invite that offers another is refused.
+	TargetTableSha256 []byte `json:"target_table_sha256,omitempty"`
 
 	ShareId *server.Id `json:"share_id,omitempty"`
 	// Y's aliases sealed under K, label aliases, and their version, 1 at an
@@ -579,6 +731,21 @@ type AclAcceptInviteArgs struct {
 	AliasTable        []byte                         `json:"alias_table,omitempty"`
 	AliasTableVersion int64                          `json:"alias_table_version,omitempty"`
 	AcceptStatus      NetworkBridgeShareAcceptStatus `json:"accept_status,omitempty"`
+}
+
+// Whether the body names a completion's side, which a look and a claim leave out.
+func (self *AclAcceptInviteArgs) completes() bool {
+	return self.ShareId != nil || len(self.AliasTable) != 0 || self.AliasTableVersion != 0 || self.AcceptStatus != ""
+}
+
+// POST /acl/accept-invite's answer to a look: the invite, and no share, since a
+// look makes none.
+type AclLookInviteResult struct {
+	NetworkId          server.Id `json:"network_id"`
+	NetworkName        string    `json:"network_name"`
+	TargetTable        []byte    `json:"target_table"`
+	TargetTableVersion int64     `json:"target_table_version"`
+	ExpireTime         time.Time `json:"expire_time"`
 }
 
 // The status and message an invite error answers with.
@@ -592,7 +759,7 @@ func networkAclShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNetworkAclShareNotIncluded):
 		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
-	case errors.Is(err, ErrNetworkAclShareAccepted):
+	case errors.Is(err, ErrNetworkAclShareAccepted), errors.Is(err, ErrNetworkAclShareTargetsChanged):
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
 	}
 	return networkBridgeShareHttpError(err)
@@ -626,6 +793,31 @@ func AclInvite(invite *AclInviteArgs, clientSession *session.ClientSession) (*Ac
 	return &AclInviteResult{ShareId: created.ShareId, UseCount: created.UseCount, ExpireTime: created.ExpireTime}, nil
 }
 
+// POST /acl/accept-invite's look (§8.11): what the code offers, to a sidecar of Y.
+// It writes nothing. Client class, on the strict_exp allowlist.
+func AclLookInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientSession) (*AclLookInviteResult, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, networkAclShareHttpError(ErrNetworkAclShareUnavailable)
+	}
+	if !networkBridgeShareCallerIsSidecar(clientSession) {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Network share invites are a sidecar's.")
+	}
+	if accept == nil || !accept.Look || len(accept.TargetTableSha256) != 0 || accept.completes() {
+		return nil, networkAclShareHttpError(ErrNetworkAclShareInvalid)
+	}
+	look, err := LookNetworkAclInvite(clientSession.Ctx, clientSession.ByJwt.NetworkId, accept.CodeHash, server.NowUtc())
+	if err != nil {
+		return nil, networkAclShareHttpError(err)
+	}
+	return &AclLookInviteResult{
+		NetworkId:          look.NetworkId,
+		NetworkName:        look.NetworkName,
+		TargetTable:        look.TargetTable,
+		TargetTableVersion: look.TargetTableVersion,
+		ExpireTime:         look.ExpireTime,
+	}, nil
+}
+
 // POST /acl/accept-invite (§8.11): Y's claim or completion, by a sidecar of Y.
 // Both answer the share as it stands, both tables in it. Client class, on the
 // strict_exp allowlist.
@@ -636,7 +828,8 @@ func AclAcceptInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientS
 	if !networkBridgeShareCallerIsSidecar(clientSession) {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Network share invites are a sidecar's.")
 	}
-	if accept == nil {
+	if accept == nil || accept.Look {
+		// a look is AclLookInvite's, and never a claim by omission
 		return nil, networkAclShareHttpError(ErrNetworkAclShareInvalid)
 	}
 	ctx := clientSession.Ctx
@@ -645,8 +838,8 @@ func AclAcceptInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientS
 	var err error
 	switch {
 	case accept.ShareId == nil && len(accept.AliasTable) == 0 && accept.AcceptStatus == "":
-		share, err = ClaimNetworkAclInvite(ctx, networkId, accept.CodeHash, server.NowUtc())
-	case accept.ShareId != nil:
+		share, err = ClaimNetworkAclInvite(ctx, networkId, accept.CodeHash, accept.TargetTableSha256, server.NowUtc())
+	case accept.ShareId != nil && len(accept.TargetTableSha256) == 0:
 		share, err = CompleteNetworkAclInvite(ctx, networkId, *accept.ShareId, accept.AliasTable, accept.AliasTableVersion, accept.AcceptStatus)
 	default:
 		err = ErrNetworkAclShareInvalid
@@ -654,5 +847,5 @@ func AclAcceptInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientS
 	if err != nil {
 		return nil, networkAclShareHttpError(err)
 	}
-	return share.result(), nil
+	return share.result(ctx), nil
 }

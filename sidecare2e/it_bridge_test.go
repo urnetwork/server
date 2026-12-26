@@ -183,7 +183,8 @@ func TestE2eItBridgeRouteGrants(t *testing.T) {
 // forward and its router's subnet with Y, a second network whose document lets its first client reach X; Y's owner
 // accepts, X's owner activates the share as its preview showed it, and the alias tables are checked at both ends and in
 // each compile; while the share is in force Y's first client must reach each target through its alias, by every
-// protocol the target takes, and Y's second client never; once X revokes the share and Y releases its aliases, past
+// protocol the target takes, and Y's second client never, nor the first anything beside the share (ProbeBeside): a second
+// forward of the same host among it; once X revokes the share and Y releases its aliases, past
 // LeaveBound, nothing reaches X's targets from Y. Then a sweep of X, the oracle of both networks and their ledgers. Past
 // their bootstraps' the networks publish five config bases, X's document and share grant and Y's two documents and its
 // share signer, each network at one a minute (§7.9's config_bases_per_min), so the case's bound is past the
@@ -192,7 +193,7 @@ func TestE2eItBridgeShares(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultItBridgeSettings()
 		settings.SubnetCount = 1
-		settings.ForwardCount = 1
+		settings.ForwardCount = 2
 		settings.ForwardHostCount = 1
 		settings.ClientCount = 1
 		settings.CampusPrefix = netip.Prefix{}

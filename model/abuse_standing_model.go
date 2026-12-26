@@ -40,8 +40,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/urnetwork/connect"
-
 	"github.com/urnetwork/server"
 )
 
@@ -679,7 +677,7 @@ func RunAbuseStandingPass(ctx context.Context, now time.Time, settings *AbuseSet
 
 // Installs §21.7's reads in a process that holds Postgres, at api's and taskworker's startup: one hard deny snapshot
 // and a NewAbuseGate over it, which DNS's record writes read (SetDnsRecordsAbuseGate) and an outbound share's check
-// reads, from memory, since its caller holds a transaction (SetNetworkBridgeShareOutboundCheck); the review clock's
+// reads, from memory alone where its caller holds a transaction (installNetworkBridgeShareStanding); the review clock's
 // tier and standing for a report (SetAbuseReportStandingSource); and the tls_endpoints count's cap
 // (SetTlsEndpointStandingLimit), read from Postgres at a grant's activation. Answers the snapshot, which this
 // process's CreateContract shares (controller.SetAbuseHardDeny), and what puts the previous reads back and stops the
@@ -704,15 +702,9 @@ func InstallAbuseStanding(ctx context.Context) (hardDeny *AbuseHardDenySnapshot,
 		}
 		return AbuseStandingLimits(standing.Standing, settings).TlsEndpoints, nil
 	})
-	SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
-		standing, ok := gate.Standing(connect.Id(networkId))
-		if !ok {
-			return false, ErrAbuseStandingUnknown
-		}
-		return AbuseStandingLimits(standing, settings).OutboundShares, nil
-	})
+	restoreShares := installNetworkBridgeShareStanding(gate, settings)
 	restore = func() {
-		SetNetworkBridgeShareOutboundCheck(nil)
+		restoreShares()
 		SetTlsEndpointStandingLimit(nil)
 		restoreReports()
 		restoreRecords()
@@ -720,4 +712,16 @@ func InstallAbuseStanding(ctx context.Context) (hardDeny *AbuseHardDenySnapshot,
 		hardDeny.Close()
 	}
 	return
+}
+
+// Installs the standing check an outbound share asks, over hardDeny, in a process that installs nothing else of
+// InstallAbuseStanding's: connect, whose CreateContract asks it of a share's sharing network (CheckNetworkShareCarries).
+// Answers what puts the previous check back and stops the gate.
+func InstallNetworkShareStanding(ctx context.Context, hardDeny *AbuseHardDenySnapshot) (restore func()) {
+	gate := NewAbuseGate(ctx, hardDeny, nil)
+	restoreShares := installNetworkBridgeShareStanding(gate, DefaultAbuseSettings())
+	return func() {
+		restoreShares()
+		gate.Close()
+	}
 }

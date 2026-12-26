@@ -206,9 +206,8 @@ type ItBridgeSettings struct {
 	// The drain an accepting network's release of a share's aliases asks (BridgeShareFilerSettings.ReleaseDrain), so a
 	// released alias leaves the network's tables within the case: 1 s, where 0 would take the ledger's 300 s.
 	ShareReleaseDrain time.Duration
-	// How many times a share's invite is filed while api refuses it 403, ShareInvitePause apart: §21.7's gate reads the
-	// sharing network's standing from memory and loads it at its first ask, refusing that ask as unread, so an invite
-	// on a cold gate is refused once before the load lands (it_bridge_shares_test.go). 10, 1 s.
+	// How many times a share's invite is filed while api refuses it 403, ShareInvitePause apart: §21.7's reads
+	// refuse every invite until they have loaded (it_bridge_shares_test.go). 10, 1 s.
 	ShareInviteTryCount int
 	ShareInvitePause    time.Duration
 	// How old the sharing network is made before its invite (worldAgeNetwork): §21.7's probation, a network's first
@@ -984,8 +983,21 @@ type itBridgeHeadWriter struct {
 }
 
 var _ sidecar.BridgeHeadWriter = (*itBridgeHeadWriter)(nil)
+var _ sidecar.BridgeShareSignerWriter = (*itBridgeHeadWriter)(nil)
 
 func (self *itBridgeHeadWriter) SaveHead(ctx context.Context, edit func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error)) (*bridge.AuthPin, error) {
+	return self.publish(ctx, func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error) {
+		return writer.SaveHead(ctx, edit)
+	})
+}
+
+func (self *itBridgeHeadWriter) RenewShareSigner(ctx context.Context, shareId sidecar.Id, file []byte) (*bridge.AuthPin, error) {
+	return self.publish(ctx, func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error) {
+		return writer.RenewShareSigner(ctx, shareId, file)
+	})
+}
+
+func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error)) (*bridge.AuthPin, error) {
 	device := self.device
 	follower := device.t3.Follower()
 	provider, ok := follower.Heads().(sidecar.ConfirmedAclConfigRefProvider)
@@ -1016,7 +1028,7 @@ func (self *itBridgeHeadWriter) SaveHead(ctx context.Context, edit func(head *si
 	waitCtx, cancel := context.WithTimeout(ctx, self.world.world.Settings().RateLimitWaitTimeout)
 	defer cancel()
 	for {
-		pin, err := writer.SaveHead(waitCtx, edit)
+		pin, err := act(waitCtx, writer)
 		var apiErr *sidecar.SidecarApiError
 		if err == nil {
 			version := follower.Client().Pin().GetVersion()

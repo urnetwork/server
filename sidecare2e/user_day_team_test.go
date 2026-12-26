@@ -905,7 +905,7 @@ func openUserDayTeamShare(ctx context.Context, t testing.TB, world *World, team 
 	if err != nil || invite == nil {
 		t.Fatalf("invite Globex to Acme's demo share: %v", err)
 	}
-	accepted, err := y.owner.filer.AcceptInvite(ctx, origin, invite.Code)
+	accepted, err := itBridgeAcceptInvite(ctx, x, y, origin, invite, len(request.Targets))
 	if err != nil || accepted == nil || accepted.ShareId != invite.ShareId || accepted.SharingNetworkId != sidecar.Id(team.NetworkId) ||
 		accepted.Status != sidecar.BridgeShareAcceptStatusActive || len(accepted.Aliases) != 1 {
 		t.Fatalf("Globex did not accept the one-port Acme share: %v", err)

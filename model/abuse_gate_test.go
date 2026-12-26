@@ -440,6 +440,51 @@ func TestAbuseGateUnloadedRefusesThenLoads(t *testing.T) {
 	}
 }
 
+// The first question about a network a process has not met is answered by its standing, not refused for being the
+// first (an invite, a look, a claim and a contract each ask one), while a caller in a transaction still reads memory
+// alone; probation, a hold, a network that does not exist and a failed load stay refused.
+func TestNetworkShareStandingOfAnUnmetNetworkIsReadNotRefused(t *testing.T) {
+	clock := newTestAbuseClock()
+	source := &testAbuseHardDenySource{}
+	heldId, standardId, probationId, unreadId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+	source.set(map[server.Id]AbuseStanding{heldId: AbuseStandingSuspended}, nil)
+	snapshot := testAbuseHardDenySnapshot(t, source, clock)
+	load := newTestAbuseGateLoad()
+	load.put(standardId, testAbuseFacts(clock.Now(), 60*testAbuseDay, nil, true))
+	load.put(probationId, testAbuseFacts(clock.Now(), time.Minute, nil, true))
+	gate, _ := testAbuseGate(t, snapshot, load, clock, nil)
+	settings := DefaultAbuseSettings()
+	t.Cleanup(installNetworkBridgeShareStanding(gate, settings))
+	ctx := context.Background()
+
+	for name, networkId := range map[string]server.Id{"suspended": heldId, "on probation": probationId, "that does not exist": unreadId} {
+		if err := checkNetworkBridgeShareOutbound(ctx, networkId); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+			t.Errorf("a network %s shares outbound: %v", name, err)
+		}
+	}
+	if err := checkNetworkBridgeShareOutbound(ctx, standardId); err != nil {
+		t.Errorf("the first question about a network in good standing: %v", err)
+	}
+	if err := checkNetworkBridgeShareOutboundInTx(ctx, standardId); err != nil {
+		t.Errorf("in a transaction after it: %v", err)
+	}
+
+	load.fail(errors.New("the store is away"))
+	otherId := server.NewId()
+	if err := checkNetworkBridgeShareOutbound(ctx, otherId); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+		t.Errorf("a standing that did not read: %v", err)
+	}
+	// from memory alone: the caller's transaction waits for no load, and takes the closed answer
+	load.fail(nil)
+	unmetId := server.NewId()
+	load.put(unmetId, testAbuseFacts(clock.Now(), 60*testAbuseDay, nil, true))
+	release := load.holdLoads()
+	defer release()
+	if err := checkNetworkBridgeShareOutboundInTx(ctx, unmetId); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+		t.Errorf("a standing not in memory passed in a transaction: %v", err)
+	}
+}
+
 // Probation's end and a restriction's end take effect at the moment asked, with no load.
 func TestAbuseGateDerivesAtTheMomentAsked(t *testing.T) {
 	clock := newTestAbuseClock()
