@@ -417,8 +417,8 @@ func TestSelfServeRefundLeavesWhatIsHeldOrSetAside(t *testing.T) {
 	})
 }
 
-// A self-serve refund whose Stripe call fails stands in the ledger and is owed: the queued run asks until Stripe has
-// it, and once it has, no run refunds it twice. One that can't be owed isn't made at all, and a lot whose payment was
+// A self-serve refund whose Stripe call fails stands in the ledger, is answered as made and is owed: the queued run asks
+// until Stripe has it, and once it has, no run refunds it twice. One that can't be owed isn't made at all, and a lot whose payment was
 // taken back since is owed nothing.
 func TestSelfServeRefundIsOwedUntilStripeHasIt(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
@@ -441,8 +441,11 @@ func TestSelfServeRefundIsOwedUntilStripeHasIt(t *testing.T) {
 		}
 
 		computeT3Refunds.fail(t, nil, errComputeT3Refund)
-		if _, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request); !errors.Is(err, errComputeT3Refund) {
-			t.Fatalf("a refund Stripe did not take: %v", err)
+		for _, first := range []bool{true, false} {
+			answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request)
+			if err != nil || answer.Refusal != "" || answer.Refunded != first || answer.RefundedNanoUsd != computeT3Usd(25) {
+				t.Fatalf("a refund Stripe did not take: %+v %v", answer, err)
+			}
 		}
 		if runAt, owed := computeT3Refunds.owes(stripe.LotId); !owed || !runAt.Equal(refunding.clock.Now().Add(refunding.settings.RefundSendDelay)) {
 			t.Fatalf("owed %t at %v", owed, runAt)
@@ -469,7 +472,7 @@ func TestSelfServeRefundIsOwedUntilStripeHasIt(t *testing.T) {
 		// charged back before Stripe had the refund
 		disputed := refunding.lot(model.ComputeLotKindPurchase, model.ComputeMarketStripe, computeT3Usd(5))
 		computeT3Refunds.fail(t, nil, errComputeT3Refund)
-		if _, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: disputed.LotId}); !errors.Is(err, errComputeT3Refund) {
+		if _, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: disputed.LotId}); err != nil {
 			t.Fatal(err)
 		}
 		refunding.reverse(model.ComputeMarketStripe, disputed.MarketRef, true)
@@ -479,6 +482,30 @@ func TestSelfServeRefundIsOwedUntilStripeHasIt(t *testing.T) {
 		}
 		if made, _ := computeT3Refunds.of(disputed.LotId); made != nil {
 			t.Fatalf("a payment the bank took back was refunded too: %+v", made)
+		}
+	})
+}
+
+// A plan's monthly grant stays with the plan: nobody returns it to the card while the plan stands, though it was paid by
+// card and is all unspent. Closing the account, after which it can't be used, returns it.
+func TestPlanGrantGoesBackAtClosingAlone(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		refunding := newComputeT3Refunding(t3)
+		grant := refunding.lot(model.ComputeLotKindSubscription, model.ComputeMarketStripe, computeT3Usd(15))
+		answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: grant.LotId})
+		if err != nil || answer.Refusal != controller.ComputeRefundRefusalNotRefundable || refunding.remaining(grant.LotId) != computeT3Usd(15) || refunding.settled() != computeT3Usd(25) {
+			t.Fatalf("a grant's refund: %+v %v", answer, err)
+		}
+		if _, asked := computeT3Refunds.of(grant.LotId); asked != 0 {
+			t.Fatalf("Stripe was asked for a grant %d times", asked)
+		}
+		closed, err := controller.ComputeCloseNetwork(refunding.env, t3.ctx, refunding.settings, refunding.networkId, nil)
+		if err != nil || !closed.ClosedNow || closed.RefundedNanoUsd != computeT3Usd(25) || closed.ForfeitedNanoUsd != 0 {
+			t.Fatalf("the closure: %+v %v", closed, err)
+		}
+		if made, _ := computeT3Refunds.of(grant.LotId); made == nil || made.AmountCents != 1500 || made.Reason != controller.ComputeRefundReasonClosure {
+			t.Fatalf("the grant's refund at the closure: %+v", made)
 		}
 	})
 }
