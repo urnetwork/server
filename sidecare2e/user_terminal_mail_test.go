@@ -186,6 +186,8 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	if err := table.ApplyServiceUrls(client); err != nil {
 		t.Fatal(err)
 	}
+	// ur takes the broker's address from the table by itself too
+	client.Infer.ComputeServiceUrl = table.ComputeUrl()
 	api, err := url.Parse(client.ApiUrl)
 	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Hostname(), ".example") {
 		t.Fatalf("build the test and ur with the same .example host table, not %q", client.ApiUrl)
