@@ -702,7 +702,13 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		ingressPort = strconv.Itoa(address.Port)
 	}
-	for _, origin := range []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl} {
+	named := []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl}
+	compute := ""
+	if world.Block(worldBlockComputeLedger) != nil {
+		named = append(named, settings.Infer.ComputeServiceUrl)
+		compute = strings.TrimSuffix(strings.TrimPrefix(settings.Infer.ComputeServiceUrl, "https://"), ":443")
+	}
+	for _, origin := range named {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
 			t.Fatalf("invalid native service TLS origin %q", origin)
@@ -733,6 +739,7 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 	websocket := httputil.NewSingleHostReverseProxy(exchange)
 	websocket.Transport = &http.Transport{}
 	api := world.T3().Api().Transport()
+	computeIngress := aloneComputeIngress(api)
 	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.TrimSuffix(r.Host, ":443")
 		if !origins[host] {
@@ -741,6 +748,10 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		if host == strings.TrimSuffix(platform.Host, ":443") {
 			websocket.ServeHTTP(w, r)
+			return
+		}
+		if compute != "" && host == compute {
+			computeIngress.ServeHTTP(w, r)
 			return
 		}
 		request := r.Clone(r.Context())

@@ -60,6 +60,8 @@ type userTerminalSettings struct {
 	internet bool
 	// the DNS root's key, for programs that hold its DS themselves
 	rootKey *ecdsa.PrivateKey
+	// Changes the world before it starts; nil changes nothing.
+	world func(*WorldSettings)
 }
 
 // One person's computer with nothing but `ur`.
@@ -215,6 +217,9 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 			}
 			return verifier
 		}
+	}
+	if terminalSettings.world != nil {
+		terminalSettings.world(settings)
 	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)

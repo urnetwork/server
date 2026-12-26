@@ -30,7 +30,6 @@ import (
 	"net/http/httputil"
 	"net/mail"
 	"net/textproto"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -136,9 +135,9 @@ type aloneInternet struct {
 	texts map[string][]string
 }
 
-// The world's control address with what this file has added: /mail/, /domain/ and /calendar/. caPath gets the root of the
-// services outside, beside our own.
-func startAloneInternet(t testing.TB, ctx context.Context, world *World, caPath string, control http.Handler) http.Handler {
+// The world's part with the addresses /mail/, /domain/ and /calendar/. caPath gets the root of the services outside, beside our
+// own.
+func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath string) *aloneInternet {
 	t.Helper()
 	self := &aloneInternet{t: t, ctx: ctx, world: world, sends: map[string]*aloneSend{}, left: map[string]int{}, texts: map[string][]string{}}
 	calendar, err := computetest.NewFakeCalendarServer(&computetest.FakeCalendarServerArgs{Clock: sidecar.RealClock{}, Seed: "alone"})
@@ -153,26 +152,28 @@ func startAloneInternet(t testing.TB, ctx context.Context, world *World, caPath 
 		self.missing = err.Error()
 		t.Logf("no journey reaches the internet: %v", err)
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/", control)
-	for path, do := range map[string]func(ctx context.Context, values url.Values) (any, error){
+	return self
+}
+
+// See aloneControlled.
+func (self *aloneInternet) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
+	for path, do := range map[string]func(ctx context.Context, value func(name string) string) (any, error){
 		"/mail/send": self.send, "/mail/sent": self.sent, "/mail/arrived": self.arrived, "/mail/age": self.age, "/mail/paid": self.paid,
 		"/mail/left": self.leftCount, "/domain/serve": self.serveDomain, "/calendar/add": self.addCalendar,
 		"/calendar/event": self.addCalendarEvent, "/calendar/objects": self.calendarObjects,
 	} {
-		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			answer, err := do(r.Context(), r.URL.Query())
+		of(path, func(ctx context.Context, value func(name string) string) (string, error) {
 			if self.missing != "" {
-				err = errors.New(self.missing)
+				return "", errors.New(self.missing)
 			}
+			answer, err := do(ctx, value)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+				return "", err
 			}
-			json.NewEncoder(w).Encode(answer)
+			encoded, err := json.Marshal(answer)
+			return string(encoded), err
 		})
 	}
-	return mux
 }
 
 // Answers for the services outside, where nothing but loopback is.
@@ -319,9 +320,9 @@ func (self *aloneInternet) resolve(ctx context.Context, question *dns.Msg) *dns.
 	return answer
 }
 
-func (self *aloneInternet) send(_ context.Context, values url.Values) (any, error) {
+func (self *aloneInternet) send(_ context.Context, value func(name string) string) (any, error) {
 	letter := &aloneLetter{}
-	if err := json.Unmarshal([]byte(values.Get("letter")), letter); err != nil {
+	if err := json.Unmarshal([]byte(value("letter")), letter); err != nil {
 		return nil, err
 	}
 	message, err := self.message(letter)
@@ -337,10 +338,10 @@ func (self *aloneInternet) send(_ context.Context, values url.Values) (any, erro
 	return id, nil
 }
 
-func (self *aloneInternet) sent(_ context.Context, values url.Values) (any, error) {
+func (self *aloneInternet) sent(_ context.Context, value func(name string) string) (any, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	send := self.sends[values.Get("id")]
+	send := self.sends[value("id")]
 	if send == nil {
 		return nil, errors.New("the shop sent no such message")
 	}
@@ -470,7 +471,7 @@ type aloneArrival struct {
 }
 
 // What the shop has from the address from.
-func (self *aloneInternet) arrived(_ context.Context, values url.Values) (any, error) {
+func (self *aloneInternet) arrived(_ context.Context, value func(name string) string) (any, error) {
 	list := []*aloneArrival{}
 	for _, transaction := range self.world.dnssec.sender.Mx().Transactions() {
 		message, err := mail.ReadMessage(bytes.NewReader(transaction.Message))
@@ -478,7 +479,7 @@ func (self *aloneInternet) arrived(_ context.Context, values url.Values) (any, e
 			return nil, err
 		}
 		from, err := mail.ParseAddress(message.Header.Get("From"))
-		if err != nil || from.Address != values.Get("from") {
+		if err != nil || from.Address != value("from") {
 			continue
 		}
 		to := []string{}
@@ -491,12 +492,12 @@ func (self *aloneInternet) arrived(_ context.Context, values url.Values) (any, e
 }
 
 // Days pass since the person turned mail on.
-func (self *aloneInternet) age(ctx context.Context, values url.Values) (any, error) {
-	networkId, err := server.ParseId(values.Get("network_id"))
+func (self *aloneInternet) age(ctx context.Context, value func(name string) string) (any, error) {
+	networkId, err := server.ParseId(value("network_id"))
 	if err != nil {
 		return nil, err
 	}
-	days, err := strconv.Atoi(values.Get("days"))
+	days, err := strconv.Atoi(value("days"))
 	if err != nil {
 		return nil, err
 	}
@@ -504,8 +505,8 @@ func (self *aloneInternet) age(ctx context.Context, values url.Values) (any, err
 }
 
 // The person bought data once, and stays on Community.
-func (self *aloneInternet) paid(ctx context.Context, values url.Values) (any, error) {
-	networkId, err := server.ParseId(values.Get("network_id"))
+func (self *aloneInternet) paid(ctx context.Context, value func(name string) string) (any, error) {
+	networkId, err := server.ParseId(value("network_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -514,10 +515,10 @@ func (self *aloneInternet) paid(ctx context.Context, values url.Values) (any, er
 }
 
 // How often the list was left.
-func (self *aloneInternet) leftCount(_ context.Context, values url.Values) (any, error) {
+func (self *aloneInternet) leftCount(_ context.Context, value func(name string) string) (any, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.left[values.Get("list")], nil
+	return self.left[value("list")], nil
 }
 
 // One record as the person copies it from the app into their DNS provider's form.
@@ -528,10 +529,10 @@ type aloneRecord struct {
 }
 
 // The person's provider serves their domain with these records and no others.
-func (self *aloneInternet) serveDomain(_ context.Context, values url.Values) (any, error) {
-	domain := strings.TrimSuffix(strings.ToLower(values.Get("domain")), ".")
+func (self *aloneInternet) serveDomain(_ context.Context, value func(name string) string) (any, error) {
+	domain := strings.TrimSuffix(strings.ToLower(value("domain")), ".")
 	records := []*aloneRecord{}
-	if err := json.Unmarshal([]byte(values.Get("records")), &records); err != nil {
+	if err := json.Unmarshal([]byte(value("records")), &records); err != nil {
 		return nil, err
 	}
 	rrs, texts := []dns.RR{}, map[string][]string{}
@@ -578,8 +579,8 @@ func (self *aloneInternet) LookupTxt(_ context.Context, name string) ([]string, 
 const aloneCalendarId = "home"
 
 // The person's calendar at another company: an account with a password for apps.
-func (self *aloneInternet) addCalendar(_ context.Context, values url.Values) (any, error) {
-	name, password := values.Get("name"), values.Get("password")
+func (self *aloneInternet) addCalendar(_ context.Context, value func(name string) string) (any, error) {
+	name, password := value("name"), value("password")
 	if err := self.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarCaldav, Name: name, Password: password}); err != nil {
 		return nil, err
 	}
@@ -591,8 +592,8 @@ func (self *aloneInternet) addCalendar(_ context.Context, values url.Values) (an
 }
 
 // The person entered an hour's event there, in another program of theirs.
-func (self *aloneInternet) addCalendarEvent(_ context.Context, values url.Values) (any, error) {
-	start, err := time.Parse(time.RFC3339, values.Get("start"))
+func (self *aloneInternet) addCalendarEvent(_ context.Context, value func(name string) string) (any, error) {
+	start, err := time.Parse(time.RFC3339, value("start"))
 	if err != nil {
 		return nil, err
 	}
@@ -600,14 +601,14 @@ func (self *aloneInternet) addCalendarEvent(_ context.Context, values url.Values
 	uid := sidecar.NewId().String()
 	event := strings.Join([]string{"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//another program//EN", "BEGIN:VEVENT", "UID:" + uid,
 		"DTSTAMP:" + start.UTC().Format(at), "DTSTART:" + start.UTC().Format(at), "DTEND:" + start.Add(time.Hour).UTC().Format(at),
-		"SUMMARY:" + values.Get("title"), "END:VEVENT", "END:VCALENDAR", ""}, "\r\n")
-	_, err = self.calendar.PutCaldavObject(values.Get("name"), aloneCalendarId, uid+".ics", event)
+		"SUMMARY:" + value("title"), "END:VEVENT", "END:VCALENDAR", ""}, "\r\n")
+	_, err = self.calendar.PutCaldavObject(value("name"), aloneCalendarId, uid+".ics", event)
 	return uid, err
 }
 
 // Every event in that calendar, as it is there.
-func (self *aloneInternet) calendarObjects(_ context.Context, values url.Values) (any, error) {
-	objects, err := self.calendar.CaldavObjects(values.Get("name"), aloneCalendarId)
+func (self *aloneInternet) calendarObjects(_ context.Context, value func(name string) string) (any, error) {
+	objects, err := self.calendar.CaldavObjects(value("name"), aloneCalendarId)
 	if err != nil {
 		return nil, err
 	}
