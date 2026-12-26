@@ -108,11 +108,11 @@ func (self *userTool1Gateway) checkPayments(t testing.TB, count int) {
 }
 
 // A search client on core's device: its question goes to the fake gateway, its payment is asked of the world's broker
-// with the device's own service token and proof.
-func (self *userTool1Gateway) client(ctx context.Context, t testing.TB, world *computeLedgerWorld, core *sidecar.Sidecar) *sidecar.WebSearchClient {
+// with the device's own service token and proof, and terms is what the device reads before it sends anything.
+func (self *userTool1Gateway) client(ctx context.Context, t testing.TB, world *computeLedgerWorld, core *sidecar.Sidecar, terms sidecar.WebSearchTerms) *sidecar.WebSearchClient {
 	t.Helper()
 	client, err := sidecar.NewWebSearchClient(&sidecar.WebSearchClientArgs{
-		Settings: self.settings, Policy: &userTool1Policy{line: self.line}, Broker: &userTool1Broker{world: world, core: core},
+		Settings: self.settings, Policy: &userTool1Policy{line: self.line}, Terms: terms, Broker: &userTool1Broker{world: world, core: core},
 		Dialer: &userTool1Dialer{parallel: self.parallel}, Budget: userTool1Budget{}, Clock: world.clock, RootCAs: self.parallel.RootCAs(),
 	})
 	if err != nil {

@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,10 +54,12 @@ const userTool1Terms = "Made-up terms for web search, test only.\n\nWithout them
 // settle each payment for real, the signer signs as searchsigner does, and the case hands the ledger what searchsigner
 // reports of each settlement.
 //
-//   - Before the terms the broker refuses, search_off, and nothing is signed, held or paid, though the device's unpaid
-//     question reaches the gateway first (webSearchRun.search asks for a price before it asks the broker).
+//   - Before the terms the device refuses, terms_required, and nothing reaches the gateway, not even a question for the
+//     price, nor the broker: nothing is signed, held or paid. That the broker refuses too is TermsAdmission's.
 //   - An acceptance of a version that wasn't shown is refused, and changes nothing.
-//   - After the terms a search is answered, for one payment of the offered price.
+//   - After the terms, while our service says that searches aren't open, the device answers search_off, and again nothing
+//     reaches the gateway.
+//   - Once they are open a search is answered, for one payment of the offered price.
 //   - A search that fails after its payment is charged too, and each payment is charged once, however often it is reported.
 //   - No question reaches the broker.
 //
@@ -74,7 +77,9 @@ func TestE2eUserTool1(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 		terms := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 7, Text: userTool1Terms}
-		t.Cleanup(handler.InstallComputeTermsPublicationForTest(world.settings, terms))
+		// The broker's word on whether searches are open is the case's own: the service that gives it isn't in this world.
+		var searchOpen atomic.Bool
+		t.Cleanup(handler.InstallComputeTermsSearchOpenForTest(world.settings, terms, searchOpen.Load))
 		gateway := newUserTool1Gateway(t, world)
 		broker := startTool1TermsBroker(ctx, t, world, gateway.line, gateway.sign)
 		device := world.addNetwork(ctx, "dana-tool-1", 1, nil).Owner()
@@ -107,7 +112,7 @@ func TestE2eUserTool1(t *testing.T) {
 		}
 		const funded = 25 * computeLedgerCredit
 		wallet(funded, 0)
-		client := gateway.client(ctx, t, world, core)
+		client := gateway.client(ctx, t, world, core, world.client(device))
 		// The question is in no request that a server of ours gets, in any phase.
 		question := broker.privacy.CanaryText("the search's question")
 		var paid []*sidecar.WebSearchPayment
@@ -117,21 +122,14 @@ func TestE2eUserTool1(t *testing.T) {
 				return nil
 			}})
 		}
-		refused := func(phase string) {
+		refused := func(phase, code string) {
 			t.Helper()
 			answer, err := search()
-			var refusal *sidecar.ComputeServiceError
-			if answer != nil || sidecar.WebSearchErrorCode(err) != sidecar.WebSearchCodeSearchOff || !errors.As(err, &refusal) ||
-				refusal.Reason != computeservice.ComputeSearchOffReasonClause {
-				t.Fatalf("%s a search answered %+v, %v, want %s for the terms", phase, answer, err, sidecar.WebSearchCodeSearchOff)
+			if answer != nil || sidecar.WebSearchErrorCode(err) != code {
+				t.Fatalf("%s a search answered %+v, %v, want %s", phase, answer, err, code)
 			}
-			if len(paid) != 0 || broker.signCalls.Load() != 0 || len(gateway.parallel.Settlements()) != 0 {
-				t.Fatalf("%s a search was paid for or signed", phase)
-			}
-			for _, request := range gateway.parallel.Requests() {
-				if request.Payment != nil {
-					t.Fatalf("%s a payment left the device", phase)
-				}
+			if len(paid) != 0 || broker.signCalls.Load() != 0 || len(gateway.parallel.Requests()) != 0 {
+				t.Fatalf("%s the gateway got %d requests, and %d payments were signed", phase, len(gateway.parallel.Requests()), broker.signCalls.Load())
 			}
 			wallet(funded, 0)
 		}
@@ -139,11 +137,11 @@ func TestE2eUserTool1(t *testing.T) {
 		if view := appTerms(); view.SearchAccepted || view.SearchCurrent {
 			t.Fatal("the terms read as accepted before anybody accepted them")
 		}
-		refused("before the terms")
+		refused("before the terms", sidecar.WebSearchCodeTermsRequired)
 		if err := app.Compute().AcceptTerms("6"); err == nil || err.Error() != "compute refused: "+sidecar.ComputeRefusalTermsChanged {
 			t.Fatalf("an acceptance of terms that weren't shown: %v", err)
 		}
-		refused("after the refused acceptance")
+		refused("after the refused acceptance", sidecar.WebSearchCodeTermsRequired)
 
 		if err := app.Compute().AcceptTerms(strconv.FormatInt(appTerms().WebSearchClause.Version, 10)); err != nil {
 			t.Fatalf("accept the terms in the app: %v", err)
@@ -151,6 +149,8 @@ func TestE2eUserTool1(t *testing.T) {
 		requireUserPay2TermsAcceptance(t, "the Owner in the app", appTerms(), &sidecar.ComputeTermsAcceptance{
 			Clause: sidecar.ComputeTermsClauseWebSearch, Version: terms.Version, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
 		}, true)
+		refused("before searches are open", sidecar.WebSearchCodeSearchOff)
+		searchOpen.Store(true)
 
 		answer, err := search()
 		if err != nil || len(answer.Results) == 0 || answer.Amount != userTool1Amount || answer.PriceNanoUsd != userTool1Price {
