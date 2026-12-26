@@ -82,15 +82,15 @@ func GetPaidProCoverEndBeside(ctx context.Context, networkId server.Id, given *P
 }
 
 // paidProCoverEndBeside is paidProCoverEnd of the network's rows. The days given back
-// for the period `given` count without its unused days, which reads the rows from that
-// period's start.
+// for the period `given` count without its unused days (storeOverlapRowsBeside), which
+// reads the rows from that period's start.
 func paidProCoverEndBeside(tx server.PgTx, ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) time.Time {
 	rows := readProRenewalRowsInTx(tx, ctx, networkId, now)
 	if given != nil {
 		for _, row := range rows {
 			if market, startTime, paidEndTime, ok := parseStoreOverlapTransactionId(row.transactionId); ok && startTime.Before(now) &&
 				market == given.Market && paidEndTime.Unix() == given.PaidEndTime.Unix() {
-				rows = readProRenewalRowsInTx(tx, ctx, networkId, startTime)
+				rows = storeOverlapRowsBeside(readProRenewalRowsInTx(tx, ctx, networkId, startTime), given, now)
 				break
 			}
 		}
@@ -107,9 +107,6 @@ func paidProCoverEnd(rows []proRenewalRow, given *ProPeriodGivenBack, now time.T
 		paidEndTime, paid := row.paidEnd()
 		if !paid || given != nil && row.market == given.Market && paidEndTime.Equal(given.PaidEndTime) {
 			continue
-		}
-		if given != nil {
-			paidEndTime = storeOverlapEndBeside(rows, row, given, paidEndTime, now)
 		}
 		if end.Before(paidEndTime) {
 			end = paidEndTime

@@ -212,7 +212,9 @@ func TestCardRenewalRefundTakesItsAddedDaysBack(t *testing.T) {
 }
 
 // A dispute takes a renewal's added days, and a won one gives them again, once, for
-// a period that is over too. A lost one gives nothing.
+// a period that is over too, also when the customer cancelled since. A lost one gives
+// nothing, and neither does a won one whose period runs without its subscription: that
+// period doesn't come back.
 func TestCardRenewalDisputeMovesItsAddedDays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -222,20 +224,28 @@ func TestCardRenewalDisputeMovesItsAddedDays(t *testing.T) {
 		for _, period := range cardRenewalOverlapTestPeriods {
 			start := now.Add(time.Duration(period.start) * runningPlanTestDay)
 			givenEnd := start.Add(90 * runningPlanTestDay)
+			added := givenEnd.Add(30 * runningPlanTestDay)
+			addedAfterCancel := added
+			if period.name == "running" {
+				addedAfterCancel = givenEnd
+			}
 			for _, outcome := range []struct {
-				status    string
-				end       time.Time
-				wonEvents int
+				status       string
+				subscription string
+				end          time.Time
+				wonEvents    int
 			}{
-				{"lost", givenEnd, 0},
-				{stripeDisputeStatusWon, givenEnd.Add(30 * runningPlanTestDay), 1},
+				{"lost", "active", givenEnd, 0},
+				{stripeDisputeStatusWon, "active", added, 1},
+				{stripeDisputeStatusWon, "canceled", addedAfterCancel, 1},
 			} {
-				name := "cardoverlapdispute" + period.name + outcome.status
+				name := "cardoverlapdispute" + period.name + outcome.status + outcome.subscription
 				fixture := cardRenewalOverlapTestFixture(t, ctx, env, name, start, start.Add(30*runningPlanTestDay))
 				for range 2 {
 					fixture.deliver(t, "charge.dispute.created", "needs_response")
 					requirePaidUntil(t, ctx, name+" disputed", fixture.networkId, givenEnd)
 				}
+				fixture.setSubscriptionStatus(outcome.subscription)
 				for range 2 {
 					fixture.deliver(t, "charge.dispute.closed", outcome.status)
 					requirePaidUntil(t, ctx, name+" closed", fixture.networkId, outcome.end)
@@ -249,7 +259,8 @@ func TestCardRenewalDisputeMovesItsAddedDays(t *testing.T) {
 // A month that renewed over days given back becomes a year on its tenth day. The
 // year's price is less by the month's unused days, so of the days the month added,
 // only those it used stay: the year starts after them, as the preview says. All of
-// them would be the unused days twice, and none the used ones lost.
+// them would be the unused days twice, and none the used ones lost. Days given back
+// later, behind the month's, move up with it, in the preview too.
 func TestPlanChangeKeepsTheUsedDaysOfARenewal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -258,31 +269,40 @@ func TestPlanChangeKeepsTheUsedDaysOfARenewal(t *testing.T) {
 		now := server.NowUtc().Truncate(time.Second)
 		at := func(days int) time.Time { return now.Add(time.Duration(days) * runningPlanTestDay) }
 
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "changeoverlap")
-		subId, _ := fake.sellMonth(t, clientSession, at(-40), at(-10), nil)
-		daysGivenBackTestAdd(t, ctx, networkId, at(-10), at(80))
-		fake.setField(subId, "items", map[string]any{"data": []map[string]any{{
-			"id":                   "si_synthetic",
-			"current_period_start": at(-10).Unix(),
-			"current_period_end":   at(20).Unix(),
-			"price":                map[string]any{"id": "price_monthly", "product": "prod_pro", "unit_amount": int64(500), "currency": "usd", "recurring": map[string]any{"interval": "month"}},
-		}}})
-		_, err := stripeHandleInvoicePaid(fake.bill("in_renewal_"+networkId.String(), subId, stripeBillingReasonSubscriptionCycle, 500, at(-10), at(20)), clientSession)
-		connect.AssertEqual(t, err, nil)
-		requirePaidUntil(t, ctx, "the renewal", networkId, at(110))
+		for _, later := range []int{0, 30} {
+			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "changeoverlap"+server.NewId().String())
+			subId, _ := fake.sellMonth(t, clientSession, at(-40), at(-10), nil)
+			daysGivenBackTestAdd(t, ctx, networkId, at(-10), at(80))
+			fake.setField(subId, "items", map[string]any{"data": []map[string]any{{
+				"id":                   "si_synthetic",
+				"current_period_start": at(-10).Unix(),
+				"current_period_end":   at(20).Unix(),
+				"price":                map[string]any{"id": "price_monthly", "product": "prod_pro", "unit_amount": int64(500), "currency": "usd", "recurring": map[string]any{"interval": "month"}},
+			}}})
+			_, err := stripeHandleInvoicePaid(fake.bill("in_renewal_"+networkId.String(), subId, stripeBillingReasonSubscriptionCycle, 500, at(-10), at(20)), clientSession)
+			connect.AssertEqual(t, err, nil)
+			requirePaidUntil(t, ctx, "the renewal", networkId, at(110))
+			if 0 < later {
+				daysGivenBackTestAdd(t, ctx, networkId, at(110), at(110+later))
+			}
 
-		preview := planChangeTestPreview(t, clientSession)
-		connect.AssertEqual(t, preview.Error, (*StripePlanChangeError)(nil))
-		connect.AssertEqual(t, *preview.AmountDue, planChangeTestUsd(4000-333))
-		used := preview.ProrationTime.Sub(at(-10))
-		start := at(80).Add(used)
-		connect.AssertEqual(t, preview.EndTime.Equal(start.Add(365*runningPlanTestDay)), true)
-		connect.AssertEqual(t, planChangeTestConfirm(t, clientSession, preview).Status, StripePlanChangeStatusChanged)
-		paidAheadTestTerm(t, ctx, networkId, fmt.Sprintf("in_change_%d_%s", fake.count, subId), start, start.Add(365*runningPlanTestDay))
-		requirePaidUntil(t, ctx, "the year", networkId, start.Add(365*runningPlanTestDay))
-		windows := makeGoodSlideTestManualWindows(ctx, networkId)
-		if len(windows) != 2 || !windows[1][0].Equal(at(80)) || !windows[1][1].Equal(start) {
-			t.Fatalf("the days added are %v, want %s to %s", windows, at(80), start)
+			preview := planChangeTestPreview(t, clientSession)
+			connect.AssertEqual(t, preview.Error, (*StripePlanChangeError)(nil))
+			connect.AssertEqual(t, *preview.AmountDue, planChangeTestUsd(4000-333))
+			used := preview.ProrationTime.Sub(at(-10))
+			addedEnd := at(80).Add(used)
+			start := addedEnd.Add(time.Duration(later) * runningPlanTestDay)
+			connect.AssertEqual(t, preview.EndTime.Equal(start.Add(365*runningPlanTestDay)), true)
+			connect.AssertEqual(t, planChangeTestConfirm(t, clientSession, preview).Status, StripePlanChangeStatusChanged)
+			paidAheadTestTerm(t, ctx, networkId, fmt.Sprintf("in_change_%d_%s", fake.count, subId), start, start.Add(365*runningPlanTestDay))
+			requirePaidUntil(t, ctx, "the year", networkId, start.Add(365*runningPlanTestDay))
+			windows := makeGoodSlideTestManualWindows(ctx, networkId)
+			if len(windows) < 2 || !windows[1][0].Equal(at(80)) || !windows[1][1].Equal(addedEnd) {
+				t.Fatalf("the days added are %v, want %s to %s", windows, at(80), addedEnd)
+			}
+			if 0 < later && (len(windows) != 3 || !windows[2][0].Equal(addedEnd) || !windows[2][1].Equal(start)) {
+				t.Fatalf("the days given back later are %v, want %s to %s", windows, addedEnd, start)
+			}
 		}
 	})
 }

@@ -1979,7 +1979,7 @@ func stripeRestoreWonDisputeInConn(
 		if !stripeSubscriptionBilling(sub.Status) {
 			reason = "subscription_not_billing"
 		} else if !now.Before(credit.endTime) {
-			reason = stripeDisputeReasonPeriodOver
+			reason = "paid_period_over"
 		}
 	}
 
@@ -2055,9 +2055,10 @@ func stripeRestoreWonDisputeInConn(
 				attemptReason = "window_not_found"
 			}
 		}
-		if reason == stripeDisputeReasonPeriodOver {
-			// no window comes back, but the dispute took back the days given back
-			// for the period too, and those are after it
+		if credit != nil && !now.Before(credit.paidEndTime) {
+			// the dispute took back the days given back for the period too, and those
+			// are after it: they come again though no window does, whatever became of
+			// the subscription since
 			model.GiveBackStoreOverlapAgainInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, now)
 		}
 
@@ -2166,10 +2167,6 @@ func stripeFulfillWonDisputeCheckout(clientSession *session.ClientSession, sessi
 // before its funds were reported withdrawn: nothing was clawed back
 // (stripeHandleRefundInConn).
 const stripeDisputeReasonWonFirst = "dispute_won_first"
-
-// The reason of a dispute_won event whose period is over: no window comes back
-// (stripeRestoreWonDisputeInConn).
-const stripeDisputeReasonPeriodOver = "paid_period_over"
 
 // stripeDisputeClawbackFault, when set, runs inside a dispute's clawback
 // transaction once its writes are made, before it commits, with the dispute

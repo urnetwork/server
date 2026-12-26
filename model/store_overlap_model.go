@@ -339,15 +339,36 @@ func GiveUpStoreOverlapInTx(tx server.PgTx, ctx context.Context, networkId serve
 	}
 }
 
-// storeOverlapEndBeside is where the row's days end once the unused days of `given`
-// are off (GiveUpStoreOverlapInTx), for a reader that asks before the change is paid.
-// `rows` reach back to the start of the period the days were given back for.
-func storeOverlapEndBeside(rows []proRenewalRow, row proRenewalRow, given *ProPeriodGivenBack, paidEndTime time.Time, now time.Time) time.Time {
-	market, startTime, periodPaidEndTime, ok := parseStoreOverlapTransactionId(row.transactionId)
-	if !ok || !now.Before(row.startTime) || market != given.Market || periodPaidEndTime.Unix() != given.PaidEndTime.Unix() {
-		return paidEndTime
+// storeOverlapRowsBeside is the network's rows as GiveUpStoreOverlapInTx leaves them,
+// for a reader that asks before the change is paid: the days given back for the period
+// `given` without its unused ones, and the make-goods behind them slid up. `rows` reach
+// back to that period's start.
+func storeOverlapRowsBeside(rows []proRenewalRow, given *ProPeriodGivenBack, now time.Time) []proRenewalRow {
+	for i, row := range rows {
+		market, startTime, paidEndTime, ok := parseStoreOverlapTransactionId(row.transactionId)
+		if !ok || !now.Before(row.startTime) || market != given.Market || paidEndTime.Unix() != given.PaidEndTime.Unix() {
+			continue
+		}
+		overlap := paidOverlap(rows, market, row.transactionId, startTime, given.StartTime)
+		if row.endTime.Sub(row.startTime) < overlap+storeOverlapMin {
+			return rows
+		}
+		rows = slices.Clone(rows)
+		if overlap < storeOverlapMin {
+			rows = slices.Delete(rows, i, i+1)
+		} else {
+			endTime := row.startTime.Add(overlap)
+			rows[i].endTime = endTime
+			rows[i].paidEndTime = &endTime
+		}
+		stackedRows, coverRows := stackedMakeGoods(rows, row.startTime, now)
+		for _, makeGood := range stackedRows {
+			slidRow, _ := slidMakeGood(makeGood, coverRows, now)
+			coverRows = append(coverRows, slidRow)
+		}
+		return coverRows
 	}
-	return server.MinTime(paidEndTime, row.startTime.Add(paidOverlap(rows, market, row.transactionId, startTime, given.StartTime)))
+	return rows
 }
 
 // GiveBackStoreOverlapAgainInTx gives back the overlap of the transaction's periods
