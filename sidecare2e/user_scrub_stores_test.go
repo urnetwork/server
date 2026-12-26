@@ -212,8 +212,7 @@ func checkScrubDestinations(t testing.TB, when string, destinations, want []scru
 // among the places the token went and never offered.
 func TestE2eUserScrub8(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-8", "default", 4)
-	// what Dana is asked about is sealed as written until she answers, as the owner chose (CO-75)
-	runScrubDesk(t, &scrubDesk{asWritten: true}, &safeDeskArgs{Case: "SCRUB-8", Privacy: scrubCloseWatched, Name: "dana-stores"}, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	runScrubDesk(t, &scrubDesk{}, &safeDeskArgs{Case: "SCRUB-8", Privacy: scrubCloseWatched, Name: "dana-stores"}, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		gitPath, err := exec.LookPath("git")
 		if err != nil {
 			t.Fatal(err)

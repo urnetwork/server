@@ -1721,10 +1721,13 @@ func TestE2eUserOpen8(t *testing.T) {
 		changes[1].check(t, read, between, false)
 		changes[2].check(t, between, text, false)
 
-		// a token she writes is in the file as she wrote it, and nowhere else
+		// a token she hides and then writes is in the file as she wrote it, and nowhere else
 		place.qualification.at(t, stack.world, open8BeforeToken)
 		stack.readNotes(ctx, t, notes, strong, "Read the notes a last time.", "Nine plants.")
 		token := "ghp_" + strings.Join([]string{"Rm2Xv7Kc9Lp4", "Hd6Bq1Tz8Wn3", "Jf5Gs0Ya7Ue2"}, "")
+		if _, err := sdk.NewSidecarRedactionsForTest(t, stack.core).Redact([]byte(token)); err != nil {
+			t.Fatalf("hide the token: %v", err)
+		}
 		withToken := text + "The studio's key is " + token + " for now.\n"
 		laptop.save(t, opened.SessionId, withToken, "")
 		version++
