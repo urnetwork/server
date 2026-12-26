@@ -62,6 +62,8 @@ type userTerminalSettings struct {
 	rootKey *ecdsa.PrivateKey
 	// Changes the world before it starts; nil changes nothing.
 	world func(*WorldSettings)
+	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
+	sidecarYamlLines []string
 }
 
 // One person's computer with nothing but `ur`.
@@ -194,6 +196,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
+	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.Hosts.TlsEdgeRoot = client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
