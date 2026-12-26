@@ -192,8 +192,16 @@ func (self *aloneWeb) list(clientId server.Id) error {
 	}); err != nil {
 		return err
 	}
-	if err := model.SetConnectionLocation(self.ctx, connectionId, self.city.LocationId, &model.ConnectionLocationScores{ArinQualityVerified: true}); err != nil {
+	// the server writes a provider's address down at its next round after the offer, and places nobody before
+	var placeErr error
+	if err := self.until("its address is recorded", func() bool {
+		placeErr = model.SetConnectionLocation(self.ctx, connectionId, self.city.LocationId, &model.ConnectionLocationScores{ArinQualityVerified: true})
+		return !errors.Is(placeErr, model.ErrConnectionAddressNotRecorded)
+	}); err != nil {
 		return err
+	}
+	if placeErr != nil {
+		return placeErr
 	}
 	now := server.NowUtc()
 	model.UpdateClientLocationReliabilities(self.ctx, now.Add(-time.Hour), now)
