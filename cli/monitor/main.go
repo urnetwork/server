@@ -75,8 +75,8 @@ func setMonitorProcessEnv(ctx context.Context) error {
 
 // Exit only after the command-owned process lifecycle has returned.
 func main() {
-	setProcessEnv = setMonitorProcessEnv
 	os.Exit(runMonitorProcess(func() error {
+		setProcessEnv = setMonitorProcessEnv
 		return run(os.Args[1:], os.Stdout)
 	}, os.Stderr, server.SuperviseProcessLogs))
 }
