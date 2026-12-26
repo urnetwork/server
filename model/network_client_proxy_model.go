@@ -1057,7 +1057,7 @@ func createProxyClientInTx(
 	// set exactly for a config with a secret
 	sealedPresharedKey := ""
 	if opts.EnableWg {
-		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, proxyAliasHosts, proxyHost, block)
+		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, serverProxyConfig, proxyAliasHosts, proxyHost, block)
 		wgConfig, err := newProxyWgConfig(
 			proxyHost,
 			wgPort,

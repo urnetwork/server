@@ -19,10 +19,10 @@ package model
 // (proxy_client.proxy_host). The serving host's proxy processes load each
 // alias's WireGuard clients of their own block next to their own
 // (proxy/proxy_client_notification.go), and a tunnel address one of the host's
-// own clients holds stays its own (proxy/server.go). New WireGuard clients of
-// the serving host get only tunnel addresses no alias uses in the same block
-// (createProxyClientInTx). A serving host with no entry serves only its own
-// clients, as before.
+// own clients holds stays its own (proxy/server.go). New WireGuard configs of
+// the serving host and of its aliases get only tunnel addresses none of the
+// others uses in the same block (allocateProxyClientIpv4InTx). A serving
+// host with no entry serves only its own clients, as before.
 
 import (
 	"errors"
@@ -60,6 +60,26 @@ func (self ProxyAliasHosts) HostAliasHosts(host string, domain string) []string 
 		}
 	}
 	return nil
+}
+
+// SharedHosts lists the other hosts whose WireGuard clients share a peer table
+// with the host's: a serving host's aliases, and, for an alias, its serving host
+// and that host's other aliases. Sorted.
+func (self ProxyAliasHosts) SharedHosts(host string) []string {
+	host = normalizeProxyHostName(host)
+	sharedHosts := []string{}
+	for servingHost, aliasHosts := range self {
+		if servingHost != host && !slices.Contains(aliasHosts, host) {
+			continue
+		}
+		for _, sharedHost := range append([]string{servingHost}, aliasHosts...) {
+			if sharedHost != host {
+				sharedHosts = append(sharedHosts, sharedHost)
+			}
+		}
+	}
+	slices.Sort(sharedHosts)
+	return slices.Compact(sharedHosts)
 }
 
 // Host names compare in lower case, without surrounding space or a trailing

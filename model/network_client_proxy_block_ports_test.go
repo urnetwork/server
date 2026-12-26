@@ -89,3 +89,26 @@ func TestServerProxyConfigBlockServicePorts(t *testing.T) {
 		})
 	}
 }
+
+// The hosts that share a peer table with a host, from either side of an entry.
+func TestProxyAliasHostsSharedHosts(t *testing.T) {
+	aliasHosts := ProxyAliasHosts{
+		testProxyServingHost: {testProxyAliasHost, "proxy-c.local.test"},
+		"proxy-d.local.test": {"proxy-e.local.test"},
+	}
+	connect.AssertEqual(t, aliasHosts.SharedHosts(testProxyServingHost), []string{testProxyAliasHost, "proxy-c.local.test"})
+	connect.AssertEqual(t, aliasHosts.SharedHosts(testProxyAliasHost), []string{testProxyServingHost, "proxy-c.local.test"})
+	connect.AssertEqual(t, aliasHosts.SharedHosts("PROXY-E.local.test."), []string{"proxy-d.local.test"})
+	connect.AssertEqual(t, len(aliasHosts.SharedHosts("proxy-f.local.test")), 0)
+	connect.AssertEqual(t, len(ProxyAliasHosts(nil).SharedHosts(testProxyServingHost)), 0)
+
+	// an alias that two hosts serve, while its names move from one to the other
+	moving := ProxyAliasHosts{
+		testProxyServingHost: {testProxyAliasHost},
+		"proxy-c.local.test": {testProxyAliasHost},
+	}
+	connect.AssertEqual(t, moving.SharedHosts(testProxyAliasHost), []string{testProxyServingHost, "proxy-c.local.test"})
+	connect.AssertEqual(t, moving.SharedHosts(testProxyServingHost), []string{testProxyAliasHost})
+	// the map's lists are not changed
+	connect.AssertEqual(t, aliasHosts[testProxyServingHost], []string{testProxyAliasHost, "proxy-c.local.test"})
+}

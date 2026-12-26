@@ -157,3 +157,71 @@ func TestCreateProxyWgConfigRefusesAHostThatIsNotListed(t *testing.T) {
 		}
 	})
 }
+
+// Root cause: a new config of a serving host left its aliases' tunnel addresses
+// alone, but a new config of an alias, or of a host that another one may serve
+// later, took the first address free on its own host. The serving host holds all
+// of them in one peer table keyed by tunnel address and keeps its own client
+// there, so the new config would never connect.
+func TestCreateProxyWgConfigLeavesOtherHostsAddressesAlone(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		hostListed bool
+		aliasEntry bool
+	}{
+		{name: "an alias that is listed", hostListed: true, aliasEntry: true},
+		{name: "an alias that is not listed", aliasEntry: true},
+		{name: "a host that is not listed and is no alias yet"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
+				ctx := context.Background()
+				defer Testing_LiftProxyClientLimits()()
+				setTestProxyAliasIpv4Pool(t, ctx, "10.251.0.1", 4)
+				AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
+				AnnounceProxyWgSecretCapability(ctx, testProxyServingHost, hostBlock.block, time.Hour)
+				_, userSession := authClientTestNetwork(ctx, "test")
+				ports := LoadServerProxyConfig().Hosts[hostBlock.host][hostBlock.block]
+				type hosts = map[string]map[string]map[string]int
+
+				// the proxy has the pool's first address on its own host
+				created := createTestWgProxy(t, userSession, true)
+				// the other host's proxies have the first two on theirs
+				used := map[string]bool{}
+				func() {
+					defer setTestProxyHosts(hosts{testProxyServingHost: {hostBlock.block: ports}})()
+					for range 2 {
+						other := createTestWgProxy(t, userSession, true)
+						if other.Error != nil || other.ProxyConfigResult.ProxyHost != testProxyServingHost {
+							t.Fatalf("the other host's proxy: %+v", other.Error)
+						}
+						used[other.ProxyConfigResult.WgConfig.ClientIpv4.String()] = true
+					}
+				}()
+				if len(used) != 2 || !used[created.ProxyConfigResult.WgConfig.ClientIpv4.String()] {
+					t.Fatal("the hosts' addresses were not drawn in the pool's order")
+				}
+
+				listed := hosts{testProxyServingHost: {hostBlock.block: ports}}
+				if c.hostListed {
+					listed[hostBlock.host] = map[string]map[string]int{hostBlock.block: ports}
+				}
+				defer setTestProxyHosts(listed)()
+				if c.aliasEntry {
+					defer server.Vault.PushSimpleResource(ProxySizingResourceName, []byte(fmt.Sprintf(
+						"alias_hosts:\n  %s:\n    - %s\n",
+						testProxyServingHost,
+						hostBlock.host,
+					)))()
+				}
+				made, err := CreateProxyWgConfig(&ProxyWgConfigArgs{ClientId: *created.ClientId}, userSession, DefaultProxyWgSettings())
+				if err != nil || made.Error != nil || made.WgConfig == nil {
+					t.Fatalf("the new config was refused: %v %+v", err, made.Error)
+				}
+				if used[made.WgConfig.ClientIpv4.String()] {
+					t.Fatalf("the new config has an address that a proxy of %s has in the block", testProxyServingHost)
+				}
+			})
+		})
+	}
+}

@@ -485,6 +485,7 @@ func Testing_AnnounceProxyWgSecretCapability(ctx context.Context, ttl time.Durat
 func allocateProxyClientIpv4InTx(
 	ctx context.Context,
 	tx server.PgTx,
+	serverProxyConfig ServerProxyConfig,
 	proxyAliasHosts ProxyAliasHosts,
 	proxyHost string,
 	block string,
@@ -518,9 +519,10 @@ func allocateProxyClientIpv4InTx(
 	}
 	// A host that also serves alias hosts (ProxyAliasHosts) holds its own
 	// and its aliases' clients in one WireGuard peer table keyed by tunnel
-	// address, so a new client of the host takes only an address no alias
-	// uses in the block. A host without aliases runs the plain query.
-	if aliasHosts := proxyAliasHosts.HostAliasHosts(proxyHost, ""); 0 < len(aliasHosts) {
+	// address, so a new client of any of them takes only an address none of the
+	// others uses in the block. A host that shares with none runs the plain
+	// query.
+	if sharedHosts := proxyTunnelAddressHosts(serverProxyConfig, proxyAliasHosts, proxyHost, block); 0 < len(sharedHosts) {
 		query = `
 		SELECT
 			proxy_client_ipv4.client_ipv4
@@ -551,7 +553,7 @@ func allocateProxyClientIpv4InTx(
 		ORDER BY proxy_client_ipv4.sequence_id
 		LIMIT 1
 		`
-		args = append(args, aliasHosts)
+		args = append(args, sharedHosts)
 	}
 
 	result, err := tx.Query(ctx, query, args...)
@@ -563,6 +565,28 @@ func allocateProxyClientIpv4InTx(
 		}
 	})
 	return
+}
+
+// The other hosts whose tunnel addresses a new config of the (host, block)
+// leaves alone: those that share a peer table with the host now
+// (ProxyAliasHosts), and, for a host that is not listed, every listed host with
+// the block, since any of them may serve its clients later.
+func proxyTunnelAddressHosts(
+	serverProxyConfig ServerProxyConfig,
+	proxyAliasHosts ProxyAliasHosts,
+	proxyHost string,
+	block string,
+) []string {
+	hosts := proxyAliasHosts.SharedHosts(proxyHost)
+	if _, listed := serverProxyConfig.Hosts[proxyHost][block]; !listed {
+		for host, blockServicePorts := range serverProxyConfig.Hosts {
+			if _, ok := blockServicePorts[block]; ok && host != proxyHost {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 // newProxyWgConfig makes a client's key pair, and a secret when asked, and the
@@ -988,7 +1012,7 @@ func replaceProxyWgPeerInTx(
 	}
 	peers := loadProxyWgPeersInConn(ctx, tx, false, []server.Id{proxyId})[proxyId]
 
-	clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, proxyAliasHosts, proxyHost, block)
+	clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, serverProxyConfig, proxyAliasHosts, proxyHost, block)
 	wgConfig, returnErr = newProxyWgConfig(
 		proxyHost,
 		serverProxyConfig.BlockServicePorts(proxyHost, block)["wg"],
