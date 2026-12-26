@@ -111,6 +111,16 @@ class DriverTest(unittest.TestCase):
         self.assertEqual({service: row["need"] for service, row in own.items()},
                          {service: row["need"] for service, row in tables[worker.DEFAULT_HOST_TABLE].items()})
 
+    def test_an_older_release_gets_the_host_table_with_its_own_requirements(self):
+        """Its ur refuses a list that names a requirement of a later one, and then runs no sidecar (LIFE-6)."""
+        own = {"version": 1, "hosts": [{"host": "evs.example", "service": "evs", "requirement": "required"}, {"host": "ct.example", "requirement": "tls"}]}
+        table = {"version": 1, "user_root": "ur.example", "hosts": [
+            {"host": "evs.local", "service": "evs", "requirement": "hosted-store"}, {"host": "ct.local", "requirement": "tls"}]}
+        self.assertEqual({"version": 1, "user_root": "ur.example", "hosts": [
+            {"host": "evs.local", "service": "evs", "requirement": "required"}, {"host": "ct.local", "requirement": "tls"}]},
+            make_inputs.table_of_release(table, own))
+        self.assertEqual("hosted-store", table["hosts"][0]["requirement"])
+
     def test_every_scheduled_test_declares_what_its_source_asks_the_worker_for(self):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []

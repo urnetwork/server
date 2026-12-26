@@ -183,7 +183,7 @@ The private fixture owns the stores and their teardown. The test joins each EVS 
 
 `TestE2eUserLife6` runs that replay, the activation of format 2 and a rollout of two `ur` releases in one phase. The [container runner](container/README.md#inputs)'s `make-inputs.py` builds its artifacts from the same pins on any host, and lists them for `--inputs`, one line for each variable: `UR_LIFE6_OLDER_BINARY` and `UR_LIFE6_NEWER_BINARY`, the `ur` of the older and the newer pins, and the four `UR_LIFE6_EVS_*` settings above. `TestE2eUserLife6EveryBlock` takes the older server's two, `UR_LIFE6_EVS_OLDER_BINARY` and `UR_LIFE6_EVS_OLDER_SHA256`.
 
-`TestE2eUserLife6FormatTurnOn` takes one more artifact in `UR_LIFE6_BEFORE_FORMAT_BINARY`: an `ur` built from the `before-format` pins, the last commits without the `enclaves` feature, with [store5's host table](testdata/store5/api_hosts_v1.json) over Sidecar's through Go's `-overlay`. `make-inputs.py` builds that one too.
+`TestE2eUserLife6FormatTurnOn` takes one more artifact in `UR_LIFE6_BEFORE_FORMAT_BINARY`: an `ur` built from the `before-format` pins, the last commits without the `enclaves` feature, with [store5's host table](testdata/store5/api_hosts_v1.json) over Sidecar's through Go's `-overlay`, each service with the requirement that release's own list has. `make-inputs.py` builds that one too.
 
 ## Scheduling with systemd
 

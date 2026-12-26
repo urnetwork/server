@@ -105,6 +105,8 @@ func hstr17Settings(name string) *userToolWorldSettings {
 	settings := hstr16Settings(name, "HSTR-17")
 	settings.Mail = true
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.Support.ServiceEnabled = true }
+	// a run that ended by itself is met commands later, whose own lines would push out why
+	settings.ConfigureWorld = func(world *WorldSettings) { world.DumpLogLineCount = 20000 }
 	// Dana connects a service and redacts at her terminal, as ur daemon serves both
 	settings.DeskMethods = func(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
 		return slices.Concat(sidecar.DaemonConnectionMethods(), []*sidecar.DaemonMethod{sidecar.DaemonSidecarEnrollmentMethod()},
