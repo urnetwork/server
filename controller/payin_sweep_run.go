@@ -132,9 +132,11 @@ type PayinSweepStateSummary struct {
 	ReviewBtcBase8 uint64                            `json:"review_btc_base8,omitempty"`
 	ReviewSlices   []string                          `json:"review_slices,omitempty"`
 	OpenSlices     int                               `json:"open_slices"`
-	HeldMicro      map[string]int64                  `json:"held_micro"`
-	ReleasedBase8  map[string]uint64                 `json:"released_base8,omitempty"`
-	Stopped        map[string]string                 `json:"stopped,omitempty"`
+	// why a slice that is due sells nothing now, by its id
+	PriceWaits    map[string]string `json:"price_waits,omitempty"`
+	HeldMicro     map[string]int64  `json:"held_micro"`
+	ReleasedBase8 map[string]uint64 `json:"released_base8,omitempty"`
+	Stopped       map[string]string `json:"stopped,omitempty"`
 	// payins pause: nothing starts
 	Paused bool `json:"paused,omitempty"`
 	// orders and USDC sends that are out, or may be, and not over yet: paused,
@@ -203,7 +205,7 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 		ProceedsMicro: self.ProceedsMicro, UsdcPayinMicro: self.UsdcPayinMicro, UsdcInPlaceMicro: self.UsdcInPlaceMicro, SentMicro: self.SentMicro,
 		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped, Paused: self.Paused, KeyCheck: self.KeyCheck,
 		OwedMicro: (&payinSweepJob{state: self}).owedMicro(), CanceledSendsMicro: map[string]int64{},
-		PendingSwaps: map[string]*PayinSweepSwapSummary{}, ReviewBtcBase8: self.ReviewBtcBase8,
+		PendingSwaps: map[string]*PayinSweepSwapSummary{}, PriceWaits: map[string]string{}, ReviewBtcBase8: self.ReviewBtcBase8,
 	}
 	for _, send := range self.Sends {
 		if send.Stage == payinSweepSendCanceled {
@@ -235,6 +237,9 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 		}
 		if slice.Stage != payinSweepSliceSold && slice.Stage != payinSweepSliceReview {
 			summary.OpenSlices++
+			if slice.PriceWait != "" {
+				summary.PriceWaits[slice.Id] = slice.PriceWait
+			}
 		}
 	}
 	return summary

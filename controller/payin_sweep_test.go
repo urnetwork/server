@@ -921,6 +921,28 @@ func TestPayinSweepSellsOnlyNearTheRate(t *testing.T) {
 	}
 }
 
+// The status says why a due slice sells nothing, as long as it waits. Before,
+// only the ledger did, once.
+func TestPayinSweepStatusSaysWhyASliceWaits(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.books["BTC-USDC"].Bid = "48000"
+	h.run(start)
+	h.run(start.Add(time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if waits := state.summary().PriceWaits; len(state.Slices) != 1 || len(waits) != 1 || waits[state.Slices[0].Id] != "the bid is too far below the rate" {
+		t.Fatalf("a thin book: %d slices, waits %v", len(state.Slices), waits)
+	}
+	h.ex.books["BTC-USDC"].Bid = "50000"
+	h.run(start.Add(2 * time.Minute))
+	if waits := h.state(model.PayinSweepModeLive).summary().PriceWaits; len(h.ex.created) != 1 || len(waits) != 0 {
+		t.Fatalf("near the rate: %d orders, waits %v", len(h.ex.created), waits)
+	}
+}
+
 // A new key is tried in shadow, with reads alone: one that may not trade or
 // send, or that belongs to another account than the pay-ins arrive at, is told
 // before a live run needs it. Shadow made no signed request at all, so its week
