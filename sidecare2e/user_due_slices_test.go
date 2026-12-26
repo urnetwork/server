@@ -111,6 +111,15 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 	if text := run.awaitRefusal(ctx, t, "slice-stray"); !strings.Contains(text, "take the next later item before editing it") {
 		t.Fatalf("a change outside later work was refused as %q", text)
 	}
+	// Two later items come before the last one. Pruning runs the checks for each of nine changes, so their time is the
+	// machine's: each is read as it ends, and the pause's own bound holds only the turn that follows them.
+	for _, item := range []string{"the pruned handler", "the tidied handler"} {
+		var result sidecar.HarnessPassResult
+		event := run.await(ctx, t, item, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventLaterStep })
+		if !event.Decode("later_step", &result) || result.Stage != "kept" {
+			t.Fatalf("%s ended as %+v", item, result)
+		}
+	}
 	waitUserBot5Stall(ctx, t, pagesStall, "the turn on the last later item")
 	stock.moment(ctx, t, build.world, build.vault, userBot5VaultPath)
 	pagesStall.Release()
