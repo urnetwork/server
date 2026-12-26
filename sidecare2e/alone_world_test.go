@@ -56,7 +56,10 @@ func TestAloneWorld(t *testing.T) {
 			// enrollment is open to everybody, as at the release (session/AUTH.md, section 4): the build's tag and a time that has passed
 			sidecarYamlLines: []string{"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		if internet != nil {
-			settings.world = aloneComputeSettings
+			settings.world = func(settings *WorldSettings) {
+				aloneComputeSettings(settings)
+				settings.Blocks = withoutDnsBlocks(settings.Blocks)
+			}
 		}
 		// with the real check of mail proofs where its program was built
 		world, client, listener := newUserTerminalWorld(t, settings)
@@ -69,8 +72,9 @@ func TestAloneWorld(t *testing.T) {
 			t.Fatal(err)
 		}
 		rest := newAloneRest(t, world)
-		parts := []aloneControlled{newAlonePeople(t, world), rest}
+		parts := []aloneControlled{newAlonePeople(t, world), rest, newAloneAppStore(t)}
 		if internet != nil {
+			parts = append(parts, startAloneEdge(t, world))
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
 			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t))
