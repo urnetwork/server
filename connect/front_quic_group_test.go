@@ -25,6 +25,8 @@ import (
 
 	quic "github.com/urnetwork/quic-go"
 	"github.com/urnetwork/quic-go/http3"
+
+	"github.com/urnetwork/server/nginx"
 )
 
 // An h3 api client of the front through dial, every connection it makes
@@ -299,6 +301,66 @@ func TestFrontCloseSendsEachApiConnectionsCloseThroughItsSockets(t *testing.T) {
 	for _, conn := range conns {
 		if code := testFrontApplicationCode(t, conn, nil); code != quic.ApplicationErrorCode(http3.ErrCodeNoError) {
 			t.Fatalf("the api connection was closed with %#x, want H3_NO_ERROR", code)
+		}
+	}
+}
+
+// An api connection the front accepted hears of the forced close at once
+// wherever its dispatch is, as one its h3 server serves does: accepted only, or
+// admitted and not yet handed to its h3 server. Otherwise the client would
+// learn of the close only from its own idle timeout.
+func TestFrontCloseReachesEachApiConnectionNotYetServed(t *testing.T) {
+	for _, step := range []string{"accepted", "admitted"} {
+		for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+			t.Run(step+" on "+portKind, func(t *testing.T) {
+				reached := make(chan struct{})
+				release := make(chan struct{})
+				var reachedOnce, releaseOnce sync.Once
+				defer releaseOnce.Do(func() { close(release) })
+				// the connection's dispatch stands still here until the front
+				// has closed
+				hold := func() {
+					reachedOnce.Do(func() { close(reached) })
+					<-release
+				}
+				env := newTestFrontEnv(t, func(env *testFrontEnv) {
+					switch step {
+					case "accepted":
+						env.settings.dispatchObserverForTest = func(string, nginx.NameClass) {
+							hold()
+						}
+					case "admitted":
+						env.settings.connectionResultObserverForTest = func(_ string, _ string, result string, _ string, _ string) {
+							if result == frontQuicResultApi {
+								hold()
+							}
+						}
+					}
+				})
+				address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+				conn, err := env.dialQuic(address, portKind, testFrontApiName, []string{http3.NextProtoH3})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.CloseWithError(0, "")
+				testFrontWait(t, reached, "the api connection's dispatch")
+
+				env.frontServer.close()
+				releaseOnce.Do(func() { close(release) })
+				code, arrived, err := testFrontCloseCode(conn, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// a connection only accepted may not have completed its
+				// handshake at the front, and such a close carries no code
+				// (RFC 9000 §10.2.3)
+				if step == "admitted" && !arrived {
+					t.Fatal("the connection was closed without its application code")
+				}
+				if arrived && code != quic.ApplicationErrorCode(http3.ErrCodeNoError) {
+					t.Fatalf("the api connection was closed with %#x, want H3_NO_ERROR", code)
+				}
+			})
 		}
 	}
 }

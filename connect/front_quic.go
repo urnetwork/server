@@ -168,7 +168,9 @@ type frontQuicRun struct {
 	listener          *quic.EarlyListener
 
 	// the connect connections, from their dispatch to their end
-	connectConns *connectQuicConns
+	connectConns *quicConns
+	// the api connections, from their acceptance to their end
+	apiConns *quicConns
 
 	stateLock sync.Mutex
 	// the h3 servers of the api connections being served
@@ -185,7 +187,8 @@ func (self *frontServer) openQuicRun(group *frontQuicGroup) (*frontQuicRun, erro
 	run := &frontQuicRun{
 		frontServer:  self,
 		group:        group,
-		connectConns: newConnectQuicConns(),
+		connectConns: newQuicConns(0),
+		apiConns:     newQuicConns(quic.ApplicationErrorCode(http3.ErrCodeNoError)),
 		apiServers:   map[*http3.Server]bool{},
 	}
 	var servedConn net.PacketConn
@@ -344,17 +347,31 @@ func (self *frontQuicSocketRun) close() {
 }
 
 // Accepts connections until the transport ends or the front stops, each
-// dispatched on its own goroutine.
+// dispatched on its own goroutine. An api connection joins the ones close
+// tells of the close before the next is accepted: close follows the last
+// accept, so it misses none.
 func (self *frontQuicRun) serve() error {
 	for {
 		conn, err := self.listener.Accept(self.frontServer.ctx)
 		if err != nil {
 			return err
 		}
+		removeApiConn := self.addApiConn(conn)
 		go server.HandleError(func() {
+			defer removeApiConn()
 			self.dispatch(conn)
 		})
 	}
+}
+
+// Adds an accepted connection to the api connections, if it is one, until the
+// returned remove. A connection is accepted once its ClientHello is
+// processed, so the name the client presented is known.
+func (self *frontQuicRun) addApiConn(conn *quic.Conn) (remove func()) {
+	if self.frontServer.front.ClassifyName(conn.ConnectionState().TLS.ServerName) != nginx.NameClassApi {
+		return func() {}
+	}
+	return self.apiConns.add(conn)
 }
 
 // The carrier connect's resident sees for a connection of this transport
@@ -721,10 +738,11 @@ func (self *frontQuicRun) beginDrain(drainCtx context.Context) {
 
 // Releases the transport in the drain's order: no new connections; every api
 // connection's server closed, so none is left shutting down gracefully, and
-// every connect connection closed, together bounded by ForcedCloseTimeout; then
-// the transport, which destroys what is left without a word to its client; then
-// the translation, and last the fan-in, which closes the group's sockets, so
-// the connections' closes still leave through them.
+// every api and connect connection closed, together bounded by
+// ForcedCloseTimeout; then the transport, which destroys what is left without
+// a word to its client; then the translation, and last the fan-in, which
+// closes the group's sockets, so the connections' closes still leave through
+// them.
 func (self *frontQuicRun) close() {
 	apiServers := func() []*http3.Server {
 		self.stateLock.Lock()
@@ -741,6 +759,11 @@ func (self *frontQuicRun) close() {
 	var closing sync.WaitGroup
 	closing.Go(func() {
 		closeFrontApiServers(apiServers, forcedCloseTimeout)
+	})
+	// a server closes only a connection it serves already: one it was not
+	// handed yet hears of the close here
+	closing.Go(func() {
+		self.apiConns.close(forcedCloseTimeout)
 	})
 	closing.Go(func() {
 		self.connectConns.close(forcedCloseTimeout)
