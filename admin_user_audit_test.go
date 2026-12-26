@@ -151,6 +151,10 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"GetUserAuthsInTx": {count: 1, class: adminUserIdOwner, why: "the account's sign-ins"},
 		"getUserAuth":      {count: 1, class: adminUserIdOwner, why: "the account's sign-in"},
 	},
+	"model/auth_sso_stored.go": {
+		"legalHoldUserIdsInTx": {count: 2, class: adminUserIdOwner, why: "whose stored sign-ins a live hold keeps as they are: the held network's account, as in a legal production (exportAbuseProductionAccounts). It grants nothing. A team's owner of record has no sign-in, and its people, an Owner among them, are read from network_member beside it"},
+	},
+
 	"model/cloud_invite_model.go": {
 		"cloudInviteCallerInTx": {count: 1, class: adminUserIdMember, why: "a VM invite requires the personal owner or a current Team member with OwnDevices. The bound client must belong to that caller and cannot be tagged"},
 	},
