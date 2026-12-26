@@ -559,6 +559,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 			return err
 		}
 		if userId != nil {
+			// before the keys go, as a denial does (account_removal_hold.go)
+			copyHeldMemberKeysInTx(ctx, tx, &NetworkMember{NetworkId: networkId, MemberId: memberId, UserId: *userId}, server.NowUtc())
 			endNetworkMemberAuthKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			endNetworkMemberApiKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			// by this clock and not the entry's, which its signer's device sets: a later approval outlives the end

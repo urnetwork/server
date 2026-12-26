@@ -41,6 +41,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +62,9 @@ const (
 	// the scope of every other admin command, which the route's role gate cuts
 	// to the member's role
 	UrcliScopeAll = "all"
+	// ur-cli's scope for POST /network/member-leave, which reaches that route
+	// alone
+	UrcliScopeMemberLeave = model.AdminTokenScopeMemberLeave
 	// the code's scope entries that carry the consented command and DPoP key
 	urcliCmdScopePrefix = "admin_cmd:"
 	urcliJktScopePrefix = "admin_jkt:"
@@ -81,16 +85,20 @@ type UrcliSettings struct {
 	// An admin token's lifetime: an hour (§7.8). A longer one breaks §2.8
 	// api-11's published 1 h.
 	AdminTokenDuration time.Duration
+	// The lifetime of the admin token that ends its member's own membership, 5
+	// minutes: `ur` sends the command as soon as it has the token.
+	MemberLeaveTokenDuration time.Duration
 	// The longest auth key v0's one command may create: 5 minutes (§5.6).
 	MaxAuthKeyDuration time.Duration
 }
 
 func DefaultUrcliSettings() *UrcliSettings {
 	return &UrcliSettings{
-		MaxAuthAge:             10 * time.Minute,
-		ConsentReceiptDuration: 10 * time.Minute,
-		AdminTokenDuration:     time.Hour,
-		MaxAuthKeyDuration:     5 * time.Minute,
+		MaxAuthAge:               10 * time.Minute,
+		ConsentReceiptDuration:   10 * time.Minute,
+		AdminTokenDuration:       time.Hour,
+		MemberLeaveTokenDuration: 5 * time.Minute,
+		MaxAuthKeyDuration:       5 * time.Minute,
 	}
 }
 
@@ -116,17 +124,33 @@ func urcliClient() *Client {
 			"http://127.0.0.1/callback",
 			"http://[::1]/callback",
 		},
-		Scopes: []string{UrcliScopeAuthKeys, UrcliScopeAll},
+		Scopes: []string{UrcliScopeAuthKeys, UrcliScopeAll, UrcliScopeMemberLeave},
 	}
 }
 
 // The one scope ur-cli asks for a command: auth_keys for POST /network/auth-keys,
-// all for every other admin command.
+// member_leave for POST /network/member-leave, all for every other admin command.
 func urcliCommandScope(command *sidecar.AdminCommand) string {
-	if command.Method == "POST" && command.Path == "/network/auth-keys" {
+	switch command.Method + " " + command.Path {
+	case "POST /network/auth-keys":
 		return UrcliScopeAuthKeys
+	case "POST /network/member-leave":
+		return UrcliScopeMemberLeave
 	}
 	return UrcliScopeAll
+}
+
+// Whether scopes are those of one of ur-cli's commands.
+func urcliScopesOfCommand(scopes []string) bool {
+	return len(scopes) == 1 && slices.Contains([]string{UrcliScopeAuthKeys, UrcliScopeAll, UrcliScopeMemberLeave}, scopes[0])
+}
+
+// How long the admin token of a command with these scopes lives.
+func (self *UrcliSettings) tokenDuration(scopes []string) time.Duration {
+	if slices.Contains(scopes, UrcliScopeMemberLeave) {
+		return min(self.MemberLeaveTokenDuration, self.AdminTokenDuration)
+	}
+	return self.AdminTokenDuration
 }
 
 // The member an admin token names for userId acting in networkId: in a team,
@@ -444,7 +468,7 @@ func ExchangeUrcliCode(ctx context.Context, args *ExchangeCodeArgs, proofs []str
 			scopes = append(scopes, scope)
 		}
 	}
-	if cmd == "" || jkt == "" || len(scopes) != 1 || (scopes[0] != UrcliScopeAuthKeys && scopes[0] != UrcliScopeAll) {
+	if cmd == "" || jkt == "" || !urcliScopesOfCommand(scopes) {
 		return nil, fmt.Errorf("%w: the code names no command", ErrInvalidGrant)
 	}
 	if err := session.VerifyDpopProof(ctx, &session.DpopRequest{
@@ -468,7 +492,7 @@ func ExchangeUrcliCode(ctx context.Context, args *ExchangeCodeArgs, proofs []str
 		Scopes:    scopes,
 		Jkt:       jkt,
 		Cmd:       cmd,
-		Duration:  settings.AdminTokenDuration,
+		Duration:  settings.tokenDuration(scopes),
 	})
 	if err != nil {
 		return nil, err
