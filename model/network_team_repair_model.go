@@ -236,25 +236,31 @@ func networkTeamRepairOwnerInTx(ctx context.Context, tx server.PgTx, networkId s
 	return
 }
 
-// Gives the user a repair of the team, nil for anybody who gets none. The caller
-// has just seen the user sign in their own way.
-func (self *networkTeamRepairs) give(ctx context.Context, networkId server.Id, userId server.Id) (*NetworkTeamRepair, error) {
+// The membership of the Owner who gets a repair of the team at now, by its row
+// and by its log, or nil. An error is a log that does not read, which gives none.
+func (self *networkTeamRepairs) owner(ctx context.Context, networkId server.Id, userId server.Id, now time.Time) (memberId *server.Id, returnErr error) {
 	if !server.SidecarMg6Linked() || !server.SidecarMg1Linked() {
 		return nil, nil
 	}
-	now := self.now().UTC()
-	standing := func() (memberId *server.Id) {
-		server.Tx(ctx, func(tx server.PgTx) {
-			memberId = networkTeamRepairOwnerInTx(ctx, tx, networkId, userId, now)
-		}, server.TxReadCommitted)
-		return
-	}
-	memberId := standing()
+	server.Tx(ctx, func(tx server.PgTx) {
+		memberId = networkTeamRepairOwnerInTx(ctx, tx, networkId, userId, now)
+	}, server.TxReadCommitted)
 	if memberId == nil {
 		return nil, nil
 	}
 	// the log is read with no connection held
 	if log, err := self.tipLog(ctx, networkId); err != nil || !self.stands(log, *memberId) {
+		return nil, err
+	}
+	return memberId, nil
+}
+
+// Gives the user a repair of the team, nil for anybody who gets none. The caller
+// has just seen the user sign in their own way.
+func (self *networkTeamRepairs) give(ctx context.Context, networkId server.Id, userId server.Id) (*NetworkTeamRepair, error) {
+	now := self.now().UTC()
+	memberId, err := self.owner(ctx, networkId, userId, now)
+	if err != nil || memberId == nil {
 		return nil, err
 	}
 	b := make([]byte, self.settings.TokenByteCount)
@@ -591,9 +597,15 @@ func withTeamSignInRefusal(signIn func(), offer func(refusal error) error) (offe
 
 // The refusal of a sign-in by a code that an address got, with the repair its
 // Owner gets, or nil for anybody who gets none. The refused sign-in left the code
-// unused, and a repair spends it, so that a code gives one.
+// unused, and a repair spends it, so that a code gives one. Where none can be
+// given now, the code stays.
 func offerTeamRepairForCode(ctx context.Context, credential *session.ByJwt, userAuthVerifyId server.Id, refusal error) error {
-	if !NetworkTeamRepairOpen(ctx, credential.NetworkId, credential.UserId) {
+	repairs := newNetworkTeamRepairs()
+	memberId, err := repairs.owner(ctx, credential.NetworkId, credential.UserId, repairs.now().UTC())
+	if err != nil {
+		glog.Infof("[idp]%s: no repair was given: %s\n", credential.NetworkId, err)
+	}
+	if memberId == nil {
 		return nil
 	}
 	spent := false
