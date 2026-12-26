@@ -206,9 +206,8 @@ type ItBridgeSettings struct {
 	// The drain an accepting network's release of a share's aliases asks (BridgeShareFilerSettings.ReleaseDrain), so a
 	// released alias leaves the network's tables within the case: 1 s, where 0 would take the ledger's 300 s.
 	ShareReleaseDrain time.Duration
-	// How many times a share's invite is filed while api refuses it 403, ShareInvitePause apart: §21.7's gate reads the
-	// sharing network's standing from memory and loads it at its first ask, refusing that ask as unread, so an invite
-	// on a cold gate is refused once before the load lands (it_bridge_shares_test.go). 10, 1 s.
+	// How many times a share's invite is filed while api refuses it 403, ShareInvitePause apart: §21.7's reads
+	// refuse every invite until they have loaded (it_bridge_shares_test.go). 10, 1 s.
 	ShareInviteTryCount int
 	ShareInvitePause    time.Duration
 	// How old the sharing network is made before its invite (worldAgeNetwork): §21.7's probation, a network's first
