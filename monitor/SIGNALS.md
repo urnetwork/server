@@ -50298,6 +50298,7 @@ lapsed (§22.9a).
 
 ```promql
 min by (wallet) (urnetwork_st_close_runway_epochs{env="main"})
+min by (wallet) (urnetwork_st_close_runway_highest_fee_epochs{env="main"})
 min by (authority) (urnetwork_st_close_horizon_remaining_epochs{env="main"})
 ```
 
@@ -50305,7 +50306,9 @@ Measured 2026-12-20: the USDC close wallet 0.149 epochs (inside the page
 line, silenced); the deposit signer 4.04, the root signer 26.6 and the SOL
 wallet 28.7 epochs; the campaign deposit cap 50 epochs. Thresholds (the
 Grafana rules): runway WARN under 3 epochs for an hour, PAGE under 1.5 for 10
-minutes, WARN unread for 6 hours after a reading in the last 3 days; horizons
+minutes, both also when a signer covers less than one epoch at the highest
+fees its transactions could charge, WARN unread for 6 hours after a reading in
+the last 3 days; horizons
 WARN within 60 days of lapsing, at a quarter of the cap left or 8 or fewer
 epochs, PAGE within 14 days, a twentieth of the cap or 2 or fewer epochs;
 treasury approval WARN within 60 days, PAGE within 14; make-up WARN on any
@@ -50314,6 +50317,9 @@ more failures in 2 hours.
 
 False-positive qualifier: runway is "at the current burn", so a one-off large
 deposit lowers it until the next reading; compare with the deposit schedule.
+The USDC wallet is priced at the newest swap, so a new swap moves it without a
+payment. A signer whose receipts no endpoint returns counts them at their
+highest fee, which the taskworker logs as `count at their highest fee`.
 False-negative qualifier: a wallet that never reported has no series, and the
 unread rule needs a reading in the last 3 days. Funding decisions are the
 owner's; the alert reports and does not decide.
