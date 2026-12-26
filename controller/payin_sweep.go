@@ -1364,9 +1364,15 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 }
 
 // recoverOrder finds an order whose acceptance is unknown by its client order
-// id, or drops its record once the exchange cannot have it.
+// id, or drops its record once the exchange cannot have it. A slice's maker
+// order has the same id each time it is tried, so it is looked for from the
+// slice's first try on.
 func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, now time.Time) error {
-	order, err := self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, record.CreatedAt.Add(-5*time.Minute))
+	since := record.CreatedAt
+	if !slice.DueAt.IsZero() && slice.DueAt.Before(since) {
+		since = slice.DueAt
+	}
+	order, err := self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, since.Add(-5*time.Minute))
 	if err != nil {
 		return err
 	}

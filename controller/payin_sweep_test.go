@@ -177,7 +177,13 @@ type fakePayinExchange struct {
 	bookFailures int
 	// orders the exchange refuses
 	refuseOrders bool
-	writes       int
+	// the next order is taken, but its answer is lost
+	orderUnknown bool
+	// orders are not listed yet
+	hideOrders bool
+	// when an order was made, by its id: the list starts at a time
+	orderTimes map[string]time.Time
+	writes     int
 	// what the key may not do, and how often it was asked
 	keyMayNot payinSweepKeyPermissions
 	keyChecks int
@@ -250,6 +256,9 @@ func (self *fakePayinExchange) GetOrder(ctx context.Context, orderId string) (*p
 
 func (self *fakePayinExchange) FindOrder(ctx context.Context, productId string, clientOrderId string, since time.Time) (*payinSweepOrder, error) {
 	for _, order := range self.orders {
+		if made, ok := self.orderTimes[order.OrderId]; self.hideOrders || ok && made.Before(since) {
+			continue
+		}
 		if order.ClientOrderId == clientOrderId {
 			copied := *order
 			return &copied, nil
@@ -264,10 +273,19 @@ func (self *fakePayinExchange) create(kind string, clientOrderId string, product
 		self.created = append(self.created, &payinTestCreated{kind: kind + " refused", clientOrderId: clientOrderId})
 		return "", &errPayinSweepOrderRefused{Reason: "INSUFFICIENT_FUND"}
 	}
+	for _, order := range self.orders {
+		if order.ClientOrderId == clientOrderId {
+			return "", errors.New("coinbase create order: the client order id is taken")
+		}
+	}
 	self.created = append(self.created, &payinTestCreated{kind: kind, clientOrderId: clientOrderId, product: productId, size: baseSize, price: limitPrice,
 		journaled: self.store.journaled(model.PayinSweepModeLive, clientOrderId)})
 	orderId := fmt.Sprintf("order-%d", len(self.created))
 	self.orders[orderId] = &payinSweepOrder{OrderId: orderId, ClientOrderId: clientOrderId, Status: "OPEN", FilledSize: "0", FilledValue: "0", TotalFees: "0"}
+	if self.orderUnknown {
+		self.orderUnknown = false
+		return "", errors.New("coinbase create order: transport failed")
+	}
 	return orderId, nil
 }
 
@@ -1739,6 +1757,88 @@ func TestPayinCoinbaseClientTellsARefusedSend(t *testing.T) {
 		if _, err := send(); err == nil || errors.As(err, &refused) != c.refused {
 			t.Fatalf("http %d: %v", c.status, err)
 		}
+	}
+}
+
+// An order is refused only when the answer says so. After a timeout, a conflict
+// or a rate limit it may have been taken, and a client order id that is taken
+// means that it was: neither may be forgotten, or its units are sold again.
+func TestPayinCoinbaseClientTellsARefusedOrder(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), deterministicPayinReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := http.StatusOK, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	previous := payinCoinbaseBaseUrl
+	payinCoinbaseBaseUrl = func(host string) string { return server.URL }
+	defer func() { payinCoinbaseBaseUrl = previous }()
+	client := newPayinCoinbaseClient(&cryptoCoinbaseSettings{Host: "coinbase.example", KeyName: "organizations/example/apiKeys/order-example",
+		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))})
+	for _, c := range []struct {
+		status  int
+		answer  string
+		refused bool
+	}{
+		{http.StatusOK, `{"success":false,"error_response":{"error":"INSUFFICIENT_FUND","message":"not enough"}}`, true},
+		{http.StatusOK, `{"success":false,"error_response":{"error":"DUPLICATE_CLIENT_ORDER_ID"}}`, false},
+		{http.StatusOK, `{"success":false,"error_response":{"error":"UNKNOWN_FAILURE_REASON","new_order_failure_reason":"DUPLICATE_CLIENT_ORDER_ID"}}`, false},
+		{http.StatusOK, `{"success":false,"failure_reason":"DUPLICATE_CLIENT_ORDER_ID"}`, false},
+		{http.StatusBadRequest, `{"error":"INVALID_ARGUMENT","message":"bad size"}`, true},
+		{http.StatusBadRequest, `{"error":"DUPLICATE_CLIENT_ORDER_ID"}`, false},
+		{http.StatusForbidden, `{}`, true},
+		{http.StatusRequestTimeout, `{}`, false}, {http.StatusConflict, `{}`, false}, {http.StatusTooEarly, `{}`, false},
+		{http.StatusTooManyRequests, `{}`, false}, {http.StatusBadGateway, `{}`, false},
+	} {
+		status, answer = c.status, c.answer
+		var refused *errPayinSweepOrderRefused
+		if _, err := client.CreateLimitGtc(context.Background(), "client-1", "BTC-USDC", "0.001", "50000"); err == nil || errors.As(err, &refused) != c.refused {
+			t.Fatalf("http %d %s: %v", c.status, c.answer, err)
+		}
+	}
+}
+
+// A maker order whose answer was lost, and that the exchange listed too late,
+// is tried again under the same client order id. The exchange says that the id
+// is taken: the first order is found, however old, and sells the slice once.
+func TestPayinSweepTakenOrderIdFindsTheFirstOrder(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, now := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.orderUnknown, h.ex.hideOrders = true, true
+	if _, err := h.runErr(now); err == nil || len(h.ex.orders) != 1 {
+		t.Fatalf("the lost answer: %v, %d orders", err, len(h.ex.orders))
+	}
+	h.ex.orderTimes = map[string]time.Time{"order-1": now}
+	h.run(now.Add(h.settings.OrderRecoverAfter + time.Minute))
+	if slice := h.state(model.PayinSweepModeLive).Slices[0]; slice.Stage != payinSweepSlicePlanned || len(slice.Orders) != 0 {
+		t.Fatalf("an order that is not listed: %+v", slice)
+	}
+	h.ex.hideOrders = false
+	now = now.Add(h.settings.MinSliceGap + time.Minute)
+	if _, err := h.runErr(now); err == nil {
+		t.Fatal("a taken client order id did not leave the order unknown")
+	}
+	h.run(now.Add(time.Minute))
+	if slice := h.state(model.PayinSweepModeLive).Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || slice.Refusals != 0 {
+		t.Fatalf("the first order is not followed: %+v", slice)
+	}
+	order := h.ex.orders["order-1"]
+	order.Status, order.FilledSize, order.FilledValue = "FILLED", "0.001", "50"
+	h.run(now.Add(2 * time.Minute))
+	if state := h.state(model.PayinSweepModeLive); len(h.ex.orders) != 1 || state.Slices[0].Stage != payinSweepSliceSold || state.Slices[0].SoldBase8 != 100_000 {
+		t.Fatalf("%d orders, slice %+v", len(h.ex.orders), state.Slices[0])
 	}
 }
 
