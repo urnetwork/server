@@ -44,7 +44,8 @@ type appleRefundReversalTx interface {
 //   - a refund of this transaction ended its window here. A window that ended
 //     for another reason (a family-sharing REVOKE, an expiry) stays ended, and
 //     a reversal of a refund this server never processed changes nothing.
-//   - the paid period is still running. Once it is over its rest comes back as days
+//   - the paid period is still running; the days since the refund are added after
+//     everything the network has paid for. Once it is over its rest comes back as days
 //     after everything the network has paid for, and a renewal since then keeps its
 //     own window.
 //   - the window is still the cut one: a second reversal of the same refund

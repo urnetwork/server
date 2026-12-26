@@ -30,8 +30,8 @@ package model
 // (trimStoreOverlapsInTx).
 //
 // A refund or a dispute shuts a period: its window ends then. When the money comes
-// back after the period is over, its window has nothing left to run, so the time it
-// was shut is given back the same way, with the period's overlap (storeShut).
+// back, the window does too while the period runs, and the time it was shut is given
+// back the same way, with the period's overlap (storeShut).
 
 import (
 	"context"
@@ -118,11 +118,11 @@ func GiveBackStoreOverlapInTx(
 	paidEndTime time.Time,
 	now time.Time,
 ) (added time.Duration) {
-	return giveBackStorePeriodInTx(tx, ctx, networkId, market, startTime, paidEndTime, nil, now)
+	return giveBackStorePeriodInTx(tx, ctx, networkId, market, startTime, paidEndTime, nil, 0, now)
 }
 
 // giveBackStorePeriodInTx is GiveBackStoreOverlapInTx for a period that can have been
-// shut: it gives that time back as well.
+// shut: it gives that time back as well, less what comes back otherwise (returned).
 func giveBackStorePeriodInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -131,6 +131,7 @@ func giveBackStorePeriodInTx(
 	startTime time.Time,
 	paidEndTime time.Time,
 	shut *storeShut,
+	returned time.Duration,
 	now time.Time,
 ) (added time.Duration) {
 	if !startTime.Before(paidEndTime) || !isReadCommittedInTx(tx, ctx) {
@@ -152,7 +153,7 @@ func giveBackStorePeriodInTx(
 		}
 	}
 	transactionId := storeOverlapTransactionId(market, startTime, paidEndTime, shut)
-	added = storePeriodOwed(rows, market, transactionId, startTime, paidEndTime, shut)
+	added = storePeriodOwed(rows, market, transactionId, startTime, paidEndTime, shut) - returned
 	if added < storeOverlapMin {
 		return 0
 	}
@@ -506,29 +507,79 @@ func GiveBackEndedStorePeriodInTx(
 	if shut == nil || now.Before(paidEndTime) {
 		return 0
 	}
-	if period.paidEndTime == nil {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE subscription_renewal
-				SET paid_end_time = $6
-				WHERE
-					network_id = $1 AND
-					subscription_type = $2 AND
-					market = $3 AND
-					transaction_id = $4 AND
-					start_time = $5 AND
-					paid_end_time IS NULL
-			`,
-			networkId,
-			SubscriptionTypeSupporter,
-			market,
-			transactionId,
-			period.startTime,
-			paidEndTime.UTC(),
-		))
+	setStorePeriodPaidEndInTx(tx, ctx, networkId, market, transactionId, period.startTime, paidEndTime)
+	return giveBackStorePeriodInTx(tx, ctx, networkId, market, period.startTime, paidEndTime, shut, 0, now)
+}
+
+// setStorePeriodPaidEndInTx gives a period from before paid_end_time its paid end: the
+// days given back for it are found by it (storePeriodsInTx, storePeriodStands).
+func setStorePeriodPaidEndInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string, startTime time.Time, paidEndTime time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE subscription_renewal
+			SET paid_end_time = $6
+			WHERE
+				network_id = $1 AND
+				subscription_type = $2 AND
+				market = $3 AND
+				transaction_id = $4 AND
+				start_time = $5 AND
+				paid_end_time IS NULL
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		market,
+		transactionId,
+		startTime,
+		paidEndTime.UTC(),
+	))
+}
+
+// settleRestoredStorePeriodInTx puts right what stands beside a period whose window came
+// back at now, after a refund or a dispute had cut it at cutTime. The make-goods that
+// slid up to the cut go behind the window again, whole
+// (restackMakeGoodsAfterRestoreInTx). The time the period was shut is given back, less
+// what such a make-good covered of it, which comes back with the make-good; and so is
+// the period's overlap, which went with the payment.
+func settleRestoredStorePeriodInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	market SubscriptionMarket,
+	transactionId string,
+	startTime time.Time,
+	paidEndTime time.Time,
+	cutTime time.Time,
+	now time.Time,
+) {
+	shut := newStoreShut(startTime, paidEndTime, cutTime, now)
+	returned := time.Duration(0)
+	if shut != nil {
+		coveredTo := shut.startTime
+		for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, cutTime) {
+			if row.market != SubscriptionMarketManual || row.startTime.Before(cutTime) {
+				continue
+			}
+			makeGoodEndTime := row.endTime
+			if paidEndTime, paid := row.paidEnd(); paid {
+				makeGoodEndTime = paidEndTime
+			}
+			from := server.MaxTime(coveredTo, row.startTime)
+			to := server.MinTime(makeGoodEndTime, shut.endTime)
+			if from.Before(to) {
+				returned += to.Sub(from)
+				coveredTo = to
+			}
+		}
 	}
-	return giveBackStorePeriodInTx(tx, ctx, networkId, market, period.startTime, paidEndTime, shut, now)
+	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
+	if shut == nil {
+		GiveBackStoreOverlapAgainInTx(tx, ctx, networkId, market, transactionId, now)
+	} else {
+		setStorePeriodPaidEndInTx(tx, ctx, networkId, market, transactionId, startTime, paidEndTime)
+		giveBackStorePeriodInTx(tx, ctx, networkId, market, startTime, paidEndTime, shut, returned, now)
+	}
 }
 
 // The time a period was shut whose window ended at cutTime and whose money came back

@@ -1168,14 +1168,16 @@ func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disp
 // since, such as the first cycle of a make-good the clawback slid up to the
 // cut, that grant covers the month, and restoring this one beside it granted
 // the month twice. A make-good the restored window now overlaps moves back
-// after it (restackMakeGoodsAfterRestoreInTx): the network gets exactly the
-// paid time and the make-good.
+// after it, and the days without the window are added after everything the network has
+// paid for (settleRestoredStorePeriodInTx): the network gets exactly the paid time and
+// the make-good.
 func RestoreDisputedStripeEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
 	networkId server.Id,
 	invoiceId string,
 	startTime time.Time,
+	paidEndTime time.Time,
 	endTime time.Time,
 	now time.Time,
 ) (*ReconcileSubscriptionRenewal, error) {
@@ -1323,10 +1325,7 @@ func RestoreDisputedStripeEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
-	// a make-good the clawback slid up to the cut overlaps the window again
-	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
-	// and its overlap, taken back with the dispute, is given back again
-	GiveBackStoreOverlapAgainInTx(tx, ctx, networkId, SubscriptionMarketStripe, invoiceId, now)
+	settleRestoredStorePeriodInTx(tx, ctx, networkId, SubscriptionMarketStripe, invoiceId, startTime, paidEndTime, cutTime, now)
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

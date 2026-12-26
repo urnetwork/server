@@ -2074,6 +2074,7 @@ func stripeRestoreWonDisputeInConn(
 				credit.networkId,
 				charge.Invoice,
 				credit.startTime.UTC(),
+				credit.paidEndTime.UTC(),
 				credit.endTime.UTC(),
 				now,
 			)

@@ -1,7 +1,7 @@
 package controller
 
-// A payment that comes back late: a dispute won, or an App Store refund reversed,
-// after the period it paid for, or before a period that waits. Against the test
+// A payment that comes back late: a dispute won, or an App Store refund reversed, in
+// or after the period it paid for, or before a period that waits. Against the test
 // database and a synthetic Stripe.
 
 import (
@@ -123,7 +123,9 @@ func TestDisputeWonGivesAWaitingCardPlanBack(t *testing.T) {
 // days the customer paid for and didn't get come back as days, once, and so do the
 // days the month had added before the dispute. That holds in the month's grace and
 // after it, with or without a running subscription, and for a month credited before
-// paid_end_time. A refund after all takes them again. Before, none came back.
+// paid_end_time. In the month, the rest of it comes back, and the days since the dispute
+// after it. A refund after all takes them again. Before, only a running month's rest
+// came back.
 func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -136,6 +138,7 @@ func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 			status       string
 			back         bool
 		}{
+			{5, "active", false, stripeDisputeStatusWon, true},
 			{45, "active", false, stripeDisputeStatusWon, true},
 			{45, "canceled", false, stripeDisputeStatusWon, true},
 			{70, "active", false, stripeDisputeStatusWon, true},
@@ -186,33 +189,33 @@ func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 	})
 }
 
-// The App Store's reversal of a refund after the month does the same.
+// The App Store's reversal of a refund, in the month or after it, does the same.
 func TestAppleRefundReversedAfterTheMonthAddsItsRest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		month := 30 * runningPlanTestDay
 
-		for _, otherDays := range []int{0, 90} {
+		for _, entry := range []struct{ passed, otherDays int }{{45, 0}, {45, 90}, {5, 0}, {5, 90}} {
 			start := server.NowUtc().Truncate(time.Second).AddDate(0, 0, -10)
 			networkId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("late-reversal-%d", otherDays), server.NewId())
-			if 0 < otherDays {
-				daysGivenBackTestAdd(t, ctx, networkId, start, start.Add(time.Duration(otherDays)*runningPlanTestDay))
+			model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("late-reversal-%d-%d", entry.passed, entry.otherDays), server.NewId())
+			if 0 < entry.otherDays {
+				daysGivenBackTestAdd(t, ctx, networkId, start, start.Add(time.Duration(entry.otherDays)*runningPlanTestDay))
 			}
 			transactionId := "late-reversal-" + server.NewId().String()
 			notify := func(notificationType string, added int) {
 				t.Helper()
 				appleReversalDbNotify(t, ctx, notificationType, server.NewId().String(), appleReversalDbClaims(networkId, transactionId, start, month))
-				if 0 < otherDays {
-					requirePaidUntil(t, ctx, notificationType, networkId, start.Add(time.Duration(otherDays+added)*runningPlanTestDay))
+				if 0 < entry.otherDays {
+					requirePaidUntil(t, ctx, notificationType, networkId, start.Add(time.Duration(entry.otherDays+added)*runningPlanTestDay))
 				} else {
 					requirePaidDaysLeft(t, ctx, notificationType, networkId, max(0, added-10))
 				}
 			}
 			notify("SUBSCRIBED", 30)
 			notify("REFUND", 0)
-			paymentBackTestPass(ctx, networkId, 45)
-			start = start.AddDate(0, 0, -45)
+			paymentBackTestPass(ctx, networkId, entry.passed)
+			start = start.AddDate(0, 0, -entry.passed)
 			notify("REFUND_REVERSED", 30)
 			notify("REFUND_REVERSED", 30)
 			notify("REFUND", 0)
