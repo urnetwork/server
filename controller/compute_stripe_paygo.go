@@ -367,7 +367,21 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 	if err != nil || billing.ItemId == "" {
 		return ErrComputeStripeConfig
 	}
-	return sidecarcontroller.ComputePaygoActivate(env, ctx, settings, billing, previous)
+	err = sidecarcontroller.ComputePaygoActivate(env, ctx, settings, billing, previous)
+	if subscriptionId == "" && errors.Is(err, sidecarcontroller.ErrComputePaygoChanged) {
+		// another setup was applied since this one was read: the subscription
+		// made here would bill the same usage a second time
+		applied, readErr := sidecarcontroller.ComputePaygoRead(env, ctx, networkId)
+		if readErr != nil {
+			return readErr
+		}
+		if applied == nil || applied.StripeSub != sub.ID {
+			if cancelErr := self.CancelSubscription(ctx, sub.ID); cancelErr != nil {
+				return cancelErr
+			}
+		}
+	}
+	return err
 }
 
 // Make sure the subscription and payer still belong to the current network.
