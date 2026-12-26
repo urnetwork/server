@@ -69,11 +69,12 @@ func TestAloneWorld(t *testing.T) {
 			t.Fatal(err)
 		}
 		rest := newAloneRest(t, world)
-		parts := []aloneControlled{newAlonePeople(t, world), rest, beta}
+		people := newAlonePeople(t, world)
+		parts := []aloneControlled{people, rest, beta}
 		if internet != nil {
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t))
+			parts = append(parts, compute, &aloneStorage{compute: compute}, newAloneGit(t), newAloneMoney(t, world, compute, internet, people))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
 		parts = append(parts, newAloneInternet(t, ctx, world, caPath))
