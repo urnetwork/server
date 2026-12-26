@@ -30,3 +30,29 @@ func NetworkSsoSignIn(w http.ResponseWriter, r *http.Request) {
 		return args != nil && args.Link
 	}, controller.NetworkSsoSignIn, w, r)
 }
+
+// POST /network/idp-secret: a new client secret for a team's IdP.
+func SetNetworkIdpSecret(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.SetNetworkIdpSecret, w, r)
+}
+
+// POST /network/idp-remove: removes a team's IdP.
+func RemoveNetworkIdp(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.RemoveNetworkIdp, w, r)
+}
+
+// POST /network/sso-required: whether the team takes its IdP's sign-ins alone.
+func SetNetworkSsoRequired(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.SetNetworkSsoRequired, w, r)
+}
+
+// POST /network/member-readmit: lets members in again whose IdP is gone.
+func ReadmitNetworkMembers(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.ReadmitNetworkMembers, w, r)
+}
+
+// POST /auth/team-repair: what an Owner does whom the team's IdP keeps out. It
+// reads no credential but the repair in its body.
+func RepairNetworkTeam(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputNoAuth(model.RepairNetworkTeam, w, r)
+}

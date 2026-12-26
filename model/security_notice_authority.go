@@ -53,6 +53,16 @@ const (
 	SecurityNetworkAuthorityRoleRights = "role_rights"
 	SecurityNetworkAuthorityIdp        = "idp"
 	SecurityNetworkAuthorityDomain     = "domain"
+	// what an Owner changes of the team's IdPs (network_idp_change_model.go)
+	SecurityNetworkAuthorityIdpSecret      = "idp_secret"
+	SecurityNetworkAuthorityIdpRemoved     = "idp_removed"
+	SecurityNetworkAuthoritySsoRequired    = "sso_required"
+	SecurityNetworkAuthoritySsoNotRequired = "sso_not_required"
+	// members came in again whose access had ended with their IdP sign-in
+	SecurityNetworkAuthorityMemberReadmit = "member_readmit"
+	// an Owner signed in past the requirement, to repair the IdP
+	// (network_team_repair_model.go)
+	SecurityNetworkAuthorityIdpRepair = "idp_repair"
 	// the domain's TXT record was found
 	SecurityNetworkAuthorityDomainVerified = "domain_verified"
 	SecurityNetworkAuthorityAuditWebhook   = "audit_webhook"

@@ -311,15 +311,42 @@ func RefuseOutsideTeamIdpInTx(ctx context.Context, tx server.PgTx, credential *B
 		}
 	})
 	if ssoRequired {
-		return sessionError(teamSsoRequiredCode)
+		return sessionError(TeamSsoRequiredCode)
 	}
 	return nil
+}
+
+// RefuseOutsideTeamIdpInTx's refusal: 403 with {"error": ..., "code":
+// "team_sso_required"}.
+func TeamSsoRequired() error {
+	return sessionError(TeamSsoRequiredCode)
+}
+
+// What becomes of the refusal of a fresh sign-in that the person made their own
+// way and their team does not take: the refusal, or one that says more
+// (model's network_team_repair_model.go). It never becomes a sign-in.
+type TeamSignInRefusal func(ctx context.Context, credential *ByJwt, refusal error) error
+
+var teamSignInRefusal atomic.Pointer[TeamSignInRefusal]
+
+// Installs what completes the refusal.
+func SetTeamSignInRefusal(refuse TeamSignInRefusal) {
+	teamSignInRefusal.Store(&refuse)
+}
+
+func completeTeamSignInRefusal(ctx context.Context, credential *ByJwt, err error) error {
+	refuse := teamSignInRefusal.Load()
+	if refuse == nil || credential.TeamSso || credential.GuestMode || credential.LagGuest || credential.ClientId != nil ||
+		!IsTeamSsoRequired(err) && !errors.Is(err, ErrByJwtInactive) {
+		return err
+	}
+	return (*refuse)(ctx, credential, err)
 }
 
 // Whether err is RefuseOutsideTeamIdpInTx's refusal.
 func IsTeamSsoRequired(err error) bool {
 	var refusal *SessionError
-	return errors.As(err, &refusal) && refusal.Code == teamSsoRequiredCode
+	return errors.As(err, &refusal) && refusal.Code == TeamSsoRequiredCode
 }
 
 // Independent successful password/SSO/wallet/verification/seedphrase sign-ins.
@@ -339,6 +366,9 @@ func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (si
 		signed, err = RegisterAndSignInTx(ctx, tx, credential, kind, nil, false)
 		return err
 	})
+	if err != nil {
+		err = completeTeamSignInRefusal(ctx, credential, err)
+	}
 	if err == nil {
 		if observation, ok := ctx.Value(clientObservationContextKey{}).(*ClientSession); ok {
 			observation.WithByJwt(credential).ObserveAuthenticatedUse()

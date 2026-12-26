@@ -700,7 +700,22 @@ func handleLoginParsedAuthJwtWithStore(
 	// session_limit_reached) links no provider and sends no notice of one.
 	// The link came first and committed while the response said refused
 	// (session1118 C).
-	signed := store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName)
+	var signed string
+	var refusal *session.SessionError
+	var refusalErr error
+	server.HandleError(func() {
+		signed = store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName)
+	}, func(err error) {
+		if !errors.As(err, &refusal) {
+			panic(err)
+		}
+		// the session cap's, or a team's that takes its IdP alone: the answer,
+		// not a failure of the route
+		refusalErr = err
+	})
+	if refusalErr != nil {
+		return nil, refusalErr
+	}
 
 	if !matchingSso {
 

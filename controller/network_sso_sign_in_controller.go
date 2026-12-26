@@ -129,12 +129,16 @@ func NetworkSsoSignIn(args *NetworkSsoSignInArgs, clientSession *session.ClientS
 	}
 	idp := model.GetNetworkIdp(ctx, waiting.IdpId)
 	if idp == nil || idp.NetworkId != waiting.NetworkId {
-		return refuseNetworkSsoSignIn(NetworkSsoErrorProviderGone, "The team no longer uses this IdP."), nil
+		return refuseNetworkSsoSignIn(NetworkSsoErrorProviderGone, model.ErrNetworkSsoProviderGone.Error()), nil
 	}
 	settings := model.DefaultNetworkIdpSettings()
 	var login *model.NetworkSsoLogin
 	var loginErr error
 	server.Tx(ctx, func(tx server.PgTx) {
+		if !model.HoldNetworkIdpInTx(ctx, tx, idp.NetworkId, idp.IdpId) {
+			login, loginErr = nil, model.ErrNetworkSsoProviderGone
+			return
+		}
 		login, loginErr = model.ResolveNetworkSsoLoginInTx(ctx, tx, idp, waiting.Identity(), linkingUserId, server.NowUtc(), settings)
 	})
 	networkId := idp.NetworkId
@@ -153,6 +157,8 @@ func NetworkSsoSignIn(args *NetworkSsoSignInArgs, clientSession *session.ClientS
 	case errors.Is(loginErr, model.ErrNetworkSsoLinkRequired):
 		// the account is gone since the caller signed in
 		return refuseNetworkSsoSignIn(NetworkSsoErrorOwnSignIn, "Sign in to your own URnetwork account first."), nil
+	case errors.Is(loginErr, model.ErrNetworkSsoProviderGone):
+		return refuseNetworkSsoSignIn(NetworkSsoErrorProviderGone, loginErr.Error()), nil
 	case errors.Is(loginErr, model.ErrNetworkSsoOtherAddress):
 		return refuseNetworkSsoSignIn(NetworkSsoErrorOtherAddress, loginErr.Error()), nil
 	case errors.Is(loginErr, model.ErrIdpIdentityLinkedElsewhere):

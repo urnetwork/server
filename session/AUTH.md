@@ -181,6 +181,13 @@ Every route has a class in `api/route_authz.go`: 241 routes as of 2026-10-13.
 - **Refused:** every route of `model.RolePermissionAccount`, and `POST /auth/network-switch`, `POST /network/team-create` and `POST /network/member-invite-accept` (`api/route_team_sign_in.go`): **403** with the code `own_sign_in`, before the handler. `GET /account/networks` answers that team alone, and at the TLS edge it signs in to the sites of that team alone (`oauth/edge_login.go`'s `refuseEdgeTeamSignIn`).
 - **Kept** by every renewal and by every credential made from it. `TestATeamsProviderSignsInToTheTeamAlone` walks every route.
 
+**An Owner whom the team's IdP keeps out** (`model/network_team_repair_model.go`; owner decision 1442). The team takes its IdP alone, or the seven days since their last sign-in through it ended, and the IdP may be what is broken. Their own sign-in is refused as everybody's is, **403** `team_sso_required`, and the answer holds a `repair` beside the refusal; an Owner in another network of theirs gets it by `POST /auth/network-switch {repair}`, with a full sign-in.
+
+- **No credential.** A repair is a random word that `POST /auth/team-repair` reads in its body. It is no JWT and no session, so nothing else can take it: `TestATeamsRepairIsACredentialOnNoRoute` walks every route.
+- **What it does:** read the team's IdPs, give one a new secret, remove one, end the requirement; each change once, for ten minutes. It answers nothing of the team's people.
+- **Whose:** a live Owner's by their membership row and by the log's tip (`ConfigState.OwnerStands`: no open proposal would remove, demote or suspend them), checked when it is given and at each use. A log that does not read gives none.
+- **Told:** an admin event and the network authority notice, for the repair and for each change.
+
 **The P0 auth fix (DESIGN.md §7.4, stage 1 and D-TEAM-14).** Each of the three `refusal` values below refuses the call and is counted in `urnetwork_auth_child_admin_calls_total{route,refusal,result}` with `result="refused"`. M0 ran them log-only behind `p0_enforce` (§8), counting `result="logged"` and letting the call through, for stage 1's 14 days in production; since M1 they refuse in code, whatever `sidecar.yml` says or whether it is there, and the key is retired (§8). None of this changes what a network credential does.
 
 - **Marks.** `POST /network/auth-client` takes `admin_refused: true` and `strict_exp: true` and confirms them in its reply. `strict_exp` implies `admin_refused`. A new client keeps them for life, its children inherit both, and a re-auth may repeat them but never add one. A binary that does not link migration group MG0 refuses a request for a mark rather than dropping it.
