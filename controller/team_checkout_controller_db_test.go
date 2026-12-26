@@ -149,6 +149,44 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 	})
 }
 
+// Stripe made the session, and neither its answer nor the listing after it came back: nobody was given a checkout, so the
+// admin log names none (§7.11). Whoever asks again is handed that session, the first to have it, and the log says so, once.
+func TestTeamCheckoutGivenAgainAfterALostAnswerIsInTheAdminLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		_, clientSession := newTeamStripeTestNetwork(t, ctx)
+		defer testSetTeamCheckoutNow(time.Date(2026, 11, 10, 14, 30, 0, 0, time.UTC))()
+		refuseLists := func(refuse bool) {
+			env.stateLock.Lock()
+			defer env.stateLock.Unlock()
+			env.refuseCheckoutLists = refuse
+		}
+		// from the last listing before the session is made on
+		env.afterCheckoutList = func() { refuseLists(true) }
+		env.loseNextCheckoutResponse = true
+		lost, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
+		if err != nil || lost.Error == nil || lost.Error.Code != PurchaseErrorCodeStartFailed {
+			t.Fatalf("a checkout whose answer was lost: %+v %v", lost, err)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+		requireTeamCheckoutEvents(t, ctx, clientSession, 0)
+
+		refuseLists(false)
+		var givenId string
+		for range 2 {
+			given, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
+			if err != nil || given.Error != nil || given.SessionId == "" || givenId != "" && given.SessionId != givenId {
+				t.Fatalf("asked again: %+v %v, first %q", given, err, givenId)
+			}
+			givenId = given.SessionId
+			connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+			requireTeamCheckoutEvents(t, ctx, clientSession, 1)
+		}
+	})
+}
+
 // Requires count checkouts in the network's admin log, each its own, all given to the session's user.
 func requireTeamCheckoutEvents(t testing.TB, ctx context.Context, clientSession *session.ClientSession, count int) {
 	t.Helper()
