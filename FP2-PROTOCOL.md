@@ -3135,16 +3135,16 @@ The goal is a full test of every provider every 8 hours. The schedule
 (model/provider_url_probe_full_test_turns.go) reaches it in stages and goes
 from one to the next by itself:
 
-| Stage | Providers | Each tested every | Lasts at least |
+| Stage | Providers | Each tested every | Runs at least |
 |---|---|---|---|
-| `offer_24h` | on offer | 24 h | 48 h |
-| `offer_12h` | on offer | 12 h | 24 h |
-| `offer_8h` | on offer | 8 h | 48 h |
+| `offer_24h` | on offer | 24 h | 24 h |
+| `offer_8h` | on offer | 8 h | 24 h |
 | `all_8h` | every provider the URL probe admits | 8 h | stays |
 
 "On offer" is what the last complete score export admitted to any bucket. A
-stage begins once 95 % of the providers were tested within the cadence of the
-one before, that one ran its least time without a stop, and no hold is set
+stage begins after a full pass of the one before: 95 % of its providers were
+tested since the pass began and within the cadence, it ran its least time, not
+counting its stops and no less than they took, and no hold is set
 (`ProviderFullTestSettings.Holds`).
 
 **Due.** A claimed turn is marked when its provider's last full test is older
@@ -3164,8 +3164,9 @@ outage the schedule catches up at that pace.
 **Stops.** The schedule asks nothing while a reason holds, and for 30 minutes
 after: `overdue` (over 3 % of the URL turns are overdue), `failures` (over 40 %
 of at least 200 downloads failed in the last half hour), `day_limit` (until
-00:00 UTC) and `offer` (no complete export published the offer). A stop starts
-the stage's least time over, not the stage; `day_limit` leaves it running.
+00:00 UTC) and `offer` (no complete export published the offer). `overdue` and
+`day_limit` come and go whatever the tests do, and only stop the stage's time.
+`failures` and `offer` are faults, and start the stage's pass over.
 
 **State.** The plan the claims read, the last test and the last ask of each
 provider, and the day's count are in Redis under `{provider_full_test}`. The

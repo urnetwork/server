@@ -126,8 +126,7 @@ func TestProviderFullTestResults(t *testing.T) {
 }
 
 // The schedule goes from stage to stage by itself: not before a stage's time,
-// not with too few providers tested, not in a hold, and not from a stop, which
-// starts the stage's time over.
+// not with too few providers tested, not in a hold, and not from a stop.
 func TestProviderFullTestStagesAdvance(t *testing.T) {
 	settings := DefaultProviderFullTestSettings()
 	settings.Holds = nil
@@ -154,24 +153,33 @@ func TestProviderFullTestStagesAdvance(t *testing.T) {
 		return nextProviderFullTestStatus(status, now, inputs, settings)
 	}
 
-	status := ProviderFullTestStatus{StageStartTime: start, SteadyStartTime: start}
-	now := start.Add(48*time.Hour - time.Second)
-	status = next(status, now, inputsAt(now, 20))
+	// runs the schedule for duration, as often as it is advanced
+	run := func(status ProviderFullTestStatus, duration time.Duration) ProviderFullTestStatus {
+		for until := status.UpdateTime.Add(duration); status.UpdateTime.Before(until); {
+			now := status.UpdateTime.Add(settings.AdvanceInterval)
+			status = next(status, now, inputsAt(now, 20))
+		}
+		return status
+	}
+
+	status := run(ProviderFullTestStatus{StageStartTime: start, PassStartTime: start, UpdateTime: start}, 24*time.Hour-settings.AdvanceInterval)
 	connect.AssertEqual(t, status.StageName, "offer_24h")
-	now = start.Add(48 * time.Hour)
+	now := start.Add(24 * time.Hour)
 	// 18 of 20 are under 95 %
 	connect.AssertEqual(t, next(status, now, inputsAt(now, 18)).StageName, "offer_24h")
 	held := *settings
 	held.Holds = []ProviderFullTestHold{{From: now, Until: now.Add(time.Second)}}
 	connect.AssertEqual(t, nextProviderFullTestStatus(status, now, inputsAt(now, 19), &held).StageName, "offer_24h")
-	connect.AssertEqual(t, nextProviderFullTestStatus(status, now.Add(time.Second), inputsAt(now, 19), &held).StageName, "offer_12h")
+	connect.AssertEqual(t, nextProviderFullTestStatus(status, now.Add(time.Second), inputsAt(now, 19), &held).StageName, "offer_8h")
 	status = next(status, now, inputsAt(now, 19))
-	connect.AssertEqual(t, status.StageName, "offer_12h")
+	connect.AssertEqual(t, status.StageName, "offer_8h")
 	connect.AssertEqual(t, status.StageStartTime, now)
+	connect.AssertEqual(t, status.ProviderCount, 20)
 	stageStart := now
 
-	// a stop near the end of the stage starts its time over
-	now = now.Add(24*time.Hour - time.Minute)
+	// a stop near the end of the stage: it ends once it ran its whole time
+	status = run(status, 24*time.Hour-2*settings.AdvanceInterval)
+	now = status.UpdateTime.Add(settings.AdvanceInterval)
 	behind := inputsAt(now, 20)
 	behind.overdueShare = 0.04
 	status = next(status, now, behind)
@@ -182,24 +190,98 @@ func TestProviderFullTestStagesAdvance(t *testing.T) {
 	now = now.Add(time.Second)
 	status = next(status, now, inputsAt(now, 20))
 	connect.AssertEqual(t, status.Stop, ProviderFullTestStopNone)
-	connect.AssertEqual(t, status.StageName, "offer_12h")
-	connect.AssertEqual(t, status.StageStartTime, stageStart)
-	now = now.Add(24 * time.Hour)
-	status = next(status, now, inputsAt(now, 20))
 	connect.AssertEqual(t, status.StageName, "offer_8h")
-	connect.AssertEqual(t, status.ProviderCount, 20)
+	connect.AssertEqual(t, status.StageStartTime, stageStart)
+	connect.AssertEqual(t, status.PassStartTime, stageStart)
+	connect.AssertEqual(t, status.StoppedDuration, settings.StopDuration)
+	now = now.Add(settings.AdvanceInterval)
+	status = next(status, now, inputsAt(now, 20))
 
 	// the last stage covers every provider the URL probe admits
-	now = now.Add(48 * time.Hour)
-	status = next(status, now, inputsAt(now, 20))
 	connect.AssertEqual(t, status.StageName, "all_8h")
+	connect.AssertEqual(t, status.StageStartTime, now)
+	connect.AssertEqual(t, status.StoppedDuration, time.Duration(0))
 	connect.AssertEqual(t, status.ProviderCount, 30)
 	connect.AssertEqual(t, status.NeverTestedCount, 10)
 	connect.AssertEqual(t, status.WithinTargetAge, 20)
 	connect.AssertEqual(t, status.FigureWithinTargetAge, 1)
 	connect.AssertEqual(t, status.OldestTestAge, time.Hour)
-	now = now.Add(100 * 24 * time.Hour)
-	connect.AssertEqual(t, next(status, now, inputsAt(now, 30)).StageName, "all_8h")
+	connect.AssertEqual(t, run(status, 10*24*time.Hour).StageName, "all_8h")
+}
+
+// A stage ends after a full pass over its providers, whatever else goes on.
+// Web checks fall behind for minutes several times a day without the full
+// tests' doing: that stops the pass for as long, and the stage still ends. One
+// stopped for longer than it ran does not, nor one whose providers are not all
+// tested, however long it lasts. Failed downloads start the pass over, and the
+// tests from before them count no more.
+func TestProviderFullTestStageEndsAfterAFullPass(t *testing.T) {
+	settings := DefaultProviderFullTestSettings()
+	settings.Holds = nil
+	start := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clientIds := testingFullTestIds(20)
+	// how long the first stage lasts, 0 for one that has not ended after 10
+	// days. Its providers are tested once a day, all but untestedCount, and
+	// change may alter what is read at a time since the start
+	stageDuration := func(untestedCount int, change func(time.Duration, *providerFullTestInputs)) time.Duration {
+		status := ProviderFullTestStatus{StageStartTime: start, PassStartTime: start, UpdateTime: start}
+		for now := start; now.Before(start.Add(10 * 24 * time.Hour)); {
+			now = now.Add(settings.AdvanceInterval)
+			inputs := &providerFullTestInputs{clientIdTestTimes: map[server.Id]time.Time{}, offerReady: true, offerClientIds: clientIds}
+			for i, clientId := range clientIds[untestedCount:] {
+				// the i-th at the i-th hour of each day
+				testTime := start.Add(time.Duration(i) * time.Hour)
+				if days := now.Sub(testTime) / (24 * time.Hour); testTime.Before(now) {
+					inputs.clientIdTestTimes[clientId] = testTime.Add(days * 24 * time.Hour)
+				}
+			}
+			change(now.Sub(start), inputs)
+			if status = nextProviderFullTestStatus(status, now, inputs, settings); status.StageStartTime.After(start) {
+				return status.StageStartTime.Sub(start)
+			}
+		}
+		return 0
+	}
+	overdueEvery := func(period time.Duration, overdue time.Duration) func(time.Duration, *providerFullTestInputs) {
+		return func(at time.Duration, inputs *providerFullTestInputs) {
+			if at%period < overdue {
+				inputs.overdueShare = 0.05
+			}
+		}
+	}
+	failedAt := func(from time.Duration) func(time.Duration, *providerFullTestInputs) {
+		return func(at time.Duration, inputs *providerFullTestInputs) {
+			if from <= at && at < from+10*time.Minute {
+				inputs.measuredCount, inputs.failedCount = 100, 100
+				// both at once are the fault
+				inputs.overdueShare = 0.05
+			}
+		}
+	}
+	nothing := func(time.Duration, *providerFullTestInputs) {}
+
+	connect.AssertEqual(t, stageDuration(0, nothing), 24*time.Hour)
+	connect.AssertEqual(t, stageDuration(1, nothing), 24*time.Hour)
+	connect.AssertEqual(t, stageDuration(2, nothing), time.Duration(0))
+	short := stageDuration(0, overdueEvery(4*time.Hour, 10*time.Minute))
+	if short <= 24*time.Hour || 30*time.Hour < short {
+		t.Errorf("beside short stops the stage lasts %s", short)
+	}
+	connect.AssertEqual(t, stageDuration(0, overdueEvery(4*time.Hour, 3*time.Hour)), time.Duration(0))
+	// the stop itself is 35 minutes, and a pass of 24 hours follows it
+	if failed := stageDuration(0, failedAt(20*time.Hour)); failed < 44*time.Hour+30*time.Minute || 45*time.Hour < failed {
+		t.Errorf("after failed downloads at the 20th hour the stage lasts %s", failed)
+	}
+
+	// tests from before the pass are within the cadence and not of the pass
+	status := nextProviderFullTestStatus(ProviderFullTestStatus{PassStartTime: start, RunDuration: 24 * time.Hour, UpdateTime: start.Add(time.Hour)}, start.Add(time.Hour), &providerFullTestInputs{
+		clientIdTestTimes: map[server.Id]time.Time{clientIds[0]: start.Add(-time.Second)},
+		offerReady:        true,
+		offerClientIds:    clientIds[:1],
+	}, settings)
+	connect.AssertEqual(t, status.StageName, "offer_24h")
+	connect.AssertEqual(t, status.WithinCadence, 1)
+	connect.AssertEqual(t, status.WithinPass, 0)
 }
 
 // The schedule's own dates: no stage begins while the epoch of 2027-01-01
@@ -211,12 +293,12 @@ func TestProviderFullTestHoldsAroundTheEpochClose(t *testing.T) {
 		now   time.Time
 		stage string
 	}{
-		{time.Date(2026, 12, 31, 21, 59, 59, 0, time.UTC), "offer_12h"},
+		{time.Date(2026, 12, 31, 21, 59, 59, 0, time.UTC), "offer_8h"},
 		{time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC), "offer_24h"},
 		{time.Date(2027, 1, 1, 23, 59, 59, 0, time.UTC), "offer_24h"},
-		{time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC), "offer_12h"},
+		{time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC), "offer_8h"},
 	} {
-		status := nextProviderFullTestStatus(ProviderFullTestStatus{SteadyStartTime: test.now.Add(-72 * time.Hour)}, test.now, &providerFullTestInputs{
+		status := nextProviderFullTestStatus(ProviderFullTestStatus{RunDuration: 24 * time.Hour, UpdateTime: test.now}, test.now, &providerFullTestInputs{
 			clientIdTestTimes: map[server.Id]time.Time{clientId: test.now},
 			offerReady:        true,
 			offerClientIds:    []server.Id{clientId},
@@ -227,8 +309,8 @@ func TestProviderFullTestHoldsAroundTheEpochClose(t *testing.T) {
 	}
 }
 
-// Each reason that stops the schedule, at its bound. Each but the day's share
-// starts the stage's time over.
+// Each reason that stops the schedule, at its bound. Failed downloads and a
+// missing offer start the stage's pass over; the others only stop its time.
 func TestProviderFullTestStops(t *testing.T) {
 	settings := DefaultProviderFullTestSettings()
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
@@ -252,16 +334,16 @@ func TestProviderFullTestStops(t *testing.T) {
 	} {
 		inputs := &providerFullTestInputs{offerReady: true, offerClientIds: offer}
 		test.change(inputs)
-		steadyStart := now.Add(-time.Hour)
-		status := nextProviderFullTestStatus(ProviderFullTestStatus{SteadyStartTime: steadyStart}, now, inputs, settings)
+		passStart, run := now.Add(-time.Hour), time.Hour
+		status := nextProviderFullTestStatus(ProviderFullTestStatus{PassStartTime: passStart, RunDuration: run - 5*time.Minute, UpdateTime: now.Add(-5 * time.Minute)}, now, inputs, settings)
 		if status.Stop != test.stop || !status.StopUntil.Equal(test.until) {
 			t.Errorf("%s: stop %q until %s, want %q until %s", test.name, status.Stop, status.StopUntil, test.stop, test.until)
 		}
-		if test.stop != ProviderFullTestStopNone && test.stop != ProviderFullTestStopDay {
-			steadyStart = now
+		if test.stop == ProviderFullTestStopFailures || test.stop == ProviderFullTestStopOffer {
+			passStart, run = now, 0
 		}
-		if !status.SteadyStartTime.Equal(steadyStart) {
-			t.Errorf("%s: the stage's time runs since %s, want %s", test.name, status.SteadyStartTime, steadyStart)
+		if !status.PassStartTime.Equal(passStart) || status.RunDuration != run {
+			t.Errorf("%s: the pass began at %s and ran %s, want %s and %s", test.name, status.PassStartTime, status.RunDuration, passStart, run)
 		}
 	}
 }

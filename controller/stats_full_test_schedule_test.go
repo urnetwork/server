@@ -18,10 +18,10 @@ func TestStatsProviderFullTest(t *testing.T) {
 	settings := model.DefaultProviderFullTestSettings()
 	start := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
 	status := model.ProviderFullTestStatus{
-		Stage:                 2,
+		Stage:                 1,
 		StageName:             "offer_8h",
 		StageStartTime:        start,
-		SteadyStartTime:       start,
+		PassStartTime:         start,
 		Stop:                  model.ProviderFullTestStopOverdue,
 		UpdateTime:            start.Add(time.Hour),
 		ProviderCount:         200,

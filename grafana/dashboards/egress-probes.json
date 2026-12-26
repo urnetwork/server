@@ -7786,7 +7786,7 @@
     {
       "type": "stat",
       "title": "tested within 8 hours",
-      "description": "Share of the providers the current stage covers whose last full test (a real download after the web check) ended in the last 8 hours. Providers never tested count as not tested. A provider whose three turns in a row brought no figure counts as tested: target_age_figure in the panel below leaves those out. The goal is every provider every 8 hours; the first two stages run at 24 and 12 hours, so their share is lower by design. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "description": "Share of the providers the current stage covers whose last full test (a real download after the web check) ended in the last 8 hours. Providers never tested count as not tested. A provider whose three turns in a row brought no figure counts as tested: target_age_figure in the panel below leaves those out. The goal is every provider every 8 hours; the first stage runs at 24 hours, so its share is lower by design. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -7847,7 +7847,7 @@
     {
       "type": "stat",
       "title": "stage",
-      "description": "The stage the schedule is in: offer_24h, offer_12h and offer_8h cover the providers on offer, all_8h every provider the web checks admit. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "description": "The stage the schedule is in: offer_24h and offer_8h cover the providers on offer, all_8h every provider the web checks admit. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -8030,7 +8030,7 @@
     {
       "type": "timeseries",
       "title": "providers by their last full test",
-      "description": "All providers the stage covers, and of those the ones tested within 8 hours (target_age), with a figure within 8 hours (target_age_figure; the others had three turns in a row whose web check or download failed), within the stage's own cadence, and never. The stage changes when 95 % are within its cadence. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
+      "description": "All providers the stage covers, and of those the ones tested within 8 hours (target_age), with a figure within 8 hours (target_age_figure; the others had three turns in a row whose web check or download failed), within the stage's own cadence, and never. The stage changes after a full pass, when 95 % are within its cadence. The taskworker that advances the schedule publishes one status and every taskworker reports it, so the panel takes the largest copy.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"

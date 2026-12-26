@@ -48,14 +48,14 @@ type ProviderFullTestStage struct {
 	All bool
 	// every provider of the stage is tested once in this time
 	Cadence time.Duration
-	// the least time the stage lasts, since its last stop, before the next one
+	// the least time the stage runs before the next one, without its stops
 	MinDuration time.Duration
 }
 
 type ProviderFullTestSettings struct {
 	Stages []ProviderFullTestStage
-	// the share of the stage's providers tested within its cadence that lets
-	// the next stage begin
+	// the share of the stage's providers tested within its cadence, and since
+	// its pass began, that lets the next stage begin
 	AdvanceShare float64
 	// no stage begins in one of these times. They are only for the schedule's
 	// first way through its stages: in its last one the traffic no longer
@@ -104,9 +104,11 @@ type ProviderFullTestHold struct {
 func DefaultProviderFullTestSettings() *ProviderFullTestSettings {
 	return &ProviderFullTestSettings{
 		Stages: []ProviderFullTestStage{
-			{Name: "offer_24h", Cadence: 24 * time.Hour, MinDuration: 48 * time.Hour},
-			{Name: "offer_12h", Cadence: 12 * time.Hour, MinDuration: 24 * time.Hour},
-			{Name: "offer_8h", Cadence: 8 * time.Hour, MinDuration: 48 * time.Hour},
+			// its first pass runs at up to MinuteMultiple times its even rate,
+			// which is the next stage's: one between them would show nothing
+			// this one did not
+			{Name: "offer_24h", Cadence: 24 * time.Hour, MinDuration: 24 * time.Hour},
+			{Name: "offer_8h", Cadence: 8 * time.Hour, MinDuration: 24 * time.Hour},
 			{Name: "all_8h", All: true, Cadence: 8 * time.Hour},
 		},
 		AdvanceShare: 0.95,
@@ -189,14 +191,18 @@ type ProviderFullTestStatus struct {
 	Stage          int       `json:"stage"`
 	StageName      string    `json:"stage_name"`
 	StageStartTime time.Time `json:"stage_start_time"`
-	// since when the stage runs without a stop other than a day's used share
-	SteadyStartTime time.Time `json:"steady_start_time"`
-	Stop            string    `json:"stop"`
-	StopUntil       time.Time `json:"stop_until"`
-	UpdateTime      time.Time `json:"update_time"`
-	// the stage's providers, and of those the ones tested within the stage's
-	// cadence, within TargetAge, and never
+	// since when the stage tests its providers without a fault, and how long
+	// it ran and was stopped since then, up to UpdateTime
+	PassStartTime   time.Time     `json:"pass_start_time"`
+	RunDuration     time.Duration `json:"run_duration"`
+	StoppedDuration time.Duration `json:"stopped_duration"`
+	Stop            string        `json:"stop"`
+	StopUntil       time.Time     `json:"stop_until"`
+	UpdateTime      time.Time     `json:"update_time"`
+	// the stage's providers, and of those the ones tested since the pass
+	// began, within the stage's cadence, within TargetAge, and never
 	ProviderCount    int `json:"provider_count"`
+	WithinPass       int `json:"within_pass"`
 	WithinCadence    int `json:"within_cadence"`
 	WithinTargetAge  int `json:"within_target_age"`
 	NeverTestedCount int `json:"never_tested_count"`
@@ -404,7 +410,8 @@ func advanceProviderFullTestPlan(ctx context.Context, now time.Time, fleet Provi
 		return err
 	}
 	if !ok {
-		status = ProviderFullTestStatus{StageStartTime: now, SteadyStartTime: now}
+		status = ProviderFullTestStatus{UpdateTime: now}
+		status.startStage(0, now)
 	} else if now.Sub(status.UpdateTime) < settings.AdvanceInterval {
 		return nil
 	}
@@ -558,11 +565,37 @@ func getProviderUrlProbeEligibleClientIds(ctx context.Context) (clientIds []serv
 	return
 }
 
+func (self *ProviderFullTestStatus) startStage(stage int, now time.Time) {
+	self.Stage = stage
+	self.StageStartTime = now
+	self.startPass(now)
+}
+
+func (self *ProviderFullTestStatus) startPass(now time.Time) {
+	self.PassStartTime = now
+	self.RunDuration, self.StoppedDuration = 0, 0
+}
+
 // The next status: a stop while a reason holds, and for StopDuration after;
-// otherwise the next stage once this one may end. A stop starts the stage's
-// time over, except a day whose share is used: failed downloads that are tried
-// again can use it up every day, and that is no fault of the stage.
+// otherwise the next stage once this one may end.
+//
+// A stage ends after a full pass: its providers were tested since the pass
+// began, and it ran at least MinDuration. A stop for web checks that fall
+// behind, or for a day's used share, stops that time and no more, since both
+// come and go whatever the tests do. A stage stopped for longer than it ran
+// does not end: then the tests don't fit beside the web checks, whatever holds
+// those up. Failed downloads and a missing offer are faults, and start the
+// pass over.
 func nextProviderFullTestStatus(status ProviderFullTestStatus, now time.Time, inputs *providerFullTestInputs, settings *ProviderFullTestSettings) ProviderFullTestStatus {
+	// up to now the last status held. A plan nobody renewed asked for nothing
+	// after PlanTtl
+	elapsed := max(0, now.Sub(status.UpdateTime))
+	ran := time.Duration(0)
+	if status.Stop == ProviderFullTestStopNone {
+		ran = min(elapsed, settings.PlanTtl)
+	}
+	status.RunDuration += ran
+	status.StoppedDuration += elapsed - ran
 	status.UpdateTime = now
 	status.DayCount = inputs.dayCount
 	status.count(now, inputs, settings)
@@ -575,8 +608,9 @@ func nextProviderFullTestStatus(status ProviderFullTestStatus, now time.Time, in
 		status.StopUntil = time.Time{}
 	}
 	if status.Stop != ProviderFullTestStopNone {
-		if status.Stop != ProviderFullTestStopDay {
-			status.SteadyStartTime = now
+		if status.Stop == ProviderFullTestStopFailures || status.Stop == ProviderFullTestStopOffer {
+			status.startPass(now)
+			status.count(now, inputs, settings)
 		}
 		return status
 	}
@@ -588,12 +622,11 @@ func nextProviderFullTestStatus(status ProviderFullTestStatus, now time.Time, in
 	}
 	if status.Stage+1 < len(settings.Stages) &&
 		!held &&
-		stage.MinDuration <= now.Sub(status.SteadyStartTime) &&
+		stage.MinDuration <= status.RunDuration &&
+		status.StoppedDuration <= status.RunDuration &&
 		0 < status.ProviderCount &&
-		settings.AdvanceShare*float64(status.ProviderCount) <= float64(status.WithinCadence) {
-		status.Stage += 1
-		status.StageStartTime = now
-		status.SteadyStartTime = now
+		settings.AdvanceShare*float64(status.ProviderCount) <= float64(min(status.WithinPass, status.WithinCadence)) {
+		status.startStage(status.Stage+1, now)
 		status.count(now, inputs, settings)
 	}
 	return status
@@ -605,7 +638,7 @@ func (self *ProviderFullTestStatus) count(now time.Time, inputs *providerFullTes
 	clientIds := inputs.stageClientIds(stage)
 	self.StageName = stage.Name
 	self.ProviderCount = len(clientIds)
-	self.WithinCadence, self.WithinTargetAge, self.NeverTestedCount, self.FigureWithinTargetAge, self.OldestTestAge = 0, 0, 0, 0, 0
+	self.WithinPass, self.WithinCadence, self.WithinTargetAge, self.NeverTestedCount, self.FigureWithinTargetAge, self.OldestTestAge = 0, 0, 0, 0, 0, 0
 	for _, clientId := range clientIds {
 		if figureTime, ok := inputs.clientIdFigureTimes[clientId]; ok && now.Sub(figureTime) <= settings.TargetAge {
 			self.FigureWithinTargetAge += 1
@@ -616,6 +649,9 @@ func (self *ProviderFullTestStatus) count(now time.Time, inputs *providerFullTes
 			continue
 		}
 		age := max(0, now.Sub(testTime))
+		if !testTime.Before(self.PassStartTime) {
+			self.WithinPass += 1
+		}
 		if age <= stage.Cadence {
 			self.WithinCadence += 1
 		}
@@ -638,10 +674,11 @@ func providerFullTestStop(status ProviderFullTestStatus, now time.Time, inputs *
 	switch {
 	case !settings.Stages[status.Stage].All && !inputs.offerReady:
 		return ProviderFullTestStopOffer, now
-	case settings.MaxOverdueShare < inputs.overdueShare:
-		return ProviderFullTestStopOverdue, until
+	// a fault is named before what only waits
 	case settings.MinFailedSamples <= endedCount && settings.MaxFailedShare*float64(endedCount) < float64(inputs.failedCount):
 		return ProviderFullTestStopFailures, until
+	case settings.MaxOverdueShare < inputs.overdueShare:
+		return ProviderFullTestStopOverdue, until
 	case 0 < status.DayLimit && status.DayLimit <= status.DayCount:
 		return ProviderFullTestStopDay, now.Truncate(24 * time.Hour).Add(24 * time.Hour)
 	default:
