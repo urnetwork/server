@@ -870,6 +870,16 @@ func (self *userStore2Scratch) stored(ctx context.Context, t testing.TB) []strin
 	return keys
 }
 
+// Opens the holder's store again where the machine's clock stepped and what a purge counts from dueFrom still stands a
+// minute past the purge's own time: the pass of the store's next open deletes what the step had the purge leave to the
+// sweep, and no reader's minute is left for it to wait out. False where nothing was done.
+func (self *userStore1Journey) reopenToPurge(ctx context.Context, t testing.TB, dueFrom time.Time) bool {
+	t.Helper()
+	return 2*userStore2PurgeLeast < time.Since(dueFrom) && self.holder.ReopenAfterClockStep(ctx, t, func() {
+		self.world.awaitStoreAgain(ctx, t, self.repoId, self.world.Laptop, self.desktop)
+	})
+}
+
 // The versions that later ones replaced leave the store about a minute after, never sooner. What was written before
 // versioning went off stays, and so does the newest.
 func (self *userStore2Scratch) awaitGone(ctx context.Context, t testing.TB) {
@@ -877,6 +887,7 @@ func (self *userStore2Scratch) awaitGone(ctx context.Context, t testing.TB) {
 	first, replaced, newest := self.written[0], self.written[1:len(self.written)-1], self.written[len(self.written)-1]
 	// the newest version's write replaced the last of them
 	last := newest.at
+	dueFrom := last
 	look := time.NewTicker(time.Second)
 	defer look.Stop()
 	for {
@@ -891,8 +902,12 @@ func (self *userStore2Scratch) awaitGone(ctx context.Context, t testing.TB) {
 		if left == 0 {
 			break
 		}
-		if since := at.Sub(last); userStore2PurgeMost < since {
-			t.Fatalf("%d replaced versions are in the store %s after the last was replaced", left, since)
+		if self.journey.reopenToPurge(ctx, t, dueFrom) {
+			dueFrom = at
+			continue
+		}
+		if userStore2PurgeMost < at.Sub(dueFrom) {
+			t.Fatalf("%d replaced versions are in the store %s after the last was replaced", left, at.Sub(last))
 		}
 		select {
 		case <-look.C:

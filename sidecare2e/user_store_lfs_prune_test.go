@@ -110,11 +110,10 @@ func runUserStore3Prune(t *testing.T, run *userVariantRun, window time.Duration,
 			// the private MinIO names no build that passed the settle cases, which the purge waits for
 			settings.EvsStore = func(store sidecar.BlobStore) sidecar.BlobStore { return userStoreRetentionBlobs{store} }
 		})
-		clockWatch := watchUserVariantClock(t)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		journey := &userStore3Prune{closing: closing, clock: clock, clockWatch: clockWatch, window: window, files: map[string]*userStore3PruneFile{}, userStore1Journey: &userStore1Journey{
+		journey := &userStore3Prune{closing: closing, clock: clock, window: window, files: map[string]*userStore3PruneFile{}, userStore1Journey: &userStore1Journey{
 			world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas, author: "Dana Fieldrecordist", fileName: "takes.raw",
 		}}
 		journey.desktop = world.AddNative(ctx, t, userStore1Desktop)
@@ -147,8 +146,6 @@ type userStore3Prune struct {
 	// the clock and the window of the app that prunes
 	clock  *userStore3PruneClock
 	window time.Duration
-	// the machine's clock since the NAS that holds the store last started
-	clockWatch *userVariantClockWatch
 	// where that app keeps the repo's branches, from one start to the next
 	mountDir string
 	// the laptop's folder
@@ -333,7 +330,6 @@ func (self *userStore3Prune) stashOnDesktop(ctx context.Context, t testing.TB) {
 func (self *userStore3Prune) waitOutTheWindow(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if self.run.Chaos && self.holder != nil {
-		self.clockWatch = watchUserVariantClock(t)
 		self.loseStore(ctx, t)
 		// a device may ask on a stream the NAS left, and gives it up once that has been silent
 		self.awaitRepo(ctx, t, self.world.Laptop)
@@ -523,21 +519,13 @@ func (self *userStore3Prune) prune(ctx context.Context, t testing.TB) {
 			}
 			return
 		}
-		step, stepped := self.clockWatch.stepped()
-		if self.holder != nil && stepped && 2*userStore2PurgeLeast < time.Since(dueFrom) {
-			// a minute past the purge's own time, and no reader's minute is left for the pass to wait out
-			t.Logf("STORE-3 the machine's clock stepped by %s, so the NAS's store deletes nothing for an hour: it opens again", step)
-			self.clockWatch = watchUserVariantClock(t)
-			self.stopHolder(ctx, t)()
-			dueFrom = time.Now()
-			// a device may ask on a stream the NAS left, and gives it up once that has been silent
-			self.awaitRepo(ctx, t, self.world.Laptop)
-			self.awaitRepo(ctx, t, self.desktop)
+		if at := time.Now(); self.reopenToPurge(ctx, t, dueFrom) {
+			dueFrom = at
 			continue
 		}
 		if userStore2PurgeMost < time.Since(dueFrom) {
-			t.Fatalf("%d bytes of the pruned file's %d left the store in %s, the machine's clock stepped: %t (%s)\n%s",
-				goneByteCount, userStore3PruneByteCount, time.Since(prunedBy), stepped, step, self.world.Laptop.recentLogs())
+			t.Fatalf("%d bytes of the pruned file's %d left the store in %s\n%s",
+				goneByteCount, userStore3PruneByteCount, time.Since(prunedBy), self.world.Laptop.recentLogs())
 		}
 		select {
 		case <-look.C:

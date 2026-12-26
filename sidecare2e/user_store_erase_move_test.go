@@ -15,6 +15,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -58,15 +59,27 @@ func writeEraseMoveFiles(ctx context.Context, t testing.TB, repo *sidecar.EvsRep
 // Erases path, of two versions, at a device's terminal.
 func eraseAtTerminal(ctx context.Context, t testing.TB, native *userVariantNative, repoId *sdk.Id, path string) {
 	t.Helper()
-	terminal := native.Terminal(ctx, t, "evs", "erase", repoId.String(), path)
-	if shown := terminal.Await("type the file's path to erase it: "); !strings.Contains(shown, path+": the file and its history, 2 version(s), destroyed for good") {
-		t.Errorf("what Sam is shown before she types:\n%s", shown)
+	shown, words := "", ""
+	if err := native.world.Nas.AskPastClockStep(ctx, t, func() { native.world.awaitStoreAgain(ctx, t, repoId, native) }, func() error {
+		terminal := native.Terminal(ctx, t, "evs", "erase", repoId.String(), path)
+		asked, err := terminal.await("type the file's path to erase it: ")
+		if err != nil {
+			return err
+		}
+		// an erasure that stopped at its own dry run has removed the file, and the next one's question says so
+		shown = cmp.Or(shown, asked)
+		terminal.Answer(path)
+		terminal.Await("type " + sidecar.EvsFileEraseConfirmWord + " to go on: ")
+		terminal.Answer(sidecar.EvsFileEraseConfirmWord)
+		if words, err = terminal.End(); err != nil {
+			return fmt.Errorf("%w: %s", err, words)
+		}
+		return nil
+	}); err != nil || !strings.Contains(words, path+" is erased, erasure ") {
+		t.Fatalf("ur evs erase of %s: %v, %q\n%s", path, err, words, native.recentLogs())
 	}
-	terminal.Answer(path)
-	terminal.Await("type " + sidecar.EvsFileEraseConfirmWord + " to go on: ")
-	terminal.Answer(sidecar.EvsFileEraseConfirmWord)
-	if words := terminal.Finish(); !strings.Contains(words, path+" is erased, erasure ") {
-		t.Fatalf("ur evs erase of %s: %q", path, words)
+	if !strings.Contains(shown, path+": the file and its history, 2 version(s), destroyed for good") {
+		t.Errorf("what Sam is shown before she types:\n%s", shown)
 	}
 }
 

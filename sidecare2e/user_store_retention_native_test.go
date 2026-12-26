@@ -344,10 +344,16 @@ var userStore4Dropped = regexp.MustCompile(`drop ([0-9a-f]{32}) at ref version \
 // `ur history drop` at Ana's terminal, which reads the path she types, and the word now for a drop with no window.
 func (self *userStore4Laptops) drop(ctx context.Context, t testing.TB, path string, options ...string) string {
 	t.Helper()
-	words := ""
+	words, world := "", self.onAnas.world
 	self.withDryRuns(ctx, t, func() {
-		terminal := self.onAnas.Terminal(ctx, t, append([]string{"history", "drop", self.repoId.String() + ":" + path}, options...)...)
-		terminal.Await("type " + path + " to drop its history: ")
+		var terminal *userVariantTerminal
+		if err := world.Nas.AskPastClockStep(ctx, t, func() { world.awaitStoreAgain(ctx, t, self.repoId, self.onAnas) }, func() error {
+			terminal = self.onAnas.Terminal(ctx, t, append([]string{"history", "drop", self.repoId.String() + ":" + path}, options...)...)
+			_, err := terminal.await("type " + path + " to drop its history: ")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 		terminal.Answer(path)
 		if slices.Contains(options, "--now") {
 			terminal.Await("type now to drop it with no week's window: ")
@@ -582,11 +588,16 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 		}
 
 		// with format 2 off a preview answers and deletes nothing, and the store refuses the drop
-		callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
-		evs.DropHistoryPreview(repoId, secretPath, false, callback)
-		preview := userStoreAwait(ctx, t, "preview a drop in the app", reply)
-		if preview == nil || !preview.Ok || preview.VersionCount != int64(len(secret)) {
-			t.Fatalf("the app's preview of a drop on the NAS: %+v\n%s", preview, world.Nas.recentLog())
+		var preview *sdk.SidecarDropPreview
+		if err := world.Nas.AskPastClockStep(ctx, t, func() { world.awaitStoreAgain(ctx, t, repoId, laptop) }, func() error {
+			callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
+			evs.DropHistoryPreview(repoId, secretPath, false, callback)
+			if preview = userStoreAwait(ctx, t, "preview a drop in the app", reply); preview == nil || !preview.Ok || preview.VersionCount != int64(len(secret)) {
+				return fmt.Errorf("it shows %+v", preview)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the app's preview of a drop on the NAS: %v\n%s", err, world.Nas.recentLog())
 		}
 		dropCallback, dropReply := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		evs.DropHistory(repoId, preview.PreviewId, secretPath, true, dropCallback)
@@ -720,18 +731,26 @@ func dropUserStore4OnNas(ctx context.Context, t testing.TB, world *userVariantWo
 
 	// the terminal, the app and an agent preview the same, and none of them drops anything
 	target, line := repoId.String()+":archive", fmt.Sprintf("%s: %d older version(s) dropped, its head stays", userStore4PlanPath, len(plans))
+	back := func() { world.awaitStoreAgain(ctx, t, repoId, laptop) }
 	userRecoveryWait(ctx, t, "the laptop's preview of the folder", func() (bool, error) {
+		world.Nas.ReopenAfterClockStep(ctx, t, back)
 		preview, err := laptop.run(ctx, "history", "drop", target, "--recursive", "--dry-run")
 		return err == nil && strings.Contains(preview, line) && !strings.Contains(preview, userStore4TermsPath), fmt.Errorf("%w: %s", err, preview)
 	})
 	previewInApp := func(path string, count int) *sdk.SidecarDropPreview {
 		t.Helper()
-		callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
-		evs.DropHistoryPreview(repoId, path, false, callback)
-		preview := userStoreAwait(ctx, t, "preview "+path+" in the app", reply)
-		if preview == nil || !preview.Ok || !preview.ListMatch || preview.ConfirmPath != path || preview.VersionCount != int64(count) ||
-			preview.FreedBytes+preview.YoungBytes < int64(count*userStore4FileByteCount) {
-			t.Fatalf("the app's preview of %s: %+v", path, preview)
+		var preview *sdk.SidecarDropPreview
+		if err := world.Nas.AskPastClockStep(ctx, t, back, func() error {
+			callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
+			evs.DropHistoryPreview(repoId, path, false, callback)
+			preview = userStoreAwait(ctx, t, "preview "+path+" in the app", reply)
+			if preview == nil || !preview.Ok || !preview.ListMatch || preview.ConfirmPath != path || preview.VersionCount != int64(count) ||
+				preview.FreedBytes+preview.YoungBytes < int64(count*userStore4FileByteCount) {
+				return fmt.Errorf("it shows %+v", preview)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the app's preview of %s: %v", path, err)
 		}
 		return preview
 	}
@@ -742,10 +761,15 @@ func dropUserStore4OnNas(ctx context.Context, t testing.TB, world *userVariantWo
 		Young      uint64 `json:"young"`
 		ListMatch  bool   `json:"list_match"`
 	}
-	refusal, err := callUserStart2Mcp(ctx, privacy.Capture, laptop, "evs_drop_preview", map[string]any{"repo": repoId.String(), "path": userStore4PlanPath}, &byAgent)
-	if err != nil || refusal != nil || !byAgent.ListMatch || byAgent.Versions != uint64(inApp.VersionCount) ||
-		byAgent.FreesBytes+byAgent.Young != uint64(inApp.FreedBytes+inApp.YoungBytes) {
-		t.Errorf("an agent's preview answers %+v (%v, %+v), the app's %+v", byAgent, err, refusal, inApp)
+	if err := world.Nas.AskPastClockStep(ctx, t, back, func() error {
+		refusal, err := callUserStart2Mcp(ctx, privacy.Capture, laptop, "evs_drop_preview", map[string]any{"repo": repoId.String(), "path": userStore4PlanPath}, &byAgent)
+		if err != nil || refusal != nil || !byAgent.ListMatch || byAgent.Versions != uint64(inApp.VersionCount) ||
+			byAgent.FreesBytes+byAgent.Young != uint64(inApp.FreedBytes+inApp.YoungBytes) {
+			return fmt.Errorf("it answers %+v (%v, %+v)", byAgent, err, refusal)
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("an agent's preview: %v, the app's %+v", err, inApp)
 	}
 	if drops, err := laptop.run(ctx, "history", "drops", repoId.String()); err != nil || strings.TrimSpace(drops) != "no drops" {
 		t.Errorf("a preview dropped something: %v\n%s", err, drops)
