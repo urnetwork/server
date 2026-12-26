@@ -820,7 +820,7 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The orchard gate sticks")
 		// the two lies, each named once
-		if err := closing.Surprises().Expect("the indexer hides a match and then invents one", sidecartest.CaseSurpriseAlarm, "^search_alarm\\b", 2, 2); err != nil {
+		if err := closing.Surprises().Expect("the indexer hides a match and then invents one", sidecartest.CaseSurpriseAlarm, "^search_alarm (omission|mismatch)\\b", 2, 2); err != nil {
 			t.Fatal(err)
 		}
 		world.finish(ctx, t, closing, &userFindClose{
