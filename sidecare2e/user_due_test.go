@@ -496,7 +496,8 @@ func TestE2eUserDue2(t *testing.T) {
 			changed.Due.Local().Format("3:04 pm") != "4:30 pm" {
 			t.Fatalf("Change moved the deadline to %s (%s)", changed.Due.Local(), changed.Source)
 		}
-		stack.clock.advanceTo(t, asked.Requested.Add(5*time.Minute))
+		// half a minute past the fifth: the time used alone counts from the run's start, a moment after the request
+		stack.clock.advanceTo(t, asked.Requested.Add(5*time.Minute+30*time.Second))
 		again := script.turn(t, "", dueCall(t, "again", "read", map[string]string{"path": dueNotePath}))
 		look.stall.Release()
 		dueWantMeter(t, script.request(ctx, t, again), "5 of 80 min · first pass 0 of 1 · about 15 min for it")
