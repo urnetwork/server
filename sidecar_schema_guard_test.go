@@ -247,6 +247,19 @@ func sidecarGuardGroupLinked(group string) bool {
 	return known && linked()
 }
 
+// The groups the guard reads the SQL of: every group this binary links but the
+// last. services_inquiry holds what a visitor of ur.io's Services page writes to
+// sales, like services_lead: no network, member or device stands in it, so §2.8's
+// list of what the sidecar's servers see has no row for it.
+func sidecarSchemaGuardMigrations() []any {
+	end := len(migrations)
+	if ServicesInquiryLinked() {
+		// the group ahead of it ends with its own marker
+		end = SidecarTeamChargesMigrationVersion()
+	}
+	return migrations[sidecarGroupsBase():end]
+}
+
 // The guard on this binary's database: every sidecar column maps to a row of §2.8's list and back.
 func TestSidecarSchemaGuard(t *testing.T) {
 	list, err := sidecartest.LoadMetadataList()

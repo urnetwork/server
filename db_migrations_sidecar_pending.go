@@ -12,7 +12,8 @@ import (
 )
 
 // The migration groups waiting for their own Gn-out (db_migrations_sidecar.go).
-// A Gn-out moves only its own group from here into the migrations slice, in
+// A Gn-out moves only its own group from here into
+// db_migrations_sidecar_registered.go and its call into the migrations slice, in
 // order, with server/local/sidecar-migrations promote. Every group is additive
 // and compatible with the running release (connect/CODESTYLE.md, "Database
 // migrations and deploy order"): it adds tables, nullable columns and indexes,
@@ -23,9 +24,9 @@ import (
 //
 // Each group concatenates its owners' parts in §19.7's order, then its marker.
 // An owner adds its migrations to its own part, inside that part's literal, so
-// two tracks adding to one group touch different lines. A part's entries are
-// moved verbatim at promotion, so a part holds only migration values and calls
-// that the migrations slice can make too: no helper declared in this file.
+// two tracks adding to one group touch different lines. Promotion moves a group's
+// functions as they stand, so they hold only migration values and calls that a
+// release build can make too: no helper declared in this file.
 
 // Panics unless the binary may link a pending group (sidecarPendingAllowed). It
 // runs in the migrations slice's initializer, so a release leg built with the
