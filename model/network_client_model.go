@@ -1374,6 +1374,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			if proxyClient != nil {
 				// the next proxies list of the network lists the new proxy
 				bumpNetworkProxyListRevision(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+				countProxyP2pOnlyMinimumCreated(proxyCreateDeviceState)
 				if proxyClient.WgConfig != nil {
 					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
 				}
