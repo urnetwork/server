@@ -66,7 +66,9 @@ func TestAloneWorld(t *testing.T) {
 			}
 		}
 		// with the real check of mail proofs where its program was built
+		aloneWebAddresses(t)
 		world, client, listener := newUserTerminalWorld(t, settings)
+		web := newAloneWeb(ctx, world)
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
@@ -87,7 +89,7 @@ func TestAloneWorld(t *testing.T) {
 			parts = append(parts, newAloneAppStore(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
-		parts = append(parts, newAloneInternet(t, ctx, world, caPath))
+		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web), web)
 		trustPath := ""
 		if internet != nil {
 			internet.trust(t, caPath)
