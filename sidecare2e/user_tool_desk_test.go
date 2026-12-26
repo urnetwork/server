@@ -253,6 +253,8 @@ type userToolModel struct {
 
 	stateLock sync.Mutex
 	untainted []string
+	// The turns that wait for the results of the calls before them, by the last one's id (user_tool_jobs_test.go).
+	following map[string]*computetest.ScriptedTurn
 	// How many messages each run began with, none but for one that continues another. Such a run is tainted for what those
 	// hold as inherited, from its start, and for anything it reads later under that text's own reason.
 	carried map[sidecar.Id]int
@@ -261,6 +263,9 @@ type userToolModel struct {
 // See sidecar.InferLocalEngine.
 func (self *userToolModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	self.noteEarly(call)
+	if err := self.scriptFollowing(call); err != nil {
+		return err
+	}
 	return self.ScriptedModel.Generate(ctx, call, emit)
 }
 
