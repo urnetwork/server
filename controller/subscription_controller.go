@@ -218,6 +218,10 @@ type SubscriptionBalanceResult struct {
 	// client asks for a sign-in right after the payment and at every start, until
 	// this is gone. An added email or phone counts once its code was entered.
 	PaidWithoutSignIn bool `json:"paid_without_sign_in,omitempty"`
+	// Team - the network is a Team, whose own plan takes the place of Pro
+	// (purchase_team_plan.go). No client offers it Pro: a store takes the money
+	// for a plan before the server hears of it.
+	Team bool `json:"team,omitempty"`
 
 	// ----- the onboarding plan fields (onboarding_controller.go DecoratePlan) -----
 	// PriceTier is the caller's regional price tier (display estimate unless the
@@ -376,6 +380,7 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		StoreOverlapAdded:      true,
 		Guest:                  guest,
 		GuestCanPay:            guest,
+		Team:                   model.NetworkIsTeam(session.Ctx, session.ByJwt.NetworkId),
 		PaidWithoutSignIn:      paidWithoutSignIn(session, markets, transferBalanceSummary.ActiveTransferBalances),
 		PaymentPastDue:         paymentPastDueForNetwork(session.Ctx, session.ByJwt.NetworkId, stripeDunningNow(), stripeDunningSettingsFunc()),
 	}, nil

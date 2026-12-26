@@ -10,6 +10,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -200,6 +201,36 @@ func TestX402TakesNoProMonthFromATeam(t *testing.T) {
 		}
 		if sku, err := x402PurchaseSku(ctx, networkId, &X402PurchaseArgs{SkuId: X402SkuData1Tib}); err != nil || sku == nil {
 			t.Fatalf("a data pack for a team: %+v, %v", sku, err)
+		}
+	})
+}
+
+// The balance says that the network is a team, so that no app opens a store's
+// sheet for Pro, and says nothing of it to a personal network.
+func TestBalanceNamesATeam(t *testing.T) {
+	installSyntheticPro(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "balanceteam")
+		named := func() bool {
+			balance, err := SubscriptionBalance(clientSession)
+			server.Raise(err)
+			data, err := json.Marshal(balance)
+			server.Raise(err)
+			fields := map[string]any{}
+			server.Raise(json.Unmarshal(data, &fields))
+			team, sent := fields["team"]
+			if sent != balance.Team || (sent && team != true) {
+				t.Fatalf("the balance sends team %v", team)
+			}
+			return sent
+		}
+		if named() {
+			t.Fatal("a personal network's balance names a team")
+		}
+		purchaseTeamTestConvert(ctx, networkId)
+		if !named() {
+			t.Fatal("a team's balance doesn't say so")
 		}
 	})
 }
