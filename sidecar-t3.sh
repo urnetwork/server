@@ -365,8 +365,10 @@ packages() {
   go_t3 ./api -tags "$tags,sidecar_localstack" -run '^(TestAdmission.*OnT3|TestTheCascadeReadsEveryConfirmationOnT3|TestAclS13GrantStepsOnT3|TestAclMemberAddsOnlyForReadersOnT3|TestAclMemberRemovalDropsEveryRightOnT3|TestAclPolicyCanariesReachNoStoreOnT3|TestFs21TeamOnT3|TestFs97TeamAdminSetMemberOnT3|TestFs97TeamCleanupOnT3|TestTeam.*OnT3|TestS3bMemberAdmitStatementsOnT3|TestS4bMemberRevokeStatementsOnT3)$'
   go_t3 ./api -tags "$tags,sidecar_localstack,sidecar_leaktest" -run '^TestAclPolicyCanaryLeakedIntoPostgresIsCaughtOnT3$'
   # the evs block: stock git and git-lfs, the push histories, the rollback through the block config and on the pinned
-  # build, and format 2's sweep
-  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases|TestM10Format2SweepOnT3)$'
+  # build, and then format 2's sweep of every case and clause this package runs, at a merge's seeds
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases)$'
+  # by itself: it took 56 of ./evshost's 80 minutes on a busy machine, 2026-12-25
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^TestM10Format2SweepOnT3$'
   go_t3 ./sidecarctl -tags "$tags,sidecar_localstack" -run '^TestEvsDropReindexOnTheLocalStack$'
   go_t3 ./smtpedgehost -tags "$tags,sidecar_localstack" -run '^(TestScenarioS6ProofGatedReleaseOnT3|TestScenarioS6UnauthenticatedMxOnT3|TestScenarioS6DataCeilingOnT3|TestScenarioS6ForwardingOnT3)$'
   # what the generic Net runs beside the rows: the schedules registered on T2 alone, single cases of a row, the mail
