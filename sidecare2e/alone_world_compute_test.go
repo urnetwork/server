@@ -13,6 +13,7 @@ package sidecare2e
 //	*.trustedservices.intel.com, kdsintf.amd.com the chip makers' lists for its evidence
 //	inference.journeys.dev                       a company's service for a person's own key
 //	support.journeys.dev                         our own support service (alone_world_rest_test.go)
+//	api.stripe.com                               the card company (alone_world_money_test.go)
 //
 // No real service is ever reached: the container's network is its own loopback.
 
@@ -82,7 +83,7 @@ const aloneServicesAddress = "11.22.33.45"
 
 // Every outside name of the container's /etc/hosts.
 func aloneServiceNames() []string {
-	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneSupportHost}, aloneChipHosts...)
+	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneSupportHost, aloneCardHost}, aloneChipHosts...)
 }
 
 // The outside services by name.

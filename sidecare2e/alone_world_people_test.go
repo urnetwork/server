@@ -44,6 +44,8 @@ type alonePeople struct {
 	days int
 	// the networks for which somebody opened the payment page of a Team
 	bought map[server.Id]bool
+	// where the company of a Team's payment stands
+	companyUrl string
 }
 
 func newAlonePeople(t testing.TB, world *World) *alonePeople {
@@ -142,6 +144,7 @@ team_prices:
 	})
 	company := httptest.NewServer(mux)
 	t.Cleanup(company.Close)
+	self.companyUrl = company.URL
 	previous := stripe.GetBackend(stripe.APIBackend)
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL: stripe.String(company.URL), HTTPClient: company.Client(), MaxNetworkRetries: stripe.Int64(0),
