@@ -80,8 +80,8 @@ func (self *testSmtpApiGate) MaySendMail(ctx context.Context, networkId server.I
 	return self.mailSend, self.err
 }
 
-func (self *testSmtpApiGate) MayReadReports(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (bool, error) {
-	return self.readReports, self.err
+func (self *testSmtpApiGate) MayReadReports(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (bool, bool, error) {
+	return self.readReports, self.readReports, self.err
 }
 
 // A network with a client that speaks for a sidecar, and the bearers its client and its network hold.
