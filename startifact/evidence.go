@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -102,6 +103,14 @@ func SignEvidence(e *EvidenceEnvelope, key *ecdsa.PrivateKey) error {
 	return nil
 }
 
+// Whether signature is in the one form SignEvidence writes: 0x and lower-case
+// hex, with the recovery code 0 or 1 and a low s.
+func evidenceSignatureAsSigned(signature string) bool {
+	sig, err := hex.DecodeString(strings.TrimPrefix(signature, "0x"))
+	return err == nil && len(sig) == crypto.SignatureLength && signature == "0x"+hex.EncodeToString(sig) &&
+		crypto.ValidateSignatureValues(sig[crypto.RecoveryIDOffset], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:64]), true)
+}
+
 func VerifyEvidence(e *EvidenceEnvelope) error {
 	if err := validateEvidenceIdentity(e); err != nil {
 		return err
@@ -119,7 +128,8 @@ func verifyEvidenceSignature(e *EvidenceEnvelope, h [sha256.Size]byte) error {
 		return errors.New("evidence content hash mismatch")
 	}
 	sig, err := hex.DecodeString(strings.TrimPrefix(e.Signature, "0x"))
-	if err != nil || len(sig) != crypto.SignatureLength {
+	// the recovery code is 0 to 3
+	if err != nil || len(sig) != crypto.SignatureLength || 3 < sig[crypto.RecoveryIDOffset] {
 		return errors.New("invalid evidence signature")
 	}
 	pub, err := crypto.SigToPub(h[:], sig)

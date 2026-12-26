@@ -300,7 +300,9 @@ type payinSweepSlice struct {
 	// maker orders the exchange refused
 	Refusals int `json:"refusals,omitempty"`
 	// why its next order waits: the price is not one to sell at (fairBid)
-	PriceWait   string    `json:"price_wait,omitempty"`
+	PriceWait string `json:"price_wait,omitempty"`
+	// its last order may have been taken, but the exchange does not list it
+	Unlisted    bool      `json:"unlisted,omitempty"`
 	SoldBase8   uint64    `json:"sold_base8,omitempty"`
 	GrossMicro  int64     `json:"gross_micro,omitempty"`
 	FeesMicro   int64     `json:"fees_micro,omitempty"`
@@ -1359,6 +1361,18 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 	if err != nil {
 		var refused *errPayinSweepOrderRefused
 		if errors.As(err, &refused) {
+			if self.settings.MaxRefusals <= slice.Refusals+1 {
+				// the last try: an earlier one may have been taken after all
+				// and listed too late, and it has the same client order id
+				order, err := self.findOrder(ctx, slice, record)
+				if err != nil {
+					return err
+				}
+				if order != nil {
+					record.OrderId, slice.Unlisted = order.OrderId, false
+					return nil
+				}
+			}
 			// nothing rests: priced afresh next run, until the exchange has
 			// refused it too often; then it waits for the next week
 			slice.Orders = slice.Orders[:len(slice.Orders)-1]
@@ -1374,26 +1388,31 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 		// unknown: looked up by its client order id next run
 		return err
 	}
-	record.OrderId, record.Status = orderId, "OPEN"
+	record.OrderId, record.Status, slice.Unlisted = orderId, "OPEN", false
 	self.event(ctx, now, "order_placed", map[string]any{"slice": slice.Id, "kind": "maker", "order_id": orderId, "client_order_id": record.ClientOrderId, "size": record.Size, "price": price, "bid": book.Bid, "ask": book.Ask})
 	return nil
 }
 
-// recoverOrder finds an order whose acceptance is unknown by its client order
-// id, or drops its record once the exchange cannot have it. A slice's maker
-// order has the same id each time it is tried, so it is looked for from the
-// slice's first try on.
-func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, now time.Time) error {
+// findOrder looks an order up by its client order id. A slice's maker order has
+// the same id each time it is tried, so it is looked for from the slice's first
+// try on.
+func (self *payinSweepJob) findOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord) (*payinSweepOrder, error) {
 	since := record.CreatedAt
 	if !slice.DueAt.IsZero() && slice.DueAt.Before(since) {
 		since = slice.DueAt
 	}
-	order, err := self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, since.Add(-5*time.Minute))
+	return self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, since.Add(-5*time.Minute))
+}
+
+// recoverOrder finds an order whose acceptance is unknown by its client order
+// id, or drops its record once the exchange cannot have it.
+func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, now time.Time) error {
+	order, err := self.findOrder(ctx, slice, record)
 	if err != nil {
 		return err
 	}
 	if order != nil {
-		record.OrderId = order.OrderId
+		record.OrderId, slice.Unlisted = order.OrderId, false
 		return nil
 	}
 	if now.Sub(record.CreatedAt) > self.settings.OrderRecoverAfter {
@@ -1405,6 +1424,8 @@ func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSl
 		if len(slice.Orders) == 0 {
 			slice.Stage = payinSweepSlicePlanned
 		}
+		slice.Unlisted = true
+		self.event(ctx, now, "order_not_listed", map[string]any{"slice": slice.Id, "kind": record.Kind, "client_order_id": record.ClientOrderId})
 	}
 	return nil
 }
@@ -1578,16 +1599,22 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 		}
 		return err
 	}
-	record.OrderId = orderId
+	record.OrderId, slice.Unlisted = orderId, false
 	self.event(ctx, now, "order_placed", map[string]any{"slice": slice.Id, "kind": "ioc", "order_id": orderId, "client_order_id": record.ClientOrderId, "size": record.Size, "price": price, "bid": book.Bid})
 	return nil
 }
 
 // completeSlice credits the slice's net USDC and returns what it left to
-// what waits.
+// what waits. An open shortfall is made up for first, as with a new pay-in. A
+// wallet coin's slices sell another coin than its shortfall counts.
 func (self *payinSweepJob) completeSlice(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	if slice.SizeBase8 > slice.SoldBase8 {
-		self.state.PendingBase8[slice.Coin] += slice.SizeBase8 - slice.SoldBase8
+		unsold := slice.SizeBase8 - slice.SoldBase8
+		if slices.ContainsFunc(payinSweepCoins, func(coin payinSweepCoin) bool { return coin.Name == slice.Coin && coin.Wallet }) {
+			self.state.PendingBase8[slice.Coin] += unsold
+		} else {
+			self.state.PendingBase8[slice.Coin] = self.takeIn(slice.Coin, self.state.PendingBase8[slice.Coin], unsold, true)
+		}
 	}
 	net := slice.GrossMicro - slice.FeesMicro
 	self.state.ProceedsMicro += net

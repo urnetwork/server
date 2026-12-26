@@ -512,8 +512,17 @@ phase 0).
   absent field is the code default.
 - `keyExchangeMinVersion`, the first app release whose connections are refused
   when their TLS has no post-quantum key exchange (transport_key_exchange.go),
-  is read the same way and ignored by the mover. Absent, or no release, refuses
-  nothing; deleting the field, or the whole control, turns it off.
+  is read the same way and ignored by the mover. The minimum version is set in
+  the code. The field can only loosen it: a later release moves it, and `off`,
+  or a value that is no release, refuses nothing. Deleting the field, or the
+  whole control, brings the code's back.
+- `localTransport` and `localForward`, in-process delivery to a process's own
+  residents (resident_local_transport.go), are `off`, `all` or a list of
+  blocks. The connect service delivers in process on every block while they are
+  absent.
+- Every field is one part's own. The mover alone needs an operator's word: with
+  no control its mode is off, and drain moves, placement and the load records
+  run. To stop the mover, set `mode` to off or delete that field, not the hash.
 
 **Cooldown:** `move_cooldown_<clientId>` with a TTL of `MoveClientCooldown`.
 

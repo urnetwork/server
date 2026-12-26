@@ -576,17 +576,22 @@ func TestConnectMoveControlWindowStrictHandover(t *testing.T) {
 	}
 }
 
-// The first app release refused without a post-quantum key exchange. Absent, or
-// no release, refuses nothing, whatever the code settings; it leaves the mover
-// alone.
+// The first app release refused without a post-quantum key exchange: the code's
+// while the field is absent. The field moves it later or turns it off, and one
+// that is no release turns it off, so a misspelled one locks nobody out. Without
+// a code release there is none, and the field leaves the mover alone.
 func TestConnectMoveControlKeyExchangeMinVersion(t *testing.T) {
+	const codeRelease = "2026.12.1"
 	for _, c := range []struct {
 		name   string
 		fields map[string]string
 		want   string
 	}{
-		{name: "absent", fields: nil},
-		{name: "other fields set none", fields: map[string]string{"mode": "on", "transportDelay": "on"}},
+		{name: "absent", fields: nil, want: codeRelease},
+		{name: "other fields set none", fields: map[string]string{"mode": "on", "transportDelay": "on"}, want: codeRelease},
+		{name: "off", fields: map[string]string{"keyExchangeMinVersion": "off"}},
+		{name: "the code's release", fields: map[string]string{"keyExchangeMinVersion": codeRelease}, want: codeRelease},
+		{name: "an earlier release", fields: map[string]string{"keyExchangeMinVersion": "2026.11.30"}, want: codeRelease},
 		{name: "a release", fields: map[string]string{"keyExchangeMinVersion": "2026.12.15"}, want: "2026.12.15"},
 		{name: "a release, padded", fields: map[string]string{"keyExchangeMinVersion": " 2026.12.15\n"}, want: "2026.12.15"},
 		{name: "a release with its build", fields: map[string]string{"keyExchangeMinVersion": "2026.12.15-1075"}, want: "2026.12.15-1075"},
@@ -595,11 +600,17 @@ func TestConnectMoveControlKeyExchangeMinVersion(t *testing.T) {
 		{name: "a month", fields: map[string]string{"keyExchangeMinVersion": "2026.12"}},
 		{name: "a day that is none", fields: map[string]string{"keyExchangeMinVersion": "2026.2.30"}},
 		{name: "zero, which would refuse every release", fields: map[string]string{"keyExchangeMinVersion": "0.0.0"}},
-		{name: "a field name is exact", fields: map[string]string{"keyexchangeminversion": "2026.12.15"}},
+		{name: "a field name is exact", fields: map[string]string{"keyexchangeminversion": "2026.12.15"}, want: codeRelease},
 	} {
+		_, set := c.fields["keyExchangeMinVersion"]
 		for _, ceiling := range []ConnectMoveControlCeiling{{}, connectMoveTestCeiling()} {
-			if got := NarrowConnectMoveControl(c.fields, ceiling).KeyExchangeMinVersion; got != c.want {
-				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			if control := NarrowConnectMoveControl(c.fields, ceiling); control.KeyExchangeMinVersion != "" || control.KeyExchangeMinVersionSet {
+				t.Errorf("%s: %q without a code release", c.name, control.KeyExchangeMinVersion)
+			}
+			ceiling.KeyExchangeMinVersion = codeRelease
+			control := NarrowConnectMoveControl(c.fields, ceiling)
+			if control.KeyExchangeMinVersion != c.want || control.KeyExchangeMinVersionSet != set {
+				t.Errorf("%s: %q set=%t, want %q set=%t", c.name, control.KeyExchangeMinVersion, control.KeyExchangeMinVersionSet, c.want, set)
 			}
 		}
 	}

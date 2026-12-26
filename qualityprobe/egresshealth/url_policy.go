@@ -46,3 +46,11 @@ func (self Options) urlProbePolicy() UrlProbePolicy {
 	}
 	return DefaultUrlProbePolicy()
 }
+
+// The share of the turn's draws that take the country list, or the default.
+func (self Options) countryTurnShare() float64 {
+	if CountryTurnShareValid(self.CountryTurnShare) {
+		return self.CountryTurnShare
+	}
+	return DefaultCountryTurnShare
+}

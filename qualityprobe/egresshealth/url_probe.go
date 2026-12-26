@@ -12,6 +12,15 @@ import (
 // findings rather than drawing from the pool.
 const UrlSourceSecurityRecheck = "security_recheck"
 
+// The UrlSource of a post-quantum turn of a provider whose country has a
+// list: it always draws from the general list, since the outcome of a country
+// site on probation is not scored and its post-quantum result would be lost.
+const UrlSourceGeneralPostQuantum = "general_post_quantum"
+
+// The share of a provider's normal turns drawn from its country's list, unless
+// the list has one of its own (Pool.CountryLists).
+const DefaultCountryTurnShare = 0.5
+
 // A single URL outcome stays visible whether it passes or fails. There are no
 // sleeping retry chains: the server records it and schedules the next turn.
 func checkUrlProbe(ctx context.Context, client *http.Client, opts Options) (*Result, error) {
@@ -62,7 +71,9 @@ func checkUrlProbe(ctx context.Context, client *http.Client, opts Options) (*Res
 	} else {
 		if len(country) == 0 {
 			source = "general_country_unavailable"
-		} else if rng.IntN(2) == 1 {
+		} else if opts.E2e != nil {
+			source = UrlSourceGeneralPostQuantum
+		} else if rng.Float64() < opts.countryTurnShare() {
 			compatible = country
 			source = "country"
 			if 0 < len(countryStandIns) {

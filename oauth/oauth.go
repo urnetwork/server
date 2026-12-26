@@ -69,13 +69,14 @@ func SupportedScopes() []string {
 	}
 }
 
-// The scopes the mcp resource server advertises. `offline_access` is
-// deliberately absent.
+// The scopes the mcp resource server advertises: those of the tools it lists
+// (mcp/tools.go), since a client asks its user for every one of them.
+// `offline_access` is deliberately absent. A tool whose scope isn't here names
+// it in its answer, and the client signs in again for it.
 func McpResourceScopes() []string {
 	return []string{
 		ScopeMcpRead,
 		ScopeMcpFetch,
-		ScopeMcpEnclave,
 	}
 }
 

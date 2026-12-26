@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -111,6 +113,34 @@ func signedSnEvidence(t *testing.T, config *controller.StConfig, artifactKey *ec
 		t.Fatal(err)
 	}
 	return evidence
+}
+
+// Another valid signature of evidence's content, in the form SignEvidence
+// writes: the same key with a nonce of its own.
+func secondSnEvidenceSignature(t *testing.T, evidence *startifact.EvidenceEnvelope, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	digest, err := hex.DecodeString(strings.TrimPrefix(evidence.ContentHash, "sha256:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := crypto.S256().Params().N
+	nonce := big.NewInt(7)
+	x, y := crypto.S256().ScalarBaseMult(nonce.Bytes())
+	r := new(big.Int).Mod(x, order)
+	s := new(big.Int).Mul(r, key.D)
+	s.Add(s, new(big.Int).SetBytes(digest))
+	s.Mul(s, new(big.Int).ModInverse(nonce, order))
+	s.Mod(s, order)
+	recoveryCode := byte(y.Bit(0))
+	if 0 < s.Cmp(new(big.Int).Rsh(order, 1)) {
+		s.Sub(order, s)
+		recoveryCode ^= 1
+	}
+	signature := make([]byte, crypto.SignatureLength)
+	r.FillBytes(signature[:32])
+	s.FillBytes(signature[32:64])
+	signature[crypto.RecoveryIDOffset] = recoveryCode
+	return "0x" + hex.EncodeToString(signature)
 }
 
 func serveSnEvidence(method string, target string, body []byte) *httptest.ResponseRecorder {
@@ -986,13 +1016,13 @@ func TestSnEvidenceConflictDoesNotRepairCorruptWinner(t *testing.T) {
 
 func TestSnEvidenceConcurrentConflictingEncodingsKeepOneWinner(t *testing.T) {
 	config, artifactKey := configureSnEvidenceHandler(t)
-	withPrefix := signedSnEvidence(t, config, artifactKey)
-	withoutPrefix := *withPrefix
-	withoutPrefix.Signature = strings.TrimPrefix(withoutPrefix.Signature, "0x")
-	if err := startifact.VerifyEvidence(&withoutPrefix); err != nil {
+	firstSigned := signedSnEvidence(t, config, artifactKey)
+	secondSigned := *firstSigned
+	secondSigned.Signature = secondSnEvidenceSignature(t, firstSigned, artifactKey)
+	if err := startifact.VerifyEvidence(&secondSigned); err != nil {
 		t.Fatal(err)
 	}
-	evidenceValues := []*startifact.EvidenceEnvelope{withPrefix, &withoutPrefix}
+	evidenceValues := []*startifact.EvidenceEnvelope{firstSigned, &secondSigned}
 	encodedValues := make([][]byte, len(evidenceValues))
 	canonicalValues := make([][]byte, len(evidenceValues))
 	for i, evidence := range evidenceValues {
@@ -1011,7 +1041,7 @@ func TestSnEvidenceConcurrentConflictingEncodingsKeepOneWinner(t *testing.T) {
 	}
 
 	store := newSnEvidenceRaceStore()
-	raceKey, err := startifact.EvidenceContentKey(store, withPrefix.ContentHash)
+	raceKey, err := startifact.EvidenceContentKey(store, firstSigned.ContentHash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1104,7 @@ func TestSnEvidenceConcurrentConflictingEncodingsKeepOneWinner(t *testing.T) {
 	if successIndex == -1 || conflictCount != 1 {
 		t.Fatalf("success index = %d, conflict count = %d", successIndex, conflictCount)
 	}
-	get := serveSnEvidence(http.MethodGet, "/sn/evidence?hash="+url.QueryEscape(withPrefix.ContentHash), nil)
+	get := serveSnEvidence(http.MethodGet, "/sn/evidence?hash="+url.QueryEscape(firstSigned.ContentHash), nil)
 	if get.Code != http.StatusOK || !bytes.Equal(get.Body.Bytes(), canonicalValues[successIndex]) {
 		t.Fatalf("winning GET status = %d, body = %s", get.Code, get.Body.String())
 	}
