@@ -50,13 +50,16 @@ func PaidProCoverEndBesideInTx(tx server.PgTx, ctx context.Context, networkId se
 		return now
 	}
 	lockProGrantCycleInTx(tx, ctx, networkId)
-	return paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), given, now)
+	return paidProCoverEndBeside(tx, ctx, networkId, given, now)
 }
 
 // ProPeriodGivenBack is a paid period of a market whose unused days another
 // payment took off its price. The store names it by its end.
 type ProPeriodGivenBack struct {
-	Market      SubscriptionMarket
+	Market SubscriptionMarket
+	// where the unused days start
+	StartTime time.Time
+	// where the period, and they, end
 	PaidEndTime time.Time
 }
 
@@ -70,12 +73,28 @@ func GetPaidProCoverEnd(ctx context.Context, networkId server.Id, now time.Time)
 func GetPaidProCoverEndBeside(ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) *time.Time {
 	end := now
 	server.Tx(ctx, func(tx server.PgTx) {
-		end = paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), given, now)
+		end = paidProCoverEndBeside(tx, ctx, networkId, given, now)
 	}, server.TxReadCommitted)
 	if !now.Before(end) {
 		return nil
 	}
 	return &end
+}
+
+// paidProCoverEnd of the network's rows. The days given back for the period `given`
+// count without its unused days, which reads the rows from that period's start.
+func paidProCoverEndBeside(tx server.PgTx, ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) time.Time {
+	rows := readProRenewalRowsInTx(tx, ctx, networkId, now)
+	if given != nil {
+		for _, row := range rows {
+			if market, startTime, paidEndTime, ok := parseStoreOverlapTransactionId(row.transactionId); ok && startTime.Before(now) &&
+				market == given.Market && paidEndTime.Unix() == given.PaidEndTime.Unix() {
+				rows = readProRenewalRowsInTx(tx, ctx, networkId, startTime)
+				break
+			}
+		}
+	}
+	return paidProCoverEnd(rows, given, now)
 }
 
 func paidProCoverEnd(rows []proRenewalRow, given *ProPeriodGivenBack, now time.Time) time.Time {
@@ -87,6 +106,9 @@ func paidProCoverEnd(rows []proRenewalRow, given *ProPeriodGivenBack, now time.T
 		paidEndTime, paid := row.paidEnd()
 		if !paid || given != nil && row.market == given.Market && paidEndTime.Equal(given.PaidEndTime) {
 			continue
+		}
+		if given != nil {
+			paidEndTime = storeOverlapEndBeside(rows, row, given, paidEndTime, now)
 		}
 		if end.Before(paidEndTime) {
 			end = paidEndTime

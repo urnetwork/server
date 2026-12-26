@@ -398,6 +398,7 @@ func (self *stripePlanChange) quote(ctx context.Context, prorationTime time.Time
 			quote.credit -= line.Amount
 			quote.givenBack = &model.ProPeriodGivenBack{
 				Market:      model.SubscriptionMarketStripe,
+				StartTime:   time.Unix(line.Period.Start, 0).UTC(),
 				PaidEndTime: time.Unix(line.Period.End, 0).UTC(),
 			}
 		}

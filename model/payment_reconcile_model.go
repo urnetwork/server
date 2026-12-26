@@ -1325,6 +1325,8 @@ func RestoreDisputedStripeEntitlementInTx(
 	))
 	// a make-good the clawback slid up to the cut overlaps the window again
 	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
+	// and its overlap, taken back with the dispute, is given back again
+	GiveBackStoreOverlapAgainInTx(tx, ctx, networkId, SubscriptionMarketStripe, invoiceId, now)
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

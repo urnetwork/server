@@ -302,6 +302,11 @@ func ProcessAppleNotification(
 
 		if reversal {
 			restored = appleReverseRefund(&appleRefundReversalDbTx{tx: tx, ctx: ctx}, transaction, notification, server.NowUtc())
+			if restored == nil {
+				// a refund of a period that was over ended no window, and took back
+				// only the days given back for it
+				model.GiveBackStoreOverlapAgainInTx(tx, ctx, transaction.networkId, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc())
+			}
 			return
 		}
 
@@ -349,7 +354,7 @@ func ProcessAppleNotification(
 			}
 			// a period that is over has nothing left to end, but the days given
 			// back for it can still wait
-			model.RevokeAppleOverlapInTx(tx, ctx, transaction.transactionId, server.NowUtc())
+			model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc())
 			if eventErr := model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
 				RunId:     server.NewId(),
 				Store:     model.SubscriptionMarketApple,

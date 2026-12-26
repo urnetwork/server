@@ -152,7 +152,7 @@ func TestStoreOverlapFollowsRefunds(t *testing.T) {
 		for range 2 {
 			EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketApple, storeIds[:1], now)
 			server.Tx(ctx, func(tx server.PgTx) {
-				RevokeAppleOverlapInTx(tx, ctx, storeIds[0], now)
+				RevokeStoreOverlapInTx(tx, ctx, SubscriptionMarketApple, storeIds[0], now)
 			}, server.TxReadCommitted)
 			requireStoreOverlapRows(t, ctx, "a past period refunded", networkId, [2]time.Time{at(265), at(295)}, [2]time.Time{at(295), at(325)})
 		}
@@ -175,5 +175,52 @@ func TestStoreOverlapFollowsRefunds(t *testing.T) {
 		networkId, coinId, _ := network()
 		EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketMonero, []string{coinId}, now)
 		requireStoreOverlapRows(t, ctx, "the coin year taken back", networkId, [2]time.Time{at(30), at(60)}, [2]time.Time{at(60), at(90)})
+	})
+}
+
+// A gift year redeemed beside a card plan waits for the card's paid days and their
+// grace. The renewal that runs over it adds the days it covers after the year, once,
+// and the hourly reconciliation moves nothing. Before, a card plan that renewed
+// beside a gift year used the year up unseen.
+func TestCardRenewalOverAGiftYearIsGivenBack(t *testing.T) {
+	installSyntheticPro(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer Testing_SetGiftConfig(Testing_GiftConfig())()
+		now := server.NowUtc().Truncate(time.Second)
+		day := 24 * time.Hour
+		at := func(days int) time.Time { return now.Add(time.Duration(days) * day) }
+		paid := UsdToNanoCents(5)
+
+		networkId := giftTestNetwork(t, ctx, "synthetic-gift-card-renewal")
+		giftTestPeriod(t, ctx, networkId, SubscriptionMarketStripe, at(-10), at(20), 30*day, paid)
+		_, codes := giftTestCodes(t, ctx, 1, nil)
+		giftTestRedeem(t, ctx, networkId, codes[0].Secret)
+		giftEnd, ok := NetworkLastGiftWindowEnd(ctx, networkId)
+		if !ok || giftEnd.Before(at(50+364)) {
+			t.Fatalf("the gift year ends %s (redeemed %t), want it after the card's grace", giftEnd, ok)
+		}
+
+		for _, renewal := range []struct {
+			name  string
+			start int
+			want  [][2]time.Time
+		}{
+			{"a renewal before the gift year", 20, nil},
+			{"the renewal over its first month", 50, [][2]time.Time{{giftEnd, giftEnd.Add(30 * day)}}},
+			{"the renewal over its second month", 80, [][2]time.Time{{giftEnd, giftEnd.Add(30 * day)}, {giftEnd.Add(30 * day), giftEnd.Add(60 * day)}}},
+		} {
+			giftTestPeriod(t, ctx, networkId, SubscriptionMarketStripe, at(renewal.start), at(renewal.start+30), 30*day, paid)
+			for range 2 {
+				storeOverlapTestGive(ctx, networkId, SubscriptionMarketStripe, at(renewal.start), at(renewal.start+30), now)
+				requireStoreOverlapRows(t, ctx, renewal.name, networkId, renewal.want...)
+			}
+		}
+		if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); rebased[networkId] != 0 {
+			t.Fatalf("the hourly reconciliation moved %d terms of a covered network", rebased[networkId])
+		}
+		if end, _ := NetworkLastGiftWindowEnd(ctx, networkId); !end.Equal(giftEnd) {
+			t.Fatalf("the gift year ends %s, want %s", end, giftEnd)
+		}
 	})
 }
