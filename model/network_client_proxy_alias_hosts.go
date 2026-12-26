@@ -21,8 +21,11 @@ package model
 // (proxy/proxy_client_notification.go), and a tunnel address one of the host's
 // own clients holds stays its own (proxy/server.go). New WireGuard configs of
 // the serving host and of its aliases get only tunnel addresses none of the
-// others uses in the same block (allocateProxyClientIpv4InTx). A serving
-// host with no entry serves only its own clients, as before.
+// others uses in the same block (allocateProxyClientIpv4InTx). An alias takes
+// no new clients, but the ones it has can get new configs: the serving host
+// gives the word for the alias that it sets shared secrets (proxy/server.go
+// AnnounceSecretCapability), and follows the alias's changes. A serving host
+// with no entry serves only its own clients, as before.
 
 import (
 	"errors"

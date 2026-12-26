@@ -278,8 +278,10 @@ func TestGetActiveProxyWgClients(t *testing.T) {
 			))
 		})
 
-		proxyClients, err := GetActiveProxyWgClients(ctx, testProxyAliasHost, testProxyAliasBlock)
+		proxyClients, maxChangeId, err := GetActiveProxyWgClients(ctx, testProxyAliasHost, testProxyAliasBlock)
 		connect.AssertEqual(t, err, nil)
+		// the newest change of the host and block, whose client is not in the set
+		connect.AssertEqual(t, maxChangeId, testLatestProxyClientChangeId(ctx, deactivated.ProxyId))
 		proxyIds := []server.Id{}
 		for proxyId, proxyClient := range proxyClients {
 			connect.AssertEqual(t, proxyId, proxyClient.ProxyId)
@@ -297,8 +299,9 @@ func TestGetActiveProxyWgClients(t *testing.T) {
 		connect.AssertEqual(t, proxyClients[wgA.ProxyId].WgConfig.ClientIpv4, wgA.WgConfig.ClientIpv4)
 
 		// an alias with no clients in the block
-		proxyClients, err = GetActiveProxyWgClients(ctx, "proxy-e.local.test", testProxyAliasBlock)
+		proxyClients, maxChangeId, err = GetActiveProxyWgClients(ctx, "proxy-e.local.test", testProxyAliasBlock)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(proxyClients), 0)
+		connect.AssertEqual(t, maxChangeId, int64(0))
 	})
 }

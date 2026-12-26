@@ -1277,22 +1277,42 @@ func GetProxyClientsSince(
 
 // GetActiveProxyWgClients reads the WireGuard proxy clients of a (host,
 // block): the rows with a client ipv4 whose client is active. A host serving
-// an alias (ProxyAliasHosts) reads the alias's clients with it. An alias takes
-// no new clients, so its whole set is read instead of its change rows, which
-// also hold every client without WireGuard. The read uses the
-// (proxy_host, block, client_ipv4) unique index.
+// an alias (ProxyAliasHosts) reads the alias's clients with it, instead of its
+// change rows, which also hold every client without WireGuard. The read uses
+// the (proxy_host, block, client_ipv4) unique index. maxChangeId is the
+// (host, block)'s newest change from before the clients were read, 0 without
+// one: GetProxyClientsSince from there has every change the read may have
+// missed.
 func GetActiveProxyWgClients(
 	ctx context.Context,
 	proxyHost string,
 	block string,
 ) (
 	proxyClients map[server.Id]*ProxyClient,
+	maxChangeId int64,
 	returnErr error,
 ) {
 	proxyClients = map[server.Id]*ProxyClient{}
 	server.Db(ctx, func(conn server.PgConn) {
-		readTime := server.NowUtc()
+		// the end of the primary key's (proxy_host, block) range
 		result, err := conn.Query(
+			ctx,
+			`
+			SELECT COALESCE(MAX(change_id), 0)
+			FROM proxy_client_change
+			WHERE proxy_host = $1 AND block = $2
+			`,
+			proxyHost,
+			block,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&maxChangeId))
+			}
+		})
+
+		readTime := server.NowUtc()
+		result, err = conn.Query(
 			ctx,
 			`
 			SELECT
