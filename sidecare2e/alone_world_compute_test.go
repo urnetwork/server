@@ -384,11 +384,6 @@ func (self *aloneCompute) attach(t testing.TB) {
 
 func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListeners) error {
 	defer listeners.close()
-	cache, closeCache, err := self.world.t3.AddGate(worldBlockComputeLedger)
-	if err != nil {
-		return err
-	}
-	defer closeCache()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers.Environment = "local"
 	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{"local"}
@@ -399,11 +394,11 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 	settings.Compute.Providers.Chutes = chutes
 	account := computeservice.DefaultComputeChutesUsdcSettings()
 	account.AccountId, account.UnitId, account.BalanceMaxAge = aloneChutesAccount, aloneChutesUnit, 2*aloneWorldTimeout
+	// who may call is the released host's own answer: a network whose plan keeps its own storage has its log on its device, not here
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
-		AuthState: computeservice.NewComputeAuthState(cache, self.world.revocations(), sidecar.RealClock{}),
-		Clusters:  self.world.clusters(),
-		Env:       self.env,
-		Policy:    func() *sidecar.ComputePolicy { return self.policy },
+		Clusters: self.world.clusters(),
+		Env:      self.env,
+		Policy:   func() *sidecar.ComputePolicy { return self.policy },
 		Tee: &computeservice.ComputeTeeInstallation{Account: account, Ledger: self.ledger,
 			Authority: &aloneChutesBill{bills: map[sidecar.Id]computeservice.ComputeTeeBill{}}},
 		RegionLookup: aloneRegion{},
