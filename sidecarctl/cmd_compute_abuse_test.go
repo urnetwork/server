@@ -294,4 +294,8 @@ func TestComputeAbuseCommandsMatchTheRoute(t *testing.T) {
 			t.Errorf("the binary has no compute %s", word)
 		}
 	}
+	// a suspension placed by mistake can't give this back, so the operator reads it before they act
+	if command, _ := sidecarctlCommands.find([]string{"compute", "suspend"}); command == nil || !strings.Contains(command.summary, "Work an agent hasn't pushed is lost") {
+		t.Error("compute suspend doesn't say what it loses")
+	}
 }

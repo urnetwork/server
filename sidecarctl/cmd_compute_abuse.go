@@ -8,7 +8,8 @@
 //	    holds the network's compute for one class (mining, scanning, spam, fraud, provider_complaint,
 //	    harmful_content, terms, takedown): every broker admission, remote calls, searches and enclave creates and
 //	    starts, answers it `suspended`, and its agents' computers stop as by the person's own Stop; its search and
-//	    mail computer goes on, and it keeps its balance, its records and everything synced
+//	    mail computer goes on, and it keeps its balance, its records and everything synced. Work an agent hasn't pushed
+//	    is lost with its machine, and compute resume doesn't bring it back. It acts at once, asking nothing
 //	compute resume <network>
 //	    ends the hold; nothing restarts on its own, and the person starts their computers again
 //	compute hold <network>
@@ -53,7 +54,7 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute suspend",
 		usage:   "<network id> --reason=<" + strings.Join(sidecarmodel.ComputeAbuseHoldReasonWords(), "|") + "> " + computeAbuseClientUsage,
-		summary: "Suspend a network's compute (§17.2): every remote call, search and enclave create and start refused, its agents' computers stopped, its search and mail computer, balance, records and synced files kept; through POST /abuse/action's compute_suspend, as a reviewer.",
+		summary: "Suspend a network's compute (§17.2): every remote call, search and enclave create and start refused, its agents' computers stopped, its search and mail computer, balance, records and synced files kept. Work an agent hasn't pushed is lost with its machine, and ending the suspension doesn't bring it back, so check the network's id first: this acts at once. Through POST /abuse/action's compute_suspend, as a reviewer.",
 		run: func(args []string, out io.Writer) error {
 			return runComputeAbuseCommand(context.Background(), controller.AbuseStaffKindComputeSuspend, args, out, defaultAbuseStaffKindSettings(), defaultAbuseStaffKindDeps())
 		},
