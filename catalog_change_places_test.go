@@ -22,12 +22,14 @@ import (
 // they do. A new entry needs a rate that stays low. Work that repeats
 // per page, per client or per request passes its rows with JoinRows instead.
 var catalogChangePlaces = map[string]string{
-	"db.go CreateTempTableInTx":                "the helper",
-	"db.go CreateTempTableInTxAllowDuplicates": "the helper",
-	"db.go CreateTempJoinTableInTx":            "the helper",
-	"db_migrations.go outside of functions":    "once, in a migration",
+	"db.go CreateTempTableInTx":                 "the helper",
+	"db.go CreateTempTableInTxAllowDuplicates":  "the helper",
+	"db.go CreateTempJoinTableInTx":             "the helper",
+	"db_migrations.go outside of functions":     "once, in a migration",
+	"core/db.go CreateTempTable":                "the helper of an operator's transaction",
+	"core/db.go CreateTempTableAllowDuplicates": "the helper of an operator's transaction",
+	"core/db.go CreateTempJoinTable":            "the helper of an operator's transaction",
 
-	"model/account_model.go RemoveNetworkWithRemovals":                                             "once per removed network",
 	"model/network_client_location_model.go UpdateClientLocations":                                 "once per refresh of the provider list",
 	"model/network_client_location_reliability_multiplier.go RefreshCountryReliabilityMultipliers": "once per refresh of the multipliers",
 	"model/network_client_proxy_model.go GetProxyClients":                                          "no caller",
@@ -65,7 +67,8 @@ var catalogChangeStatement = regexp.MustCompile(`(?:^|;)\s*(?:(?:CREATE|ALTER|DR
 
 var catalogChangeTemporaryStatement = regexp.MustCompile(`(?:^|;)\s*CREATE\s+(?:TEMP|TEMPORARY)\b`)
 
-var catalogChangeHelper = regexp.MustCompile(`^CreateTemp\w*InTx\w*$`)
+// The root package's helpers, and an operator's transaction's own (core/db.go).
+var catalogChangeHelper = regexp.MustCompile(`^CreateTemp\w*(?:InTx|Table)\w*$`)
 
 // One statement or helper call that changes the catalog.
 type catalogChange struct {
@@ -200,6 +203,7 @@ func TestCatalogChangesFindsStatementsAndHelperCalls(t *testing.T) {
 		"func page() { server.CreateTempTableInTx(ctx, tx, \"b(id uuid)\", ids...) }\n" +
 		"func pages() { for range 2 { tx(func() { tx.Exec(ctx, `SELECT 1; CREATE TEMPORARY TABLE c AS SELECT 1`) }) } }\n" +
 		"func typed() { for _, v := range vs { CreateTempJoinTableInTx[Id, Id](ctx, tx, \"d(a uuid -> b uuid)\", v) } }\n" +
+		"func operator() { for _, id := range ids { tx.CreateTempTableAllowDuplicates(ctx, \"g(id uuid)\", id) } }\n" +
 		"func analyze() { tx.Exec(ctx, `ANALYZE e`) }\n" +
 		"func message() { log(\"DROP TABLES by hand, or CREATE TABLE f first\", \"analyze f\", \"run ANALYZE f\") }\n"
 	want := []catalogChange{
@@ -207,6 +211,7 @@ func TestCatalogChangesFindsStatementsAndHelperCalls(t *testing.T) {
 		{functionName: "page", temporary: true},
 		{functionName: "pages", temporary: true, inLoop: true},
 		{functionName: "typed", temporary: true, inLoop: true},
+		{functionName: "operator", temporary: true, inLoop: true},
 		{functionName: "analyze"},
 	}
 	if changes := catalogChanges(t, "synthetic.go", source); !slices.Equal(changes, want) {
