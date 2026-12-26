@@ -99,7 +99,7 @@ func TestE2eUserSafe2NoticeReadback(t *testing.T) {
 		if laptopView.Version != 1 || laptopView.Covered || laptopView.Acknowledged != 0 || !laptopView.Asks ||
 			laptopView.Summary != safetyNoticeFirst || phoneView.Version != laptopView.Version ||
 			phoneView.Covered || phoneView.TerminalText() != laptopView.TerminalText() ||
-			!slices.Equal(laptopView.Exposed, []string{"The synthetic triage team reads the selected report."}) ||
+			!slices.Equal(laptopView.Exposed, []string{"Synthetic triage team reads the selected report and keeps it 0 days."}) ||
 			!slices.Equal(laptopView.Private, []string{"Other workspace data stays on your device."}) {
 			t.Fatalf("the two devices did not show the same signed notice: laptop %+v, phone %+v", laptopView, phoneView)
 		}
@@ -114,7 +114,7 @@ func TestE2eUserSafe2NoticeReadback(t *testing.T) {
 		})
 		sendSafetySupportReport(ctx, t, f.service, f.laptop, "The sample compiler stopped.")
 
-		f.publishNotice(t, 2, 1, 1, safetyNoticeRevised, "none")
+		f.publishNotice(t, 2, 1, 1, safetyNoticeRevised, "0 days")
 		revised := safetySupportView(t, f.laptop.app)
 		if revised.Version != 1 || revised.Revision != 1 || revised.Summary != safetyNoticeRevised ||
 			!revised.Covered || revised.Acknowledged != 1 {
@@ -122,7 +122,7 @@ func TestE2eUserSafe2NoticeReadback(t *testing.T) {
 		}
 		sendSafetySupportReport(ctx, t, f.service, f.laptop, "The sample compiler reported a missing build identifier.")
 
-		f.publishNotice(t, 3, 2, 0, safetyNoticeChanged, "one day")
+		f.publishNotice(t, 3, 2, 0, safetyNoticeChanged, "1 day")
 		assertBlocked("The sample build identifier now appears.", 2, safetyNoticeChanged, 2)
 		changed := safetySupportView(t, f.phone.app)
 		if changed.Version != 2 || changed.Summary != safetyNoticeChanged || changed.Covered || changed.Acknowledged != 1 {
@@ -200,7 +200,7 @@ func runUserSafetySupport(t *testing.T, run func(context.Context, testing.TB, *u
 		f := &userSafetySupportFixture{
 			world: world, network: network, vault: vault, service: service, release: release, policy: device.Store,
 		}
-		f.publishNotice(t, 1, 1, 0, safetyNoticeFirst, "none")
+		f.publishNotice(t, 1, 1, 0, safetyNoticeFirst, "0 days")
 		var configure []func(*sidecar.SupportClientArgs)
 		for _, prepare := range setup {
 			configure = append(configure, prepare(t, f))
@@ -229,12 +229,12 @@ func (f *userSafetySupportFixture) publishNotice(t testing.TB, policyVersion uin
 	notice := policy.Disclosure(sidecar.SupportDisclosureId)
 	notice.Version, notice.Revision, notice.GraceDays = version, revision, 0
 	notice.Locales[0].Summary = summary
-	notice.Locales[0].Exposed = []string{"The synthetic triage team reads the selected report."}
+	notice.Locales[0].Exposed = []string{"Synthetic triage team reads the selected report and keeps it " + retention + "."}
 	notice.Locales[0].Private = []string{"Other workspace data stays on your device."}
 	support, err := json.Marshal(sidecar.SupportPolicyLine{
 		Host: userHelpHost,
 		Subprocessors: []*sidecar.SupportSubprocessor{
-			{Name: "Synthetic triage team", Purpose: "review sample reports", Retention: retention},
+			{Name: "Synthetic triage team", Purpose: "review sample reports", Retention: retention, Hosts: []string{"model.example.com"}},
 		},
 	})
 	if err != nil {

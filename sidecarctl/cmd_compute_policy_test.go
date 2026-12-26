@@ -215,12 +215,12 @@ const testComputePolicyFirstChanges = `{
     "targets": [{"method": "POST", "path": "/v1/chat/completions"}],
     "models": [{"model": "test-model-35b", "provider_model_id": "test/test-model-35b", "aliases": [], "zero_retention": true, "upstreams": []}]}],
     "limited_use": ["teetest-test-model-27b"]},
-  "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days"}]},
+  "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days", "hosts": ["model.test.example"]}]},
   "disclosures": [
     {"change": "fact", "disclosure": {"id": "inference:teetest", "version": 1, "revision": 0, "grace_days": 14, "since_ms": 0,
       "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
     {"change": "fact", "disclosure": {"id": "support:urnetwork", "version": 1, "revision": 0, "grace_days": 0, "since_ms": 0,
-      "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}
+      "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Test triage reads it and keeps it 30 days."], "private": ["Synthetic private one."]}]}}
   ]
 }`
 
