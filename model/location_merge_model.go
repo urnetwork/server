@@ -15,7 +15,8 @@ import (
 // of hosted proxies, unique exits and agent keys, all as text that a merge does
 // not rewrite. So an id is followed where it is asked for: a provider search
 // follows the location directory's (findProviders2WithKeptLocations), and a
-// read of a location row the table's own (GetLocations). An id that was never a
+// read of a location row (GetLocations) and a draw of unique exits
+// (drawUniqueExitCandidates) the table's own. An id that was never a
 // location's is in neither and is answered as before.
 //
 // The rows merged before the table was added are not in it: their ids are only
@@ -32,9 +33,11 @@ func hasLocationMerges(ctx context.Context, conn server.PgConn) bool {
 }
 
 // Records the merged rows with the rows they are merged into, in the
-// transaction that deletes them. The ids that were merged into one of them
-// before already name its kept row: they are repointed with every other
-// reference (locationReferences).
+// transaction that deletes them, or when a run finishes one that a version
+// before the table left stopped after it deleted them. The ids that were merged
+// into one of them before already name its kept row: they are repointed with
+// every other reference (locationReferences). A pair whose kept row is gone is
+// left out, so an id always leads to a row that exists.
 func insertLocationMergesInTx(ctx context.Context, tx server.PgTx, memberIds []server.Id, canonicalIds []server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -42,6 +45,7 @@ func insertLocationMergesInTx(ctx context.Context, tx server.PgTx, memberIds []s
 			INSERT INTO location_merge (merged_id, location_id, merge_time)
 			SELECT merged.member_id, merged.canonical_id, $3
 			FROM unnest($1::uuid[], $2::uuid[]) AS merged(member_id, canonical_id)
+			INNER JOIN location ON location.location_id = merged.canonical_id
 			ON CONFLICT (merged_id) DO UPDATE SET
 				location_id = EXCLUDED.location_id,
 				merge_time = EXCLUDED.merge_time
