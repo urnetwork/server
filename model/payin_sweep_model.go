@@ -136,7 +136,11 @@ type PayinCreditedTotal struct {
 // count: one still being confirmed, under review, orphaned or ignored is never
 // sold. Every asset asked for is in the answer, at zero when it has none.
 //
-//   - A coin's pay-ins are its credited receipts, by when each was first seen.
+//   - A coin's pay-ins are its credited receipts, by when each was first seen,
+//     of one invoice at most the invoice's amount: what arrived beyond it is
+//     the customer's to ask back, in the same coin, so it is not sold. (A late
+//     payment is credited by its value, so more of a coin that fell since the
+//     quote may count as beyond; it stays unsold.)
 //   - USDC's are the credited USDC invoices, by their credit: the rail records
 //     a USDC payment (the Helius webhook's, the reconcile's or an operator's
 //     credit) on its invoice and keeps no receipt of it. Each counts at its
@@ -145,6 +149,10 @@ type PayinCreditedTotal struct {
 //     webhook's cent of float tolerance), and at the USD value it was
 //     credited at. A USDC receipt, which the rail never writes, is not read,
 //     so nothing counts twice.
+//   - A refunded invoice counts nothing: its coins went back or go back. A gift
+//     order refunded in part counts nothing either. When a refund follows the
+//     sale, the totals fall and the sweep holds back as much of what still
+//     waits.
 //
 // Both times are kept to the day once the invoice is unlinked, so a window
 // that starts at midnight UTC keeps every pay-in it took in.
@@ -162,21 +170,41 @@ func GetPayinCreditedTotals(ctx context.Context, assets []string, since time.Tim
 				asset,
 				COALESCE(SUM(amount_atomic), 0)::text,
 				COALESCE(SUM(usd_value_nano_cents), 0)::text,
-				COUNT(*)
+				SUM(payment_count)::bigint
 			FROM (
-				SELECT asset, amount_atomic, usd_value_nano_cents
-				FROM crypto_payment_receipt
-				WHERE state = $1
-					AND asset = ANY($2)
-					AND asset <> $5
-					AND $3 <= first_seen_at
-					AND ($4::timestamp IS NULL OR first_seen_at < $4::timestamp)
+				SELECT
+					received.asset,
+					LEAST(received.amount_atomic, intent.amount_atomic) AS amount_atomic,
+					CASE
+						WHEN intent.amount_atomic < received.amount_atomic
+						THEN TRUNC(received.usd_value_nano_cents * intent.amount_atomic / received.amount_atomic)
+						ELSE received.usd_value_nano_cents
+					END AS usd_value_nano_cents,
+					received.payment_count
+				FROM (
+					SELECT
+						asset,
+						intent_id,
+						SUM(amount_atomic) AS amount_atomic,
+						SUM(usd_value_nano_cents) AS usd_value_nano_cents,
+						COUNT(*) AS payment_count
+					FROM crypto_payment_receipt
+					WHERE state = $1
+						AND asset = ANY($2)
+						AND asset <> $5
+						AND $3 <= first_seen_at
+						AND ($4::timestamp IS NULL OR first_seen_at < $4::timestamp)
+					GROUP BY asset, intent_id
+				) received
+				LEFT JOIN crypto_payment_intent intent ON intent.intent_id = received.intent_id
+				WHERE intent.refunded_at IS NULL
 				UNION ALL
-				SELECT asset, amount_atomic, credited_usd_nano_cents
+				SELECT asset, amount_atomic, credited_usd_nano_cents, 1
 				FROM crypto_payment_intent
 				WHERE asset = $5
 					AND asset = ANY($2)
 					AND credited_at IS NOT NULL
+					AND refunded_at IS NULL
 					AND $3 <= credited_at
 					AND ($4::timestamp IS NULL OR credited_at < $4::timestamp)
 			) payin

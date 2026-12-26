@@ -580,6 +580,29 @@ func TestExtenderDnsLauncherBoundsTheRun(t *testing.T) {
 	}
 }
 
+// Listens over TCP and UDP on one free port of host. A port that is free over
+// TCP can be another process's over UDP, so another is taken then, at most 20
+// times.
+func listenDnsTcpUdp(t *testing.T, host string) (net.Listener, net.PacketConn) {
+	t.Helper()
+	for range 20 {
+		tcpListener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		udpListener, err := net.ListenPacket("udp", tcpListener.Addr().String())
+		if err == nil {
+			return tcpListener, udpListener
+		}
+		tcpListener.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no port was free over both tcp and udp in 20 tries")
+	return nil, nil
+}
+
 // A fake recursive resolver on loopback, UDP and TCP on one port. answer gets
 // each question and whether it came over TCP, and returns the response, or
 // nil to drop it (no UDP reply; the TCP connection closed). A UDP response
@@ -587,15 +610,7 @@ func TestExtenderDnsLauncherBoundsTheRun(t *testing.T) {
 // question without EDNS.
 func newExtenderDnsFakeResolver(t *testing.T, answer func(tcp bool, query dnsmessage.Message) *dnsmessage.Message) string {
 	t.Helper()
-	tcpListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	udpListener, err := net.ListenPacket("udp", tcpListener.Addr().String())
-	if err != nil {
-		tcpListener.Close()
-		t.Fatal(err)
-	}
+	tcpListener, udpListener := listenDnsTcpUdp(t, "127.0.0.1")
 	t.Cleanup(func() {
 		tcpListener.Close()
 		udpListener.Close()

@@ -666,7 +666,27 @@ func agentKeyLocationAllowed(ctx context.Context, policy *AgentKeyPolicy, locati
 	if resolved == nil {
 		return false
 	}
-	return agentKeyLocationMatches(policy.Locations, resolved)
+	return agentKeyLocationMatches(policy.Locations, resolved) ||
+		agentKeyLocationMatches(getKeptAgentKeyLocations(ctx, policy.Locations), resolved)
+}
+
+// The places a key allows by an id whose row was merged away since, as the
+// tokens of the rows they were merged into (location_merge_model.go).
+func getKeptAgentKeyLocations(ctx context.Context, allowed []string) []string {
+	locationIds := []server.Id{}
+	for _, token := range allowed {
+		if locationId, err := server.ParseId(token); err == nil {
+			locationIds = append(locationIds, locationId)
+		}
+	}
+	if len(locationIds) == 0 {
+		return nil
+	}
+	kept := []string{}
+	for _, keptLocationId := range getKeptLocationIds(ctx, locationIds) {
+		kept = append(kept, keptLocationId.String())
+	}
+	return kept
 }
 
 // Pure: the location id of a location that names a location id and nothing
