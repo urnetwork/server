@@ -68,6 +68,10 @@ func TestE2eUserSite5(t *testing.T) {
 			if _, err := team.AdmitMember(ctx, ana, member); err != nil {
 				t.Fatalf("admit %s: %v", name, err)
 			}
+			devices, err := team.AddMemberDevices(ctx, member, invite, 1)
+			if err != nil {
+				t.Fatalf("%s's native device: %v", name, err)
+			}
 			if role == bridge.MemberRole_MEMBER_ROLE_ADMIN {
 				if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{member}); err != nil {
 					t.Fatalf("set %s's admin role: %v", name, err)
@@ -75,10 +79,6 @@ func TestE2eUserSite5(t *testing.T) {
 				if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleAdmin); err != nil {
 					t.Fatalf("mirror %s's admin role: %v", name, err)
 				}
-			}
-			devices, err := team.AddMemberDevices(ctx, member, invite, 1)
-			if err != nil {
-				t.Fatalf("%s's native device: %v", name, err)
 			}
 			return member, devices[0]
 		}
