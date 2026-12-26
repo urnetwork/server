@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -100,6 +101,60 @@ func TestComputeTierMarkThatStaysEndsItsEvent(t *testing.T) {
 		write(map[string]string{computeStripeMetadataTierStep: "", computeStripeMetadataNetwork: self.networkId.String()})
 		if _, err := updated(); err != nil {
 			tb.Fatalf("a subscription with no mark: %v", err)
+		}
+	})
+}
+
+// Putting a cut move back ends within the time that its lock allows (ComputeLedgerSettings.TierChangeTimeout), whatever
+// Stripe does: a Stripe that never answers it would have it still write once the lock let the person's next move in.
+func TestComputeTierPutBackEndsBeforeItsLock(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newTestComputePayOnce(tb, "put-back-hangs")
+		subscriptionId := self.buy(sidecar.ComputeTierPro)
+		client, err := self.instance.client()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if _, err := client.V1Subscriptions.Update(self.ctx, subscriptionId, &stripe.SubscriptionUpdateParams{Metadata: map[string]string{
+			computeStripeMetadataTierStep: strconv.FormatInt(self.clock.Now().Add(-time.Hour).UnixMilli(), 10),
+		}}); err != nil {
+			tb.Fatal(err)
+		}
+		event := &StripeWebhookArgs{}
+		if err := json.Unmarshal(self.rail.Events().Last("customer.subscription.updated").Body, event); err != nil {
+			tb.Fatal(err)
+		}
+		target, err := url.Parse(self.rail.Url())
+		if err != nil {
+			tb.Fatal(err)
+		}
+		// Stripe takes every change of the subscription and answers none, until its caller leaves or the test's bound
+		// ends the event
+		ctx, cancel := context.WithCancel(self.ctx)
+		defer cancel()
+		pass := httputil.NewSingleHostReverseProxy(target)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/subscriptions/"+subscriptionId {
+				pass.ServeHTTP(w, r)
+				return
+			}
+			// the server tells of a caller that left once the body is read
+			io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Minute):
+				cancel()
+			}
+		}))
+		tb.Cleanup(proxy.Close)
+		self.instance.settings.ApiUrl = proxy.URL
+		// only the lock's own time may end it here
+		self.instance.settings.RequestTimeout = time.Hour
+		ledger := *self.instance.deps.Ledger
+		ledger.TierChangeTimeout = 250 * time.Millisecond
+		self.instance.deps.Ledger = &ledger
+		if _, _, err := self.instance.Webhook(ctx, event); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			tb.Fatalf("a put back that Stripe never answers: %v, ended by the test %t", err, ctx.Err() != nil)
 		}
 	})
 }
