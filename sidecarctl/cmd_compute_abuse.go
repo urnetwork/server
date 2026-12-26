@@ -1,17 +1,23 @@
-// `sidecarctl compute suspend` and `sidecarctl compute resume` (DESIGN-COMPUTE §17.2, D-CABUSE-1, D-CABUSE-2;
-// CARCH-M12-01): an operator's fast suspension of a network's compute, and its end, as the abuse role's client of POST
-// /abuse/action's kinds compute_suspend and compute_resume (server/controller/abuse_compute_hold_controller.go), the
-// staff route `sidecarctl abuse` posts (cmd_abuse.go, whose client these share).
+// `sidecarctl compute suspend`, `sidecarctl compute resume` and `sidecarctl compute hold` (DESIGN-COMPUTE §17.2,
+// D-CABUSE-1, D-CABUSE-2; CARCH-M12-01): an operator's fast suspension of a network's compute, its end, and how it
+// stands, as the abuse role's client of POST /abuse/action's kinds compute_suspend, compute_resume and compute_hold
+// (server/controller/abuse_compute_hold_controller.go), the staff route `sidecarctl abuse` posts (cmd_abuse.go, whose
+// client these share).
 //
 //	compute suspend <network> --reason=<class>
 //	    holds the network's compute for one class (mining, scanning, spam, fraud, provider_complaint,
 //	    harmful_content, terms, takedown): every broker admission, remote calls, searches and enclave creates and
-//	    starts, answers it `suspended`, and its enclaves stop; it keeps its balance and its records
+//	    starts, answers it `suspended`, and its agents' computers stop as by the person's own Stop; its search and
+//	    mail computer goes on, and it keeps its balance, its records and everything synced. Work an agent hasn't pushed
+//	    is lost with its machine, and compute resume doesn't bring it back. It acts at once, asking nothing
 //	compute resume <network>
-//	    ends the hold; nothing restarts on its own, its enclaves waiting for their keepers or sponsors
+//	    ends the hold; nothing restarts on its own, and the person starts their computers again
+//	compute hold <network>
+//	    reads the hold, its reason and since when, for support to answer the person their computer's card sends there;
+//	    it changes nothing. The reason is staff's: a takedown's is never said to the person (§17.3)
 //
-// Each prints the route's answer as JSON: the hold as it stands, whether this changed it, whether every broker reads it
-// at once (`projected`) and what the enclaves' stop came to. Both are safe to repeat: a network held for that class,
+// The first two print the route's answer as JSON: the hold as it stands, whether this changed it, whether every broker reads it
+// at once (`projected`) and what the enclaves' stop came to; the third the hold alone. All are safe to repeat: a network held for that class,
 // or not held, is answered as it stands. `resume --search --review=<reference>` is how question
 // compute-plan-search-suspension-clear's answer (QD-1374) clears a network's web search suspension once reviewed; it
 // waits for SRCH's compute_search_flag (SRCH-M13-08), so this build refuses it and sends nothing.
@@ -40,7 +46,7 @@ import (
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
-// What both commands' usage lines end with: the client's own flags.
+// What the commands' usage lines end with: the client's own flags.
 const computeAbuseClientUsage = "[--api=<url>] [--bearer-file=<file>]"
 
 // The commands' registrations, the only change to the binary they need.
@@ -48,7 +54,7 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute suspend",
 		usage:   "<network id> --reason=<" + strings.Join(sidecarmodel.ComputeAbuseHoldReasonWords(), "|") + "> " + computeAbuseClientUsage,
-		summary: "Suspend a network's compute (§17.2): every remote call, search and enclave create and start refused, its enclaves stopped, its balance and records kept; through POST /abuse/action's compute_suspend, as a reviewer.",
+		summary: "Suspend a network's compute (§17.2): every remote call, search and enclave create and start refused, its agents' computers stopped, its search and mail computer, balance, records and synced files kept. Work an agent hasn't pushed is lost with its machine, and ending the suspension doesn't bring it back, so check the network's id first: this acts at once. Through POST /abuse/action's compute_suspend, as a reviewer.",
 		run: func(args []string, out io.Writer) error {
 			return runComputeAbuseCommand(context.Background(), controller.AbuseStaffKindComputeSuspend, args, out, defaultAbuseStaffKindSettings(), defaultAbuseStaffKindDeps())
 		},
@@ -59,6 +65,14 @@ func init() {
 		summary: "End a network's compute suspension; nothing restarts on its own (§17.2). --search, a web search suspension's clear, waits for SRCH-M13-08 and is refused.",
 		run: func(args []string, out io.Writer) error {
 			return runComputeAbuseCommand(context.Background(), controller.AbuseStaffKindComputeResume, args, out, defaultAbuseStaffKindSettings(), defaultAbuseStaffKindDeps())
+		},
+	})
+	registerSidecarctlCommand(&sidecarctlCommand{
+		words:   "compute hold",
+		usage:   "<network id> " + computeAbuseClientUsage,
+		summary: "Show a network's compute suspension, its reason and since when, changing nothing (§17.2); the reason is for staff, and a takedown's is never said to the person (§17.3).",
+		run: func(args []string, out io.Writer) error {
+			return runComputeAbuseCommand(context.Background(), controller.AbuseStaffKindComputeHold, args, out, defaultAbuseStaffKindSettings(), defaultAbuseStaffKindDeps())
 		},
 	})
 }
@@ -117,6 +131,10 @@ func parseComputeAbuseArgs(kind string, args []string) (*abuseStaffClientFlags, 
 			// QD-1374's clear writes compute_search_flag's review fields, which SRCH-M13-08 builds; until then this
 			// refuses, so no operator believes a network's search was cleared
 			return nil, nil, errors.New("clearing a web search suspension (--search, QD-1374) waits for SRCH-M13-08's compute_search_flag: nothing was sent")
+		}
+	case controller.AbuseStaffKindComputeHold:
+		if given["reason"] || given["search"] || given["review"] {
+			return nil, nil, sidecarctlUsageErrorf("hold only reads: it takes the network's id alone")
 		}
 	default:
 		return nil, nil, fmt.Errorf("no compute abuse command is %q", kind)

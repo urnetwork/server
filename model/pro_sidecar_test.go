@@ -85,6 +85,7 @@ var proSidecarDesignAbuseLimits = []struct {
 	{limitKey: "evs_closure_uploads_per_min", value: 60},
 	{limitKey: "evs_erasure_pushes_per_min", value: 60},
 	{limitKey: "evs_drop_previews_per_day", value: 20},
+	{limitKey: "evs_drop_upload_bytes_per_day", value: 1 * Gib},
 	{limitKey: "evs_subscribers_per_repo", value: 1000},
 	{limitKey: "evs_repos_per_client", value: 500},
 	{limitKey: "evs_read_receipts_per_repo_day", value: 256},
@@ -121,6 +122,8 @@ func proSidecarUnusableReading(limitKey string) int64 {
 	switch limitKey {
 	case "evs_closure_bytes_floor", "evs_closure_bytes_per_day":
 		return 1088 * Kib
+	case "evs_drop_upload_bytes_per_day":
+		return 8 * Mib
 	case "evs_closure_uploads_per_s":
 		return 4
 	case "evs_closure_uploads_per_min", "evs_erasure_pushes_per_min":

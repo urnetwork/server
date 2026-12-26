@@ -30,8 +30,8 @@ package mxedgehost
 //   - Push: pushservice's hint writer on the block's Redis, its forced mail hints followed by §18.7's wake
 //     enqueue while sidecar.yml's wake switch is on: what §15.6's wake hold (MAIL-M8-05) and a direct MX's
 //     alert hint a network's receivers through. It resolves sidecars to clients only through
-//     RouterDeps.PushResolver, which nothing gives until plan-KEYS-hint-addressing's internal route lands,
-//     so until then every such hint is counted as unresolved and lost, mxedge.yml's wake_hold stays off,
+//     RouterDeps.PushResolver, api's internal route behind a map (plan-KEYS-hint-addressing). Without one every
+//     such hint is counted as unresolved and lost, so no session is held whatever mxedge.yml's wake_hold says,
 //     and a receiver's hourly resync covers the alert (§6.8). No Postgres is read for it (I-12).
 //
 // Readiness is §19.4's mxedge column: every seam given, the engine ready (a probe found the store and
@@ -121,8 +121,8 @@ type RouterDeps struct {
 	// TCP to a direct-MX receiver. nil: the host's dialer.
 	DirectMxDial func(ctx context.Context, address netip.AddrPort) (net.Conn, error)
 	// Resolves a receiver's sidecar to its current client for the block's hints, with no Postgres
-	// (plan-KEYS-hint-addressing: api's internal POST /sidecar/identity/clients behind a 5-minute map). nil, as
-	// until that route lands: every hint by sidecar is lost and counted.
+	// (plan-KEYS-hint-addressing: server.SidecarIdentityClientsResolver, api's internal route behind a 5-minute
+	// map). nil: every hint by sidecar is lost and counted, and the router holds no session for a receiver.
 	PushResolver pushservice.PushClientResolver
 	// Replaces the block's hint writer: a test's.
 	Push sidecar.Push
@@ -259,6 +259,7 @@ func NewRouterHost(ctx context.Context, settings *HostSettings, routerSettings *
 	if log == nil {
 		log = hostLogger{}
 	}
+	mxEdge := routerMxEdgeSettings(settings.MxEdge, deps, log)
 	hostCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	host := sidecarhost.NewServiceHost(hostCtx, &sidecarhost.ServiceHostOptions{
 		Postgres:      true,
@@ -303,7 +304,7 @@ func NewRouterHost(ctx context.Context, settings *HostSettings, routerSettings *
 	engine, err := mxedgeservice.NewMxEdgeRouterService(hostCtx, host, deps.Store, engineDeps, &mxedgeservice.MxEdgeRouterDeps{
 		Dialer:   self.dialer,
 		Listings: deps.Listings,
-	}, settings.MxEdge)
+	}, mxEdge)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -313,7 +314,7 @@ func NewRouterHost(ctx context.Context, settings *HostSettings, routerSettings *
 		log.Errorf("[%s]not ready without %s", hostRouterService, strings.Join(self.missing, "; "))
 	}
 	if deps.DirectMxStore != nil {
-		if err := self.startDirectMxProber(settings.MxEdge, deps); err != nil {
+		if err := self.startDirectMxProber(mxEdge, deps); err != nil {
 			log.Errorf("[%s]no direct-MX prober: %v", hostRouterService, err)
 		}
 	}
@@ -324,6 +325,18 @@ func NewRouterHost(ctx context.Context, settings *HostSettings, routerSettings *
 		close(self.clientsMade)
 	}
 	return self, nil
+}
+
+// The engine's settings under deps: settings, without the wake hold where the block can wake no receiver, since a sender
+// would then wait 30 s for nothing.
+func routerMxEdgeSettings(settings *mxedgeservice.MxEdgeSettings, deps *RouterDeps, log sidecar.Logger) *mxedgeservice.MxEdgeSettings {
+	if !settings.WakeHold || deps.Push != nil || deps.PushResolver != nil {
+		return settings
+	}
+	log.Infof("[%s]no resolver of receivers, so no delivery is held for one that sleeps", hostRouterService)
+	unheld := *settings
+	unheld.WakeHold = false
+	return &unheld
 }
 
 // The block's hint writer (see the file header's Push row): pushservice's on host's Redis, its mail hints a wake

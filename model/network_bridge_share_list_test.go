@@ -147,6 +147,9 @@ func TestNetworkBridgeSharesNeverTellsTheOtherSidesReason(t *testing.T) {
 		bridgeShareTestPlans(t)
 		bridgeShareTestAllowOutbound(t)
 		x, y := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		// only a network that exists has a limit of its own, which is how a plan lapses here
+		Testing_CreateNetwork(ctx, x.networkId, "sharing-network", server.NewId())
+		Testing_CreateNetwork(ctx, y.networkId, "invited-network", server.NewId())
 		bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
 		held := func(networkId server.Id, checkErr error) (restore func()) {
 			return Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, askedNetworkId server.Id) (bool, error) {

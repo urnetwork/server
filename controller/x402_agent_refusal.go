@@ -16,6 +16,7 @@ package controller
 // time (payment_reconcile_controller.go).
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -112,14 +113,14 @@ func x402NotSoldMessage() string {
 
 // The sku an agent that names none is quoted: the Team month once it is sold,
 // then the smallest data pack, then the smallest compute credit.
-func x402AgentFirstSkuId() string {
+func x402AgentFirstSkuId(ctx context.Context) string {
 	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
 		return skuId
 	}
 	if skuId := X402FetchDataSkuId(); skuId != "" {
 		return skuId
 	}
-	if skus := x402AgentPreAuthSkus(); 0 < len(skus) {
+	if skus := x402AgentPreAuthSkus(ctx); 0 < len(skus) {
 		return skus[0].SkuId
 	}
 	return ""

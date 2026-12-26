@@ -257,7 +257,7 @@ func TestX402PurchaseWithoutAnAccountIsQuoted402(t *testing.T) {
 	connect.AssertNotEqual(t, bazaar["schema"], nil)
 
 	// each agent sku's own route
-	// compute credit is for a network that can spend it, and none is made yet: refused, with no terms to pay
+	// compute credit while no new network could spend it: refused, with no terms to pay
 	w = purchase(x402AgentRoutePrefix+"compute_credit_5", "")
 	connect.AssertEqual(t, w.Code, http.StatusForbidden)
 	connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")

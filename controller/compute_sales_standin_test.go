@@ -31,6 +31,12 @@ func (self *testComputeSpendable) open(networkId server.Id) {
 	self.networkIds[networkId] = true
 }
 
+func (self *testComputeSpendable) close(networkId server.Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	delete(self.networkIds, networkId)
+}
+
 // Registered once a test binary: the registries take one each.
 var (
 	testComputeSpendableOnce sync.Once

@@ -24,7 +24,11 @@ func newMemberSuspendFixture(t testing.TB, label string) (*memberLeaveFixture, *
 		now:         self.leavings.now,
 		requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
 		adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
-			return self.signatures, self.signaturesErr
+			if self.signaturesErr != nil {
+				// as model.GetNetworkAdminSignatures: a log that didn't read says nothing
+				return nil, self.signaturesErr
+			}
+			return self.signatures, nil
 		},
 	}
 	return self, owner
@@ -185,7 +189,7 @@ func TestMemberSuspendRefusals(t *testing.T) {
 		if code, message := self.setSuspended(t, owner, otherAdmin, true); code != "" || message != "" || self.signsIn(otherAdmin) {
 			t.Errorf("the Owner didn't suspend an Admin: %q %q", code, message)
 		}
-		secondOwner := self.person(t, "suspend-who-owner", model.NetworkMemberRoleOwner)
+		secondOwner := self.person(t, "suspend-who-second", model.NetworkMemberRoleOwner)
 		self.setSuspended(t, owner, secondOwner, true)
 		if _, message := self.setSuspended(t, admin, secondOwner, false); message != networkMemberRemoveAdminSetMessage {
 			t.Errorf("an Admin brought back an Owner beside a live one: %q", message)

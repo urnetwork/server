@@ -64,6 +64,7 @@ var limitedSignInRoutes = map[string]bool{
 	"GET /network/clients":                    true,
 	"GET /network/dns":                        true,
 	"GET /network/embed":                      true,
+	"GET /network/member-invites":             true,
 	"GET /network/members":                    true,
 	"GET /network/oauth-clients":              true,
 	"GET /network/proxies":                    true,
@@ -117,6 +118,7 @@ var limitedSignInRoutes = map[string]bool{
 	"POST /auth/email-change/cancel":             true,
 	"POST /device/remove-association":            true,
 	"POST /network/auth-key-revoke":              true,
+	"POST /network/member-invite-revoke":         true,
 	"POST /network/member-remove":                true,
 	"POST /network/member-suspend":               true, // ends somebody's access, as the removal
 	"POST /network/oauth-client-revoke":          true,
@@ -179,7 +181,7 @@ var limitedSignInRoutes = map[string]bool{
 }
 
 // The routes any credential may call and a limited sign-in may not: what sets up
-// a device of the network, or writes its signed record. A sidecar calls them with
+// or refuses a device of the network, or writes its signed record. A sidecar calls them with
 // its own credential, which is never a limited sign-in.
 var limitedSignInRefusedRoutes = map[string]bool{
 	"DELETE /network/bridge/share/([^/]+)": true,
@@ -192,6 +194,7 @@ var limitedSignInRefusedRoutes = map[string]bool{
 	"POST /network/member-invite-join":     true,
 	"POST /sidecar/bind":                   true,
 	"POST /sidecar/cloud-invite":           true,
+	"POST /sidecar/waiting-refuse":         true,
 }
 
 // Whether a limited sign-in is refused on the route.

@@ -192,7 +192,7 @@ func TestServiceDebitJournalGuardRefusesDeletingABalanceWithRows(t *testing.T) {
 func TestSidecarMg2QuotaRunsBesideTheRunningRelease(t *testing.T) {
 	(&TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		running := MigrationCount() - len(sidecarPendingMigrations())
+		running := sidecarGroupsBase()
 		ApplyDbMigrationsUpTo(ctx, running)
 
 		var journal *string

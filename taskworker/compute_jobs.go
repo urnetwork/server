@@ -16,7 +16,9 @@ package taskworker
 //     (work.ComputeJobDeps.ProviderBalanceRun) before registering; this process installs none yet, since taskworker
 //     holds no provider registry or adapters' credentials, so its name is bound and its chain does not start, and the
 //     retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152) only acknowledge a run queued
-//     before they were retired.
+//     before they were retired;
+//   - compute_direct_settle and compute_direct_topup are chains only where a provider that is called directly, or one
+//     whose balance is topped up, is open (compute_direct_settle.go, compute_direct_topup.go).
 //
 // A job no area has registered fails each run with errComputeJobNotBuilt, which waits on server/task's backoff (a
 // chain) or the loop's interval, so its schedule stands and it begins working the moment its logic lands. A binary
@@ -108,7 +110,7 @@ var registerComputeJobsOnce sync.Once
 // Installs what the jobs run on until ctx ends, binds their names, and starts their schedules.
 func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) {
 	runtime := newComputeJobRuntime(nil)
-	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}}
+	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}, ProviderTables: runtime.linked(work.ComputeJobGroupProviders)}
 	installComputeDirectTopUpRun(deps)
 	installComputeChainStopWatchRun(deps, runtime.linked)
 	// compute_storage's hourly sample of the hosted store (DESIGN-SECOND-PASS.md §48.11), where this binary links its
@@ -118,6 +120,8 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	installComputeEnclaveMeterRun(ctx, lifetime, runtime.linked)
 	installComputeProviderPricesRun(ctx, lifetime, runtime.linked)
 	installComputeSearchRuns(ctx, lifetime, runtime.linked)
+	installComputeReconcileRun(ctx, lifetime, runtime.settings, runtime.linked)
+	installComputeDirectSettleRun(ctx, lifetime, computeEnvProviderSettings(), runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
 	// compute_auto_renew's Stripe and payer check, compute_refund_send's refunds, and the billing notices
 	// compute_auto_renew and compute_suspend owe (BAL-M12-11, BAL-M12-12)

@@ -431,6 +431,16 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		if err != nil {
 			return nil, err
 		}
+		if !held {
+			exists, err := self.deps.NetworkExists(ctx, *networkId)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				// refunded by whoever reports it, as by its notification
+				return self.gone(ctx, orderId, networkId)
+			}
+		}
 		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork, held: held}, nil
 	}
 	amount, err := self.periodGrant(ctx, product, sub, orderId)

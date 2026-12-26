@@ -2347,7 +2347,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
 		if purchase.SkuId == "" {
 			// a probe with no body is quoted the agents' first offer
-			purchase.SkuId = x402AgentFirstSkuId()
+			purchase.SkuId = x402AgentFirstSkuId(r.Context())
 		}
 		x402UnauthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
 		return
