@@ -65,7 +65,7 @@ sidecar:
   evs: {enabled: true, percent: 50}
   gkm: {enabled: true, networks: ["%s"]}
   tlsedge: {enabled: false}
-  format2: {gate: {enabled: true, percent: 100}, purge: enforce}
+  format2: {enabled: true, percent: 100, purge: on}
   push: {enabled: true}
   escrow_draw_order: {enabled: true}
 `
@@ -158,17 +158,22 @@ func TestLiveSwitchesKeepTheLastGoodRead(t *testing.T) {
 		t.Fatal("the second switch was not read")
 	}
 	newer, _ := os.ReadFile(live.path)
+	// not the config itself, which is a new one whenever sidecar.yml is reread
+	changed := func(config *SidecarConfig) bool {
+		return config.Service(SidecarGateEvs).Enabled() || config.Switch(SidecarSwitchPush) || !config.Service(SidecarGateGkm).Enabled() ||
+			live.reader.latest.Load().switches.set.Revision != live.set.Revision
+	}
 
 	for name, data := range map[string][]byte{"empty": {}, "half": newer[:len(newer)/2], "older": older, "another format": []byte("evs: open\n")} {
 		live.write(data)
-		if live.next() != good {
+		if changed(live.next()) {
 			t.Errorf("a file that is %s changed the switches", name)
 		}
 	}
 	if err := os.Remove(live.path); err != nil {
 		t.Fatal(err)
 	}
-	if live.next() != good {
+	if changed(live.next()) {
 		t.Error("a file that is gone changed the switches")
 	}
 }
