@@ -39,6 +39,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -270,7 +271,12 @@ func registry() []specEndpoint {
 		{"POST", "/network/team-seats", rt(controller.TeamSeatsArgs{}), rt(controller.TeamSeatsResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},
-		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(model.NetworkBridgeShareResult{})},
+		// oneOf response (NetworkBridgeShareResult|AclLookInviteResult): the share holds every field of a look's but
+		// its end
+		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(struct {
+			model.NetworkBridgeShareResult
+			ExpireTime time.Time `json:"expire_time"`
+		}{})},
 		{"POST", "/account/payout-wallet", rt(model.SetPayoutWalletArgs{}), rt(model.SetPayoutWalletResult{})},
 		{"GET", "/account/payout-wallet", nil, rt(controller.GetPayoutWalletResult{})},
 		{"GET", "/account/points", nil, rt(controller.AccountPointsResult{})},

@@ -471,7 +471,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /abuse/action":                            routeAccessPublic,   // the abuse role's one route, off the public API: a staff bearer verified by hash, its own credential (§21.16, QD-126)
 	"POST /acl/ack":                                 routeAccessClient,   // the bearer's own client's applied projection version (§8.9)
 	"POST /acl/invite":                              routeAccessClient,   // a sidecar of the inviting network files a code's hash and its sealed targets (§8.11)
-	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network claims or completes (§8.11)
+	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network looks, claims or completes (§8.11)
 	"POST /approval/cancel":                         routeAccessClient,   // an approver's signed cancel of its own decision's uses (§16.6)
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
 	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar's own network's sealed table (§17.16)
