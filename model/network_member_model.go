@@ -418,7 +418,6 @@ func removeNetworkMembershipsOfUserInTx(ctx context.Context, tx server.PgTx, use
 	})
 	for _, member := range members {
 		now := server.NowUtc()
-		copyHeldMemberKeysInTx(ctx, tx, member, now)
 		event := &AdminEvent{
 			NetworkId:  member.NetworkId,
 			ActorKind:  AdminEventActorUser,
