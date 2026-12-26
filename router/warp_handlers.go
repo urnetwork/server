@@ -23,6 +23,9 @@ type WarpStatusResult struct {
 	Host          string  `json:"host"`
 	Service       string  `json:"service"`
 	Block         string  `json:"block"`
+	// The live switches this process goes by (server.SidecarSwitchesState),
+	// which `warpctl switches status` asks every block for.
+	Switches string `json:"switches"`
 }
 
 func WarpStatus(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +68,7 @@ func (self *WarpStatusState) Handler(w http.ResponseWriter, r *http.Request) {
 		Host:          server.RequireHost(),
 		Service:       server.RequireService(),
 		Block:         server.RequireBlock(),
+		Switches:      server.SidecarSwitchesState(),
 	}
 
 	responseJson, err := json.Marshal(result)

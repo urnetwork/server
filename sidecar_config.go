@@ -13,8 +13,10 @@ import (
 )
 
 // The sidecar gates, config/<env>/sidecar.yml (§19.11, D-OPS-10). The file is
-// optional and inert when absent, like onboarding.yml, and services reread it,
-// so a gate changes with a config push and no deploy:
+// optional and inert when absent, like onboarding.yml. Services reread it, but a
+// container mounts one config version for as long as it runs, so an edit here
+// reaches a block at its next start. What reaches a running block is a switch
+// sent live, which is laid over the file (sidecar_switches_live.go):
 //
 //	sidecar:
 //	  availability: {enabled: false}
@@ -160,6 +162,10 @@ func (self *SidecarConfig) StorageMove() bool {
 
 // Settings of the reader.
 type SidecarConfigSettings struct {
+	// How long one read of the live switches answers, where the container has
+	// them (sidecar_switches_live.go): 20 s, so that with the host's own looks at
+	// the table a switch sent live is everywhere within a minute.
+	SwitchesRereadInterval time.Duration
 	// How long one read answers before the next. §19.11 fixes 60 s for every
 	// service, so a gate moves everywhere within a minute of a config push.
 	// Non-positive rereads on every call.
@@ -171,8 +177,9 @@ type SidecarConfigSettings struct {
 // §19.11's interval.
 func DefaultSidecarConfigSettings() *SidecarConfigSettings {
 	return &SidecarConfigSettings{
-		RereadInterval:   60 * time.Second,
-		AdmissionTimeout: 5 * time.Second,
+		RereadInterval:         60 * time.Second,
+		SwitchesRereadInterval: 20 * time.Second,
+		AdmissionTimeout:       5 * time.Second,
 	}
 }
 
@@ -513,38 +520,49 @@ func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
 	return
 }
 
-// A read and when it was taken.
+// A read of the file and of the live switches, and when each was taken.
 type sidecarConfigRead struct {
-	config   *SidecarConfig
+	// the file with the switches laid over it; the file itself when there are none
+	config *SidecarConfig
+
+	file     *SidecarConfig
 	readTime time.Time
+
+	// nil in a container without live switches
+	switches     *sidecarSwitchesRead
+	switchesTime time.Time
 }
 
 // Answers from the latest read and rereads once it is older than the settings
 // allow. One caller rereads while the rest keep the latest read, so a reread
 // never queues requests. Safe for concurrent use.
 type sidecarConfigReader struct {
-	settings  *SidecarConfigSettings
-	now       func() time.Time
-	load      func(previous *SidecarConfig) *SidecarConfig
-	rereading atomic.Bool
-	latest    atomic.Pointer[sidecarConfigRead]
+	settings *SidecarConfigSettings
+	now      func() time.Time
+	load     func(previous *SidecarConfig) *SidecarConfig
+	// nil reads no live switches
+	loadSwitches func(previous *sidecarSwitchesRead) *sidecarSwitchesRead
+	rereading    atomic.Bool
+	latest       atomic.Pointer[sidecarConfigRead]
 }
 
 // A reader of the file on the wall clock.
 func newSidecarConfigReader(settings *SidecarConfigSettings) *sidecarConfigReader {
 	return &sidecarConfigReader{
-		settings: settings,
-		now:      time.Now,
-		load:     loadSidecarConfig,
+		settings:     settings,
+		now:          time.Now,
+		load:         loadSidecarConfig,
+		loadSwitches: loadSidecarSwitches,
 	}
 }
 
 // The latest read, taken again first when it is stale and no other caller is
-// taking it.
+// taking it. The live switches grow stale sooner than the file.
 func (self *sidecarConfigReader) get() *SidecarConfig {
 	now := self.now()
 	read := self.latest.Load()
-	if read != nil && now.Sub(read.readTime) < self.settings.RereadInterval {
+	fileFresh := read != nil && now.Sub(read.readTime) < self.settings.RereadInterval
+	if fileFresh && (read.switches == nil || now.Sub(read.switchesTime) < self.settings.SwitchesRereadInterval) {
 		return read.config
 	}
 	if self.rereading.CompareAndSwap(false, true) {
@@ -552,13 +570,22 @@ func (self *sidecarConfigReader) get() *SidecarConfig {
 	} else if read != nil {
 		return read.config
 	}
-	var previous *SidecarConfig
+	previous := &sidecarConfigRead{}
 	if read != nil {
-		previous = read.config
+		previous = read
 	}
-	config := self.load(previous)
-	self.latest.Store(&sidecarConfigRead{config: config, readTime: now})
-	return config
+	next := *previous
+	if !fileFresh {
+		next.file, next.readTime = self.load(previous.file), now
+	}
+	if self.loadSwitches != nil {
+		next.switches, next.switchesTime = self.loadSwitches(previous.switches), now
+	}
+	if read == nil || next.file != previous.file || next.switches != previous.switches {
+		next.config = next.file.withLiveSwitches(next.switches)
+	}
+	self.latest.Store(&next)
+	return next.config
 }
 
 // The process's reader. The file is the process's, so unlike a budget it has one
@@ -595,7 +622,9 @@ func Testing_RereadSidecarConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(sidecarConfigResourceName, []byte(yaml))
 	if read := defaultSidecarConfigReader.latest.Load(); read != nil {
 		// a zero read time is always older than the interval
-		defaultSidecarConfigReader.latest.Store(&sidecarConfigRead{config: read.config})
+		stale := *read
+		stale.readTime = time.Time{}
+		defaultSidecarConfigReader.latest.Store(&stale)
 	}
 	return func() {
 		pop()
