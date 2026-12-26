@@ -2,11 +2,15 @@
 package taskworker
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 
+	operator "github.com/urnetwork/operator-core"
+
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
@@ -106,5 +110,82 @@ func TestComputeProviderBalanceReadsOnlyTheProvidersFile(t *testing.T) {
 	defer server.Vault.PushSimpleResource("synthetic-other.yml", []byte("synthetic: secret\n"))()
 	if data, err := computeProviderCredentialsFile("synthetic-other.yml"); err == nil || data != nil {
 		t.Fatal("an adapter read another of the worker's files")
+	}
+}
+
+// An Env of a fixture's metrics over a database whose every read finds nothing.
+type testComputeBalanceEnv struct {
+	operator.Env
+	metrics operator.Metrics
+}
+
+func (self *testComputeBalanceEnv) Db() (operator.Db, error) {
+	return testComputeBalanceDb{}, nil
+}
+
+func (self *testComputeBalanceEnv) Metrics() (operator.Metrics, error) {
+	return self.metrics, nil
+}
+
+type testComputeBalanceDb struct{}
+
+func (self testComputeBalanceDb) Db(_ context.Context, read func(operator.DbConn) error, _ ...operator.DbOption) error {
+	return read(testComputeBalanceConn{})
+}
+
+func (self testComputeBalanceDb) Tx(context.Context, func(operator.DbTx) error, ...operator.DbOption) error {
+	return errors.New("the balance check wrote before its forecast")
+}
+
+type testComputeBalanceConn struct {
+	operator.DbConn
+}
+
+func (self testComputeBalanceConn) Query(context.Context, string, ...any) (operator.DbRows, error) {
+	return testComputeBalanceNoRows{}, nil
+}
+
+type testComputeBalanceNoRows struct{}
+
+func (self testComputeBalanceNoRows) Next() bool        { return false }
+func (self testComputeBalanceNoRows) Scan(...any) error { return errors.New("no row") }
+func (self testComputeBalanceNoRows) Err() error        { return nil }
+func (self testComputeBalanceNoRows) Close()            {}
+
+// Rates that count their reads and end the run there.
+type testComputeBalanceRates struct {
+	readCount int
+}
+
+func (self *testComputeBalanceRates) ProviderHourlyNanoUsd(operator.Env, context.Context) (map[computeservice.ComputeProviderId]int64, error) {
+	self.readCount += 1
+	return nil, errors.New("the synthetic rates end the run")
+}
+
+// A registry that does not load, which ends a run whose forecast read no rates.
+type testComputeBalanceRegistry struct {
+	computeservice.ComputeProviderBalanceRegistry
+}
+
+func (self *testComputeBalanceRegistry) EnabledProviders(context.Context) ([]computeservice.ComputeProvider, error) {
+	return nil, errors.New("the synthetic registry does not load")
+}
+
+// The rates the install gave the run reach the forecast its hourly check makes, so the page counts the running enclaves.
+func TestComputeProviderBalanceForecastReadsTheRates(t *testing.T) {
+	engy := "mint_coldkey: " + testComputeGammaAccount(1) + "\nproviders:\n  engy:\n    method: gamma\n    netuid: 53\n    service_hotkey: " + testComputeGammaAccount(2) +
+		"\n    api_key_hotkey: " + testComputeGammaAccount(3) + "\n    floor_usd: 1\n"
+	args := testComputeProviderBalanceArgs(t, engy, computeservice.ComputeProviderIdEngy)
+	rates := &testComputeBalanceRates{}
+	args.Rates = rates
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	args.Clock = clock
+	env := &testComputeBalanceEnv{metrics: sidecartest.NewFakeHost(t.Context(), clock, nil, nil, nil).Metrics}
+	args.Env = func() operator.Env { return env }
+	args.Registry = func(*computeservice.ComputeProviderSettings) (computeservice.ComputeProviderBalanceRegistry, error) {
+		return &testComputeBalanceRegistry{}, nil
+	}
+	if err := NewComputeProviderBalanceRun(args).Run(t.Context()); err == nil || rates.readCount != 1 {
+		t.Fatalf("the run read the enclaves' rates %d times and answered %v", rates.readCount, err)
 	}
 }
