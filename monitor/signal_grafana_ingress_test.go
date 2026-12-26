@@ -101,6 +101,7 @@ func TestGrafanaIngressSignalAsksOnlyEdgesThatRunGrafana(t *testing.T) {
 		settings := syntheticSettings(source)
 		settings.Environment = "main"
 		settings.PublicDomain = "example.test"
+		settings.LogServices = []string{"api", "grafana"}
 		settings.LogServiceHosts = test.placement
 		settings.Hosts = []HostSettings{
 			{Name: "with.example.test", EdgeIPv6: []EdgeIPv6InterfaceSettings{{Interface: "eno1", Address: with}}},
