@@ -200,6 +200,10 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 // TurnOffRenewalsBesidePlan is TurnOffOtherRenewals after a plan of
 // args.BoughtStore was credited.
 func TurnOffRenewalsBesidePlan(args *TurnOffRenewalsBesidePlanArgs, clientSession *session.ClientSession) (*TurnOffOtherRenewalsResult, error) {
+	if args.BoughtStore == model.SubscriptionMarketStripe && len(args.ReadStores) == 0 {
+		// the first check after the payment
+		stripeCloseProCheckouts(clientSession.Ctx, args.NetworkId, args.CreditTime)
+	}
 	return turnOffOtherRenewals(clientSession.Ctx, &args.TurnOffOtherRenewalsArgs, args.BoughtStore)
 }
 

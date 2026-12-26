@@ -250,10 +250,17 @@ type StripePricesResult struct {
 	MonthlyUsd     float64 `json:"monthly_usd"`
 	PublishableKey string  `json:"publishable_key"`
 	// the free trial the yearly plan's subscription starts with, in days
-	// (stripePurchaseTrialDays), what the plan card promises before the purchase
+	// (stripePurchaseTrial), what the plan card promises before the purchase
 	// starts; 0 is no trial: the purchase is charged at once. The monthly plan
-	// has none, and nor has a network with paid days left.
+	// has none, and nor has a network with paid days left, or one that had its
+	// free trial.
 	YearlyTrialDays int `json:"yearly_trial_days"`
+	// the network had its free trial, at any store: each account gets one
+	YearlyTrialUsed bool `json:"yearly_trial_used"`
+	// Checkout and the payment sheet take skip_trial. An app offers to pay at once
+	// only where this is true: a server from before the field starts the trial
+	// whatever is asked of it.
+	YearlySkipTrial bool `json:"yearly_skip_trial"`
 	// the welcome-offer coupon, when the caller's offer is redeemable
 	OnboardingCouponId string           `json:"onboarding_coupon_id,omitempty"`
 	OfferEligible      bool             `json:"offer_eligible"`
@@ -273,6 +280,7 @@ func stripePricesResult(tier *model.ProPriceTier, yearlyPriceId string, monthlyP
 		MonthlyUsd:      tier.MonthlyUsd,
 		PublishableKey:  publishableKey,
 		YearlyTrialDays: stripePlanTrialDays(model.PlanYearly),
+		YearlySkipTrial: true,
 	}
 }
 
@@ -292,7 +300,7 @@ func StripePrices(storefrontCountry string, clientSession *session.ClientSession
 		return &StripePricesResult{Error: &OnboardingError{Message: "Prices are not configured."}}, nil
 	}
 	result := stripePricesResult(tier.Tier, yearly, monthly, stripePublishableKey())
-	result.YearlyTrialDays = stripePurchaseTrialDays(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.PlanYearly)
+	result.YearlyTrialDays, result.YearlyTrialUsed = stripePurchaseTrial(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.PlanYearly)
 	if couponId, offer := stripeOnboardingDiscount(clientSession, model.PlanYearly); offer != nil {
 		result.OnboardingCouponId = couponId
 		result.OfferEligible = couponId != ""
@@ -310,6 +318,10 @@ type StripePaymentSheetArgs struct {
 	StorefrontCountry string `json:"storefront_country,omitempty"`
 	// the Stripe API version the mobile SDK requires for its ephemeral key
 	StripeVersion string `json:"stripe_version,omitempty"`
+	// starts the yearly plan without its free trial: the first year is charged at
+	// once, with any way to pay that Stripe offers, and the account keeps its trial
+	// for later. The monthly plan has none, so this changes nothing there.
+	SkipTrial bool `json:"skip_trial,omitempty"`
 }
 
 type StripePaymentSheetResult struct {
@@ -361,7 +373,7 @@ func StripePaymentSheet(
 	}
 	networkId := clientSession.ByJwt.NetworkId
 	// the yearly plan's trial, the number the prices answer promised
-	trialDays := stripePurchaseTrialDays(clientSession.Ctx, networkId, plan)
+	trialDays := stripePurchaseTrialDays(clientSession.Ctx, networkId, plan, args.SkipTrial)
 	// each sheet is a new card check: a network or address that a burst of
 	// declined cards held starts none, and it spends the purchase start's
 	// budgets with the Checkout sessions, one with a free trial the trial's
@@ -526,6 +538,9 @@ func StripePaymentSheet(
 			// authenticated for on-session use only may need the bank again then
 			glog.Errorf("[stripe]payment sheet: subscription %s sets up its card for %s use, not off_session\n", sub.ID, usage)
 		}
+		if 0 < trialDays {
+			stripeLeaveLinkOutOfTrialSheet(clientSession.Ctx, sub)
+		}
 	case sub.LatestInvoice != nil && sub.LatestInvoice.ConfirmationSecret != nil && sub.LatestInvoice.ConfirmationSecret.ClientSecret != "":
 		result.IntentType = "payment"
 		result.PaymentIntentClientSecret = sub.LatestInvoice.ConfirmationSecret.ClientSecret
@@ -543,6 +558,58 @@ func StripePaymentSheet(
 		sub.ID, networkId, plan, tier.Tier.Name, tier.Source, result.OfferApplied, result.WinbackOfferApplied,
 	)
 	return result, nil
+}
+
+// stripeTrialWalletOptions keeps Link out of a free trial's Checkout: as its own kind it
+// names no card (stripeTrialMethodIsCard), so it starts no trial. A card typed in, or in
+// another wallet, starts the trial, and the other ways to pay stay, for a plan without
+// the free days. Stripe can't leave Link out by excluded_payment_method_types, and
+// refuses a session that asks for it (docs.stripe.com/payments/payment-method-configurations).
+func stripeTrialWalletOptions() *stripe.CheckoutSessionWalletOptionsParams {
+	return &stripe.CheckoutSessionWalletOptionsParams{
+		Link: &stripe.CheckoutSessionWalletOptionsLinkParams{
+			Display: stripe.String(string(stripe.CheckoutSessionWalletOptionsLinkDisplayNever)),
+		},
+	}
+}
+
+// stripeNewCheckoutSession makes the session. When Stripe refuses one that hides Link,
+// it is made again with Link shown: hiding it only saves the customer a question
+// (subscription_stripe_trial_question.go), and nobody is kept from paying for it.
+func stripeNewCheckoutSession(ctx context.Context, params *stripe.CheckoutSessionParams) (*stripe.CheckoutSession, error) {
+	// a run again under the request's key gets the same session
+	// (provider_idempotency.go)
+	stripeSetIdempotencyKey(ctx, params, "checkout-session")
+	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
+	if err == nil || params.WalletOptions == nil || stripeErrorStatus(err) != http.StatusBadRequest {
+		return checkoutSession, err
+	}
+	glog.Warningf("[stripe]checkout: a trial's session is made again with Link shown: %s\n", err)
+	params.WalletOptions = nil
+	stripeSetIdempotencyKey(ctx, params, "checkout-session-link")
+	return stripeClient().CheckoutSessions.New(params)
+}
+
+// stripeLeaveLinkOutOfTrialSheet leaves Link as its own kind out of a trial's payment
+// sheet, by naming the other methods the sheet has: Stripe takes no exclusion of Link.
+// When Stripe does not take the list the sheet opens as before: a Link chosen there
+// starts no trial, and the customer is asked (subscription_stripe_trial_question.go).
+func stripeLeaveLinkOutOfTrialSheet(ctx context.Context, sub *stripe.Subscription) {
+	offered := sub.PendingSetupIntent.PaymentMethodTypes
+	others := []*string{}
+	for _, kind := range offered {
+		if kind != string(stripe.PaymentMethodTypeLink) {
+			others = append(others, stripe.String(kind))
+		}
+	}
+	if len(others) == 0 || len(others) == len(offered) {
+		return
+	}
+	params := &stripe.SetupIntentParams{PaymentMethodTypes: others}
+	params.Context = ctx
+	if _, err := stripeClient().SetupIntents.Update(sub.PendingSetupIntent.ID, params); err != nil {
+		glog.Warningf("[stripe]payment sheet: subscription %s still offers Link for its trial: %s\n", sub.ID, err)
+	}
 }
 
 // stripeCustomerIdForSession returns the network's Stripe customer, creating it
@@ -968,6 +1035,10 @@ func stripeHandleSubscriptionDeleted(object json.RawMessage, clientSession *sess
 	if sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return &StripeWebhookResult{}, nil
 	}
+	if stripeTrialRefusalAsks(sub.Metadata[stripeMetadataCardCheck]) {
+		// refused with a question: the trial never started
+		return &StripeWebhookResult{}, nil
+	}
 	networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId])
 	if err != nil {
 		return &StripeWebhookResult{}, nil
@@ -1323,6 +1394,16 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			// checked before the sheet is attached and the trial credited
 			// (subscription_stripe_card_check.go)
 			refused := stripeCardCheckRefused(sub)
+			if reason := sub.Metadata[stripeMetadataCardCheck]; stripeTrialRefusalAsks(reason) {
+				// no new card starts it: only its cancel is left to do
+				result.Refused[sub.ID] = true
+				result.RefusalReasons[sub.ID] = reason
+				if err := stripeCancelRefusedTrial(sub); err != nil {
+					glog.Errorf("[stripe]card check: %s\n", err)
+					result.Err = err
+				}
+				continue
+			}
 			card, err := stripeSubscriptionCard(sub, false)
 			if err != nil {
 				glog.Errorf("[stripe]card check: %s\n", err)
@@ -1343,12 +1424,9 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				refusal = stripeCardCheckCvcFailed
 			}
 			// a trial credited before the check (the reconcile once credited
-			// pending sheets) runs out as it is: never refused, and its card
-			// never authorized
-			credited := false
-			if refusal != "" || stripeTrialCheckAuthorizes(card) {
-				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
-			}
+			// pending sheets) runs out as it is: never refused, whatever it is
+			// paid with, and its card never authorized
+			credited := stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
 			if refusal != "" && credited {
 				continue
 			}

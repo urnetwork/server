@@ -62,6 +62,10 @@ type VerifyStorePurchaseResult struct {
 	// credit on, which the app's purchase events carry as their store_ref.
 	// Empty on every other answer and from the other verify endpoints.
 	InvoiceId string `json:"invoice_id,omitempty"`
+	// Beside status invalid and an error that says why the free trial did not
+	// start (PurchaseErrorCodeTrialUsed): what the customer is asked, while the
+	// question is open. POST /subscription/stripe/trial-answer takes the answer.
+	TrialQuestion *StripeTrialQuestion `json:"trial_question,omitempty"`
 }
 
 func verifyStatusResult(status string) *VerifyStorePurchaseResult {

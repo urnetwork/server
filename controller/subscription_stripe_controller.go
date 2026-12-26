@@ -634,6 +634,7 @@ func stripeHandleCheckoutSessionCompleted(
 	if _, err := stripeFulfillCheckoutSession(checkoutComplete, clientSession); err != nil {
 		return nil, err
 	}
+	stripeCountPaidTrialPayPage(checkoutComplete)
 	return &StripeWebhookResult{}, nil
 }
 
@@ -2870,6 +2871,9 @@ type StripeCreateCheckoutSessionArgs struct {
 	// Empty means the embedded flow redirects to the configured return_url, and hosted
 	// behaves as always.
 	RedirectOnCompletion string `json:"redirect_on_completion,omitempty"`
+	// starts the yearly plan without its free trial: see
+	// StripePaymentSheetArgs.SkipTrial
+	SkipTrial bool `json:"skip_trial,omitempty"`
 }
 
 type StripeCreateCheckoutSessionError struct {
@@ -3060,7 +3064,7 @@ const StripeSubscriptionTrialDays = 14
 // stripePlanTrialDays is the free trial a Stripe Pro subscription of the plan
 // starts with, in days: StripeSubscriptionTrialDays for the yearly plan, and
 // 0 (no trial) for the monthly plan or anything else. Checkout, the payment
-// sheet and the prices answer all read it through stripePurchaseTrialDays, so
+// sheet and the prices answer all read it through stripePurchaseTrial, so
 // the trial the apps promise is the trial the purchase gives.
 func stripePlanTrialDays(plan string) int {
 	if plan == model.PlanYearly {
@@ -3069,21 +3073,45 @@ func stripePlanTrialDays(plan string) int {
 	return 0
 }
 
-// stripePurchaseTrialDays is the trial a network's purchase of the plan starts
-// with: the plan's, and none while Pro it already paid for runs. A trial would
-// run beside the paid days and give nothing: the customer pays today, and the
-// plan starts where the paid days end (subscription_stripe_paid_ahead.go). None
-// either while the free trial of a card plan runs, canceled or not: a new plan
-// beside it is paid today, and is no second trial.
-func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
-	trialDays := stripePlanTrialDays(plan)
-	if trialDays == 0 {
+// stripePurchaseTrial is the trial a network's purchase of the plan starts with, in
+// days: the plan's, and none
+//   - for a network that had a free trial, at any store: each account gets one
+//     (owner, 2026-12-22). used says so, for the plan card.
+//   - while Pro it already paid for runs. A trial would run beside the paid days and
+//     give nothing: the customer pays today, and the plan starts where the paid days
+//     end (subscription_stripe_paid_ahead.go).
+//   - while the question of a refused trial is open
+//     (subscription_stripe_trial_question.go).
+//
+// The purchase is then the plan without its free days.
+func stripePurchaseTrial(ctx context.Context, networkId server.Id, plan string) (trialDays int, used bool) {
+	trialDays = stripePlanTrialDays(plan)
+	if trialDays <= 0 {
+		return 0, false
+	}
+	server.HandleError(func() {
+		used = model.NetworkHadFreeTrial(ctx, networkId)
+	}, func(err error) {
+		// not refused on a guess: Stripe is asked again when the trial starts
+		// (subscription_stripe_trial_rule.go)
+		glog.Warningf("[stripe]trial rule: could not read whether network %s had a free trial: %s\n", networkId, err)
+	})
+	if used || model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()) != nil || stripeTrialQuestionOpen(ctx, networkId) {
+		return 0, used
+	}
+	return trialDays, false
+}
+
+// stripePurchaseTrialDays is the trial a purchase starts with. With skipTrial the
+// customer asked to pay at once (owner, 2026-12-23), and it is a purchase without a
+// trial in every way: the first charge is taken now, and any way to pay that Stripe
+// offers will do, since only a trial needs a card. It uses up no trial: only one that
+// started counts (model.NetworkHadFreeTrial).
+func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string, skipTrial bool) int {
+	if skipTrial {
 		return 0
 	}
-	now := server.NowUtc()
-	if model.GetPaidProCoverEnd(ctx, networkId, now) != nil || model.SubscriptionPeriodRuns(ctx, networkId, model.SubscriptionMarketStripe, now) {
-		return 0
-	}
+	trialDays, _ := stripePurchaseTrial(ctx, networkId, plan)
 	return trialDays
 }
 
@@ -3148,7 +3176,7 @@ func StripeCreateCheckoutSession(
 	// (subscription_stripe_purchase_limit.go)
 	trialDays := 0
 	if args.ItemId == StripeItemProYearly {
-		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly)
+		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly, args.SkipTrial)
 	}
 	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
@@ -3216,10 +3244,11 @@ func StripeCreateCheckoutSession(
 			params.SubscriptionData.Metadata[key] = value
 		}
 		// only the yearly plan starts with the free trial, for a network with no
-		// paid days left (the web app, windows and linux sell Pro through these
-		// sessions)
+		// paid days left that did not ask to pay at once (the web app, windows and
+		// linux sell Pro through these sessions)
 		if 0 < trialDays {
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
+			params.WalletOptions = stripeTrialWalletOptions()
 		}
 
 	default:
@@ -3236,10 +3265,7 @@ func StripeCreateCheckoutSession(
 		params.LineItems = lineItems
 	}
 
-	// a run again under the request's key gets the same session
-	// (provider_idempotency.go)
-	stripeSetIdempotencyKey(clientSession.Ctx, params, "checkout-session")
-	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
+	checkoutSession, err := stripeNewCheckoutSession(clientSession.Ctx, params)
 	if err != nil {
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil

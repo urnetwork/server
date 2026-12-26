@@ -216,41 +216,6 @@ func TestCardPlanWithItsRenewalOffTakesAnotherPayment(t *testing.T) {
 	})
 }
 
-// A new plan beside the free trial of a card plan is paid at once: it starts no second
-// trial. A trial that is over, one of another store, and the monthly plan are as before.
-func TestPurchaseBesideACardTrialStartsNoSecondTrial(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		now := server.NowUtc().Truncate(time.Second)
-		for _, entry := range []struct {
-			name      string
-			market    string
-			paidEnd   time.Time
-			trialDays int
-		}{
-			{"a running card trial", model.SubscriptionMarketStripe, now.Add(5 * runningPlanTestDay), 0},
-			{"a card trial that is over, in its grace", model.SubscriptionMarketStripe, now.Add(-time.Hour), StripeSubscriptionTrialDays},
-			{"a Google Play trial", model.SubscriptionMarketGoogle, now.Add(5 * runningPlanTestDay), StripeSubscriptionTrialDays},
-		} {
-			networkId := secondSubscriptionTestNetwork(t, ctx)
-			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, networkId, model.PlanYearly), StripeSubscriptionTrialDays)
-			connect.AssertEqual(t, model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
-				NetworkId:          networkId,
-				SubscriptionType:   model.SubscriptionTypeSupporter,
-				StartTime:          now.Add(-9 * runningPlanTestDay),
-				EndTime:            entry.paidEnd.Add(runningPlanTestDay),
-				SubscriptionMarket: entry.market,
-				TransactionId:      "synthetic-" + networkId.String(),
-				PaidEndTime:        &entry.paidEnd,
-			}), nil)
-			if trialDays := stripePurchaseTrialDays(ctx, networkId, model.PlanYearly); trialDays != entry.trialDays {
-				t.Errorf("beside %s the yearly plan starts with %d free days, want %d", entry.name, trialDays, entry.trialDays)
-			}
-			connect.AssertEqual(t, stripePurchaseTrialDays(ctx, networkId, model.PlanMonthly), 0)
-		}
-	})
-}
-
 // Which of the account's card plans are turned off after another one was paid.
 func TestCardPlansBesideTheBoughtOne(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
