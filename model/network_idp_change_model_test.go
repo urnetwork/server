@@ -115,6 +115,9 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 		if secret, err := GetNetworkIdp(ctx, self.second.IdpId).ClientSecret(); err != nil || secret != "first-secret" {
 			t.Fatalf("the other IdP's secret changed: %v", err)
 		}
+		if renewed.Idp.AccessDays != 7 {
+			t.Fatalf("a sign-in through the IdP gives %d days", renewed.Idp.AccessDays)
+		}
 		if used := usedOf(renewed.Idp); !slices.Equal(used, []server.Id{self.first.IdpId}) || len(renewed.Idp.Providers) != 2 {
 			t.Fatalf("the used IdPs are %v of %d", used, len(renewed.Idp.Providers))
 		}

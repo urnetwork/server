@@ -92,6 +92,9 @@ type NetworkTeamIdpState struct {
 	Providers   []*NetworkTeamIdpProvider `json:"providers"`
 	// IdPs follow the last one listed
 	More bool `json:"more,omitempty"`
+	// for how many days a sign-in through the IdP gives access, so for how long
+	// somebody whom it turned off may still have it
+	AccessDays int `json:"access_days"`
 }
 
 // The team's SCIM state.

@@ -322,6 +322,8 @@ func networkTeamIdpStateInTx(ctx context.Context, tx server.PgTx, networkId serv
 	idp := &NetworkTeamIdpState{
 		SsoRequired: ssoRequired,
 		Providers:   []*NetworkTeamIdpProvider{},
+		// a part of a day is told as the whole one
+		AccessDays: int((DefaultNetworkIdpSettings().ReauthWindow + 24*time.Hour - 1) / (24 * time.Hour)),
 	}
 	rows, err := tx.Query(
 		ctx,
