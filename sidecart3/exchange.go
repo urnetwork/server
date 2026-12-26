@@ -232,7 +232,26 @@ func newExchangeHandler(ctx context.Context, settings *ExchangeSettings, exchang
 	if _, err := server.Config.SimpleResource("tls.yml"); err != nil {
 		defer server.Config.PushSimpleResource("tls.yml", emptyTransportTlsConfig)()
 	}
-	return connectserver.NewConnectHandler(ctx, server.NewId(), exchange, &handlerSettings)
+	return connectserver.NewConnectHandler(ctx, aliveHandlerId(ctx), exchange, &handlerSettings)
+}
+
+// A handler that is written down and lives until ctx ends, as the connect service's own is (connect/connect_router.go): a
+// search counts a connection only while its handler lives, and the jobs close those of a handler that nobody wrote down.
+func aliveHandlerId(ctx context.Context) server.Id {
+	handlerId := model.CreateNetworkClientHandler(ctx)
+	go server.HandleError(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(model.NetworkClientHandlerHeartbeatTimeout / 2):
+			}
+			if model.HeartbeatNetworkClientHandler(ctx, handlerId) != nil {
+				return
+			}
+		}
+	})
+	return handlerId
 }
 
 // An http server serving handler's connect route on listener, which it takes.
