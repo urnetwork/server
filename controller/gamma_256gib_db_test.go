@@ -80,7 +80,7 @@ func TestGammaTopsUpWithThe256GibPack(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gamma256topup")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "gamma256topup")
 		f.run()
 		coldkey := gammaTestAccount(t, gammaTestColdkey)
 

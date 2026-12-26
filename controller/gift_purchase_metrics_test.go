@@ -157,7 +157,7 @@ func TestGiftPurchasesCountGammaSuccess(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, f.ctx, "giftpurchasegamma")
+		_, _, clientSession := gammaDbTestNetwork(t, f.ctx, "giftpurchasegamma")
 		connect.AssertEqual(t, f.run().Readiness, gammaReady)
 		okBefore := giftPurchaseTestCount(giftPurchaseRailGamma, giftPurchaseResultOk)
 
