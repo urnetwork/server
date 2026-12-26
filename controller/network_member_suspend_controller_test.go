@@ -24,7 +24,11 @@ func newMemberSuspendFixture(t testing.TB, label string) (*memberLeaveFixture, *
 		now:         self.leavings.now,
 		requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
 		adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
-			return self.signatures, self.signaturesErr
+			if self.signaturesErr != nil {
+				// as model.GetNetworkAdminSignatures: a log that didn't read says nothing
+				return nil, self.signaturesErr
+			}
+			return self.signatures, nil
 		},
 	}
 	return self, owner
