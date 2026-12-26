@@ -87,6 +87,8 @@ type aloneModelAsk struct {
 type aloneModelTalk struct {
 	turns []*aloneModelTurn
 	asks  []*aloneModelAsk
+	// all that the last request brought, its older messages too
+	newest []byte
 	// closed when the journey lets a held answer go on
 	release chan struct{}
 }
@@ -171,6 +173,14 @@ func aloneModelText(content json.RawMessage) string {
 	return text
 }
 
+// Whether the talk's last request held text anywhere.
+func (self *aloneModel) holds(talk string, text string) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	found := self.talks[talk]
+	return found != nil && bytes.Contains(found.newest, []byte(text))
+}
+
 // The turn that answers body, its talk's release and the record of the request; no turn where none fits.
 func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneModelRequest, *aloneModelAsk, chan struct{}, error) {
 	request := &aloneModelRequest{}
@@ -197,7 +207,7 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		self.strangers = append(self.strangers, ask)
 		return nil, request, ask, nil, nil
 	}
-	talk.asks = append(talk.asks, ask)
+	talk.asks, talk.newest = append(talk.asks, ask), bytes.Clone(body)
 	for i, turn := range talk.turns {
 		if (turn.After == "result") != (newest.Role == "tool") && turn.After != "" || !strings.Contains(ask.Text, turn.Has) {
 			continue
