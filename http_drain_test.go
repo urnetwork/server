@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,12 +28,38 @@ func testListenAddr(t *testing.T) string {
 	return addr
 }
 
-// waitForServe polls url until the server answers or the deadline passes.
+// newDrainTestClient returns an http client and the number of connections it
+// has opened.
+func newDrainTestClient(timeout time.Duration) (*http.Client, *atomic.Int64) {
+	opened := &atomic.Int64{}
+	dialer := &net.Dialer{}
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
+				conn, err := dialer.DialContext(ctx, network, addr)
+				if err == nil {
+					opened.Add(1)
+				}
+				return conn, err
+			},
+		},
+		Timeout: timeout,
+	}
+	return client, opened
+}
+
+// waitForServe polls url until the server answers or the deadline passes. The
+// answer is read to its end: only then does the client have the connection
+// back for its next request. Before that it would open another, which can stay
+// unused, and the drain would wait for a request on it.
 func waitForServe(t *testing.T, client *http.Client, url string) {
 	for i := 0; i < 100; i += 1 {
 		response, err := client.Get(url)
 		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
 			response.Body.Close()
+		}
+		if err == nil {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -73,10 +100,7 @@ func TestHttpDrainGraceKeepaliveRetire(t *testing.T) {
 	}()
 
 	// a keepalive client so the second request reuses the pooled connection
-	client := &http.Client{
-		Transport: &http.Transport{},
-		Timeout:   5 * time.Second,
-	}
+	client, opened := newDrainTestClient(5 * time.Second)
 	defer client.CloseIdleConnections()
 
 	waitForServe(t, client, url)
@@ -96,6 +120,9 @@ func TestHttpDrainGraceKeepaliveRetire(t *testing.T) {
 		t.Fatalf("connection close stamped before drain")
 	}
 
+	if count := opened.Load(); count != 1 {
+		t.Fatalf("the client opened %d connections before the drain, not one", count)
+	}
 	drainStartTime := time.Now()
 	cancel()
 	// let the drain flag flip
@@ -179,10 +206,7 @@ func TestHttpDrainInflightCompletes(t *testing.T) {
 		)
 	}()
 
-	client := &http.Client{
-		Transport: &http.Transport{},
-		Timeout:   10 * time.Second,
-	}
+	client, opened := newDrainTestClient(10 * time.Second)
 	defer client.CloseIdleConnections()
 
 	waitForServe(t, client, fmt.Sprintf("http://%s/", addr))
@@ -209,6 +233,9 @@ func TestHttpDrainInflightCompletes(t *testing.T) {
 
 	// cancel while the slow request is mid-handler
 	time.Sleep(300 * time.Millisecond)
+	if count := opened.Load(); count != 1 {
+		t.Fatalf("the client opened %d connections before the drain, not one", count)
+	}
 	drainStartTime := time.Now()
 	cancel()
 
@@ -276,10 +303,7 @@ func TestHttpDrainDeadlineCut(t *testing.T) {
 		)
 	}()
 
-	client := &http.Client{
-		Transport: &http.Transport{},
-		Timeout:   30 * time.Second,
-	}
+	client, opened := newDrainTestClient(30 * time.Second)
 	defer client.CloseIdleConnections()
 
 	waitForServe(t, client, fmt.Sprintf("http://%s/", addr))
@@ -297,6 +321,9 @@ func TestHttpDrainDeadlineCut(t *testing.T) {
 	}()
 
 	time.Sleep(300 * time.Millisecond)
+	if count := opened.Load(); count != 1 {
+		t.Fatalf("the client opened %d connections before the drain, not one", count)
+	}
 	cancel()
 
 	select {
