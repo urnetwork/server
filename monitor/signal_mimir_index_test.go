@@ -212,7 +212,7 @@ case "${*}" in
     ;;
   *'/metrics')
     printf '%s\n' \
-      'cortex_build_info{version="3.1.1"} 1' \
+      'cortex_build_info{branch="release-3.1",goarch="amd64",goos="linux",goversion="go1.26.4",revision="a3d6c90f25",tags="netgo,stringlabels",version="3.1.1"} 1' \
       'process_start_time_seconds 1788192000' \
       'cortex_bucket_stores_blocks_last_successful_sync_timestamp_seconds 1788216123' \
       'cortex_bucket_stores_blocks_sync_seconds_count 25' \

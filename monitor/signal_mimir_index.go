@@ -563,8 +563,9 @@ for port in $ports; do
   fi
   projection=$(printf '%s\n' "$metrics" | awk '
     /^cortex_build_info[{]/ {
-      if (match($1, /version="[^"]+"/)) {
-        value=substr($1, RSTART+9, RLENGTH-10)
+      # goversion stands before version in this line
+      if (match($1, /[,{]version="[^"]+"/)) {
+        value=substr($1, RSTART+10, RLENGTH-11)
         print "version", value
       }
     }
