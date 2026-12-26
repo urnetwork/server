@@ -616,7 +616,7 @@ func TestE2eUserGate2(t *testing.T) {
 		t := world.t
 		search := startUserGateSearch(t, ctx, world)
 		if err := closing.Surprises().Expect("the world gives the signer no refill account, so its hourly refill has none to draw on",
-			sidecartest.CaseSurpriseError, `compute_search_float's pass failed`, 1, 1); err != nil {
+			sidecartest.CaseSurpriseError, `\[searchsigner\] compute_search_float's pass failed: failed$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 		publishUserGateCatalog(t, ctx, world, search.list)

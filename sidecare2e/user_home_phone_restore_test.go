@@ -399,7 +399,7 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 		world.SignUp(ctx, t)
 		phones := &userHome11Phones{world: world, closing: closing}
 		if err := closing.Surprises().Expect("each restored phone waits 72 hours for its recovery, of which no other device confirms its log for more than 24 (§6.4)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 2, 2); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmUnwitnessed)+"\\b", 2, 2); err != nil {
 			t.Fatal(err)
 		}
 		if err := closing.Surprises().Expect("the calendar steps over the time a job of a restored phone's own storage has while it runs, and the job runs again on its schedule",

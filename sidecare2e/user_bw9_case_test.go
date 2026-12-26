@@ -48,12 +48,13 @@ func newBw9Issues(list *bwList, to string, count int, body string) []*bwDelivery
 	return deliveries
 }
 
-// Says that the case starts Dana's devices again under the ids they had. A server that was still agreeing on keys with
-// the run before may finish that with the new one, which refuses the record; the two then agree anew at once.
+// Says that the case starts Dana's laptop again under the id it had. A server that was still agreeing on keys with the
+// run before may finish that with the new one, which refuses the record; the two then agree anew at once. Call it while
+// the laptop runs.
 func (self *bwCase) restartsBw9(t testing.TB) {
 	t.Helper()
-	if err := self.closing.Surprises().Expect("a device that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
-		`\[tls\]\S+ (server|client) c=(true|false) \S+ completeHandshake failed: local error: tls: bad record MAC$`, 0, 4); err != nil {
+	if err := self.closing.Surprises().Expect("the laptop that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
+		`\[tls\]`+self.Receiver.app.Core().Identity().ClientId.String()+` (server|client) c=(true|false) `+caseRedisId+` completeHandshake failed: local error: tls: bad record MAC$`, 0, 4); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -44,8 +44,8 @@ func TestE2eUserMaildns8(t *testing.T) {
 	closing.leaveOut("the case sends one message, which the shop takes once", sidecartest.CaseCheckOnce)
 	closing.leaveOut("reading and fixing records moves no money", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a record's fix is in the network's admin log, not a device's record", sidecartest.CaseCheckRecord)
-	// step 6: each network's names that include it, in each of two checks
-	if err := closing.Surprises().Expect("the page for a shared name that does not validate", sidecartest.CaseSurpriseError, `\[maildns\] hosted_dnssec`, 4, 20); err != nil {
+	// step 6: the name of each of the two networks that includes it, in each of two checks
+	if err := closing.Surprises().Expect("the page for a shared name that does not validate", sidecartest.CaseSurpriseError, `\[maildns\] hosted_dnssec$`, 4, 4); err != nil {
 		t.Fatal(err)
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {

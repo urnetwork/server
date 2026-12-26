@@ -322,7 +322,7 @@ func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, 
 	// A deposit whose evidence is another message's, from a receiver that was taken over: its claims count for nothing,
 	// and each device that opens it warns of that receiver: the laptop, the phone, or both where neither had consumed it.
 	if err := closing.Surprises().Expect("the receiver that was taken over deposits what it never received", sidecartest.CaseSurpriseAlarm,
-		"^"+string(sidecar.SidecarEventMailReceiverAlarm)+`\b`, 1, 2); err != nil {
+		"^"+string(sidecar.SidecarEventMailReceiverAlarm)+" "+string(sidecar.SidecarMailReceiverAlarmDeposit)+caseAlarmEnd, 1, 2); err != nil {
 		t.Fatal(err)
 	}
 	tampered := &userMail1Mail{
