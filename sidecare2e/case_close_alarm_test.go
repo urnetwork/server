@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,13 @@ import (
 
 // Ends a pattern that states an alarm by what it says of itself, whatever repo and peer caseAlarmWords names after that.
 const caseAlarmEnd = `( repo \S+)?( peer \S+)?$`
+
+// What an alarm says of itself: why it fired, whichever of an event's fields holds that. A pattern can state the one
+// reason a case causes only if the text names it.
+func caseAlarmSaid(reasons ...string) string {
+	said := slices.DeleteFunc(slices.Clone(reasons), func(reason string) bool { return reason == "" })
+	return strings.Join(said, " ")
+}
 
 // An alarm's words: what it says of itself, then of which repo and by which peer, "" for none, and its evidence.
 func caseAlarmWords(said string, repoId string, peerId string, evidence [2][]byte) string {
@@ -106,6 +114,9 @@ func TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds(t *testing.T) {
 	}
 	if said := caseAlarmWords(" ", "", "", [2][]byte{}); said != "" {
 		t.Errorf("an alarm with nothing to say reads %q", said)
+	}
+	if said := caseAlarmSaid("", "listed", "", "other"); said != "listed other" {
+		t.Errorf("an alarm says %q of itself", said)
 	}
 	stated := regexp.MustCompile("^record_alarm path_rule" + caseAlarmEnd)
 	for said, matches := range map[string]bool{

@@ -482,7 +482,8 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 			if event.SidecarId != nil {
 				peerId = event.SidecarId.String()
 			}
-			surprises.Alarm(name, string(event.Kind), caseAlarmWords(string(event.Reason)+" "+string(event.HeadAlarm)+string(event.RecordAlarm), repoId, peerId, event.Evidence))
+			surprises.Alarm(name, string(event.Kind), caseAlarmWords(caseAlarmSaid(string(event.Reason), string(event.HeadAlarm), string(event.RecordAlarm),
+				string(event.SearchAlarm), string(event.EvsAlarm), string(event.BridgeAlarm), string(event.DnsAlarm), string(event.CtAlarm), string(event.MailReceiverAlarm)), repoId, peerId, event.Evidence))
 		}
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
