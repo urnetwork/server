@@ -35,7 +35,9 @@ whole-suite script. What evs's `/reseed` admits and what a mirror returns throug
 Containers are `sidecar-test-fc-*`, ports are on loopback above 50000, and the root user in `docker-compose.yml` is
 synthetic. Every host has a fixed address on the stack's own network (172.30.52.0/24), so a host a test stops and starts
 (sidecart3's HostDown and HostUp, the suite's host cases) comes back where the others dial it. The image is `FROM scratch` with two binaries built here, so nothing is fetched. Hosts run a drive timeout
-of 5 s unless `FILECLUSTER_T3_DRIVE_TIMEOUT` sets production's 30 s, as the nightly and Gn-out runs do.
+of 5 s, which `sidecar-t3.sh nightly` runs on, unless `FILECLUSTER_T3_DRIVE_TIMEOUT` sets production's 30 s, as a
+Gn-out run of the suite does: FS-114 holds its commits past 30 s. The variable must read the same for `t3.sh up` and for
+every test or `t3.sh suite` after it.
 
 The hooked build never ships: a production cluster runs the same commit's release build, whose suite run has no
 FS-114 cases and so does not pass alone. `settle_passed_build` is recorded once this T3 run and the cluster's own run
