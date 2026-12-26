@@ -9,10 +9,11 @@ package proxy
 // an app that costs one person's device. Here every device of the process
 // shares the host's processor, memory and uplink, so the process takes few runs
 // at a time and few in a row of one proxy. A run over a limit is refused at
-// once and changes nothing: the device keeps its window, and the control goes
-// back to where a person can tap it.
+// once and changes nothing: the device keeps its window. The sdk tells a person
+// who tapped so, and for a run that started by itself it asks again every 10 to
+// 15 s, up to 2 minutes. So a refusal takes no place and leaves no time.
 //
-// The sdk asks once for each run and releases when the whole run has ended.
+// The sdk releases a run it was given once, when the whole run has ended.
 
 import (
 	"slices"
