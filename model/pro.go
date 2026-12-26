@@ -91,6 +91,8 @@ type proValidatorGrantYaml struct {
 type proCommunityHostedProxiesYaml struct {
 	// RFC 3339; empty while hosted proxies have not become a part of Pro
 	LaunchTime string `yaml:"launch_time"`
+	// RFC 3339; empty while new networks have hosted proxies as older ones do
+	NewNetworksTime string `yaml:"new_networks_time"`
 }
 
 type proConfigYaml struct {
@@ -332,6 +334,13 @@ type ProConfig struct {
 	// EnforceFeatures. Ask the rule of hosted_proxy_plan.go, not this.
 	CommunityHostedProxiesLaunchTime time.Time
 
+	// CommunityHostedProxiesNewNetworksTime is from when on a new network needs
+	// Pro for a hosted proxy, before the launch too (pro.yml
+	// community_hosted_proxies.new_networks_time), in UTC. Zero, an absent key,
+	// treats new networks as older ones. Ask the rule of hosted_proxy_plan.go,
+	// not this.
+	CommunityHostedProxiesNewNetworksTime time.Time
+
 	Free ProTier
 	Pro  ProTier
 
@@ -394,24 +403,37 @@ func mustParseDuration(s string) time.Duration {
 }
 
 // The launch time of hosted proxies as a part of Pro, or zero for an absent
-// key. A value that is not RFC 3339 is zero too, loudly: a typo must neither
-// start refusing people's proxies nor stop every service from booting.
+// key.
 func parseCommunityHostedProxiesLaunchTime(y proCommunityHostedProxiesYaml) time.Time {
-	value := strings.TrimSpace(y.LaunchTime)
+	return parseCommunityHostedProxiesTime("launch_time", y.LaunchTime)
+}
+
+// From when on a new network needs Pro for a hosted proxy, or zero for an absent
+// key.
+func parseCommunityHostedProxiesNewNetworksTime(y proCommunityHostedProxiesYaml) time.Time {
+	return parseCommunityHostedProxiesTime("new_networks_time", y.NewNetworksTime)
+}
+
+// A time of pro.yml community_hosted_proxies, in UTC, or zero for an absent key.
+// A value that is not RFC 3339 is zero too, loudly: a typo must neither start
+// refusing people's proxies nor stop every service from booting.
+func parseCommunityHostedProxiesTime(key string, value string) time.Time {
+	value = strings.TrimSpace(value)
 	if value == "" {
 		return time.Time{}
 	}
-	launchTime, err := time.Parse(time.RFC3339, value)
+	t, err := time.Parse(time.RFC3339, value)
 	if err != nil {
 		glog.Errorf(
-			"[pro]pro.yml community_hosted_proxies.launch_time %q is not RFC 3339. "+
-				"Hosted proxies stay on every plan. err = %s\n",
+			"[pro]pro.yml community_hosted_proxies.%s %q is not RFC 3339. "+
+				"Hosted proxies stay as if it were absent. err = %s\n",
+			key,
 			value,
 			err,
 		)
 		return time.Time{}
 	}
-	return launchTime.UTC()
+	return t.UTC()
 }
 
 func parseProTier(y proTierYaml) ProTier {
@@ -547,7 +569,8 @@ func loadProConfig() *ProConfig {
 		DataCodeSkus:             skus,
 		ValidatorDataGrant:       parseValidatorDataGrant(y.ValidatorGrant),
 
-		CommunityHostedProxiesLaunchTime: parseCommunityHostedProxiesLaunchTime(y.CommunityHostedProxies),
+		CommunityHostedProxiesLaunchTime:      parseCommunityHostedProxiesLaunchTime(y.CommunityHostedProxies),
+		CommunityHostedProxiesNewNetworksTime: parseCommunityHostedProxiesNewNetworksTime(y.CommunityHostedProxies),
 	}
 }
 
@@ -589,6 +612,17 @@ func Testing_SetCommunityHostedProxiesLaunchTime(launchTime time.Time) func() {
 	prev := c.CommunityHostedProxiesLaunchTime
 	c.CommunityHostedProxiesLaunchTime = launchTime
 	return func() { c.CommunityHostedProxiesLaunchTime = prev }
+}
+
+// Testing_SetCommunityHostedProxiesNewNetworksTime sets from when on a new
+// network needs Pro for a hosted proxy on the process's parsed config, returning
+// a restore function. The zero time is a pro.yml without the key. Same caveats as
+// Testing_SetEnforceConcurrentClients.
+func Testing_SetCommunityHostedProxiesNewNetworksTime(newNetworksTime time.Time) func() {
+	c := Pro()
+	prev := c.CommunityHostedProxiesNewNetworksTime
+	c.CommunityHostedProxiesNewNetworksTime = newNetworksTime
+	return func() { c.CommunityHostedProxiesNewNetworksTime = prev }
 }
 
 // Testing_SetProviderIntentShadowSampling makes every shadow slot decision

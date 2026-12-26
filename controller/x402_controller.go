@@ -2386,7 +2386,7 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 		terms, err := X402TermsFor(
 			resource,
 			purchase.SkuId,
-			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", purchase.SkuId), X402SkuById(purchase.SkuId)),
+			x402NetworkQuoteText(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase.SkuId, server.NowUtc()),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
