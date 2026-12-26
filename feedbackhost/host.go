@@ -12,6 +12,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/pushservice"
 
 	"github.com/urnetwork/server"
@@ -33,6 +34,10 @@ type hostDeps struct {
 	Blobs feedback.FeedbackBlobs
 	// The optional mounted digest for the independent triage credential.
 	TriageDigest []byte
+	// The model that drafts replies, as the vault's setting names it (model.go). nil: none.
+	Model feedback.SupportModel
+	// The newest verified compute policy. nil, with a model: the host's own holder.
+	Policy func() *sidecar.ComputePolicy
 }
 
 // Resolves sidecars to their current clients for the support topic's hints, straight from sidecar_identity_binding
@@ -124,9 +129,26 @@ func newHostEngine(ctx context.Context, settings *feedback.FeedbackSettings, dep
 	if err != nil {
 		return nil, fmt.Errorf("the hint writer: %w", err)
 	}
+	sweepCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	policy := deps.Policy
+	if deps.Model != nil && policy == nil {
+		// what the signed policy says of who reads support, held in memory (computeservice's policy_holder.go)
+		environment, _ := server.Env()
+		policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
+			Redis: host.Redis, Clock: host.Clock, Environment: environment,
+		})
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("the compute policy's holder: %w", err)
+		}
+		go policies.Run(sweepCtx)
+		policy = policies.Policy
+	}
 	service, err := feedback.NewFeedbackService(ctx, settings, &feedback.FeedbackServiceDeps{
 		Authenticator: host.Authenticator,
 		TriageDigest:  deps.TriageDigest,
+		Model:         deps.Model,
+		Policy:        policy,
 		Blobs:         deps.Blobs,
 		Redis:         host.Redis,
 		Push:          push,
@@ -136,9 +158,9 @@ func newHostEngine(ctx context.Context, settings *feedback.FeedbackSettings, dep
 		RestoreHeld: func(ctx context.Context) bool { return server.SidecarRecoveryHeld(ctx, hostService) },
 	})
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	sweepCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	engine := &hostEngine{FeedbackService: service, cancel: cancel, done: make(chan struct{})}
 	go runSweeps(sweepCtx, service, settings, host.ClockOrReal(), engine.done)
 	return engine, nil
