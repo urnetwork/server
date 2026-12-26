@@ -112,6 +112,48 @@ func (self *ComputeServerStripe) refundLot(ctx context.Context, request *sidecar
 	return nil
 }
 
+// A refund of compute's that Stripe took and that never reached the card.
+type ComputeStripeFailedRefund struct {
+	PaymentIntentId string
+	// The lot it returns, "" for a refund made for none.
+	LotId       string
+	AmountCents int64
+	// Why it was made and why Stripe says that it failed.
+	Reason        string
+	FailureReason string
+	CreateTime    time.Time
+}
+
+// The refunds the ledger made at or after since that Stripe calls failed or canceled: a card's company may send one back
+// up to 30 days later, and the money is then on our Stripe balance while its person has neither it nor the credit.
+func (self *ComputeServerStripe) FailedRefunds(ctx context.Context, since time.Time) ([]*ComputeStripeFailedRefund, error) {
+	client, err := self.client()
+	if err != nil {
+		return nil, err
+	}
+	params := &stripe.RefundListParams{CreatedRange: &stripe.RangeQueryParams{GreaterThanOrEqual: since.Unix()}}
+	params.Limit = stripe.Int64(100)
+	failed := []*ComputeStripeFailedRefund{}
+	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
+		if err != nil {
+			return nil, fmt.Errorf("compute stripe: the refunds since %s: %w", since.UTC().Format(time.DateOnly), err)
+		}
+		reason := refund.Metadata[ComputeStripeMetadataRefund]
+		if reason == "" || refund.Status != stripe.RefundStatusFailed && refund.Status != stripe.RefundStatusCanceled {
+			continue
+		}
+		one := &ComputeStripeFailedRefund{
+			LotId: refund.Metadata[computeStripeMetadataRefundLot], AmountCents: refund.Amount, Reason: reason,
+			FailureReason: string(refund.FailureReason), CreateTime: time.Unix(refund.Created, 0).UTC(),
+		}
+		if refund.PaymentIntent != nil {
+			one.PaymentIntentId = refund.PaymentIntent.ID
+		}
+		failed = append(failed, one)
+	}
+	return failed, nil
+}
+
 var installComputeRefundsOnce sync.Once
 
 // Registers the process's Stripe refunds with sidecar/controller, once a process: a second call does nothing.

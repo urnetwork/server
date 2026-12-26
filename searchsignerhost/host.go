@@ -26,8 +26,10 @@
 // at M13's Gn-out and `sidecarctl searchsigner migrate` has run. Signing stays off unless the block's config,
 // searchsigner.yml, sets signing_enabled (D-CPHASE-9: until G-SRCH-parallel passes); no env's config sets it.
 //
-// The signer reads the newest verified compute policy through HostDeps.Policy, which no block wires yet (ATTEST's
-// fetcher on a server block, as the broker's, is INFER-M12-04's), so until it is every sign answers stopped.
+// The signer reads the newest verified compute policy through HostDeps.Policy, which RunHost fills with a holder of its
+// own (computeservice's policy_holder.go): the same signed files the broker reads, verified here under the key this
+// build pins, their state kept in the signer's own Redis, so a broker host can hand the signer no policy. Until one is
+// held, or where it names another payer or signer key, every sign answers stopped.
 //
 // Each credential the block reads is a HostDeps field a test fills with its own, so a host run in a test reads no
 // vault file. RunHost sets no process-wide state: the main sets operator's global Env.
@@ -50,6 +52,7 @@ import (
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/searchsigner"
 
 	"github.com/urnetwork/server"
@@ -124,7 +127,8 @@ type HostDeps struct {
 	RedisPersistence func(ctx context.Context) (*searchsigner.SearchSignerRedisPersistence, error)
 	// The block's own vault files by name. nil: the block's vault, refusing any name but the signer's own.
 	SecretFile func(name string) ([]byte, error)
-	// The newest verified compute policy. nil: none, so every sign answers stopped (the package header).
+	// The newest verified compute policy. nil: RunHost's own holder over the signer's Redis; NewHost alone has none, so
+	// every sign answers stopped (the package header).
 	Policy func() *sidecar.ComputePolicy
 	// The Base sources. nil: built from searchsigner-base.yml, none where it does not read.
 	BaseSources []searchsigner.SearchBaseSource
@@ -461,7 +465,11 @@ func RunHost(ctx context.Context, settings *HostSettings, deps *HostDeps, status
 	hostCtx, hostCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer hostCancel()
 	var engine sidecar.Engine = notReadyEngine{}
-	if signerEngine, err := NewHost(hostCtx, settings, deps); err != nil {
+	hostDeps := *deps
+	if err := holdPolicy(hostCtx, &hostDeps); err != nil {
+		glog.Errorf("[searchsigner]no compute policy is held, so nothing is signed: %v\n", err)
+	}
+	if signerEngine, err := NewHost(hostCtx, settings, &hostDeps); err != nil {
 		glog.Errorf("[searchsigner]not ready: %v\n", err)
 	} else {
 		// why readiness waits is the engine's to say, as it changes
@@ -470,4 +478,25 @@ func RunHost(ctx context.Context, settings *HostSettings, deps *HostDeps, status
 	options := blockRunOptions(engine, statusPort, signerPort, deps)
 	options.Settings = settings.Run
 	return sidecarhost.Run(ctx, options)
+}
+
+// Fills deps' policy, where it has none, with a holder over the signer's own Redis that refreshes until ctx ends.
+func holdPolicy(ctx context.Context, deps *HostDeps) error {
+	if deps.Policy != nil {
+		return nil
+	}
+	redisClient := deps.Redis
+	if redisClient == nil {
+		redisClient = sidecarhost.NewRedis(nil)
+	}
+	environment, _ := server.Env()
+	policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
+		Redis: redisClient, Clock: deps.Clock, Log: hostLogger{}, Environment: environment,
+	})
+	if err != nil {
+		return err
+	}
+	go policies.Run(ctx)
+	deps.Policy = policies.Policy
+	return nil
 }
