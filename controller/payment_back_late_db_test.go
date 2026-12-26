@@ -189,6 +189,54 @@ func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 	})
 }
 
+// A renewal whose payment failed first is paid late, beside a gift year: its month waits
+// behind the year. Disputed there and won once the month runs, or is over, it comes back
+// whole: every day the customer paid for, once.
+func TestDisputeWonGivesAMonthPaidLateBesideAGiftYearBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newStripeRefundTestEnv(t)
+
+		for _, entry := range []struct {
+			passed       int
+			subscription string
+		}{
+			{180, "active"},
+			{230, "active"},
+			{230, "canceled"},
+		} {
+			now := server.NowUtc().Truncate(time.Second)
+			name := fmt.Sprintf("latepaidgift%d%s", entry.passed, entry.subscription)
+			giftEnd := now.AddDate(0, 0, 165)
+			fixture := stripeDisputeTestFixture(t, ctx, env, name, stripeBillingReasonSubscriptionCycle,
+				now.AddDate(0, 0, -10), now.AddDate(0, 0, 20), func(networkId server.Id) {
+					runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketGift, now.AddDate(0, 0, -200), giftEnd, 0, 0)
+					server.Tx(ctx, func(tx server.PgTx) {
+						model.RecordStripeInvoicePaymentFailureInTx(ctx, tx, &model.StripeInvoicePaymentFailure{
+							InvoiceId:      "in_" + name,
+							NetworkId:      networkId,
+							CustomerId:     "cus_synthetic",
+							SubscriptionId: "sub_synthetic",
+							AttemptCount:   1,
+						}, stripeDunningNow())
+					})
+				})
+			paidAheadTestTerm(t, ctx, fixture.networkId, fixture.invoiceId, giftEnd, giftEnd.AddDate(0, 0, 30))
+			fixture.deliver(t, "charge.dispute.created", "needs_response")
+			requirePaidUntil(t, ctx, name+" disputed", fixture.networkId, giftEnd)
+
+			fixture.pass(entry.passed, entry.subscription)
+			requirePaidDaysLeft(t, ctx, name+" after the gift year", fixture.networkId, 0)
+			for range 2 {
+				fixture.deliver(t, "charge.dispute.closed", stripeDisputeStatusWon)
+				requirePaidDaysLeft(t, ctx, name+" won", fixture.networkId, 30)
+			}
+			fixture.refund(t)
+			requirePaidDaysLeft(t, ctx, name+" refunded", fixture.networkId, 0)
+		}
+	})
+}
+
 // The App Store's reversal of a refund, in the month or after it, does the same.
 func TestAppleRefundReversedAfterTheMonthAddsItsRest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
