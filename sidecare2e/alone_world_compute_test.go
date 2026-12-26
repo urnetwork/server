@@ -441,6 +441,9 @@ func (self *aloneCompute) control(of func(path string, do func(ctx context.Conte
 		encoded, err := json.Marshal(map[string]any{"asks": asks, "beside": beside, "left": left})
 		return string(encoded), err
 	})
+	of("/model/holds", func(ctx context.Context, value func(name string) string) (string, error) {
+		return strconv.FormatBool(self.model.holds(value("talk"), value("text"))), nil
+	})
 	of("/model/go", func(ctx context.Context, value func(name string) string) (string, error) {
 		return "", self.model.letGo(value("talk"))
 	})
