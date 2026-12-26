@@ -15,6 +15,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,8 @@ type userTerminalSettings struct {
 	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
 	// added.
 	internet bool
+	// the DNS root's key, for programs that hold its DS themselves
+	rootKey *ecdsa.PrivateKey
 }
 
 // One person's computer with nothing but `ur`.
@@ -198,6 +201,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
+	settings.Dnssec.RootKey = terminalSettings.rootKey
 	if terminalSettings.internet {
 		check := os.Getenv(userTerminalProofCheckEnv)
 		if !filepath.IsAbs(check) {

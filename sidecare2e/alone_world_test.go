@@ -45,7 +45,7 @@ func TestAloneWorld(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
 		// with the real check of mail proofs where its program was built
-		world, client, listener := newUserTerminalWorld(t, &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != ""})
+		world, client, listener := newUserTerminalWorld(t, &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t)})
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
@@ -59,7 +59,7 @@ func TestAloneWorld(t *testing.T) {
 		t.Cleanup(func() { controller.SetMessageSender(previous) })
 
 		stopped := make(chan struct{})
-		control := httptest.NewServer(aloneControl(mailbox, sync.OnceFunc(func() { close(stopped) })))
+		control := httptest.NewServer(startAloneInternet(t, ctx, world, caPath, aloneControl(mailbox, sync.OnceFunc(func() { close(stopped) }))))
 		t.Cleanup(control.Close)
 		api, err := url.Parse(client.ApiUrl)
 		if err != nil {
