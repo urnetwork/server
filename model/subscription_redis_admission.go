@@ -579,7 +579,8 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	if err := redisGrantSelectedCurrent(ctx, tx, selectedIds, grantDeadline); err != nil {
 		return nil, nil, err
 	}
-	if err := validateCompanionContractExpirationInTx(ctx, tx, companionId, deadline); err != nil {
+	companionOriginIsSource, err := validateCompanionContractExpirationInTx(ctx, tx, companionId, deadline)
+	if err != nil {
 		return nil, nil, err
 	}
 	// Per-contract rows only. The compatibility triggers omit marked rows from
@@ -606,9 +607,10 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
             FROM creation_clock RETURNING expiration_time`,
 			admission.contractId, sourceNetworkId, sourceId, destinationNetworkId, destinationId, granted, companionId, payerNetworkId, retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(), streamId,
-			// a normalized same-network companion keeps its destination as its
+			// a companion serves the endpoint its origin contract serves, and a
+			// normalized same-network companion keeps its destination as its
 			// usage origin (subscription_network_escrow.go)
-			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionId),
+			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionId, companionOriginIsSource),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 		extenders, completedAt = queueContractExtenderPublication(batch, admission.contractId, sourceId, destinationId, deadline)
 	})

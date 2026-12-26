@@ -519,7 +519,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
-		// an operator's minimum reaches new connections as fast
+		KeyExchangeMinVersion:                DefaultKeyExchangeMinVersion,
+		// an operator's change of it reaches new connections as fast
 		KeyExchangeControlRefreshInterval: 10 * time.Second,
 		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
@@ -607,8 +608,13 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
-	// How often the handler reads the Redis control's `keyExchangeMinVersion`
-	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	// The first app release whose connections are refused without a
+	// post-quantum key exchange (transport_key_exchange.go). The Redis
+	// control's `keyExchangeMinVersion` can move it to a later release or turn
+	// it off at runtime, never before this. Empty refuses none.
+	KeyExchangeMinVersion string
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`.
+	// Non-positive reads it once, at start.
 	KeyExchangeControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	KeyExchangeControlReadTimeout time.Duration

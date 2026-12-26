@@ -128,6 +128,27 @@ func TestEvidenceEncodingRejectsMutableOrUnauthenticatedInputs(t *testing.T) {
 	}
 }
 
+// Every recovery code but the signed one is refused, those outside the allowed
+// range too. Run it with CGO_ENABLED=0 as well, as the services are built.
+func TestEvidenceEncodingRejectsEveryOtherRecoveryCode(t *testing.T) {
+	t.Parallel()
+	envelope, _ := evidenceEncodingEnvelopeTest(t, []byte("{\"value\":1}"))
+	signed, err := hex.DecodeString(strings.TrimPrefix(envelope.Signature, "0x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedCode := signed[len(signed)-1]
+	for code := range 256 {
+		signature := bytes.Clone(signed)
+		signature[len(signature)-1] = byte(code)
+		changed := *envelope
+		changed.Signature = "0x" + hex.EncodeToString(signature)
+		if err := VerifyEvidence(&changed); (err == nil) != (byte(code) == signedCode) {
+			t.Errorf("recovery code %d: %v, the signed one is %d", code, err, signedCode)
+		}
+	}
+}
+
 // Sparse canonical payloads mirror binary carrier data; dense escaping probes
 // the same bounded verifier without making elapsed time an assertion.
 func TestEvidenceEncodingSignAndVerifyKeepAllocationBelowPayload(t *testing.T) {

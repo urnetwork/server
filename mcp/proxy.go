@@ -109,6 +109,7 @@ func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRe
 	if refusal == nil {
 		return nil
 	}
+	model.CountHostedProxyRefusal(model.HostedProxyRefusedFetch, refusal)
 	return newUpgradeRequired(refusal)
 }
 

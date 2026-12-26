@@ -710,6 +710,31 @@ func TestPayinSweepRefundBeforeTheSaleComesOffWhatWaits(t *testing.T) {
 	}
 }
 
+// A pay-in refunded while its slice is for sale leaves a shortfall. If the slice
+// doesn't sell, its units make up for it: sold in the next week, they would be
+// more than the pay-ins that are left.
+func TestPayinSweepUnsoldUnitsMakeUpForARefund(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 60_000, 30, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetBtc, 40_000, 20, payinTestStart.Add(2*time.Hour))
+	h.ex.refuseOrders = true
+	h.run(start)
+	h.store.receipts = h.store.receipts[:1]
+	h.run(start.Add(time.Minute))
+	if state := h.state(model.PayinSweepModeLive); state.ShortfallBase8["btc"] != 40_000 || state.PendingBase8["btc"] != 0 {
+		t.Fatalf("while it is for sale: short %v, pending %v", state.ShortfallBase8, state.PendingBase8)
+	}
+	for i := 2; i < h.settings.MaxRefusals; i += 1 {
+		h.run(start.Add(time.Duration(i) * time.Minute))
+	}
+	if state := h.state(model.PayinSweepModeLive); state.Slices[0].Stage != payinSweepSliceSold || state.PendingBase8["btc"] != 60_000 || len(state.ShortfallBase8) != 0 {
+		t.Fatalf("unsold: slice %+v, short %v, pending %v", state.Slices[0], state.ShortfallBase8, state.PendingBase8)
+	}
+}
+
 // A week's batch is in even slices of about MaxSliceMicro, each due at a point
 // of its share drawn from the random source; together they take what waits.
 func TestPayinSweepWeeklyBatchSlicesSpreadWithJitter(t *testing.T) {
@@ -1924,8 +1949,13 @@ func TestPayinSweepTakenOrderIdFindsTheFirstOrder(t *testing.T) {
 	}
 	h.ex.orderTimes = map[string]time.Time{"order-1": now}
 	h.run(now.Add(h.settings.OrderRecoverAfter + time.Minute))
-	if slice := h.state(model.PayinSweepModeLive).Slices[0]; slice.Stage != payinSweepSlicePlanned || len(slice.Orders) != 0 {
+	state := h.state(model.PayinSweepModeLive)
+	if slice := state.Slices[0]; slice.Stage != payinSweepSlicePlanned || len(slice.Orders) != 0 {
 		t.Fatalf("an order that is not listed: %+v", slice)
+	}
+	// the coin sells nothing more until it is found, so the status names it
+	if unlisted := state.summary().UnlistedOrders; len(unlisted) != 1 || unlisted[0] != state.Slices[0].Id {
+		t.Fatalf("the status names %v", unlisted)
 	}
 	h.ex.hideOrders = false
 	now = now.Add(h.settings.MinSliceGap + time.Minute)
@@ -1933,7 +1963,8 @@ func TestPayinSweepTakenOrderIdFindsTheFirstOrder(t *testing.T) {
 		t.Fatal("a taken client order id did not leave the order unknown")
 	}
 	h.run(now.Add(time.Minute))
-	if slice := h.state(model.PayinSweepModeLive).Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || slice.Refusals != 0 {
+	state = h.state(model.PayinSweepModeLive)
+	if slice := state.Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || slice.Refusals != 0 || len(state.summary().UnlistedOrders) != 0 {
 		t.Fatalf("the first order is not followed: %+v", slice)
 	}
 	order := h.ex.orders["order-1"]
@@ -1960,6 +1991,38 @@ func TestPayinSweepRefusedOrdersWaitForTheNextWeek(t *testing.T) {
 	state := h.state(model.PayinSweepModeLive)
 	if len(h.ex.created) != h.settings.MaxRefusals || state.Slices[0].Stage != payinSweepSliceSold || state.Slices[0].SoldBase8 != 0 || state.PendingBase8["btc"] != 100_000 {
 		t.Fatalf("%d orders, slice %+v, pending %d", len(h.ex.created), state.Slices[0], state.PendingBase8["btc"])
+	}
+}
+
+// A maker order whose answer was lost and that was listed too late still holds
+// its units, so the slice's next tries are refused for want of funds. Before the
+// slice gives up, the first order is looked for once more: given up, its units
+// would wait for another sale although it sells them.
+func TestPayinSweepLooksForAnEarlierOrderBeforeGivingUp(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, now := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.ex.orderUnknown, h.ex.hideOrders = true, true
+	if _, err := h.runErr(now); err == nil || len(h.ex.orders) != 1 {
+		t.Fatalf("the lost answer: %v, %d orders", err, len(h.ex.orders))
+	}
+	h.run(now.Add(h.settings.OrderRecoverAfter + time.Minute))
+	h.ex.hideOrders, h.ex.refuseOrders = false, true
+	now = now.Add(h.settings.MinSliceGap + time.Minute)
+	for i := 0; i < h.settings.MaxRefusals; i += 1 {
+		h.run(now.Add(time.Duration(i) * time.Minute))
+	}
+	state := h.state(model.PayinSweepModeLive)
+	if slice := state.Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || state.PendingBase8["btc"] != 0 {
+		t.Fatalf("the first order is not followed: %+v, pending %v", slice, state.PendingBase8)
+	}
+	order := h.ex.orders["order-1"]
+	order.Status, order.FilledSize, order.FilledValue = "FILLED", "0.001", "50"
+	h.run(now.Add(time.Hour))
+	if state = h.state(model.PayinSweepModeLive); len(h.ex.orders) != 1 || state.Slices[0].Stage != payinSweepSliceSold || state.Slices[0].SoldBase8 != 100_000 || state.PendingBase8["btc"] != 0 {
+		t.Fatalf("%d orders, slice %+v, pending %v", len(h.ex.orders), state.Slices[0], state.PendingBase8)
 	}
 }
 

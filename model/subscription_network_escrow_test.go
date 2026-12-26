@@ -2,7 +2,8 @@
 // source but serves its destination. Every contract insert, the PostgreSQL
 // escrow, the Redis escrow and the zero escrow fallback, keeps that explicit
 // usage origin for a plain contract between two clients of one network, and
-// ignores it for a companion or a cross-network contract.
+// ignores it for a companion or a cross-network contract. A companion takes
+// the usage origin of the contract it answers.
 package model
 
 import (
@@ -15,22 +16,27 @@ import (
 )
 
 func TestContractUsageOriginInsertArgOnlyForSameNetworkPlainContracts(t *testing.T) {
+	yes, no := true, false
 	networkId, otherNetworkId := server.NewId(), server.NewId()
 	companionId := server.NewId()
 	for _, test := range []struct {
-		name                 string
-		ctx                  context.Context
-		destinationNetworkId server.Id
-		companionContractId  *server.Id
-		want                 *bool
+		name                    string
+		ctx                     context.Context
+		destinationNetworkId    server.Id
+		companionContractId     *server.Id
+		companionOriginIsSource *bool
+		want                    *bool
 	}{
 		{name: "no explicit origin", ctx: context.Background(), destinationNetworkId: networkId},
-		{name: "same network, destination origin", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: networkId, want: new(bool)},
-		{name: "same network, source origin", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, want: func() *bool { v := true; return &v }()},
+		{name: "same network, destination origin", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: networkId, want: &no},
+		{name: "same network, source origin", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, want: &yes},
 		{name: "cross network", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: otherNetworkId},
-		{name: "companion", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, companionContractId: &companionId},
+		{name: "companion of a contract whose origin is not known", ctx: WithContractUsageOrigin(context.Background(), true), destinationNetworkId: networkId, companionContractId: &companionId},
+		{name: "companion of a plain contract", ctx: context.Background(), destinationNetworkId: otherNetworkId, companionContractId: &companionId, companionOriginIsSource: &yes, want: &no},
+		{name: "reply carrier", ctx: context.Background(), destinationNetworkId: otherNetworkId, companionContractId: &companionId, companionOriginIsSource: &no, want: &yes},
+		{name: "reply carrier in one network ignores the explicit origin", ctx: WithContractUsageOrigin(context.Background(), false), destinationNetworkId: networkId, companionContractId: &companionId, companionOriginIsSource: &no, want: &yes},
 	} {
-		got := contractUsageOriginInsertArg(test.ctx, networkId, test.destinationNetworkId, test.companionContractId)
+		got := contractUsageOriginInsertArg(test.ctx, networkId, test.destinationNetworkId, test.companionContractId, test.companionOriginIsSource)
 		if (got == nil) != (test.want == nil) || got != nil && *got != *test.want {
 			t.Errorf("%s: usage origin %v, want %v", test.name, got, test.want)
 		}

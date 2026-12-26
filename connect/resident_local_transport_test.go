@@ -1348,9 +1348,10 @@ func TestLocalTransportKillSwitchRateZeroKeepsLiveLinks(t *testing.T) {
 	})
 }
 
-// The connect service ships the ceiling on and the switch dark; every other
-// exchange keeps the ceiling off.
-func TestLocalTransportShipsDark(t *testing.T) {
+// The connect service delivers transports in process on every block with no
+// control: the ceiling and the default are both on, and the control's off is
+// the way back. Every other exchange keeps the ceiling off.
+func TestLocalTransportShipsOn(t *testing.T) {
 	defaults := DefaultExchangeSettings()
 	if defaults.EnableLocalTransport {
 		t.Error("the default exchange settings allow local transport")
@@ -1359,16 +1360,16 @@ func TestLocalTransportShipsDark(t *testing.T) {
 	if !runSettings.EnableLocalTransport {
 		t.Error("the connect service does not allow local transport")
 	}
-	if runSettings.LocalTransportDefault != model.ConnectLocalTransportOff {
-		t.Errorf("the connect service's default = %q, want off", runSettings.LocalTransportDefault)
+	if runSettings.LocalTransportDefault != model.ConnectLocalTransportAll {
+		t.Errorf("the connect service's default = %q, want all", runSettings.LocalTransportDefault)
 	}
 	control := model.NarrowConnectMoveControl(nil, model.ConnectMoveControlCeiling{
 		EnableLocalTransport:  runSettings.EnableLocalTransport,
 		LocalTransportDefault: runSettings.LocalTransportDefault,
 	})
 	for _, block := range []string{"beta", "g1", "g2", "g3", "g4"} {
-		if control.LocalTransportAllows(block) {
-			t.Errorf("block %s attaches with no control", block)
+		if !control.LocalTransportAllows(block) {
+			t.Errorf("block %s does not attach with no control", block)
 		}
 	}
 	if runSettings.LocalTransportDisableDetachRate != 500 || runSettings.LocalTransportControlRefreshInterval != 10*time.Second {

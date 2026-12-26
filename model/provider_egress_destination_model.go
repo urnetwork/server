@@ -1018,6 +1018,11 @@ type ProviderEgressSiteSettings struct {
 	// retry schedule; they are loaded at once, and the first in order that
 	// loaded cleanly is promoted.
 	SiteCandidateChecksPerPromotion int `yaml:"site_candidate_checks_per_promotion"`
+	// CountrySitesMayGraduate lets a country site that passed its probation
+	// start to count. While false, sites are recorded and judged as ever, and
+	// one that would graduate stays on probation, held; it graduates at the
+	// first refresh after this is true. A site already scored is not changed.
+	CountrySitesMayGraduate bool `yaml:"country_sites_may_graduate"`
 }
 
 // The rules of connect/GEOMAP.md §11.4.
