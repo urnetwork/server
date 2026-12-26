@@ -55,8 +55,9 @@ type userAuthHold struct {
 	sso bool
 	// network_user.user_auth is the address
 	legacy bool
-	// network_user.user_auth is the address of a sign-in the account removed:
-	// it holds nothing (settleAccountUserAuthHoldInTx)
+	// network_user.user_auth is the address of a sign-in the account removed,
+	// or of a user without a network: it holds nothing
+	// (settleAccountUserAuthHoldInTx)
 	removed bool
 	// network_user.auth_type
 	createAuthType string

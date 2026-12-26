@@ -185,7 +185,9 @@ func TestNetworkCreateExpectedRefusalsUseClientStatuses(t *testing.T) {
 			if test.seedUser || test.seedNetwork {
 				server.Tx(ctx, func(tx server.PgTx) {
 					if test.seedUser {
-						server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_user (user_id, user_name, auth_type, user_auth) VALUES ($1, 'synthetic', $2, $3)`, server.NewId(), model.AuthTypePassword, userAuth))
+						userId := server.NewId()
+						server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_user (user_id, user_name, auth_type, user_auth) VALUES ($1, 'synthetic', $2, $3)`, userId, model.AuthTypePassword, userAuth))
+						server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, 'existing-status-network', $2)`, server.NewId(), userId))
 					}
 					if test.seedNetwork {
 						server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`, server.NewId(), test.args.NetworkName, server.NewId()))

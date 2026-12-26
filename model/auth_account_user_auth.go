@@ -15,6 +15,10 @@ package model
 // Any other account removed the sign-in, and the column holds nothing for it
 // (userAuthHold.removed). A removal moves or clears the column
 // (releaseAccountUserAuthInTx).
+//
+// A user without a network has no account to sign in to: its column holds
+// nothing either, and is cleared when an account claims the address
+// (releaseUserAuthHoldInTx) or makes it its own.
 
 import (
 	"context"
@@ -25,6 +29,7 @@ import (
 // Whether network_user.user_auth of the row network_user names a sign-in of
 // the account.
 const accountUserAuthSignsInSql = `
+	EXISTS (SELECT 1 FROM network WHERE network.admin_user_id = network_user.user_id) AND
 	(
 		EXISTS (
 			SELECT 1 FROM network_user_auth_password
@@ -114,7 +119,7 @@ func accountUserAuthUnstoredInTx(ctx context.Context, tx server.PgTx, userId ser
 
 // Settles what the column alone holds, in the caller's transaction that locked
 // the account's rows: an address no row has any more is one the account
-// removed.
+// removed, and a user without a network has no account.
 func settleAccountUserAuthHoldInTx(ctx context.Context, tx server.PgTx, hold *userAuthHold) {
 	if !hold.legacy || hold.passwordRow || hold.sso {
 		return
@@ -136,7 +141,7 @@ func settleAccountUserAuthHoldInTx(ctx context.Context, tx server.PgTx, hold *us
 // the account's own address becomes another it proved, an email first, or
 // none, and its copies of the removed sign-in's password and token end with it.
 // An address another account's column still names is passed over: the column
-// is unique.
+// is unique. A user without a network gives it up.
 func releaseAccountUserAuthInTx(ctx context.Context, tx server.PgTx, userId server.Id, removedUserAuth string) {
 	// the column can keep a phone in an older form than its row
 	var accountUserAuth *string
@@ -151,6 +156,26 @@ func releaseAccountUserAuthInTx(ctx context.Context, tx server.PgTx, userId serv
 	if normalUserAuth, _ := NormalUserAuth(*accountUserAuth); normalUserAuth != removedUserAuth && *accountUserAuth != removedUserAuth {
 		return
 	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_user
+			SET
+				user_auth = NULL,
+				password_hash = NULL,
+				password_salt = NULL,
+				auth_jwt = NULL
+			WHERE
+				user_id <> $1 AND
+				user_auth IN (
+					SELECT user_auth FROM network_user_auth_password WHERE user_id = $1 AND verified
+					UNION ALL
+					SELECT user_auth FROM network_user_auth_sso WHERE user_id = $1
+				) AND
+				NOT EXISTS (SELECT 1 FROM network WHERE network.admin_user_id = network_user.user_id)
+		`,
+		userId,
+	))
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
