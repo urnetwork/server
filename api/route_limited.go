@@ -180,15 +180,16 @@ var limitedSignInRoutes = map[string]bool{
 // a device of the network, or writes its signed record. A sidecar calls them with
 // its own credential, which is never a limited sign-in.
 var limitedSignInRefusedRoutes = map[string]bool{
-	"POST /acl/accept-invite":          true,
-	"POST /acl/invite":                 true,
-	"POST /network/config/adopt":       true,
-	"POST /network/config/delta":       true,
-	"POST /network/config/projection":  true,
-	"POST /network/config/reseed":      true,
-	"POST /network/member-invite-join": true,
-	"POST /sidecar/bind":               true,
-	"POST /sidecar/cloud-invite":       true,
+	"DELETE /network/bridge/share/([^/]+)": true,
+	"POST /acl/accept-invite":              true,
+	"POST /acl/invite":                     true,
+	"POST /network/config/adopt":           true,
+	"POST /network/config/delta":           true,
+	"POST /network/config/projection":      true,
+	"POST /network/config/reseed":          true,
+	"POST /network/member-invite-join":     true,
+	"POST /sidecar/bind":                   true,
+	"POST /sidecar/cloud-invite":           true,
 }
 
 // Whether a limited sign-in is refused on the route.

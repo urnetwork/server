@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -65,11 +66,14 @@ type NetworkBridgeShareSettings struct {
 	// The largest sealed table either side stores: §17.9's targets and aliases,
 	// each padded to a multiple of 256 B, with room for a share of many hosts.
 	TableMaxByteCount int
+	// How long DELETE waits for a network's verified state to load.
+	StateLoadWait time.Duration
 }
 
 func DefaultNetworkBridgeShareSettings() *NetworkBridgeShareSettings {
 	return &NetworkBridgeShareSettings{
 		TableMaxByteCount: 256 * 1024,
+		StateLoadWait:     2 * time.Second,
 	}
 }
 
@@ -474,7 +478,7 @@ type PutNetworkBridgeShareArgs struct {
 // caller's network's to read answers as one that does not exist.
 func networkBridgeShareHttpError(err error) error {
 	switch {
-	case errors.Is(err, ErrNetworkBridgeShareUnavailable):
+	case errors.Is(err, ErrNetworkBridgeShareUnavailable), errors.Is(err, ErrNetworkBridgeShareStateUnavailable):
 		return fmt.Errorf("%d %s", http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareNotFound):
 		return fmt.Errorf("%d %s", http.StatusNotFound, err.Error())
@@ -482,7 +486,7 @@ func networkBridgeShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareInvalid), errors.Is(err, ErrNetworkBridgeShareTargetsFixed):
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused):
+	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused), errors.Is(err, ErrNetworkBridgeShareNotAdmin):
 		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
 	default:
 		return err

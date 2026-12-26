@@ -538,6 +538,7 @@ func installT3WorldApi(ctx context.Context, host *sidecar.ServiceHost, first sid
 	pops := []func(){}
 	pops = append(pops, model.SetApprovalGateStates(model.ApprovalGateStatesOf(cache)))
 	pops = append(pops, model.SetDnsScopeLabelSource(model.DnsScopeLabelSourceOf(cache)))
+	pops = append(pops, model.SetNetworkBridgeShareStates(cache))
 	pops = append(pops, model.SetSmtpApiGate(model.SmtpApiGateOf(cache)))
 	pops = append(pops, controller.SetSmtpReportKeySource(newT3WorldReportKeySource(cache, api, host.Clock)))
 	oauth.SetEdgeLoginSource(oauth.NewProjectionEdgeLoginSource(cache))
