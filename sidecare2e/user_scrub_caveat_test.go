@@ -296,8 +296,8 @@ func TestE2eUserScrub7(t *testing.T) {
 			t.Errorf("the string only the laptop's model read:\n%s", shown)
 		}
 
-		// and a string whose calls no one noted as they were made: each is found in the record by its own context, though
-		// the record keeps the token those requests also held as its marker
+		// and a string whose calls no one noted as they were made: each is found in the record by its own context, which
+		// was sealed as it was sent, the token Dana had not answered for among it
 		encoded, err = desk.desktop.Redactions().Preview([]byte(scrubSoldPhrase))
 		if err != nil {
 			t.Fatal(err)
@@ -307,7 +307,6 @@ func TestE2eUserScrub7(t *testing.T) {
 			t.Fatalf("the app's preview of the seller's string: %v\n%s", err, encoded)
 		}
 		call, calls := want[0], []scrubDestination{}
-		call.possible = true
 		for _, body := range bodies {
 			if bytes.Contains(body, []byte(scrubSoldPhrase)) {
 				calls = append(calls, call)
