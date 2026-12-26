@@ -403,6 +403,8 @@ type payinSweepSettings struct {
 	RepriceInterval time.Duration
 	// how long a maker order rests before an IOC takes the rest
 	MakerTimeout time.Duration
+	// how long after a cancel an order that still rests is canceled again
+	CancelRetryInterval time.Duration
 	// an IOC's limit is the bid less this fraction
 	TakerTolerance float64
 	// nothing is offered while the bid is further than this fraction below the
@@ -444,14 +446,15 @@ func defaultPayinSweepSettings() *payinSweepSettings {
 		// a slice may start anywhere in the first half of its share
 		SliceJitterFraction: 0.5,
 		// half the even interval of 14 slices a week
-		MinSliceGap:     6 * time.Hour,
-		RepriceInterval: 30 * time.Second,
-		MaxRateGap:      0.03,
-		MakerTimeout:    15 * time.Minute,
-		TakerTolerance:  0.003,
-		MaxIocAttempts:  3,
-		MaxRefusals:     5,
-		MinSendMicro:    25 * 1_000_000,
+		MinSliceGap:         6 * time.Hour,
+		RepriceInterval:     30 * time.Second,
+		MaxRateGap:          0.03,
+		MakerTimeout:        15 * time.Minute,
+		CancelRetryInterval: 5 * time.Minute,
+		TakerTolerance:      0.003,
+		MaxIocAttempts:      3,
+		MaxRefusals:         5,
+		MinSendMicro:        25 * 1_000_000,
 		// several times what a send on this network costs
 		SendFeeReserveMicro: 1_000_000,
 		SendRefusedAfter:    time.Hour,

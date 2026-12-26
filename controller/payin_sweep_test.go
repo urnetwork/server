@@ -783,6 +783,35 @@ func TestPayinSweepLiveMakerThenIoc(t *testing.T) {
 	}
 }
 
+// A cancel that the exchange accepted and did not carry out is asked for again,
+// after a pause and until the order is over. Asked once, the order would rest
+// on, and its coin would sell nothing more.
+func TestPayinSweepRepeatsACancelThatDidNotHappen(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 100_000, 50, payinTestStart.Add(time.Hour))
+	h.run(start)
+	asked := start.Add(h.settings.MakerTimeout)
+	for _, c := range []struct {
+		after   time.Duration
+		cancels int
+	}{
+		{0, 1}, {time.Minute, 1}, {h.settings.CancelRetryInterval, 2}, {h.settings.CancelRetryInterval + time.Minute, 2}, {2 * h.settings.CancelRetryInterval, 3},
+	} {
+		h.run(asked.Add(c.after))
+		if len(h.ex.cancels) != c.cancels || len(h.ex.created) != 1 {
+			t.Fatalf("%s after the timeout: cancels %v, %d orders", c.after, h.ex.cancels, len(h.ex.created))
+		}
+	}
+	h.ex.orders["order-1"].Status = "CANCELLED"
+	h.run(asked.Add(3 * h.settings.CancelRetryInterval))
+	if len(h.ex.cancels) != 3 || len(h.ex.created) != 2 || h.ex.created[1].kind != "ioc" {
+		t.Fatalf("after the cancel: cancels %v, %+v", h.ex.cancels, h.ex.created[1:])
+	}
+}
+
 // The sale follows the market, not a broken book. While the bid is far below
 // the rate several sources agree on, or there is no such rate, no order goes
 // out, neither the maker nor the IOC after it, and the ledger says so once. A

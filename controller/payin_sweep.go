@@ -280,6 +280,7 @@ type payinSweepOrderRecord struct {
 	FilledValue   string    `json:"filled_value,omitempty"`
 	Fees          string    `json:"fees,omitempty"`
 	Cancelling    bool      `json:"cancelling,omitempty"`
+	CancelAskedAt time.Time `json:"cancel_asked_at,omitzero"`
 	Settled       bool      `json:"settled,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	RepricedAt    time.Time `json:"repriced_at,omitzero"`
@@ -1393,9 +1394,20 @@ func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSl
 	return nil
 }
 
+// cancelOrder asks the exchange to cancel an order, and notes when it did.
+func (self *payinSweepJob) cancelOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, kind string, now time.Time) error {
+	if err := self.ex.CancelOrder(ctx, record.OrderId); err != nil {
+		return err
+	}
+	record.Cancelling, record.CancelAskedAt = true, now
+	self.event(ctx, now, kind, map[string]any{"slice": slice.Id, "order_id": record.OrderId, "filled": record.FilledSize})
+	return nil
+}
+
 // manage follows a slice's latest order: reprices a resting maker order the
 // ask has passed, cancels it after the maker timeout, and settles a finished
-// one before the next order.
+// one before the next order. An accepted cancel is only a promise: an order
+// that still rests CancelRetryInterval later is canceled again.
 func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	if len(slice.Orders) == 0 {
 		slice.Stage = payinSweepSlicePlanned
@@ -1423,16 +1435,17 @@ func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, n
 		}
 		return self.nextOrder(ctx, slice, now)
 	}
-	if record.Kind != "maker" || record.Cancelling {
+	if record.Kind != "maker" {
 		return nil
 	}
-	if slice.Review || self.state.Paused || now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
-		if err := self.ex.CancelOrder(ctx, record.OrderId); err != nil {
-			return err
+	if record.Cancelling {
+		if now.Sub(record.CancelAskedAt) < self.settings.CancelRetryInterval {
+			return nil
 		}
-		record.Cancelling = true
-		self.event(ctx, now, "order_timeout", map[string]any{"slice": slice.Id, "order_id": record.OrderId, "filled": record.FilledSize})
-		return nil
+		return self.cancelOrder(ctx, slice, record, "order_cancel_repeated", now)
+	}
+	if slice.Review || self.state.Paused || now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
+		return self.cancelOrder(ctx, slice, record, "order_timeout", now)
 	}
 	if now.Sub(record.RepricedAt) < self.settings.RepriceInterval {
 		return nil
