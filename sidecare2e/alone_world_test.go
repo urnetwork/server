@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // The folder in which the server says where it is, absolute.
@@ -59,8 +60,13 @@ func TestAloneWorld(t *testing.T) {
 			sidecarYamlLines: []string{"  availability: {enabled: true}", "  wake: {enabled: true}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		beta := newAloneBeta(t)
-		if internet != nil {
-			settings.world = func(settings *WorldSettings) {
+		settings.world = func(settings *WorldSettings) {
+			if settings.T3.Exchange == nil {
+				settings.T3.Exchange = sidecart3.DefaultExchangeSettings()
+			}
+			// connect admits our one browser page, by the origin that a release's connect.yml names
+			settings.T3.Exchange.Handler.SessionAdmissionOrigin.BrowserOrigins = []string{"https://sidecar.ur.io"}
+			if internet != nil {
 				aloneComputeSettings(settings)
 				settings.Blocks = withoutDnsBlocks(settings.Blocks)
 			}
