@@ -50,6 +50,7 @@ func TestE2eUserDay2(t *testing.T) {
 		settings.Name = "acme-week"
 		settings.OwnerDeviceCount = 2
 		settings.OwnerDeviceSettings = world.configureStripeBuyer
+		settings.MemberDeviceSettings = turnOnUserTeamDirectory
 		settings.Tags = []string{"ci"}
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, settings)
