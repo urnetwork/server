@@ -352,7 +352,7 @@ func init() {
 // authorization request carries the body in the browser's URL, ur prints the URL
 // and the consent page shows the body, and a secret never rides there. What
 // rides there is the commitment, a hash under a salt ur keeps until the person
-// agreed (sidecar.AdminCommandSecret; owner decision 1451). The body is read as
+// agreed (sidecar.AdminCommandSecret). The body is read as
 // the route reads it, so no spelling of the member the route would take as the
 // secret passes.
 func checkNetworkIdpAdminCommandBody(body []byte) error {
