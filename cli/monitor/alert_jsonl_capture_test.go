@@ -126,6 +126,26 @@ type jsonlQualificationCapture struct {
 	exitCode      int
 }
 
+// The number of the one line of the server package's env.go that is statement.
+// It is read from the source, so that a change above it moves it here too.
+func serverEnvLogLine(t *testing.T, statement string) string {
+	t.Helper()
+	source, err := os.ReadFile(filepath.Join("..", "..", "env.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineNumbers := []string{}
+	for i, line := range strings.Split(string(source), "\n") {
+		if strings.TrimSpace(line) == statement {
+			lineNumbers = append(lineNumbers, strconv.Itoa(i+1))
+		}
+	}
+	if len(lineNumbers) != 1 {
+		t.Fatalf("env.go has %d lines %q, not one", len(lineNumbers), statement)
+	}
+	return lineNumbers[0]
+}
+
 func runJsonlQualificationCapture(t *testing.T, mode string) jsonlQualificationCapture {
 	t.Helper()
 	directory := t.TempDir()
@@ -196,12 +216,13 @@ func runJsonlQualificationCapture(t *testing.T, mode string) jsonlQualificationC
 	result.startupStderr, result.commandStderr, _ = bytes.Cut(result.stderr, boundary)
 	// Match every initializer byte to its bound source site and child profile.
 	// Timestamp metadata varies; message bodies, source sites, PID and paths do not.
-	// env.go:1210 is the [env]try line inside its V(2) guard (1205 before db35b9734).
 	header := `I[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +` + strconv.Itoa(command.Process.Pid) + ` env\.go:`
+	tryLine := serverEnvLogLine(t, `glog.Infof("[env]try %s, %s\n", root, path)`)
+	loadedLine := serverEnvLogLine(t, `glog.Infof("[env]settings loaded\n")`)
 	startupPattern := `\A` + regexp.QuoteMeta("[env]glog not configured from command line. Using default configuration.\n") +
-		header + `1210\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "config")+", [settings.yml]\n") +
-		header + `1210\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "site")+", [settings.yml]\n") +
-		header + `81\] ` + regexp.QuoteMeta("[env]settings loaded\n") + `\z`
+		header + tryLine + `\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "config")+", [settings.yml]\n") +
+		header + tryLine + `\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "site")+", [settings.yml]\n") +
+		header + loadedLine + `\] ` + regexp.QuoteMeta("[env]settings loaded\n") + `\z`
 	if !regexp.MustCompile(startupPattern).Match(result.startupStderr) {
 		t.Fatalf("initializer source grammar or private child profile mismatch: bytes=%d", len(result.startupStderr))
 	}
