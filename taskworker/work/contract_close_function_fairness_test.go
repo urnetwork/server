@@ -443,7 +443,6 @@ func TestCloseScheduledBacklogKeepsFinancialAndRecurringProgress(t *testing.T) {
 				t.Fatal("financial drain did not reach durable completion", current, ctx.Err())
 			}
 		}
-		stopDue()
 		worker.Drain()
 		<-done
 		if runErr != nil || worker.InflightCount() != 0 || worker.DrainCanceledCount() != 0 {
