@@ -118,9 +118,10 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	installComputeEnclaveMeterRun(ctx, lifetime, runtime.linked)
 	installComputeProviderPricesRun(ctx, lifetime, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
-	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
-	// (BAL-M12-11, BAL-M12-12)
+	// compute_auto_renew's Stripe and payer check, compute_refund_send's refunds, and the billing notices
+	// compute_auto_renew and compute_suspend owe (BAL-M12-11, BAL-M12-12)
 	controller.InstallComputeAutoRenew()
+	controller.InstallComputeRefunds()
 	controller.InstallComputeNotices()
 	controller.InstallComputeEnclaveWallet()
 	lifetime.Go(func() {
