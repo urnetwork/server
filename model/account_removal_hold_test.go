@@ -161,6 +161,11 @@ func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
 		network := newTestConvertNetwork(t, ctx, "held-denial")
 		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
 		id := network.networkId
+		freeUser, _, freeMember := testLeaveJoin(t, ctx, id, "held-free", NetworkMemberRoleMember)
+		heldUser, _, heldMember := testLeaveJoin(t, ctx, id, "held-held", NetworkMemberRoleMember)
+		newKeysUser, _, newKeysMember := testLeaveJoin(t, ctx, id, "held-new-keys", NetworkMemberRoleMember)
+		loggedUser, _, loggedMember := testLeaveJoin(t, ctx, id, "held-logged", NetworkMemberRoleMember)
+		// after they all joined, however long that took: the hold keeps what is of members of its time
 		placed := server.NowUtc().Add(time.Second).Truncate(time.Millisecond)
 		addKey := func(userId server.Id, createTime time.Time) server.Id {
 			keyId := server.NewId()
@@ -191,13 +196,9 @@ func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
 			return denied
 		}
 
-		freeUser, _, freeMember := testLeaveJoin(t, ctx, id, "held-free", NetworkMemberRoleMember)
 		addKey(freeUser, placed.Add(-time.Hour))
-		heldUser, _, heldMember := testLeaveJoin(t, ctx, id, "held-held", NetworkMemberRoleMember)
 		heldKey := addKey(heldUser, placed.Add(-time.Hour))
-		newKeysUser, _, newKeysMember := testLeaveJoin(t, ctx, id, "held-new-keys", NetworkMemberRoleMember)
 		addKey(newKeysUser, placed.Add(time.Minute))
-		loggedUser, _, loggedMember := testLeaveJoin(t, ctx, id, "held-logged", NetworkMemberRoleMember)
 		loggedKey := addKey(loggedUser, placed.Add(-time.Hour))
 		none := statementsOf(freeUser, freeMember)
 		answerNone := deny(freeMember)
