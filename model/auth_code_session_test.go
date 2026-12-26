@@ -170,8 +170,14 @@ func TestAuthCodeSessionCopyBetweenTheReadsGetsTheSession(t *testing.T) {
 		server.Raise(holdTx.Commit(ctx))
 
 		second := <-copied
-		if second.err != nil || second.result == nil || second.result.Error != nil || second.result.ByJwt != first.ByJwt {
-			t.Fatalf("the copy was answered %+v %v, not with the first one's session", second.result, second.err)
+		if second.err != nil || second.result == nil {
+			t.Fatal("the copy was not answered", second.result, second.err)
+		}
+		if second.result.Error != nil {
+			t.Fatalf("the copy was refused: %s", second.result.Error.Message)
+		}
+		if second.result.ByJwt != first.ByJwt {
+			t.Fatal("the copy was answered with a session of its own")
 		}
 	})
 }
