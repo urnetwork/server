@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"sync"
 	"testing"
@@ -1231,6 +1232,37 @@ func configureH3FullTunPacketTrackClient(
 	settings.SendBufferSettings = &sendBufferSettings
 }
 
+// Ends the loss on the device's line once the transfer is measured, and keeps
+// its rate, delay and queue. The line draws its loss per packet from a fixed
+// seed, so a burst on a quiet line lasts until enough packets have passed,
+// however long that takes. The teardown's few packets run into one, and the
+// last request's answer could be lost with each of its repeats until the
+// request's time was over.
+func stopH3LowBarDeviceLineLoss(fixture *perfvarCorrectnessFixture) error {
+	node := fixture.path.deviceCarrierNode
+	updates, err := fixture.path.environment.network.updateProfilesWhere(
+		fixture.ctx,
+		"lowbar-teardown",
+		time.Now(),
+		func(key tunLinkKey, profile linkProfile) (linkProfile, bool) {
+			if key.source != node && key.destination != node {
+				return profile, false
+			}
+			profile.LossModel = lossModelNone
+			profile.LossProbability = 0
+			profile.BurstLoss = nil
+			return profile, true
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if len(updates) != 2 {
+		return fmt.Errorf("device line updates=%d want=2", len(updates))
+	}
+	return nil
+}
+
 func testH3LowBarFullTcpPacketTrackMtu(
 	t *testing.T,
 	applicationMtu int,
@@ -1746,6 +1778,9 @@ func testH3LowBarFullTcpPacketTrackMtu(
 			tcp.ResetsSent,
 			tcp.ResetsReceived,
 		)
+		if err := stopH3LowBarDeviceLineLoss(fixture); err != nil {
+			t.Errorf("stop the device line's loss before teardown: %v", err)
+		}
 		fixture.close()
 		if measureErr != nil {
 			t.Fatalf("measure %d-byte packet track: %v", applicationMtu, measureErr)
