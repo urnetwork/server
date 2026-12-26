@@ -10,15 +10,12 @@ import (
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
-	"github.com/urnetwork/operator-core/coretest"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/core"
-	"github.com/urnetwork/server/sidecarhost"
 )
 
 // The levels each gauge was last set to, by provider.
@@ -51,25 +48,11 @@ func (self *testReconcileGauge) Set(value float64, labelValues ...string) {
 // we charged nine at cost, so one review opens, however often the job runs, and the gauge the monitor pages on says the
 // gap. Cathedral, which shows no bill, is charged for and opens none, and its gauge says nothing.
 func TestTheTaskworkerComparesTheProvidersBills(t *testing.T) {
-	if !server.SidecarMgC1Linked() || !server.SidecarMgC2Linked() {
-		t.Fatal("this binary links no compute tables: build it under sidecar_pending")
-	}
-	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		env, err := core.NewEnv(&sidecar.ServiceHost{Redis: sidecarhost.NewRedis(nil)}, &core.Grants{Db: true})
-		if err != nil {
-			tb.Fatal(err)
-		}
-		coretest.SetGlobalEnv(tb, env)
+	runTestComputeTables(t, func(tb testing.TB, ctx context.Context, env operator.Env, start func(name string) *work.Job) {
 		db, err := env.Db()
 		if err != nil {
 			tb.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(tb.Context(), 60*time.Second)
-		var lifetime sync.WaitGroup
-		defer func() {
-			cancel()
-			lifetime.Wait()
-		}()
 		const usd int64 = 1_000_000_000
 		settings := work.DefaultComputeJobSettings()
 		chutes, cathedral := int16(computeservice.ComputeProviderCodeChutes), int16(computeservice.ComputeProviderCodeCathedral)
@@ -106,11 +89,7 @@ func TestTheTaskworkerComparesTheProvidersBills(t *testing.T) {
 			}
 		}
 
-		startComputeJobsFromProcess(ctx, &lifetime)
-		job := work.RegisteredJob(work.ComputeJobReconcile)
-		if job == nil {
-			tb.Fatal("compute_reconcile has no logic")
-		}
+		job := start(work.ComputeJobReconcile)
 		for range 2 {
 			if _, err := job.Run(ctx, nil); err != nil {
 				tb.Fatal(err)

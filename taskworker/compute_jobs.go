@@ -110,7 +110,7 @@ var registerComputeJobsOnce sync.Once
 // Installs what the jobs run on until ctx ends, binds their names, and starts their schedules.
 func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) {
 	runtime := newComputeJobRuntime(nil)
-	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}}
+	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}, ProviderTables: runtime.linked(work.ComputeJobGroupProviders)}
 	installComputeDirectTopUpRun(deps)
 	installComputeChainStopWatchRun(deps, runtime.linked)
 	// compute_storage's hourly sample of the hosted store (DESIGN-SECOND-PASS.md §48.11), where this binary links its
