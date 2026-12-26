@@ -1282,7 +1282,9 @@ func GetProxyClientsSince(
 // either. The read uses the (proxy_host, block, client_ipv4) unique index and
 // the profiles' (proxy_host, block) index. maxChangeId is the (host, block)'s
 // newest change from before the clients were read, 0 without one:
-// GetProxyClientsSince from there has every change the read may have missed.
+// GetProxyClientsSince from there has the changes the read may have missed. As
+// in a host's reads of its own changes, one is left out: a change with a smaller
+// id whose transaction was still open. The next read of all clients has it.
 func GetActiveProxyTunnelClients(
 	ctx context.Context,
 	proxyHost string,
