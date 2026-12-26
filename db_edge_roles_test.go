@@ -154,6 +154,8 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"NewAbuseSmtpSink":         {"NewAbuseSmtpSink", "abuseSmtpSink.RequestSmtpSuspension"},
 		// the X-UR-Ref keys, from the block's vault: no SQL
 		"LoadSmtpXUrRefKeyFile": {"LoadSmtpXUrRefKeyFile"},
+		// where a network's storage is, from the block's quota over api's internal gate: no SQL
+		"AclGateCommunityTierOfQuota": {"AclGateCommunityTierOfQuota"},
 	},
 	runs: map[string]string{
 		"GetActiveSmtpHalts":              "ActiveHalts",
