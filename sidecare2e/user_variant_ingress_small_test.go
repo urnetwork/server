@@ -14,14 +14,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/urnetwork/sidecar"
 )
@@ -223,6 +228,83 @@ func TestUserVariantIngressTakesOneDeviceOffline(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A platform's socket that ended leaves nothing at the front: the next device that dials from its port is not taken for
+// the one before, so an offline phone's call from there is refused. One that is still open ends with its device's network.
+func TestUserVariantIngressForgetsAPlatformSocketThatEnded(t *testing.T) {
+	ingress, echo, clients, api := newTestUserVariantIngress(t, DefaultUserVariantIngressSettings())
+	exchange := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		socket, err := (&websocket.Upgrader{}).Upgrade(writer, request, nil)
+		if err != nil {
+			return // the upgrader has answered
+		}
+		defer socket.Close()
+		// open until the device's end is gone
+		_, _, _ = socket.ReadMessage()
+	}))
+	t.Cleanup(exchange.Close)
+	if err := ingress.serve(echo, "ws"+strings.TrimPrefix(exchange.URL, "http")); err != nil {
+		t.Fatal(err)
+	}
+	laptop := clients["laptop"].Transport.(*http.Transport)
+	dialer := &websocket.Dialer{Proxy: laptop.Proxy, TLSClientConfig: laptop.TLSClientConfig, HandshakeTimeout: 10 * time.Second}
+	// opens a socket of the laptop's, and answers the address the front knows it by
+	open := func() (*websocket.Conn, string) {
+		t.Helper()
+		socket, _, err := dialer.DialContext(t.Context(), ingress.client.PlatformUrl, nil)
+		if err != nil {
+			t.Fatalf("the laptop's platform socket: %v", err)
+		}
+		t.Cleanup(func() { socket.Close() })
+		ingress.stateLock.Lock()
+		defer ingress.stateLock.Unlock()
+		addresses := slices.Collect(maps.Keys(ingress.devices))
+		if len(addresses) != 1 || ingress.devices[addresses[0]] != "laptop" || len(ingress.conns) != 1 {
+			t.Fatalf("with one socket open the front knows %d connections, by the names %v", len(ingress.conns), ingress.devices)
+		}
+		return socket, addresses[0]
+	}
+	waitCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+
+	socket, address := open()
+	socket.Close()
+	if err := s5Wait(waitCtx, func() error {
+		// kept once the front is done with it
+		if calls := ingress.Calls("laptop", "platform", ""); len(calls) != 1 {
+			return fmt.Errorf("%d platform sockets ended, not the laptop's one", len(calls))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// the phone dials from the port the laptop's socket had
+	ingress.SetOffline(userVariantPhone, true)
+	call := httptest.NewRequest(http.MethodPost, api+"/renew", nil)
+	call.RemoteAddr = address
+	func() {
+		defer func() {
+			if ended := recover(); ended != http.ErrAbortHandler {
+				t.Errorf("the offline phone's call from a port of the laptop's was not refused (%v)", ended)
+			}
+		}()
+		ingress.ServeHTTP(httptest.NewRecorder(), call)
+	}()
+	if calls := ingress.Calls("", "api", "/renew"); len(calls) != 1 || calls[0].Device != userVariantPhone || calls[0].Fault != "offline" || len(echo.served) != 0 {
+		t.Fatalf("the offline phone's call was %+v, and the service saw %d", calls, len(echo.served))
+	}
+
+	socket, _ = open()
+	if closed := ingress.SetOffline("laptop", true); closed != 1 {
+		t.Fatalf("the laptop's cut ended %d connections, not its one socket", closed)
+	}
+	if err := socket.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := socket.ReadMessage(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the laptop's platform socket outlived its network: %v", err)
 	}
 }
 
