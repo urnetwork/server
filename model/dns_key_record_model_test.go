@@ -31,6 +31,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -449,6 +450,48 @@ func TestDnsKeyRecordRepeatWithoutTheListChangesNothing(t *testing.T) {
 		for _, key := range testDnsMailHostKeys(ctx, networkId) {
 			if key.State != MailHostKeyStatePublished {
 				t.Fatalf("a row %+v", key)
+			}
+		}
+	})
+}
+
+// A TLSA the zone lost, or holds for another key, comes back when its own receiver posts the key again (§15.9.1), and the
+// fault the mail records check found reads as the device's fix until the next check.
+func TestDnsKeyRecordPostedAgainPutsTheTlsaBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		label := strings.TrimSuffix(apex, "."+root)
+		receiver := newTestDnsReceiver(t, ctx, networkId)
+		if _, err := receiver.post(t, ctx, networkId, root, label, receiver.spki); err != nil {
+			t.Fatal(err)
+		}
+		key := dnsservice.DnsRecordKey{Owner: dnsTlsaOwner("mx", apex), Type: dns.TypeTLSA}
+		replaced := dnsservice.DnsRecordSet{Owner: key.Owner, Type: key.Type, Ttl: dnsZoneTtl().Tlsa, Kind: dnsservice.DnsRecordKindKey,
+			Rdata: []string{testDnsTlsaValue(newTestDnsReceiverSpki(t))}}
+		for _, fault := range []struct {
+			write  *DnsWriteArgs
+			record MailRecord
+		}{
+			{write: &DnsWriteArgs{Root: root, NetworkId: networkId, Deletes: []dnsservice.DnsRecordKey{key}},
+				record: MailRecord{Owner: key.Owner, Type: "TLSA", State: "missing", Reason: "no_record"}},
+			{write: &DnsWriteArgs{Root: root, NetworkId: networkId, Upserts: []dnsservice.DnsRecordSet{replaced}},
+				record: MailRecord{Owner: key.Owner, Type: "TLSA", State: "wrong", Reason: "mx_tlsa"}},
+		} {
+			if _, err := DnsWrite(ctx, fault.write); err != nil {
+				t.Fatal(err)
+			}
+			testMailDnsDeviceFinding(ctx, networkId, strings.TrimSuffix(apex, "."), fault.record)
+			if _, err := receiver.post(t, ctx, networkId, root, label, receiver.spki); err != nil {
+				t.Fatal(err)
+			}
+			if values := testDnsTlsaValues(t, ctx, root, networkId, apex); !testDnsTlsaHolds(values, receiver.spki) {
+				t.Fatalf("a record found %s came back as %v", fault.record.State, values)
+			}
+			rows := mailDnsRowsOf(ctx, networkId)
+			if len(rows) != 1 || rows[0].Owner != key.Owner || rows[0].State != "propagating" || rows[0].FixedBy != "device" {
+				t.Fatalf("the finding %s after the device's fix: %+v", fault.record.State, rows)
 			}
 		}
 	})
