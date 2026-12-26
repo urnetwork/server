@@ -11,13 +11,14 @@
 //	          first bootstrapping the team as a Team's first owner does (its draft names the Owner's member and runs
 //	          the team's first ACL files), the rest admitted by it
 //	members   each joins as §7.5 says: an Owner's or Admin's POST /network/member-invite answers the bearer, the
-//	          inviting device appends the link's fragment (the genesis, its pin, its own id and key, a join secret),
-//	          the person accepts with their own sign-in (POST /network/member-invite-accept from their personal
-//	          network's credential), which makes their membership; an admin device signs MemberAdmit at the role
-//	          the invite names; the member's first device enrolls under the member's team credential and is admitted
-//	          by the inviting device once its join's MAC verifies under the fragment's secret, with
+//	          inviting device makes the link of it (the genesis, its pin, its own id and key, a join secret) and keeps
+//	          the invite, the person accepts with their own sign-in (POST /network/member-invite-accept from their
+//	          personal network's credential), which makes their membership; an admin device signs MemberAdmit at the
+//	          role the invite names; the member's first device enrolls under the member's team credential and asks to
+//	          join with the link's proof, and the inviting device checks that proof and approves it, with
 //	          SIDECAR_CAPABILITY_INVITED (§8.5's invited clause); the member's later devices are admitted by that
-//	          consented first device (§7.9's scoped row)
+//	          consented first device (§7.9's scoped row). An Admin's first device comes before the AdminSet that names
+//	          them, since no device lets in an admin's first one
 //	tags      the team's ACL document names each tag, owned by autogroup:admin; a tagged sidecar enrolls from an auth
 //	          key carrying the tag's id, made under an Owner's or Admin's credential, its sponsor, whose live
 //	          membership the enrollment runs on while the client it mints is the team's, its token naming the team's
@@ -38,6 +39,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -212,6 +214,9 @@ type WorldTeam struct {
 	Owner *WorldTeamMember
 	// the team's network name, which its credentials carry
 	networkName string
+
+	// held while an inviting device reads the joins that wait: an older answer of api's would drop a newer one's item
+	joinLock sync.Mutex
 
 	stateLock sync.Mutex
 	members   []*WorldTeamMember
@@ -445,7 +450,7 @@ func (self *WorldTeam) SaveAclPolicy(ctx context.Context, device *sidecart3.T3De
 }
 
 // inviter, an Owner's or Admin's member, invites email as role through POST /network/member-invite on its team
-// credential, and its device appends the link's fragment at that device's verified pin (§7.5).
+// credential, and its device makes the link at its verified pin and keeps the invite, as its app does (§7.5).
 func (self *WorldTeam) Invite(ctx context.Context, inviter *WorldTeamMember, device *sidecart3.T3Device, email string, role bridge.MemberRole) (*WorldTeamInvite, error) {
 	serverRole, ok := worldTeamServerRole(role)
 	if !ok {
@@ -467,22 +472,19 @@ func (self *WorldTeam) Invite(ctx context.Context, inviter *WorldTeamMember, dev
 		}
 		return nil, fmt.Errorf("POST /network/member-invite: %d %s", status, message)
 	}
-	follower := device.Follower()
-	if follower == nil || follower.Client() == nil {
-		return nil, fmt.Errorf("%s invites by a follower that stands", device.Name)
+	if result.ExpireTime == nil {
+		return nil, errors.New("POST /network/member-invite answered no end of the invite")
 	}
-	anchor, err := device.Sidecar().Anchor()
+	issuer, err := device.Sidecar().Inviter()
 	if err != nil {
-		return nil, fmt.Errorf("%s's anchor: %w", device.Name, err)
+		return nil, fmt.Errorf("%s invites: %w", device.Name, err)
 	}
-	identity := device.Sidecar().Identity()
-	fragment, err := sidecar.NewMemberInviteFragment(anchor.GenesisSha256, follower.Client().Pin(), identity.SidecarId, identity.IdentityPublicKey)
+	link, err := issuer.Link(result.InviteBearer)
 	if err != nil {
 		return nil, err
 	}
-	link, err := sidecar.FormatMemberInvite(result.InviteBearer, fragment)
-	if err != nil {
-		return nil, err
+	if err := device.Sidecar().KeepMemberInvite(link, email, role, *result.ExpireTime); err != nil {
+		return nil, fmt.Errorf("%s keeps the invite: %w", device.Name, err)
 	}
 	invite, err := sidecar.ParseMemberInvite(link, nil)
 	if err != nil {
@@ -611,10 +613,9 @@ func (self *WorldTeam) EnrollMemberDevices(ctx context.Context, member *WorldTea
 	return devices, nil
 }
 
-// Admits member's enrolled devices, then has each follow: the first, where invite is the member's, by the inviting
-// device with SIDECAR_CAPABILITY_INVITED once its join's MAC verifies under the invite's fragment (§7.5), else by the
-// first Owner's first device; the rest by that consented first device (§7.9's scoped row). A member who already has
-// a device admitted has each new one admitted by that device.
+// Admits member's enrolled devices, then has each follow: the first by invite, the member's own (joinByInvite); the rest
+// by that consented first device (§7.9's scoped row). A member who already has a device admitted has each new one
+// admitted by that device, and needs no invite.
 func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, devices []*sidecart3.T3Device) error {
 	if len(devices) == 0 {
 		return nil
@@ -627,27 +628,7 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	if admitter == nil {
 		first := devices[0]
 		pending = devices[1:]
-		if invite != nil {
-			identity := first.Sidecar().Identity()
-			join := &sidecar.MemberInviteJoin{
-				NetworkId:         sidecar.Id(self.NetworkId),
-				InviteId:          invite.InviteId,
-				SidecarId:         identity.SidecarId,
-				IdentityPublicKey: identity.IdentityPublicKey,
-				MemberId:          member.MemberId,
-			}
-			// the joining device MACs its request with the fragment's secret, and the inviting device checks it
-			mac, err := invite.invite.Fragment().JoinMac(join)
-			if err != nil {
-				return fmt.Errorf("%s's join: %w", first.Name, err)
-			}
-			if err := sidecar.VerifyMemberInviteJoin(invite.invite.Fragment(), join, mac); err != nil {
-				return fmt.Errorf("%s's join did not verify: %w", first.Name, err)
-			}
-			if err := self.admitBy(ctx, invite.Inviter, first, member.MemberId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED)); err != nil {
-				return err
-			}
-		} else if err := self.admitBy(ctx, self.Owner.Devices()[0], first, member.MemberId, 0); err != nil {
+		if err := self.joinByInvite(ctx, member, invite, first); err != nil {
 			return err
 		}
 		if err := self.Follow(ctx, devices[:1]); err != nil {
@@ -676,6 +657,43 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	return nil
 }
 
+// Lets first, the first device of member, in by invite, each side as its app does it (§7.5): the device asks api to join
+// with the proof that it makes from the link, and the inviting device reads the joins that wait, checks this one's proof
+// against the secret it kept and approves it. The approval signs member's MemberAdmit too where the log holds none yet.
+func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, first *sidecart3.T3Device) error {
+	if invite == nil {
+		return fmt.Errorf("%s's first device joins by an invite", member.Name)
+	}
+	link, err := sidecar.ParseMemberInvite(invite.Link, nil)
+	if err != nil {
+		return err
+	}
+	if err := first.Sidecar().AskToJoin(ctx, link, member.MemberId, false); err != nil {
+		return fmt.Errorf("%s asks to join: %w", first.Name, err)
+	}
+	inviter := invite.Inviter.Sidecar()
+	joins, err := func() ([]*sidecar.SidecarMemberJoinResult, error) {
+		self.joinLock.Lock()
+		defer self.joinLock.Unlock()
+		return inviter.ReadMemberJoins(ctx)
+	}()
+	if err != nil {
+		return fmt.Errorf("%s reads who asks to join: %w", invite.Inviter.Name, err)
+	}
+	sidecarId := first.Sidecar().Identity().SidecarId
+	index := slices.IndexFunc(joins, func(join *sidecar.SidecarMemberJoinResult) bool { return join.SidecarId == sidecarId })
+	if index < 0 {
+		return fmt.Errorf("api lists no join of %s to %s", first.Name, invite.Inviter.Name)
+	}
+	if err := joins[index].Err; err != nil {
+		return fmt.Errorf("%s's join at %s: %w", first.Name, invite.Inviter.Name, err)
+	}
+	if err := inviter.DecideApproval(ctx, *joins[index].ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		return fmt.Errorf("%s's admission by %s: %w", first.Name, invite.Inviter.Name, err)
+	}
+	return nil
+}
+
 // A missing or incomplete admission key cannot identify the expected device, even if both values are empty.
 func worldAdmissionKeyEqual(resolved, expected []byte) bool {
 	return len(resolved) == bridge.SigningPublicKeyByteCount && slices.Equal(resolved, expected)
@@ -690,25 +708,10 @@ func worldAdmissionKeyMatchesHash(resolved, expectedHash []byte) bool {
 	return slices.Equal(hash[:], expectedHash)
 }
 
-// admitter admits device under memberId with capabilities: a device of the same member as `ur approve` does on its
-// approval item (§5.6, §7.9's scoped row), any other, an Owner's or Admin's, by signing the SidecarAdmit and filing it
-// through api, as an admin device admits another member's device (§7.9's SidecarAdmit row).
+// admitter, a device of the same member that stands, admits device under memberId with capabilities, as `ur approve` does
+// on its approval item (§5.6, §7.9's scoped row).
 func (self *WorldTeam) admitBy(ctx context.Context, admitter *sidecart3.T3Device, device *sidecart3.T3Device, memberId sidecar.Id, capabilities uint32) error {
 	identity := device.Sidecar().Identity()
-	if admitter.MemberId != memberId {
-		_, err := self.FileStatement(ctx, admitter, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId:         sidecar.Id(self.NetworkId).Bytes(),
-			SidecarId:         identity.SidecarId.Bytes(),
-			IdentityPublicKey: identity.IdentityPublicKey,
-			IdentityAlg:       "mldsa65-ed25519",
-			MemberId:          memberId.Bytes(),
-			Capabilities:      capabilities,
-		})
-		if err != nil {
-			return fmt.Errorf("%s's admission by %s: %w", device.Name, admitter.Name, err)
-		}
-		return nil
-	}
 	approvalId, err := admitter.Sidecar().OpenAdmission(&sidecar.SidecarAdmissionRequest{
 		SidecarId:         identity.SidecarId,
 		MemberId:          memberId,
@@ -924,6 +927,9 @@ func TestE2eWorldTeamNetwork(t *testing.T) {
 			if _, err := team.AdmitMember(ctx, owner, member); err != nil {
 				t.Fatalf("%s's MemberAdmit: %v", person.Name, err)
 			}
+			if _, err := team.AddMemberDevices(ctx, member, invite, join.deviceCount); err != nil {
+				t.Errorf("%s's devices: %v", person.Name, err)
+			}
 			if join.role == bridge.MemberRole_MEMBER_ROLE_ADMIN {
 				if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{member}); err != nil {
 					t.Fatalf("%s's AdminSet: %v", person.Name, err)
@@ -931,9 +937,6 @@ func TestE2eWorldTeamNetwork(t *testing.T) {
 				if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleAdmin); err != nil {
 					world.FailProgress(t, person.Name+"'s role", err, nil)
 				}
-			}
-			if _, err := team.AddMemberDevices(ctx, member, invite, join.deviceCount); err != nil {
-				t.Errorf("%s's devices: %v", person.Name, err)
 			}
 		}
 		// a tagged sidecar of the team, its key the first Owner's
