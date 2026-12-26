@@ -12,8 +12,9 @@ package sidecart3
 //     exchange (t3SidecarPlatform), as StartT3Sidecar does. Its clock stays the Net's, so what it signs and schedules
 //     runs on the schedule's time, as on T2.
 //   - NewAuthKey makes the schedule's network in the world at its first key (AddNetworkWithId: in preview_networks,
-//     funded, in each gated service's gate), and mints the owner's key through POST /network/auth-keys with the asked
-//     lifetime and uses, as `ur network auth-key` does. While the tier is open server judges every auth key's lifetime
+//     funded, in each gated service's gate), marks its log as one our servers hold, as api does before a network's
+//     first base (T3Network.HoldLog), since the schedule's log is on server's sequencer, and mints the owner's key
+//     through POST /network/auth-keys with the asked lifetime and uses, as `ur network auth-key` does. While the tier is open server judges every auth key's lifetime
 //     on the Net's clock (model.Testing_SetAuthKeyClock), so a schedule that moves its clock past a key's lifetime sees
 //     server refuse it, as T2's FakeApi does (FS-143's lapse clause), and every DPoP proof's iat there too
 //     (session.Testing_SetDpopClock), since the tier's sidecars date their proofs on the Net's clock, so a refresh, a
@@ -219,6 +220,11 @@ func (self *sidecarTier) network(ctx context.Context, networkId sidecar.Id) (*T3
 	network, err := self.world.AddNetworkWithId(ctx, server.Id(networkId), name)
 	if err != nil {
 		return nil, fmt.Errorf("the sidecar tier made no network %s: %w", networkId, err)
+	}
+	// before the first device reads its limits: they'd say that the log is on the network's own storage, and no
+	// sidecar of a schedule runs one, so nothing it signs would find the log
+	if err := network.HoldLog(ctx); err != nil {
+		return nil, err
 	}
 	self.networks[networkId] = network
 	return network, nil
