@@ -506,7 +506,7 @@ func exchangeDeviceCodeAt(ctx context.Context, args *ExchangeDeviceCodeArgs, pro
 		Scopes:    taken.Scopes,
 		Jkt:       taken.DpopJkt,
 		Cmd:       taken.Cmd,
-		Duration:  urcliSettings.AdminTokenDuration,
+		Duration:  urcliSettings.tokenDuration(taken.Scopes),
 	})
 	if err != nil {
 		return nil, err

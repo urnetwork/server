@@ -17,7 +17,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -71,13 +70,7 @@ func TestSupportEndToEnd(t *testing.T) {
 func testSupportConversation(t *testing.T, readApp func(testing.TB, *sidecar.Sidecar, []string)) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		world := newTestFeedbackWorld(t, nil, true)
-		net := sidecartest.NewNet(t.Context(), nil)
-		t.Cleanup(net.Close)
-		device, err := net.AddSidecar("support-integration", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		core := device.Sidecar()
+		core := testSupportDevice(t, "support-integration")
 		sender := world.device(server.Id(*core.NetworkId()), server.NewId())
 		sources := &testDeviceSources{token: sender.Token}
 		settings := sidecar.DefaultSupportSettings()

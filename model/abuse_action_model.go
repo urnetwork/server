@@ -138,6 +138,11 @@ var abuseActionColumns = func() string {
 	return abuseActionBaseColumns + `, ''`
 }()
 
+// abuseActionColumns without the attribution, for rows that never carry one (addAbuseActionInTx takes a flagger for a
+// host kill alone): the mail breaker's, which smtpedge reads under its own database role, and that role is granted no
+// column of a flagger's (db/roles/smtpedge.sql).
+const abuseActionUnattributedColumns = abuseActionBaseColumns + `, ''`
+
 // One row of abuseActionColumns.
 func scanAbuseAction(result server.PgResult) *AbuseAction {
 	action := &AbuseAction{}

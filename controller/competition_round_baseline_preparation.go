@@ -101,10 +101,14 @@ func roundBaselineWorkCoverageDependencyDigests() map[string]string {
 	dependencies := roundBaselinePreparationDependencyDigests()
 	delete(dependencies, "evaluator.sh")
 	// The qualified release is the tree's file, the bytes
-	// prepare-round-baseline-work-coverage.sh checks. This entry had been left
-	// at 484a9e2e when the file and that check moved; the owner corrected it
-	// (QD-875, owner decision 267), and no other historical pin changed.
-	dependencies["evaluator-work-coverage.sh"] = "d2ad9dc8d6fcbb41f74ea5b1fb3746bb45447ffb25d4030c925516f7b46a8c72"
+	// prepare-round-baseline-work-coverage.sh checks (QD-875, owner decision
+	// 267). It is 5d2d9bef since main's epoch 2 release came in, whose producer
+	// holds every trusted coverage helper to the validator's own list
+	// (connect/sim-latency/launch/EPOCH2-BASELINE-PRODUCER-PREPARATION-2026-11-10.json),
+	// and whose bytes the owner had restored (2026-12-08: "Restore sealed
+	// bytes"). This entry had been left at d2ad9dc8, as before that at
+	// 484a9e2e. No other historical pin changed.
+	dependencies["evaluator-work-coverage.sh"] = "5d2d9bef902944eb6db166628dd8bc8adc57ce668f118efd493319af63aa8802"
 	return dependencies
 }
 
@@ -140,7 +144,7 @@ func roundBaselineSidecarProducer(policy model.CompetitionG2VolumePolicy, covera
 		if _, err := model.CompetitionScorerVersionForWorkCoverage(policy, coverage); err != nil {
 			return "", "", "", err
 		}
-		return "evaluator-work-coverage-sidecar.sh", "ab3f591422d6fe93ae44f7859706c9599da8e0afe2b0f3058f491594b5d2f0d2", "prepare-round-baseline-work-coverage-sidecar.sh", nil
+		return "evaluator-work-coverage-sidecar.sh", "90285d2ffaadd618118c643d03e7a15ed0c9c039e9e293809230136ba3feaa13", "prepare-round-baseline-work-coverage-sidecar.sh", nil
 	}
 	switch policy {
 	case model.CompetitionG2VolumePolicyLegacy:

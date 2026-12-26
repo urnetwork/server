@@ -56,14 +56,16 @@ func sourceGraphPolicyCases() []struct {
 // Each producer's pin is its file in this tree, the bytes its preparation
 // program checks. The work-coverage entry had been left at 484a9e2e when its
 // file and program moved; the owner corrected it to the tree's file (QD-875).
+// It moved once more with main's epoch 2 release, sealed at 5d2d9bef and
+// 82b77832 (EPOCH2-BASELINE-PRODUCER-PREPARATION-2026-11-10.json).
 func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 	for name, digest := range map[string]string{
 		"evaluator.sh":                            "0cccda1d1dcc227f30fda800ddb9bbb28e29dd48cc62885da637fcd4eb4eb00b",
 		"evaluator-minimum-work.sh":               "7780930d44ebc1df5d8f775a75c37aadb2048fc1b9386027615f3ce6b5fe56d4",
-		"evaluator-work-coverage.sh":              "d2ad9dc8d6fcbb41f74ea5b1fb3746bb45447ffb25d4030c925516f7b46a8c72",
+		"evaluator-work-coverage.sh":              "5d2d9bef902944eb6db166628dd8bc8adc57ce668f118efd493319af63aa8802",
 		"prepare-round-baseline.sh":               "c3a7474685eb6e5aba141fa460c5ada2f5cfc8d8cbc543f2fe309720cb9e5428",
 		"prepare-round-baseline-minimum-work.sh":  "ef49fbae0d821e5a72620d18c00a1ce422891e2a3962a0a13415c3c21573df9f",
-		"prepare-round-baseline-work-coverage.sh": "9bf0bba8308f718ba225b0c50c13822113be7956bfd2d90694d075a5aa66048a",
+		"prepare-round-baseline-work-coverage.sh": "82b77832b964b15ea696bc1d062b31f00d81b32c15939d00680ab781a3a8de14",
 	} {
 		if actual := sourceGraphContainerFileSha256(t, name); actual != digest {
 			t.Errorf("historical program %s changed: %s", name, actual)
@@ -72,7 +74,7 @@ func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 	wantPrograms := map[string][3]string{
 		"legacy":        {"prepare-round-baseline.sh", "evaluator.sh", "0cccda1d1dcc227f30fda800ddb9bbb28e29dd48cc62885da637fcd4eb4eb00b"},
 		"minimum-work":  {"prepare-round-baseline-minimum-work.sh", "evaluator-minimum-work.sh", "7780930d44ebc1df5d8f775a75c37aadb2048fc1b9386027615f3ce6b5fe56d4"},
-		"work-coverage": {"prepare-round-baseline-work-coverage.sh", "evaluator-work-coverage.sh", "d2ad9dc8d6fcbb41f74ea5b1fb3746bb45447ffb25d4030c925516f7b46a8c72"},
+		"work-coverage": {"prepare-round-baseline-work-coverage.sh", "evaluator-work-coverage.sh", "5d2d9bef902944eb6db166628dd8bc8adc57ce668f118efd493319af63aa8802"},
 	}
 	// The sealed v3 files every release of the ten runs beside its producer,
 	// at that release's bytes; some of this tree's helpers have moved since.

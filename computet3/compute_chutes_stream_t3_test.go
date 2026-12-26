@@ -149,6 +149,7 @@ func TestComputeTeeChutesStreamHost(t *testing.T) {
 		}
 
 		// a call that got no answer may have run: it stays held, and is given up at no charge a day later
+		client = world.signIn()
 		forgetGrants()
 		args = call()
 		if err := prepare(args); err != nil {
@@ -177,6 +178,7 @@ func TestComputeTeeChutesStreamHost(t *testing.T) {
 
 		// a gate that failed since closes Chutes again
 		record(false)
+		client = world.signIn()
 		if err := prepare(call()); !errors.As(err, &refusal) || refusal.Code != string(computeservice.ComputeRefusalCapacity) {
 			t.Fatalf("Chutes is open after its gate failed: %v", err)
 		}

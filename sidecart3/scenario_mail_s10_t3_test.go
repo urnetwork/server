@@ -8,7 +8,9 @@
 //   - evs's engine, the mailbox's and mailcfg's objects, the gkm objects and the router's Redis, {mxr_<label>} and
 //     the fleet's closed-handshake memory, on the private Redis and the local stack's MinIO, so a burner's record, a
 //     deposit and a burn's record are written to and read from real stores, which CaptureStores then scans whole for
-//     the burner's label, its address and every canary;
+//     the burner's label, its address and every canary, before the burn and after it: the label is found after it in
+//     the three tables of DNS's that hold a burned one and nowhere before, and the fleet's daily key at its own name,
+//     gone within its 25 hours;
 //   - the zone: the network's row and label, §12.7's edge records and mail's records written through model's own
 //     paths into the test's database, served by a DnsHarness whose block reads dnshost.Store, so "no DNS change" is
 //     dns_root's serial and network_dns_record's rows in Postgres and what an edge answers from them;
@@ -166,9 +168,23 @@ func mailS10T3Burned(ctx context.Context, t testing.TB, run *sidecartest.Scenari
 	}, nil
 }
 
+// Where a burned label stands in Postgres, by CaptureStores' items: its rows in the zone, the zone's journal, and which
+// device burned it (§2.8's dns-1). Nowhere else, and in none of them before the burn.
+var mailS10T3BurnedStores = []string{"postgres network_dns_record", "postgres dns_zone_journal", "postgres network_dns_burned_label"}
+
+// How long the private Redis keeps key yet; negative for a key it doesn't hold or keeps for good.
+func mailS10T3RedisTtl(ctx context.Context, key string) (ttl time.Duration, err error) {
+	server.Redis(ctx, func(redis server.RedisClient) {
+		ttl, err = redis.PTTL(ctx, key).Result()
+	})
+	return ttl, err
+}
+
 func TestScenarioS10ReceiveOnlyOnT3(t *testing.T) {
 	testEnvWithSchema().Run(t, func(tb testing.TB) {
-		settings := &mailworld.S10Settings{Zone: mailS10T3Zone, Burned: mailS10T3Burned}
+		settings := &mailworld.S10Settings{
+			Zone: mailS10T3Zone, Burned: mailS10T3Burned, BurnedStores: mailS10T3BurnedStores, RedisTtl: mailS10T3RedisTtl,
+		}
 		sidecartest.RunScenario(t, mailworld.S10ReceiveOnly(t, settings), ScenarioSettings(t, nil))
 	})
 }

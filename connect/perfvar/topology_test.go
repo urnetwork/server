@@ -4080,6 +4080,12 @@ func tryNewFullTunPathWithTopologyHooks(
 	if hooks != nil && hooks.configureProviderLocalNatSettings != nil {
 		hooks.configureProviderLocalNatSettings(providerLocalNatSettings)
 	}
+	// The tracker is set below, before the provider NAT gives this one a flow.
+	providerLocalNatSettings.TcpBufferSettings.FlowClosedObserver = func(
+		flowKey clientconnect.RemoteUserNatProviderReturnFlowKey,
+	) {
+		path.providerReturns.observeFlowClosed(flowKey)
+	}
 	providerLocalNat := clientconnect.NewLocalUserNat(
 		providerClient.Ctx(), providerClientId.String(), providerLocalNatSettings,
 	)
@@ -5504,7 +5510,10 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 		packFailures.providerDatagramFailureCount <
 			packFailureFloor.providerDatagramFailureCount ||
 		packFailures.providerRecoverableDatagramFailureCount <
-			packFailureFloor.providerRecoverableDatagramFailureCount {
+			packFailureFloor.providerRecoverableDatagramFailureCount ||
+		packFailures.providerEndedReturnRefusalCount < packFailureFloor.providerEndedReturnRefusalCount ||
+		packFailures.providerRefusedRetainedCount < packFailureFloor.providerRefusedRetainedCount ||
+		packFailures.providerRefusedRepeatedAckCount < packFailureFloor.providerRefusedRepeatedAckCount {
 		return fmt.Errorf(
 			"Pack failure counters moved backward: start=%+v end=%+v",
 			*packFailureFloor,
@@ -5551,6 +5560,22 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 		// their union, never two allowances for one failed Pack attempt.
 		providerAllowedFailureCount += providerDatagramFailureCount - providerRecoverableDatagramFailureCount
 	}
+	// A connection's last bare acknowledgements may be refused once it has
+	// closed (providerReturnTcpFlow.repeatsAck). The Pack's record does not say
+	// what it carried, so the allowance holds only while such acknowledgements
+	// are the only retained returns that were refused: one with data, a FIN or
+	// a new acknowledgement takes it away from all. Any other return is judged
+	// by its Pack's own record above.
+	providerEndedReturnRefusalCount := packFailures.providerEndedReturnRefusalCount -
+		packFailureFloor.providerEndedReturnRefusalCount
+	providerRefusedRetainedCount := packFailures.providerRefusedRetainedCount -
+		packFailureFloor.providerRefusedRetainedCount
+	providerRefusedRepeatedAckCount := packFailures.providerRefusedRepeatedAckCount -
+		packFailureFloor.providerRefusedRepeatedAckCount
+	if providerRefusedRetainedCount == providerRefusedRepeatedAckCount &&
+		providerEndedReturnRefusalCount <= providerRefusedRepeatedAckCount {
+		providerAllowedFailureCount += providerEndedReturnRefusalCount
+	}
 	if providerFailureCount < providerAllowedFailureCount {
 		return fmt.Errorf(
 			"provider allowed Pack failures exceeded all failures: total=%d recoverable=%d datagram=%d overlap=%d allow-datagram=%t start=%+v end=%+v",
@@ -5589,7 +5614,7 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 		providerFailureSamples = self.providerPackSends.workloadFailureSnapshot()
 	}
 	return fmt.Errorf(
-		"measured Pack terminal failures device=%d provider=%d device-recovered-admission=%d device-unrecovered=%d native-ready-pure-ack-refusals=%d native-ack-retry-superseded=%d allow-native-ack-pressure=%t provider-recoverable=%d provider-datagram=%d provider-overlap=%d allow-provider-datagram=%t provider-unrecoverable=%d start=%+v end=%+v lifetime-device-samples=%+v lifetime-provider-samples=%+v",
+		"measured Pack terminal failures device=%d provider=%d device-recovered-admission=%d device-unrecovered=%d native-ready-pure-ack-refusals=%d native-ack-retry-superseded=%d allow-native-ack-pressure=%t provider-recoverable=%d provider-datagram=%d provider-overlap=%d allow-provider-datagram=%t provider-ended-return-refusals=%d provider-refused-retained=%d provider-refused-repeated-acks=%d provider-unrecoverable=%d start=%+v end=%+v lifetime-device-samples=%+v lifetime-provider-samples=%+v",
 		deviceFailureCount,
 		providerFailureCount,
 		deviceRecoveredAdmissionFailureCount,
@@ -5601,6 +5626,9 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 		providerDatagramFailureCount,
 		providerRecoverableDatagramFailureCount,
 		allowProviderDatagramFailures,
+		providerEndedReturnRefusalCount,
+		providerRefusedRetainedCount,
+		providerRefusedRepeatedAckCount,
 		providerUnrecoverableFailureCount,
 		*packFailureFloor,
 		packFailures,

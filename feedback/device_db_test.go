@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -59,17 +61,70 @@ func testDeviceTransport(t testing.TB, service *FeedbackService) *http.Client {
 	return &http.Client{Transport: transport}
 }
 
+// A member's device that follows its network's verified config, as an enrolled one does. An agent's message leaves only
+// where the device has read the network's compute policy and the person's own preferences (sidecar's support_floor.go):
+// here neither asks for a reader, since the head has no compute block and the member no vault yet.
+func testSupportDevice(t testing.TB, name string) *sidecar.Sidecar {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	net := sidecartest.NewNet(t.Context(), nil)
+	t.Cleanup(net.Close)
+	api, err := net.Api()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier, err := net.AdmissionTier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.NewApi = func(sidecar.Clock, sidecar.BlobCluster) sidecartest.AdmissionApi {
+		return sidecartest.FakeApiAdmission(api)
+	}
+	tier.AclCompile = sidecartest.AclAdmissionCompile
+	admission := sidecartest.NewAdmissionNet(t, tier)
+	t.Cleanup(admission.Close)
+	networkId := admission.NetworkId()
+	// our servers hold this network's log; the device reads its tier before it looks for the log
+	net.Fakes().Quota.SetLimits(connect.Id(networkId), &sidecar.QuotaLimits{Tier: "pro", Limits: map[string]int64{}})
+	device, err := net.AddSidecarIn(name, networkId, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := device.Sidecar()
+	owner := admission.Owner()
+	admission.AdmitSidecar(owner, core.Identity(), owner.MemberId, 0)
+	admission.SaveAclPolicy([]byte(`{"grants": []}`), sidecartest.AclSaveMembers{})
+	genesis := admission.GenesisChain()
+	if err := core.TrustFirstUse(genesis[:]); err != nil {
+		t.Fatal(err)
+	}
+	follower, err := core.FollowConfig(&sidecar.SidecarConfigFollowerArgs{Heads: admission.Heads()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := follower.WaitStanding(ctx); err != nil {
+		t.Fatalf("the device's config follower did not stand: %v (%s)", err, follower.Status().Reason)
+	}
+	// the policy of the head it stands on is installed a moment later
+	for {
+		_, err := core.ComputePolicy()
+		if err == nil {
+			return core
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the device never read its network's compute policy: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // Post a clean agent message, commit a support note, and read it through the device's taint gate.
 func TestFeedbackDevicePostsAndReadsANote(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		world := newTestFeedbackWorld(t, nil, true)
-		net := sidecartest.NewNet(t.Context(), nil)
-		t.Cleanup(net.Close)
-		device, err := net.AddSidecar("support-device", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		core := device.Sidecar()
+		core := testSupportDevice(t, "support-device")
 		sender := world.device(server.Id(*core.NetworkId()), server.NewId())
 		sources := &testDeviceSources{token: sender.Token}
 		settings := sidecar.DefaultSupportSettings()

@@ -7,7 +7,8 @@ package computet3
 // refund racing an operator's, then retried past UTC midnight, returning the draws once at its first time; a
 // self-serve refund for a Stripe lot's unspent part within 30 days alone, retried returning once; a refund netting
 // into its service; an adjustment counting to the network's own line; disputes counted by network and capped, paging
-// past three networks; and a closure refunding within 90 days and forfeiting the rest.
+// past three networks; and a closure refunding within 90 days and forfeiting the rest. A self-serve refund leaves what
+// is held, unbooked or set aside, is owed until Stripe has it, and returns nothing of a pay-as-you-go block.
 
 import (
 	"context"
@@ -31,12 +32,50 @@ type computeT3RefundFake struct {
 	stateLock sync.Mutex
 	asks      []*controller.ComputeStripeLotRefund
 	refunded  map[operator.Id]*controller.ComputeStripeLotRefund
+	// the lots owed a refund, with when the run that asks again is due
+	owed map[operator.Id]time.Time
+	// what each call fails with, nil for none
+	oweErr, refundErr error
+}
+
+var errComputeT3Refund = errors.New("the fake Stripe is down")
+
+func (self *computeT3RefundFake) OweInTx(env operator.Env, ctx context.Context, tx operator.DbTx, lotId operator.Id, runAt time.Time) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.oweErr != nil {
+		return self.oweErr
+	}
+	self.owed[lotId] = runAt
+	return nil
+}
+
+// Fails every later call with oweErr and refundErr, nil for none, until the test ends.
+func (self *computeT3RefundFake) fail(t testing.TB, oweErr error, refundErr error) {
+	set := func(oweErr error, refundErr error) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.oweErr, self.refundErr = oweErr, refundErr
+	}
+	set(oweErr, refundErr)
+	t.Cleanup(func() { set(nil, nil) })
+}
+
+// When lotId's owed refund is asked for again, and whether it is owed.
+func (self *computeT3RefundFake) owes(lotId operator.Id) (time.Time, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	runAt, ok := self.owed[lotId]
+	return runAt, ok
 }
 
 func (self *computeT3RefundFake) RefundLot(ctx context.Context, request *controller.ComputeStripeLotRefund) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.asks = append(self.asks, request)
+	if self.refundErr != nil {
+		return self.refundErr
+	}
 	if _, ok := self.refunded[request.LotId]; !ok {
 		self.refunded[request.LotId] = request
 	}
@@ -58,7 +97,7 @@ func (self *computeT3RefundFake) of(lotId operator.Id) (*controller.ComputeStrip
 
 var (
 	computeT3RefundsOnce sync.Once
-	computeT3Refunds     = &computeT3RefundFake{refunded: map[operator.Id]*controller.ComputeStripeLotRefund{}}
+	computeT3Refunds     = &computeT3RefundFake{refunded: map[operator.Id]*controller.ComputeStripeLotRefund{}, owed: map[operator.Id]time.Time{}}
 )
 
 // The host refunds through computeT3Refunds, for every test of this binary.
@@ -286,8 +325,8 @@ func TestSelfServeRefundOnlyStripeUnspentWithinThirtyDays(t *testing.T) {
 	})
 }
 
-// A self-serve refund retried answers its first refund: settled moved once and Stripe refunded once, though asked
-// again.
+// A self-serve refund returns the amount that was confirmed or nothing, and retried answers its first refund: settled
+// moved once and Stripe refunded once, though asked again.
 func TestSelfServeRefundRetriedReturnsOnce(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -297,6 +336,14 @@ func TestSelfServeRefundRetriedReturnsOnce(t *testing.T) {
 		// $10 of the first lot and $25 of this one paid $30.004: what is left of this one is $4.996, whose whole cents go back
 		settledBefore := refunding.settled()
 		request := &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: stripe.LotId}
+		// the amount the person confirmed, before more of it was spent
+		confirmed := computeT3Usd(5)
+		request.AmountNanoUsd = &confirmed
+		if changed, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request); err != nil || changed.Refusal != controller.ComputeRefundRefusalChanged ||
+			refunding.settled() != settledBefore {
+			t.Fatalf("another amount than the confirmed one: %+v %v", changed, err)
+		}
+		confirmed = computeT3Usd(4.99)
 		first, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request)
 		if err != nil || !first.Refunded || first.RefundedNanoUsd != computeT3Usd(4.99) || refunding.remaining(stripe.LotId) != computeT3Usd(0.006) {
 			t.Fatalf("the first: %+v %v, %d left", first, err, refunding.remaining(stripe.LotId))
@@ -307,6 +354,179 @@ func TestSelfServeRefundRetriedReturnsOnce(t *testing.T) {
 		}
 		if made, asked := computeT3Refunds.of(stripe.LotId); made == nil || made.AmountCents != 499 || asked != 2 {
 			t.Fatalf("the Stripe refund: %+v asked %d", made, asked)
+		}
+	})
+}
+
+// A self-serve refund returns no more than the network can spend: what an open call holds, a charge not booked yet and
+// the storage reserve stay, whichever lot they would be drawn from.
+func TestSelfServeRefundLeavesWhatIsHeldOrSetAside(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		refunding := newComputeT3Refunding(t3)
+		stripe := refunding.lot(model.ComputeLotKindPurchase, model.ComputeMarketStripe, computeT3Usd(25))
+		now, catalogId := refunding.clock.Now(), "chutes-qwen3.8-27b-tee-high"
+		op := func(state model.ComputeOpState, amount int64) *model.ComputeOp {
+			return &model.ComputeOp{
+				OpKey: server.NewId(), NetworkId: refunding.networkId, State: state, Kind: model.ComputeChargeKindInference,
+				SubjectRef: server.NewId(), SidecarId: server.NewId(), CatalogId: &catalogId, Provider: 1, StartTime: now,
+				HoldNanoUsd: amount, ReserveNanoUsd: amount,
+			}
+		}
+		if inserted, _, err := model.ComputeOpInsertOpen(refunding.env, t3.ctx, refunding.settings, op(model.ComputeOpStateOpen, computeT3Usd(5))); err != nil || !inserted {
+			t.Fatalf("the open call: %v %v", inserted, err)
+		}
+		settled := op(model.ComputeOpStateSettled, computeT3Usd(3))
+		settled.Outcome = &model.ComputeOpOutcome{Units: model.ComputeUnits{InputTokens: 1000}, AmountNanoUsd: computeT3Usd(3), CostNanoUsd: computeT3Usd(2.5), EndTime: now, SettleTime: now}
+		if inserted, _, err := model.ComputeOpInsertSettled(refunding.env, t3.ctx, refunding.settings, settled); err != nil || !inserted {
+			t.Fatalf("the unbooked charge: %v %v", inserted, err)
+		}
+		t3.mustExec(`
+			INSERT INTO compute_reserve (reserve_id, kind, period_start, network_id, amount_nano_usd, drawn_nano_usd, source, renew)
+			VALUES ($1, 2, $2, $3, $4, 0, 4, false)
+		`, server.NewId(), now, refunding.networkId, computeT3Usd(4))
+		// $10 and $25, of which $5, $3 and $4 are spoken for
+		request := &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: stripe.LotId}
+		answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request)
+		if err != nil || !answer.Refunded || answer.RefundedNanoUsd != computeT3Usd(23) || refunding.remaining(stripe.LotId) != computeT3Usd(2) || refunding.settled() != computeT3Usd(12) {
+			t.Fatalf("the refund: %+v %v, %d left of the lot, %d settled", answer, err, refunding.remaining(stripe.LotId), refunding.settled())
+		}
+		balance, err := controller.ComputeBalanceOf(refunding.env, t3.ctx, refunding.settings, refunding.networkId)
+		if err != nil || balance.AvailableNanoUsd != 0 {
+			t.Fatalf("the balance after it: %+v %v", balance, err)
+		}
+		// nothing is left to return of the first purchase, whose $10 are what is spoken for
+		var first server.Id
+		if err := t3.db.Db(t3.ctx, func(conn operator.DbConn) error {
+			rows, err := conn.Query(t3.ctx, `SELECT lot_id FROM compute_lot WHERE network_id = $1 AND lot_id <> $2`, refunding.networkId, stripe.LotId)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			if !rows.Next() {
+				return errors.New("no first purchase")
+			}
+			return rows.Scan(&first)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: first}); err != nil ||
+			answer.Refusal != controller.ComputeRefundRefusalNotRefundable || refunding.remaining(first) != computeT3Usd(10) {
+			t.Fatalf("a refund of what is spoken for: %+v %v", answer, err)
+		}
+	})
+}
+
+// A self-serve refund whose Stripe call fails stands in the ledger, is answered as made and is owed: the queued run asks
+// until Stripe has it, and once it has, no run refunds it twice. One that can't be owed isn't made at all, and a lot whose payment was
+// taken back since is owed nothing.
+func TestSelfServeRefundIsOwedUntilStripeHasIt(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		refunding := newComputeT3Refunding(t3)
+		stripe := refunding.lot(model.ComputeLotKindPurchase, model.ComputeMarketStripe, computeT3Usd(25))
+		request := &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: stripe.LotId}
+		computeT3Refunds.fail(t, errComputeT3Refund, nil)
+		if _, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request); !errors.Is(err, errComputeT3Refund) {
+			t.Fatalf("a refund that can't be owed: %v", err)
+		}
+		if _, asked := computeT3Refunds.of(stripe.LotId); asked != 0 || refunding.remaining(stripe.LotId) != computeT3Usd(25) || refunding.settled() != computeT3Usd(35) {
+			t.Fatalf("it moved the ledger: %d left, %d settled, Stripe asked %d times", refunding.remaining(stripe.LotId), refunding.settled(), asked)
+		}
+		if err := controller.ComputeRefundSend(refunding.env, t3.ctx, stripe.LotId); err != nil {
+			t.Fatalf("a run for a lot with no refund: %v", err)
+		}
+		if _, asked := computeT3Refunds.of(stripe.LotId); asked != 0 {
+			t.Fatal("a lot with no refund was refunded")
+		}
+
+		computeT3Refunds.fail(t, nil, errComputeT3Refund)
+		for _, first := range []bool{true, false} {
+			answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, request)
+			if err != nil || answer.Refusal != "" || answer.Refunded != first || answer.RefundedNanoUsd != computeT3Usd(25) {
+				t.Fatalf("a refund Stripe did not take: %+v %v", answer, err)
+			}
+		}
+		if runAt, owed := computeT3Refunds.owes(stripe.LotId); !owed || !runAt.Equal(refunding.clock.Now().Add(refunding.settings.RefundSendDelay)) {
+			t.Fatalf("owed %t at %v", owed, runAt)
+		}
+		if refunding.remaining(stripe.LotId) != 0 || refunding.settled() != computeT3Usd(10) {
+			t.Fatalf("the ledger: %d left, %d settled", refunding.remaining(stripe.LotId), refunding.settled())
+		}
+		if err := controller.ComputeRefundSend(refunding.env, t3.ctx, stripe.LotId); !errors.Is(err, errComputeT3Refund) {
+			t.Fatalf("a run while Stripe is down: %v", err)
+		}
+		computeT3Refunds.fail(t, nil, nil)
+		for range 2 {
+			if err := controller.ComputeRefundSend(refunding.env, t3.ctx, stripe.LotId); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if made, _ := computeT3Refunds.of(stripe.LotId); made == nil || made.AmountCents != 2500 || made.PaymentIntentId != stripe.MarketRef || made.Reason != controller.ComputeRefundReasonSelfServe {
+			t.Fatalf("the refund Stripe has: %+v", made)
+		}
+		if refunding.settled() != computeT3Usd(10) {
+			t.Fatalf("a run moved the ledger: %d settled", refunding.settled())
+		}
+
+		// charged back before Stripe had the refund
+		disputed := refunding.lot(model.ComputeLotKindPurchase, model.ComputeMarketStripe, computeT3Usd(5))
+		computeT3Refunds.fail(t, nil, errComputeT3Refund)
+		if _, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: disputed.LotId}); err != nil {
+			t.Fatal(err)
+		}
+		refunding.reverse(model.ComputeMarketStripe, disputed.MarketRef, true)
+		computeT3Refunds.fail(t, nil, nil)
+		if err := controller.ComputeRefundSend(refunding.env, t3.ctx, disputed.LotId); err != nil {
+			t.Fatal(err)
+		}
+		if made, _ := computeT3Refunds.of(disputed.LotId); made != nil {
+			t.Fatalf("a payment the bank took back was refunded too: %+v", made)
+		}
+	})
+}
+
+// A plan's monthly grant stays with the plan: nobody returns it to the card while the plan stands, though it was paid by
+// card and is all unspent. Closing the account, after which it can't be used, returns it.
+func TestPlanGrantGoesBackAtClosingAlone(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		refunding := newComputeT3Refunding(t3)
+		grant := refunding.lot(model.ComputeLotKindSubscription, model.ComputeMarketStripe, computeT3Usd(15))
+		answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: grant.LotId})
+		if err != nil || answer.Refusal != controller.ComputeRefundRefusalNotRefundable || refunding.remaining(grant.LotId) != computeT3Usd(15) || refunding.settled() != computeT3Usd(25) {
+			t.Fatalf("a grant's refund: %+v %v", answer, err)
+		}
+		if _, asked := computeT3Refunds.of(grant.LotId); asked != 0 {
+			t.Fatalf("Stripe was asked for a grant %d times", asked)
+		}
+		closed, err := controller.ComputeCloseNetwork(refunding.env, t3.ctx, refunding.settings, refunding.networkId, nil)
+		if err != nil || !closed.ClosedNow || closed.RefundedNanoUsd != computeT3Usd(25) || closed.ForfeitedNanoUsd != 0 {
+			t.Fatalf("the closure: %+v %v", closed, err)
+		}
+		if made, _ := computeT3Refunds.of(grant.LotId); made == nil || made.AmountCents != 1500 || made.Reason != controller.ComputeRefundReasonClosure {
+			t.Fatalf("the grant's refund at the closure: %+v", made)
+		}
+	})
+}
+
+// A pay-as-you-go block is billed after it is credited and names no payment: it isn't refundable, and a closure
+// forfeits what is left of it and asks Stripe for nothing, so the closure goes through.
+func TestPaygoBlockIsNoRefundOfACard(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		refunding := newComputeT3Refunding(t3)
+		block := refunding.lot(model.ComputeLotKindPaygoBlock, model.ComputeMarketStripe, computeT3Usd(5))
+		answer, err := controller.ComputeRefundLot(refunding.env, t3.ctx, refunding.settings, &controller.ComputeRefundLotRequest{NetworkId: refunding.networkId, LotId: block.LotId})
+		if err != nil || answer.Refusal != controller.ComputeRefundRefusalNotRefundable || refunding.remaining(block.LotId) != computeT3Usd(5) {
+			t.Fatalf("a block's refund: %+v %v", answer, err)
+		}
+		closed, err := controller.ComputeCloseNetwork(refunding.env, t3.ctx, refunding.settings, refunding.networkId, nil)
+		if err != nil || !closed.ClosedNow || closed.RefundedNanoUsd != computeT3Usd(10) || closed.ForfeitedNanoUsd != computeT3Usd(5) {
+			t.Fatalf("the closure: %+v %v", closed, err)
+		}
+		if _, asked := computeT3Refunds.of(block.LotId); asked != 0 {
+			t.Fatalf("Stripe was asked for a block %d times", asked)
 		}
 	})
 }

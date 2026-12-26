@@ -35,11 +35,13 @@ package controller
 // settle leaves its network unbound and unanswered. Before, the payment
 // settled first, and a create that panicked left it taken with no record.
 //
-// Agents are offered the Team month, data packs and compute credit, never the
+// Agents are offered the Team month and data packs, never the
 // Pro month (owner 2026-12-18: "agents don't buy UR pro. They buy teams with
-// x402"); a further seat needs a signed-in Team. A signed-in caller is served
-// as before. No OAuth client reaches these routes, so the listing-safe rule
-// (oauth/listing_safe.go) holds where it applies, on the hosted MCP.
+// x402"); a further seat needs a signed-in Team, and so does compute credit its
+// network, which is asked whether it can spend it (x402AgentPreAuthSku). A
+// signed-in caller is served as before. No OAuth client reaches these routes,
+// so the listing-safe rule (oauth/listing_safe.go) holds where it applies, on
+// the hosted MCP.
 //
 // GET /.well-known/x402 lists the agents' sku routes, with no sign-in, in the
 // form x402scan reads (version 1, resources, instructions).
@@ -80,14 +82,16 @@ func x402IconUrl() string {
 	return X402IconUrlDefault
 }
 
-// Whether an agent with no account may buy the sku: the Team month, a data
-// pack or compute credit.
+// Whether an agent with no account may buy the sku: the Team month or a data
+// pack. Compute credit is sold only to a network that has something to spend it
+// on (x402PurchaseSku), which nobody can say of one that is not made yet: an
+// agent makes its network first and buys credit for it signed in.
 func x402AgentPreAuthSku(sku *X402Sku) bool {
 	if sku == nil || sku.Pro {
 		return false
 	}
 	switch sku.Kind {
-	case X402SkuKindTeam, X402SkuKindData, X402SkuKindComputeCredit:
+	case X402SkuKindTeam, X402SkuKindData:
 		return true
 	}
 	return false
@@ -96,7 +100,7 @@ func x402AgentPreAuthSku(sku *X402Sku) bool {
 // The agents' skus in catalog order, the Team month first.
 func x402AgentPreAuthSkus() []*X402Sku {
 	skus := []*X402Sku{}
-	for _, kind := range []string{X402SkuKindTeam, X402SkuKindData, X402SkuKindComputeCredit} {
+	for _, kind := range []string{X402SkuKindTeam, X402SkuKindData} {
 		for _, sku := range X402Skus() {
 			if sku.Kind == kind && x402AgentPreAuthSku(sku) {
 				skus = append(skus, sku)
@@ -320,6 +324,10 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientS
 			return
 		}
 		http.Error(w, fmt.Sprintf("Unknown x402 sku: %s.", purchase.SkuId), http.StatusBadRequest)
+		return
+	}
+	if sku.Kind == X402SkuKindComputeCredit {
+		writeX402PurchaseError(w, x402ComputeSalesClosed())
 		return
 	}
 	if !x402AgentPreAuthSku(sku) {

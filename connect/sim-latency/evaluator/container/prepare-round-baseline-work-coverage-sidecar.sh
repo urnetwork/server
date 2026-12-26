@@ -44,7 +44,7 @@ baseline_actual_management_affinity="$(awk -F: '$1 == "Cpus_allowed_list" {gsub(
 round_baseline_control_prefix() {
     local source="$1" program prefix count
     [ -f "$source" ] && [ ! -L "$source" ] || return 1
-    [ "$(sha256sum -- "$source" | awk '{print $1}')" = ab3f591422d6fe93ae44f7859706c9599da8e0afe2b0f3058f491594b5d2f0d2 ] || return 1
+    [ "$(sha256sum -- "$source" | awk '{print $1}')" = 90285d2ffaadd618118c643d03e7a15ed0c9c039e9e293809230136ba3feaa13 ] || return 1
     program="$(<"$source")"
     count="$(printf '%s\n' "$program" | awk '$0 == "build_candidate" {n++} END {print n+0}')"
     [ "$count" = 1 ] || return 1

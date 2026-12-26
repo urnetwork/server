@@ -375,7 +375,9 @@ func TestNetworkStorageLimitForTeam(t *testing.T) {
 
 // Entry 23's limit (DESIGN-SECOND-PASS.md §48.11): a store on credits, a compute plan's, a Team's or the copies kept
 // after a fall from either, answers none, the balance its bound in place of Team's pool and its 2 TiB; Pro on none
-// answers 0, no hosted quota; Community on none keeps the plan's; a row binds wherever hosted bytes may be.
+// answers 0, no hosted quota, but none while our servers hold its log: 10 GB are included, and its credit bounds what
+// lies above them (owner decision 1341; TestStorageIncludedByPlanWithoutCredit); Community on none keeps the plan's; a
+// row binds wherever hosted bytes may be.
 func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 	limits := ProSidecarLimits{}.withLimit("storage", 200*1024*1024*1024)
 	team := &ProTeamConfig{StorageOverageMax: ByteCount(2 * 1024 * 1024 * 1024 * 1024)}
@@ -408,7 +410,8 @@ func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 		{"Community after a fall from a Team", NetworkTierFree, fallenTeam, false, -1},
 		{"Community after a fall, under a row", NetworkTierFree, fallenTeam, true, 200 * 1024 * 1024 * 1024},
 		{"Community, its log still hosted", NetworkTierFree, stays, false, -1},
-		{"Pro, its log still hosted", NetworkTierPro, stays, false, 200 * 1024 * 1024 * 1024},
+		{"Pro, its log still hosted", NetworkTierPro, stays, false, -1},
+		{"Pro, its log still hosted, under a row", NetworkTierPro, stays, true, 200 * 1024 * 1024 * 1024},
 		{"Pro, its log still hosted, after a fall from a compute plan", NetworkTierPro, staysAfterComputePlan, false, -1},
 		{"a compute plan's hosted log", NetworkTierPro, staysOnComputePlan, false, -1},
 	} {

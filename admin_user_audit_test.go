@@ -77,6 +77,15 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"bringyourctl/balance_move_redeemed.go": {
 		"redeemedBalanceMoveText": {count: 1, class: adminUserIdOwner, why: "an operator's report of the account"},
 	},
+	"bringyourctl/network_remove.go": {
+		"<decl>":                    {count: 1, class: adminUserIdOwner, why: "the account an operator's removal names"},
+		"readNetworkRemovePlanInTx": {count: 4, class: adminUserIdOwner, why: "the account's deletion by an operator: the account named must be the network's owner of record, or the removal is refused"},
+		"networkRemoveDigest":       {count: 1, class: adminUserIdOwner, why: "the account in the digest an operator confirms"},
+		"networkRemovePlanText":     {count: 2, class: adminUserIdOwner, why: "an operator's report of the account"},
+	},
+	"bringyourctl/wallets_remove_refused_key.go": {
+		"readWalletsRemoveRefusedKey": {count: 1, class: adminUserIdOwner, why: "an operator's report of the networks an account is the owner of record of, which the command keeps"},
+	},
 	"computehost/host.go": {
 		"hostPersonalNetworkOwner": {count: 1, class: adminUserIdOwner, why: "the account a personal network's compute charges count to (D-CACL-9); a team answers no owner, never its owner of record"},
 	},
@@ -87,7 +96,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"provisionIdentityBatch": {count: 1, class: adminUserIdOwner, why: "a simulation creates its networks"},
 	},
 	"controller/auth_controller.go": {
-		"NetworkRefreshToken": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id; a token minted before its network converted into a team reaches here adopted as the first Owner's membership (session's convertedOwnerMemberSql), so it takes the member branch and is re-minted naming the member"},
+		"NetworkRefreshTokenAs": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id; a token minted before its network converted into a team reaches here adopted as the first Owner's membership (session's convertedOwnerMemberSql), so it takes the member branch and is re-minted naming the member"},
 	},
 	"controller/config_log_controller.go": {
 		"configOwnerMember": {count: 2, class: adminUserIdMember, why: "the owner a genesis names, base 1's and a moved log's, and who may give a move up: a team's live Owner membership, never its owner of record, else the personal network's owner"},
@@ -131,8 +140,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"networkAdminInTx": {count: 1, class: adminUserIdMember, why: "main's payout wallet disconnect, which the network's own sign-in alone may make: a team member's user never matches the owner of record, so it fails closed for a team; the email change, the person's own account in a team too (QD-1716), asks it and else a live membership (networkAccountHolderInTx)"},
 	},
 	"model/account_preferences_model.go": {
-		"AccountProductUpdatesSetForEmail":         {count: 1, class: adminUserIdOwner, why: "the account's mail preferences"},
-		"AccountProductUpdatesUnsubscribeForEmail": {count: 1, class: adminUserIdOwner, why: "the account's mail preferences"},
+		"AccountProductUpdatesUnsubscribeForEmailInTx": {count: 1, class: adminUserIdOwner, why: "the account's mail preferences"},
 	},
 	"model/auth_code_session.go": {
 		"authCodeRefusal":      {count: 1, class: adminUserIdMember, why: "the refusal checks the same maker as login, the personal owner or the team's live member"},
@@ -235,6 +243,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/onboarding_campaign_model.go": {
 		"NetworkEnrollmentFacts": {count: 1, class: adminUserIdOwner, why: "the account's onboarding"},
 	},
+	"model/paid_guest_model.go": {
+		"paidGuestNetworkIdsInTx": {count: 2, class: adminUserIdMember, why: "whether anyone can sign in to a paid network again: a personal network's owner; in a team its live Owners by network_member, never its owner of record, which never signs in"},
+	},
 	"model/pro_tier_model.go": {
 		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of a personal Community network's compute; a team's synthetic owner of record is never a payer"},
 	},
@@ -260,6 +271,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"ListProductUpdatesInitialSyncUserIds":    {count: 6, class: adminUserIdOwner, why: "the first sync enumerates eligible accounts and their login addresses"},
 		"SetProductUpdatesInitialSyncMarkersInTx": {count: 2, class: adminUserIdOwner, why: "the sync marks only networks and addresses still owned by the same account"},
 	},
+	"model/product_updates_unsubscribe.go": {
+		"ListProductUpdatesOnNetworksForEmail": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail, by the address it signs in with"},
+	},
 	"model/reengagement_model.go": {
 		"<decl>":                        {count: 1, class: adminUserIdOwner, why: "the account's reengagement mail"},
 		"SuppressNetworksMarketingInTx": {count: 3, class: adminUserIdOwner, why: "the account's reengagement mail, suppressed"},
@@ -283,6 +297,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"OauthApproverStandsInTx": {count: 1, class: adminUserIdMember, why: "who may have an application act for the network: a team's live membership with the permission, asked first, else the personal network's owner"},
 	},
 	"model/team_x402_model.go": {
+		"CheckTeamX402Purchase":   {count: 1, class: adminUserIdOwner, why: "an agent's network, no team yet, asked before its payment what teamX402RequireTeamInTx asks after it: a team answers before this read, by its own subscription"},
 		"teamX402RequireTeamInTx": {count: 1, class: adminUserIdOwner, why: "an agent's network, no team yet, read under its lock before its conversion, whose first Owner the account becomes"},
 	},
 	"model/tls_charge_grant_model.go": {
@@ -294,6 +309,13 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/transfer_balance_code_move_model.go": {
 		"<decl>":                         {count: 1, class: adminUserIdOwner, why: "the account's balance move"},
 		"readRedeemedBalanceMoveNetwork": {count: 3, class: adminUserIdOwner, why: "the account's balance move"},
+	},
+	"model/unreachable_guest_model.go": {
+		"<decl>":                   {count: 1, class: adminUserIdNetwork, why: "whether the guest owns another network, one of the reasons its account can still be reached"},
+		"LockUnreachableGuestInTx": {count: 2, class: adminUserIdOwner, why: "whether the account is a guest that nobody can reach, so its purchase may move; a team's owner of record is no guest, so a team fails closed"},
+	},
+	"model/x402_agent_network_model.go": {
+		"CreateX402AgentNetwork": {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 	},
 	"session/by_jwt.go": {
 		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: refused for a team's client"},

@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -27,12 +28,14 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A TOOL-1 companion for the native desktop SDK's human terms action and its effect at the broker. The daemon uses
@@ -56,95 +59,21 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			t.Cleanup(handler.InstallComputeTermsPublicationForTest(world.settings, clause))
 			return clause
 		}
-		broker := startTool1TermsBroker(ctx, t, world)
+		broker := startTool1TermsBroker(ctx, t, world, nil, nil)
 		network := world.addNetwork(ctx, "dana-tool-1-terms", 1, nil)
 		device := network.Owner()
 		core := device.Sidecar()
 		identity := core.Identity()
 		networkID := identity.NetworkId
-		userRecoveryWait(ctx, t, "compute broker's verified caller and standing", func() (bool, error) {
-			broker.cache.Changed(networkID)
-			snapshot, state := broker.cache.State(networkID)
-			standing, loaded := broker.abuse.Standing(connect.Id(networkID))
-			return state == sidecar.AclGateLoaded && snapshot != nil && snapshot.Pin.GetVersion() >= device.Follower().Client().Pin().GetVersion() &&
-				loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended, nil
-		})
-		// Give the network a fixture-only paid lot so balance cannot mask a
-		// missing clause. Nothing goes to a store or payment network.
-		world.paidLot(ctx, networkID, 25*computeLedgerCredit)
-		// Purchases update a projection only if it already exists. Warm a
-		// new network through the normal rebuild before checking its flag.
-		if _, err := computeledger.ComputeRebuild(world.env, ctx, world.settings, networkID, world.inferenceBudgets); err != nil {
-			t.Fatalf("warm the Owner's ledger projection: %v", err)
-		}
+		fundTool1Owner(ctx, t, world, broker, device)
 		owner := world.client(device)
 		initialBalance, err := owner.Balance(ctx)
 		if err != nil || initialBalance == nil || initialBalance.AvailableNanoUsd <= 0 || initialBalance.HeldNanoUsd != 0 {
 			t.Fatalf("the Owner did not read the funded fixture ledger: %+v, %v", initialBalance, err)
 		}
 
-		// Start the native control transport over this already enrolled Owner. The app holds no credential, and
-		// consent calls use the real terms methods rather than posting with the separate admission probe's token.
-		directory, err := os.MkdirTemp("", "tool1-terms-sdk-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := os.RemoveAll(directory); err != nil {
-				t.Errorf("remove the private SDK control directory: %v", err)
-			}
-		}()
-		appSettings := sdk.DefaultSidecarSettings()
-		appSettings.DaemonSocketDir = directory
-		daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
-			Instance: appSettings.Instance, StateDirectory: directory, Version: sidecar.Version,
-			SocketPath: filepath.Join(directory, sidecar.DaemonAppGroupSocketName(appSettings.Instance)),
-			Local:      sidecar.DefaultSidecarSettings().LocalSettings,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		daemonDone := make(chan error, 1)
-		go func() { daemonDone <- daemon.Run() }()
-		defer func() {
-			daemon.Close()
-			if err := <-daemonDone; err != nil {
-				t.Errorf("stop the terms control daemon: %v", err)
-			}
-		}()
-		if err := daemon.AddSidecar(networkID, core); err != nil {
-			t.Fatal(err)
-		}
-		methods := append(sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
-			Name: "status",
-			Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
-				status := core.Status()
-				return map[string]any{"networks": []map[string]any{{
-					"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
-					"state": status.State, "reason": status.Reason, "generation": status.Generation,
-				}}}, nil
-			},
-		})
-		for _, method := range methods {
-			if err := daemon.RegisterMethod(method); err != nil {
-				t.Fatal(err)
-			}
-		}
-		app, err := sdk.NewSidecarRemote(nil, appSettings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer stop()
-			if err := app.CloseAndWait(closeCtx); err != nil {
-				t.Errorf("stop the native terms SDK: %v", err)
-			}
-		}()
-		userRecoveryWait(ctx, t, "the native SDK's enrolled Owner", func() (bool, error) {
-			id := app.GetSidecarId()
-			return id != nil && id.String() == identity.SidecarId.String(), nil
-		})
+		app, closeApp := openTool1App(ctx, t, core)
+		defer closeApp()
 		appCompute := app.Compute()
 
 		target := world.origin + "/v1/search/authorize"
@@ -270,9 +199,11 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			}
 		}
 
+		// whatever text this build carries, the API starts with none
+		t.Cleanup(handler.InstallNoComputeTermsPublicationForTest(world.settings))
 		unpublished := readTerms()
 		if unpublished.WebSearchClause != nil {
-			t.Fatal("the stock handler published a web search clause before the synthetic fixture installed one")
+			t.Fatal("the API published a web search clause before the synthetic fixture installed one")
 		}
 		requireUserPay2TermsAcceptance(t, "enrolled Owner before fixture publication", unpublished, nil, false)
 		refuse(1, sidecar.ComputeRefusalTermsUnpublished)
@@ -310,28 +241,138 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 	})
 }
 
+// The native desktop SDK over an already enrolled device's core, through a real daemon's control socket. The app holds no
+// credential, and its consent calls use the real terms methods. The func ends the app, the daemon and their directory.
+func openTool1App(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sdk.Sidecar, func()) {
+	t.Helper()
+	identity := core.Identity()
+	closes := []func(){}
+	closeAll := func() {
+		for _, end := range slices.Backward(closes) {
+			end()
+		}
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			closeAll()
+		}
+	}()
+	directory, err := os.MkdirTemp("", "tool1-terms-sdk-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closes = append(closes, func() {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("remove the private SDK control directory: %v", err)
+		}
+	})
+	appSettings := sdk.DefaultSidecarSettings()
+	appSettings.DaemonSocketDir = directory
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: appSettings.Instance, StateDirectory: directory, Version: sidecar.Version,
+		SocketPath: filepath.Join(directory, sidecar.DaemonAppGroupSocketName(appSettings.Instance)),
+		Local:      sidecar.DefaultSidecarSettings().LocalSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemonDone := make(chan error, 1)
+	go func() { daemonDone <- daemon.Run() }()
+	closes = append(closes, func() {
+		daemon.Close()
+		if err := <-daemonDone; err != nil {
+			t.Errorf("stop the terms control daemon: %v", err)
+		}
+	})
+	if err := daemon.AddSidecar(identity.NetworkId, core); err != nil {
+		t.Fatal(err)
+	}
+	methods := append(sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
+		Name: "status",
+		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+			status := core.Status()
+			return map[string]any{"networks": []map[string]any{{
+				"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+				"state": status.State, "reason": status.Reason, "generation": status.Generation,
+			}}}, nil
+		},
+	})
+	for _, method := range methods {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, err := sdk.NewSidecarRemote(nil, appSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closes = append(closes, func() {
+		closeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if err := app.CloseAndWait(closeCtx); err != nil {
+			t.Errorf("stop the native terms SDK: %v", err)
+		}
+	})
+	userRecoveryWait(ctx, t, "the native SDK's enrolled Owner", func() (bool, error) {
+		id := app.GetSidecarId()
+		return id != nil && id.String() == identity.SidecarId.String(), nil
+	})
+	ready = true
+	return app, closeAll
+}
+
+// Waits until the broker knows the device's network and its standing, then gives the network a fixture-only paid lot, so
+// that a balance can't hide a missing clause, and warms its projection: nothing goes to a store or a payment network.
+func fundTool1Owner(ctx context.Context, t testing.TB, world *computeLedgerWorld, broker *tool1TermsBroker, device *sidecart3.T3Device) {
+	t.Helper()
+	networkID := device.Sidecar().Identity().NetworkId
+	userRecoveryWait(ctx, t, "compute broker's verified caller and standing", func() (bool, error) {
+		broker.cache.Changed(networkID)
+		snapshot, state := broker.cache.State(networkID)
+		standing, loaded := broker.abuse.Standing(connect.Id(networkID))
+		return state == sidecar.AclGateLoaded && snapshot != nil && snapshot.Pin.GetVersion() >= device.Follower().Client().Pin().GetVersion() &&
+			loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended, nil
+	})
+	world.paidLot(ctx, networkID, 25*computeLedgerCredit)
+	// Purchases update a projection only if it already exists. Warm a
+	// new network through the normal rebuild before checking its flag.
+	if _, err := computeledger.ComputeRebuild(world.env, ctx, world.settings, networkID, world.inferenceBudgets); err != nil {
+		t.Fatalf("warm the Owner's ledger projection: %v", err)
+	}
+}
+
 // Runs the ordinary Compute engine and real auth, ACL, API, catalog and ledger.
-// The region and policy are synthetic and the only signer is an inert spy.
+// The region and policy are synthetic. The signer is a spy that refuses each request, unless the case gives it a sign.
 type tool1TermsBroker struct {
 	line          *sidecar.WebSearchPolicyLine
 	cache         *sidecar.AclGateCache
 	abuse         *model.NetworkAbuseGate
 	signCalls     atomic.Int64
 	providerCalls atomic.Int64
+	// signs an admitted search as the case asks; nil refuses each, stopped
+	sign func(*protocol.SearchSignRequest) (*protocol.SearchSignResponse, error)
+	// every request that reached the broker, whole
+	privacy *sidecartest.PrivacyCapture
 }
 
-func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedgerWorld) *tool1TermsBroker {
+// line nil takes a fixture's own, whose chain and addresses exist nowhere.
+func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedgerWorld, line *sidecar.WebSearchPolicyLine,
+	sign func(*protocol.SearchSignRequest) (*protocol.SearchSignResponse, error)) *tool1TermsBroker {
 	t.Helper()
 	seed := sha256.Sum256([]byte("search terms policy fixture public key"))
 	fixtureKey, err := hpke.MLKEM768X25519().DeriveKeyPair(seed[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	broker := &tool1TermsBroker{line: &sidecar.WebSearchPolicyLine{
-		Host: "search-terms.example", Network: "eip155:84532", ChainId: 84532,
-		Asset: sidecar.WebSearchAddress{1}, Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2",
-		CeilingAmount: 10_000, SignerKey: fixtureKey.PublicKey(),
-	}}
+	if line == nil {
+		line = &sidecar.WebSearchPolicyLine{
+			Host: "search-terms.example", Network: "eip155:84532", ChainId: 84532,
+			Asset: sidecar.WebSearchAddress{1}, Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2",
+			CeilingAmount: 10_000, SignerKey: fixtureKey.PublicKey(),
+		}
+	}
+	broker := &tool1TermsBroker{line: line, sign: sign, privacy: sidecartest.NewPrivacyCapture()}
 	search, err := sidecar.WebSearchPolicyLineJson(broker.line)
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +438,7 @@ func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedg
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"status":"ok"}`)
 		})
-		mux.Handle("/", engine.Handler())
+		mux.Handle("/", broker.privacy.WrapHandler("compute", engine.Handler()))
 		server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		stop := context.AfterFunc(hostCtx, func() { server.Close() })
 		defer stop()
@@ -420,8 +461,11 @@ func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedg
 	}
 }
 
-func (self *tool1TermsBroker) Sign(context.Context, *protocol.SearchSignRequest) (*protocol.SearchSignResponse, error) {
+func (self *tool1TermsBroker) Sign(_ context.Context, request *protocol.SearchSignRequest) (*protocol.SearchSignResponse, error) {
 	self.signCalls.Add(1)
+	if self.sign != nil {
+		return self.sign(request)
+	}
 	return &protocol.SearchSignResponse{Refusal: protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED}, nil
 }
 

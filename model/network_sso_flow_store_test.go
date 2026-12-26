@@ -18,16 +18,16 @@ import (
 // A flow as BeginNetworkSso makes one, with a fresh state.
 func testNetworkSsoFlow(t testing.TB) *NetworkSsoFlow {
 	t.Helper()
-	linkingUserId := server.NewId()
 	return &NetworkSsoFlow{
-		State:         "state-" + strings.ReplaceAll(server.NewId().String(), "-", ""),
-		IdpId:         server.NewId(),
-		NetworkId:     server.NewId(),
-		Nonce:         "synthetic-nonce",
-		CodeVerifier:  "synthetic-verifier",
-		RedirectUri:   "https://api.example/auth/sso/callback",
-		LinkingUserId: &linkingUserId,
-		CreateTime:    server.NowUtc(),
+		State:        "state-" + strings.ReplaceAll(server.NewId().String(), "-", ""),
+		IdpId:        server.NewId(),
+		NetworkId:    server.NewId(),
+		Nonce:        "synthetic-nonce",
+		CodeVerifier: "synthetic-verifier",
+		RedirectUri:  "https://api.example/auth/sso/callback",
+		AppState:     "synthetic-app-state",
+		AppChallenge: "synthetic-app-challenge",
+		CreateTime:   server.NowUtc(),
 	}
 }
 
@@ -38,7 +38,7 @@ func testAssertNetworkSsoFlowEqual(t testing.TB, flow *NetworkSsoFlow, expected 
 	}
 	if flow.State != expected.State || flow.IdpId != expected.IdpId || flow.NetworkId != expected.NetworkId ||
 		flow.Nonce != expected.Nonce || flow.CodeVerifier != expected.CodeVerifier || flow.RedirectUri != expected.RedirectUri ||
-		flow.LinkingUserId == nil || *flow.LinkingUserId != *expected.LinkingUserId || !flow.CreateTime.Equal(expected.CreateTime) {
+		flow.AppState != expected.AppState || flow.AppChallenge != expected.AppChallenge || !flow.CreateTime.Equal(expected.CreateTime) {
 		t.Fatalf("the flow answered is not the flow kept: %+v", flow)
 	}
 }
@@ -337,6 +337,54 @@ func TestNetworkSsoFlowStoreRefusesAForeignValue(t *testing.T) {
 			if value, _ := testNetworkSsoFlowKeyState(t, ctx, state); value != nil {
 				t.Error("a foreign value stayed under the key")
 			}
+		}
+	})
+}
+
+// What a callback verified is taken once by its code, on any instance, until
+// its own end, and Redis holds no code.
+func TestNetworkSsoSignInIsTakenOnceByItsCode(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		settings := DefaultNetworkIdpSettings()
+		store, other := NewRedisNetworkSsoFlowStore(settings), NewRedisNetworkSsoFlowStore(settings)
+		code := strings.ReplaceAll(server.NewId().String(), "-", "")
+		signIn := &NetworkSsoSignIn{
+			IdpId: server.NewId(), NetworkId: server.NewId(), Sub: "synthetic-sub", Email: "employee@team.example", EmailVerified: true,
+			AppChallenge: "synthetic-app-challenge", ExpireTime: server.NowUtc().Add(settings.SignInTtl).Truncate(time.Microsecond),
+		}
+		if err := store.PutSignIn(ctx, code, signIn); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutSignIn(ctx, code, signIn); err == nil {
+			t.Fatal("a code in use was given again")
+		}
+		if strings.Contains(networkSsoSignInKey(code), code) {
+			t.Fatal("the key holds the code")
+		}
+		for _, wrong := range []string{"", "another" + code, code + "*"} {
+			if taken, err := store.TakeSignIn(ctx, wrong); err != nil || taken != nil {
+				t.Fatalf("%q: %+v %v", wrong, taken, err)
+			}
+		}
+		taken, err := other.TakeSignIn(ctx, code)
+		if err != nil || taken == nil || !taken.ExpireTime.Equal(signIn.ExpireTime) || *taken.Identity() != *signIn.Identity() ||
+			taken.IdpId != signIn.IdpId || taken.NetworkId != signIn.NetworkId || taken.AppChallenge != signIn.AppChallenge {
+			t.Fatalf("the sign-in taken: %+v %v", taken, err)
+		}
+		if again, err := store.TakeSignIn(ctx, code); err != nil || again != nil {
+			t.Fatalf("a code was taken twice: %+v %v", again, err)
+		}
+		if err := store.PutSignIn(ctx, code, signIn); err != nil {
+			t.Fatal(err)
+		}
+		late := signIn.ExpireTime
+		other.Testing_SetNow(func() time.Time { return late })
+		if expired, err := other.TakeSignIn(ctx, code); err != nil || expired != nil {
+			t.Fatalf("a sign-in past its end: %+v %v", expired, err)
+		}
+		if err := other.PutSignIn(ctx, code, signIn); err == nil {
+			t.Fatal("a sign-in past its end was kept")
 		}
 	})
 }

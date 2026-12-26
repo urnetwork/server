@@ -548,7 +548,7 @@ func itBridgeInstallAbuseStanding(ctx context.Context) func() {
 // message, since api's answer names no reason (I-13): the caller's identity, active or not; acl_network_shares in the
 // network's limits, which a plan that leaves it 0 refuses where limits are enforced; and §21.7's standing as api's
 // database holds it, whose limits give or keep outbound shares. The third reads Postgres, where api's own check reads
-// its gate's memory, so a cold gate refuses what this reports allowed.
+// its gate, so a gate that is not loaded refuses what this reports allowed.
 func itBridgeInviteFacts(ctx context.Context, networkId server.Id, clientId server.Id) string {
 	identity := "none"
 	if view := model.GetSidecarIdentityByClient(ctx, networkId, clientId); view != nil {

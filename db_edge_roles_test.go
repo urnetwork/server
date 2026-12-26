@@ -154,6 +154,8 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"NewAbuseSmtpSink":         {"NewAbuseSmtpSink", "abuseSmtpSink.RequestSmtpSuspension"},
 		// the X-UR-Ref keys, from the block's vault: no SQL
 		"LoadSmtpXUrRefKeyFile": {"LoadSmtpXUrRefKeyFile"},
+		// where a network's storage is, from the block's quota over api's internal gate: no SQL
+		"AclGateCommunityTierOfQuota": {"AclGateCommunityTierOfQuota"},
 	},
 	runs: map[string]string{
 		"GetActiveSmtpHalts":              "ActiveHalts",
@@ -167,9 +169,8 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"getNetworkLiveAliasesInTx":       "GetSmtpGateFactsWithSettings",
 		"GetNetworkVerifiedDomains":       "GetSmtpGateFactsWithSettings",
 		"getDnsCustomHostRowsInTx":        "GetSmtpGateFactsWithSettings with strict_envelope on, DnsStrictMxHostRows' where clause",
-		"NetworkDowngradeTime":            "GetSmtpGateFactsWithSettings",
-		"loadNetworkTierAtWithConn":       "GetSmtpGateFactsWithSettings, through NetworkDowngradeTime",
-		"loadProNetworkWithConn":          "loadNetworkTierWithConn in a binary without MG6, planned here",
+		"loadNetworkTierOnlyAtWithConn":   "the abuse gate's load, for a network that may read trusted: whether it is a Team, and never its seats",
+		"loadProNetworkWithConn":          "the same in a binary without MG6, planned here",
 		"GetMailBreakerRows":              "GetMailBreakerState",
 		"loadAbuseHardDeny":               "the hard-deny snapshot's load",
 		"loadNetworkAbuseFactsWithConn":   "the abuse gate's load, whose columns and joins its binary's groups choose",
@@ -1300,6 +1301,12 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 			`INSERT INTO network_dns_custom_host (host, root, network_id, owner, state, caa_mode, create_time) VALUES ('mail.customer.example.', $1, $2, $3, $4, 'weak', $5)`: {
 				edgeRoleRoot, networkId, "mx.abcdefghij." + edgeRoleRoot, sidecar.DnsCustomHostStateActive, now,
 			},
+			// a paid Team past its first weeks, whose standing the abuse gate reads whole: its tier too
+			`UPDATE network SET create_time = $2 WHERE network_id = $1`: {networkId, now.AddDate(0, 0, -60)},
+			`INSERT INTO transfer_balance (balance_id, network_id, start_time, end_time, start_balance_byte_count, net_revenue_nano_cents, subsidy_net_revenue_nano_cents, balance_byte_count, pro, tier)
+				VALUES ($1, $2, $3, $4, 1, 0, 0, 1, true, $5)`: {
+				server.NewId(), networkId, now.AddDate(0, 0, -40), now.AddDate(0, 0, 10), string(model.NetworkTierTeam),
+			},
 		})
 		ensureEdgeRoleRunway(t, ctx, "smtp_send", now)
 		unmadeDay := now.AddDate(0, 0, -2)
@@ -1411,6 +1418,9 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 			if err := edgeRoleAwait(t, gateLoads, "load of the abuse gate"); err != nil {
 				t.Fatal("the abuse gate's load under smtpedge's role:", err)
 			}
+			if standing, known := gate.Standing(connect.Id(networkId)); !known || standing != sidecar.AbuseStandingTrusted {
+				t.Fatalf("a paid Team's standing under smtpedge's role: %v %v", standing, known)
+			}
 
 			// the kick is an owned transaction, which needs the direct maintenance resource the block does not have, so
 			// it fails before it reaches Postgres; its UPDATE of pending_task is refused below besides
@@ -1456,6 +1466,9 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 				// no table the block does not read
 				`SELECT 1 FROM network_user LIMIT 1`,
 				`SELECT 1 FROM mail_direct_mx LIMIT 1`,
+				`SELECT 1 FROM subscription_renewal LIMIT 1`,
+				`SELECT 1 FROM team_subscription LIMIT 1`,
+				`SELECT 1 FROM team_seat LIMIT 1`,
 				// no object of its own
 				`CREATE TABLE edge_role_probe (probe int)`,
 			})

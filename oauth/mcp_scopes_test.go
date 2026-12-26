@@ -65,18 +65,18 @@ func TestMcpScopeSettingsInstallAndRestore(t *testing.T) {
 func TestRetiredFetchScopeIsListedNowhere(t *testing.T) {
 	defer Testing_SetIssuer("https://issuer.scopes.example")()
 
-	connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch})
-	connect.AssertEqual(t, McpResourceScopes(), []string{ScopeMcpRead, ScopeMcpFetch})
-	connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch})
-	connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, []string{ScopeMcpRead, ScopeMcpFetch})
+	connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
+	connect.AssertEqual(t, McpResourceScopes(), []string{ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
+	connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
+	connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, []string{ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
 	connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpRead, ScopeMcpFetch}), []string{ScopeMcpRead, ScopeMcpFetch})
 
 	defer SetMcpScopeSettings(&McpScopeSettings{FetchEnabled: false})()
 
-	connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead})
-	connect.AssertEqual(t, McpResourceScopes(), []string{ScopeMcpRead})
-	connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead})
-	connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, []string{ScopeMcpRead})
+	connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
+	connect.AssertEqual(t, McpResourceScopes(), []string{ScopeMcpRead, ScopeMcpEnclave})
+	connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
+	connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, []string{ScopeMcpRead, ScopeMcpEnclave})
 	connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpRead, ScopeMcpFetch, "mcp:unknown"}), []string{ScopeMcpRead})
 	connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpFetch}), []string{})
 }

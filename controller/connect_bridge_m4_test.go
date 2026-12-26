@@ -17,10 +17,7 @@ package controller
 // as the controller stores a ClientKey published in band. Run under -tags sidecar_pending through .stack/server-test.sh.
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"net/netip"
 	"slices"
 	"sync"
@@ -29,249 +26,24 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
-	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/bridgetest"
 )
 
-// server's platform for a BridgeNet: its clients as rows, and every control frame they send to server's controller,
-// which takes their provide modes and keys and signs every contract between them. Control can be held at a barrier
-// (holdControl). Safe for concurrent use.
-type bridgeM4Platform struct {
-	t testing.TB
-	// the run's context, which carries the contract origin notifications every model call here needs
-	ctx context.Context
-
-	stateLock sync.Mutex
-	networks  map[server.Id]bool
-	// each client's subject, its own for a sidecar's client
-	subjects map[server.Id]server.Id
-	// open while control is held, and every control call that finds it waits for its close; nil while control runs
-	controlHold chan struct{}
-	// the control calls the latest hold kept waiting
-	heldControlCount int
-
-	// the control calls past the hold's check, which a new hold waits out
-	runningControlCount *connect.MonitorValue[int]
+// server's platform for a BridgeNet (package bridgetest), on this package's controller.
+func newBridgeM4Platform(t testing.TB, ctx context.Context) *bridgetest.Platform {
+	return bridgetest.NewPlatform(t, ctx, bridgeTestController())
 }
 
-var _ sidecartest.BridgeNetPlatform = (*bridgeM4Platform)(nil)
-
-// A control call's context may carry a func() under this key, which Control calls each time a hold keeps the call
-// waiting.
-type bridgeM4ControlHeldKey struct{}
-
-func newBridgeM4Platform(t testing.TB, ctx context.Context) *bridgeM4Platform {
-	return &bridgeM4Platform{
-		t:                   t,
-		ctx:                 ctx,
-		networks:            map[server.Id]bool{},
-		subjects:            map[server.Id]server.Id{},
-		runningControlCount: connect.NewMonitorValue(0),
+func bridgeTestController() *bridgetest.Controller {
+	return &bridgetest.Controller{
+		ConnectControlFrames: ConnectControlFrames,
+		NewAclContractGate:   NewAclContractGate,
+		SetAclContractGate:   SetAclContractGate,
 	}
-}
-
-// A network under the bridge network's id the first time one is named, with a balance its contracts escrow from.
-func (self *bridgeM4Platform) network(networkId server.Id) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.networks[networkId] {
-		return
-	}
-	self.networks[networkId] = true
-	model.Testing_CreateNetwork(self.ctx, networkId, "bridge-m4-"+networkId.String(), server.NewId())
-	server.Raise(model.AddBasicTransferBalance(self.ctx, networkId, 1024*1024*1024, server.NowUtc(), server.NowUtc().Add(time.Hour)))
-}
-
-// A sidecar's own client is strict_exp and bound to its sidecar_id; a window client is a child of its parent whose
-// stored subject is the parent's; the operator's client is a bare client of the network, its own subject.
-func (self *bridgeM4Platform) AddClient(ctx context.Context, args *sidecartest.BridgeNetClientArgs) (connect.Id, error) {
-	networkId := server.Id(args.NetworkId)
-	self.network(networkId)
-	clientId := server.NewId()
-	model.Testing_CreateDevice(self.ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
-	subject := clientId
-	if args.SidecarId != (sidecar.Id{}) {
-		// a sidecar's own client: admin_refused and strict_exp, as POST /network/enroll mints one (§7.4), and bound to
-		// its sidecar at generation 1, as POST /sidecar/bind leaves it (§5.15), so the relationship's query names the
-		// sidecar a contract gate decides for; the binding's key is the client's once RegisterClientKey holds it
-		server.Tx(self.ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(
-				self.ctx,
-				`
-					INSERT INTO network_client_owner (client_id, member_id, tagged, admin_refused, strict_exp, acl_enforcing, declares_no_egress)
-					VALUES ($1, NULL, false, true, true, false, true)
-				`,
-				clientId,
-			))
-			server.RaisePgResult(tx.Exec(
-				self.ctx,
-				`
-					INSERT INTO sidecar_identity_binding (sidecar_id, generation, client_id, client_public_key, signatures, create_time)
-					VALUES ($1, 1, $2, $3, $4, $5)
-				`,
-				server.Id(args.SidecarId),
-				clientId,
-				make([]byte, 32),
-				[]byte("synthetic binding signatures"),
-				server.NowUtc(),
-			))
-		})
-	}
-	if args.ParentClientId != nil {
-		parent := server.Id(*args.ParentClientId)
-		self.stateLock.Lock()
-		parentSubject, found := self.subjects[parent]
-		self.stateLock.Unlock()
-		if !found {
-			return connect.Id{}, errors.New("a window client of an unknown parent")
-		}
-		subject = parentSubject
-		server.Tx(self.ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(
-				self.ctx,
-				`UPDATE network_client SET source_client_id = $2, acl_subject_client_id = $3 WHERE client_id = $1`,
-				clientId,
-				parent,
-				subject,
-			))
-		})
-	}
-	self.stateLock.Lock()
-	self.subjects[clientId] = subject
-	self.stateLock.Unlock()
-	return connect.Id(clientId), nil
-}
-
-// Every control frame to server's controller, as api's control route hands it: contracts, provide modes and keys.
-// While control is held, a call waits for the hold to end before the controller reads anything. A call counts itself
-// running before it looks for a hold, so a hold set after the look waits for the call to end.
-func (self *bridgeM4Platform) Control(ctx context.Context, clientId connect.Id, frames []*protocol.Frame) ([]*protocol.Frame, error) {
-	for {
-		self.runningControlCount.Update(func(count int) int { return count + 1 })
-		hold := func() chan struct{} {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			if self.controlHold != nil {
-				self.heldControlCount += 1
-			}
-			return self.controlHold
-		}()
-		if hold == nil {
-			break
-		}
-		self.runningControlCount.Update(func(count int) int { return count - 1 })
-		if onHeld, ok := ctx.Value(bridgeM4ControlHeldKey{}).(func()); ok {
-			onHeld()
-		}
-		select {
-		case <-hold:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	defer self.runningControlCount.Update(func(count int) int { return count - 1 })
-	return ConnectControlFrames(self.ctx, server.Id(clientId), frames, connect.DefaultContractManagerSettings())
-}
-
-// Holds every control call from now on, once each call already past the hold's check has ended, or fails t past
-// timeout. Then no control reads PostgreSQL until release, so a flow path tripwire armed between the two sees only the
-// flow path: connect asks a send sequence's successor contract as soon as the sequence takes a contract, on its own
-// time (ContractPrefetchLeadTime, eager for a same-network peer), and the controller's reads for it are control's, not
-// the flow's (CODESTYLE: hold independent setup or control I/O at a barrier to prove established delivery still
-// progresses). release answers how many calls the hold kept waiting; it is idempotent.
-func (self *bridgeM4Platform) holdControl(timeout time.Duration) (release func() int) {
-	self.t.Helper()
-	hold := make(chan struct{})
-	held := func() bool {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.controlHold != nil {
-			return true
-		}
-		self.controlHold = hold
-		self.heldControlCount = 0
-		return false
-	}()
-	if held {
-		self.t.Fatal("control is held already")
-	}
-	var once sync.Once
-	release = func() int {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		once.Do(func() {
-			if self.controlHold == hold {
-				self.controlHold = nil
-			}
-			close(hold)
-		})
-		return self.heldControlCount
-	}
-	deadline := time.After(timeout)
-	for {
-		count, changed := self.runningControlCount.Get()
-		if count == 0 {
-			return release
-		}
-		select {
-		case <-changed:
-		case <-deadline:
-			release()
-			self.t.Fatalf("%d control calls still running after %s", count, timeout)
-		}
-	}
-}
-
-// clientId asks a contract to destinationId through Control, as connect asks a sequence's contract: an error unless
-// the controller answers with one frame.
-func (self *bridgeM4Platform) askContract(ctx context.Context, clientId connect.Id, destinationId connect.Id, byteCount uint64) error {
-	frame, err := connect.ToFrame(&protocol.CreateContract{
-		DestinationId:     destinationId.Bytes(),
-		TransferByteCount: byteCount,
-	}, connect.DefaultProtocolVersion)
-	if err != nil {
-		return err
-	}
-	// Control borrows the frame; its answers are this caller's
-	defer connect.MessagePoolReturn(frame.MessageBytes)
-	answers, err := self.Control(ctx, clientId, []*protocol.Frame{frame})
-	for _, answer := range answers {
-		connect.MessagePoolReturn(answer.MessageBytes)
-	}
-	if err != nil {
-		return err
-	}
-	if len(answers) != 1 {
-		return fmt.Errorf("the controller answered %d frames", len(answers))
-	}
-	return nil
-}
-
-// server holds publicKey as clientId's key, as the controller does a ClientKey a client publishes in band over its
-// platform transport, which sidecartest's exchange does not carry to server.
-func (self *bridgeM4Platform) RegisterClientKey(ctx context.Context, clientId connect.Id, publicKey []byte) error {
-	model.SetClientPublicKey(self.ctx, server.Id(clientId), publicKey)
-	// a sidecar's binding names the key its client holds
-	server.Tx(self.ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			self.ctx,
-			`UPDATE sidecar_identity_binding SET client_public_key = $2 WHERE client_id = $1`,
-			server.Id(clientId),
-			publicKey,
-		))
-	})
-	heldKey, err := model.GetClientPublicKey(self.ctx, server.Id(clientId))
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(heldKey, publicKey) {
-		return fmt.Errorf("server holds another key for client %s", clientId)
-	}
-	return nil
 }
 
 // Runs builder's schedule on a Net of its own whose BridgeNet takes server's platform, failing t with its trace.
@@ -322,6 +94,24 @@ func TestScenarioS8OnT3(t *testing.T) {
 	})
 }
 
+// A client closes its contracts as its world ends, once the run's context is canceled, on a goroutine nothing recovers.
+// The platform answers such a call with the end as its error: a raise there ended the test program, and every test after
+// it with it.
+func TestBridgeControlAfterTheRunEndedIsAnErrorOnT3(t *testing.T) {
+	testingAclRun(t, func(t testing.TB, ctx context.Context) {
+		endedCtx, cancel := context.WithCancel(ctx)
+		platform := newBridgeM4Platform(t, endedCtx)
+		cancel()
+		frames := []*protocol.Frame{closeContractFrame(t, server.NewId())}
+		defer returnConnectControlFrames(frames)
+		answers, err := platform.Control(ctx, connect.Id(server.NewId()), frames)
+		defer returnConnectControlFrames(answers)
+		if !server.IsDoneError(err) || 0 < len(answers) {
+			t.Fatalf("a close sent after the run ended was answered %d frames, %v", len(answers), err)
+		}
+	})
+}
+
 // I-12 around the flow path: once a window's contracts exist, its TCP, UDP and ICMP flows through the host's hook and
 // NAT acquire no PostgreSQL connection, under server's process-wide tripwire, with control held at a barrier
 // (bridgeM4FlowPathRounds).
@@ -350,7 +140,7 @@ func TestBridgeFlowPathLostEchoSentAgainOnT3(t *testing.T) {
 // t: the first makes the contracts, both ways, through server's controller, which reads Postgres; the second runs on the
 // flows the first opened under server's process-wide tripwire and acquires no PostgreSQL connection.
 //
-// Control waits at the platform's barrier while the tripwire is armed (bridgeM4Platform.holdControl), and the second
+// Control waits at the platform's barrier while the tripwire is armed (bridgetest.Platform.HoldControl), and the second
 // round must finish on the contracts the first made. Without it the tripwire counted the controller's reads for a
 // successor contract connect asks on its own time once the first round's last reply takes a contract, whenever those
 // reads came after it was armed. So a contract the host asks the window for inside the tripwire, as connect asks a
@@ -399,19 +189,19 @@ func bridgeM4FlowPathRounds(t testing.TB, ctx context.Context, settings *sidecar
 	firstResendCount := window.EchoResendCount()
 
 	// released after the tripwire stops, and before the world closes, which waits for every control call
-	release := platform.holdControl(settings.WaitTimeout)
+	release := platform.HoldControl(settings.WaitTimeout)
 	defer release()
 	attempts, stop := server.DenyPostgresForTest(t)
 	// the host asks the window a contract inside the tripwire, as connect asks a sequence's successor on its own time:
 	// the hold keeps it waiting, so it reads nothing until release, while the round runs on the first round's contracts
 	askHeld := make(chan struct{})
 	var askHeldOnce sync.Once
-	askCtx := context.WithValue(ctx, bridgeM4ControlHeldKey{}, func() {
+	askCtx := context.WithValue(ctx, bridgetest.ControlHeldKey{}, func() {
 		askHeldOnce.Do(func() { close(askHeld) })
 	})
 	asked := make(chan error, 1)
 	go func() {
-		asked <- platform.askContract(askCtx, host.Client.ClientId, window.Client.ClientId, settings.ContractByteCount)
+		asked <- platform.AskContract(askCtx, host.Client.ClientId, window.Client.ClientId, settings.ContractByteCount)
 	}()
 	select {
 	case <-askHeld:

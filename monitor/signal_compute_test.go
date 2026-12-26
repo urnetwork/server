@@ -16,10 +16,12 @@ import (
 	"time"
 )
 
-// The settings with families enabled.
+// The settings with families enabled. The policy family's source is where devices fetch the policy, not Mimir
+// (signal_compute_policy.go), so here it is an address nothing answers at: no test reads the published one.
 func computeTestSettings(families ...string) *ComputeMonitorSettings {
 	settings := DefaultComputeMonitorSettings()
 	settings.Families = families
+	settings.PolicyServingUrl = "http://127.0.0.1:0"
 	return settings
 }
 
@@ -100,7 +102,8 @@ func TestComputeSignalsAreOffWithoutTheirBlock(t *testing.T) {
 }
 
 // An enabled family with no current liveness series reads its visibility class, which holds its pages open; one whose
-// query fails reads it too; and with the liveness current, a rule whose own series is absent reads unobservable.
+// query fails reads it too, as the policy's does where its source does not answer; and with the liveness current, a rule
+// whose own series is absent reads unobservable.
 func TestComputeSignalReadsUnobservableWithoutSeries(t *testing.T) {
 	for _, family := range computeTestFamilies() {
 		settings := computeTestSettings(family.family)
@@ -201,8 +204,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 28 {
-		t.Errorf("the families report %d page classes, want 28 including the chain stop, the cache alarm after §44.11 replaced the daily absorbed-charge rule, and another plan's renewal its store has not changed (§48.6)", len(ruleClasses))
+	if len(ruleClasses) != 30 {
+		t.Errorf("the families report %d page classes, want 30 including the chain stop, the cache alarm after §44.11 replaced the daily absorbed-charge rule, another plan's renewal its store has not changed (§48.6), and the policy's unpublished ticket and its held build machine (owner decisions 1216, 1217 and 1225)", len(ruleClasses))
 	}
 	for _, row := range pageClasses {
 		if strings.HasPrefix(row.class, "compute-") && !ruleClasses[row.class] {

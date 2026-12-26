@@ -37,7 +37,7 @@ func newRightsTeam(t testing.TB) *rightsTeam {
 	t.Helper()
 	self := &rightsTeam{creatorRoleTeam: newCreatorRoleTeam(t), roleId: sidecar.NewId()}
 	self.setCreatorAdmin(t, false)
-	// nobody gains a right before a device of their own stands (owner decision 1315)
+	// nobody gains a right before a device that they agreed to stands (owner decision 1315): their first one, from an invite
 	self.land(t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		Header:            self.world.Header(),
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
@@ -45,6 +45,7 @@ func newRightsTeam(t testing.TB) *rightsTeam {
 		IdentityPublicKey: testAdmissionIdentityKey(t),
 		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(self.creator.MemberId).Bytes(),
+		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
 	})
 	self.foldBase(t, func(rows *bridge.ProjectionRows) {
 		if rows.Settings == nil {

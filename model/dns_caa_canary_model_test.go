@@ -73,6 +73,11 @@ func TestDnsCaaCanaryWritesItsFormAndCopy(t *testing.T) {
 		owner := "shop." + world.apex
 		world.strongHost(t, ctx, "www."+world.domain, owner)
 		put := testDnsCaaCanaryPut(t, owner, "")
+		// the custom host is an entry itself
+		entryCount := DnsEntryCount(ctx, world.networkId)
+		if entryCount != 1 {
+			t.Fatalf("%d entries before the canary", entryCount)
+		}
 		before := world.serial(t, ctx)
 		result, err := DnsPutCaaCanary(ctx, world.root, put)
 		if err != nil || result.Serial != before+1 {
@@ -94,8 +99,8 @@ func TestDnsCaaCanaryWritesItsFormAndCopy(t *testing.T) {
 		if len(journal) != 1 || len(journal[0].Upserts) != 2 {
 			t.Fatalf("journal %+v", journal)
 		}
-		if count := DnsEntryCount(ctx, world.networkId); count != 0 {
-			t.Errorf("%d entries", count)
+		if count := DnsEntryCount(ctx, world.networkId); count != entryCount {
+			t.Errorf("%d entries with the canary, %d before it", count, entryCount)
 		}
 		deleted, err := DnsDeleteCaaCanary(ctx, world.root, owner)
 		if err != nil || deleted.Serial != result.Serial+1 {

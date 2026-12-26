@@ -14,6 +14,10 @@ package controller
 // (plan-ACL-network-reply-contracts). A gate refusal answers ContractError_NoPermission and is never recorded as the
 // route's rejection, since a grant can activate at any moment.
 //
+// A pair that a share alone covers (§8.11) also needs both networks' plans and the sharing network's standing at the
+// moment of the contract (owner decision 1438; model.CheckNetworkShareCarries), from the process's caches of the two,
+// which read Postgres for a network they do not hold. Either lost pauses the share: NoPermission, and nothing removed.
+//
 // Connect follows api's internal gate surface (sidecar.AclGateApiSource). Api follows its first metadata cluster
 // (sidecar.AclGateDirectSource). Both install a contract gate only while the rollout switch is enabled.
 //
@@ -99,15 +103,18 @@ func AbuseHardDenyInstalled() bool {
 }
 
 // Installs a hard deny snapshot of its own in a process that runs CreateContract and nothing else of §21, connect at
-// startup, and answers what removes it and stops the snapshot. A binary that does not link MG5 installs none.
+// startup, and the standing a share's contract asks of its sharing network, over the same snapshot. Answers what removes
+// both and stops them. A binary that does not link MG5 installs no hard deny, and a standing by a network's age alone.
 func InstallAbuseHardDeny(ctx context.Context) (restore func()) {
-	if !server.SidecarMg5Linked() {
-		return func() {}
-	}
 	snapshot := model.NewAbuseHardDenySnapshot(ctx, nil)
-	restoreHardDeny := SetAbuseHardDeny(snapshot)
+	restoreShares := model.InstallNetworkShareStanding(ctx, snapshot)
+	restoreHardDeny := func() {}
+	if server.SidecarMg5Linked() {
+		restoreHardDeny = SetAbuseHardDeny(snapshot)
+	}
 	return func() {
 		restoreHardDeny()
+		restoreShares()
 		snapshot.Close()
 	}
 }
@@ -323,6 +330,16 @@ func contractAclRejectionCause(verdict sidecar.AclContractVerdict) string {
 	return "acl_no_permission"
 }
 
+// nil while the share that covers the pair may carry it (model.CheckNetworkShareCarries): the destination's network is
+// the sharing one, since the gate finds a share for a non-companion alone, and the source's the invited one. A companion
+// back is no share of its own: it goes on while the contract it answers stands, and no new one stands under a pause.
+func contractShareCarries(ctx context.Context, details *model.ProvideRelationshipDetails) error {
+	if details.SourceNetworkId == nil || details.DestinationNetworkId == nil {
+		return model.ErrNetworkAclShareUnavailable
+	}
+	return model.CheckNetworkShareCarries(ctx, *details.DestinationNetworkId, *details.SourceNetworkId)
+}
+
 // Runs §21's hard deny, then the gate, for CreateContract: nil frames and data when the contract goes on, with the
 // class C13 seals (PROTO-M4-02 writes the seal), or the refusal's frames, NoPermission. A gate of nil goes on as today,
 // class data, once the hard deny passes.
@@ -349,6 +366,14 @@ func contractAclGate(
 				return verdict, nil, err
 			}
 			verdict = verdict.Origin(originStands)
+		}
+		if verdict.Shared() {
+			// a share alone covers the pair, so a paused one refuses it. It stays covered in both networks' states, and
+			// the next contract after the pause goes on
+			if err := contractShareCarries(ctx, details); err != nil {
+				verdict.Outcome = sidecar.AclContractRefuse
+				glog.V(2).Infof("[contract][reject]%s->%s share paused = %s\n", clientId, destinationId, err)
+			}
 		}
 		if verdict.Allowed() {
 			return verdict, nil, nil

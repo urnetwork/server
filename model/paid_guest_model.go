@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -87,8 +88,8 @@ func IsPaidGuestNetwork(ctx context.Context, networkId server.Id) bool {
 }
 
 // The networks among networkIds that have something paid and nothing that signs
-// back in to them. Few networks of a batch have anything paid, so the sign-ins are
-// read for those only.
+// back in to them: in a team, no live Owner of it. Few networks of a batch have
+// anything paid, so the sign-ins are read for those only.
 func paidGuestNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server.Id, now time.Time) map[server.Id]bool {
 	guests := map[server.Id]bool{}
 	paid := paidNetworkIdsInTx(ctx, tx, networkIds, now)
@@ -99,24 +100,50 @@ func paidGuestNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []s
 	for networkId := range paid {
 		paidIds = append(paidIds, networkId)
 	}
-	adminUserIds := map[server.Id]server.Id{}
+	// who can open the network again: its admin user, or a team's live Owners. A team's
+	// admin user is its owner of record, which never signs in, so by it every paid team
+	// would be a guest and no idle device of one would ever be signed out.
+	networkUserIds := map[server.Id][]server.Id{}
 	userIds := []server.Id{}
-	result, err := tx.Query(
-		ctx,
-		`SELECT network_id, admin_user_id FROM network WHERE network_id = ANY($1)`,
-		paidIds,
-	)
+	keyholdersSql := `SELECT network_id, admin_user_id FROM network WHERE network_id = ANY($1)`
+	args := []any{paidIds}
+	if server.SidecarMg6Linked() {
+		keyholdersSql = `
+			SELECT network_id, admin_user_id
+			FROM network
+			WHERE
+				network_id = ANY($1) AND
+				NOT EXISTS (SELECT 1 FROM network_team WHERE network_team.network_id = network.network_id)
+			UNION ALL
+			SELECT network_team.network_id, network_member.user_id
+			FROM network_team
+			LEFT JOIN network_member ON
+				network_member.network_id = network_team.network_id AND
+				network_member.role = $2 AND
+				NOT network_member.pending
+			WHERE network_team.network_id = ANY($1)
+		`
+		args = append(args, string(NetworkMemberRoleOwner))
+	}
+	result, err := tx.Query(ctx, keyholdersSql, args...)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
-			var networkId, adminUserId server.Id
-			server.Raise(result.Scan(&networkId, &adminUserId))
-			adminUserIds[networkId] = adminUserId
-			userIds = append(userIds, adminUserId)
+			var networkId server.Id
+			// null for a team with no live Owner
+			var userId *server.Id
+			server.Raise(result.Scan(&networkId, &userId))
+			if _, ok := networkUserIds[networkId]; !ok {
+				networkUserIds[networkId] = []server.Id{}
+			}
+			if userId != nil {
+				networkUserIds[networkId] = append(networkUserIds[networkId], *userId)
+				userIds = append(userIds, *userId)
+			}
 		}
 	})
 	usable := usableAuthUserIds(ctx, tx, userIds)
-	for networkId, adminUserId := range adminUserIds {
-		if !usable[adminUserId] {
+	for networkId, userIds := range networkUserIds {
+		if !slices.ContainsFunc(userIds, func(userId server.Id) bool { return usable[userId] }) {
 			guests[networkId] = true
 		}
 	}

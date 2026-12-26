@@ -12,6 +12,12 @@ package model
 // `bringyourctl db scrub-sign-in-tokens` runs ScrubStoredSsoTokens, which
 // rewrites the rows written before to the same form.
 //
+// network_user.user_name can hold the same name: Android apps of 2024 and the
+// website since August 2026 sent the name that login read from the token back at
+// the sign-up. A sign-up no longer keeps it (NetworkCreate), and the scrub
+// empties it where it is the name in one of the user's tokens. A name the person
+// typed stays.
+//
 // The scrub runs once every api runs a release that writes the stored form: an
 // earlier one goes on writing whole tokens. Those releases read the stored form
 // as they read a whole token, so a rollback needs nothing; after it the scrub
@@ -19,24 +25,31 @@ package model
 //
 // # The scrub
 //
-// A run walks each table by user id, in ranges of at most BatchSize rows, with
-// one short read committed transaction for each range under the settings' lock
-// and statement timeouts, and a pause after it. An apply writes a range's rows
-// with one statement, each only while it still holds the token that was read. A
-// failed range is tried again after the pause, up to MaxBatchAttempts attempts;
-// then the run stops. A rewritten row has nothing left to rewrite, so a stopped
-// run is begun again from the start and passes over what it did.
+// A run walks the users by id, in ranges of at most BatchSize, with one short
+// read committed transaction for each range under the settings' lock and
+// statement timeouts, and a pause after it. The transaction holds every token of
+// its users, of both tables, and their names: once a token is rewritten, nothing
+// says any more whether a name came from it. So a user's name and tokens are
+// written together or not at all, and where a run stops, each user is either
+// done or as before.
+//
+// A write goes through only while the row still holds what was read. A failed
+// range is tried again after the pause, up to MaxBatchAttempts attempts; then the
+// run stops. A rewritten row has nothing left to rewrite, so a stopped run is
+// begun again from the start and passes over what it did.
 //
 // A row stays as it is, and is counted, when
 //   - its token does not read as its provider's, or its stored form would not
-//     read as the same email: the sign-in matters more than the name in it;
+//     read as the same email: the sign-in matters more than the name in it. Such
+//     a token says nothing about user_name either;
 //   - it belongs to the owner or a member of a network under a live legal hold
 //     (§21.9): a sweep leaves the rows of api's accounts and identities of such a
 //     network as they are (HeldNetworkIds). The hold's own copies never hold a
-//     token (holdDeletionTables). A run after the hold's end rewrites them.
+//     token, but do hold user_name (holdDeletionTables). A run after the hold's
+//     end rewrites them.
 //
-// A run never prints, logs or returns a token or anything read from one, only
-// counts.
+// A run never prints, logs or returns a token, a name or anything read from
+// them, only counts.
 
 import (
 	"context"
@@ -61,14 +74,13 @@ func storedSsoAuthJwt(authJwt string, parsed AuthJwt) string {
 	return stored
 }
 
-// The tables that hold tokens, in the order a run walks them. Both have
-// user_id, auth_type and auth_jwt.
-var storedSsoTokenTables = []string{
-	"network_user_auth_sso",
-	"network_user",
-}
+// The tables that hold tokens, in the order of the counts.
+const (
+	storedSsoTokenSignInTable = "network_user_auth_sso"
+	storedSsoTokenUserTable   = "network_user"
+)
 
-// The pace and bounds of a run: ranges of 500 rows, each read and written in
+// The pace and bounds of a run: ranges of 500 users, each read and written in
 // well under a second, with a half second pause.
 func DefaultStoredSsoTokenScrubSettings() *NetworkCreateAuditScrubSettings {
 	return &NetworkCreateAuditScrubSettings{
@@ -92,18 +104,25 @@ type StoredSsoTokenCount struct {
 	// rows left as they are: under a legal hold, or not readable
 	Held       int
 	Unreadable int
-	// rows whose token was changed or removed between an apply's read and its
-	// write; a sign-in added since has the stored form already
+	// rows that somebody else changed or removed between an apply's read and its
+	// write, and the sign-ins of a user whose own row was: left for the next run
+	Changed int
+}
+
+// The network_user rows whose user_name is the name in one of the user's whole
+// tokens, of either table.
+type StoredSsoUserNameCount struct {
+	// the names a dry run would empty, or an apply emptied
+	Empty int
+	// left as they are: under a legal hold, or changed meanwhile
+	Held    int
 	Changed int
 }
 
 type StoredSsoTokenScrubResult struct {
-	// by table in the order of the walk, then by provider
-	Counts []*StoredSsoTokenCount
-	// network_user rows whose user_name is the name in their whole token: apps
-	// once sent the provider's name back at the sign-up. A column of its own,
-	// which a run leaves as it is.
-	UserNameCount int
+	// by table, then by provider
+	Counts    []*StoredSsoTokenCount
+	UserNames StoredSsoUserNameCount
 }
 
 func (self *StoredSsoTokenScrubResult) count(table string, authType string) *StoredSsoTokenCount {
@@ -116,7 +135,10 @@ func (self *StoredSsoTokenScrubResult) count(table string, authType string) *Sto
 	self.Counts = append(self.Counts, count)
 	slices.SortStableFunc(self.Counts, func(a *StoredSsoTokenCount, b *StoredSsoTokenCount) int {
 		if a.Table != b.Table {
-			return slices.Index(storedSsoTokenTables, a.Table) - slices.Index(storedSsoTokenTables, b.Table)
+			if a.Table == storedSsoTokenSignInTable {
+				return -1
+			}
+			return 1
 		}
 		return strings.Compare(a.AuthType, b.AuthType)
 	})
@@ -133,10 +155,12 @@ func (self *StoredSsoTokenScrubResult) add(rangeResult *StoredSsoTokenScrubResul
 		count.Unreadable += rangeCount.Unreadable
 		count.Changed += rangeCount.Changed
 	}
-	self.UserNameCount += rangeResult.UserNameCount
+	self.UserNames.Empty += rangeResult.UserNames.Empty
+	self.UserNames.Held += rangeResult.UserNames.Held
+	self.UserNames.Changed += rangeResult.UserNames.Changed
 }
 
-// Total is the sum of the counts.
+// Total is the sum of the tokens' counts.
 func (self *StoredSsoTokenScrubResult) Total() StoredSsoTokenCount {
 	total := StoredSsoTokenCount{}
 	for _, count := range self.Counts {
@@ -169,69 +193,96 @@ func storedFormOfRow(authType string, authJwt string) (stored string, userName s
 }
 
 // ScrubStoredSsoTokens rewrites the whole tokens of the sign-in rows to their
-// stored form, or without apply only counts them. See the file comment. An error
-// comes with what the ranges before it did.
+// stored form and empties the names that came from them, or without apply only
+// counts both. See the file comment. An error comes with what the ranges before
+// it did.
 func ScrubStoredSsoTokens(
 	ctx context.Context,
 	apply bool,
 	settings *NetworkCreateAuditScrubSettings,
-	progress func(table string, result *StoredSsoTokenScrubResult),
+	progress func(result *StoredSsoTokenScrubResult),
 ) (*StoredSsoTokenScrubResult, error) {
 	result := &StoredSsoTokenScrubResult{}
 	if settings.BatchSize <= 0 {
 		return result, fmt.Errorf("db scrub-sign-in-tokens: the batch size must be positive, not %d", settings.BatchSize)
 	}
-	for _, table := range storedSsoTokenTables {
-		// the zero id precedes every user id
-		cursor := server.Id{}
-		for more := true; more; {
-			var rangeResult *StoredSsoTokenScrubResult
-			var rangeEnd server.Id
-			for attempt := 1; ; attempt += 1 {
-				err := runNetworkCreateAuditScrubTx(ctx, settings, func(tx server.PgTx) {
-					rangeResult, rangeEnd, more = scrubStoredSsoTokenRangeInTx(ctx, tx, table, cursor, apply, settings.BatchSize)
-				}, server.TxReadCommitted)
-				if err == nil {
-					break
-				}
-				if max(1, settings.MaxBatchAttempts) <= attempt {
-					return result, fmt.Errorf("db scrub-sign-in-tokens: stopped in %s after %d attempts of a batch: %w", table, attempt, err)
-				}
-				if err := networkCreateAuditScrubPause(ctx, settings); err != nil {
-					return result, err
-				}
+	// the zero id precedes every user id
+	cursor := server.Id{}
+	for more := true; more; {
+		var rangeResult *StoredSsoTokenScrubResult
+		var rangeEnd server.Id
+		for attempt := 1; ; attempt += 1 {
+			err := runNetworkCreateAuditScrubTx(ctx, settings, func(tx server.PgTx) {
+				rangeResult, rangeEnd, more = scrubStoredSsoTokenRangeInTx(ctx, tx, cursor, apply, settings.BatchSize)
+			}, server.TxReadCommitted)
+			if err == nil {
+				break
 			}
-			result.add(rangeResult)
-			cursor = rangeEnd
-			if progress != nil {
-				progress(table, result)
+			if max(1, settings.MaxBatchAttempts) <= attempt {
+				return result, fmt.Errorf("db scrub-sign-in-tokens: stopped after %d attempts of a batch: %w", attempt, err)
 			}
 			if err := networkCreateAuditScrubPause(ctx, settings); err != nil {
 				return result, err
 			}
 		}
+		result.add(rangeResult)
+		cursor = rangeEnd
+		if progress != nil {
+			progress(result)
+		}
+		if err := networkCreateAuditScrubPause(ctx, settings); err != nil {
+			return result, err
+		}
 	}
 	return result, nil
 }
 
-// scrubStoredSsoTokenRangeInTx reads the rows of the next batchSize user ids
-// after cursor, and with apply rewrites them. rangeEnd is the last user id it
-// read; more is false when the table ends before it.
+// A sign-in row of a range, and the stored form it gets.
+type storedSsoTokenSignIn struct {
+	userId   server.Id
+	authType string
+	authJwt  string
+	stored   string
+}
+
+// A network_user row of a range: its token (nil for none) and name, and what
+// each becomes.
+type storedSsoTokenUser struct {
+	userId      server.Id
+	authType    string
+	authJwt     *string
+	userName    string
+	rewrite     bool
+	newAuthJwt  *string
+	newUserName string
+}
+
+// scrubStoredSsoTokenRangeInTx reads the next batchSize users after cursor, with
+// every token of theirs, and with apply rewrites them. rangeEnd is the last user
+// id it read; more is false when the users end before it.
 func scrubStoredSsoTokenRangeInTx(
 	ctx context.Context,
 	tx server.PgTx,
-	table string,
 	cursor server.Id,
 	apply bool,
 	batchSize int,
 ) (rangeResult *StoredSsoTokenScrubResult, rangeEnd server.Id, more bool) {
 	rangeResult = &StoredSsoTokenScrubResult{}
 
-	// the range goes by user ids, so it never parts one user's rows
+	// a sign-in row without a user row is in the walk too
 	result, err := tx.Query(
 		ctx,
-		`SELECT user_id FROM `+table+` WHERE $1 < user_id ORDER BY user_id OFFSET $2 LIMIT 1`,
+		`
+			SELECT user_id FROM (
+				(SELECT user_id FROM network_user WHERE $1 < user_id ORDER BY user_id LIMIT $2)
+				UNION
+				(SELECT DISTINCT user_id FROM network_user_auth_sso WHERE $1 < user_id ORDER BY user_id LIMIT $2)
+			) AS next_user
+			ORDER BY user_id
+			OFFSET $3 LIMIT 1
+		`,
 		cursor,
+		batchSize,
 		batchSize-1,
 	)
 	server.WithPgResult(result, err, func() {
@@ -241,23 +292,33 @@ func scrubStoredSsoTokenRangeInTx(
 		}
 	})
 
-	userNameSql := `NULL::text`
-	if table == "network_user" {
-		userNameSql = `user_name`
-	}
-	type tokenRow struct {
-		userId   server.Id
-		authType string
-		authJwt  string
-		userName *string
-	}
-	rows := []tokenRow{}
+	signIns := []*storedSsoTokenSignIn{}
 	result, err = tx.Query(
 		ctx,
 		`
-			SELECT user_id, auth_type::text, auth_jwt, `+userNameSql+`
-			FROM `+table+`
-			WHERE $1 < user_id AND (NOT $2::boolean OR user_id <= $3) AND auth_jwt IS NOT NULL
+			SELECT user_id, auth_type::text, auth_jwt
+			FROM network_user_auth_sso
+			WHERE $1 < user_id AND (NOT $2::boolean OR user_id <= $3)
+			ORDER BY user_id, auth_type
+		`,
+		cursor,
+		more,
+		rangeEnd,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			signIn := &storedSsoTokenSignIn{}
+			server.Raise(result.Scan(&signIn.userId, &signIn.authType, &signIn.authJwt))
+			signIns = append(signIns, signIn)
+		}
+	})
+	users := []*storedSsoTokenUser{}
+	result, err = tx.Query(
+		ctx,
+		`
+			SELECT user_id, auth_type::text, auth_jwt, user_name
+			FROM network_user
+			WHERE $1 < user_id AND (NOT $2::boolean OR user_id <= $3)
 			ORDER BY user_id
 		`,
 		cursor,
@@ -266,80 +327,201 @@ func scrubStoredSsoTokenRangeInTx(
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
-			var row tokenRow
-			server.Raise(result.Scan(&row.userId, &row.authType, &row.authJwt, &row.userName))
-			rows = append(rows, row)
+			user := &storedSsoTokenUser{}
+			server.Raise(result.Scan(&user.userId, &user.authType, &user.authJwt, &user.userName))
+			users = append(users, user)
 		}
 	})
 
-	rewrites := []tokenRow{}
-	storedForms := []string{}
-	for _, row := range rows {
-		count := rangeResult.count(table, row.authType)
-		if row.authJwt == "" {
+	// the names in each user's whole tokens
+	tokenNames := map[server.Id][]string{}
+	rewriteUserIds := []server.Id{}
+	storedFormOf := func(table string, userId server.Id, authType string, authJwt string) (stored string, rewrite bool) {
+		count := rangeResult.count(table, authType)
+		if authJwt == "" {
 			count.Stored += 1
-			continue
+			return "", false
 		}
-		stored, userName, readable := storedFormOfRow(row.authType, row.authJwt)
+		stored, userName, readable := storedFormOfRow(authType, authJwt)
 		if !readable {
 			count.Unreadable += 1
-			continue
+			return "", false
 		}
-		if stored == row.authJwt {
+		if stored == authJwt {
 			count.Stored += 1
+			return "", false
+		}
+		tokenNames[userId] = append(tokenNames[userId], strings.TrimSpace(userName))
+		rewriteUserIds = append(rewriteUserIds, userId)
+		return stored, true
+	}
+	rewriteSignIns := []*storedSsoTokenSignIn{}
+	for _, signIn := range signIns {
+		stored, rewrite := storedFormOf(storedSsoTokenSignInTable, signIn.userId, signIn.authType, signIn.authJwt)
+		if rewrite {
+			signIn.stored = stored
+			rewriteSignIns = append(rewriteSignIns, signIn)
+		}
+	}
+	for _, user := range users {
+		user.newAuthJwt, user.newUserName = user.authJwt, user.userName
+		if user.authJwt == nil {
 			continue
 		}
-		if row.userName != nil && userName != "" && strings.TrimSpace(*row.userName) == strings.TrimSpace(userName) {
-			rangeResult.UserNameCount += 1
+		stored, rewrite := storedFormOf(storedSsoTokenUserTable, user.userId, user.authType, *user.authJwt)
+		if rewrite {
+			user.newAuthJwt = &stored
+			user.rewrite = true
 		}
-		rewrites = append(rewrites, row)
-		storedForms = append(storedForms, stored)
 	}
-	if len(rewrites) == 0 {
+	if len(rewriteUserIds) == 0 {
 		return
 	}
 
-	rewriteUserIds := []server.Id{}
-	for _, row := range rewrites {
-		rewriteUserIds = append(rewriteUserIds, row.userId)
-	}
 	heldUserIds := legalHoldUserIdsInTx(ctx, tx, rewriteUserIds, server.NowUtc())
 
+	changeUsers := []*storedSsoTokenUser{}
+	writeUsers := []*storedSsoTokenUser{}
+	for _, user := range users {
+		userName := strings.TrimSpace(user.userName)
+		if userName != "" && slices.Contains(tokenNames[user.userId], userName) {
+			user.newUserName = ""
+		}
+		if user.rewrite || user.newUserName != user.userName {
+			changeUsers = append(changeUsers, user)
+			if apply && !heldUserIds[user.userId] {
+				writeUsers = append(writeUsers, user)
+			}
+		}
+	}
+	// The users' rows first, then their sign-ins, the order in which a sign-in is
+	// added.
+	missedUserIds := writeStoredSsoTokenUsersInTx(ctx, tx, writeUsers)
+	for _, user := range changeUsers {
+		token, name := 0, 0
+		// a user without a token of its own has no line in the counts
+		count := &StoredSsoTokenCount{}
+		if user.rewrite {
+			token = 1
+			count = rangeResult.count(storedSsoTokenUserTable, user.authType)
+		}
+		if user.newUserName != user.userName {
+			name = 1
+		}
+		switch {
+		case heldUserIds[user.userId]:
+			count.Held += token
+			rangeResult.UserNames.Held += name
+		case missedUserIds[user.userId]:
+			count.Changed += token
+			rangeResult.UserNames.Changed += name
+		default:
+			count.Rewrite += token
+			rangeResult.UserNames.Empty += name
+		}
+	}
+
+	writeSignIns := []*storedSsoTokenSignIn{}
+	for _, signIn := range rewriteSignIns {
+		count := rangeResult.count(storedSsoTokenSignInTable, signIn.authType)
+		switch {
+		case heldUserIds[signIn.userId]:
+			count.Held += 1
+		case !apply:
+			count.Rewrite += 1
+		case missedUserIds[signIn.userId]:
+			// the name was not written, so the tokens that tell it stay
+			count.Changed += 1
+		default:
+			// until the write answers it
+			count.Changed += 1
+			writeSignIns = append(writeSignIns, signIn)
+		}
+	}
+	for _, authType := range writeStoredSsoTokenSignInsInTx(ctx, tx, writeSignIns) {
+		count := rangeResult.count(storedSsoTokenSignInTable, authType)
+		count.Rewrite += 1
+		count.Changed -= 1
+	}
+	return
+}
+
+// writeStoredSsoTokenUsersInTx writes the token and the name of each row that
+// still holds what was read, and answers the users whose row did not.
+func writeStoredSsoTokenUsersInTx(ctx context.Context, tx server.PgTx, users []*storedSsoTokenUser) (missedUserIds map[server.Id]bool) {
+	missedUserIds = map[server.Id]bool{}
+	if len(users) == 0 {
+		return
+	}
+	userIds := []server.Id{}
+	authJwts := []*string{}
+	userNames := []string{}
+	newAuthJwts := []*string{}
+	newUserNames := []string{}
+	for _, user := range users {
+		missedUserIds[user.userId] = true
+		userIds = append(userIds, user.userId)
+		authJwts = append(authJwts, user.authJwt)
+		userNames = append(userNames, user.userName)
+		newAuthJwts = append(newAuthJwts, user.newAuthJwt)
+		newUserNames = append(newUserNames, user.newUserName)
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE network_user
+			SET auth_jwt = scrubbed.new_auth_jwt, user_name = scrubbed.new_user_name
+			FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[])
+				AS scrubbed(user_id, auth_jwt, user_name, new_auth_jwt, new_user_name)
+			WHERE
+				network_user.user_id = scrubbed.user_id AND
+				network_user.auth_jwt IS NOT DISTINCT FROM scrubbed.auth_jwt AND
+				network_user.user_name = scrubbed.user_name
+			RETURNING network_user.user_id
+		`,
+		userIds,
+		authJwts,
+		userNames,
+		newAuthJwts,
+		newUserNames,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var userId server.Id
+			server.Raise(result.Scan(&userId))
+			delete(missedUserIds, userId)
+		}
+	})
+	return
+}
+
+// writeStoredSsoTokenSignInsInTx writes the stored form of each row that still
+// holds the token that was read, and answers the provider of each it wrote.
+func writeStoredSsoTokenSignInsInTx(ctx context.Context, tx server.PgTx, signIns []*storedSsoTokenSignIn) (writtenAuthTypes []string) {
+	if len(signIns) == 0 {
+		return
+	}
 	userIds := []server.Id{}
 	authTypes := []string{}
 	authJwts := []string{}
 	newAuthJwts := []string{}
-	for i, row := range rewrites {
-		count := rangeResult.count(table, row.authType)
-		if heldUserIds[row.userId] {
-			count.Held += 1
-			continue
-		}
-		if !apply {
-			count.Rewrite += 1
-			continue
-		}
-		// until the write below answers it
-		count.Changed += 1
-		userIds = append(userIds, row.userId)
-		authTypes = append(authTypes, row.authType)
-		authJwts = append(authJwts, row.authJwt)
-		newAuthJwts = append(newAuthJwts, storedForms[i])
+	for _, signIn := range signIns {
+		userIds = append(userIds, signIn.userId)
+		authTypes = append(authTypes, signIn.authType)
+		authJwts = append(authJwts, signIn.authJwt)
+		newAuthJwts = append(newAuthJwts, signIn.stored)
 	}
-	if len(userIds) == 0 {
-		return
-	}
-	result, err = tx.Query(
+	result, err := tx.Query(
 		ctx,
 		`
-			UPDATE `+table+` AS sign_in
+			UPDATE network_user_auth_sso
 			SET auth_jwt = scrubbed.new_auth_jwt
 			FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) AS scrubbed(user_id, auth_type, auth_jwt, new_auth_jwt)
 			WHERE
-				sign_in.user_id = scrubbed.user_id AND
-				sign_in.auth_type = scrubbed.auth_type AND
-				sign_in.auth_jwt = scrubbed.auth_jwt
-			RETURNING sign_in.auth_type::text
+				network_user_auth_sso.user_id = scrubbed.user_id AND
+				network_user_auth_sso.auth_type = scrubbed.auth_type AND
+				network_user_auth_sso.auth_jwt = scrubbed.auth_jwt
+			RETURNING network_user_auth_sso.auth_type::text
 		`,
 		userIds,
 		authTypes,
@@ -350,9 +532,7 @@ func scrubStoredSsoTokenRangeInTx(
 		for result.Next() {
 			var authType string
 			server.Raise(result.Scan(&authType))
-			count := rangeResult.count(table, authType)
-			count.Rewrite += 1
-			count.Changed -= 1
+			writtenAuthTypes = append(writtenAuthTypes, authType)
 		}
 	})
 	return

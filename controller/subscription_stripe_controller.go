@@ -633,10 +633,14 @@ func StripeWebhook(
 
 	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
 
-		// a Team's seats or its cancellation changed (team_stripe_seats.go); nothing
-		// else reads the event
+		// two read the event, each for its own subscriptions: the customer canceled
+		// or resumed a card plan in Stripe's billing portal (crypto_other_plan.go),
+		// and a Team's seats or its cancellation changed (team_stripe_seats.go). The
+		// card plan's comes first, so that a Team's error, which has Stripe deliver
+		// the event again, leaves nothing of it undone.
 		glog.Infof("type: customer.subscription.updated")
 
+		otherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
 		if err := stripeHandleTeamSubscriptionUpdated(stripeWebhook.Data.Object, clientSession); err != nil {
 			return nil, err
 		}
@@ -652,12 +656,6 @@ func StripeWebhook(
 		glog.Infof("type: customer.subscription.trial_will_end")
 
 		return stripeHandleSubscriptionTrialWillEnd(stripeWebhook.Data.Object, clientSession)
-
-	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
-
-		// the customer canceled or resumed a card plan in Stripe's billing portal
-		otherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
-		return &StripeWebhookResult{}, nil
 
 	}
 	// else IGNORE the event and answer 200. This is load-bearing: the endpoint

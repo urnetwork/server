@@ -5,7 +5,7 @@ package controller
 // Compute's Stripe purchases against a fake Stripe on the private stack's PostgreSQL and Redis (BAL-M12-08;
 // DESIGN-COMPUTE §9.5, §9.11, §9.12, D-BAL-10, CF-4), the stand-in for CTEST's computetest.FakeStores until it lands: a
 // card past its payer's limits cancelled and never captured; a webhook replayed crediting once; a card saved only
-// where its payer turns threshold top-up on, on a customer of the network and the member; 3-D Secure asked of a
+// where its payer had turned threshold top-up on, on a customer of the network and the member; 3-D Secure asked of a
 // network's first purchase above $50; compute's events kept from Pro's handlers and Pro's from compute's ledger; a
 // dispute reversing the lot as a chargeback; and a refund made outside the ledger reversing it, in full, or alarming,
 // in part. Under -tags sidecar_pending, since the ledger's tables are MG-C1's.
@@ -13,6 +13,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -340,30 +341,6 @@ func (self *testComputeStripeFake) callTotal() int {
 	return total
 }
 
-// A service that can spend credit for the networks a test opens: sales open for them alone.
-type testComputeSpendable struct {
-	stateLock  sync.Mutex
-	networkIds map[operator.Id]bool
-}
-
-func (self *testComputeSpendable) Spendable(env operator.Env, ctx context.Context, networkId operator.Id) (bool, error) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.networkIds[networkId], nil
-}
-
-func (self *testComputeSpendable) open(networkId server.Id) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.networkIds[networkId] = true
-}
-
-// Registered once a test binary: the registries take one each.
-var (
-	testComputeSpendableOnce sync.Once
-	testComputeSpendableSale = &testComputeSpendable{networkIds: map[operator.Id]bool{}}
-)
-
 // One test's compute: the fake Stripe, the ledger's env over the test's database and Redis, and an instance of
 // compute's Stripe at the fake, active.
 type testComputeStripeEnv struct {
@@ -424,6 +401,29 @@ func (self *testComputeStripeEnv) checkout(request *sidecarcontroller.ComputeChe
 	return answer.Session
 }
 
+// The session of a purchase begun before pay as you go was billed by meter (owner decision 1006, QD-1948), which turned
+// threshold top-up on and saved its payer's card. No checkout opens one now, which this holds first: it refuses the mode
+// before Stripe is asked anything. One that was opened then can still be paid.
+func (self *testComputeStripeEnv) thresholdCheckoutOfBefore(request *sidecarcontroller.ComputeCheckoutRequest) *sidecarcontroller.ComputeStripeCheckoutSession {
+	self.t.Helper()
+	calls := self.fake.callTotal()
+	refused := *request
+	refused.AutoRenew = model.ComputeAutoRenewModeThreshold
+	answer, err := sidecarcontroller.ComputeCheckout(self.env, self.ctx, self.ledger, testComputeSecrets{}, self.instance, &refused)
+	if !errors.Is(err, sidecarcontroller.ErrComputeCheckoutArgs) || answer != nil || self.fake.callTotal() != calls {
+		self.t.Fatalf("a checkout that turns threshold top-up on: %+v %v, %d calls to Stripe", answer, err, self.fake.callTotal()-calls)
+	}
+	session, err := self.instance.CreateCheckout(self.ctx, &sidecarcontroller.ComputeStripeCheckoutRequest{
+		NetworkId: request.NetworkId, MemberId: request.MemberId, Credits: request.Credits, AmountNanoUsd: request.Credits * model.ComputeCreditNanoUsd,
+		SaveCard: true, AutoRenew: model.ComputeAutoRenewModeThreshold,
+		BelowNanoUsd: request.BelowNanoUsd, TopUpPackCredits: request.TopUpPackCredits, MonthLimitNanoUsd: request.MonthLimitNanoUsd,
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return session
+}
+
 // Delivers event to the compute branch, failing the test where it is not taken or fails.
 func (self *testComputeStripeEnv) deliver(event *StripeWebhookArgs) {
 	self.t.Helper()
@@ -459,8 +459,8 @@ func (self *testComputeStripeEnv) alarms(kind string) float64 {
 }
 
 // A payer at its new-account day's $100 is refused a $25 pack at capture: the intent is cancelled uncaptured, the card
-// it saved for threshold top-up is detached, and no lot is credited; another card's pack in the same network is
-// captured and credited.
+// it saved for threshold top-up, in a session opened before that mode was retired, is detached, and no lot is credited;
+// another card's pack in the same network is captured and credited.
 func TestComputeCardPastLimitsNeverCaptured(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
@@ -472,8 +472,8 @@ func TestComputeCardPastLimitsNeverCaptured(t *testing.T) {
 			tb.Fatal(err)
 		}
 		networkId, memberId := compute.network()
-		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{
-			NetworkId: networkId, MemberId: memberId, Credits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
+		session := compute.thresholdCheckoutOfBefore(&sidecarcontroller.ComputeCheckoutRequest{
+			NetworkId: networkId, MemberId: memberId, Credits: 25,
 		})
 		intentId := compute.fake.pay(session.SessionId, "fp_synthetic_spent")
 		compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
@@ -536,9 +536,11 @@ func TestComputeWebhookReplayedCreditsOnce(t *testing.T) {
 	})
 }
 
-// A card is saved for off-session use only where its payer turns threshold top-up on in that act, on the Stripe
-// customer of that network and that member, and only that card reaches auto-renew, whose threshold row then names it
-// with its payer and figures (BAL-M12-11's taker); another member of the network pays through a customer of their own.
+// A checkout saves no card for off-session use: pay as you go has its own setup on the web (owner decision 1006,
+// QD-1948). A card is saved only where its payer had turned threshold top-up on before that, on the Stripe customer of
+// that network and that member, and only that card reaches auto-renew, whose threshold row names it with its payer and
+// figures, to be detached later (BAL-M12-11's taker), and stays off: a late webhook never turns the retired mode on.
+// Another member of the network pays through a customer of their own.
 func TestComputeCardSavedOnlyWhenItsPayerTurnsOnAutoRenew(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
@@ -549,8 +551,8 @@ func TestComputeCardSavedOnlyWhenItsPayerTurnsOnAutoRenew(t *testing.T) {
 			form.Get("payment_method_types[0]") != "card" || form.Get("mode") != "payment" || form.Has("client_reference_id") {
 			tb.Fatalf("a plain pack's session: %v", form)
 		}
-		renewing := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{
-			NetworkId: networkId, MemberId: memberId, Credits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
+		renewing := compute.thresholdCheckoutOfBefore(&sidecarcontroller.ComputeCheckoutRequest{
+			NetworkId: networkId, MemberId: memberId, Credits: 25,
 			BelowNanoUsd: 7 * model.ComputeCreditNanoUsd, TopUpPackCredits: 30,
 		})
 		form := compute.fake.form(renewing.SessionId)
@@ -571,19 +573,19 @@ func TestComputeCardSavedOnlyWhenItsPayerTurnsOnAutoRenew(t *testing.T) {
 			tb.Fatal(err)
 		}
 		threshold := state.Threshold
-		if !threshold.On || threshold.PayerMemberId == nil || *threshold.PayerMemberId != memberId ||
+		if threshold.On || threshold.PayerMemberId == nil || *threshold.PayerMemberId != memberId ||
 			threshold.BelowNanoUsd != 7*model.ComputeCreditNanoUsd || threshold.PackCredits != 30 ||
 			threshold.MonthLimitNanoUsd != compute.ledger.ThresholdMonthLimitNanoUsd {
 			tb.Fatalf("the threshold auto-renew took: %+v", threshold)
 		}
-		customerId, cardId := "", ""
+		customerId, cardId, enabled := "", "", true
 		server.Db(compute.ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(compute.ctx, `
-				SELECT stripe_customer_id, stripe_payment_method_id FROM compute_auto_renew WHERE network_id = $1 AND mode = $2
-			`, networkId, int16(model.ComputeAutoRenewModeThreshold)).Scan(&customerId, &cardId))
+				SELECT stripe_customer_id, stripe_payment_method_id, enabled FROM compute_auto_renew WHERE network_id = $1 AND mode = $2
+			`, networkId, int16(model.ComputeAutoRenewModeThreshold)).Scan(&customerId, &cardId, &enabled))
 		})
-		if customerId != form.Get("customer") || cardId == "" {
-			tb.Fatalf("the threshold row names the customer %q and the card %q", customerId, cardId)
+		if customerId != form.Get("customer") || cardId == "" || enabled {
+			tb.Fatalf("the threshold row names the customer %q and the card %q, on %t", customerId, cardId, enabled)
 		}
 	})
 }

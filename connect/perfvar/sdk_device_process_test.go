@@ -79,6 +79,7 @@ type sdkDeviceProcess struct {
 	cancel   context.CancelFunc
 	fixture  *syntheticFastNativeFixture
 	command  *exec.Cmd
+	checkLog *syntheticFastExitCheckLog
 	listener net.Listener
 	control  net.Conn
 	// each connection of the device's process, closed at the end
@@ -133,7 +134,8 @@ func startSdkDeviceProcess(t testing.TB, fixture *syntheticFastNativeFixture, co
 	}()
 	process.command = exec.Command(config.program)
 	process.command.Env = append(os.Environ(), perfvardevice.SocketEnv+"="+socketPath)
-	process.command.Stdout, process.command.Stderr = os.Stderr, os.Stderr
+	process.checkLog = &syntheticFastExitCheckLog{output: os.Stderr}
+	process.command.Stdout, process.command.Stderr = process.checkLog, process.checkLog
 	if err := process.command.Start(); err != nil {
 		process.command = nil
 		return err
@@ -158,6 +160,14 @@ func startSdkDeviceProcess(t testing.TB, fixture *syntheticFastNativeFixture, co
 
 func sdkDeviceProcessMib(byteCount int64) float64 {
 	return float64(byteCount) / (1024 * 1024)
+}
+
+// The results of the device's checks of its exits; nil without a process.
+func (self *sdkDeviceProcess) exitCheckLog() *syntheticFastExitCheckLog {
+	if self == nil {
+		return nil
+	}
+	return self.checkLog
 }
 
 // Takes a connection and a worker for it; false once the process is closed.
@@ -268,11 +278,15 @@ func (self *sdkDeviceProcess) servePackets(connection net.Conn) {
 		}
 	}()
 	packets := make([][]byte, defaultTunResourceProfile().BatchSize)
+	receiveWindow := newLinuxReceiveWindow()
 	b := []byte{}
 	for {
 		count, err := self.fixture.appTun.ReadBatch(packets)
 		if err != nil {
 			break
+		}
+		for _, packet := range packets[:count] {
+			receiveWindow.apply(packet)
 		}
 		b = perfvardevice.AppendBatch(b[:0], packets[:count])
 		for index, packet := range packets[:count] {
