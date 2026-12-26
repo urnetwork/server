@@ -124,7 +124,7 @@ func refreshEgressCountrySites(ctx context.Context, now time.Time, sites *contro
 	findings := model.GetProviderEgressCountrySiteTlsFindings(ctx, names, windowStart, establishedBy)
 
 	for _, key := range listed {
-		judgement := model.JudgeProviderEgressCountrySite(states[key], evidence[key], findings[key.Name], now)
+		judgement := model.JudgeProviderEgressCountrySite(states[key], evidence[key], findings[key.Name], sites.Settings.CountrySitesMayGraduate, now)
 		states[key] = judgement.State
 		write = append(write, judgement.State)
 		result.judged++

@@ -20275,9 +20275,11 @@ generation-linked draw evidence stay an explicit, alerted coverage defect
 (`egress-country-provenance-missing`), never healthy country coverage.
 
 The URL-only contract in `FP2FIX.md` supersedes the historical full-run 13/13
-batch: normal draws use equal general/country sampling when both compatible
-pools are available. A missing country list is **not** provider failure or a
-new FP2 admission gate; general URL measurements remain valid while the
+batch: normal draws take the country list with the country's turn share (half,
+or the `turn_share` of its `country_lists` entry) and the general list otherwise
+when both compatible pools are available; a post-quantum turn always draws the
+general list and is counted apart (`general_post_quantum`). A missing country
+list is **not** provider failure or a new FP2 admission gate; general URL measurements remain valid while the
 country coverage gap stays visible. While TLS failures remain, 50% of draws
 come from the failed-URL pool; the normal half retains the general/country
 split. Security rechecks must not be miscounted as country sampling failures.
@@ -20305,7 +20307,7 @@ Alert PAGE if a country with an advertised usable list and due URL work has
 in two distinct consecutive probe cadences (advancing attempt ids or counters,
 not the same retained skip observed twice), or if generation-linked receipt
 evidence proves the implemented normal draw rule cannot produce the configured
-equal split. Do not call finite random imbalance a deterministic violation. Keep
+split. Do not call finite random imbalance a deterministic violation. Keep
 `source-unavailable` distinct from `stale` and from `unobservable`: some
 territories may have no defensible country-ranked data, but that is an
 explicit coverage gap, never invented sites. An unreadable manifest,
@@ -20366,7 +20368,9 @@ codes and counts are rendered):
   global part stays as a guard and repeats within a list are what remain;
 - `egress-country-draw-split`: at least 400 country-eligible normal draws
   (`general` plus `country`) whose country share is six or more standard
-  deviations from an even split. Finite random imbalance stays quiet;
+  deviations outside the listed countries' turn shares (the counter carries no
+  country, so any share between the smallest and the largest passes). Finite
+  random imbalance stays quiet;
 - `egress-country-provenance-missing`: the standing producer gap, emitted
   whenever the catalog reads: no source identity, source period, curation or
   load-verification time per list, and no pool-generation or per-country draw

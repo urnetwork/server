@@ -605,7 +605,7 @@ func poolHosts(pool *egresshealth.Pool) []string {
 		return nil
 	}
 	destinations := append([]egresshealth.Destination(nil), pool.Destinations...)
-	for _, countryDestinations := range pool.Countries {
+	for _, countryDestinations := range pool.CountrySites() {
 		destinations = append(destinations, countryDestinations...)
 	}
 	return egresshealth.HostsOf(destinations)
