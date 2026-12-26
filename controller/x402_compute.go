@@ -128,6 +128,12 @@ func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402Pur
 	if sku.Kind == X402SkuKindComputeCredit && !sidecarcontroller.ComputeSalesOpen(x402ComputeCreditDepsOf(nil).Env(), ctx, networkId) {
 		return nil, x402ComputeSalesClosed()
 	}
+	if sku.Pro {
+		// before a quote and before a payment is verified, so nothing is taken
+		if refusal := proRefusalForTeam(ctx, networkId); refusal != nil {
+			return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: refusal.Code, Message: refusal.Message}
+		}
+	}
 	return sku, nil
 }
 

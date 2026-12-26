@@ -2564,6 +2564,11 @@ func StripeCreatePaymentIntent(
 	// purchase start's budgets with the Checkout sessions and the payment
 	// sheet, before anything of Stripe's (subscription_stripe_purchase_limit.go)
 	networkId := session.ByJwt.NetworkId
+	if refusal := proRefusalForTeam(session.Ctx, networkId); refusal != nil {
+		return &StripeCreatePaymentIntentResult{
+			Error: &StripeCreatePaymentIntentArgsErr{Code: refusal.Code, Message: refusal.Message},
+		}, nil
+	}
 	purchaseStart := newStripePurchaseStart(session, stripePurchaseEntryPaymentIntent, &networkId, false)
 	refused := func(refusal *stripePurchaseRefusal) *StripeCreatePaymentIntentResult {
 		return &StripeCreatePaymentIntentResult{
@@ -3241,6 +3246,14 @@ func StripeCreateCheckoutSession(
 	if args.ItemId != StripeItemProMonthly && args.ItemId != StripeItemProYearly && !isDataPackItem(args.ItemId) {
 		// refused before it spends a purchase start
 		return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
+	}
+
+	// no Pro beside a team's own plan: refused before it spends a purchase
+	// start. A data pack is sold to a team as to anybody
+	if !isDataPackItem(args.ItemId) {
+		if refusal := proRefusalForTeam(clientSession.Ctx, networkId); refusal != nil {
+			return stripeCheckoutError(refusal.Code, refusal.Message), nil
+		}
 	}
 
 	// card testers run stolen cards through checkouts: a network or address
