@@ -991,7 +991,7 @@
     {
       "id": 927,
       "title": "speed members: modern",
-      "description": "Share of the speed members the URL probe has shown to be modern, read as the quality panel beside it: every lookup answers only modern providers, so this is the most of speed a lookup can answer from. Uses one latest taskworker source snapshot younger than 30 minutes; an empty or unavailable denominator shows no data.",
+      "description": "Share of the speed members the URL probe has shown to be modern, read as the quality panel beside it: every lookup answers only modern providers, so this is the most of speed a lookup can answer from. The denominator is every speed member, missing and stale evidence included; this is not a percentage of all online providers. Uses one latest taskworker source snapshot younger than 30 minutes; an empty or unavailable denominator shows no data.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
