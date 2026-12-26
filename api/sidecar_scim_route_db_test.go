@@ -229,6 +229,11 @@ func newScimRouteWorld(t testing.TB) *scimRouteWorld {
 	userId := server.NewId()
 	networkName := fmt.Sprintf("scim%s", strings.ReplaceAll(self.networkId.String(), "-", "")[:12])
 	model.Testing_CreateNetwork(ctx, self.networkId, networkName, userId)
+	// our servers hold the network's log, as they do a Team's: a network without a compute plan is otherwise told by its
+	// limits that its own devices do, and its Sidecars would post no statement to api (DESIGN.md §20.7, §11.13.1)
+	if err := model.ClaimNetworkLogHosted(ctx, self.networkId); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.networkId)))
 	self.root = "Bearer " + session.NewByJwt(self.networkId, userId, networkName, false, false).Testing_Sign()
 	self.transport = &scimRouteTransport{handler: router.NewRouter(ctx, Routes()), counts: map[string]int{}}
