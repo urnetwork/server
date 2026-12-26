@@ -27,7 +27,7 @@ var urlProbeDownloadsBySiteTotal = prometheus.NewCounterVec(prometheus.CounterOp
 
 var urlProbeDownloadBytesPerSecond = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Name:    "urnetwork_url_probe_download_bytes_per_second",
-	Help:    "The measured downloads' speed after their start, by the site (host) of the file. Each turn draws its site at random, so a site whose middle is under the others' is slow itself",
+	Help:    "The measured downloads' speed from the body's first byte to its last, by the site (host) of the file. Each turn draws its site at random, so a site whose middle is under the others' is slow itself",
 	Buckets: []float64{125_000, 250_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000},
 }, []string{"host"})
 

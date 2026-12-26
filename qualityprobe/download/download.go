@@ -3,10 +3,10 @@
 //
 // The question is whether a provider is too slow for a person, not the most it
 // could carry (package bandwidth asks that, with parallel streams). So the
-// part is small, and the start of it is left out of the figure: a connection
-// begins slowly and speeds up a round trip at a time, which says how far away
-// the provider is, not how fast. The read also ends after a fixed time, so a
-// slow provider's part costs less than a fast one's.
+// part is small, and the figure is the whole part's, its slow start included:
+// what a page takes, and steadier from one download to the next than a piece
+// of it. The read also ends after a fixed time, so a slow provider's part
+// costs less than a fast one's.
 //
 // The files are the deployment's (qualityprobe.yml downloads), drawn at random
 // for each measurement, with a random part of the file: the provider sees a
@@ -105,26 +105,21 @@ func Outcomes() []Outcome {
 var ErrOnePiece = errors.New("the body came in one piece")
 
 type Settings struct {
-	// The bytes asked for, and those of its start the figure leaves out.
-	ByteCount     int64
-	SkipByteCount int64
+	// The bytes asked for.
+	ByteCount int64
 	// How long the body's first byte may take, from the request on. The read
 	// has its own time after it, so a slow start leaves a slow provider's
 	// figure one, not a failure.
 	FirstByteTimeout time.Duration
 	// The read ends this long after the body's first byte.
 	ReadDuration time.Duration
-	// The fewest bytes behind a figure.
-	MinByteCount int64
 }
 
 func DefaultSettings() Settings {
 	return Settings{
 		ByteCount:        1024 * 1024,
-		SkipByteCount:    512 * 1024,
 		FirstByteTimeout: 7 * time.Second,
 		ReadDuration:     3 * time.Second,
-		MinByteCount:     64 * 1024,
 	}
 }
 
@@ -141,7 +136,7 @@ type Sample struct {
 	// From the request to the body's first byte, and from there to its last.
 	FirstByte time.Duration
 	Body      time.Duration
-	// 0 unless measured.
+	// ByteCount over Body; 0 unless measured.
 	BytesPerSecond float64
 	// Why there is no figure; nil when there is.
 	Err error
@@ -190,9 +185,7 @@ func Measure(ctx context.Context, client *http.Client, target Target, header htt
 func readBody(body io.Reader, firstByteTimer *time.Timer, stop func(), startTime time.Time, settings Settings) Sample {
 	sample := Sample{}
 	buffer := make([]byte, 16*1024)
-	var firstTime, lastTime, skipTime time.Time
-	// the bytes there were at skipTime, which starts the figure's clock
-	skipByteCount := int64(0)
+	var firstTime, lastTime time.Time
 	timeUp := false
 	var readErr error
 	for sample.ByteCount < settings.ByteCount {
@@ -203,15 +196,10 @@ func readBody(body io.Reader, firstByteTimer *time.Timer, stop func(), startTime
 			sample.ByteCount += int64(n)
 			lastTime = readTime
 			if firstTime.IsZero() {
-				firstTime, skipTime = readTime, readTime
-				skipByteCount = sample.ByteCount
+				firstTime = readTime
 				firstByteTimer.Stop()
 				readTimer := time.AfterFunc(settings.ReadDuration, stop)
 				defer readTimer.Stop()
-			}
-			if skipByteCount < settings.SkipByteCount && settings.SkipByteCount <= sample.ByteCount {
-				skipTime = readTime
-				skipByteCount = sample.ByteCount
 			}
 		}
 		if !firstTime.IsZero() && settings.ReadDuration <= readTime.Sub(firstTime) {
@@ -242,19 +230,11 @@ func readBody(body io.Reader, firstByteTimer *time.Timer, stop func(), startTime
 		}
 		return sample
 	}
-	elapsed := lastTime.Sub(skipTime)
-	byteCount := sample.ByteCount - skipByteCount
-	if byteCount < settings.MinByteCount && timeUp {
-		// too slow to get past the start in the time there is, so all of it
-		// is the figure
-		elapsed = sample.Body
-		byteCount = sample.ByteCount
-	}
-	if elapsed <= 0 || byteCount <= 0 {
+	if sample.Body <= 0 {
 		sample.Outcome, sample.Err = OutcomeNotTested, ErrOnePiece
 		return sample
 	}
 	sample.Outcome = OutcomeMeasured
-	sample.BytesPerSecond = float64(byteCount) / elapsed.Seconds()
+	sample.BytesPerSecond = float64(sample.ByteCount) / sample.Body.Seconds()
 	return sample
 }

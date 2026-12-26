@@ -70,8 +70,8 @@ func paced(byteCount int, wait time.Duration) []step {
 	return steps
 }
 
-// The figure is the speed after the start: the slow first half of a part
-// leaves no trace in it, the read ends by time for a slow provider, and an
+// The figure is the whole part's speed, from its first byte on: a slow half
+// counts wherever it is, the read ends by time for a slow provider, and an
 // answer that says nothing about the provider is told from one that does.
 func TestMeasure(t *testing.T) {
 	for _, c := range []struct {
@@ -88,20 +88,22 @@ func TestMeasure(t *testing.T) {
 		bytesPerSecond float64
 	}{
 		{name: "steady", steps: paced(1024*kib, 50*time.Millisecond), end: io.EOF,
-			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 64 * kib / 0.05},
+			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 1024 * kib / 0.75},
 		{name: "slow start", steps: append(paced(512*kib, 200*time.Millisecond), paced(512*kib, 25*time.Millisecond)...), end: io.EOF,
-			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 64 * kib / 0.025},
+			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 1024 * kib / 1.6},
+		{name: "slow end", steps: append(paced(512*kib, 25*time.Millisecond), paced(512*kib, 200*time.Millisecond)...), end: io.EOF,
+			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 1024 * kib / 1.775},
 		{name: "a site that ignores the range", status: http.StatusOK, steps: paced(4096*kib, 50*time.Millisecond),
-			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 64 * kib / 0.05},
-		// seven steps in the three seconds; the first read starts the clock
-		{name: "too slow to leave the start", steps: paced(1024*kib, 490*time.Millisecond),
-			outcome: OutcomeMeasured, byteCount: 7 * 64 * kib, bytesPerSecond: (7*64 - 16) * kib / 3.0},
+			outcome: OutcomeMeasured, byteCount: 1024 * kib, bytesPerSecond: 1024 * kib / 0.75},
+		// seven steps in the three seconds
+		{name: "too slow for the whole part", steps: paced(1024*kib, 490*time.Millisecond),
+			outcome: OutcomeMeasured, byteCount: 7 * 64 * kib, bytesPerSecond: 7 * 64 * kib / 3.0},
 		// 640 KiB at once, then nothing more until the time is up
 		{name: "stops after the start", steps: []step{{byteCount: 16 * kib}, {wait: time.Second, byteCount: 624 * kib}},
-			outcome: OutcomeMeasured, byteCount: 640 * kib, bytesPerSecond: 128 * kib / 2.0},
+			outcome: OutcomeMeasured, byteCount: 640 * kib, bytesPerSecond: 640 * kib / 3.0},
 		// the read has its own three seconds, however long the start took
 		{name: "slow to answer and slow", wait: 6 * time.Second, steps: paced(1024*kib, 490*time.Millisecond),
-			outcome: OutcomeMeasured, byteCount: 7 * 64 * kib, bytesPerSecond: (7*64 - 16) * kib / 3.0},
+			outcome: OutcomeMeasured, byteCount: 7 * 64 * kib, bytesPerSecond: 7 * 64 * kib / 3.0},
 		{name: "there at once", steps: []step{{byteCount: 1024 * kib}}, end: io.EOF, outcome: OutcomeNotTested, byteCount: 1024 * kib},
 		{name: "breaks off", steps: paced(256*kib, 50*time.Millisecond), end: errors.New("reset"), outcome: OutcomeFailed, byteCount: 256 * kib},
 		{name: "a file that became short", steps: paced(256*kib, 50*time.Millisecond), end: io.EOF, outcome: OutcomeRefusedBySite, byteCount: 256 * kib},

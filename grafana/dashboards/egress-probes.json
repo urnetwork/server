@@ -7723,7 +7723,7 @@
       "id": 186,
       "type": "timeseries",
       "title": "download speed p10 / p50 and bytes / s",
-      "description": "The measured downloads' speed after their start, across every site and provider: the slowest tenth and the middle over the last hour, beside the bytes the downloads read each second, whatever their outcome. The figure of a fast provider far from the site reads under its true speed, since a small part ends before the connection is at full speed.",
+      "description": "The measured downloads' speed from the body's first byte to its last, across every site and provider: the slowest tenth and the middle over the last hour, beside the bytes the downloads read each second, whatever their outcome. The figure of a fast provider far from the site reads under its true speed, since a small part ends before the connection is at full speed.",
       "gridPos": {
         "h": 8,
         "w": 12,
