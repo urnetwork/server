@@ -793,6 +793,17 @@ func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
 	_, domain, _ := strings.Cut(self.Address, "@")
 	address := "household@" + domain
 	self.awaitTaken(ctx, t, address)
+	// the phone reads of the address a moment after the laptop made it, and names a message's kind by it
+	phone, err := self.Handset.app.Core().Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the group's address on the phone", func() (bool, error) {
+		aliases, err := phone.Aliases(ctx)
+		return slices.ContainsFunc(aliases, func(alias *sidecar.MailAddressLookup) bool {
+			return alias.Address == address && alias.MailboxRepoId == made.RepoId
+		}), err
+	})
 	const newest = "The household's reading list"
 	self.sendNewsletter(ctx, t, address, newest)
 
