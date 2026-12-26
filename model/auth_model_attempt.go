@@ -17,14 +17,16 @@
 //     routes that can tell the same, the email change and adding a sign-in,
 //     spend this budget too (auth_address_lookup.go).
 //
-// The two counts of an account are kept for each kind of attempt on its own
-// (userAuthAttemptKind): its sign-ins, the codes sent to it, and the codes
+// The count of an account at one caller is kept for each kind of attempt on its
+// own (userAuthAttemptKind): its sign-ins, the codes sent to it, and the codes
 // entered for it. One ordinary sign-in takes several steps, the address, the
 // password, a code sent, a code entered, and any of them may be repeated once
 // or twice. In one count they spent it together, and the last step, the right
-// code, was the one refused. A guess is bounded as before: the passwords by the
-// sign-ins' count, the codes by the codes entered's and by the limits of
-// auth_verify_code_limit.go. The lookup budget is one for all kinds.
+// code, was the one refused. A guesser gets no more tries from it: the
+// passwords are bounded by the sign-ins' count and the codes by the codes
+// entered's, each as high as the one count was, and the codes in total by
+// auth_verify_code_limit.go. The account's count from anywhere and the caller
+// ip's lookup budget are one for all kinds.
 //
 // An attempt with no user auth (an SSO, wallet or seed phrase sign-in or
 // sign-up, a password set) names no address to look up, and is counted per
@@ -124,9 +126,9 @@ const AttemptFailedCountThreshold2 = 300
 
 const userAuthAttemptRedisKeyPrefix = "auth_attempt."
 
-// What an attempt that names an email or phone does. The account's histories
-// of a kind are named by it, after userAuthAttemptRedisKeyPrefix. An attempt
-// with no user auth is always a sign-in.
+// What an attempt that names an email or phone does. The account's address
+// histories of a kind are named by it, after userAuthAttemptRedisKeyPrefix. An
+// attempt with no user auth is always a sign-in.
 type userAuthAttemptKind string
 
 const (
@@ -145,15 +147,16 @@ var userAuthAttemptKinds = []userAuthAttemptKind{
 }
 
 type userAuthAttemptSettings struct {
-	// which histories of the account count the attempt; the zero value is a
-	// sign-in
+	// which address history of the account counts the attempt; the zero value
+	// is a sign-in
 	kind userAuthAttemptKind
 
-	// the limits of each kind
+	// the limit of each kind
 	addressLookback time.Duration
 	addressLimit    int
-	globalLookback  time.Duration
-	globalLimit     int
+	// the limit of all kinds together
+	globalLookback time.Duration
+	globalLimit    int
 
 	// The caller ip's lookup budget (server.IpRateLimitLookupSettings): the
 	// distinct emails and phones one ip may name in attempts within
@@ -270,9 +273,9 @@ type UserAuthAttemptId struct {
 	// the history of a known extender's attempts with no user auth, beside
 	// addressRedisKey; empty otherwise
 	extenderRedisKey string
-	// the account's histories of the other kinds, which a success clears too;
-	// empty for an attempt with no user auth
-	otherKinds [2]server.IpRateLimitAttemptId
+	// the account's address histories of the other kinds, which a success
+	// clears too; empty for an attempt with no user auth
+	otherKindsAddressRedisKeys [2]string
 	// the caller ip's lookup history, which a success never clears
 	lookupRedisKey string
 	// the refusal of an attempt the lookup budget refused; nil otherwise
@@ -288,19 +291,28 @@ func (self UserAuthAttemptId) refusal(userAuth *string) error {
 	return maxUserAuthAttemptsError(userAuth)
 }
 
+// The histories an attempt of a kind is counted in. The global one, the
+// account's from anywhere, is the same for every kind.
 func userAuthAttemptRedisKeys(
 	kind userAuthAttemptKind,
 	userAuth *string,
 	clientAddressHashHex string,
 ) (addressRedisKey string, globalRedisKey string) {
-	return server.IpRateLimitAttemptRedisKeys(
+	globalHashTag := userAuthAttemptGlobalHashTag(userAuth)
+	addressRedisKey, _ = server.IpRateLimitAttemptRedisKeys(
 		userAuthAttemptRedisKeyPrefix+string(kind),
-		userAuthAttemptGlobalHashTag(userAuth),
+		globalHashTag,
 		clientAddressHashHex,
 	)
+	_, globalRedisKey = server.IpRateLimitAttemptRedisKeys(
+		userAuthAttemptRedisKeyPrefix,
+		globalHashTag,
+		clientAddressHashHex,
+	)
+	return
 }
 
-// The histories of one kind of the account's attempts from rateLimitClient. An
+// The histories of a kind of the account's attempts from rateLimitClient. An
 // excluded caller has no address history (server.CheckIpRateLimitAttempt).
 func userAuthAttemptHistories(
 	kind userAuthAttemptKind,
@@ -486,6 +498,7 @@ func userAuthAttemptAtForClient(
 	}
 	attemptSettings := server.IpRateLimitAttemptSettings{
 		KeyPrefix:       userAuthAttemptRedisKeyPrefix + string(kind),
+		GlobalKeyPrefix: userAuthAttemptRedisKeyPrefix,
 		AddressLookback: settings.addressLookback,
 		AddressLimit:    settings.addressLimit,
 		GlobalLookback:  settings.globalLookback,
@@ -508,7 +521,7 @@ func userAuthAttemptAtForClient(
 		i := 0
 		for _, otherKind := range userAuthAttemptKinds {
 			if otherKind != kind {
-				userAuthAttemptId.otherKinds[i] = userAuthAttemptHistories(otherKind, userAuth, rateLimitClient)
+				userAuthAttemptId.otherKindsAddressRedisKeys[i] = userAuthAttemptHistories(otherKind, userAuth, rateLimitClient).AddressRedisKey
 				i += 1
 			}
 		}
@@ -555,8 +568,11 @@ func SetUserAuthAttemptSuccess(
 			AddressRedisKey: userAuthAttemptId.extenderRedisKey,
 		},
 	))
-	for _, histories := range userAuthAttemptId.otherKinds {
-		server.Raise(server.ClearIpRateLimitAttempt(ctx, histories))
+	for _, addressRedisKey := range userAuthAttemptId.otherKindsAddressRedisKeys {
+		server.Raise(server.ClearIpRateLimitAttempt(
+			ctx,
+			server.IpRateLimitAttemptId{AddressRedisKey: addressRedisKey},
+		))
 	}
 }
 

@@ -228,3 +228,44 @@ func TestAuthVerifyGivesBackEveryAttemptKind(t *testing.T) {
 		screens.requireVerified(attempts("after"))
 	})
 }
+
+// The account's limit from anywhere is one for all kinds, so counting them apart
+// at an address gives no account more tries in all: every kind, from an address
+// of its own each time, spends the same limit.
+func TestAuthAttemptKindsShareTheAccountsLimit(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		userAuth := emailClaimTestAddress("shared")
+		now := server.NowUtc()
+		attempt := func(network int, kind userAuthAttemptKind) (UserAuthAttemptId, bool) {
+			settings := defaultUserAuthAttemptSettings()
+			settings.kind = kind
+			settings.globalLimit = 2 * len(userAuthAttemptKinds)
+			return userAuthAttemptAt(&userAuth, emailClaimTestSession(ctx, network, nil), now, settings)
+		}
+
+		network := 0
+		spend := func(count int) (last UserAuthAttemptId) {
+			for i := range count {
+				network += 1
+				kind := userAuthAttemptKinds[i%len(userAuthAttemptKinds)]
+				attemptId, allow := attempt(network, kind)
+				if !allow {
+					t.Fatalf("attempt %d (%q) was refused", i+1, kind)
+				}
+				last = attemptId
+			}
+			return
+		}
+		last := spend(2*len(userAuthAttemptKinds) - 1)
+		for _, kind := range userAuthAttemptKinds {
+			network += 1
+			if _, allow := attempt(network, kind); allow {
+				t.Fatalf("the account's limit was reached, and another attempt (%q) was allowed", kind)
+			}
+		}
+		// a success gives the account's limit back to every kind
+		SetUserAuthAttemptSuccess(ctx, last, true)
+		spend(2*len(userAuthAttemptKinds) - 1)
+	})
+}
