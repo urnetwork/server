@@ -188,7 +188,9 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	early := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":"hstr8-docs-writer","timeout_ms":%d}`, patience.Milliseconds())}
 	plan.state("doing", "2")
 	second := userHstr8Turn(userHstr8Report(t, "hstr8-second", plan), command("hstr8-handler", "cd handler && make build"))
-	docsWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: `{"agent":"hstr8-docs-writer","timeout_ms":1800000}`}
+	// its words come before its call, so the model says nothing until the turn is let go. A call's start alone is a first
+	// token, and beside a first pass's call that has given one at its usual speed the host lets one later command start.
+	docsWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: `{"agent":"hstr8-docs-writer","timeout_ms":1800000}`, text: "Next."}
 	handlerWait := userHstr8JobWait(t, model, "hstr8-handler")
 	plan.state("done", "2", "3", "4")
 	plan.state("doing", "5")
@@ -269,8 +271,8 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	shell.await(ctx, t, "the handler's build", begun("handler"))
 	world.sample(ctx, t, desk.build1)
 	desk.wantStarted(t, "with one core freed", "notes", "check", "build")
-	// the check ends and leaves its cores. The agent's model call is first in line for them, so the docs start once it waits
-	// for its child.
+	// the check ends and leaves its cores. The agent's model call has not said a word yet, and no later work starts beside
+	// it until then, so the docs start once the agent waits for its child.
 	shell.release(t, "config", 1)
 	shell.await(ctx, t, "the end of the configuration's check", func(state *dueShellState) bool {
 		return slices.ContainsFunc(state.Commands, func(command dueShellCommand) bool {
