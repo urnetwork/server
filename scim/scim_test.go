@@ -720,7 +720,11 @@ func TestScimKeepsTheLastOwner(t *testing.T) {
 			}
 		}
 
-		self.addMember(t, "second.owner@example.com", model.NetworkMemberRoleOwner)
+		second := self.addMember(t, "second.owner@example.com", model.NetworkMemberRoleOwner)
+		// an Owner's end takes a log that reads, and one in which the other signs alone
+		defer testingSetAdminSignatures(func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+			return &model.NetworkAdminSignatures{Needed: 1, MemberIds: []server.Id{self.owner.MemberId, second.MemberId}}, nil
+		})()
 		status, _, _ := self.do(t, "DELETE", owner, nil)
 		connect.AssertEqual(t, status, http.StatusNoContent)
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, self.owner.MemberId) == nil, true)
