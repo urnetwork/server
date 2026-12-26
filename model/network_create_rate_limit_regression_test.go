@@ -644,7 +644,7 @@ func TestAbandonedSsoSignupsDoNotSpendTheAddressWideAuthBudget(t *testing.T) {
 		// the key shape itself: no identity, so no per-user separation. This is
 		// current, intended behaviour, pinned so a change is deliberate.
 		addressHashHex := hex.EncodeToString([]byte("0123456789abcdef"))
-		addressKey, globalKey := userAuthAttemptRedisKeys(nil, addressHashHex)
+		addressKey, globalKey := userAuthAttemptRedisKeys(userAuthAttemptSignIn, nil, addressHashHex)
 		if globalKey != "" {
 			t.Fatalf("identity-less auth attempt built a global key %q; the nil branch changed", globalKey)
 		}

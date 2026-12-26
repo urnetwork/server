@@ -70,6 +70,9 @@ type KeyExchangeConnection struct {
 	Target string
 	// KeyExchangeTransport...
 	Transport string
+	// the transport the connection arrived on whoever carried it: Transport,
+	// but never KeyExchangeTransportExtender
+	Carrier string
 	// the group the handshake settled on, when GroupKnown: false for a
 	// connection whose tls ended before this process
 	Group      tls.CurveID

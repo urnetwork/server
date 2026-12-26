@@ -112,7 +112,7 @@ func TestStCloseHorizonReport(t *testing.T) {
 
 	// no policy, no coordinator reader: nothing to report, and no error
 	report, err = stCloseHorizonReadFrom(now, &stCloseHorizonSources{gasPolicy: func() *server.StOperatorGasPolicy { return nil }})
-	if err != nil || len(report.until) != 0 || len(report.remaining) != 0 || len(report.epochs) != 0 || len(report.runway) != 0 {
+	if err != nil || len(report.until) != 0 || len(report.remaining) != 0 || len(report.epochs) != 0 || len(report.runway) != 0 || len(report.highestFeeRunway) != 0 {
 		t.Fatalf("%+v %v", report, err)
 	}
 }
@@ -134,6 +134,8 @@ func TestStCloseHorizonCollector(t *testing.T) {
 		remaining:  map[string]float64{StCloseHorizonOperatorGasLifetimeLiability: 0.8, StCloseHorizonOperatorGasLifetimeAttempts: 0.75},
 		epochs:     map[string]float64{StCloseHorizonCampaignDepositCap: 51},
 		runway:     map[string]float64{StCloseRunwayFunderUsdc: 4.25, StCloseRunwayRootSignerTao: math.Inf(1)},
+
+		highestFeeRunway: map[string]float64{StCloseRunwayRootSignerTao: 1.5},
 	})
 	want := []string{
 		"urnetwork_st_close_horizon_remaining_epochs{authority=campaign_deposit_cap,} 51",
@@ -143,6 +145,7 @@ func TestStCloseHorizonCollector(t *testing.T) {
 		"urnetwork_st_close_horizon_timestamp_seconds{authority=operator_gas_policy,} 1.8229536e+09",
 		"urnetwork_st_close_runway_epochs{wallet=funder_usdc,} 4.25",
 		"urnetwork_st_close_runway_epochs{wallet=root_signer_tao,} +Inf",
+		"urnetwork_st_close_runway_highest_fee_epochs{wallet=root_signer_tao,} 1.5",
 	}
 	if got := stCloseHorizonTestGather(t, registry, ""); !slices.Equal(got, want) {
 		t.Errorf("served\n  %q\nwant\n  %q", got, want)

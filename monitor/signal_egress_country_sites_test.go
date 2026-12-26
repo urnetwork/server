@@ -218,6 +218,36 @@ func TestEgressCountrySitesDrawSplit(t *testing.T) {
 	}
 }
 
+// The counter carries no country, so a share between the listed countries' own
+// is as designed and one outside them is not; a post-quantum turn is general by
+// rule, is counted apart and moves no share.
+func TestEgressCountrySitesDrawSplitFollowsTheTurnShares(t *testing.T) {
+	for _, c := range []struct {
+		general, country float64
+		split            bool
+	}{
+		{general: 800, country: 200},
+		{general: 650, country: 350},
+		{general: 500, country: 500},
+		{general: 950, country: 50, split: true},
+		{general: 200, country: 800, split: true},
+	} {
+		fixture := healthyEgressCountryFixture()
+		fixture.catalog.turnShares = map[string]float64{"de": 0.2}
+		fixture.sources["general"], fixture.sources["country"], fixture.sources["general_post_quantum"] = c.general, c.country, 5000
+		alerts := fixture.run(t, nil)
+		if count := requireAlertClassCount(alerts, "egress-country-draw-split"); (count == 1) != c.split {
+			t.Fatalf("%.0f/%.0f: alerts = %+v", c.general, c.country, alerts)
+		}
+		if c.split && !strings.Contains(requireAlertClass(t, alerts, "egress-country-draw-split").Observed, "configured_share=20.0%..50.0%") {
+			t.Fatalf("the configured shares are not named: %+v", alerts)
+		}
+		if requireAlertClassCount(alerts, "egress-country-sites-unobservable") != 0 {
+			t.Fatalf("the post-quantum source is unknown: %+v", alerts)
+		}
+	}
+}
+
 func TestEgressCountrySitesUnknownControls(t *testing.T) {
 	for _, c := range []struct {
 		name     string

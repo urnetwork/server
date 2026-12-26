@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/urnetwork/server"
 )
 
@@ -647,5 +649,86 @@ func TestPreparedEvidenceVerifyStoredFindsEitherLayout(t *testing.T) {
 	}
 	if err := prepared.VerifyStored(t.Context(), store); !server.IsBlobNotFound(err) {
 		t.Fatalf("evidence without its history route: %v", err)
+	}
+}
+
+// Evidence is published in the exact form its signer writes, also when the
+// store holds it under its legacy flat key and its history key alone. Another
+// form is refused before anything is written, and the signer's still publishes.
+func TestEvidencePublicationTakesOnlyTheSignersForm(t *testing.T) {
+	envelope := testEvidence(t)
+	encoded, err := EvidenceBytes(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := hex.DecodeString(strings.TrimPrefix(envelope.Signature, "0x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	highS := bytes.Clone(signed)
+	new(big.Int).Sub(crypto.S256().Params().N, new(big.Int).SetBytes(signed[32:64])).FillBytes(highS[32:64])
+	highS[crypto.RecoveryIDOffset] ^= 1
+	outOfRange := bytes.Clone(signed)
+	outOfRange[crypto.RecoveryIDOffset] += 4
+	for _, form := range []struct {
+		name      string
+		signature string
+		// what is stored stays readable
+		readable bool
+	}{
+		{"no prefix", hex.EncodeToString(signed), true},
+		{"upper case", "0x" + strings.ToUpper(hex.EncodeToString(signed)), true},
+		{"high s", "0x" + hex.EncodeToString(highS), true},
+		{"recovery code out of range", "0x" + hex.EncodeToString(outOfRange), false},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			store := &preparedEvidenceStoreTest{BlobStore: server.NewLocalBlobStore(t.TempDir(), "blob")}
+			contentKey, err := EvidenceContentKey(store, envelope.ContentHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacyKey, err := evidenceLegacyContentKey(store, envelope.ContentHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			historyKey, err := EvidenceHistoryKey(store, envelope.DeploymentID, envelope.Netuid, envelope.Kind, envelope.RunID, envelope.ContentHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			putEvidenceContentTest(t, store.BlobStore, legacyKey, encoded)
+			putEvidenceContentTest(t, store.BlobStore, historyKey, encoded)
+
+			changed := *envelope
+			changed.Signature = form.signature
+			if err := VerifyEvidence(&changed); (err == nil) != form.readable {
+				t.Errorf("verify: %v, readable %t", err, form.readable)
+			}
+			if published, err := PublishEvidence(t.Context(), store, &changed); err == nil || published != nil {
+				t.Errorf("published %+v, %v, want a refusal", published, err)
+			}
+			if store.puts != 0 {
+				t.Errorf("a refused form reached the store %d times", store.puts)
+			}
+			if reader, err := store.BlobStore.Get(t.Context(), contentKey); err == nil {
+				reader.Close()
+				t.Errorf("a refused form is stored at %s", contentKey)
+			} else if !server.IsBlobNotFound(err) {
+				t.Fatal(err)
+			}
+
+			published, err := PublishEvidence(t.Context(), store, envelope)
+			if err != nil {
+				t.Fatalf("the signer's form was refused: %v", err)
+			}
+			for _, key := range []string{published.ContentKey, legacyKey, published.HistoryKey} {
+				reader, err := store.BlobStore.Get(t.Context(), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if content, err := readEvidenceContentTest(reader); err != nil || !bytes.Equal(content, encoded) {
+					t.Errorf("%s doesn't hold the signer's bytes: %v", key, err)
+				}
+			}
+		})
 	}
 }

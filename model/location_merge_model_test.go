@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -308,5 +309,281 @@ func TestAnAgentKeysPlaceIsStillAllowedAfterItsRowsWereMerged(t *testing.T) {
 		// an id that names no place allows none
 		unknown := &AgentKeyPolicy{Locations: []string{server.NewId().String()}}
 		connect.AssertEqual(t, agentKeyLocationAllowed(ctx, unknown, at(dorking.LocationId)), false)
+	})
+}
+
+// A unique exit held in a city that was just merged moves within the city: its
+// proxy has the city's old id, and neither a process whose location directory
+// is older than the merge nor one that has not loaded it yet knows the id. An
+// exit that fails is replaced, a parked proxy that is used again gets one, a
+// rotate finds another, and a new proxy opened by the old id gets its exit,
+// also before the next score export, while the city's providers are listed
+// under the old id alone. An id that names no place finds none, as before.
+func TestAUniqueExitInACityMergedAMomentAgoMovesWithinTheCity(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer pushTestPlaces(testPlacesYaml)()
+		// what the proxies below are opened with, before the merge
+		var opened []*testExitProvider
+		defer testUniqueExitEnv(t, func() []*testExitProvider { return opened })()
+		signals := newTestExitSignals()
+		defer signals.install()()
+		settings := DefaultUniqueExitSettings()
+
+		dorking, legacyCityId := testMergingDorking(ctx)
+		addresses := []string{}
+		for i := range 21 {
+			addresses = append(addresses, fmt.Sprintf("198.51.100.%d", 60+i))
+		}
+		providers := testExitProviders(ctx, addresses, 2)
+		// the first nine are the exits before the merge, and the city's others
+		// are what a search in it finds
+		scores := []*ClientScore{}
+		clientIds := []server.Id{}
+		for _, provider := range providers[9:] {
+			score := testUniqueExitDrawScore()
+			score.ClientId = provider.clientId
+			scores = append(scores, score)
+			clientIds = append(clientIds, provider.clientId)
+		}
+		testingInsertSubscriberConnectionFacts(ctx, clientIds)
+
+		open := func(userSession *session.ClientSession, locationId server.Id) *AuthNetworkClientResult {
+			result, err := AuthNetworkClient(
+				&AuthNetworkClientArgs{
+					Description: "unique exit",
+					DeviceSpec:  "unique exit",
+					ProxyConfig: &ProxyConfig{
+						UniqueExit: true,
+						InitialDeviceState: &ExtendedProxyDeviceState{ProxyDeviceState: ProxyDeviceState{
+							Location: &sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{LocationId: server.ToSdkId(locationId)}},
+						}},
+					},
+				},
+				userSession,
+			)
+			connect.AssertEqual(t, err, nil)
+			return result
+		}
+
+		// the directory as it was loaded before the merge
+		loadDirectoryBeforeMerge := func() {
+			resetLocationDirectory()
+			entries := map[server.Id]*locationDirectoryEntry{}
+			for _, locationId := range []server.Id{legacyCityId, dorking.LocationId} {
+				entries[locationId] = &locationDirectoryEntry{
+					Name:              "Dorking",
+					CountryCode:       "gb",
+					LocationType:      LocationTypeCity,
+					RegionLocationId:  &dorking.RegionLocationId,
+					CountryLocationId: &dorking.CountryLocationId,
+				}
+			}
+			setLocationDirectoryCache(ctx, entries, time.Hour)
+			loadLocationDirectory()
+		}
+		publish := func(locationId server.Id, scores []*ClientScore) {
+			testingPublishUnionLocation(ctx, locationId, scores, nil, 5*time.Minute)
+		}
+		directories := []struct {
+			name string
+			set  func()
+			// what the last score export holds
+			export func()
+		}{
+			{name: "not loaded yet", set: resetLocationDirectory, export: func() {
+				// long after the merge: nothing is listed under the merged id
+				publish(dorking.LocationId, scores)
+			}},
+			{name: "loaded before the merge", set: loadDirectoryBeforeMerge, export: func() {
+				// the first one after the merge empties the merged id's list
+				publish(dorking.LocationId, scores)
+				publish(legacyCityId, nil)
+			}},
+			{name: "loaded before the merge, with no export since", set: loadDirectoryBeforeMerge, export: func() {
+				publish(dorking.LocationId, nil)
+				publish(legacyCityId, scores)
+			}},
+		}
+
+		// before the merge: three proxies for each directory below, by the id the
+		// merge takes away, and in a network of their own, since a network's
+		// replacements in an hour are capped
+		proxies := [][]server.Id{}
+		userSessions := []*session.ClientSession{}
+		for i := range directories {
+			opened = providers[3*i : 3*i+3]
+			_, userSession := testUniqueExitProNetwork(ctx)
+			userSessions = append(userSessions, userSession)
+			directoryProxies := []server.Id{}
+			for range 3 {
+				created := open(userSession, legacyCityId)
+				if created.Error != nil {
+					t.Fatalf("open a proxy before the merge: %s", created.Error.Message)
+				}
+				directoryProxies = append(directoryProxies, *created.ClientId)
+			}
+			proxies = append(proxies, directoryProxies)
+		}
+
+		deduplication, err := DeduplicateLocations(ctx)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, deduplication.CityMergedRowCount, 1)
+		connect.AssertEqual(t, testLocationExists(ctx, legacyCityId), false)
+		// find-providers2's own draws
+		defer Testing_SetUniqueExitCandidateSource(findProvidersUniqueExitCandidates)()
+
+		now := server.NowUtc()
+		grace := settings.ReplacementGrace + time.Second
+		for i, directory := range directories {
+			directory.export()
+			userSession := userSessions[i]
+			failed, parked, rotated := proxies[i][0], proxies[i][1], proxies[i][2]
+			exitOf := func(proxyClientId server.Id) *proxyExitAssignment {
+				return loadLiveProxyExitAssignment(ctx, proxyClientId)
+			}
+			failedExit, parkedExit, rotatedExit := exitOf(failed), exitOf(parked), exitOf(rotated)
+
+			directory.set()
+			result, err := RotateProxyExit(&RotateProxyExitArgs{ClientId: rotated}, userSession)
+			connect.AssertEqual(t, err, nil)
+			if result.Error != nil || exitOf(rotated).ProviderClientId == rotatedExit.ProviderClientId {
+				t.Errorf("directory %s: a rotate found no other exit in the city: %+v", directory.name, result.Error)
+			}
+
+			directory.set()
+			if created := open(userSession, legacyCityId); created.Error != nil {
+				t.Errorf("directory %s: a new proxy in the city was refused: %s", directory.name, created.Error.Message)
+			}
+
+			// two providers go offline: one of a proxy in use, whose exit the
+			// sweep replaces, and one of a proxy nobody used for a day, which it
+			// parks until the proxy's device asks
+			testSetProxyUse(ctx, parked, now.Add(-settings.IdleParkAfter-time.Hour), nil)
+			signals.set(map[server.Id]bool{failedExit.ProviderClientId: true, parkedExit.ProviderClientId: true}, nil)
+			SweepProxyExits(ctx, now, settings, nil)
+			directory.set()
+			sweep := SweepProxyExits(ctx, now.Add(grace), settings, nil)
+			connect.AssertEqual(t, sweep.ParkedCount, 1)
+			if sweep.ReplacedCount != 1 || sweep.HeldCount != 0 {
+				t.Errorf("directory %s: the sweep replaced %d exits and held %d, want its one replaced: the proxy is %s", directory.name, sweep.ReplacedCount, sweep.HeldCount, GetProxyExits(ctx, []server.Id{failed})[failed].State)
+			}
+
+			directory.set()
+			unparked := AllocateParkedProxyExit(ctx, parked, now.Add(grace))
+			if unparked == nil || unparked.ProviderClientId == parkedExit.ProviderClientId || unparked.State != proxyExitAssignmentPending {
+				t.Errorf("directory %s: a parked proxy used again got no exit in the city: %+v", directory.name, unparked)
+			}
+		}
+
+		// a provider that is listed under both ids is drawn once
+		publish(dorking.LocationId, scores)
+		loadDirectoryBeforeMerge()
+		networkId, userSession := testUniqueExitProNetwork(ctx)
+		drawn := map[server.Id]bool{}
+		candidates, err := drawUniqueExitCandidates(ctx, userSession, networkId, []*ProviderSpec{{LocationId: &legacyCityId}}, nil, "", settings, now, 16)
+		connect.AssertEqual(t, err, nil)
+		for _, candidate := range candidates {
+			drawn[candidate.ProviderClientId] = true
+		}
+		if len(candidates) == 0 || len(drawn) != len(candidates) {
+			t.Errorf("a draw by both ids named %d providers in %d candidates", len(drawn), len(candidates))
+		}
+
+		// an id that never named a place still finds none
+		if created := open(userSessions[0], server.NewId()); created.Error == nil || !created.Error.NoUniqueSupply {
+			t.Errorf("a unique exit at an id that names no place: %+v", created.Error)
+		}
+	})
+}
+
+// A run that a version without the merged ids left stopped had deleted its
+// merged rows without keeping their ids. The run that finishes it keeps them,
+// so an app that still names one of those places finds it. A pair whose kept
+// row is gone too leads nowhere, and is left as it is.
+func TestAPlaceMergedByAnEarlierStoppedRunIsStillFound(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer pushTestPlaces(testPlacesYaml)()
+		dorking, legacyCityId := testMergingDorking(ctx)
+		goneCityId := server.NewId()
+		againCityId := server.NewId()
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `DELETE FROM location WHERE location_id = $1`, legacyCityId))
+			// merged by a run that kept its ids, and its kept row merged since
+			server.RaisePgResult(conn.Exec(
+				ctx,
+				`INSERT INTO location_merge (merged_id, location_id, merge_time) VALUES ($1, $2, $3)`,
+				againCityId, dorking.LocationId, server.NowUtc(),
+			))
+		})
+		settings := DefaultLocationDeduplicationSettings()
+		memberIds := []server.Id{legacyCityId, againCityId}
+		canonicalIds := []server.Id{dorking.LocationId, goneCityId}
+		saveLocationWalkProgress(ctx, &locationWalkProgress{
+			Digest:       locationMergeMappingDigest(LocationTypeCity, memberIds, canonicalIds),
+			LocationType: LocationTypeCity,
+			Pass:         locationWalkPassSweep,
+			MemberIds:    memberIds,
+			CanonicalIds: canonicalIds,
+		}, settings)
+
+		_, err := DeduplicateLocations(ctx)
+		connect.AssertEqual(t, err, nil)
+		for name, mergedId := range map[string]server.Id{
+			"merged by the stopped run": legacyCityId,
+			"merged again since":        againCityId,
+		} {
+			if location := GetLocation(ctx, mergedId); location == nil || location.LocationId != dorking.LocationId {
+				t.Errorf("the place %s names %+v, want the kept city", name, location)
+			}
+		}
+	})
+}
+
+// A stopped run saves the rows it is about to delete, and a deletion that
+// rolled back leaves its row there. The run that finishes the stopped one
+// leaves that place alone: it is not recorded as merged, and is drawn as itself.
+func TestAPlaceThatAStoppedRunDidNotDeleteStaysItself(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer pushTestPlaces(testPlacesYaml)()
+		dorking, legacyCityId := testMergingDorking(ctx)
+		eastFinchley := &Location{
+			LocationType:     LocationTypeCity,
+			City:             "East Finchley",
+			Region:           "England",
+			Country:          "United Kingdom",
+			CountryCode:      "gb",
+			Latitude:         51.5967,
+			Longitude:        -0.1593,
+			CityGeonameId:    2650444,
+			RegionGeonameId:  6269131,
+			CountryGeonameId: 2635167,
+		}
+		CreateLocation(ctx, eastFinchley)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `DELETE FROM location WHERE location_id = $1`, legacyCityId))
+		})
+		memberIds := []server.Id{eastFinchley.LocationId, legacyCityId}
+		canonicalIds := []server.Id{dorking.LocationId, dorking.LocationId}
+		saveLocationWalkProgress(ctx, &locationWalkProgress{
+			Digest:       locationMergeMappingDigest(LocationTypeCity, memberIds, canonicalIds),
+			LocationType: LocationTypeCity,
+			Pass:         locationWalkPassSweep,
+			MemberIds:    memberIds,
+			CanonicalIds: canonicalIds,
+		}, DefaultLocationDeduplicationSettings())
+
+		_, err := DeduplicateLocations(ctx)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, testLocationExists(ctx, eastFinchley.LocationId), true)
+		specs := getKeptLocationSpecs(ctx, []*ProviderSpec{{LocationId: &eastFinchley.LocationId}, {LocationId: &legacyCityId}})
+		if *specs[0].LocationId != eastFinchley.LocationId {
+			t.Errorf("a place that still exists is drawn as %s, want itself", *specs[0].LocationId)
+		}
+		if *specs[1].LocationId != dorking.LocationId {
+			t.Errorf("the place the stopped run deleted is drawn as %s, want the kept city", *specs[1].LocationId)
+		}
 	})
 }

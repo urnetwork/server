@@ -251,56 +251,24 @@ const providerPayoutGroupsSql = `
 		network_client.source_client_id IS NULL
 `
 
-// The coldkeys each client earned to in the newest $2 settled epochs of every
-// deployment and node operator, with the network each resolution named. A
-// loose scan of st_payout_wallet_resolution_coldkey finds the deployments and
-// operators, one probe of it finds each one's newest epoch, and each client
-// then costs one primary key probe per epoch, however many epochs the table
-// holds.
+// The coldkeys each client earned to in the epochs $2 to $4 name, with the
+// network each resolution named: one primary key probe per client and epoch.
+// The caller names the epochs (payoutNewestEpochs), because a search for the
+// newest one passes every row of an epoch being written. They are joined, not
+// compared with constants, so the plan does not depend on whether the
+// statistics know the newest epoch yet.
 const providerEarningColdkeysSql = `
-	WITH RECURSIVE resolution_scope AS (
-		(
-			SELECT deployment_key, no_id
-			FROM st_payout_wallet_resolution
-			ORDER BY deployment_key, no_id
-			LIMIT 1
-		)
-		UNION ALL
-		SELECT next_scope.deployment_key, next_scope.no_id
-		FROM resolution_scope
-		CROSS JOIN LATERAL (
-			SELECT deployment_key, no_id
-			FROM st_payout_wallet_resolution
-			WHERE (deployment_key, no_id) > (resolution_scope.deployment_key, resolution_scope.no_id)
-			ORDER BY deployment_key, no_id
-			LIMIT 1
-		) next_scope
-	),
-	resolution_epoch AS (
-		SELECT
-			resolution_scope.deployment_key,
-			resolution_scope.no_id,
-			settled_epoch.epoch
-		FROM resolution_scope
-		CROSS JOIN LATERAL (
-			SELECT max(epoch) AS newest_epoch
-			FROM st_payout_wallet_resolution
-			WHERE
-				deployment_key = resolution_scope.deployment_key AND
-				no_id = resolution_scope.no_id
-		) newest
-		CROSS JOIN LATERAL generate_series(newest.newest_epoch - $2::bigint + 1, newest.newest_epoch) AS settled_epoch(epoch)
-	)
 	SELECT
 		st_payout_wallet_resolution.client_id,
 		st_payout_wallet_resolution.network_id,
 		st_payout_wallet_resolution.coldkey
-	FROM resolution_epoch
+	FROM unnest($2::varchar[], $3::bigint[], $4::bigint[]) AS settled_epoch(deployment_key, no_id, epoch)
+	CROSS JOIN unnest($1::uuid[]) AS exit_client(client_id)
 	INNER JOIN st_payout_wallet_resolution ON
-		st_payout_wallet_resolution.deployment_key = resolution_epoch.deployment_key AND
-		st_payout_wallet_resolution.epoch = resolution_epoch.epoch AND
-		st_payout_wallet_resolution.no_id = resolution_epoch.no_id AND
-		st_payout_wallet_resolution.client_id = ANY($1::uuid[])
+		st_payout_wallet_resolution.deployment_key = settled_epoch.deployment_key AND
+		st_payout_wallet_resolution.epoch = settled_epoch.epoch AND
+		st_payout_wallet_resolution.no_id = settled_epoch.no_id AND
+		st_payout_wallet_resolution.client_id = exit_client.client_id
 `
 
 // A payout address as a group key. An EVM address is one wallet in any letter
@@ -327,6 +295,13 @@ func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[s
 	}
 	settings := requestEgressIndexSettings()
 	earningEpochCount := settings.PayoutGroupEarningEpochCount
+	var newestEpochs []payoutNewestEpoch
+	if 0 < earningEpochCount {
+		var err error
+		if newestEpochs, err = payoutGroupNewestEpochs.get(ctx); err != nil {
+			return nil, err
+		}
+	}
 	egressAddressGroups := 0 < settings.MaxProvidersPerEgressAddress
 	minEgressKeyObservedAt := server.NowUtc().Add(-ProviderEgressKeyRetention)
 	return server.HandleError2(func() (map[server.Id]providerPayoutGroup, error) {
@@ -385,9 +360,10 @@ func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[s
 				}
 				return nil
 			}, clientIds, minEgressKeyObservedAt)
-			if readErr != nil || earningEpochCount <= 0 {
+			if readErr != nil || len(newestEpochs) == 0 {
 				return
 			}
+			deploymentKeys, noIds, epochs := payoutSettledEpochArgs(newestEpochs, earningEpochCount)
 			readErr = query(providerEarningColdkeysSql, func(rows server.PgResult) error {
 				var clientId server.Id
 				var networkId server.Id
@@ -397,7 +373,7 @@ func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[s
 				}
 				add(clientId, networkId, "coldkey:"+hex.EncodeToString(coldkey))
 				return nil
-			}, clientIds, int64(earningEpochCount))
+			}, clientIds, deploymentKeys, noIds, epochs)
 		}, server.OptReadOnly(), server.OptNoRetry())
 		return clientPayoutGroups, readErr
 	}, func(err error) (map[server.Id]providerPayoutGroup, error) {

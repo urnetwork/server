@@ -426,7 +426,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 	if refused != nil {
 		return refused, nil
 	}
-	return mintNetworkClient(authClient, clientSession, registration, validateParent, admission, internalProbe...)
+	result, err := mintNetworkClient(authClient, clientSession, registration, validateParent, admission, internalProbe...)
+	countAuthClientHostedProxyRefusal(authClient, result)
+	return result, err
 }
 
 // Parent validation belongs to the transaction that creates the child. Other
@@ -1374,6 +1376,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			if proxyClient != nil {
 				// the next proxies list of the network lists the new proxy
 				bumpNetworkProxyListRevision(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+				countProxyP2pOnlyMinimumCreated(proxyCreateDeviceState)
 				if proxyClient.WgConfig != nil {
 					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
 				}

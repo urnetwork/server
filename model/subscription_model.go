@@ -2241,7 +2241,8 @@ func createTransferEscrowInTx(
 	if err := validateProberShardAdmissionDeadlineInTx(ctx, tx, shardDeadline); err != nil {
 		return nil, nil, err
 	}
-	if err := validateCompanionContractExpirationInTx(ctx, tx, companionContractId, shardDeadline); err != nil {
+	companionOriginIsSource, err := validateCompanionContractExpirationInTx(ctx, tx, companionContractId, shardDeadline)
+	if err != nil {
 		return nil, nil, err
 	}
 	pending := make(map[server.Id]netEscrowSnapshot, len(balanceIds))
@@ -2315,9 +2316,10 @@ func createTransferEscrowInTx(
 			retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
+			// a companion serves the endpoint its origin contract serves, and
 			// a normalized same-network companion keeps its destination as
 			// its usage origin (subscription_network_escrow.go)
-			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId),
+			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId, companionOriginIsSource),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 
 		if 0 < contractTransferByteCount {

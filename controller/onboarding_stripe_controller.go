@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -581,13 +582,19 @@ const stripeAlreadySubscribedMessage = "You already have an active Pro subscript
 // stripeCancelPendingPaymentSheetSubscriptions. One whose first payment Stripe is
 // still taking doesn't count either (the owner, 2026-12-22: a payment is never
 // blocked): both are credited if both are paid, one after the other, and one of
-// them is turned off (crypto_other_plan.go).
+// them is turned off (crypto_other_plan.go). Nor does one that is canceled for the
+// end of its period: it charges nothing any more.
 func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 	if sub == nil {
 		return false
 	}
 	switch sub.Status {
-	case stripe.SubscriptionStatusActive, stripe.SubscriptionStatusTrialing, stripe.SubscriptionStatusPastDue:
+	case stripe.SubscriptionStatusActive, stripe.SubscriptionStatusTrialing:
+		if stripeSubscriptionEndsWithPeriod(sub) {
+			return false
+		}
+	case stripe.SubscriptionStatusPastDue:
+		// canceled or not, its open invoice is collected
 	default:
 		return false
 	}
@@ -599,9 +606,22 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 	return first == nil || first.BillingReason != stripe.InvoiceBillingReasonSubscriptionCreate || first.Status != stripe.InvoiceStatusOpen
 }
 
+// stripeCustomerSubscription's endsWithPeriod, of stripe-go's subscription.
+func stripeSubscriptionEndsWithPeriod(sub *stripe.Subscription) bool {
+	if sub.CancelAtPeriodEnd {
+		return true
+	}
+	if sub.CancelAt == 0 || sub.Items == nil {
+		return false
+	}
+	return slices.ContainsFunc(sub.Items.Data, func(item *stripe.SubscriptionItem) bool {
+		return sub.CancelAt <= item.CurrentPeriodEnd
+	})
+}
+
 // stripeNewSubscriptionRefusal is the message a new card subscription is
 // refused with, or "" when the network may start one. Only a card plan of its
-// own that still bills refuses, so that a second tap charges nothing twice: the
+// own that goes on refuses, so that a second tap charges nothing twice: the
 // subscription behind its last Stripe window, or a live one of its Stripe
 // customer, which covers a payment made before its webhook landed. A web checkout
 // paid before its webhook landed is credited first (stripeCreditPaidProCheckouts).
@@ -611,7 +631,9 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 // Any other plan is no refusal (the owner, 2026-12-22): the card is charged, the
 // days it pays for start after the ones already paid for, and the other plan's
 // renewal is turned off (subscription_stripe_paid_ahead.go). A card plan that was
-// canceled is one of those, with days left or in its grace.
+// canceled is one of those, at once or for the end of its period, with days left or
+// in its grace: it stays canceled. Before, one canceled for the end of its period
+// refused a new one until then.
 //
 // The last window is for a renewal Stripe is still retrying after that window
 // ended. A network that bought through web checkout has no stripe_customer row,
@@ -622,19 +644,19 @@ func stripeNewSubscriptionRefusal(clientSession *session.ClientSession, customer
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	stripeCreditPaidProCheckouts(clientSession)
-	bills, known := stripeLastWindowSubscriptionBills(ctx, networkId)
+	goesOn, known := stripeLastWindowSubscriptionGoesOn(ctx, networkId)
 	if !known {
-		bills = model.NetworkHasOpenSubscriptionRenewal(ctx, networkId, model.SubscriptionMarketStripe, server.NowUtc())
+		goesOn = model.NetworkHasOpenSubscriptionRenewal(ctx, networkId, model.SubscriptionMarketStripe, server.NowUtc())
 	}
-	if bills || stripeCustomerSubscriptionBills(customerId) {
+	if goesOn || stripeCustomerSubscriptionGoesOn(customerId) {
 		return stripeAlreadySubscribedMessage
 	}
 	return ""
 }
 
-// Whether a subscription of the customer ("" for none) is live. A Stripe error
-// counts as none.
-func stripeCustomerSubscriptionBills(customerId string) bool {
+// Whether a subscription of the customer ("" for none) is live and goes on. A Stripe
+// error counts as none.
+func stripeCustomerSubscriptionGoesOn(customerId string) bool {
 	if customerId == "" {
 		return false
 	}
@@ -656,9 +678,9 @@ func stripeCustomerSubscriptionBills(customerId string) bool {
 }
 
 // Whether Stripe still bills the subscription behind the network's last Stripe
-// window, within the store lookup budget. Not known when it never had one, or
-// when Stripe can't say.
-func stripeLastWindowSubscriptionBills(ctx context.Context, networkId server.Id) (bills bool, known bool) {
+// window, and not only to the end of its period, within the store lookup budget.
+// Not known when it never had one, or when Stripe can't say.
+func stripeLastWindowSubscriptionGoesOn(ctx context.Context, networkId server.Id) (goesOn bool, known bool) {
 	renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
 	if renewal == nil || renewal.TransactionId == "" {
 		return false, false
@@ -670,7 +692,8 @@ func stripeLastWindowSubscriptionBills(ctx context.Context, networkId server.Id)
 		glog.Infof("[stripe]could not read the last window's subscription for network %s: %s\n", networkId, err)
 		return false, false
 	}
-	return stripeSubscriptionBilling(sub.Status), true
+	ends := sub.Status != stripeSubscriptionStatusPastDue && sub.endsWithPeriod()
+	return stripeSubscriptionBilling(sub.Status) && !ends, true
 }
 
 // Cancels the customer's subscriptions still waiting for a payment sheet to

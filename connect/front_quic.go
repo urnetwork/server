@@ -167,8 +167,9 @@ type frontQuicRun struct {
 	quicTransport     *quic.Transport
 	listener          *quic.EarlyListener
 
-	// the connect connections, from their dispatch to their end
-	connectConns *connectQuicConns
+	// the connect and the api connections, each from its acceptance to its end
+	connectConns *quicConns
+	apiConns     *quicConns
 
 	stateLock sync.Mutex
 	// the h3 servers of the api connections being served
@@ -185,7 +186,8 @@ func (self *frontServer) openQuicRun(group *frontQuicGroup) (*frontQuicRun, erro
 	run := &frontQuicRun{
 		frontServer:  self,
 		group:        group,
-		connectConns: newConnectQuicConns(),
+		connectConns: newQuicConns(0),
+		apiConns:     newQuicConns(quic.ApplicationErrorCode(http3.ErrCodeNoError)),
 		apiServers:   map[*http3.Server]bool{},
 	}
 	var servedConn net.PacketConn
@@ -344,16 +346,35 @@ func (self *frontQuicSocketRun) close() {
 }
 
 // Accepts connections until the transport ends or the front stops, each
-// dispatched on its own goroutine.
+// dispatched on its own goroutine. A connection joins the ones close tells of
+// the close before the next is accepted. Close follows the last accept here and
+// takes what is left, so it misses none.
 func (self *frontQuicRun) serve() error {
 	for {
 		conn, err := self.listener.Accept(self.frontServer.ctx)
 		if err != nil {
 			return err
 		}
+		removeConn := self.addConn(conn)
 		go server.HandleError(func() {
+			defer removeConn()
 			self.dispatch(conn)
 		})
+	}
+}
+
+// Adds an accepted connection to the connect or the api connections, by the
+// name it presented, until the returned remove. One of neither is refused, so
+// close need not tell it. A connection is accepted once its ClientHello is
+// processed, so the name is known.
+func (self *frontQuicRun) addConn(conn *quic.Conn) (remove func()) {
+	switch self.frontServer.front.ClassifyName(conn.ConnectionState().TLS.ServerName) {
+	case nginx.NameClassConnect:
+		return self.connectConns.add(conn)
+	case nginx.NameClassApi:
+		return self.apiConns.add(conn)
+	default:
+		return func() {}
 	}
 }
 
@@ -560,7 +581,6 @@ func frontQuicVersionLabel(version quic.Version) string {
 // does with it, serving it or refusing it while it drains or closes, is
 // connect's to count.
 func (self *frontQuicRun) serveConnect(conn *quic.Conn) bool {
-	defer self.connectConns.add(conn)()
 	if !self.awaitHandshake(conn) {
 		return false
 	}
@@ -719,12 +739,13 @@ func (self *frontQuicRun) beginDrain(drainCtx context.Context) {
 	}
 }
 
-// Releases the transport in the drain's order: no new connections; every api
-// connection's server closed, so none is left shutting down gracefully, and
-// every connect connection closed, together bounded by ForcedCloseTimeout; then
-// the transport, which destroys what is left without a word to its client; then
-// the translation, and last the fan-in, which closes the group's sockets, so
-// the connections' closes still leave through them.
+// Releases the transport in the drain's order, once serve returned or if it
+// never ran: no new connections; every api connection's server closed, so none
+// is left shutting down gracefully, and every api and connect connection
+// closed, together bounded by ForcedCloseTimeout; then the transport, which
+// destroys what is left without a word to its client; then the translation,
+// and last the fan-in, which closes the group's sockets, so the connections'
+// closes still leave through them.
 func (self *frontQuicRun) close() {
 	apiServers := func() []*http3.Server {
 		self.stateLock.Lock()
@@ -737,10 +758,25 @@ func (self *frontQuicRun) close() {
 		return apiServers
 	}()
 	self.listener.Close()
+	// the connections that were ready and not accepted yet are not served: they
+	// only hear of the close with the others. A closed listener's Accept
+	// returns what is left, then its error, and waits for no more.
+	for {
+		conn, err := self.listener.Accept(context.Background())
+		if err != nil {
+			break
+		}
+		self.addConn(conn)
+	}
 	forcedCloseTimeout := self.frontServer.settings.Front.Http.ForcedCloseTimeout
 	var closing sync.WaitGroup
 	closing.Go(func() {
 		closeFrontApiServers(apiServers, forcedCloseTimeout)
+	})
+	// a server closes only a connection it serves already: one it was not
+	// handed yet hears of the close here
+	closing.Go(func() {
+		self.apiConns.close(forcedCloseTimeout)
 	})
 	closing.Go(func() {
 		self.connectConns.close(forcedCloseTimeout)
