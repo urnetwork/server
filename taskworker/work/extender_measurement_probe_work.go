@@ -183,6 +183,9 @@ func probeExtenderMeasurementHosts(ctx context.Context, now time.Time, result *E
 	targets := []lagprobe.Target{}
 	for _, host := range controller.GetLagServingHosts(ctx, now) {
 		for _, ip := range host.Ips {
+			if !extenderMeasurementProbeAddressAllowed(ip) {
+				continue
+			}
 			extenderIds = append(extenderIds, host.ExtenderId)
 			targets = append(targets, lagprobe.Target{
 				Name: host.Name,
@@ -260,7 +263,7 @@ func recheckExtenderMeasurementProbes(
 	extenderIds := []server.Id{}
 	targets := []lagprobe.Target{}
 	for _, probe := range model.GetNetworkExtenderMeasurementProbesAt(ctx, passTime) {
-		if !probe.Outcome.Failed() {
+		if !probe.Outcome.Failed() || !extenderMeasurementProbeAddressAllowed(probe.Ip) {
 			continue
 		}
 		extenderIds = append(extenderIds, probe.ExtenderId)

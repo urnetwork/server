@@ -333,6 +333,10 @@ func TestStContractUsageExpiryBillingQuarantinePreservesProof(t *testing.T) {
 		if snapshot.ByteCount != 100 {
 			t.Fatalf("fixture lacks bounded proof: %s", before)
 		}
+		// The paid contract's billing fails: its grant is gone.
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_balance WHERE network_id=$1`, payerNetwork))
+		})
 		count, err := ForceCloseOpenContractIds(ctx, server.NowUtc().Add(time.Hour), 10, 1, 0, 0)
 		if err == nil || count != 2 {
 			t.Fatalf("billing error was suppressed: %d, %v", count, err)

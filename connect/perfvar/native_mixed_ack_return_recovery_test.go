@@ -146,6 +146,16 @@ func (self *nativeMixedAckBroker) arm() error {
 	return nil
 }
 
+// Identifies a TCP packet on both sides of the client, which may lower its
+// window and then repairs its checksum: every other byte counts.
+func nativePacketHash(packet []byte) [sha256.Size]byte {
+	tcp := int(packet[0]&15) * 4
+	hash := sha256.New()
+	hash.Write(packet[:tcp+14])
+	hash.Write(packet[tcp+18:])
+	return [sha256.Size]byte(hash.Sum(nil))
+}
+
 // Captures at most one genuine complete logical request segment. The original
 // packet continues through the ordinary bridge; no bytes are rewritten.
 func (self *nativeMixedAckBroker) captureRequest(packet []byte, header nativeDuplicateAckTcpHeader) {
@@ -163,7 +173,7 @@ func (self *nativeMixedAckBroker) captureRequest(packet []byte, header nativeDup
 	self.template = clientconnect.MessagePoolCopy(packet)
 	self.stateLock.Lock()
 	self.templateHeader, self.templateSet = header, true
-	self.templateHash = sha256.Sum256(packet)
+	self.templateHash = nativePacketHash(packet)
 	self.observation.TemplateCopies++
 	self.observation.TemplatePacketBytes = len(packet)
 	self.observation.TemplatePayloadBytes = header.payloadByteCount
@@ -271,7 +281,7 @@ func (self *nativeMixedAckBroker) observeProvider(packet []byte) {
 		return
 	}
 	if header.payloadByteCount != 0 {
-		if sha256.Sum256(packet) == self.templateHash {
+		if nativePacketHash(packet) == self.templateHash {
 			self.observation.ProviderTemplatePackets++
 		}
 		return
@@ -280,7 +290,7 @@ func (self *nativeMixedAckBroker) observeProvider(packet []byte) {
 		return
 	}
 	self.observation.ProviderAckPackets++
-	hash := sha256.Sum256(packet)
+	hash := nativePacketHash(packet)
 	for index := 0; index < self.ackHashCount; index++ {
 		if !self.ackHashSeen[index] && hash == self.ackHashes[index] {
 			self.ackHashSeen[index] = true
@@ -334,8 +344,8 @@ func (self *nativeMixedAckBroker) sendAcks(acks [][]byte) {
 			header, valid := nativeDuplicateAckHeader(packet)
 			sameControl[index] = valid && (nativeDuplicateAckScalars{Sequence: header.sequence, Ack: header.ack, Window: header.window}) == preface
 			self.stateLock.Lock()
-			if self.ackHashCount < len(self.ackHashes) {
-				self.ackHashes[self.ackHashCount] = sha256.Sum256(packet)
+			if valid && self.ackHashCount < len(self.ackHashes) {
+				self.ackHashes[self.ackHashCount] = nativePacketHash(packet)
 				self.ackHashCount++
 			}
 			if sameControl[index] && entryElapsed < self.returnResendTimeout {

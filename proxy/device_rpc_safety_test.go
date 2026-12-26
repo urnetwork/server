@@ -16,6 +16,7 @@ package proxy
 // rest of this package. Skipped under -short.
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,5 +111,27 @@ func TestProxyDeviceRpcHostedIncompatibleNoop(t *testing.T) {
 				}
 				return sdk.ProvideNetworkModeAll
 			})
+
+		// developer tools are not available on a hosted device, neither to its
+		// remote nor on the device
+		var networkChangeCount atomic.Int64
+		unregister := connect.AddNetworkChangeListener(func() {
+			networkChangeCount.Add(1)
+		})
+		defer unregister()
+		remote.SimulateNetworkChange()
+		hosted.SimulateNetworkChange()
+		// the remote's calls are delivered in order, in the background: once this
+		// one applies, the one before it was delivered
+		remote.SetOffline(offlineBefore)
+		waitFor(t, 30*time.Second, "the call after SimulateNetworkChange applied on the hosted device", func() bool {
+			return hosted.GetOffline() == offlineBefore
+		})
+		if count := networkChangeCount.Load(); count != 0 {
+			t.Fatalf("SimulateNetworkChange made %d network changes on a hosted device, want none", count)
+		}
+		if err := hosted.UploadLogs(sdk.NewId().String(), nil); err == nil {
+			t.Fatal("a hosted device took a log upload")
+		}
 	})
 }

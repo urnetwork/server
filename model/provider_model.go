@@ -8,8 +8,9 @@ package model
 //
 // All figures are real aggregates over the caller network's provider clients.
 // Data sources:
-//   transfer bytes   transfer_contract ⋈ contract_close (settled bytes); the
-//                    provider list reads their hourly rollup
+//   transfer bytes   transfer_contract ⋈ contract_close (settled bytes, at
+//                    most each contract's size, contract_counted_byte_count.go);
+//                    the provider list reads their hourly rollup
 //                    (provider_transfer_rollup.go) once it covers the window
 //   contracts/clients transfer_contract (by create_time)
 //   payout            transfer_escrow_sweep.provider_payouts (settled client shares)
@@ -41,7 +42,8 @@ const (
 )
 
 // Settled transfer bytes per provider: the destination reports of the
-// requested providers' contracts closed in the window. The closed contracts
+// requested providers' contracts closed in the window, each at most its
+// contract's size (contract_counted_byte_count.go). The closed contracts
 // are selected first, and the reports are read only through contract_close's
 // complete primary key, scoped to those contracts, even when a large provider
 // array makes a whole-history join look inexpensive.
@@ -65,12 +67,12 @@ const (
 // every partition of contract_close sorted and searched every group's array,
 // six partitions on 2026-11-26 and one more each day until the legacy
 // partition returns. A group whose prefix spans midnight runs two.
-const providerStatsTransferBytesSQL = `
+var providerStatsTransferBytesSQL = `
 	WITH eligible AS MATERIALIZED (
-		SELECT contract.contract_id, contract.destination_id
+		SELECT contract.contract_id, contract.destination_id, contract.transfer_byte_count
 		FROM ` + providerStatsProviderArraySql + `
 		CROSS JOIN LATERAL (
-			SELECT contract_id, destination_id
+			SELECT contract_id, destination_id, transfer_byte_count
 			FROM transfer_contract
 			WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2
 			OFFSET 0
@@ -97,7 +99,7 @@ const providerStatsTransferBytesSQL = `
 			OFFSET 0
 		) cc
 	)
-	SELECT eligible.destination_id, COALESCE(SUM(report.used_transfer_byte_count), 0)
+	SELECT eligible.destination_id, COALESCE(SUM(` + contractCountedByteCountSql("report.used_transfer_byte_count", "eligible.transfer_byte_count") + `), 0)
 	FROM report
 	JOIN eligible ON eligible.contract_id = report.contract_id
 	GROUP BY eligible.destination_id
@@ -156,11 +158,11 @@ const providerStatsContractsSQL = `
 // The network overview's settled transfer bytes per close day, summed over its
 // providers. Its providers' contracts are read as the provider list's are
 // (providerStatsProviderArraySql).
-const providerStatsOverviewTransferBytesSQL = `
-	SELECT to_char(contract.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
+var providerStatsOverviewTransferBytesSQL = `
+	SELECT to_char(contract.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(` + contractCountedByteCountSql("cc.used_transfer_byte_count", "contract.transfer_byte_count") + `), 0)
 	FROM ` + providerStatsProviderArraySql + `
 	CROSS JOIN LATERAL (
-		SELECT contract_id, close_time
+		SELECT contract_id, close_time, transfer_byte_count
 		FROM transfer_contract
 		WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2
 		OFFSET 0
@@ -187,8 +189,8 @@ const providerStatsOverviewContractsSQL = `
 // A provider's settled transfer bytes per close day (StatsProvider), $1 the
 // provider client and $2 the window start. Apart so its plans can be tested
 // (TestProviderStatsReadsReadANewDaysUnanalyzedLeafByTheirEndpoints).
-const providerStatsClientTransferBytesSql = `
-			SELECT to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
+var providerStatsClientTransferBytesSql = `
+			SELECT to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(` + contractCountedByteCountSql("cc.used_transfer_byte_count", "tc.transfer_byte_count") + `), 0)
 			FROM transfer_contract tc
 			INNER JOIN contract_close cc ON
 				cc.contract_id = tc.contract_id AND cc.party = 'destination'
@@ -209,8 +211,8 @@ const providerStatsClientContractsSql = `
 // (StatsProvider), read as providerStatsClientTransferBytesSql is. A contract
 // whose origin was unlinked (contract_origin_unlink.go) has no client to
 // list; its bytes stay in the provider's totals.
-const providerStatsClientDetailsSql = `
-			SELECT tc.source_id, to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
+var providerStatsClientDetailsSql = `
+			SELECT tc.source_id, to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(` + contractCountedByteCountSql("cc.used_transfer_byte_count", "tc.transfer_byte_count") + `), 0)
 			FROM transfer_contract tc
 			INNER JOIN contract_close cc ON
 				cc.contract_id = tc.contract_id AND cc.party = 'destination'

@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/server"
 )
 
 // Before, only loopback, private, link-local, multicast and unspecified
@@ -59,7 +61,7 @@ func TestCimdFetchRefusesSpecialPurposeAddresses(t *testing.T) {
 		"::",
 	} {
 		addr := netip.MustParseAddr(address)
-		if publicAddr(addr) {
+		if server.IsPublicAddr(addr) {
 			t.Errorf("%s is fetched from", address)
 		}
 
@@ -86,7 +88,7 @@ func TestCimdFetchAllowsPublicAddresses(t *testing.T) {
 		"203.0.113.1",
 		"2001:db8::1",
 	} {
-		if !publicAddr(netip.MustParseAddr(address)) {
+		if !server.IsPublicAddr(netip.MustParseAddr(address)) {
 			t.Errorf("%s is refused", address)
 		}
 	}
