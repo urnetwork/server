@@ -120,9 +120,9 @@ func requireTeamSettingsWire(t testing.TB, result *GetNetworkTeamSettingsResult,
 	if keys := testTeamSettingsKeys(t, encoded); !slices.Equal(keys, wantTop) {
 		t.Fatalf("the answer's keys are %v, want %v", keys, wantTop)
 	}
-	wantIdp := []string{"connected", "providers", "sso_required"}
+	wantIdp := []string{"access_days", "connected", "providers", "sso_required"}
 	if result.Idp.More {
-		wantIdp = []string{"connected", "more", "providers", "sso_required"}
+		wantIdp = []string{"access_days", "connected", "more", "providers", "sso_required"}
 	}
 	if keys := testTeamSettingsKeys(t, top["idp"]); !slices.Equal(keys, wantIdp) {
 		t.Fatalf("idp's keys are %v, want %v", keys, wantIdp)
@@ -133,10 +133,20 @@ func requireTeamSettingsWire(t testing.TB, result *GetNetworkTeamSettingsResult,
 	if err := json.Unmarshal(top["idp"], &idp); err != nil || idp.Providers == nil {
 		t.Fatalf("idp's providers are not a list: %v", err)
 	}
+	used := 0
 	for _, provider := range idp.Providers {
-		if keys := testTeamSettingsKeys(t, provider); !slices.Equal(keys, []string{"client_auth", "client_id", "idp_id", "issuer"}) {
+		keys := testTeamSettingsKeys(t, provider)
+		// the one that the team's sign-ins go to says so (decision 1442)
+		if i := slices.Index(keys, "used"); 0 <= i {
+			used += 1
+			keys = slices.Delete(keys, i, i+1)
+		}
+		if !slices.Equal(keys, []string{"client_auth", "client_id", "idp_id", "issuer"}) {
 			t.Fatalf("a provider's keys are %v", keys)
 		}
+	}
+	if 1 < used || used == 0 && 0 < len(idp.Providers) && !result.Idp.More {
+		t.Fatalf("%d of the providers are in use", used)
 	}
 	if keys := testTeamSettingsKeys(t, top["scim"]); !slices.Equal(keys, []string{"enabled"}) {
 		t.Fatalf("scim's keys are %v", keys)

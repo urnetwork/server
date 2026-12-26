@@ -16,7 +16,11 @@ package model
 //	         stays until the others confirmed who left before, or until there
 //	         are more admins or fewer signatures. Else nobody could ever change
 //	         the team's admins again. Where it is so already, by an account's
-//	         deletion or a removal, their staying mends nothing and they may go
+//	         deletion, their staying mends nothing and they may go. A removal
+//	         and the identity provider's end of a membership ask the same
+//	         (owner decision 1446), and one they refuse ends the access alone
+//	         (network_member_suspend_model.go). A suspended Owner or Admin
+//	         counts as one who can sign, since the team can bring them back
 //
 // api knows the signatures only of a log it keeps. A team whose log its own
 // devices keep is asked for its last Owner alone.
@@ -24,12 +28,14 @@ package model
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/task"
 )
 
 // The admin event word of a member who left by themselves.
@@ -112,6 +118,15 @@ type NetworkAdminSignatures struct {
 // The signatures a change of the admins takes in networkId, nil where api keeps
 // no log of it or the log has no state yet.
 func GetNetworkAdminSignatures(ctx context.Context, networkId server.Id) (*NetworkAdminSignatures, error) {
+	return networkAdminSignaturesBy(ctx, networkId, CurrentConfigLogSequencer)
+}
+
+// GetNetworkAdminSignatures by taskworker's own reader of the log.
+func GetNetworkAdminSignaturesAtWorker(ctx context.Context, networkId server.Id) (*NetworkAdminSignatures, error) {
+	return networkAdminSignaturesBy(ctx, networkId, CurrentWorkerConfigLogSequencer)
+}
+
+func networkAdminSignaturesBy(ctx context.Context, networkId server.Id, current func() (*ConfigLogSequencer, error)) (*NetworkAdminSignatures, error) {
 	local, _, err := NetworkLogLocal(ctx, networkId)
 	if err != nil {
 		return nil, err
@@ -119,7 +134,11 @@ func GetNetworkAdminSignatures(ctx context.Context, networkId server.Id) (*Netwo
 	if local {
 		return nil, nil
 	}
-	state, err := configTipState(ctx, networkId)
+	sequencer, err := current()
+	if err != nil {
+		return nil, err
+	}
+	state, err := sequencer.CaughtUpState(ctx, networkId)
 	if err != nil || state == nil {
 		return nil, err
 	}
@@ -145,30 +164,33 @@ type NetworkAdminsLeft struct {
 	Role NetworkMemberRole
 	// live Owners, the one who leaves not among them
 	OtherOwners int
-	// live Owners and Admins whose signature the log takes, the one who leaves
-	// not among them
+	// Owners and Admins whose signature the log takes, live or suspended, the
+	// one who leaves not among them
 	OtherSigners int
 	// the log's Owners and Admins the server ended, whose end the others have
-	// yet to sign
-	Unsigned int
+	// yet to sign, in the log's order
+	UnsignedMemberIds []server.Id
 }
 
-// Reads what leaver leaves behind. The rows of the team's live Owners and Admins
-// stay locked FOR UPDATE until tx ends, taken in member_id order as
+// Reads what leaver leaves behind. The rows of the team's Owners and Admins, live
+// and suspended, stay locked FOR UPDATE until tx ends, taken in member_id order as
 // CountNetworkOwnersInTx takes the Owners', so of two who leave at once the
 // second counts without the first.
 func NetworkAdminsLeftInTx(ctx context.Context, tx server.PgTx, leaver *NetworkMember, signatures *NetworkAdminSignatures) *NetworkAdminsLeft {
+	return networkAdminsLeftWithQuery(ctx, tx, leaver, signatures, "FOR UPDATE")
+}
+
+func networkAdminsLeftWithQuery(ctx context.Context, query server.PgCanQuery, leaver *NetworkMember, signatures *NetworkAdminSignatures, lockClause string) *NetworkAdminsLeft {
 	left := &NetworkAdminsLeft{}
-	liveIds := []server.Id{}
-	result, err := tx.Query(
+	signerIds := []server.Id{}
+	result, err := query.Query(
 		ctx,
 		`
-			SELECT member_id, role
+			SELECT member_id, role, pending
 			FROM network_member
-			WHERE network_id = $1 AND role = ANY($2::varchar[]) AND NOT pending
+			WHERE network_id = $1 AND role = ANY($2::varchar[]) AND (NOT pending OR `+networkMemberSuspendedSql()+`)
 			ORDER BY member_id
-			FOR UPDATE
-		`,
+		`+lockClause,
 		leaver.NetworkId,
 		[]string{string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin)},
 	)
@@ -176,12 +198,13 @@ func NetworkAdminsLeftInTx(ctx context.Context, tx server.PgTx, leaver *NetworkM
 		for result.Next() {
 			var memberId server.Id
 			var role NetworkMemberRole
-			server.Raise(result.Scan(&memberId, &role))
-			liveIds = append(liveIds, memberId)
+			var suspended bool
+			server.Raise(result.Scan(&memberId, &role, &suspended))
+			signerIds = append(signerIds, memberId)
 			switch {
 			case memberId == leaver.MemberId:
 				left.Role = role
-			case role == NetworkMemberRoleOwner:
+			case role == NetworkMemberRoleOwner && !suspended:
 				left.OtherOwners += 1
 			}
 		}
@@ -190,10 +213,10 @@ func NetworkAdminsLeftInTx(ctx context.Context, tx server.PgTx, leaver *NetworkM
 		for _, memberId := range signatures.MemberIds {
 			switch {
 			case memberId == leaver.MemberId:
-			case slices.Contains(liveIds, memberId):
+			case slices.Contains(signerIds, memberId):
 				left.OtherSigners += 1
 			default:
-				left.Unsigned += 1
+				left.UnsignedMemberIds = append(left.UnsignedMemberIds, memberId)
 			}
 		}
 	}
@@ -205,4 +228,134 @@ func NetworkAdminsLeftInTx(ctx context.Context, tx server.PgTx, leaver *NetworkM
 func (self *NetworkAdminSignatures) LastTakenBy(leaver *NetworkMember, left *NetworkAdminsLeft) bool {
 	return self != nil && slices.Contains(self.MemberIds, leaver.MemberId) &&
 		left.OtherSigners < self.Needed && self.Needed <= left.OtherSigners+1
+}
+
+// Why the end of a membership waits, as the leaving, the removal and the
+// identity provider's end say it.
+const (
+	NetworkMemberEndLastOwner = "last_owner"
+	// an end that the others have yet to sign comes first
+	NetworkMemberEndAdminsUnsigned = "admins_unsigned"
+	NetworkMemberEndTooFewAdmins   = "too_few_admins"
+)
+
+// Why the end of member's membership has to wait, a NetworkMemberEnd* or "" where
+// it doesn't.
+func (self *NetworkAdminsLeft) Waits(member *NetworkMember, signatures *NetworkAdminSignatures) string {
+	switch {
+	case self.Role == "":
+		// neither live nor suspended, so the end of their membership takes
+		// nothing from the team
+		return ""
+	case self.Role == NetworkMemberRoleOwner && self.OtherOwners == 0:
+		return NetworkMemberEndLastOwner
+	case !signatures.LastTakenBy(member, self):
+		return ""
+	case 0 < len(self.UnsignedMemberIds):
+		return NetworkMemberEndAdminsUnsigned
+	default:
+		return NetworkMemberEndTooFewAdmins
+	}
+}
+
+// How a team stands whose log still counts an Owner or Admin who is gone.
+type NetworkAdminsStanding string
+
+const (
+	NetworkAdminsStandingFine NetworkAdminsStanding = ""
+	// one more who goes before the ends are signed leaves too few to sign
+	NetworkAdminsStandingOneLeft NetworkAdminsStanding = "one_left"
+	// too few are left to sign any change of the admins, the ends among them
+	NetworkAdminsStandingShort NetworkAdminsStanding = "short"
+)
+
+// The team's standing as its members and its log are now. Fine where every end
+// is signed, and where api keeps no log of the team.
+func GetNetworkAdminsStanding(ctx context.Context, networkId server.Id, signatures *NetworkAdminSignatures) (standing NetworkAdminsStanding) {
+	server.Db(ctx, func(conn server.PgConn) {
+		standing = networkAdminsStandingWithQuery(ctx, conn, networkId, signatures)
+	})
+	return
+}
+
+func networkAdminsStandingWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, signatures *NetworkAdminSignatures) NetworkAdminsStanding {
+	if signatures == nil || !server.SidecarMg6Linked() {
+		return NetworkAdminsStandingFine
+	}
+	return signatures.standing(networkAdminsLeftWithQuery(ctx, query, &NetworkMember{NetworkId: networkId}, signatures, ""))
+}
+
+// Tells the team's Owners and Admins, once an Owner or Admin is gone whose end
+// is not signed, that one more who goes leaves too few to sign, or that too few
+// are left already. A task, so an account's deletion, a removal, a leaving and
+// the identity provider's end say it alike and none of them reads the log.
+func scheduleNoticeNetworkAdminsStandingInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	owner := session.NewLocalClientSession(ctx, "", nil)
+	defer owner.Cancel()
+	task.ScheduleTaskInTx(
+		tx,
+		NoticeNetworkAdminsStanding,
+		&NoticeNetworkAdminsStandingArgs{NetworkId: networkId},
+		owner,
+		task.RunOnce("notice_network_admins_standing", networkId),
+		task.MaxTime(5*time.Minute),
+	)
+}
+
+type NoticeNetworkAdminsStandingArgs struct {
+	NetworkId server.Id `json:"network_id"`
+}
+
+type NoticeNetworkAdminsStandingResult struct {
+	Standing NetworkAdminsStanding `json:"standing,omitempty"`
+}
+
+func NoticeNetworkAdminsStanding(args *NoticeNetworkAdminsStandingArgs, clientSession *session.ClientSession) (*NoticeNetworkAdminsStandingResult, error) {
+	ctx := clientSession.Ctx
+	signatures, err := GetNetworkAdminSignaturesAtWorker(ctx, args.NetworkId)
+	if err != nil {
+		return nil, task.WithRetryDelay(err, time.Minute)
+	}
+	return noticeNetworkAdminsStanding(ctx, args.NetworkId, signatures, server.NowUtc()), nil
+}
+
+func noticeNetworkAdminsStanding(ctx context.Context, networkId server.Id, signatures *NetworkAdminSignatures, now time.Time) *NoticeNetworkAdminsStandingResult {
+	standing := GetNetworkAdminsStanding(ctx, networkId, signatures)
+	action := ""
+	switch standing {
+	case NetworkAdminsStandingOneLeft:
+		action = SecurityNetworkAuthorityAdminEndOwed
+	case NetworkAdminsStandingShort:
+		action = SecurityNetworkAuthorityAdminsShort
+	}
+	if action != "" {
+		server.Tx(ctx, func(tx server.PgTx) {
+			oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{ChangeTime: now, Action: action})
+		})
+	}
+	return &NoticeNetworkAdminsStandingResult{Standing: standing}
+}
+
+func NoticeNetworkAdminsStandingPost(
+	args *NoticeNetworkAdminsStandingArgs,
+	result *NoticeNetworkAdminsStandingResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	return nil
+}
+
+func (self *NetworkAdminSignatures) standing(left *NetworkAdminsLeft) NetworkAdminsStanding {
+	switch {
+	case len(left.UnsignedMemberIds) == 0:
+		return NetworkAdminsStandingFine
+	case left.OtherSigners < self.Needed:
+		return NetworkAdminsStandingShort
+	case left.OtherSigners == self.Needed && 1 < self.Needed:
+		// where one signature is enough the one who is left is the last Owner,
+		// who neither leaves nor is removed
+		return NetworkAdminsStandingOneLeft
+	default:
+		return NetworkAdminsStandingFine
+	}
 }

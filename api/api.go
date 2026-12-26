@@ -532,6 +532,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §7.10's member removal: the server's denial at once (TEAM-M6-11)
 		router.NewRoute("POST", "/network/member-remove", handlers.RemoveNetworkMember),
 		router.NewRoute("POST", "/network/member-leave", handlers.LeaveNetworkTeam),
+		router.NewRoute("POST", "/network/member-suspend", handlers.SuspendNetworkMember),
+		router.NewRoute("POST", "/network/member-restore", handlers.RestoreNetworkMember),
 		// §7.6's SCIM queue for admin devices (TEAM-M6-07)
 		router.NewRoute("GET", "/network/scim-changes", handlers.GetNetworkScimChanges),
 		// §7.6's SCIM bearer, issued and removed by the team's Owner (QD-828)
@@ -546,6 +548,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/account/removal-teams", handlers.GetAccountRemovalTeams),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// owner decision 1145: whether the team pays for its members at other networks' sites
 		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),
@@ -557,12 +560,18 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/team-seats-quote", handlers.TeamSeatsQuote),
 		router.NewRoute("POST", "/network/team-seats", handlers.TeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
+		router.NewRoute("POST", "/network/idp-secret", handlers.SetNetworkIdpSecret),
+		router.NewRoute("POST", "/network/idp-remove", handlers.RemoveNetworkIdp),
+		router.NewRoute("POST", "/network/sso-required", handlers.SetNetworkSsoRequired),
+		router.NewRoute("POST", "/network/member-readmit", handlers.ReadmitNetworkMembers),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
 		router.NewRoute("POST", "/network/domain-add", handlers.AddNetworkDomain),
 		router.NewRoute("POST", "/network/domain-verify", handlers.VerifyNetworkDomain),
 		router.NewRoute("POST", "/network/domain-remove", handlers.RemoveNetworkDomain),
 		router.NewRoute("POST", "/auth/sso-discover", handlers.NetworkSsoDiscover),
+		router.NewRoute("POST", "/auth/sso-sign-in", handlers.NetworkSsoSignIn),
+		router.NewRoute("POST", "/auth/team-repair", handlers.RepairNetworkTeam),
 		// §12.8's record API for the console and network credentials (DNS-M5-12)
 		router.NewRoute("GET", "/network/dns", handlers.GetNetworkDns),
 		router.NewRoute("POST", "/network/dns/records", handlers.WriteNetworkDnsRecords),
@@ -663,6 +672,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §17.16's cross-network share tables, sealed (BRIDGE-M6-02)
 		router.NewRoute("GET", "/network/bridge/share/([^/]+)", handlers.GetNetworkBridgeShare),
 		router.NewRoute("PUT", "/network/bridge/share/([^/]+)", handlers.PutNetworkBridgeShare),
+		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.EndNetworkBridgeShare),
+		router.NewRoute("GET", "/network/bridge/shares", handlers.GetNetworkBridgeShares),
 		// §7.9's authorization log (TEAM-M2-13)
 		router.NewRoute("POST", "/network/config/delta", handlers.NetworkConfigDelta),
 		router.NewRoute("POST", "/network/config/projection", handlers.NetworkConfigProjectionPublish),

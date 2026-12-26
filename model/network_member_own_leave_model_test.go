@@ -44,10 +44,15 @@ func TestNetworkAdminSignaturesAreTheLogs(t *testing.T) {
 		}
 		server.Tx(team.ctx, func(tx server.PgTx) {
 			left := NetworkAdminsLeftInTx(team.ctx, tx, team.owner, read())
-			if left.Role != NetworkMemberRoleOwner || left.OtherOwners != 0 || left.OtherSigners != 0 || left.Unsigned != 1 {
+			if left.Role != NetworkMemberRoleOwner || left.OtherOwners != 0 || left.OtherSigners != 0 || len(left.UnsignedMemberIds) != 1 {
 				t.Errorf("the Owner would leave %+v behind", left)
 			}
 		})
+
+		// one signature is enough and the last Owner stays, so nothing is told
+		if standing := GetNetworkAdminsStanding(team.ctx, team.networkId, read()); standing != NetworkAdminsStandingFine {
+			t.Errorf("a team whose one Owner signs alone stands %q", standing)
+		}
 
 		if signatures, err := GetNetworkAdminSignatures(team.ctx, server.NewId()); err != nil || signatures != nil {
 			t.Fatalf("a team with no log yet asks %+v (%v)", signatures, err)

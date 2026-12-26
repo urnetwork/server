@@ -3,9 +3,9 @@
 package controller
 
 // BRIDGE-M6-08's rows on T3 (§22.4; FS-38's share rows, CC-05, §22.7's FriendsAndFamily clause): sidecartest's
-// BridgeShareNet, the same schedules sidecartest runs on T2, on server's platform (bridgeM6Platform): both networks'
+// BridgeShareNet, the same schedules sidecartest runs on T2, on server's platform (bridgetest.SharePlatform): both networks'
 // clients rows of server's, each sidecar's own client bound to its sidecar, every control frame they send answered by
-// server's controller (bridgeM4Platform, connect_bridge_m4_test.go), and server's own contract gate over both networks'
+// server's controller (bridgetest.Platform), and server's own contract gate over both networks'
 // verified states, with network_acl_head raised for each and sidecar.yml's switch on. So a reader's window gets its
 // contracts from server's CreateContract: the gate's share half (acl_share.go) and model.AclShareBetween settle it
 // FriendsAndFamily, C13's seals are the subject and network server's rows hold, the host's companion carries the
@@ -24,136 +24,26 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"net/netip"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/bridgetest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
-// server's platform for a share's two networks: bridgeM4Platform's rows and controller, server's contract gate over
-// the states a share world hands in, and each contract's payer from transfer_contract. Safe for concurrent use.
-type bridgeM6Platform struct {
-	*bridgeM4Platform
-	states *bridgeM6States
-}
-
-var _ sidecartest.BridgeNetSharePlatform = (*bridgeM6Platform)(nil)
-
-func newBridgeM6Platform(t testing.TB, ctx context.Context) *bridgeM6Platform {
-	return &bridgeM6Platform{
-		bridgeM4Platform: newBridgeM4Platform(t, ctx),
-		states:           &bridgeM6States{snapshots: map[sidecar.Id]*sidecar.AclGateSnapshot{}},
-	}
-}
-
-// The states a share world handed in, as the process's gate cache would hold them loaded: a
-// sidecar.AclContractStateSource. Safe for concurrent use.
-type bridgeM6States struct {
-	stateLock sync.Mutex
-	snapshots map[sidecar.Id]*sidecar.AclGateSnapshot
-}
-
-var _ sidecar.AclContractStateSource = (*bridgeM6States)(nil)
-
-func (self *bridgeM6States) State(networkId sidecar.Id) (*sidecar.AclGateSnapshot, sidecar.AclGateStatus) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	snapshot := self.snapshots[networkId]
-	if snapshot == nil {
-		return nil, sidecar.AclGateUnknown
-	}
-	return snapshot, sidecar.AclGateLoaded
-}
-
-// Every state is handed in whole, so a load asked for changes nothing.
-func (self *bridgeM6States) Changed(networkId sidecar.Id) {
-}
-
-// Each network's head row raised to its state's position, as api's sequencer raises it, the states kept, and a gate
-// over them installed in place of any before, its heads read once before this returns, with sidecar.yml's switch on
-// until the test ends.
-func (self *bridgeM6Platform) SetShareStates(ctx context.Context, states map[sidecar.Id]*sidecar.AclGateSnapshot) (returnErr error) {
-	for networkId, snapshot := range states {
-		if snapshot == nil || snapshot.Acl == nil {
-			return fmt.Errorf("network %s's state holds no acl part", networkId)
-		}
-		self.network(server.Id(networkId))
-		chain := sha256.Sum256(networkId.Bytes())
-		if _, err := model.AdvanceNetworkAclHead(self.ctx, server.Id(networkId), max(1, snapshot.Pin.GetVersion()), chain[:], true); err != nil {
-			return fmt.Errorf("network %s's head row: %w", networkId, err)
-		}
-		func() {
-			self.states.stateLock.Lock()
-			defer self.states.stateLock.Unlock()
-			self.states.snapshots[networkId] = snapshot
-		}()
-	}
-	loads := make(chan error, 1)
-	settings := sidecar.DefaultAclContractGateSettings()
-	settings.HeadsInterval = 0
-	settings.OnHeads = func(networkCount int, err error) {
-		select {
-		case loads <- err:
-		default:
-		}
-	}
-	gate := NewAclContractGate(self.ctx, self.states, settings)
-	select {
-	case err := <-loads:
-		if err != nil {
-			gate.Close()
-			return fmt.Errorf("the gate's heads: %w", err)
-		}
-	case <-time.After(30 * time.Second):
-		gate.Close()
-		return errors.New("the gate read no heads")
-	case <-self.ctx.Done():
-		gate.Close()
-		return self.ctx.Err()
-	}
-	restoreGate := SetAclContractGate(gate)
-	restoreConfig := server.Testing_PushSidecarConfig("sidecar:\n  acl_contract_gate: {enabled: true}\n")
-	self.t.Cleanup(func() {
-		restoreConfig()
-		restoreGate()
-		gate.Close()
-	})
-	return nil
-}
-
-// transfer_contract's payer_network_id for the contract, false for a contract server holds no row of.
-func (self *bridgeM6Platform) ContractPayer(ctx context.Context, contractId connect.Id) (payer sidecar.Id, found bool, returnErr error) {
-	if r := server.HandleError(func() {
-		server.Db(self.ctx, func(conn server.PgConn) {
-			result, err := conn.Query(self.ctx, `SELECT payer_network_id FROM transfer_contract WHERE contract_id = $1`, server.Id(contractId))
-			server.WithPgResult(result, err, func() {
-				if result.Next() {
-					var payerNetworkId *server.Id
-					server.Raise(result.Scan(&payerNetworkId))
-					if payerNetworkId != nil {
-						payer, found = sidecar.Id(*payerNetworkId), true
-					}
-				}
-			})
-		})
-	}); r != nil {
-		return sidecar.Id{}, false, fmt.Errorf("transfer_contract: %v", r)
-	}
-	return payer, found, nil
+// server's platform for a share's two networks (package bridgetest), on this package's controller.
+func newBridgeM6Platform(t testing.TB, ctx context.Context) *bridgetest.SharePlatform {
+	return bridgetest.NewSharePlatform(t, ctx, bridgeTestController())
 }
 
 // Runs builder's schedule on a Net of its own, its clock starting at the wall clock, whose BridgeNet takes server's

@@ -53,6 +53,7 @@ const (
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 	sidecarTeamChargesMigrationId             = "sidecar_team_charges"
 	servicesInquiryMigrationId                = "services_inquiry"
+	sidecarMemberSuspensionMigrationId        = "sidecar_member_suspension"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -88,6 +89,7 @@ var (
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 	sidecarTeamChargesLinked             = sidecarGroupLinked(sidecarTeamChargesMigrationId)
 	servicesInquiryLinked                = sidecarGroupLinked(servicesInquiryMigrationId)
+	sidecarMemberSuspensionLinked        = sidecarGroupLinked(sidecarMemberSuspensionMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -150,6 +152,17 @@ func SidecarMailObservationMigrationVersion() int {
 // write the two columns while it is false.
 func SidecarTeamChargesLinked() bool {
 	return SidecarMg6Linked() && sidecarTeamChargesLinked()
+}
+
+// Whether a membership can be suspended and brought back, and a removal can wait (owner decision 1446). Nothing may read
+// or write the two columns while it is false.
+func SidecarMemberSuspensionLinked() bool {
+	return SidecarMg6Linked() && sidecarMemberSuspensionLinked()
+}
+
+// The marker follows both columns and their index, or is zero in an unlinked binary.
+func SidecarMemberSuspensionMigrationVersion() int {
+	return CodeMigrationVersion(sidecarMemberSuspensionMigrationId)
 }
 
 // The marker follows both columns, or is zero in an unlinked binary.

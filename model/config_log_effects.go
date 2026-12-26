@@ -598,7 +598,7 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 // roles give them, and one a sign-in through the IdP made pending is pending no
 // longer once the log gave them their role, since an admin's device let them in
 // (§7.6), unless they wait for a paid seat, which alone ends that wait (§20.9,
-// team_seat_model.go); a member the server holds no row for, such as a personal network's
+// team_seat_model.go), or are suspended (network_member_suspend_model.go); a member the server holds no row for, such as a personal network's
 // owner, has nothing to mirror. A member who may approve no application any more
 // loses those they approved while they might, as the end of the membership does:
 // an API key is held to the role and rights at each request, an application's
@@ -634,7 +634,7 @@ func mirrorConfigMemberAccessesInTx(ctx context.Context, tx server.PgTx, network
 					role = $3,
 					rights = $4,
 					invited_role = CASE WHEN $5 THEN NULL ELSE invited_role END,
-					pending = CASE WHEN $5 THEN seat_wait_time IS NOT NULL ELSE pending END,
+					pending = CASE WHEN $5 THEN seat_wait_time IS NOT NULL OR `+networkMemberSuspendedSql()+` ELSE pending END,
 					seat_wait_pending = seat_wait_pending AND NOT $5
 				WHERE
 					network_id = $1 AND
@@ -642,7 +642,7 @@ func mirrorConfigMemberAccessesInTx(ctx context.Context, tx server.PgTx, network
 					(
 						role <> $3 OR
 						rights <> $4 OR
-						$5 AND (invited_role IS NOT NULL OR seat_wait_pending OR pending AND seat_wait_time IS NULL)
+						$5 AND (invited_role IS NOT NULL OR seat_wait_pending OR pending AND seat_wait_time IS NULL AND NOT `+networkMemberSuspendedSql()+`)
 					)
 				RETURNING user_id
 			`,

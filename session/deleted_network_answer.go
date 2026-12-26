@@ -144,6 +144,15 @@ func answerDeletedNetwork(ctx context.Context, req *http.Request, refusal error)
 	return answerDeletedNetworkFor(ctx, defaultByJwtKeyring, req, refusal, DefaultDeletedNetworkAnswerSettings())
 }
 
+// The network_deleted refusal of a request that a gate in front of its authentication refuses, or nil: such a gate has read
+// the bearer's claims alone, and a deleted network's rows, which it asks for next, are gone. The request stays refused.
+func DeletedNetworkRefusal(req *http.Request) error {
+	if refusal := answerDeletedNetwork(req.Context(), req, ErrByJwtInactive); IsNetworkDeletedRefusal(refusal) {
+		return refusal
+	}
+	return nil
+}
+
 // answerDeletedNetwork, verifying with keyring.
 func answerDeletedNetworkFor(ctx context.Context, keyring *byJwtKeyring, req *http.Request, refusal error, settings *DeletedNetworkAnswerSettings) error {
 	if !deletedNetworkRefusal(refusal) {

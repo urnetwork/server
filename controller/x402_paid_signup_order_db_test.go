@@ -240,7 +240,7 @@ func x402OrderTestAgentRoutes(ctx context.Context) *router.Router {
 }
 
 func x402OrderTestAgentBuy(routes *router.Router, payment string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPost, "/x402/agent/compute_credit_5", nil)
+	r := httptest.NewRequest(http.MethodPost, "/x402/agent/data_1tib", nil)
 	r.RemoteAddr = "192.0.2.74:4500"
 	r.Header.Set(X402V1PaymentHeader, payment)
 	w := httptest.NewRecorder()
@@ -263,7 +263,7 @@ func TestX402PurchaseWithoutAnAccountTakesNoMoneyWhenItsNetworkCreateFails(t *te
 		facilitator.settled(transaction)
 		x402OrderTestFailNetworkCreates(tb)
 
-		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "3000000")
 		w := x402OrderTestAgentBuy(x402OrderTestAgentRoutes(ctx), payment)
 		if w.Code/100 != 5 {
 			t.Fatalf("the purchase whose network create failed was answered %d %q", w.Code, w.Body.String())
@@ -294,7 +294,7 @@ func TestX402PurchaseWithoutAnAccountPendingSettlementIsHeldForItsNetwork(t *tes
 		transaction := "0x" + strings.Repeat("45", 32)
 		facilitator.pending(transaction)
 
-		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "3000000")
 		w := x402OrderTestAgentBuy(x402OrderTestAgentRoutes(ctx), payment)
 		if w.Code != http.StatusOK {
 			t.Fatalf("the pending purchase was answered %d %q", w.Code, w.Body.String())
@@ -333,7 +333,7 @@ func TestX402PurchaseWithoutAnAccountUnsettledPaymentAnswersNoNetwork(t *testing
 		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 5}))
 		facilitator.settleAnswer.Store(`{"success":false,"errorReason":"insufficient_funds","network":"base"}`)
 
-		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "3000000")
 		w := x402OrderTestAgentBuy(x402OrderTestAgentRoutes(ctx), payment)
 		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
 		connect.AssertEqual(t, facilitator.settleCalls.Load(), int64(1))

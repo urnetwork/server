@@ -182,6 +182,48 @@ func (self *AccountRemoval) LastOwnerTeam(ctx context.Context) *LastOwnerTeam {
 	return GetLastOwnerTeam(ctx, self.credential.UserId, self.networkId)
 }
 
+// A live Owner's or Admin's place of the account in a Team.
+type AccountRemovalMembership struct {
+	Member      *NetworkMember
+	NetworkName string
+}
+
+// The Teams whose changes of the admins the person signs, in network_id order:
+// all of them for a personal sign-in, and for a Team's that Team alone.
+func (self *AccountRemoval) SigningMemberships(ctx context.Context) (memberships []*AccountRemovalMembership) {
+	if self.team || !server.SidecarMg6Linked() {
+		return nil
+	}
+	var networkId *server.Id
+	if self.credential.MemberId != nil {
+		networkId = &self.credential.NetworkId
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		memberships = memberships[:0]
+		result, err := conn.Query(ctx, `
+			SELECT `+networkMemberColumns+`
+			FROM network_member
+			WHERE user_id = $1 AND role = ANY($2::varchar[]) AND NOT pending AND ($3::uuid IS NULL OR network_id = $3)
+				AND EXISTS (SELECT 1 FROM network_team WHERE network_team.network_id = network_member.network_id)
+			ORDER BY network_id
+		`, self.credential.UserId, []string{string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin)}, networkId)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				memberships = append(memberships, &AccountRemovalMembership{Member: scanNetworkMember(result)})
+			}
+		})
+		for _, membership := range memberships {
+			result, err := conn.Query(ctx, `SELECT network_name FROM network WHERE network_id = $1`, membership.Member.NetworkId)
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					server.Raise(result.Scan(&membership.NetworkName))
+				}
+			})
+		}
+	})
+	return
+}
+
 // A read from a store can outlast an Owner's authority or the network's
 // conversion. Recheck before a cancellation or balance closure. Never
 // hold a database transaction across an external request.
@@ -253,6 +295,7 @@ func removeAccountUserInTx(ctx context.Context, tx server.PgTx, networkId server
 		NetworkId: networkId,
 		UserIds:   []server.Id{userId},
 		UserOnly:  networkId == (server.Id{}),
+		MemberIds: deletedUserMemberIdsInTx(ctx, tx, userId),
 	}
 	if !deleted.UserOnly {
 		copyHeldNetworkRowsBeforeRemovalInTx(ctx, tx, networkId, deleted.UserIds, server.NowUtc())

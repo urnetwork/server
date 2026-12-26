@@ -108,6 +108,9 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 		removals := &networkMemberRemovals{
 			now:         server.NowUtc,
 			requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
+			adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+				return nil, nil
+			},
 		}
 
 		// the holder keeps the first owner's user row, which its deletion

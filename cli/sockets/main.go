@@ -8,7 +8,8 @@
 // bearer, and the first metadata cluster's reader for rev/ (file-clusters-sockets.yml). The ticket key file
 // (socket-ticket-keys.yml) and the svc- key set's public jwks (oauth-jwks-svc.json) are read by the host itself,
 // from the same vault. The flag's default is the $UR_API_URL sockets.yml's env_vars give a deployed block
-// (sidecarhost.ServiceUrlFlag). It sets the process's Env, operator's global one (QD-1027), before the block serves.
+// (sidecarhost.ServiceUrlFlag). The pages the engine answers are connect.yml's browser_origins
+// (socketshost.BrowserOriginsFromConfig). It sets the process's Env, operator's global one (QD-1027), before the block serves.
 package main
 
 import (
@@ -101,6 +102,7 @@ func main() {
 	quotaCtx, quotaCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer quotaCancel()
 	settings := socketshost.DefaultHostSettings()
+	settings.Sockets.BrowserOrigins = socketshost.BrowserOriginsFromConfig()
 	deps, drainQuota := blockDeps(quotaCtx, apiUrl.Url(), settings)
 	defer drainQuota()
 	options := &socketshost.RunOptions{

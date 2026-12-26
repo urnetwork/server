@@ -45,12 +45,17 @@ func newStoredSsoTest(t testing.TB, ctx context.Context) *storedSsoTest {
 // the token of a person at a provider, with a name and a picture
 func (self *storedSsoTest) mint(authType AuthType, person string) string {
 	self.t.Helper()
+	return self.mintNamed(authType, person, "Synthetic Person")
+}
+
+func (self *storedSsoTest) mintNamed(authType AuthType, person string, name string) string {
+	self.t.Helper()
 	claims := gojwt.MapClaims{
 		"aud":            "synthetic-client",
 		"sub":            "subject-" + person + "-" + self.suffix,
 		"email":          person + "-" + self.suffix + "@example.com",
 		"email_verified": true,
-		"name":           "Synthetic Person",
+		"name":           name,
 		"given_name":     "Synthetic",
 		"picture":        "https://example.com/synthetic.png",
 		"iat":            time.Now().Add(-time.Minute).Unix(),
@@ -262,7 +267,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 				accounts[0].userId, AuthTypeMicrosoft, accounts[0].person+"-"+self.suffix+"@example.com", second,
 			))
 			// a name that an app sent back from the token
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user SET user_name = 'Synthetic Person' WHERE user_id = $1`, accounts[1].userId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user SET user_name = 'Synthetic Person' WHERE user_id = $1 OR user_id = $2`, accounts[1].userId, accounts[3].userId))
 			// a token nobody can read
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user_auth_sso SET auth_jwt = 'not a token' WHERE user_id = $1`, accounts[2].userId))
 		})
@@ -298,7 +303,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 				result, err := conn.Query(ctx, `
 					SELECT 'sso ' || user_id || ' ' || auth_type || ' ' || auth_jwt FROM network_user_auth_sso
 					UNION ALL
-					SELECT 'user ' || user_id || ' ' || auth_type || ' ' || auth_jwt FROM network_user WHERE auth_jwt IS NOT NULL
+					SELECT 'user ' || user_id || ' ' || auth_type || ' ' || user_name || ' ' || COALESCE(auth_jwt, '') FROM network_user
 					ORDER BY 1
 				`)
 				server.WithPgResult(result, err, func() {
@@ -311,12 +316,17 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 			})
 			return strings.Join(state, "\n")
 		}
-		requireCounts := func(label string, result *StoredSsoTokenScrubResult, want StoredSsoTokenCount) {
+		requireCounts := func(label string, result *StoredSsoTokenScrubResult, want StoredSsoTokenCount, wantNames StoredSsoUserNameCount) {
 			t.Helper()
 			if !hold {
 				// without the holds' table the held rows are like the others
 				want.Rewrite += want.Held
 				want.Held = 0
+				wantNames.Empty += wantNames.Held
+				wantNames.Held = 0
+			}
+			if result.UserNames != wantNames {
+				t.Fatalf("%s: names %+v, want %+v", label, result.UserNames, wantNames)
 			}
 			if total := result.Total(); total != want {
 				t.Fatalf("%s: %+v, want %+v", label, total, want)
@@ -330,10 +340,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireCounts("the count", census, StoredSsoTokenCount{Rewrite: 9, Held: 2, Unreadable: 1})
-		if census.UserNameCount != 1 {
-			t.Fatalf("the count finds %d names of a token in user_name, want 1", census.UserNameCount)
-		}
+		requireCounts("the count", census, StoredSsoTokenCount{Rewrite: 9, Held: 2, Unreadable: 1}, StoredSsoUserNameCount{Empty: 1, Held: 1})
 		if all() != before {
 			t.Fatal("the count changed a row")
 		}
@@ -345,7 +352,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 		// stopped after the first range that rewrote something
 		stopCtx, stop := context.WithCancel(ctx)
 		defer stop()
-		stopped, err := ScrubStoredSsoTokens(stopCtx, true, testStoredSsoScrubSettings(2), func(_ string, result *StoredSsoTokenScrubResult) {
+		stopped, err := ScrubStoredSsoTokens(stopCtx, true, testStoredSsoScrubSettings(2), func(result *StoredSsoTokenScrubResult) {
 			if 0 < result.Total().Rewrite {
 				stop()
 			}
@@ -363,7 +370,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireCounts("the second run", result, StoredSsoTokenCount{Rewrite: 9 - done, Stored: done, Held: 2, Unreadable: 1})
+		requireCounts("the second run", result, StoredSsoTokenCount{Rewrite: 9 - done, Stored: done, Held: 2, Unreadable: 1}, StoredSsoUserNameCount{Empty: 1 - stopped.UserNames.Empty, Held: 1})
 		for _, a := range accounts {
 			ssoAuthJwts, userAuthJwt := self.stored(a.userId)
 			switch {
@@ -390,7 +397,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireCounts("the third run", again, StoredSsoTokenCount{Stored: 9, Held: 2, Unreadable: 1})
+		requireCounts("the third run", again, StoredSsoTokenCount{Stored: 9, Held: 2, Unreadable: 1}, StoredSsoUserNameCount{Held: 1})
 		if all() != scrubbed {
 			t.Fatal("a run with nothing to do changed a row")
 		}
@@ -414,7 +421,7 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_legal_hold SET expire_time = $2 WHERE network_id = $1`, held.networkId, server.NowUtc().Add(-time.Second)))
 			})
-			if after, err := ScrubStoredSsoTokens(ctx, true, testStoredSsoScrubSettings(500), nil); err != nil || after.Total().Rewrite != 2 || after.Total().Held != 0 {
+			if after, err := ScrubStoredSsoTokens(ctx, true, testStoredSsoScrubSettings(500), nil); err != nil || after.Total().Rewrite != 2 || after.Total().Held != 0 || after.UserNames != (StoredSsoUserNameCount{Empty: 1}) {
 				t.Fatalf("after the hold's end: %+v, %v", after, err)
 			}
 		}
@@ -431,6 +438,9 @@ func TestScrubStoredSsoTokensLeavesAHeldTeamsMembersDb(t *testing.T) {
 		self := newStoredSsoTest(t, ctx)
 		_, memberId := self.create(AuthTypeGoogle, "member", "")
 		self.storeWhole(memberId, AuthTypeGoogle, "member")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user SET user_name = 'Synthetic Person' WHERE user_id = $1`, memberId))
+		})
 		teamId, ownerId := self.create(AuthTypeGoogle, "team", "")
 		self.storeWhole(ownerId, AuthTypeGoogle, "team")
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -444,6 +454,221 @@ func TestScrubStoredSsoTokensLeavesAHeldTeamsMembersDb(t *testing.T) {
 		}
 		if total := result.Total(); total != (StoredSsoTokenCount{Held: 4}) {
 			t.Fatalf("a held Team's rows: %+v, want 4 held", total)
+		}
+		if result.UserNames != (StoredSsoUserNameCount{Held: 1}) {
+			t.Fatalf("a held Team's names: %+v, want 1 held", result.UserNames)
+		}
+	})
+}
+
+// user_name goes with the tokens where it is the name in one of them, whichever
+// table holds that token, and stays where it is not, or where no token tells. A
+// user whose write fails keeps the name and every token, so the next run still
+// knows the name.
+func TestScrubStoredSsoTokensEmptiesTheNamesFromTokensDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		self := newStoredSsoTest(t, ctx)
+
+		const tokenName = "Synthetic Person"
+		storedForm := func(authJwt string) string {
+			stored, err := session.StoredSsoJwt(authJwt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		}
+		type user struct {
+			label    string
+			userName string
+			// what is left of the name
+			want string
+			// the user's own row
+			authType AuthType
+			authJwt  string
+			// the sign-ins' table
+			signIns map[AuthType]string
+			userId  server.Id
+		}
+		users := []*user{}
+		add := func(label string, userName string, want string, authType AuthType, authJwt string, signIns map[AuthType]string) *user {
+			u := &user{label: label, userName: userName, want: want, authType: authType, authJwt: authJwt, signIns: signIns, userId: server.NewId()}
+			users = append(users, u)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`INSERT INTO network_user (user_id, user_name, auth_type, user_auth, auth_jwt) VALUES ($1, $2, $3, $4, NULLIF($5, ''))`,
+					u.userId, userName, authType, u.userId.String()+"@example.com", authJwt,
+				))
+				for signInType, signInAuthJwt := range signIns {
+					server.RaisePgResult(tx.Exec(
+						ctx,
+						`INSERT INTO network_user_auth_sso (user_id, auth_type, user_auth, auth_jwt) VALUES ($1, $2, $3, $4)`,
+						u.userId, signInType, u.userId.String()+"@example.com", signInAuthJwt,
+					))
+				}
+			})
+			return u
+		}
+
+		for _, authType := range []AuthType{AuthTypeGoogle, AuthTypeMicrosoft, AuthTypeX, AuthTypeApple} {
+			token := self.mint(authType, "name"+authType)
+			// Apple's token gives no name (session.ParseAppleJwt), so what stands
+			// there is the person's own
+			want := ""
+			if authType == AuthTypeApple {
+				want = tokenName
+			}
+			add(authType, tokenName, want, authType, token, map[AuthType]string{authType: token})
+		}
+		google := self.mint(AuthTypeGoogle, "names")
+		other := self.mintNamed(AuthTypeGoogle, "names", "Another Synthetic")
+		microsoft := self.mint(AuthTypeMicrosoft, "names")
+		add("with spaces around it", "  "+tokenName+" ", "", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: google})
+		add("a whole token among the sign-ins only", tokenName, "", AuthTypePassword, "", map[AuthType]string{AuthTypeGoogle: google})
+		add("the user's own token is clean", tokenName, "", AuthTypeGoogle, storedForm(google), map[AuthType]string{AuthTypeGoogle: google})
+		add("the sign-in's token is clean", tokenName, "", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: storedForm(google)})
+		add("the name of a second provider", tokenName, "", AuthTypeGoogle, other, map[AuthType]string{AuthTypeGoogle: other, AuthTypeMicrosoft: microsoft})
+		add("beside a token that does not read", tokenName, "", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: "not a token"})
+		add("typed", "Own Name", "Own Name", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: google})
+		add("typed, a part of it", "Synthetic", "Synthetic", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: google})
+		add("typed, in other letters", "synthetic person", "synthetic person", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: google})
+		add("empty", "", "", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: google})
+		add("empty, a token without a name", "", "", AuthTypeApple, self.mint(AuthTypeApple, "names"), nil)
+		add("no token reads", tokenName, tokenName, AuthTypeGoogle, "not a token", map[AuthType]string{AuthTypeGoogle: "not a token"})
+		add("every token is clean", tokenName, tokenName, AuthTypeGoogle, storedForm(google), map[AuthType]string{AuthTypeGoogle: storedForm(google)})
+		add("no token", tokenName, tokenName, AuthTypePassword, "", nil)
+		wantEmptied := 0
+		for _, u := range users {
+			if u.userName != u.want {
+				wantEmptied += 1
+			}
+		}
+
+		userNameOf := func(userId server.Id) (userName string) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT user_name FROM network_user WHERE user_id = $1`, userId).Scan(&userName))
+			})
+			return
+		}
+		isWhole := func(authJwt string) bool {
+			return authJwt != "" && authJwt != "not a token" && !strings.HasSuffix(authJwt, ".")
+		}
+		// each user is as before or done, never between; done is how many names are
+		// gone
+		requireWholeOrDone := func(label string) (done int) {
+			t.Helper()
+			for _, u := range users {
+				ssoAuthJwts, userAuthJwt := self.stored(u.userId)
+				userName := userNameOf(u.userId)
+				asBefore := userName == u.userName && userAuthJwt == u.authJwt
+				clean := userName == u.want && !isWhole(userAuthJwt)
+				for authType, authJwt := range ssoAuthJwts {
+					asBefore = asBefore && authJwt == u.signIns[authType]
+					clean = clean && !isWhole(authJwt)
+				}
+				if !asBefore && !clean {
+					t.Fatalf("%s: the user %q is between before and done", label, u.label)
+				}
+				if clean && u.userName != u.want {
+					done += 1
+				}
+			}
+			return
+		}
+
+		census, err := ScrubStoredSsoTokens(ctx, false, testStoredSsoScrubSettings(3), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if census.UserNames != (StoredSsoUserNameCount{Empty: wantEmptied}) {
+			t.Fatalf("the count: %+v, want %d names", census.UserNames, wantEmptied)
+		}
+		for _, count := range census.Counts {
+			if count.AuthType == AuthTypePassword {
+				t.Fatalf("a user without a token of its own is among the tokens: %+v", count)
+			}
+		}
+		if done := requireWholeOrDone("the count"); done != 0 {
+			t.Fatalf("the count emptied %d names", done)
+		}
+
+		// stopped between two users
+		stopCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		stopped, err := ScrubStoredSsoTokens(stopCtx, true, testStoredSsoScrubSettings(1), func(result *StoredSsoTokenScrubResult) {
+			if 2 <= result.UserNames.Empty {
+				stop()
+			}
+		})
+		if !errors.Is(err, context.Canceled) || stopped.UserNames.Empty != 2 {
+			t.Fatalf("the stopped run: %+v, %v", stopped.UserNames, err)
+		}
+		if done := requireWholeOrDone("the stopped run"); done != 2 {
+			t.Fatalf("the stopped run emptied %d names, want 2", done)
+		}
+
+		// stopped inside a user: the name is written and the sign-in's token fails
+		failing := add("a sign-in that fails", tokenName, "", AuthTypeGoogle, google, map[AuthType]string{AuthTypeGoogle: google})
+		wantEmptied += 1
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				CREATE FUNCTION synthetic_scrub_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					RAISE EXCEPTION 'synthetic failure';
+				END $$
+			`))
+			server.RaisePgResult(tx.Exec(ctx, `
+				CREATE TRIGGER synthetic_scrub_failure BEFORE UPDATE ON network_user_auth_sso
+				FOR EACH ROW WHEN (OLD.user_id = '`+failing.userId.String()+`') EXECUTE FUNCTION synthetic_scrub_failure()
+			`))
+		})
+		failSettings := testStoredSsoScrubSettings(500)
+		failSettings.MaxBatchAttempts = 2
+		failed, err := ScrubStoredSsoTokens(ctx, true, failSettings, nil)
+		if err == nil || failed.UserNames.Empty != 0 {
+			t.Fatalf("the failing run: %+v, %v", failed.UserNames, err)
+		}
+		if done := requireWholeOrDone("the failing run"); done != 2 {
+			t.Fatalf("after the failing run %d names are gone, want 2", done)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DROP TRIGGER synthetic_scrub_failure ON network_user_auth_sso`))
+			server.RaisePgResult(tx.Exec(ctx, `DROP FUNCTION synthetic_scrub_failure()`))
+		})
+
+		// a user's row that changed after it was read is left, with its name
+		server.Tx(ctx, func(tx server.PgTx) {
+			missed := writeStoredSsoTokenUsersInTx(ctx, tx, []*storedSsoTokenUser{
+				{userId: failing.userId, authType: AuthTypeGoogle, authJwt: &google, userName: "Read Before", newAuthJwt: &google},
+			})
+			if !missed[failing.userId] || len(missed) != 1 {
+				t.Errorf("a changed row was written: %v", missed)
+			}
+		})
+		if userName := userNameOf(failing.userId); userName != tokenName {
+			t.Fatal("a changed row lost its name")
+		}
+
+		// begun again
+		result, err := ScrubStoredSsoTokens(ctx, true, testStoredSsoScrubSettings(3), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.UserNames != (StoredSsoUserNameCount{Empty: wantEmptied - 2}) {
+			t.Fatalf("the second run: %+v, want %d names", result.UserNames, wantEmptied-2)
+		}
+		if done := requireWholeOrDone("the second run"); done != wantEmptied {
+			t.Fatalf("%d names are gone, want %d", done, wantEmptied)
+		}
+		for _, u := range users {
+			if userName := userNameOf(u.userId); userName != u.want {
+				t.Errorf("%s: a name is %d bytes long, want %d", u.label, len(userName), len(u.want))
+			}
+		}
+		left, err := ScrubStoredSsoTokens(ctx, true, testStoredSsoScrubSettings(3), nil)
+		if err != nil || left.UserNames != (StoredSsoUserNameCount{}) || left.Total().Rewrite != 0 {
+			t.Fatalf("a run with nothing to do: %+v %+v, %v", left.UserNames, left.Total(), err)
 		}
 	})
 }
