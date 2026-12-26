@@ -7,7 +7,8 @@ package sidecare2e
 // The apps are processes of their own and reach it as they reach the real one.
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
-// sign-up's code, a payment that has arrived, and days that pass. It approves nothing and lets no device in.
+// sign-up's code, a payment that has arrived, days that pass and what our team does (alone_world_rest_test.go). It approves
+// nothing and lets no device in.
 
 import (
 	"context"
@@ -59,7 +60,8 @@ func TestAloneWorld(t *testing.T) {
 		t.Cleanup(func() { controller.SetMessageSender(previous) })
 
 		stopped := make(chan struct{})
-		control := httptest.NewServer(startAloneInternet(t, ctx, world, caPath, aloneControl(mailbox, sync.OnceFunc(func() { close(stopped) }))))
+		rest := newAloneRest(t, world)
+		control := httptest.NewServer(startAloneInternet(t, ctx, world, caPath, aloneControl(mailbox, rest, sync.OnceFunc(func() { close(stopped) }))))
 		t.Cleanup(control.Close)
 		api, err := url.Parse(client.ApiUrl)
 		if err != nil {
@@ -113,7 +115,7 @@ func (self *aloneMailbox) SendAccountMessageTemplate(address string, template co
 	}
 }
 
-func aloneControl(mailbox *aloneMailbox, stop func()) http.Handler {
+func aloneControl(mailbox *aloneMailbox, rest *aloneRest, stop func()) http.Handler {
 	mux := http.NewServeMux()
 	of := func(path string, do func(ctx context.Context, value func(name string) string) (string, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +158,7 @@ func aloneControl(mailbox *aloneMailbox, stop func()) http.Handler {
 		}
 		return "", worldAgeNetwork(ctx, networkId, time.Duration(days)*24*time.Hour)
 	})
+	rest.control(of)
 	of("/stop", func(context.Context, func(name string) string) (string, error) {
 		stop()
 		return "", nil
