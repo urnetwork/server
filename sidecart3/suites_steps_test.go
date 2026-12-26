@@ -305,3 +305,26 @@ func TestSidecarT3RunsEveryLocalStackTest(t *testing.T) {
 		}
 	}
 }
+
+// The tests that plant a leak run in the leak leg's step and in no other: without sidecar_leaktest they skip themselves,
+// and the run would name as not run what its leak leg ran, so that no nightly run could end with every phase ok.
+func TestSidecarT3RunsTheLeaksUnderTheirTagAlone(t *testing.T) {
+	script, err := os.ReadFile("../sidecar-t3.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := t3Steps(string(script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	localStack, err := constraint.Parse("//go:build sidecar_localstack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TestT3EveryStoreClassCatchesItsLeak", "TestT3EveryEdgeClassCatchesItsLeak"} {
+		runs := slices.DeleteFunc(slices.Clone(steps), func(step *t3Step) bool { return !step.runs("./sidecart3", localStack, name) })
+		if len(runs) != 1 || !slices.Contains(runs[0].tags, "sidecar_leaktest") {
+			t.Errorf("%s runs in %d steps, not in the leak leg's alone", name, len(runs))
+		}
+	}
+}
