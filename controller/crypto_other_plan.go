@@ -40,9 +40,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"time"
+
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 
@@ -622,19 +623,11 @@ func stripeVoidUnpaidInvoices(ctx context.Context, subscriptionId string) error 
 		if invoice.Status != "open" && invoice.Status != "uncollectible" {
 			continue
 		}
-		voided, err := server.HttpPostForm[*stripeSubscriptionInvoice](
-			ctx,
-			fmt.Sprintf("%s/v1/invoices/%s/void", stripeApiBaseUrl, url.PathEscape(invoice.Id)),
-			url.Values{},
-			stripeAuthHeader,
-			server.HttpResponseRequireStatusOk[*stripeSubscriptionInvoice](
-				server.ResponseJsonObject[*stripeSubscriptionInvoice],
-			),
-		)
+		voided, err := stripeClient().Invoices.VoidInvoice(invoice.Id, &stripe.InvoiceVoidInvoiceParams{Params: stripe.Params{Context: ctx}})
 		if err != nil {
 			return fmt.Errorf("%w: invoice %s: %w", errStripeInvoiceNotVoided, invoice.Id, err)
 		}
-		if voided == nil || voided.Status != "void" {
+		if voided.Status != stripe.InvoiceStatusVoid {
 			return fmt.Errorf("%w: Stripe did not confirm it for invoice %s", errStripeInvoiceNotVoided, invoice.Id)
 		}
 	}

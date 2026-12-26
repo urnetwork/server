@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v85"
+
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -287,8 +289,14 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 	previousBaseUrl := stripeApiBaseUrl
 	previousTokenFunc := stripeApiTokenFunc
 	previousSkusFunc := stripeSkusFunc
+	previousToken, previousBackend := stripeApiToken, stripe.GetBackend(stripe.APIBackend)
 	stripeApiBaseUrl = testServer.URL
 	stripeApiTokenFunc = func() string { return "synthetic-other-plan" }
+	stripeApiToken = stripeApiTokenFunc
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL:               stripe.String(testServer.URL),
+		MaxNetworkRetries: stripe.Int64(0),
+	}))
 	stripeSkusFunc = func() map[string]*Sku {
 		return map[string]*Sku{"prod_pro": {Supporter: true}, "prod_data": {}}
 	}
@@ -296,6 +304,8 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 		stripeApiBaseUrl = previousBaseUrl
 		stripeApiTokenFunc = previousTokenFunc
 		stripeSkusFunc = previousSkusFunc
+		stripeApiToken = previousToken
+		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		testServer.Close()
 	})
 	return fake
