@@ -124,6 +124,12 @@ func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402Pur
 		}
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: message}
 	}
+	if sku.Pro {
+		// before a quote and before a payment is verified, so nothing is taken
+		if refusal := proRefusalForTeam(ctx, networkId); refusal != nil {
+			return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: refusal.Code, Message: refusal.Message}
+		}
+	}
 	return sku, nil
 }
 

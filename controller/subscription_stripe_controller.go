@@ -2566,6 +2566,11 @@ func StripeCreatePaymentIntent(
 	// purchase start's budgets with the Checkout sessions and the payment
 	// sheet, before anything of Stripe's (subscription_stripe_purchase_limit.go)
 	networkId := session.ByJwt.NetworkId
+	if refusal := proRefusalForTeam(session.Ctx, networkId); refusal != nil {
+		return &StripeCreatePaymentIntentResult{
+			Error: &StripeCreatePaymentIntentArgsErr{Code: refusal.Code, Message: refusal.Message},
+		}, nil
+	}
 	purchaseStart := newStripePurchaseStart(session, stripePurchaseEntryPaymentIntent, &networkId, false)
 	refused := func(refusal *stripePurchaseRefusal) *StripeCreatePaymentIntentResult {
 		return &StripeCreatePaymentIntentResult{
@@ -2997,9 +3002,6 @@ type StripeCreateCheckoutSessionResult struct {
 	Error *StripeCreateCheckoutSessionError `json:"error,omitempty"`
 }
 
-// What a team reads that asks for Pro, where an app has no words of its own.
-const purchaseTeamPlanMessage = "This network is a Team, and the Team's plan takes the place of Pro. You were not charged."
-
 // stripeCheckoutError is a refused checkout session: a `PurchaseErrorCode*`
 // and its message.
 func stripeCheckoutError(code string, message string) *StripeCreateCheckoutSessionResult {
@@ -3250,8 +3252,10 @@ func StripeCreateCheckoutSession(
 
 	// no Pro beside a team's own plan: refused before it spends a purchase
 	// start. A data pack is sold to a team as to anybody
-	if !isDataPackItem(args.ItemId) && model.NetworkIsTeam(clientSession.Ctx, networkId) {
-		return stripeCheckoutError(PurchaseErrorCodeTeamPlan, purchaseTeamPlanMessage), nil
+	if !isDataPackItem(args.ItemId) {
+		if refusal := proRefusalForTeam(clientSession.Ctx, networkId); refusal != nil {
+			return stripeCheckoutError(refusal.Code, refusal.Message), nil
+		}
 	}
 
 	// card testers run stolen cards through checkouts: a network or address

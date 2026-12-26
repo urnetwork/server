@@ -4041,6 +4041,11 @@ func CreateSolanaPaymentIntent(
 	intent *SolanaPaymentIntentArgs,
 	clientSession *session.ClientSession,
 ) (*SolanaPaymentIntentResult, error) {
+	if refusal := proRefusalForTeam(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != nil {
+		return &SolanaPaymentIntentResult{
+			Error: &SolanaPaymentIntentError{Code: refusal.Code, Message: refusal.Message},
+		}, nil
+	}
 	// the per-network budget shared with POST /pay/crypto/intent (decision
 	// 13: this endpoint had no limit)
 	if !allowNetworkIntent(clientSession.ByJwt.NetworkId) {

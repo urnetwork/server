@@ -855,6 +855,17 @@ func CreateCryptoPaymentIntent(
 	if itemId == CryptoItemComputeCredits {
 		return cryptoStartComputeIntent(args, clientSession, config, asset), nil
 	}
+	// a plan or a data pack asks a team's member for the billing, as the other
+	// routes that sell one. The gate can't ask it for the route, which also
+	// sells compute credits, to members without that right too (§9.10)
+	if err := requireMemberBilling(clientSession); err != nil {
+		return nil, err
+	}
+	if plan != "" {
+		if refusal := proRefusalForTeam(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != nil {
+			return cryptoIntentError(refusal.Code, refusal.Message), nil
+		}
+	}
 	if plan != "" && !assetConfig.SellsPlan(plan) {
 		// monthly included: it is card only
 		return cryptoIntentError(PurchaseErrorCodePlanUnavailable, "That plan is not available with this coin."), nil

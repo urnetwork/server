@@ -310,6 +310,8 @@ func init() {
 // without the right to its billing.
 var memberPermissionByRoute = map[string]model.RolePermission{
 	"POST /stripe/create-checkout-session": model.RolePermissionBilling,
+	"POST /solana/payment-intent":          model.RolePermissionBilling,
+	"POST /subscription/create-payment-id": model.RolePermissionBilling,
 }
 
 // The permission routeKey asks: its table entry, and the Owner's for a route
