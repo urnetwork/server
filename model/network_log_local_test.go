@@ -121,9 +121,12 @@ func TestNetworkLogLocal(t *testing.T) {
 			if refusal := ConfigLogBaseOneLocalCheck(ctx, upgraded); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
 				t.Fatalf("base 1 of a network whose sidecar enrolled before its compute plan (Pro before: %t): %v", proBefore, refusal)
 			}
-			// its adoption: api marks the network before it writes the first base, then entry 0 stands
-			connect.AssertEqual(t, ClaimNetworkLogHosted(ctx, upgraded), nil)
+			// its adoption: entry 0 stands, and the head that ends the write marks the log as here
 			hasGenesis[upgraded] = true
+			chain := sha256.Sum256([]byte("log local upgraded"))
+			if _, err := AdvanceNetworkAclHead(ctx, upgraded, 1, chain[:], false); err != nil {
+				t.Fatal(err)
+			}
 			local, _, err = NetworkLogLocal(ctx, upgraded)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, local, false)

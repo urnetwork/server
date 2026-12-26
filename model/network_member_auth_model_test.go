@@ -32,9 +32,12 @@ func newTestSignInTeam(t testing.TB, ctx context.Context, ssoRequired bool) (net
 }
 
 // Pays for the team from an hour ago on: before that its first device is refused, since it would begin the log at home
-// (networkAwaitsTeamPaymentInTx).
+// (networkAwaitsTeamPaymentInTx). The tests' price file sells no data, so the period's is set for the payment alone.
 func payTestTeam(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
+	data := Pro().Pro.Data
+	Pro().Pro.Data = 10 * Tib
+	defer func() { Pro().Pro.Data = data }()
 	now := server.NowUtc()
 	server.Tx(ctx, func(tx server.PgTx) {
 		_, err := AddTeamGrantInTx(ctx, tx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)

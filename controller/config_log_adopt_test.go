@@ -105,11 +105,11 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			t.Fatal(err)
 		}
 		adopt := &NetworkConfigAdoptArgs{Genesis: projection.SignedGenesis, Entries: projection.Entries, Rows: projection.Rows, ConfigPushes: world.ConfigPushes(0, 1)}
-		// as api installs it: the network is marked as one whose log is here before the first base of it is written
+		// with api's marks that a log is here: before a first base is written, and beside the head an adoption ends with
 		settings := model.DefaultConfigLogSettings()
 		settings.Clock = world.Clock()
 		settings.ClaimHosted = model.ClaimNetworkLogHosted
-		installTestConfigLogSequencerWith(t, settings, nil)
+		installTestConfigLogSequencerWith(t, settings, model.AdvanceNetworkAclHead)
 
 		requireLocalStore := func(what string, err error) {
 			t.Helper()

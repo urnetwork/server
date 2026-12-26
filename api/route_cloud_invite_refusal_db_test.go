@@ -154,6 +154,9 @@ func TestCloudInviteRechecksMemberInKeyTransaction(test *testing.T) {
 		teamId := server.NewId()
 		model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), server.NewId())
 		var member *model.NetworkMember
+		data := model.Pro().Pro.Data
+		model.Pro().Pro.Data = 10 * model.Tib
+		defer func() { model.Pro().Pro.Data = data }()
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, "INSERT INTO network_team(network_id) VALUES ($1)", teamId))
 			// a team that is not paid for takes no first device
