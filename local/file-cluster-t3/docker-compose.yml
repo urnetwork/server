@@ -10,7 +10,7 @@
 # Containers are named sidecar-test-fc-*, and t3.sh down stops and removes them and their drives. The root user is
 # synthetic and reaches nothing but these containers. Drives are named volumes, so a host the suite kills comes back
 # with its drives, as a host that lost power does. MINIO_DRIVE_MAX_TIMEOUT is scaled to seconds unless
-# FILECLUSTER_T3_DRIVE_TIMEOUT sets production's 30s, as the nightly and Gn-out runs do; hosts.yml's drive_timeout
+# FILECLUSTER_T3_DRIVE_TIMEOUT sets production's 30s, as a Gn-out run of the suite does; hosts.yml's drive_timeout
 # must match it.
 
 name: sidecar-test-filecluster-t3
