@@ -467,13 +467,12 @@ func TestDeletedAccountsMovedRepoLosesItsKeysUnderALegalHold(t *testing.T) {
 			if !errors.Is(err, sidecar.ErrBlobNotFound) {
 				t.Fatalf("the moved repo's %s: %v, want it gone", family, err)
 			}
-			_, body, err := segments.Get(self.ctx, folder+family+"0", nil)
+			copied, err := segments.Get(self.ctx, folder+family+"0")
 			if err != nil {
 				t.Fatalf("the hold keeps no copy of the moved repo's %s: %v", family, err)
 			}
-			kept, err := io.ReadAll(body)
-			body.Close()
-			if err != nil || string(kept) != "sealed held" {
+			kept, err := io.ReadAll(copied.Body)
+			if err := errors.Join(err, copied.Body.Close()); err != nil || string(kept) != "sealed held" {
 				t.Fatalf("the hold's copy of the moved repo's %s: %q %v", family, kept, err)
 			}
 		}
