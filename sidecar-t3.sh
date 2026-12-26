@@ -17,12 +17,15 @@
 #                           (the local stack's run of it is the reduced-scale form, which nothing here runs), then
 #                           T3's cluster faults on the same layouts (TEST-M2-07), which kill and start hosts and
 #                           so run only here, the two saying "not run" when the layouts do not answer, then
-#                           §22.8's disruption rows (TEST-M2-15), which use real time and real processes, and
-#                           last FS-41's storage losses on the same layouts (EVSB-M2-20;
-#                           local/file-cluster-t3/wipe.sh), which remove every drive the layouts have and leave
-#                           them up and empty. Its phases, in this order, are suites, rows, clauses, scenarios,
-#                           card_commits, cluster_faults, disruptions and site_loss; named ones run alone, in the
-#                           same order, so a run goes on from the phase that failed, and it says which it left out
+#                           §22.8's disruption rows (TEST-M2-15), which use real time and real processes, then
+#                           §22.9's file-cluster suite on the same layouts (EVSB-M2-17; FS-114, FS-63), and last
+#                           FS-41's storage losses there (EVSB-M2-20; local/file-cluster-t3/wipe.sh), which remove
+#                           every drive the layouts have and leave them up and empty
+#   sidecar-t3.sh nightly <phase> [<last phase>]
+#                           the nightly run from that phase on, after one that ended there, up to the last phase where
+#                           one is named: suites, rows, clauses, scenarios, card_commits, cluster_faults, disruptions,
+#                           cluster_suite, site_loss, in this order. It names every phase it leaves out as not run,
+#                           which is never a pass
 #
 # Everything builds with -tags sidecar_testhooks,sidecar_pending, so the hooks and the pending migration
 # groups are in, and runs with -count=1 and WARP_TEST_ENV_FAIL_FAST=1: server's TestEnv reruns a failed
@@ -43,8 +46,9 @@
 # GO names the go command (as in GO=lowgo), TEST_TIMEOUT go test's -timeout, CARD_COMMITS_TIMEOUT the card
 # commits' -timeout, past their hour, ROWS_TIMEOUT and CLAUSE_TIMEOUT those of the rows and of each clause, which run
 # 100 seeds each and for FS-1 a run more for each of its writes (on 2026-12-22, on a busy machine, FS-1 took 2 h 40 min
-# and the 55 rows 10 hours together), SIDECAR_T3_STATE_DIR where the logs and the last connect pin run are kept (a lost one
-# only reruns the rows).
+# and the 55 rows 10 hours together), SIDECAR_T3_STATE_DIR where the logs and the last connect pins run are kept (a lost
+# pin only reruns the rows). FILECLUSTER_T3_DRIVE_TIMEOUT, where it is set, is what the layouts were started with
+# (local/file-cluster-t3/README.md): the suite and the storage losses count by it.
 #
 # ROWS_PARTS and CLAUSES_PARTS split the rows and the clauses into that many parts, at most as many as there are rows
 # or clauses, and ROWS_JOBS and CLAUSES_JOBS run so many parts at once, each a process of its own with its own
@@ -75,33 +79,32 @@ minio_health=http://127.0.0.1:59000/minio/health/cluster
 layout_health=http://127.0.0.1:52101/minio/health/cluster
 
 # nightly's phases, each a function below, in the order they run
-nightly_phases="suites rows clauses scenarios card_commits cluster_faults disruptions site_loss"
+phases=(suites rows clauses scenarios card_commits cluster_faults disruptions cluster_suite site_loss)
 
 usage() {
-  echo "usage: sidecar-t3.sh suites | nightly [phase ...], the phases: $nightly_phases" >&2
+  echo "usage: sidecar-t3.sh suites | nightly [phase to go on from [last phase]], the phases: ${phases[*]}" >&2
   exit 64
 }
 
-# Whether the first argument is one of the others.
-one_of() {
-  local name=$1 other
-  shift
-  for other in "$@"; do
-    [ "$other" != "$name" ] || return 0
-  done
-  return 1
-}
-
 cadence=${1:-}
-[ $# -eq 0 ] || shift
-named_phases=$*
+from=${2:-}
+to=${3:-}
+[ $# -le 3 ] || usage
 case $cadence in
-  suites) [ $# -eq 0 ] || usage ;;
+  suites) [ -z "$from$to" ] || usage ;;
   nightly)
-    for name in "$@"; do
-      # shellcheck disable=SC2086
-      one_of "$name" $nightly_phases || usage
+    from=${from:-${phases[0]}}
+    to=${to:-${phases[${#phases[@]} - 1]}}
+    # the last phase is known only from the first on, so one before it is refused as an unknown one is
+    known=""
+    for name in "${phases[@]}"; do
+      [ "$name" != "$from" ] || known=from
+      if [ -n "$known" ] && [ "$name" = "$to" ]; then
+        known=both
+        break
+      fi
     done
+    [ "$known" = both ] || usage
     ;;
   *) usage ;;
 esac
@@ -147,7 +150,8 @@ finish() {
 }
 trap finish EXIT
 
-# One go test in server's tree: a directory, then go test's arguments. A failure ends the run.
+# One go test in server's tree: a directory, then go test's arguments. Its output is a log file, printed without what
+# quiet drops; the tests that skipped themselves are named; and a failure ends the run, or with KEEP_GOING=1 is kept.
 go_t3() {
   local directory=$1 status name log skipped
   shift
@@ -386,15 +390,28 @@ cluster_faults() {
 # §22.8's disruption rows beyond the schedules (TEST-M2-15; sidecart3/disruption.go): a resident killed mid-stream, a
 # Redis master's restart under an evs world and a Postgres restart mid-request, carried out for real on the private
 # stores, and an lb drain through nginx from warp's directives (local/sidecar-lb-fixture), with its client half, an evs
-# world's segment PUT the drain cut retried from the client and landing once, on the local stack's MinIO (QD-758).
+# world's segment PUT the drain cut retried from the client and landing once, on the local stack's MinIO (QD-758); and
+# sockets' half of the Redis restart, a listener's lease back by its next heartbeat (SOCK-M5-17; socketshost).
 # They use real time, so they run here and never at merge.
 disruptions() {
   go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_disruption" -run '^(TestT3ResidentKilledMidStreamResetsTransferFailed|TestT3ResidentMigrationKeepsAStreamWholeOrResetsIt|TestT3ResidentKilledMidCallRetriesWithOneEffect|TestT3ResidentKilledUnderACallItsRetryJoinsTheRun|TestT3RedisMasterRestartLosesOnlyRebuildableState|TestT3PostgresRestartMidRequest)$'
+  go_t3 ./socketshost -tags "$tags,sidecar_disruption" -run '^TestT3RedisRestartHealsByTheNextHeartbeat$'
   if command -v "${SIDECAR_LB_NGINX:-nginx}" >/dev/null 2>&1; then
     go_t3 ./sidecart3 -tags "$tags,sidecar_disruption" -run '^(TestT3LbDrainCutsAStreamedPutWith502|TestT3LbDrainRetriesABufferedPutOnTheSibling)$'
     go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_disruption" -run '^TestT3LbDrainCutSegmentPutRetriesFromTheClientAndLandsOnce$'
   else
     skip "the lb drain rows: no nginx (SIDECAR_LB_NGINX or nginx on PATH)"
+  fi
+}
+
+# §22.9's file-cluster suite on the three layouts (EVSB-M2-17; file_cluster_suite_t3_test.go): FS-114's held commits
+# past the drive timeout the hosts run with, and blobsuite's store cases, on buckets that have served the runs before
+# it. site_loss runs the suite once more on the new empty buckets a lost site gets.
+cluster_suite() {
+  if layout_up; then
+    go_t3 . -tags "$tags,sidecar_filecluster_t3" -run '^TestFileClusterSuitePassesOnT3$'
+  else
+    skip "§22.9's file-cluster suite: the 4-host file-cluster layouts do not answer (local/file-cluster-t3/t3.sh up)"
   fi
 }
 
@@ -429,13 +446,18 @@ phase() {
 }
 
 if [ "$cadence" = nightly ]; then
-  for name in $nightly_phases; do
-    # shellcheck disable=SC2086
-    if [ -z "$named_phases" ] || one_of "$name" $named_phases; then
-      phase "$name"
+  begun=""
+  ended=""
+  for name in "${phases[@]}"; do
+    [ "$name" != "$from" ] || begun=yes
+    if [ -z "$begun" ]; then
+      skip "$name, since this run began at $from"
+    elif [ -n "$ended" ]; then
+      skip "$name, since this run ended at $to"
     else
-      skip "phase $name, which this run was not asked for"
+      phase "$name"
     fi
+    [ "$name" != "$to" ] || ended=yes
   done
 else
   phase suites

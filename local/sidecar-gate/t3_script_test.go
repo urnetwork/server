@@ -1,7 +1,7 @@
 package main
 
 // server's sidecar-t3.sh itself, on a stand-in for the go command that says what it was asked and answers as the case
-// has it: the steps a failure leaves unrun, KEEP_GOING, the named phases, the skips a passing step hides, the parts of
+// has it: the steps a failure leaves unrun, KEEP_GOING, the last phase, the skips a passing step hides, the parts of
 // the rows and clauses, and the pin it keeps. No store is started and nothing is built.
 
 import (
@@ -165,15 +165,16 @@ func TestT3ScriptFailsWithItsFirstFailure(t *testing.T) {
 	}
 }
 
-// Named phases run alone, the others are named as not run, and no phase goes by another name.
-func TestT3ScriptRunsNamedPhasesAlone(t *testing.T) {
+// A last phase ends the run after it, the ones it leaves out are named, and one that comes before the first is refused.
+// sidecart3's TestSidecarT3GoesOnFromAPhase holds the first phase.
+func TestT3ScriptEndsAtItsLastPhase(t *testing.T) {
 	fixture := newT3ScriptFixture(t)
-	status, output, calls := fixture.run(nil, "nightly", "clauses", "rows")
+	status, output, calls := fixture.run(nil, "nightly", "rows", "clauses")
 	if status != 0 || len(calls) != 3 || countT3ScriptCalls(calls[2:], "nightly-clauses") != 1 {
 		t.Errorf("status %d, calls %q: %s", status, calls, output)
 	}
-	requireT3ScriptOutput(t, output, "passed what ran; not run: phase suites, which this run was not asked for", "phase site_loss, which")
-	for _, args := range [][]string{{"nightly", "row"}, {"suites", "rows"}, {"weekly"}, {}} {
+	requireT3ScriptOutput(t, output, "passed what ran; not run: suites, since this run began at rows; scenarios, since this run ended at clauses", "site_loss, since this run ended at clauses")
+	for _, args := range [][]string{{"nightly", "clauses", "rows"}, {"nightly", "rows", "clause"}, {"nightly", "rows", "clauses", "scenarios"}} {
 		if status, output, calls := fixture.run(nil, args...); status != 64 || countT3ScriptCalls(calls, "test") != 0 {
 			t.Errorf("%q: status %d, calls %q: %s", args, status, calls, output)
 		}
@@ -183,7 +184,7 @@ func TestT3ScriptRunsNamedPhasesAlone(t *testing.T) {
 // A test that skipped itself in a step that passed is named as not run, with its reason, and a block's own lines stay
 // in the step's log.
 func TestT3ScriptNamesWhatSkipped(t *testing.T) {
-	_, output, _ := newT3ScriptFixture(t).run(nil, "nightly", "suites")
+	_, output, _ := newT3ScriptFixture(t).run(nil, "nightly", "suites", "suites")
 	requireT3ScriptOutput(t, output, "not run, which is no pass: ./cli/dns TestDnsConformanceDelvValidatesAgainstTheKsk: no delv here", "passed what ran; not run: ./cli/dns TestDnsConformanceDelv")
 	if strings.Contains(output, "a block's own line") {
 		t.Errorf("a block's own line was printed: %s", output)
@@ -229,9 +230,9 @@ func TestT3ScriptKeepsThePinItsRowsPassedAt(t *testing.T) {
 		// whether the rows run, then the clauses
 		rows, clauses int
 	}{
-		{environ: []string{"SIDECAR_T3_ROWS_PART=1/2"}, args: []string{"nightly", "rows"}, rows: 1},
+		{environ: []string{"SIDECAR_T3_ROWS_PART=1/2"}, args: []string{"nightly", "rows", "rows"}, rows: 1},
 		{environ: []string{"KEEP_GOING=1", "FAKE_FAIL=nightly-clauses"}, args: []string{"suites"}, rows: 1, clauses: 1},
-		{args: []string{"nightly", "clauses"}, clauses: 1},
+		{args: []string{"nightly", "clauses", "clauses"}, clauses: 1},
 		{args: []string{"suites"}},
 	} {
 		_, output, calls := fixture.run(run.environ, run.args...)
