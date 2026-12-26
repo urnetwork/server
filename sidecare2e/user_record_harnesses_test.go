@@ -387,7 +387,7 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 		found = runs[0]
 		if told := slices.Sorted(slices.Values(slices.Concat(found.Tools, found.Observed))); !slices.Equal(told, calls) ||
 			!slices.Equal(found.Harness, []string{window.harness.name}) || !slices.Equal(found.Prompts, window.prompts) {
-			return fmt.Errorf("the phone reads %+v, not the calls %v", found, calls)
+			return fmt.Errorf("the phone reads %+v, not one run of %s with the prompts %q and the calls %v", found, window.harness.name, window.prompts, calls)
 		}
 		tainted, err := self.tainted(found)
 		if err != nil {

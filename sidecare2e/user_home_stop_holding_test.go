@@ -476,6 +476,11 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 		nas, laptop := world.Nas, world.Laptop
+		began := time.Now()
+		// tells where the time went, should the case come near its bound
+		reached := func(what string) {
+			t.Logf("%s: %s after its devices opened", what, time.Since(began).Round(100*time.Millisecond))
+		}
 		defer func() {
 			if t.Failed() {
 				t.Logf("the nas:\n%s\nthe laptop:\n%s", nas.recentLog(), laptop.recentLog())
@@ -531,9 +536,11 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			takesHome4Store(ctx, t, laptop)
 			movesHome4Store(ctx, t, laptop, "the store's move to the laptop")
 		}
+		reached("the storage at the " + holder.Name)
 		for _, native := range []*userVariantNative{nas, laptop} {
 			usesHome4Store(ctx, t, native, holder)
 		}
+		reached("both devices using it there")
 		write("Go on at the " + holder.Name)
 		// the objects of the laptop's repo that the laptop's own disk holds
 		laptopHolds := func() int {
@@ -581,16 +588,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			usesHome4Store(ctx, t, nas, laptop)
 			photos.awaitExport(ctx, t, nas, photosFiles)
 			askHome4StopHolding(ctx, t, nas)
-			// the phone is out of reach as the storage goes back, with a change it could not send
+			// the phone is out of reach as the storage goes back
 			expectHome4Away(t, closing, "phone", world.Phone.app.Core().Identity().ClientId)
 			world.Ingress.SetOffline(userVariantPhone, true)
-			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to learn that the laptop is out of reach", func(ctx context.Context) (bool, error) {
-				_, err := photos.repo(photos.core()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: fromTheTrain, Fresh: true, NoWait: true}, io.Discard)
-				return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
-			})
-			if status := photos.save(ctx, t, fromTheTrain, waiting); status != "queued" {
-				t.Fatalf("a change the phone could not send is %q", status)
-			}
+			reached("the phone cut off")
 		} else {
 			// the laptop is out of reach as the storage goes back, and she went on there: a commit she pushed, and what
 			// she asked Claude Code, neither of which reached the NAS. It learns of it later
@@ -671,6 +672,17 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 				run.AddFaults(1)
 			}
 			finishesHome4Move(ctx, t, nas, "the storage's move back to the NAS")
+			reached("the storage back on the NAS")
+			// the phone, cut off since before the review, learned meanwhile that the laptop is out of reach, which takes a
+			// stream's silence, and has a change it cannot send
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to learn that the laptop is out of reach", func(ctx context.Context) (bool, error) {
+				_, err := photos.repo(photos.core()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: fromTheTrain, Fresh: true, NoWait: true}, io.Discard)
+				return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
+			})
+			if status := photos.save(ctx, t, fromTheTrain, waiting); status != "queued" {
+				t.Fatalf("a change the phone could not send is %q", status)
+			}
+			reached("the phone's change queued")
 		} else {
 			review.Answer("yes")
 			if words := review.Finish(); !strings.Contains(words, "done: ") {
@@ -738,12 +750,16 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			}
 			photos.awaitExport(ctx, t, nas, photosFiles)
 			phone := world.Phone.app
+			reached("the NAS and the laptop on storage of their own")
 			world.Ingress.SetOffline(userVariantPhone, false)
+			// as the phone's system tells the app of a network that came up
+			world.Phone.device.NetworkChanged()
 			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to go on with storage of its own", func(ctx context.Context) (bool, error) {
 				status := homeStorageStatus(ctx, t, phone)
 				return status.Mode == string(sidecar.StorageModeIsland) && status.HolderId != nil &&
 					status.HolderId.String() == phone.Core().Identity().SidecarId.String(), nil
 			})
+			reached("the phone on storage of its own")
 			// she makes a repo as soon as the app shows that: it waits for the new storage's first state by itself
 			repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo on the phone's own storage", func(callback sdk.SidecarResultCallback) {
 				phone.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the name of the phone's own repo"), false, callback)

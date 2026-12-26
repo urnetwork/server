@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -254,6 +255,27 @@ func (self *userOffComputer) AwaitUnlisted(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Accounts for what the phone may still have to send a computer that signs out next. No contract is signed for one that
+// is out, so each of the two sequences the phone has for a peer, its replies and its session's own controls, gives up
+// after its 30 seconds, by when a quick run has closed. Call it right before the sign-out: until then the computer is a
+// member, which the phone must have reached.
+func (self *userOffComputer) ExpectPhoneUnsent(t testing.TB, closing *caseClose) {
+	t.Helper()
+	unsent := `\[s\]` + self.World.Phone.app.Core().Identity().ClientId.String() + `->\[\]\.\.\.` + self.Binding.ClientId.String() +
+		` s\([0-9a-f-]+\) exit could not create contract\.$`
+	log, err := closing.readServiceLog()
+	if err != nil {
+		t.Fatalf("read what the phone logged: %v", err)
+	}
+	if lines := regexp.MustCompile(`(?m)^.*`+unsent).FindAllString(string(log), -1); len(lines) != 0 {
+		t.Errorf("the phone could not reach the %s while it was a member: %q", self.Name, lines)
+	}
+	if err := closing.Surprises().Expect("the phone still had something to send the "+self.Name+" once it had signed out",
+		sidecartest.CaseSurpriseError, unsent, 0, 2); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Sam takes ur off his laptop again and again, keeping its data until he says otherwise, and tries it on the desktop
 // that holds the network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not
 // at all. What ur offers him to keep the laptop's is run as it stands there.
@@ -332,6 +354,7 @@ func TestE2eUserInst17(t *testing.T) {
 			}
 
 			// --purge: the island it held before it joined is still on it alone, and is named; then the phone lists it revoked
+			laptop.ExpectPhoneUnsent(tb, closing)
 			laptop.Purge(ctx, tb, " -s -- --purge", "this device still holds the store it used before", "ur storage migrate", remove)
 			world.Signed(laptop, "sidecar_revoke by laptop")
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceRevoked)

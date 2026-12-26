@@ -705,6 +705,11 @@ func requireUserRecHooks(ctx context.Context, t testing.TB, laptop *inst7Laptop,
 			bound = ingest.HookPathTimeout
 		case "PermissionRequest":
 			bound = ingest.PermissionHookTimeout
+		case "SessionStart":
+			if session.binary == userFlClaude || session.binary == userFlCodex {
+				// it waits for the open threads of the session's folder, which these two take from it as context
+				bound = ingest.HookContextTimeout
+			}
 		}
 		if took := time.Duration(hook.TookMillis) * time.Millisecond; bound+start < took {
 			t.Errorf("the %s hook held the session for %s, past %s and %s for its start", hook.Event, took, bound, start)
