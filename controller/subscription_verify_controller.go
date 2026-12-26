@@ -411,7 +411,8 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           wrong_network
 //	                                                           while that account
 //	                                                           can be reached
-//	refunded or revoked (a revocationDate)                  -> invalid
+//	refunded or revoked (a revocationDate, or a refund on
+//	record that Apple didn't take back)                     -> invalid
 //	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
 //	transaction already in the ledger                       -> already_credited
@@ -503,6 +504,11 @@ func VerifyAppleTransactionClaims(
 
 	if credited {
 		model.UpdateProNetwork(clientSession.Ctx, transaction.networkId)
+	}
+	if transaction.revoked {
+		// the credit gate knows a refund these claims are older than
+		glog.Infof("[sub]verify apple transaction %s: refunded since\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
 	expiryTime := transaction.expiresTime

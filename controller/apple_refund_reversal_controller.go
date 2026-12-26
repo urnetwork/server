@@ -78,6 +78,7 @@ func appleReverseRefund(
 	details := map[string]any{
 		"notification_type": notification.NotificationType,
 		"subtype":           notification.Subtype,
+		"signed_date":       appleSignedTime(notification),
 		"restored":          restored != nil,
 		"expires_date":      transaction.expiresTime.UTC().Format(time.RFC3339),
 	}
