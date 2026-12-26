@@ -136,6 +136,13 @@ func stripeTeamMarked(metadata map[string]string) bool {
 	return metadata[stripeMetadataTeam] == stripeTeamMark
 }
 
+// Whether a checkout sold a Team: it has the mark TeamCheckout gives its sessions, and the
+// subscription whose invoices credit it. A marked one with no subscription has nothing that would
+// credit it, so it is no Team's here, and its unknown products fail its fulfilment.
+func stripeTeamCheckout(checkoutComplete *StripeEventCheckoutCompleteObject) bool {
+	return stripeTeamMarked(checkoutComplete.Metadata) && checkoutComplete.Subscription != ""
+}
+
 // The items of a Team subscription.
 type stripeTeamItem string
 

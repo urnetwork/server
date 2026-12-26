@@ -146,7 +146,7 @@ const (
 	// not paid yet: nothing is owed until the payment clears
 	stripeCheckoutFulfilmentUnpaid stripeCheckoutFulfilment = "unpaid"
 	// fulfilled, now or before, or nothing of it is fulfilled here (a Pro
-	// plan's invoice.paid credits it)
+	// plan's and a Team's invoice.paid credits it)
 	stripeCheckoutFulfilmentFulfilled stripeCheckoutFulfilment = "fulfilled"
 	// its charge gave the money back: never fulfilled
 	stripeCheckoutFulfilmentRefused stripeCheckoutFulfilment = "refused"
