@@ -360,9 +360,16 @@ func (self *SharePlatform) SetShareStates(ctx context.Context, states map[sideca
 		return self.ctx.Err()
 	}
 	restoreGate := self.controller.SetAclContractGate(gate)
+	// a share's contract also asks the sharing network's standing (model.CheckNetworkShareCarries), which connect
+	// installs from the abuse records: here the networks handed in have theirs, and no other has
+	restoreStanding := model.Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
+		_, status := self.states.State(sidecar.Id(networkId))
+		return status == sidecar.AclGateLoaded, nil
+	})
 	restoreConfig := server.Testing_PushSidecarConfig("sidecar:\n  acl_contract_gate: {enabled: true}\n")
 	self.t.Cleanup(func() {
 		restoreConfig()
+		restoreStanding()
 		restoreGate()
 		gate.Close()
 	})
