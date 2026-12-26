@@ -7,7 +7,7 @@ package sidecare2e
 // The apps are processes of their own and reach it as they reach the real one.
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
-// sign-up's code, a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
+// sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
 // (alone_world_rest_test.go), and the mail and the calendars outside (alone_world_mail_test.go); and, with the internet's names
 // in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
 // (alone_world_git_test.go). It approves nothing and lets no device in.
@@ -53,23 +53,23 @@ func TestAloneWorld(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
-			// enrollment is open to everybody, as at the release (session/AUTH.md, section 4): the build's tag and a time that has passed
-			sidecarYamlLines: []string{"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
+			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
+			// one, as at the release (session/AUTH.md, section 4)
+			sidecarYamlLines: []string{"  availability: {enabled: true}",
+				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
+		beta := newAloneBeta(t)
 		if internet != nil {
 			settings.world = aloneComputeSettings
 		}
 		// with the real check of mail proofs where its program was built
 		world, client, listener := newUserTerminalWorld(t, settings)
-		if !model.SidecarStage2Live() {
-			t.Fatal("a new account can't set a device up on this server: build it with the tag sidecar_stage2")
-		}
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
 			t.Fatal(err)
 		}
 		rest := newAloneRest(t, world)
-		parts := []aloneControlled{newAlonePeople(t, world), rest}
+		parts := []aloneControlled{newAlonePeople(t, world), rest, beta}
 		if internet != nil {
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
