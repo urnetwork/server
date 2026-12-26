@@ -746,6 +746,7 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			http.NotFound(w, r)
 			return
 		}
+		setAloneHomeAddress(listener, r)
 		if host == strings.TrimSuffix(platform.Host, ":443") {
 			websocket.ServeHTTP(w, r)
 			return

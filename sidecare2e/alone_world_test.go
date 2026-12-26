@@ -60,6 +60,7 @@ func TestAloneWorld(t *testing.T) {
 		}
 		// with the real check of mail proofs where its program was built
 		world, client, listener := newUserTerminalWorld(t, settings)
+		listener = &aloneHomeListener{Listener: listener}
 		if !model.SidecarStage2Live() {
 			t.Fatal("a new account can't set a device up on this server: build it with the tag sidecar_stage2")
 		}
