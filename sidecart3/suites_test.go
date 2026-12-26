@@ -1,7 +1,12 @@
 package sidecart3
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +86,142 @@ func TestSidecarT3RunsEverySuiteTest(t *testing.T) {
 	}
 	if !strings.Contains(string(script), "sidecar_testhooks,sidecar_pending") {
 		t.Error("sidecar-t3.sh does not build with sidecar_testhooks and sidecar_pending")
+	}
+}
+
+// No whole-suite script builds with sidecar_disruption or sidecar_filecluster_t3, so sidecar-t3.sh names each test of
+// server's that needs one of them on a line that runs its package: one it leaves out is run by nothing.
+func TestSidecarT3RunsEveryDisruptionAndLayoutTest(t *testing.T) {
+	script, err := os.ReadFile("../sidecar-t3.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	constraint := regexp.MustCompile(`(?m)^//go:build .*\b(sidecar_disruption|sidecar_filecluster_t3)\b`)
+	declaration := regexp.MustCompile(`(?m)^func (Test\w+)\(`)
+	testCount := 0
+	err = filepath.WalkDir("..", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != ".." && strings.HasPrefix(entry.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !constraint.Match(text) {
+			return nil
+		}
+		directory, err := filepath.Rel("..", filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		runs := "go_t3 . "
+		if directory != "." {
+			runs = "go_t3 ./" + filepath.ToSlash(directory) + " "
+		}
+		for _, match := range declaration.FindAllStringSubmatch(string(text), -1) {
+			testCount += 1
+			name := regexp.MustCompile(`\b` + match[1] + `\b`)
+			if !slices.ContainsFunc(strings.Split(string(script), "\n"), func(line string) bool {
+				return strings.Contains(line, runs) && name.MatchString(line)
+			}) {
+				t.Errorf("sidecar-t3.sh does not run %s of %s", match[1], path)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if testCount == 0 {
+		t.Fatal("no test of server's builds with sidecar_disruption or sidecar_filecluster_t3")
+	}
+}
+
+// nightly runs its phases in order, the storage losses last; nightly <phase> goes on from that phase, names the ones
+// before it as not run and never says that every phase passed; and a phase it does not have runs nothing. The script
+// runs here beside a go that writes down its arguments, stores that answer and a test-env.sh that attests nothing.
+func TestSidecarT3GoesOnFromAPhase(t *testing.T) {
+	directory := t.TempDir()
+	script, err := os.ReadFile("../sidecar-t3.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callsPath := filepath.Join(directory, "calls")
+	for name, text := range map[string]string{
+		"sidecar-t3.sh": string(script),
+		"test-env.sh":   "",
+		"go":            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T3_CALLS\"\n",
+		"curl":          "#!/bin/sh\nexit 0\n",
+		"nginx":         "#!/bin/sh\nexit 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (calls string, output string, status int) {
+		if err := os.WriteFile(callsPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(directory, "sidecar-t3.sh")}, args...)...)
+		command.Env = append(os.Environ(), "T3_CALLS="+callsPath, "GO="+filepath.Join(directory, "go"),
+			"PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"), "SIDECAR_LB_NGINX=")
+		said, err := command.CombinedOutput()
+		var exitErr *exec.ExitError
+		if err != nil && !errors.As(err, &exitErr) {
+			t.Fatal(err)
+		}
+		text, err := os.ReadFile(callsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text), string(said), command.ProcessState.ExitCode()
+	}
+
+	// one test of each phase, in their order
+	marks := []string{"TestEveryStoreSuiteRunsOnT3", "nightly-clauses", "^TestScenario", "TestFs86CardCommitsAtTheTeamLimitOnTheLayouts",
+		"TestT3AHostReturningHeals", "TestT3RedisRestartHealsByTheNextHeartbeat", "TestFileClusterSuitePassesOnT3", "TestFileClusterReseedStorageLossesOnT3"}
+	inOrder := func(calls string, marks []string) {
+		t.Helper()
+		at := 0
+		for _, mark := range marks {
+			index := strings.Index(calls[at:], mark)
+			if index < 0 {
+				t.Fatalf("%s does not run in its place:\n%s", mark, calls)
+			}
+			at += index
+		}
+	}
+	calls, output, status := run("nightly")
+	if status != 0 || !strings.Contains(output, "cadence nightly: every phase ok") {
+		t.Fatalf("nightly ended %d:\n%s", status, output)
+	}
+	inOrder(calls, marks)
+
+	calls, output, status = run("nightly", "disruptions")
+	if status != 0 || strings.Contains(output, "every phase ok") ||
+		!strings.Contains(output, "not run: suites, since this run began at disruptions; rows, ") || !strings.Contains(output, "; cluster_faults, ") {
+		t.Fatalf("nightly from disruptions ended %d:\n%s", status, output)
+	}
+	inOrder(calls, marks[5:])
+	for _, mark := range marks[:5] {
+		if strings.Contains(calls, mark) {
+			t.Errorf("nightly from disruptions ran %s", mark)
+		}
+	}
+
+	for _, args := range [][]string{{"nightly", "disruption"}, {"nightly", "suites rows"}, {"suites", "rows"}, {}} {
+		if calls, output, status := run(args...); status != 64 || calls != "" {
+			t.Errorf("%q ended %d after %q:\n%s", args, status, calls, output)
+		}
 	}
 }
 

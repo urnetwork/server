@@ -16,10 +16,14 @@
 #                           (the local stack's run of it is the reduced-scale form, which nothing here runs), then
 #                           T3's cluster faults on the same layouts (TEST-M2-07), which kill and start hosts and
 #                           so run only here, the two saying "not run" when the layouts do not answer, then
-#                           §22.8's disruption rows (TEST-M2-15), which use real time and real processes, and
-#                           last FS-41's storage losses on the same layouts (EVSB-M2-20;
-#                           local/file-cluster-t3/wipe.sh), which remove every drive the layouts have and leave
-#                           them up and empty
+#                           §22.8's disruption rows (TEST-M2-15), which use real time and real processes, then
+#                           §22.9's file-cluster suite on the same layouts (EVSB-M2-17; FS-114, FS-63), and last
+#                           FS-41's storage losses there (EVSB-M2-20; local/file-cluster-t3/wipe.sh), which remove
+#                           every drive the layouts have and leave them up and empty
+#   sidecar-t3.sh nightly <phase>
+#                           the nightly run from that phase on, after one that ended there: suites, rows, scenarios,
+#                           card_commits, cluster_faults, disruptions, cluster_suite, site_loss, in this order. It
+#                           names every phase before it as not run, which is never a pass
 #
 # Everything builds with -tags sidecar_testhooks,sidecar_pending, so the hooks and the pending migration
 # groups are in, and runs with -count=1 and WARP_TEST_ENV_FAIL_FAST=1: server's TestEnv reruns a failed
@@ -34,7 +38,8 @@
 #
 # GO names the go command (as in GO=lowgo), TEST_TIMEOUT go test's -timeout, CARD_COMMITS_TIMEOUT the card
 # commits' -timeout, past their hour, SIDECAR_T3_STATE_DIR where the last connect pin run is kept (a lost one
-# only reruns the rows).
+# only reruns the rows). FILECLUSTER_T3_DRIVE_TIMEOUT, where it is set, is what the layouts were started with
+# (local/file-cluster-t3/README.md): the suite and the storage losses count by it.
 #
 # exit: 0 every phase that ran passed; the failing phase's status otherwise; 64 usage.
 
@@ -51,13 +56,27 @@ minio_health=http://127.0.0.1:59000/minio/health/cluster
 # the first host of T3's meta-1 layout (local/file-cluster-t3/clusters.yml)
 layout_health=http://127.0.0.1:52101/minio/health/cluster
 
+# nightly's phases, each a function below, in the order they run
+phases=(suites rows scenarios card_commits cluster_faults disruptions cluster_suite site_loss)
+
+usage() {
+  echo "usage: sidecar-t3.sh suites | nightly [phase to go on from: ${phases[*]}]" >&2
+  exit 64
+}
+
 cadence=${1:-}
+from=${2:-}
 case $cadence in
-  suites|nightly) ;;
-  *)
-    echo "usage: sidecar-t3.sh suites|nightly" >&2
-    exit 64
+  suites) [ -z "$from" ] || usage ;;
+  nightly)
+    from=${from:-${phases[0]}}
+    known=""
+    for phase in "${phases[@]}"; do
+      [ "$phase" != "$from" ] || known=yes
+    done
+    [ -n "$known" ] || usage
     ;;
+  *) usage ;;
 esac
 
 say() {
@@ -159,15 +178,28 @@ cluster_faults() {
 # §22.8's disruption rows beyond the schedules (TEST-M2-15; sidecart3/disruption.go): a resident killed mid-stream, a
 # Redis master's restart under an evs world and a Postgres restart mid-request, carried out for real on the private
 # stores, and an lb drain through nginx from warp's directives (local/sidecar-lb-fixture), with its client half, an evs
-# world's segment PUT the drain cut retried from the client and landing once, on the local stack's MinIO (QD-758).
+# world's segment PUT the drain cut retried from the client and landing once, on the local stack's MinIO (QD-758); and
+# sockets' half of the Redis restart, a listener's lease back by its next heartbeat (SOCK-M5-17; socketshost).
 # They use real time, so they run here and never at merge.
 disruptions() {
   go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_disruption" -run '^(TestT3ResidentKilledMidStreamResetsTransferFailed|TestT3ResidentMigrationKeepsAStreamWholeOrResetsIt|TestT3ResidentKilledMidCallRetriesWithOneEffect|TestT3ResidentKilledUnderACallItsRetryJoinsTheRun|TestT3RedisMasterRestartLosesOnlyRebuildableState|TestT3PostgresRestartMidRequest)$'
+  go_t3 ./socketshost -tags "$tags,sidecar_disruption" -run '^TestT3RedisRestartHealsByTheNextHeartbeat$'
   if command -v "${SIDECAR_LB_NGINX:-nginx}" >/dev/null 2>&1; then
     go_t3 ./sidecart3 -tags "$tags,sidecar_disruption" -run '^(TestT3LbDrainCutsAStreamedPutWith502|TestT3LbDrainRetriesABufferedPutOnTheSibling)$'
     go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_disruption" -run '^TestT3LbDrainCutSegmentPutRetriesFromTheClientAndLandsOnce$'
   else
     skip "the lb drain rows: no nginx (SIDECAR_LB_NGINX or nginx on PATH)"
+  fi
+}
+
+# §22.9's file-cluster suite on the three layouts (EVSB-M2-17; file_cluster_suite_t3_test.go): FS-114's held commits
+# past the drive timeout the hosts run with, and blobsuite's store cases, on buckets that have served the runs before
+# it. site_loss runs the suite once more on the new empty buckets a lost site gets.
+cluster_suite() {
+  if layout_up; then
+    go_t3 . -tags "$tags,sidecar_filecluster_t3" -run '^TestFileClusterSuitePassesOnT3$'
+  else
+    skip "§22.9's file-cluster suite: the 4-host file-cluster layouts do not answer (local/file-cluster-t3/t3.sh up)"
   fi
 }
 
@@ -189,15 +221,18 @@ connect_pin() {
   awk '/path: connect$/ { found = 1; next } found && /ref:/ { print $2; exit }' "$here/local/source-graph/lock.yml"
 }
 
-suites
 if [ "$cadence" = nightly ]; then
-  rows
-  scenarios
-  card_commits
-  cluster_faults
-  disruptions
-  site_loss
+  begun=""
+  for phase in "${phases[@]}"; do
+    [ "$phase" != "$from" ] || begun=yes
+    if [ -n "$begun" ]; then
+      "$phase"
+    else
+      skip "$phase, since this run began at $from"
+    fi
+  done
 else
+  suites
   pin=$(connect_pin)
   last_pin=$(cat "$state_dir/connect-pin" 2>/dev/null || true)
   if [ -z "$pin" ]; then
