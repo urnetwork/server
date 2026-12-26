@@ -25,6 +25,8 @@ type aloneAppStore struct {
 	stores *computetest.FakeStores
 }
 
+// The App Store by itself, for a server without the companies that take payments (alone_world_money_test.go), whose store it
+// is otherwise.
 func newAloneAppStore(t testing.TB) *aloneAppStore {
 	t.Helper()
 	settings := computetest.DefaultFakeStoresSettings()

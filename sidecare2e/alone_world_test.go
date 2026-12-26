@@ -73,12 +73,18 @@ func TestAloneWorld(t *testing.T) {
 			t.Fatal(err)
 		}
 		rest := newAloneRest(t, world)
-		parts := []aloneControlled{newAlonePeople(t, world), rest, newAloneAppStore(t), beta, newAloneWakes(t, ctx, world)}
+		people := newAlonePeople(t, world)
+		parts := []aloneControlled{people, rest, beta, newAloneWakes(t, ctx, world)}
 		if internet != nil {
 			parts = append(parts, startAloneEdge(t, world))
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t))
+			// one App Store, since our server trusts one
+			money := newAloneMoney(t, world, compute, internet, people)
+			parts = append(parts, money, &aloneAppStore{stores: money.stores})
+		} else {
+			parts = append(parts, newAloneAppStore(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
 		parts = append(parts, newAloneInternet(t, ctx, world, caPath))
