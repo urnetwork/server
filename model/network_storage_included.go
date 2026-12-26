@@ -269,6 +269,61 @@ func ReadNetworkStorageCredit(ctx context.Context, networkId server.Id, addByteC
 	return credit, nil
 }
 
+// The storage with us that a network's plan includes, which is used before the balance (owner decision 1426).
+type NetworkStorageBundle struct {
+	// a Team's is the pool of all its seats
+	IncludedByteCount int64
+	// what is stored with us of the storage the hourly charge counts: the charge is for these bytes above the included
+	// ones, and for nothing else
+	HeldByteCount int64
+	// what the included bytes cost a month where credit pays for them
+	MonthNanoUsd int64
+}
+
+// The storage with us that the network's plan includes, by the rules of the hourly sample
+// (NetworkStorageChargeSampleNetworks); nil where there is none to use: no plan runs, it includes none or has no end, or
+// the network keeps its own storage and may not move it here now. One statement by the network's id.
+func ReadNetworkStorageBundle(ctx context.Context, networkId server.Id) (bundle *NetworkStorageBundle, returnErr error) {
+	if !networkStorageChargeLinked() {
+		return nil, nil
+	}
+	if r := server.HandleError(func() {
+		var paid bool
+		read := &NetworkStorageBundle{}
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(
+				ctx,
+				`
+					SELECT
+						`+networkStoragePaidSql(`state.network_id`, `$2`)+`,
+						`+networkStorageIncludedSql(`state.network_id`, `$2`, 0)+`,
+						CASE WHEN `+networkStorageOnCreditsSql(2)+` THEN state.stored_byte_count ELSE 0 END
+					FROM (
+						SELECT
+							$1::uuid AS network_id,
+							COALESCE((SELECT stored_byte_count FROM network_quota_state WHERE network_id = $1), 0) AS stored_byte_count
+					) state
+				`,
+				networkId,
+				server.NowUtc(),
+			).Scan(&paid, &read.IncludedByteCount, &read.HeldByteCount))
+		})
+		if !paid || read.IncludedByteCount <= 0 || read.IncludedByteCount == math.MaxInt64 {
+			return
+		}
+		if read.HeldByteCount <= 0 && !NetworkLogMoveOpen() && NetworkKeepsOwnStorage(ctx, networkId) {
+			return
+		}
+		read.HeldByteCount = max(0, read.HeldByteCount)
+		ledger := sidecarmodel.DefaultComputeLedgerSettings()
+		read.MonthNanoUsd = ledger.StorageNanoUsd(read.IncludedByteCount, ledger.StorageMonthTime)
+		bundle = read
+	}); r != nil {
+		return nil, errors.New("network storage bundle: the plan and what is stored were not read")
+	}
+	return bundle, nil
+}
+
 // Works out what the credit lacks and the room, from what is stored and included, held the nano-USD that can be set
 // aside for the storage.
 func (self *NetworkStorageCredit) fill(ledger *sidecarmodel.ComputeLedgerSettings, addByteCount int64, heldNanoUsd int64) {
