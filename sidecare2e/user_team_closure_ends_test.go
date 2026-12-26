@@ -270,7 +270,9 @@ func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 		world.outcome(ctx, t, first, sidecar.ProgramScheduleCompleted)
 
 		next, _ := world.save(ctx, t, "studio-reminder", []string{"mail_send"}, "Send the studio's reminder to the approved list.")
-		schedule, due := world.scheduleOnce(ctx, t, next, "", scope)
+		// The computer learns that its network is gone at its connection's next authorization check, up to 60 s after the
+		// deletion (server/session/AUTH.md), so the reminder comes due at least that and the deletion's own time later.
+		schedule, due := world.scheduleOnceWithin(ctx, t, next, "", scope, 3*time.Minute)
 		if row := world.scheduleRow(ctx, t, schedule); row.State != "active" || row.Paused || !row.NextRun.Equal(due) {
 			t.Fatalf("the reminder is not scheduled for %s: %+v", due, row)
 		}

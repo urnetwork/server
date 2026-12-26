@@ -714,8 +714,12 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 		t.Fatal(err)
 	}
 	bound := sidecar.DefaultSidecarSettings().Ingest.HookExitTimeout
-	if event == "PreToolUse" {
+	switch event {
+	case "PreToolUse":
 		bound = sidecar.DefaultSidecarSettings().Ingest.HookPathTimeout
+	case "SessionStart":
+		// Claude Code takes context from this hook, which waits for the open threads of the session's folder (DESIGN.md 16.7)
+		bound = sidecar.DefaultSidecarSettings().Ingest.HookContextTimeout
 	}
 	hookCtx, cancel := context.WithTimeout(ctx, bound+self.startAllowance)
 	defer cancel()
