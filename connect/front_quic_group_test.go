@@ -428,6 +428,65 @@ func TestFrontCloseReachesEachConnectionNotAccepted(t *testing.T) {
 	}
 }
 
+// A front's transport keeps an api or a connect connection only while it is
+// open: one that ended leaves its set, on the quic and the whodis ports, so a
+// front that runs for long holds, and at its close tells, only live ones.
+func TestFrontForgetsEachConnectionThatEnded(t *testing.T) {
+	const connectionCount = 8
+	env := newTestFrontEnv(t, nil)
+	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+		var run *frontQuicRun
+		for _, group := range env.frontServer.quicGroups {
+			if group.key.portKind == portKind && group.key.address == address {
+				run = group.currentRun()
+			}
+		}
+		if run == nil {
+			t.Fatalf("%s: no transport", portKind)
+		}
+		waitHeld := func(want int) {
+			t.Helper()
+			for deadline := time.Now().Add(testFrontProgressTimeout); ; time.Sleep(time.Millisecond) {
+				held := 0
+				for _, conns := range []*quicConns{run.apiConns, run.connectConns} {
+					func() {
+						conns.stateLock.Lock()
+						defer conns.stateLock.Unlock()
+						held += len(conns.conns)
+					}()
+				}
+				if held == want {
+					return
+				}
+				if deadline.Before(time.Now()) {
+					t.Fatalf("%s: the transport holds %d connections, want %d", portKind, held, want)
+				}
+			}
+		}
+		conns := []*quic.Conn{}
+		for i := range connectionCount {
+			serverName, nextProtos := testFrontConnectName, []string(nil)
+			if i%2 == 0 {
+				serverName, nextProtos = testFrontApiName, []string{http3.NextProtoH3}
+			}
+			conn, err := env.dialQuic(address, portKind, serverName, nextProtos)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseWithError(0, "")
+			conns = append(conns, conn)
+		}
+		waitHeld(connectionCount)
+		// one of each kind at a time
+		for i := 0; i < connectionCount; i += 2 {
+			conns[i].CloseWithError(0, "")
+			conns[i+1].CloseWithError(0, "")
+			waitHeld(connectionCount - i - 2)
+		}
+	}
+}
+
 // Closes the front while the dispatch of one connection stands still where
 // configure has it call hold, and returns how the front closed the connection
 // (testFrontCloseCode).
