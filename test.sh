@@ -282,6 +282,11 @@ while IFS= read -r d; do
         continue
     fi
     package_args=()
+    profile_args=(-cpuprofile profile/cpu -memprofile profile/memory)
+    if [[ $d == ./internal/loopbackpprof ]]; then
+        # its tests take the process's one CPU profiler themselves
+        profile_args=(-memprofile profile/memory)
+    fi
     if [[ $d == ./model ]]; then
         package_args=("${native_fee_model_skip_args[@]}")
     elif [[ $d == ./controller ]]; then
@@ -320,7 +325,7 @@ while IFS= read -r d; do
             fi
         fi
         # go test -v "$@" | grep --color=always -e "^" -e "$match"
-        GORACE="log_path=profile/race.out halt_on_error=1" "${package_launcher[@]}" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
+        GORACE="log_path=profile/race.out halt_on_error=1" "${package_launcher[@]}" go test -timeout 0 -v -race "${profile_args[@]}" "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
         pipeline_status=("${PIPESTATUS[@]}")
         test_pipeline_status "${pipeline_status[0]}" "${pipeline_status[1]}" || exit $?
         popd
