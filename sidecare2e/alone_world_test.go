@@ -51,12 +51,17 @@ func TestAloneWorld(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
-		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != ""}
+		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "",
+			// enrollment is open to everybody, as at the release (session/AUTH.md, section 4): the build's tag and a time that has passed
+			sidecarYamlLines: []string{"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		if internet != nil {
 			settings.world = aloneComputeSettings
 		}
 		// with the real check of mail proofs where its program was built
 		world, client, listener := newUserTerminalWorld(t, settings)
+		if !model.SidecarStage2Live() {
+			t.Fatal("a new account can't set a device up on this server: build it with the tag sidecar_stage2")
+		}
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
