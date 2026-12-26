@@ -349,6 +349,44 @@ func TestRemovalTombstonesInTheTransaction(t *testing.T) {
 	})
 }
 
+// A deleted network's phones are sent no wake, though the leases they held stand at evs for up to 7 days: the sender
+// addresses the token of the client a lease names, and the first pass of the network's cleanup, which its deletion
+// queues, ends its clients with their tokens. Another network's phone keeps its own.
+func TestADeletedNetworksPhonesAreSentNoWake(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, firstClientId := newTestPushTokenClient(t, ctx)
+		secondClientId := server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), secondClientId, "", "")
+		_, otherClientId := newTestPushTokenClient(t, ctx)
+		phones := []*SidecarPushTokenRow{
+			setTestPushToken(t, ctx, firstClientId, sidecar.PushTokenPlatformApns, testPushTokenValue).Row,
+			setTestPushToken(t, ctx, secondClientId, sidecar.PushTokenPlatformFcm, testPushTokenValue).Row,
+		}
+		other := setTestPushToken(t, ctx, otherClientId, sidecar.PushTokenPlatformFcm, testPushTokenValue).Row
+
+		if removed, _ := RemoveNetwork(ctx, networkId, nil); !removed {
+			t.Fatal("the network was not deleted")
+		}
+		RemoveDeletedNetworkData(ctx, &DeletedNetwork{NetworkId: networkId}, server.NowUtc(), DefaultDeletedNetworkCleanupSettings())
+		for _, before := range phones {
+			row := testPushTokenRow(t, ctx, before.ClientId)
+			if row == nil || !row.Tombstone() || row.Rev != before.Rev+1 {
+				t.Fatalf("after its network's deletion: %v", row)
+			}
+			// what the sender reads
+			expectTestPushTokenProjected(t, ctx, row)
+			if _, err := SetPushToken(ctx, before.ClientId, sidecar.PushTokenPlatformApns, testPushTokenValue, nil); !errors.Is(err, ErrPushTokenClientRemoved) {
+				t.Fatalf("a deleted network's phone registers again: %v", err)
+			}
+		}
+		if row := testPushTokenRow(t, ctx, otherClientId); row.Tombstone() || row.Rev != other.Rev {
+			t.Fatalf("another network's phone: %v", row)
+		}
+		expectTestPushTokenProjected(t, ctx, other)
+	})
+}
+
 // A vendor's rejection tombstones the row only at the revision the sender read with the token, so a newer
 // registration survives it, and applies the tombstone.
 func TestTombstoneOnlyAtTheReadRevision(t *testing.T) {
