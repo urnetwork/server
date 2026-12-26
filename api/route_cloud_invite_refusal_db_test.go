@@ -156,7 +156,10 @@ func TestCloudInviteRechecksMemberInKeyTransaction(test *testing.T) {
 		var member *model.NetworkMember
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, "INSERT INTO network_team(network_id) VALUES ($1)", teamId))
-			var err error
+			// a team that is not paid for takes no first device
+			now := server.NowUtc()
+			_, err := model.AddTeamGrantInTx(ctx, tx, teamId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)
+			server.Raise(err)
 			member, err = model.AddNetworkMemberInTx(ctx, tx, &model.AddNetworkMemberArgs{
 				NetworkId: teamId, UserId: self.userId, Role: model.NetworkMemberRoleMember,
 			})

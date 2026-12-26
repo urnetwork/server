@@ -379,6 +379,7 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, _ := newTestSignInTeam(t, ctx, false)
+		payTestTeam(t, ctx, networkId)
 		newTestRemoveSignedNetwork(t, ctx, networkId)
 		memberSession := func(role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
 			userId := server.NewId()

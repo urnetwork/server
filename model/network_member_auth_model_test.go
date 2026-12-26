@@ -30,6 +30,17 @@ func newTestSignInTeam(t testing.TB, ctx context.Context, ssoRequired bool) (net
 	return
 }
 
+// Pays for the team from an hour ago on: before that its first device is refused, since it would begin the log at home
+// (networkAwaitsTeamPaymentInTx).
+func payTestTeam(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	now := server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		_, err := AddTeamGrantInTx(ctx, tx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)
+		server.Raise(err)
+	})
+}
+
 // Adds userId to the team.
 func addTestSignInMember(t testing.TB, ctx context.Context, networkId server.Id, userId server.Id, role NetworkMemberRole, pending bool) *NetworkMember {
 	t.Helper()
