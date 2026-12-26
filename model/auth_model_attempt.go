@@ -545,8 +545,9 @@ func userAuthAttemptAtForClient(
 }
 
 // Clears the account's histories of every kind after a successful sign-in, or a
-// right code. The caller ip's lookup history stays: a success must not give back the budget, or one
-// account's sign-in would reset the budget of every lookup made before it.
+// right code. The caller ip's lookup history stays: a success must not give
+// back the budget, or one account's sign-in would reset the budget of every
+// lookup made before it.
 func SetUserAuthAttemptSuccess(
 	ctx context.Context,
 	userAuthAttemptId UserAuthAttemptId,
@@ -577,10 +578,10 @@ func SetUserAuthAttemptSuccess(
 }
 
 // Clears the histories of every kind of `userAuths`, every email and phone one
-// account signs in with, at the caller's address and from anywhere, after a password reset
-// that proved the account's address (AuthPasswordSet): the failed sign-ins and
-// the reset sends before it no longer count, as they would not after a
-// successful sign-in. Before this a person who reached the limit, reset the
+// account signs in with, at the caller's address and from anywhere, after a
+// password reset that proved the account's address (AuthPasswordSet): the
+// failed sign-ins and the reset sends before it no longer count, as they would
+// not after a successful sign-in. Before this a person who reached the limit, reset the
 // password and signed in at once was refused again for the limit's lookback
 // (support inbox 10236). The caller ip's lookup budget stays, as after a
 // sign-in. The password has changed by then, so a store that cannot clear is
