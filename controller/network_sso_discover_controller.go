@@ -10,7 +10,7 @@ package controller
 // and every address it does not route answers alike, an empty result: one
 // that does not parse, a domain no network added, one added and not verified,
 // one dropped, and a verified one whose team has no IdP. The limit and the
-// availability checks run before the domain is read, so their refusals say
+// availability checks run before the domain is looked up, so their refusals say
 // nothing of it either.
 //
 // The request names the app that asks, its state and its code challenge, which
@@ -20,6 +20,8 @@ package controller
 // a routed one. The address is never logged.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,35 +32,51 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Tunables of discovery's limit.
+// Tunables of discovery's limits.
 type NetworkSsoDiscoverSettings struct {
-	// One caller address's discoveries in AddressLookback: 30 in 10 min, an
-	// office signing in behind one address. Each routed discovery fetches the
-	// IdP's discovery document, so the limit also bounds what api asks of an
-	// IdP for one caller. Non-positive limits nothing.
+	// One caller address's discoveries in AddressLookback: 1000 in 10 min, so
+	// that a whole office behind one address starts its day. Each routed
+	// discovery fetches the IdP's discovery document, so the limit also bounds
+	// what api asks of an IdP for one caller. Non-positive limits nothing.
 	AddressLimit    int
 	AddressLookback time.Duration
-	// The same over a longer time: 200 in 24 h, so that nobody tries out
-	// domains by the thousand. Non-positive limits nothing.
-	AddressLongLimit    int
-	AddressLongLookback time.Duration
+	// The different domains one caller address asks about in DomainLookback:
+	// 200 in 24 h, so that nobody tries out domains by the thousand. A domain
+	// it asked about already costs nothing more, so a team's people are one,
+	// however many sign in behind the address. Non-positive limits nothing.
+	DomainLimit    int
+	DomainLookback time.Duration
 }
 
 func DefaultNetworkSsoDiscoverSettings() *NetworkSsoDiscoverSettings {
 	return &NetworkSsoDiscoverSettings{
-		AddressLimit:    30,
+		AddressLimit:    1000,
 		AddressLookback: 10 * time.Minute,
 
-		AddressLongLimit:    200,
-		AddressLongLookback: 24 * time.Hour,
+		DomainLimit:    200,
+		DomainLookback: 24 * time.Hour,
 	}
 }
 
 // The prefix of discovery's IP rate-limit histories.
-const (
-	networkSsoDiscoverRateLimitKeyPrefix     = "sso_discover."
-	networkSsoDiscoverLongRateLimitKeyPrefix = "sso_discover_long."
-)
+const networkSsoDiscoverRateLimitKeyPrefix = "sso_discover."
+
+// Adds a domain to the ones an address asked about, unless that is one too
+// many: 1 for a domain it holds or takes, 0 for a refusal, which adds nothing.
+// The scores are the times each was first asked, and one past the lookback goes.
+// KEYS[1] the address's set. ARGV: now, the lookback (ms), the domain, the limit.
+var networkSsoDiscoverDomainScript = server.NewRedisScript("sso_discover_domain", `
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[1]) - tonumber(ARGV[2]))
+if redis.call('ZSCORE', KEYS[1], ARGV[3]) then
+    return 1
+end
+if tonumber(ARGV[4]) <= redis.call('ZCARD', KEYS[1]) then
+    return 0
+end
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[3])
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return 1
+`)
 
 type NetworkSsoDiscoverArgs struct {
 	// the address the person signs in with; only its domain is read
@@ -88,8 +106,11 @@ type NetworkSsoDiscoverResult struct {
 }
 
 // Counts one discovery against the caller's address hash and refuses past
-// either limit. A caller whose address cannot be read is not limited here.
-func limitNetworkSsoDiscover(clientSession *session.ClientSession, settings *NetworkSsoDiscoverSettings) error {
+// either limit, whatever the domain routes to: a refusal comes before the
+// domain is looked up. A caller whose address cannot be read is not limited
+// here, nor one the rate limits leave out.
+func limitNetworkSsoDiscover(clientSession *session.ClientSession, email string, settings *NetworkSsoDiscoverSettings) error {
+	ctx := clientSession.Ctx
 	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
 	if err != nil {
 		clientAddressHash, _, err := clientSession.ClientAddressHashPort()
@@ -98,36 +119,52 @@ func limitNetworkSsoDiscover(clientSession *session.ClientSession, settings *Net
 		}
 		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
 	}
-	for _, limit := range []struct {
-		keyPrefix string
-		count     int
-		lookback  time.Duration
-	}{
-		{networkSsoDiscoverRateLimitKeyPrefix, settings.AddressLimit, settings.AddressLookback},
-		{networkSsoDiscoverLongRateLimitKeyPrefix, settings.AddressLongLimit, settings.AddressLongLookback},
-	} {
-		if limit.count <= 0 {
-			continue
-		}
+	refused := fmt.Errorf("%d Too many sign-in attempts. Try again later.", http.StatusTooManyRequests)
+	now := server.NowUtc()
+	if 0 < settings.AddressLimit {
 		_, allowed, err := server.CheckIpRateLimitAttempt(
-			clientSession.Ctx,
+			ctx,
 			rateLimitClient,
 			"",
-			server.NowUtc(),
+			now,
 			server.IpRateLimitAttemptSettings{
-				KeyPrefix:       limit.keyPrefix,
-				AddressLookback: limit.lookback,
+				KeyPrefix:       networkSsoDiscoverRateLimitKeyPrefix,
+				AddressLookback: settings.AddressLookback,
 				// the history holds this attempt and refuses at its limit
-				AddressLimit:   limit.count + 1,
-				GlobalLookback: limit.lookback,
-				GlobalLimit:    limit.count + 1,
+				AddressLimit:   settings.AddressLimit + 1,
+				GlobalLookback: settings.AddressLookback,
+				GlobalLimit:    settings.AddressLimit + 1,
 			},
 		)
 		if err != nil {
 			return fmt.Errorf("sso discover rate limit: %w", err)
 		}
 		if !allowed {
-			return fmt.Errorf("%d Too many sign-in attempts. Try again later.", http.StatusTooManyRequests)
+			return refused
+		}
+	}
+	if 0 < settings.DomainLimit && !rateLimitClient.Excluded() {
+		// neither the address nor its domain is kept in clear
+		addressHash := rateLimitClient.IpHashHex()
+		domainHash := sha256.Sum256([]byte(addressHash + "/" + model.NetworkSsoDomainOfEmail(email)))
+		var allowed int64
+		var err error
+		server.Redis(ctx, func(r server.RedisClient) {
+			allowed, err = networkSsoDiscoverDomainScript.Run(
+				ctx,
+				r,
+				[]string{fmt.Sprintf("{sso_discover_domains_%s}", addressHash)},
+				now.UnixMilli(),
+				settings.DomainLookback.Milliseconds(),
+				hex.EncodeToString(domainHash[:16]),
+				settings.DomainLimit,
+			).Int64()
+		})
+		if err != nil {
+			return fmt.Errorf("sso discover domain limit: %w", err)
+		}
+		if allowed != 1 {
+			return refused
 		}
 	}
 	return nil
@@ -143,7 +180,7 @@ func networkSsoDiscoverWithSettings(discover *NetworkSsoDiscoverArgs, clientSess
 	if model.CurrentNetworkSsoFlowStore() == nil {
 		return nil, fmt.Errorf("%d Sign-in through an IdP is not available yet.", http.StatusServiceUnavailable)
 	}
-	if err := limitNetworkSsoDiscover(clientSession, settings); err != nil {
+	if err := limitNetworkSsoDiscover(clientSession, discover.Email, settings); err != nil {
 		return nil, err
 	}
 	app := &NetworkSsoApp{State: discover.State, Challenge: discover.CodeChallenge}

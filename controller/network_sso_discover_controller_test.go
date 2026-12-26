@@ -46,7 +46,7 @@ func TestSsoDiscoverRoutesOnlyAVerifiedDomain(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		team := newTestSsoTeam(t)
 		settings := DefaultNetworkSsoDiscoverSettings()
-		settings.AddressLimit, settings.AddressLongLimit = 0, 0
+		settings.AddressLimit, settings.DomainLimit = 0, 0
 		app := newTestSsoApp("android")
 		testWriteDomainRow(t, team, team.teamId, "routed.example", true)
 		testWriteDomainRow(t, team, team.teamId, "unverified.example", false)
@@ -165,14 +165,40 @@ func TestSsoDiscoverIsLimitedPerAddress(t *testing.T) {
 		}
 		connect.AssertEqual(t, discover(otherAddress, "someone@unknown.example"), nil)
 
-		// and over a day, whatever the short limit leaves
-		settings.AddressLimit, settings.AddressLongLimit = 0, 3
+		// and in the different domains it asks about over a day, whatever each
+		// answers, while one it asked about already stays open to it
+		settings.AddressLimit, settings.DomainLimit = 0, 3
 		dayAddress := fmt.Sprintf("[2001:db8:%x:%x::1]:1", group(12), group(14)^0xffff)
-		for range settings.AddressLongLimit {
-			connect.AssertEqual(t, discover(dayAddress, "someone@unknown.example"), nil)
+		for _, email := range []string{"someone@one.example", "someone@Routed.example", "not-an-address"} {
+			connect.AssertEqual(t, discover(dayAddress, email), nil)
 		}
-		if err := discover(dayAddress, "someone@unknown.example"); err == nil || !strings.HasPrefix(err.Error(), "429 ") {
-			t.Fatalf("past the day's limit: %v", err)
+		for _, email := range []string{"someone@two.example", "someone@three.example"} {
+			if err := discover(dayAddress, email); err == nil || !strings.HasPrefix(err.Error(), "429 ") {
+				t.Fatalf("%q past the day's domains: %v", email, err)
+			}
+		}
+		connect.AssertEqual(t, discover(dayAddress, "another@routed.example"), nil)
+		connect.AssertEqual(t, discover(otherAddress, "someone@two.example"), nil)
+	})
+}
+
+// An office starts its day behind one address: 500 people of one domain sign in
+// through their team's IdP within the hour, all at once at the worst, and the
+// default limits refuse none of them.
+func TestSsoDiscoverServesAWholeOfficeBehindOneAddress(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		team := newTestSsoTeam(t)
+		testWriteDomainRow(t, team, team.teamId, "office.example", true)
+		idBytes := server.NewId().Bytes()
+		officeAddress := fmt.Sprintf("[2001:db8:%x:%x::1]:1", uint16(idBytes[12])<<8|uint16(idBytes[13]), uint16(idBytes[14])<<8|uint16(idBytes[15]))
+		app := newTestSsoApp("windows")
+		for i := range 500 {
+			clientSession := session.NewLocalClientSession(team.ctx, officeAddress, nil)
+			result, err := NetworkSsoDiscover(testSsoDiscoverArgs(app, fmt.Sprintf("person-%d@office.example", i)), clientSession)
+			clientSession.Cancel()
+			if err != nil || result.AuthorizationUrl == "" {
+				t.Fatalf("person %d of the office: %+v %v", i+1, result, err)
+			}
 		}
 	})
 }
