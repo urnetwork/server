@@ -1386,6 +1386,41 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	}
 }
 
+// Opens a new laptop's keychain with ur unlock on a terminal. The profile has no session bus and so no desktop keyring,
+// where ur keeps its key in a key file and has no pass to ask for (DESIGN.md 5.9): a question here fails the case.
+func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
+	t.Helper()
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	command := native.command(callCtx, "unlock")
+	command.Dir = cwd
+	terminal, err := pty.Start(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	output, readErr := io.ReadAll(terminal)
+	if readErr != nil && !errors.Is(readErr, syscall.EIO) {
+		t.Fatal(readErr)
+	}
+	if err := command.Wait(); err != nil || len(output) != 0 {
+		t.Fatalf("native unlock with a key file: %v (%s)", err, output)
+	}
+	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
+		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var status struct {
+		KeyStore string `json:"key_store"`
+	}
+	if err := client.Call(callCtx, "status", struct{}{}, false, &status); err != nil || status.KeyStore != "key_file" {
+		t.Fatalf("the laptop's key is in %q, want its key file: %v", status.KeyStore, err)
+	}
+}
+
 // Answers a stock CLI prompt on its controlling terminal. The logout command
 // sends no network argument and therefore uses its project's .ur.
 func runUserStartSelectionTerminal(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string, operation string, prompt string, answer string) string {
