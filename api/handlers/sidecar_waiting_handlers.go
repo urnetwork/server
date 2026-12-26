@@ -12,3 +12,9 @@ import (
 func GetSidecarWaiting(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireClient(router.PrivateErrors(controller.SidecarWaiting), w, r)
 }
+
+// POST /sidecar/waiting-refuse {sidecar_id} (D-UI-69): a device of the network's takes one that waits off its list, Client
+// class on the strict_exp allowlist (api/route_authz.go).
+func SidecarWaitingRefuse(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(router.PrivateErrorsWithInput(controller.SidecarWaitingRefuse), w, r)
+}

@@ -370,6 +370,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"GET /network/scim-changes":          {path: "/network/scim-changes"},
 		"POST /network/member-invite":        {path: "/network/member-invite", body: map[string]any{"email": "attacker@example.com", "role": model.NetworkMemberRoleOwner, "expire_days": 7}},
 		"POST /network/member-invite-accept": {path: "/network/member-invite-accept", body: map[string]any{"invite_bearer": "attacker"}},
+		"GET /network/member-invites":        {path: "/network/member-invites"},
+		"POST /network/member-invite-revoke": {path: "/network/member-invite-revoke", body: map[string]any{"invite_id": server.NewId()}},
 		"GET /network/member-invite-joins":   {path: "/network/member-invite-joins"},
 		"POST /auth/network-switch":          {path: "/auth/network-switch", body: map[string]any{"network_id": self.networkId}},
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},

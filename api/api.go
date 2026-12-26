@@ -537,6 +537,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/scim-token", handlers.SetNetworkScimToken),
 		// §7.5's invitations and network switching (TEAM-M6-04)
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
+		// a team's open invites, and taking one back (decision 1452)
+		router.NewRoute("GET", "/network/member-invites", handlers.GetNetworkMemberInvites),
+		router.NewRoute("POST", "/network/member-invite-revoke", handlers.RevokeNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
 		// the proof an invited person's first device sends the device that invited them
 		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
@@ -604,6 +607,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
 		// the caller's own member's devices that wait to be let in, for `ur devices` (decision 1232)
 		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
+		// a person refuses a device that waits (D-UI-69, decision 1452)
+		router.NewRoute("POST", "/sidecar/waiting-refuse", handlers.SidecarWaitingRefuse),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),

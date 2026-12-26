@@ -397,6 +397,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"PATCH /scim/v2/([^/]+)/Groups/([^/]+)":         routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":        routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
+	"GET /network/member-invites":                   routeAccessNetwork, // a team's open invites, for the roles the caller may invite as, by the model (§7.5)
+	"POST /network/member-invite-revoke":            routeAccessNetwork, // takes an open invite back, by whoever may make such a one, by the model (§7.5)
 	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
 	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
 	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5): the model asks for an Owner or Admin, and gives a device those of its own member's invites alone
@@ -451,6 +453,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/push-token":                      routeAccessClient,   // the bearer's own client's wake token (§18.7)
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
 	"GET /sidecar/waiting":                          routeAccessClient,   // the bearer's own member's devices that wait to be let in, by the controller
+	"POST /sidecar/waiting-refuse":                  routeAccessClient,   // takes a device the network never let in off its list: the bearer's member's, one they invited, or an admin's any, by the controller (D-UI-69)
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
@@ -681,6 +684,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /sidecar/wake": true,
 	// the devices of the bearer's own member that wait to be let in (decision 1232)
 	"GET /sidecar/waiting": true,
+	// and refusing one that waits (D-UI-69)
+	"POST /sidecar/waiting-refuse": true,
 	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
 	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there

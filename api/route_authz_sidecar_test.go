@@ -248,6 +248,8 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/wake",
 	// a member's own devices that wait to be let in (decision 1232)
 	"GET /sidecar/waiting",
+	// and refusing one that waits (D-UI-69)
+	"POST /sidecar/waiting-refuse",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
