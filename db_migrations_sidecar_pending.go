@@ -58,6 +58,7 @@ func sidecarPendingMigrations() []any {
 		sidecarMailObservationMigrations(),
 		sidecarTeamChargesMigrations(),
 		servicesInquiryMigrations(),
+		sidecarMemberSuspensionMigrations(),
 	)
 }
 
@@ -2797,6 +2798,27 @@ func sidecarTeamChargesMigrations() []any {
 				ADD COLUMN visitor_charges_end_time timestamp NULL
 		`),
 		newCodeMigration(sidecarTeamChargesMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// Owner decision 1446. A suspended member reaches nothing and can be brought back (model/network_member_suspend_model.go);
+// removal_wait_time is set beside or instead of suspend_time where the team's identity provider ended the membership and
+// the end waits. Both are catalog-only additions, and pending, which every credential check asks, stays the one answer to
+// whether a member reaches anything.
+func sidecarMemberSuspensionMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_member
+				ADD COLUMN suspend_time timestamp NULL,
+				ADD COLUMN removal_wait_time timestamp NULL
+		`),
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS network_member_removal_wait_time`,
+			`CREATE INDEX CONCURRENTLY network_member_removal_wait_time ON network_member (network_id, member_id) WHERE removal_wait_time IS NOT NULL`,
+			`CREATE INDEX network_member_removal_wait_time ON network_member (network_id, member_id) WHERE removal_wait_time IS NOT NULL`,
+		),
+		newCodeMigration(sidecarMemberSuspensionMigrationId, func(ctx context.Context) {}),
 	}
 }
 
