@@ -106,7 +106,6 @@ type NetworkSsoRequiredArgs struct {
 	Required bool `json:"required"`
 }
 
-// The team's IdPs after a change.
 // Why a change was refused, for an app's own words (NetworkIdpChangeError.Code).
 const (
 	NetworkIdpErrorProviderGone = "provider_gone"
@@ -120,6 +119,7 @@ var networkIdpErrorCodes = map[string]string{
 	networkIdpNoneMessage:      NetworkIdpErrorNoProvider,
 }
 
+// The team's IdPs after a change.
 type NetworkIdpChangeResult struct {
 	Idp *NetworkTeamIdpState `json:"idp,omitempty"`
 	// after a removal, the members whose access ended before it and who can't
