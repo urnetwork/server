@@ -33,6 +33,8 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
@@ -456,6 +458,18 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 	of("/buy/pages", func(context.Context, func(name string) string) (string, error) {
 		return strconv.Itoa(self.stores.Stripe.RequestCount("POST /v1/checkout/sessions") + self.pro.pageCount()), nil
 	})
+	// others in the network spend nano_usd of its balance on a private model
+	of("/spend", func(ctx context.Context, value func(name string) string) (string, error) {
+		networkId, err := sidecar.ParseId(value("network_id"))
+		if err != nil {
+			return "", err
+		}
+		nanoUsd, err := strconv.ParseInt(value("nano_usd"), 10, 64)
+		if err != nil {
+			return "", err
+		}
+		return "", self.spend(ctx, networkId, nanoUsd)
+	})
 	// our team stops or starts the private model's provider, the one thing here that credit can be spent on
 	of("/provider", func(ctx context.Context, value func(name string) string) (string, error) {
 		db, err := self.compute.env.Db()
@@ -467,6 +481,26 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 			&computeservice.ComputeProviderGateResult{Gate: gate, Passed: value("on") == "yes", By: "journeys"}, time.Now().UTC().Truncate(time.Millisecond))
 		return "", err
 	})
+}
+
+// A call as the broker books it, by a device that is none of the journey's apps.
+func (self *aloneMoney) spend(ctx context.Context, networkId sidecar.Id, nanoUsd int64) error {
+	env, ledger := self.compute.env, self.compute.ledger
+	hold, err := computeledger.ComputeHold(env, ctx, ledger, &computeledger.ComputeHoldRequest{NetworkId: networkId, Kind: computemodel.ComputeChargeKindInference,
+		Path: computemodel.ComputeHoldPathTee, SubjectRef: sidecar.NewId(), SidecarId: sidecar.NewId(), Provider: 1, HoldNanoUsd: nanoUsd, ReserveNanoUsd: nanoUsd})
+	if err != nil {
+		return err
+	}
+	if !hold.Admitted {
+		return fmt.Errorf("the balance doesn't pay %d: %+v", nanoUsd, hold.Refusal)
+	}
+	settled, err := computeledger.ComputeSettle(env, ctx, ledger, &computeledger.ComputeSettleRequest{NetworkId: networkId, OpKey: hold.OpKey, Path: computemodel.ComputeHoldPathTee,
+		Outcome: &computeledger.ComputeOutcome{Units: computemodel.ComputeUnits{InputTokens: 100, OutputTokens: 20}, AmountNanoUsd: nanoUsd, CostNanoUsd: nanoUsd / 2,
+			EndTime: hold.StartTime, SettleTime: hold.StartTime}})
+	if err == nil && settled.State != computeledger.ComputeSettleSettled {
+		err = fmt.Errorf("the call wasn't charged: %s", settled.State)
+	}
+	return err
 }
 
 // What the App Store gives an app of a transaction: its id and the signed words.
