@@ -37,13 +37,14 @@ import (
 //	          the same 404, so a look says nothing about X beyond a live code. A
 //	          network that claimed the code already is answered as before while
 //	          its share stands, so an accept that was cut off can be finished.
-//	claim     the code's hash alone: one use taken, and Y bound to a share as
-//	          its invited network, the invite's own row for its first claim and
-//	          a new row holding the same target table for each later one; the
-//	          answer is the share, X's sealed targets with it. A claim Y repeats
-//	          answers the share it holds and takes no use. The invite's row
-//	          stands at no uses until its window closes, for those repeats
-//	          alone, and goes then.
+//	claim     the code's hash alone, or with the SHA-256 of the target table the
+//	          person looked at, which refuses another table with 409: one use
+//	          taken, and Y bound to a share as its invited network, the invite's
+//	          own row for its first claim and a new row holding the same target
+//	          table for each later one; the answer is the share, X's sealed
+//	          targets with it. A claim Y repeats answers the share it holds and
+//	          takes no use. The invite's row stands at no uses until its window
+//	          closes, for those repeats alone, and goes then.
 //	complete  the share's id with Y's alias table sealed under K and the accept
 //	          status §17.9's preflight reached: stored once, for the share Y
 //	          claimed; a retry of the same bytes answers as the first did, and
@@ -99,6 +100,8 @@ var (
 	ErrNetworkAclShareNotIncluded = errors.New("This network's plan does not include network shares.")
 	// The share is accepted already, with other tables than the ones posted.
 	ErrNetworkAclShareAccepted = errors.New("This network share is accepted already.")
+	// The claim names another target table than the invite's.
+	ErrNetworkAclShareTargetsChanged = errors.New("This invite no longer offers what was looked at.")
 )
 
 // One invite's row.
@@ -419,17 +422,20 @@ func LookNetworkAclInvite(ctx context.Context, networkId server.Id, codeHash []b
 
 // Y's claim (see the file header): one use of a live invite taken and Y bound
 // to a share, or the share Y holds of it already with no use taken. The answer
-// is the share's row, X's sealed targets in it.
+// is the share's row, X's sealed targets in it. A targetTableSha256 of the
+// table Y looked at refuses any other with ErrNetworkAclShareTargetsChanged, and
+// nil asks nothing of it.
 func ClaimNetworkAclInvite(
 	ctx context.Context,
 	invitedNetworkId server.Id,
 	codeHash []byte,
+	targetTableSha256 []byte,
 	now time.Time,
 ) (*NetworkBridgeShare, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, ErrNetworkAclShareUnavailable
 	}
-	if len(codeHash) != sha256.Size {
+	if len(codeHash) != sha256.Size || (len(targetTableSha256) != 0 && len(targetTableSha256) != sha256.Size) {
 		return nil, ErrNetworkAclShareInvalid
 	}
 	// the checks that read another store run before the transaction, on the
@@ -478,6 +484,12 @@ func ClaimNetworkAclInvite(
 			// spent: the row stands for the networks that claimed it
 			returnErr = ErrNetworkAclShareNotFound
 			return
+		}
+		if len(targetTableSha256) != 0 {
+			if tableSha256 := sha256.Sum256(template.TargetTable); !bytes.Equal(tableSha256[:], targetTableSha256) {
+				returnErr = ErrNetworkAclShareTargetsChanged
+				return
+			}
 		}
 		if heldShareId != nil {
 			// a repeat of a claim that was answered or lost
@@ -686,12 +698,15 @@ type AclInviteResult struct {
 }
 
 // POST /acl/accept-invite's body: a look names the code's hash with look, a claim
-// the code's hash alone, and a completion the share's id with Y's alias table and
-// the accept status.
+// the code's hash alone or with the hash of the target table looked at, and a
+// completion the share's id with Y's alias table and the accept status.
 type AclAcceptInviteArgs struct {
 	CodeHash []byte `json:"code_hash,omitempty"`
 	// Show what the code offers and take nothing.
 	Look bool `json:"look,omitempty"`
+	// SHA-256 of the sealed target table a look answered, 32 bytes: a claim of an
+	// invite that offers another is refused.
+	TargetTableSha256 []byte `json:"target_table_sha256,omitempty"`
 
 	ShareId *server.Id `json:"share_id,omitempty"`
 	// Y's aliases sealed under K, label aliases, and their version, 1 at an
@@ -727,7 +742,7 @@ func networkAclShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNetworkAclShareNotIncluded):
 		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
-	case errors.Is(err, ErrNetworkAclShareAccepted):
+	case errors.Is(err, ErrNetworkAclShareAccepted), errors.Is(err, ErrNetworkAclShareTargetsChanged):
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
 	}
 	return networkBridgeShareHttpError(err)
@@ -770,7 +785,7 @@ func AclLookInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientSes
 	if !networkBridgeShareCallerIsSidecar(clientSession) {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Network share invites are a sidecar's.")
 	}
-	if accept == nil || !accept.Look || accept.completes() {
+	if accept == nil || !accept.Look || len(accept.TargetTableSha256) != 0 || accept.completes() {
 		return nil, networkAclShareHttpError(ErrNetworkAclShareInvalid)
 	}
 	look, err := LookNetworkAclInvite(clientSession.Ctx, clientSession.ByJwt.NetworkId, accept.CodeHash, server.NowUtc())
@@ -806,8 +821,8 @@ func AclAcceptInvite(accept *AclAcceptInviteArgs, clientSession *session.ClientS
 	var err error
 	switch {
 	case accept.ShareId == nil && len(accept.AliasTable) == 0 && accept.AcceptStatus == "":
-		share, err = ClaimNetworkAclInvite(ctx, networkId, accept.CodeHash, server.NowUtc())
-	case accept.ShareId != nil:
+		share, err = ClaimNetworkAclInvite(ctx, networkId, accept.CodeHash, accept.TargetTableSha256, server.NowUtc())
+	case accept.ShareId != nil && len(accept.TargetTableSha256) == 0:
 		share, err = CompleteNetworkAclInvite(ctx, networkId, *accept.ShareId, accept.AliasTable, accept.AliasTableVersion, accept.AcceptStatus)
 	default:
 		err = ErrNetworkAclShareInvalid
