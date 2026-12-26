@@ -7569,6 +7569,207 @@
         }
       ],
       "interval": "5m"
+    },
+    {
+      "id": 182,
+      "type": "row",
+      "title": "full tests of URL turns: a real download and the app's speed test",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 541
+      },
+      "panels": []
+    },
+    {
+      "id": 183,
+      "type": "timeseries",
+      "title": "full tests by part and outcome / min",
+      "description": "Acknowledged URL turns that also made the full test, by part (test) and how the part ended, for the selected countries. A marked turn makes it once its URL's result is fixed and only when the IPv4 HTTPS leg passed, in the tunnel it already has; no outcome of it changes the turn's result. download, one part of a public file: measured; failed, the provider's path did not carry it; refused_by_site, the site answered and did not serve it; not_tested, the prober's own fault. speed_test, one /ping of the app's speed test: served, as the app would find it; late, answered only at the second try, which the app calls not supported; refused, no_answer or broken, the provider does not serve it; not_tested. The reads \"not tested\" split that outcome by reason, for every country: no_file, the pool named none; no_time, the URL's loads left too little of the turn; turn_ended; path_gone, the tunnel was gone; stalled, the taskworker stood still; one_piece, the body came at once. Each result is in the history's url_probe_evidence.full_test.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 542
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (test, outcome) (rate(urnetwork_url_probe_full_tests_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\"}[$__rate_interval])) * 60",
+          "legendFormat": "{{test}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (test, reason) (rate(urnetwork_url_probe_full_tests_not_tested_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 60",
+          "legendFormat": "{{test}} not tested: {{reason}}"
+        }
+      ],
+      "interval": "1m"
+    },
+    {
+      "id": 184,
+      "type": "timeseries",
+      "title": "providers that answer the app's speed test, share by country (6h, 15 lowest)",
+      "description": "The share of tested turns whose provider answered the app's speed test at the first or the second try, by the country of the provider's claim, over the last six hours. not_tested turns are left out, and so is a country with under 20 tests. The app says \"not supported\" for every provider that is not served at the first try.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 542
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "bottomk(15, sum by (country) (increase(urnetwork_url_probe_full_tests_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",test=\"speed_test\",outcome=~\"served|late\"}[6h])) / (sum by (country) (increase(urnetwork_url_probe_full_tests_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",test=\"speed_test\",outcome!=\"not_tested\"}[6h])) >= 20))",
+          "legendFormat": "{{country}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 185,
+      "type": "timeseries",
+      "title": "downloads not measured by site, share (1h, top 15)",
+      "description": "The share of each site's downloads that failed or that the site refused, over the last hour; not_tested turns are left out, and so is a site with under 20 downloads. Every turn draws its site at random, so the sites should read alike: one above the others is at fault itself, and its file (qualityprobe.yml downloads) needs another. A site at 100 % that \"rests\" is left out of the served pool: for a day once it refused a quarter of an hour's downloads or failed half of them while the others did not, or until the next UTC day once it carried its day's bytes.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 550
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(15, sum by (host) (increase(urnetwork_url_probe_downloads_by_site_total{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome=~\"failed|refused_by_site\"}[1h])) / (sum by (host) (increase(urnetwork_url_probe_downloads_by_site_total{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome!=\"not_tested\"}[1h])) >= 20))",
+          "legendFormat": "{{host}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (host) (urnetwork_provider_download_site_at_rest{env=\"$env\",service=\"taskworker\",instance!=\"\"}) == 1",
+          "legendFormat": "{{host}} rests"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 186,
+      "type": "timeseries",
+      "title": "download speed p10 / p50 and bytes / s",
+      "description": "The measured downloads' speed after their start, across every site and provider: the slowest tenth and the middle over the last hour, beside the bytes the downloads read each second, whatever their outcome. The figure of a fast provider far from the site reads under its true speed, since a small part ends before the connection is at full speed.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 550
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.1, sum by (le) (increase(urnetwork_url_probe_download_bytes_per_second_bucket{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h])))",
+          "legendFormat": "speed p10"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.5, sum by (le) (increase(urnetwork_url_probe_download_bytes_per_second_bucket{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h])))",
+          "legendFormat": "speed p50"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(urnetwork_url_probe_download_bytes_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval]))",
+          "legendFormat": "bytes read / s"
+        }
+      ],
+      "interval": "5m"
     }
   ]
 }
