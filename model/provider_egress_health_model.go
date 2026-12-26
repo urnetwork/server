@@ -284,6 +284,7 @@ func setProviderEgressHealthAt(ctx context.Context, health *ProviderEgressHealth
 	}()
 	if partitionMissingErr == nil {
 		recordProviderEgressHealthE2e(ctx, health, stored)
+		recordProviderEgressHealthFullTest(ctx, health, stored)
 		recordProviderEgressHealthDownloadSite(ctx, server.NowUtc(), health, stored)
 		return
 	}
@@ -296,6 +297,7 @@ func setProviderEgressHealthAt(ctx context.Context, health *ProviderEgressHealth
 	server.Raise(err)
 	store()
 	recordProviderEgressHealthE2e(ctx, health, stored)
+	recordProviderEgressHealthFullTest(ctx, health, stored)
 	recordProviderEgressHealthDownloadSite(ctx, server.NowUtc(), health, stored)
 	return
 }

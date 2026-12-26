@@ -3123,3 +3123,60 @@ and `one_piece` (the body came at once, so no time passed to measure it by).
 The ingest decodes runs strictly, so an api that predates the field refuses the
 run. The prober then sends the run again without `full_test`, and sends that
 api no more of them for the rest of the pass, as it does for `dns`.
+
+### 15.1 Which turns carry it
+
+The goal is a full test of every provider every 8 hours. The schedule
+(model/provider_url_probe_full_test_turns.go) reaches it in stages and goes
+from one to the next by itself:
+
+| Stage | Providers | Each tested every | Lasts at least |
+|---|---|---|---|
+| `offer_24h` | on offer | 24 h | 48 h |
+| `offer_12h` | on offer | 12 h | 24 h |
+| `offer_8h` | on offer | 8 h | 48 h |
+| `all_8h` | every provider the URL probe admits | 8 h | stays |
+
+"On offer" is what the last complete score export admitted to any bucket. A
+stage begins once 95 % of the providers were tested within the cadence of the
+one before, that one ran its least time without a stop, and no hold is set
+(`ProviderFullTestSettings.Holds`).
+
+**Due.** A claimed turn is marked when its provider's last full test is older
+than the cadence less three renewal spacings (72 minutes), and it was not asked
+in the last 20 minutes. So all three tries end within the cadence, and a provider
+that passes at once is tested about every 7 hours in the 8-hour stages. A figure
+is a full test. An asked turn without one is repeated, whatever the reason (a web
+check that failed first, a failed or refused download, no time left), and the
+third in a row counts as the full test, so no provider is asked without end. Only
+`not_tested` with the reason `no_file` counts as nothing: it holds for every
+provider, and none may count as tested because no site has a file to give.
+
+**Pace.** A minute asks at most three times the stage's even rate, and a UTC day
+makes at most a quarter more downloads than the stage needs. After a roll or an
+outage the schedule catches up at that pace.
+
+**Stops.** The schedule asks nothing while a reason holds, and for 30 minutes
+after: `overdue` (over 3 % of the URL turns are overdue), `failures` (over 40 %
+of at least 200 downloads failed in the last half hour), `day_limit` (until
+00:00 UTC) and `offer` (no complete export published the offer). A stop starts
+the stage's least time over, not the stage; `day_limit` leaves it running.
+
+**State.** The plan the claims read, the last test and the last ask of each
+provider, and the day's count are in Redis under `{provider_full_test}`. The
+taskworker with URL shard 0 advances the plan every 5 minutes, and a plan not
+renewed for 20 minutes asks nothing. Without Redis no turn is marked. When the
+keys are lost, the schedule starts at its first stage. No provider gains or
+loses a place through any of this.
+
+| Metric (`urnetwork_stats_provider_full_test_*`) | Labels | Says |
+|---|---|---|
+| `target_age_share` | | share of the stage's providers tested in the last 8 hours |
+| `providers` | `tested` | all, within 8 hours, with a figure within 8 hours, within the cadence, never |
+| `oldest_age_seconds` | | age of the oldest last test |
+| `stage`, `stop` | `stage`, `reason` | 1 for the current one |
+| `stage_start_timestamp_seconds`, `updated_timestamp_seconds` | | when the stage began, when the plan was last advanced |
+| `day` | `kind` | downloads of the UTC day, and its limit |
+
+Alert: `ProviderFullTestBehind` (warp grafana/alerting/egress-probe.yml), under
+90 % within 8 hours, in the 8-hour stages and from 10 hours after each began.
