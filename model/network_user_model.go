@@ -607,10 +607,11 @@ func getUserAuths(
  */
 
 type AddSsoAuthArgs struct {
-	ParsedAuthJwt AuthJwt     `json:"auth_jwt"`
-	AuthJwt       string      `json:"auth_jwt_str"`
-	AuthJwtType   SsoAuthType `json:"auth_jwt_type"`
-	UserId        server.Id   `json:"user_id"`
+	ParsedAuthJwt AuthJwt `json:"auth_jwt"`
+	// the token as presented; the row keeps its stored form (storedSsoAuthJwt)
+	AuthJwt     string      `json:"auth_jwt_str"`
+	AuthJwtType SsoAuthType `json:"auth_jwt_type"`
+	UserId      server.Id   `json:"user_id"`
 	// owe the sign-in notice when the sign-in is added: true when an account
 	// gains a sign-in method (AddAuth, a sign-in that links the provider), false
 	// for an account's creation, a migration, or a legacy Apple account's
@@ -710,7 +711,7 @@ func addSsoAuthInTx(
 		args.UserId,
 		parsedAuthJwt.AuthType,
 		normalJwtUserAuth,
-		args.AuthJwt,
+		storedSsoAuthJwt(args.AuthJwt, parsedAuthJwt),
 		ssoProviderSub(parsedAuthJwt.Subject),
 	))
 
