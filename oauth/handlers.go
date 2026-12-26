@@ -918,8 +918,7 @@ func DeviceConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+	if !requireSignedInUser(w, r, clientSession) {
 		return
 	}
 	var consentRequest DeviceConsentRequest
@@ -950,8 +949,7 @@ func DeviceApproveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+	if !requireSignedInUser(w, r, clientSession) {
 		return
 	}
 	var consentRequest DeviceConsentRequest
