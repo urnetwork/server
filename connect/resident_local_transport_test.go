@@ -399,6 +399,14 @@ func TestLocalTransportPumpsKeepFrameOrderAndBatches(t *testing.T) {
 	}
 	batchLock.Unlock()
 
+	f.transport.Cancel()
+	if reason := <-testLink.done; reason != localTransportDetachTransportDone {
+		t.Errorf("detach reason = %d, want transport_done", reason)
+	}
+	testLink.done <- localTransportDetachTransportDone
+	// a pump counts a batch once it has handed it over, so the last one may
+	// still be uncounted when its frames arrive. The link has joined both pumps
+	// by now.
 	sent := snapshotLocalTransportIO("sent", "data")
 	received := snapshotLocalTransportIO("received", "data")
 	if sent.frames-sentBefore.frames != 2*messageCount || received.frames-receivedBefore.frames != 2*messageCount {
@@ -407,12 +415,6 @@ func TestLocalTransportPumpsKeepFrameOrderAndBatches(t *testing.T) {
 	if sent.bytes-sentBefore.bytes != float64(wantBytes) || received.bytes-receivedBefore.bytes != float64(wantBytes) {
 		t.Errorf("local bytes sent %v received %v, want %d each", sent.bytes-sentBefore.bytes, received.bytes-receivedBefore.bytes, wantBytes)
 	}
-
-	f.transport.Cancel()
-	if reason := <-testLink.done; reason != localTransportDetachTransportDone {
-		t.Errorf("detach reason = %d, want transport_done", reason)
-	}
-	testLink.done <- localTransportDetachTransportDone
 	requireResidentPoolOwnersReturned(t, witnesses, "delivered local transport frames")
 	if testLink.closeTransport.Load() != 1 {
 		t.Errorf("route removal ran %d times, want once", testLink.closeTransport.Load())

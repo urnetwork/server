@@ -343,6 +343,14 @@ func TestLocalForwardPumpKeepsFrameOrderAndBatches(t *testing.T) {
 	}
 	batchLock.Unlock()
 
+	forwardDoneBefore := snapshotLocalForwardDetaches(localTransportDetachForwardDone)
+	f.forward.Cancel()
+	if reason := testLink.waitDetach(t, "the forward's end"); reason != localTransportDetachForwardDone {
+		t.Errorf("detach reason = %d, want forward_done", reason)
+	}
+	// the pump counts a batch once it has handed it over, so the last one may
+	// still be uncounted when its frames arrive. The link has joined its pump
+	// by now.
 	sent := snapshotLocalForwardIO("sent", "data")
 	received := snapshotLocalForwardIO("received", "data")
 	if sent.frames-sentBefore.frames != messageCount || received.frames-receivedBefore.frames != messageCount {
@@ -353,12 +361,6 @@ func TestLocalForwardPumpKeepsFrameOrderAndBatches(t *testing.T) {
 	}
 	if snapshotLocalTransportIO("sent", "data") != transportSentBefore {
 		t.Error("a forward link counted its frames as a transport's")
-	}
-
-	forwardDoneBefore := snapshotLocalForwardDetaches(localTransportDetachForwardDone)
-	f.forward.Cancel()
-	if reason := testLink.waitDetach(t, "the forward's end"); reason != localTransportDetachForwardDone {
-		t.Errorf("detach reason = %d, want forward_done", reason)
 	}
 	if snapshotLocalForwardDetaches(localTransportDetachForwardDone)-forwardDoneBefore != 1 {
 		t.Error("forward_done detach not counted under op forward")
