@@ -532,6 +532,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §7.10's member removal: the server's denial at once (TEAM-M6-11)
 		router.NewRoute("POST", "/network/member-remove", handlers.RemoveNetworkMember),
 		router.NewRoute("POST", "/network/member-leave", handlers.LeaveNetworkTeam),
+		router.NewRoute("POST", "/network/member-suspend", handlers.SuspendNetworkMember),
+		router.NewRoute("POST", "/network/member-restore", handlers.RestoreNetworkMember),
 		// §7.6's SCIM queue for admin devices (TEAM-M6-07)
 		router.NewRoute("GET", "/network/scim-changes", handlers.GetNetworkScimChanges),
 		// §7.6's SCIM bearer, issued and removed by the team's Owner (QD-828)
@@ -546,6 +548,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/account/removal-teams", handlers.GetAccountRemovalTeams),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// owner decision 1145: whether the team pays for its members at other networks' sites
 		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),

@@ -13,6 +13,14 @@ package controller
 //	         only by an Owner, since the admin set is the Owner's (§7.5's
 //	         table). Who holds people alone removes a Member who holds no right
 //	         at all. The team keeps at least one Owner
+//	waits    an Owner or Admin whose end would take the last signature that a
+//	         change of the team's admins needs, for leaving's reasons
+//	         (network_member_own_leave_model.go; owner decision 1446):
+//	         admins_unsigned names the ends to sign first, too_few_admins asks
+//	         for another admin, and log_unread is a log that didn't read.
+//	         Nobody keeps access by it: can_suspend says that POST
+//	         /network/member-suspend ends the person's access at once
+//	         (network_member_suspend_controller.go)
 //	deny     model.DenyNetworkMemberInTx in one transaction: the membership's
 //	         row, its untagged clients through the deactivation path, every
 //	         auth key the member's user made in the team (QD-1211), each with
@@ -67,6 +75,10 @@ const (
 	networkMemberRemoveLastOwnerMessage   = "The team's last Owner cannot be removed."
 	networkMemberRemoveScopeMessage       = "The admin token does not carry the all scope."
 	networkMemberRemoveUnavailableReason  = "Teams are not available."
+	networkMemberRemoveUnsignedMessage    = "An admin who left or was removed still counts in this team. Sign that removal first."
+	networkMemberRemoveTooFewMessage      = "Without this person, too few admins are left to change the team's admins. Make somebody else an Owner or Admin first, or lower the number of signatures."
+	networkMemberRemoveLogUnreadMessage   = "Could not read the team's log. Nothing changed. Please try again."
+	networkMemberRemoveSuspendMessage     = "You can end this person's access at once."
 )
 
 // What a removal that ended a pre-approved auth key answers (D-TEAM-31), as
@@ -87,9 +99,17 @@ type RemoveNetworkMemberArgs struct {
 // isn't a Member or holds a right.
 const RemoveNetworkMemberTargetHoldsRightsCode = "target_holds_rights"
 
+// The code of a removal that waits since the team's log did not read, beside
+// model.NetworkMemberEndAdminsUnsigned and NetworkMemberEndTooFewAdmins.
+const RemoveNetworkMemberLogUnreadCode = "log_unread"
+
 type RemoveNetworkMemberError struct {
 	Message string `json:"message"`
 	Code    string `json:"code,omitempty"`
+	// the removal waits and the caller may end the person's access at once
+	CanSuspend bool `json:"can_suspend,omitempty"`
+	// admins_unsigned: whose ends the other admins have to sign first
+	UnsignedMemberIds []server.Id `json:"unsigned_member_ids,omitempty"`
 }
 
 type RemoveNetworkMemberResult struct {
@@ -126,15 +146,88 @@ type RemoveNetworkMemberResult struct {
 
 // What removals depend on apart from the database, so tests can replace it.
 type networkMemberRemovals struct {
-	now         func() time.Time
-	requireTier func(ctx context.Context, networkId server.Id) error
+	now             func() time.Time
+	requireTier     func(ctx context.Context, networkId server.Id) error
+	adminSignatures func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error)
 }
 
 func newNetworkMemberRemovals() *networkMemberRemovals {
 	return &networkMemberRemovals{
-		now:         server.NowUtc,
-		requireTier: model.RequireTeamTier,
+		now:             server.NowUtc,
+		requireTier:     model.RequireTeamTier,
+		adminSignatures: model.GetNetworkAdminSignatures,
 	}
+}
+
+// Whose request it is: the person's own network sign-in, or one consented
+// command with the all scope. The refusal, or nil.
+func networkMemberManagingRefusal(clientSession *session.ClientSession) error {
+	if !server.SidecarMg6Linked() {
+		return fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkMemberRemoveUnavailableReason)
+	}
+	byJwt := clientSession.ByJwt
+	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated {
+		return fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveRefusedMessage)
+	}
+	adminCommand := clientSession.AdminCommand
+	if adminCommand != nil && !slices.Contains(adminCommand.Scopes, networkMemberRemoveAdminScope) {
+		return fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveScopeMessage)
+	}
+	if clientSession.UnsignedIdentity && adminCommand == nil {
+		return fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveRefusedMessage)
+	}
+	return nil
+}
+
+// Why caller may not end or suspend target's membership of networkId, or nil.
+func networkMemberTargetRefusal(networkId server.Id, caller *model.NetworkMember, target *model.NetworkMember) *RemoveNetworkMemberError {
+	switch {
+	case target == nil || target.NetworkId != networkId:
+		return &RemoveNetworkMemberError{Message: model.ErrNetworkMemberNotFound.Error()}
+	case !caller.Access().Permits(model.RolePermissionMembers) &&
+		(target.Role != model.NetworkMemberRoleMember || target.Access().HoldsRights()):
+		return &RemoveNetworkMemberError{Message: networkMemberRemoveHoldsRightsMessage, Code: RemoveNetworkMemberTargetHoldsRightsCode}
+	case target.Access().Protected() && !caller.Access().Permits(model.RolePermissionOwner):
+		return &RemoveNetworkMemberError{Message: networkMemberRemoveAdminSetMessage}
+	}
+	return nil
+}
+
+// Why the removal of target waits, or nil: what the removal would leave of the
+// team's admins, read in tx.
+func (self *networkMemberRemovals) waitingInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	caller *model.NetworkMember,
+	target *model.NetworkMember,
+	signatures *model.NetworkAdminSignatures,
+	signaturesErr error,
+) *RemoveNetworkMemberError {
+	if !target.Role.SignsForAdmins() {
+		return nil
+	}
+	left := model.NetworkAdminsLeftInTx(ctx, tx, target, signatures)
+	waiting := &RemoveNetworkMemberError{Code: left.Waits(target, signatures)}
+	switch {
+	case waiting.Code == model.NetworkMemberEndLastOwner:
+		return &RemoveNetworkMemberError{Message: networkMemberRemoveLastOwnerMessage}
+	case left.Role == "", !server.SidecarMemberSuspensionLinked():
+		// with no suspension the access ends by the removal alone
+		return nil
+	case signaturesErr != nil:
+		waiting.Code, waiting.Message = RemoveNetworkMemberLogUnreadCode, networkMemberRemoveLogUnreadMessage
+	case waiting.Code == model.NetworkMemberEndAdminsUnsigned:
+		waiting.Message, waiting.UnsignedMemberIds = networkMemberRemoveUnsignedMessage, left.UnsignedMemberIds
+	case waiting.Code == model.NetworkMemberEndTooFewAdmins:
+		waiting.Message = networkMemberRemoveTooFewMessage
+	default:
+		return nil
+	}
+	if !target.Pending && target.MemberId != caller.MemberId {
+		waiting.CanSuspend = true
+		waiting.Message += " " + networkMemberRemoveSuspendMessage
+	}
+	return waiting
 }
 
 // POST /network/member-remove (see the file header).
@@ -143,25 +236,23 @@ func RemoveNetworkMember(args *RemoveNetworkMemberArgs, clientSession *session.C
 }
 
 func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientSession *session.ClientSession) (*RemoveNetworkMemberResult, error) {
-	if !server.SidecarMg6Linked() {
-		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkMemberRemoveUnavailableReason)
+	if err := networkMemberManagingRefusal(clientSession); err != nil {
+		return nil, err
 	}
 	ctx := clientSession.Ctx
 	byJwt := clientSession.ByJwt
-	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveRefusedMessage)
-	}
 	adminCommand := clientSession.AdminCommand
-	if adminCommand != nil && !slices.Contains(adminCommand.Scopes, networkMemberRemoveAdminScope) {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveScopeMessage)
-	}
-	if clientSession.UnsignedIdentity && adminCommand == nil {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkMemberRemoveRefusedMessage)
-	}
 	if err := self.requireTier(ctx, byJwt.NetworkId); err != nil {
 		return nil, err
 	}
 	now := self.now().UTC().Truncate(time.Microsecond)
+	// before the transaction, since the log is read over connections of its own.
+	// Who becomes an Owner or Admin after this read is asked by an unread log
+	var signatures *model.NetworkAdminSignatures
+	signaturesErr := errNetworkMemberLogNotRead
+	if target := model.GetNetworkMember(ctx, args.MemberId); target != nil && target.NetworkId == byJwt.NetworkId && target.Role.SignsForAdmins() {
+		signatures, signaturesErr = self.adminSignatures(ctx, byJwt.NetworkId)
+	}
 
 	var answer *RemoveNetworkMemberResult
 	var refusedErr error
@@ -191,19 +282,12 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 		// a role or a right that reaches the target after this read fails the
 		// denial's lock on its row, and the removal runs again
 		target := model.GetNetworkMemberInTx(ctx, tx, args.MemberId)
-		switch {
-		case target == nil || target.NetworkId != byJwt.NetworkId:
-			refuse(model.ErrNetworkMemberNotFound.Error())
-		case !caller.Access().Permits(model.RolePermissionMembers) &&
-			(target.Role != model.NetworkMemberRoleMember || target.Access().HoldsRights()):
-			answer = &RemoveNetworkMemberResult{Error: &RemoveNetworkMemberError{
-				Message: networkMemberRemoveHoldsRightsMessage,
-				Code:    RemoveNetworkMemberTargetHoldsRightsCode,
-			}}
-		case target.Access().Protected() && !caller.Access().Permits(model.RolePermissionOwner):
-			refuse(networkMemberRemoveAdminSetMessage)
-		case target.Role == model.NetworkMemberRoleOwner && !target.Pending && model.CountNetworkOwnersInTx(ctx, tx, byJwt.NetworkId) <= 1:
-			refuse(networkMemberRemoveLastOwnerMessage)
+		refusal := networkMemberTargetRefusal(byJwt.NetworkId, caller, target)
+		if refusal == nil {
+			refusal = self.waitingInTx(ctx, tx, caller, target, signatures, signaturesErr)
+		}
+		if refusal != nil {
+			answer = &RemoveNetworkMemberResult{Error: refusal}
 		}
 		if answer == nil {
 			// the removal's event, which the denial records after its keys'

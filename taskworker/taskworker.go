@@ -278,6 +278,9 @@ func initTaskSchedule(ctx context.Context) {
 		// §7.6's SCIM changes deleted past their 7 days, a pass every hour; not
 		// scheduled without MG6
 		work.ScheduleRemoveExpiredNetworkScimChanges(clientSession, tx)
+		// the ends of memberships that waited for the team's admins, a pass every
+		// five minutes; not scheduled without their group
+		work.ScheduleEndWaitingNetworkMemberRemovals(clientSession, tx)
 		// the joins of invited devices nobody admitted in 30 days, a pass every
 		// hour; not scheduled without MG6
 		work.ScheduleRemoveExpiredNetworkInviteJoins(clientSession, tx)
@@ -994,6 +997,20 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			model.WriteSidecarRevTask,
 			model.WriteSidecarRevTaskPost,
+		),
+		// a suspended member's open contracts, and what the ends that wait for
+		// signatures leave of a team's admins (owner decision 1446)
+		task.NewTaskTargetWithPost(
+			model.CloseSuspendedMemberContracts,
+			model.CloseSuspendedMemberContractsPost,
+		),
+		task.NewTaskTargetWithPost(
+			model.NoticeNetworkAdminsStanding,
+			model.NoticeNetworkAdminsStandingPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.EndWaitingNetworkMemberRemovals,
+			work.EndWaitingNetworkMemberRemovalsPost,
 		),
 		// the mark that stops the access tokens of the applications an ended
 		// member approved, retried until Redis takes it

@@ -124,15 +124,18 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
-	"GET /account/networks": model.RolePermissionSelf,
+	"GET /account/networks":      model.RolePermissionSelf,
+	"GET /account/removal-teams": model.RolePermissionAccount,
 
 	// members and invitations: whom a caller may remove, and as which role they
 	// may invite, the handler and the model ask further of one who holds people
 	// alone (network_member_remove_controller.go, network_invite_model.go)
-	"GET /network/members":        model.RolePermissionPeople,
-	"POST /network/member-invite": model.RolePermissionPeople,
-	"POST /network/member-remove": model.RolePermissionPeople,
-	"GET /network/scim-changes":   model.RolePermissionMembers,
+	"GET /network/members":         model.RolePermissionPeople,
+	"POST /network/member-invite":  model.RolePermissionPeople,
+	"POST /network/member-remove":  model.RolePermissionPeople,
+	"POST /network/member-suspend": model.RolePermissionPeople,
+	"POST /network/member-restore": model.RolePermissionPeople,
+	"GET /network/scim-changes":    model.RolePermissionMembers,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
 	// whether the team pays at other networks' sites: every member reads it, and

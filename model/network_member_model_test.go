@@ -145,7 +145,7 @@ func TestNetworkMemberHoldsOnlyUsersEmailsAndRoles(t *testing.T) {
 				}
 			})
 		})
-		want := []string{"email", "invited_role", "member_id", "network_id", "pending", "reauth_deadline", "rights", "role", "seat_wait_pending", "seat_wait_time", "user_id"}
+		want := []string{"email", "invited_role", "member_id", "network_id", "pending", "reauth_deadline", "removal_wait_time", "rights", "role", "seat_wait_pending", "seat_wait_time", "suspend_time", "user_id"}
 		if !slices.Equal(columns, want) {
 			t.Fatalf("network_member holds %v, want %v", columns, want)
 		}

@@ -256,6 +256,7 @@ func NewApiConfigLogSettings() *ConfigLogSettings {
 	settings.Effects = ScheduleConfigLogEffects
 	settings.Activation = ScheduleConfigLogActivation
 	settings.ActivationCap = CheckConfigActivationCap
+	settings.SuspendedSignatures = checkConfigSuspendedSignatures
 	settings.BaseLanded = NewConfigReseedBaseLanded(nil)
 	return settings
 }

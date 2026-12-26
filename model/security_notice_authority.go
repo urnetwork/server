@@ -10,6 +10,14 @@ package model
 //	             (TEAM-M2-16's effects)
 //	role_rights  what a team's own roles let somebody manage changed, or a
 //	             member who held such a right was removed
+//	member_suspended, member_restored  the access of a member of the AdminSet,
+//	             or of one who held such a right, was ended until they are
+//	             brought back, or they were (owner decision 1446)
+//	removal_waits, owner_removal_waits  a team's IdP ended the membership of an
+//	             Owner or Admin whose removal waits, and why
+//	admin_end_owed, admins_short  an Owner or Admin is gone whose end is not
+//	             signed, and one more who goes leaves too few to sign, or too few
+//	             are left already
 //	idp          a team gained an OIDC IdP, which signs members in
 //	             (TEAM-M6-05)
 //	domain       a team added a domain to verify, and domain_verified when it
@@ -52,7 +60,6 @@ const (
 	SecurityNetworkAuthorityAdminSet   = "admin_set"
 	SecurityNetworkAuthorityRoleRights = "role_rights"
 	SecurityNetworkAuthorityIdp        = "idp"
-	SecurityNetworkAuthorityDomain     = "domain"
 	// what an Owner changes of the team's IdPs (network_idp_change_model.go)
 	SecurityNetworkAuthorityIdpSecret      = "idp_secret"
 	SecurityNetworkAuthorityIdpRemoved     = "idp_removed"
@@ -63,6 +70,15 @@ const (
 	// an Owner signed in past the requirement, to repair the IdP
 	// (network_team_repair_model.go)
 	SecurityNetworkAuthorityIdpRepair = "idp_repair"
+	// owner decision 1446: access that ended while the membership stays, and why
+	// a removal waits
+	SecurityNetworkAuthorityMemberSuspended   = "member_suspended"
+	SecurityNetworkAuthorityMemberRestored    = "member_restored"
+	SecurityNetworkAuthorityRemovalWaits      = "removal_waits"
+	SecurityNetworkAuthorityOwnerRemovalWaits = "owner_removal_waits"
+	SecurityNetworkAuthorityAdminEndOwed      = "admin_end_owed"
+	SecurityNetworkAuthorityAdminsShort       = "admins_short"
+	SecurityNetworkAuthorityDomain            = "domain"
 	// the domain's TXT record was found
 	SecurityNetworkAuthorityDomainVerified = "domain_verified"
 	SecurityNetworkAuthorityAuditWebhook   = "audit_webhook"

@@ -18,6 +18,9 @@ func TestTeamTasksAreProductionOnly(t *testing.T) {
 		task.NewTaskTarget(work.ConfigLogRetention).TargetFunctionName(),
 		task.NewTaskTarget(work.NetworkDomainRecheck).TargetFunctionName(),
 		task.NewTaskTarget(work.RemoveExpiredNetworkScimChanges).TargetFunctionName(),
+		task.NewTaskTarget(work.EndWaitingNetworkMemberRemovals).TargetFunctionName(),
+		task.NewTaskTarget(model.CloseSuspendedMemberContracts).TargetFunctionName(),
+		task.NewTaskTarget(model.NoticeNetworkAdminsStanding).TargetFunctionName(),
 		task.NewTaskTarget(work.RemoveExpiredNetworkInviteJoins).TargetFunctionName(),
 		task.NewTaskTarget(work.NetworkAuditWebhookDelivery).TargetFunctionName(),
 	}

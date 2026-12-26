@@ -373,6 +373,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/team-create":                     routeAccessNetwork, // makes a team network, its caller the first Owner (§7.5)
 	"GET /network/members":                          routeAccessNetwork, // a team's members (§7.5), Owners and Admins by the role gate
 	"POST /network/member-remove":                   routeAccessNetwork, // denies a team's member at once (§7.10), Owners and Admins by the role gate
+	"POST /network/member-suspend":                  routeAccessNetwork, // ends a member's access at once and keeps the membership (§7.10), by the removal's callers
+	"POST /network/member-restore":                  routeAccessNetwork, // gives a suspended member's access back, by the same
 	"POST /network/member-leave":                    routeAccessNetwork, // ends the caller's own membership of a team (§7.5's Leaving), and never another's
 	"GET /network/scim-changes":                     routeAccessNetwork, // a team's queued SCIM changes (§7.6), Owners and Admins by the role gate
 	"POST /network/scim-token":                      routeAccessNetwork, // issues a team's SCIM bearer, a credential, or removes it (§7.6), the Owner's by its role gate
@@ -402,6 +404,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
 	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5): the model asks for an Owner or Admin, and gives a device those of its own member's invites alone
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
+	"GET /account/removal-teams":                    routeAccessNetwork, // what the person's Teams still need of them before their account is deleted, the deletion's own sign-in only
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
 	"GET /network/team-charges":                     routeAccessNetwork, // whether the team pays at other networks' sites (owner decision 1145), every member

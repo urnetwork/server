@@ -50,9 +50,9 @@ import (
 const (
 	// what was confirmed is not so any more
 	LeaveNetworkTeamChangedCode        = "changed"
-	LeaveNetworkTeamLastOwnerCode      = "last_owner"
-	LeaveNetworkTeamAdminsUnsignedCode = "admins_unsigned"
-	LeaveNetworkTeamAdminsTooFewCode   = "too_few_admins"
+	LeaveNetworkTeamLastOwnerCode      = model.NetworkMemberEndLastOwner
+	LeaveNetworkTeamAdminsUnsignedCode = model.NetworkMemberEndAdminsUnsigned
+	LeaveNetworkTeamAdminsTooFewCode   = model.NetworkMemberEndTooFewAdmins
 )
 
 const (
@@ -124,7 +124,7 @@ func LeaveNetworkTeam(args *LeaveNetworkTeamArgs, clientSession *session.ClientS
 	return newNetworkMemberLeavings().leave(args, clientSession)
 }
 
-var errNetworkMemberLeaveLogNotRead = errors.New("the team's log was not read")
+var errNetworkMemberLogNotRead = errors.New("the team's log was not read")
 
 // Whether the request came with the person's own sign-in, or with the one
 // command they consented to.
@@ -158,7 +158,7 @@ func (self *networkMemberLeavings) leave(args *LeaveNetworkTeamArgs, clientSessi
 	// and only for whom it is asked. Who becomes an Owner or Admin after this
 	// read tries again
 	var signatures *model.NetworkAdminSignatures
-	signaturesErr := errNetworkMemberLeaveLogNotRead
+	signaturesErr := errNetworkMemberLogNotRead
 	if access, ok := model.MemberRole(ctx, args.NetworkId, args.MemberId); ok && access.Role.SignsForAdmins() {
 		signatures, signaturesErr = self.adminSignatures(ctx, args.NetworkId)
 	}
@@ -175,18 +175,17 @@ func (self *networkMemberLeavings) leave(args *LeaveNetworkTeamArgs, clientSessi
 		}
 		if member.Role.SignsForAdmins() {
 			left := model.NetworkAdminsLeftInTx(ctx, tx, member, signatures)
-			switch {
+			switch code := left.Waits(member, signatures); {
 			case left.Role != member.Role:
 				answer = refusal(LeaveNetworkTeamChangedCode, networkMemberLeaveChangedMessage)
-			case member.Role == model.NetworkMemberRoleOwner && left.OtherOwners == 0:
-				answer = refusal(LeaveNetworkTeamLastOwnerCode, networkMemberLeaveLastOwnerMessage)
+			case code == LeaveNetworkTeamLastOwnerCode:
+				answer = refusal(code, networkMemberLeaveLastOwnerMessage)
 			case signaturesErr != nil:
 				refusedErr = fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkMemberLeaveLogMessage)
-			case !signatures.LastTakenBy(member, left):
-			case 0 < left.Unsigned:
-				answer = refusal(LeaveNetworkTeamAdminsUnsignedCode, networkMemberLeaveUnsignedMessage)
-			default:
-				answer = refusal(LeaveNetworkTeamAdminsTooFewCode, networkMemberLeaveTooFewMessage)
+			case code == LeaveNetworkTeamAdminsUnsignedCode:
+				answer = refusal(code, networkMemberLeaveUnsignedMessage)
+			case code == LeaveNetworkTeamAdminsTooFewCode:
+				answer = refusal(code, networkMemberLeaveTooFewMessage)
 			}
 			if answer != nil || refusedErr != nil {
 				// nothing was written, a token's use included: the same command
