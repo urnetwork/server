@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -57,7 +58,9 @@ type testComputeRenewFake struct {
 	detached            []string
 	invoiceIntent       map[string]string
 	refunds             []url.Values
-	server              *httptest.Server
+	// what a list of refunds by their time answers, each with its created
+	refundsByTime []map[string]any
+	server        *httptest.Server
 }
 
 func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
@@ -236,6 +239,15 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
 		data := []any{}
+		if since, err := strconv.ParseInt(r.URL.Query().Get("created[gte]"), 10, 64); err == nil {
+			for _, refund := range fake.refundsByTime {
+				if since <= refund["created"].(int64) {
+					data = append(data, refund)
+				}
+			}
+			writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+			return
+		}
 		for index, values := range fake.refunds {
 			if values.Get("payment_intent") == r.URL.Query().Get("payment_intent") {
 				data = append(data, map[string]any{
