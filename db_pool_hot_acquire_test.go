@@ -51,7 +51,7 @@ func (self *pgPoolWireFixture) takeCommitRollback() bool {
 	}
 }
 
-// Supplies a synthetic PostgreSQL startup and simple-query transport.
+// Supplies a synthetic PostgreSQL startup and a transport of both query protocols.
 func (self *pgPoolWireFixture) dial(ctx context.Context, network string, address string) (net.Conn, error) {
 	client, peer := net.Pipe()
 	self.stateLock.Lock()
@@ -94,6 +94,8 @@ func (self *pgPoolWireFixture) dial(ctx context.Context, network string, address
 			return
 		}
 		txStatus := byte('I')
+		var extendedFields []pgproto3.FieldDescription
+		var extendedRows [][][]byte
 		for {
 			message, err := backend.Receive()
 			if err != nil {
@@ -172,6 +174,34 @@ func (self *pgPoolWireFixture) dial(ctx context.Context, network string, address
 					}
 					self.beforeReady(connectionIndex, message.String)
 				}
+				backend.Send(&pgproto3.ReadyForQuery{TxStatus: txStatus})
+				if err := backend.Flush(); err != nil {
+					return
+				}
+			case *pgproto3.Parse:
+				// one statement in the extended protocol, answered at its Sync
+				self.stateLock.Lock()
+				self.queries = append(self.queries, message.Query)
+				self.stateLock.Unlock()
+				extendedFields, extendedRows = nil, nil
+				if self.queryRows != nil {
+					extendedFields, extendedRows = self.queryRows(connectionIndex, message.Query)
+				}
+				backend.Send(&pgproto3.ParseComplete{})
+			case *pgproto3.Bind:
+				backend.Send(&pgproto3.BindComplete{})
+			case *pgproto3.Describe:
+				if extendedFields == nil {
+					backend.Send(&pgproto3.NoData{})
+				} else {
+					backend.Send(&pgproto3.RowDescription{Fields: extendedFields})
+				}
+			case *pgproto3.Execute:
+				for _, row := range extendedRows {
+					backend.Send(&pgproto3.DataRow{Values: row})
+				}
+				backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
+			case *pgproto3.Sync:
 				backend.Send(&pgproto3.ReadyForQuery{TxStatus: txStatus})
 				if err := backend.Flush(); err != nil {
 					return

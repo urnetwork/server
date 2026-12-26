@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -74,9 +75,10 @@ func TestPgStoppedCallersDeadlineStaysOffTheNextQuery(t *testing.T) {
 					return client, nil
 				}
 			})
-		// the rows of one query; `atFirst` runs at the first one
+		// the rows of one query, in the extended protocol, as production asks: at the start of a simple query's
+		// reply pgconn drops a timeout and reads again. `atFirst` runs at the first row
 		read := func(ctx context.Context, conn PgConn, query string, atFirst func()) (names []string) {
-			result, err := conn.Query(ctx, query)
+			result, err := conn.Query(ctx, query, pgx.QueryExecModeExec)
 			WithPgResult(result, err, func() {
 				for result.Next() {
 					var name string
