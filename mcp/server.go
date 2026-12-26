@@ -23,7 +23,7 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-const McpVersion = "0.0.1-beta.1"
+const McpVersion = "0.0.1"
 
 const mcpMaxRequestBodyBytes int64 = 2 * 1024 * 1024
 
