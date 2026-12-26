@@ -110,12 +110,12 @@ func teamAppleTransactionOf(claims map[string]any) (*teamAppleTransaction, error
 	if kind, ok := appleControllerStringClaim(claims, "type"); ok && kind != computeAppleTypeSubscription {
 		return nil, fmt.Errorf("team apple: a %s product of type %q", productId, kind)
 	}
+	namesNoNetwork := false
 	if token, _ := appleControllerStringClaim(claims, "appAccountToken"); token != "" {
 		networkId, err := server.ParseId(token)
-		if err != nil || networkId == (server.Id{}) {
-			return nil, errors.New("team apple: an account token that names no network")
+		if namesNoNetwork = err != nil || networkId == (server.Id{}); !namesNoNetwork {
+			transaction.networkId = &networkId
 		}
-		transaction.networkId = &networkId
 	}
 	purchaseMillis, ok := appleControllerInt64Claim(claims, "purchaseDate")
 	if !ok || purchaseMillis <= 0 {
@@ -135,6 +135,9 @@ func teamAppleTransactionOf(claims map[string]any) (*teamAppleTransaction, error
 	ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType")
 	transaction.shared = ownership == computeAppleOwnershipShared
 	transaction.storefront, _ = appleControllerStringClaim(claims, "storefront")
+	if namesNoNetwork {
+		return transaction, errAppleStoreNoNetwork
+	}
 	return transaction, nil
 }
 
@@ -165,6 +168,9 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 	transaction, err := teamAppleTransactionOf(claims)
 	if err != nil {
 		glog.Infof("[sub][team]verify apple transaction: %s\n", err)
+		if errors.Is(err, errAppleStoreNoNetwork) {
+			transaction.recordUnowned(ctx, "destination_unresolved", nil)
+		}
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	if transaction.shared {
@@ -188,14 +194,15 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 		}
 	}
 	if networkId == nil {
-		return verifyWrongNetworkResult(false), nil
+		// the bind answers who holds the purchase, the reporter or an earlier one, so there is always one
+		return nil, errAppleAccountTokenInvalid
 	}
 	if *networkId != sessionNetworkId {
 		held, err := model.TeamStoreTransactionHeld(ctx, model.SubscriptionMarketApple, transaction.transactionId, *networkId)
 		if err != nil {
 			return nil, err
 		}
-		return verifyWrongNetworkResult(held), nil
+		return transaction.anothersReport(ctx, *networkId, held, computeStoreNetworkExists)
 	}
 	if transaction.refusedSandbox(*networkId) {
 		return appleSandboxPurchaseRefusal(), nil
@@ -247,6 +254,9 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 	}
 	transaction, err := teamAppleTransactionOf(notification.TransactionInfo)
 	if err != nil {
+		if credits && errors.Is(err, errAppleStoreNoNetwork) {
+			transaction.recordUnowned(ctx, "destination_unresolved", nil)
+		}
 		return false, err
 	}
 	now := teamStoreNow()
@@ -281,6 +291,7 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 		}
 		if networkId == nil {
 			// nothing names its network until the app's report binds it: Apple sends it again
+			transaction.unreported(ctx, now)
 			return false, errAppleAccountTokenInvalid
 		}
 	}
@@ -371,6 +382,16 @@ func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken 
 		held, err = model.TeamStoreTransactionHeld(ctx, model.SubscriptionMarketGoogle, orderId, *networkId)
 		if err != nil {
 			return "", false, err
+		}
+		if !held {
+			exists, err := computeStoreNetworkExists(ctx, *networkId)
+			if err != nil {
+				return "", false, err
+			}
+			if !exists {
+				// its own network is gone: Play gives the money back, as for that network's own report
+				return VerifyPurchaseStatusInvalid, false, store.refund(ctx, orderId)
+			}
 		}
 		return VerifyPurchaseStatusWrongNetwork, held, nil
 	}
