@@ -37,6 +37,12 @@ type planChangeStripe struct {
 	charged []int64
 	// idempotency key -> its answer, nil while the first request runs
 	answers map[string][]byte
+	// how many requests for a change came
+	changeRequestCount int
+	// runs while a change is charged
+	bank func()
+	// runs when a request comes for a change that is being charged
+	busy func()
 	// invoice id -> applies its pending update
 	pending map[string]func()
 	count   int
@@ -44,6 +50,9 @@ type planChangeStripe struct {
 
 func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 	fake := &planChangeStripe{otherPlanStripe: installOtherPlanStripe(t), card: "paid", answers: map[string][]byte{}, pending: map[string]func(){}}
+	// the bank takes a moment
+	fake.bank = func() { time.Sleep(200 * time.Millisecond) }
+	fake.busy = func() {}
 	rest, err := url.Parse(stripeApiBaseUrl)
 	server.Raise(err)
 	answer := func(w http.ResponseWriter, status int, body any) {
@@ -88,9 +97,11 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		form := bodyForm()
 		key := r.Header.Get("Idempotency-Key")
 		fake.stateLock.Lock()
+		fake.changeRequestCount += 1
 		if first, ok := fake.answers[key]; ok {
 			fake.stateLock.Unlock()
 			if first == nil {
+				fake.busy()
 				refused(w, http.StatusConflict, "there is another request with this key")
 				return
 			}
@@ -99,8 +110,7 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		}
 		fake.answers[key] = nil
 		fake.stateLock.Unlock()
-		// the bank takes a moment
-		time.Sleep(200 * time.Millisecond)
+		fake.bank()
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
 		first, err := fake.change(fake.subs[r.PathValue("id")], form)
@@ -298,6 +308,12 @@ func (self *planChangeStripe) charges() []int64 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return append([]int64{}, self.charged...)
+}
+
+func (self *planChangeStripe) changeRequests() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.changeRequestCount
 }
 
 func (self *planChangeStripe) invoiceStatus(id string) string {
