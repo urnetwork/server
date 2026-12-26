@@ -314,10 +314,6 @@ func TestE2eUserSite6Community(t *testing.T) {
 		sam.before = before
 
 		// with the NAS away the page finds no store, and so no mail
-		if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
-			sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
-			t.Fatal(err)
-		}
 		nas.stopKeeper(ctx, t)
 		sam.page = newSitePage(ctx, t, world, pageSettings)
 		sam.page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)

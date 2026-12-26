@@ -72,10 +72,6 @@ func TestE2eUserHome4MailMerges(t *testing.T) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventMailReceiverAlarm)+`\b`, 1, 24); err != nil {
 			t.Fatal(err)
 		}
-		if err := closing.Surprises().Expect("the computer's app, open again, may hear the phone a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
-			sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
-			t.Fatal(err)
-		}
 		desktop.Stop(ctx, t)
 		home.wake(t, phone)
 		arrives("the third letter", home.Address, phone)
