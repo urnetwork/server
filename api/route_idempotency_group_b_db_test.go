@@ -685,6 +685,8 @@ func installIdempotencyTestExtenderConfig(t testing.TB) int {
 		popConfig()
 		controller.Testing_ResetExtenderConfig()
 	})
+	// the caller of these tests is on loopback
+	t.Cleanup(controller.Testing_SetExtenderActivateAddresses(func(netip.Addr) bool { return true }))
 	closedListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
