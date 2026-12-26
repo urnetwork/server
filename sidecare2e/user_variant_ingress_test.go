@@ -255,7 +255,7 @@ func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settin
 	self.RootPath = rootPath
 	server := httptest.NewUnstartedServer(self)
 	server.Listener.Close()
-	server.Listener = listener
+	server.Listener = &userVariantFrontListener{Listener: listener, ingress: self}
 	server.Config.ConnState = self.track
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
@@ -294,28 +294,64 @@ func (self *userVariantIngress) serve(api http.RoundTripper, platformUrl string)
 	return nil
 }
 
-// Keeps each live connection, so a device that goes offline loses the ones it has.
+// Keeps each live connection until it closes (forget), so a device that goes offline loses the ones it has, the
+// platform's sockets among them.
 func (self *userVariantIngress) track(conn net.Conn, state http.ConnState) {
+	if state != http.StateNew {
+		return
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	switch state {
-	case http.StateNew:
-		self.conns[conn.RemoteAddr().String()] = conn
-	case http.StateClosed:
-		delete(self.conns, conn.RemoteAddr().String())
-		delete(self.devices, conn.RemoteAddr().String())
-	}
+	self.conns[conn.RemoteAddr().String()] = conn
 }
 
-// Closes the connections of each device chosen, and counts them.
+// Forgets the connection from address, and whose it was.
+func (self *userVariantIngress) forget(address string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	delete(self.conns, address)
+	delete(self.devices, address)
+}
+
+// The front's listener, whose connections tell the front as they close. net/http does not: a connection that a
+// platform's socket took over is http.StateHijacked to it for good, never http.StateClosed.
+type userVariantFrontListener struct {
+	net.Listener
+	ingress *userVariantIngress
+}
+
+// See net.Listener.
+func (self *userVariantFrontListener) Accept() (net.Conn, error) {
+	conn, err := self.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &userVariantFrontConn{Conn: conn, ingress: self.ingress}, nil
+}
+
+// One device's connection at the front.
+type userVariantFrontConn struct {
+	net.Conn
+	ingress *userVariantIngress
+	closing sync.Once
+}
+
+// Has the front forget the connection before its port is free again. A name kept past it would be the next device's that
+// dials from the port: the phone's calls would be a laptop's, and go on while the phone is offline. Once, since a second
+// close may come after another connection has the port.
+func (self *userVariantFrontConn) Close() error {
+	self.closing.Do(func() { self.ingress.forget(self.RemoteAddr().String()) })
+	return self.Conn.Close()
+}
+
+// Closes the connections of each device chosen, and counts them. Each keeps its name until it closes, so a call that
+// comes on it meanwhile is still that device's.
 func (self *userVariantIngress) closeConns(chosen func(device string) bool) (closed int) {
 	self.stateLock.Lock()
 	var closing []net.Conn
 	for address, conn := range self.conns {
 		if chosen(self.deviceWithLock(address)) {
 			closing = append(closing, conn)
-			delete(self.conns, address)
-			delete(self.devices, address)
 		}
 	}
 	self.stateLock.Unlock()
