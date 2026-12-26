@@ -31,7 +31,8 @@ package controller
 // (apple_offer_code_binding, keyed on the original transaction id, so its renewals and plan changes follow the
 // chain): to the network whose app reports it first, and a notification of one no report has bound waits for the
 // report, answering an error so Apple sends it again. A report from another network than the token names is
-// wrong_network. A network that is gone credits nothing: only Apple refunds, so the payment is recorded for support.
+// wrong_network and credits nothing, held once the network it names was credited, so the app finishes no transaction
+// the server does not hold yet. A network that is gone credits nothing: only Apple refunds, so the payment is recorded for support.
 //
 // The payer is the keyed hash of the transaction's appTransactionId, one Apple Account in the app (§9.11); the store
 // took the money before the payer was known, so the purchase is credited whatever the limits say, and flagged past
@@ -373,8 +374,15 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 			}
 		}
 	}
-	if networkId == nil || *networkId != sessionNetworkId {
-		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+	if networkId == nil {
+		return verifyWrongNetworkResult(false), nil
+	}
+	if *networkId != sessionNetworkId {
+		held, err := ComputeStoreHeld(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId, *networkId)
+		if err != nil {
+			return nil, err
+		}
+		return verifyWrongNetworkResult(held), nil
 	}
 	answer, err := self.credit(ctx, transaction, *networkId)
 	if err != nil {

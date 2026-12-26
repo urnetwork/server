@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/apikey"
@@ -160,6 +161,23 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		// compute credit: one lot's worth waiting for the ledger, once per
 		// settlement, whoever presents it again (AGENT-5 step 2)
 		creditTransaction := facilitator.nextTransaction("c4")
+		// closed until something the network may use can spend it: refused before the facilitator, and quoted to nobody
+		testComputeSpendableOnce.Do(func() {
+			sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
+		})
+		closedCallCount := facilitator.calls.Load()
+		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
+		connect.AssertEqual(t, w.Code, http.StatusForbidden)
+		connect.AssertEqual(t, strings.Contains(w.Body.String(), "not on sale right now"), true)
+		quote := httptest.NewRequest(http.MethodPost, "/x402/purchase", strings.NewReader(`{"sku_id":"compute_credit_10"}`))
+		quote.RemoteAddr = "192.0.2.61:4500"
+		quote.Header.Set("Authorization", "Bearer "+bearer)
+		w = httptest.NewRecorder()
+		X402PurchaseHandler(w, quote)
+		connect.AssertEqual(t, w.Code, http.StatusForbidden)
+		connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
+		connect.AssertEqual(t, facilitator.calls.Load(), closedCallCount)
+		testComputeSpendableSale.open(networkId)
 		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
 		connect.AssertEqual(t, w.Code, http.StatusOK)
 		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
@@ -167,6 +185,7 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		otherId, otherUserId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, otherId, "x402agentother", otherUserId)
 		otherBearer := session.NewByJwt(otherId, otherUserId, "x402agentother", false, false).Testing_Sign()
+		testComputeSpendableSale.open(otherId)
 		w = x402AgentTestBuy(t, otherBearer, "compute_credit_10", "10000000")
 		connect.AssertEqual(t, w.Code, http.StatusConflict)
 		connect.AssertEqual(t, x402AgentTestPurchaseCount(t, ctx, creditTransaction), 1)
@@ -332,14 +351,23 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		}
 
 		// unauthenticated, no payment: 402, nothing verified
-		w := buy("/x402/agent/compute_credit_5", "")
+		w := buy("/x402/agent/data_1tib", "")
 		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
 		connect.AssertEqual(t, facilitator.calls.Load(), int64(0))
 
+		// compute credit, paid or not: no network is there to ask what could spend it, so nothing is verified or made
+		creditPayment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		for _, presented := range []string{"", creditPayment} {
+			w = buy("/x402/agent/compute_credit_5", presented)
+			connect.AssertEqual(t, w.Code, http.StatusForbidden)
+			connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
+			connect.AssertEqual(t, facilitator.calls.Load(), int64(0))
+		}
+
 		// paid: one agent-only network, its key and seedphrase once
-		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "3000000")
 		transaction := facilitator.nextTransaction("e7")
-		w = buy("/x402/agent/compute_credit_5", payment)
+		w = buy("/x402/agent/data_1tib", payment)
 		if w.Code != http.StatusOK {
 			t.Fatalf("the paid purchase was answered %d %q", w.Code, w.Body.String())
 		}
@@ -373,18 +401,11 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		found := apikey.GetNetworkByApiKey(answer.ApiKey, ctx)
 		connect.AssertNotEqual(t, found, nil)
 		connect.AssertEqual(t, found.NetworkId, networkId)
-		credits := 0
-		for _, credit := range model.ListX402ComputeCreditsPending(ctx, 100) {
-			if credit.TransactionId == transaction {
-				credits += 1
-				connect.AssertEqual(t, credit.NetworkId, networkId)
-			}
-		}
-		connect.AssertEqual(t, credits, 1)
+		connect.AssertEqual(t, x402AgentTestPurchaseCount(t, ctx, transaction), 1)
 
 		// the same payment again: refused, no second network, and answered
 		// the network it made with no key
-		w = buy("/x402/agent/compute_credit_5", payment)
+		w = buy("/x402/agent/data_1tib", payment)
 		connect.AssertEqual(t, w.Code, http.StatusConflict)
 		connect.AssertEqual(t, signups(transaction), 1)
 		replayed := map[string]any{}
@@ -399,7 +420,7 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 1}))
 		callsBefore := facilitator.calls.Load()
 		facilitator.nextTransaction("f8")
-		w = buy("/x402/agent/compute_credit_5", payment)
+		w = buy("/x402/agent/data_1tib", payment)
 		connect.AssertEqual(t, w.Code, http.StatusTooManyRequests)
 		connect.AssertEqual(t, facilitator.calls.Load(), callsBefore)
 	})

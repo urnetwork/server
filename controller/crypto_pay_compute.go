@@ -58,6 +58,10 @@ const (
 	CryptoComputeErrorCodeBalanceCap  = "balance_cap"
 )
 
+// What a buyer reads while nothing its network may use can spend compute credit (Q-BAL-13). It guesses no reason: the
+// compute block's log has it, by service (sidecar/computeservice's sales_answer.go).
+const computeSalesClosedMessage = "Compute credit is not on sale right now."
+
 // The ledger a compute invoice reads and credits: nil takes the process's own (computeStoreDepsOf). Replaceable only
 // by tests.
 var cryptoComputeDeps *ComputeStoreDeps
@@ -135,7 +139,7 @@ func cryptoComputeIntentRequest(
 	ctx := clientSession.Ctx
 	env := deps.Env()
 	if !sidecarcontroller.ComputeSalesOpen(env, ctx, networkId) {
-		return nil, cryptoIntentError(CryptoComputeErrorCodeSalesClosed, "Compute credits are not sold yet.")
+		return nil, cryptoIntentError(CryptoComputeErrorCodeSalesClosed, computeSalesClosedMessage)
 	}
 	limits, err := sidecarcontroller.ComputePurchaseCheck(env, ctx, deps.Ledger, deps.Secrets(), &sidecarcontroller.ComputePurchaseRequest{
 		NetworkId:     networkId,
