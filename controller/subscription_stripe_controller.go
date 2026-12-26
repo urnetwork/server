@@ -2997,6 +2997,9 @@ type StripeCreateCheckoutSessionResult struct {
 	Error *StripeCreateCheckoutSessionError `json:"error,omitempty"`
 }
 
+// What a team reads that asks for Pro, where an app has no words of its own.
+const purchaseTeamPlanMessage = "This network is a Team, and the Team's plan takes the place of Pro. You were not charged."
+
 // stripeCheckoutError is a refused checkout session: a `PurchaseErrorCode*`
 // and its message.
 func stripeCheckoutError(code string, message string) *StripeCreateCheckoutSessionResult {
@@ -3243,6 +3246,12 @@ func StripeCreateCheckoutSession(
 	if args.ItemId != StripeItemProMonthly && args.ItemId != StripeItemProYearly && !isDataPackItem(args.ItemId) {
 		// refused before it spends a purchase start
 		return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
+	}
+
+	// no Pro beside a team's own plan: refused before it spends a purchase
+	// start. A data pack is sold to a team as to anybody
+	if !isDataPackItem(args.ItemId) && model.NetworkIsTeam(clientSession.Ctx, networkId) {
+		return stripeCheckoutError(PurchaseErrorCodeTeamPlan, purchaseTeamPlanMessage), nil
 	}
 
 	// card testers run stolen cards through checkouts: a network or address

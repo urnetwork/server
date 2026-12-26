@@ -426,6 +426,9 @@ func isGuestNetwork(
 const (
 	// the network already has an active Pro subscription; nothing was charged
 	PurchaseErrorCodeAlreadySubscribed = "already_subscribed"
+	// the network is a team, whose own plan takes the place of Pro; nothing
+	// was charged
+	PurchaseErrorCodeTeamPlan = "team_plan"
 	// the plan cannot be sold now: no price or product is configured for it
 	PurchaseErrorCodePlanUnavailable = "plan_unavailable"
 	// the data pack cannot be sold now: no price or product is configured for it

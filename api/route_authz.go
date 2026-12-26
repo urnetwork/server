@@ -980,6 +980,12 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 			route = router.RequireRolePermission(route, func(r *http.Request) bool {
 				return refuseRolePermission(r, routeKey)
 			})
+		default:
+			if _, ok := memberPermissionByRoute[routeKey]; ok {
+				route = router.RequireRolePermission(route, func(r *http.Request) bool {
+					return refuseMemberPermission(r, routeKey)
+				})
+			}
 		}
 		switch access {
 		case routeAccessNetwork:
