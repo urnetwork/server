@@ -97,6 +97,41 @@ func newUserTerminalOn(t testing.TB, ctx context.Context, world *World, network 
 // terminal shows, and answers what ur printed, how it ended, and the request's body.
 func (self *userTerminal) signIn(t testing.TB, ctx context.Context, credential string, path string, args ...string) (printed string, body string, ended error) {
 	t.Helper()
+	name := "ur " + strings.Join(args[:2], " ")
+	command := self.startSignIn(t, ctx, args...)
+	defer command.stop()
+	prompt := command.prompt
+	api, request := self.world.T3().Api(), &oauth.DeviceConsentRequest{UserCode: prompt[2]}
+	consent := &oauth.DeviceConsentResult{}
+	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_consent", credential, request, consent)
+	if consent.ReauthenticationRequired || consent.AdminCommand == nil || consent.AdminCommand.Path != path || consent.AdminCommand.ConsentCode != prompt[3] {
+		t.Fatalf("%s asks for another request than POST %s, or the page shows another code", name, path)
+	}
+	request.ConsentReceipt, request.Approve = consent.AdminCommand.Receipt, true
+	decision := &struct {
+		Approved bool `json:"approved"`
+	}{}
+	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_approve", credential, request, decision)
+	if !decision.Approved {
+		t.Fatalf("%s: the consent page didn't take the yes", name)
+	}
+	printed, ended = command.end(t)
+	return printed, string(consent.AdminCommand.Body), ended
+}
+
+// A command of ur that shows a code and waits for the person's answer to it.
+type userTerminalSignIn struct {
+	// site1LoginPrompt's match: the page's address, the code to type there, and the code that the page shows
+	prompt []string
+	output string
+	kill   func()
+	done   chan struct{}
+	ended  error
+}
+
+// Starts one command that signs the person in by a code, and answers once the terminal shows it.
+func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ...string) *userTerminalSignIn {
+	t.Helper()
 	output, err := os.CreateTemp(self.ur.dir, "sign-in-")
 	if err != nil {
 		t.Fatal(err)
@@ -107,40 +142,33 @@ func (self *userTerminal) signIn(t testing.TB, ctx context.Context, credential s
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
+	signIn := &userTerminalSignIn{output: output.Name(), kill: func() { command.Process.Kill() }, done: make(chan struct{})}
 	go func() {
-		ended = command.Wait()
-		close(done)
+		signIn.ended = command.Wait()
+		close(signIn.done)
 	}()
-	defer func() { <-done }()
-	name := "ur " + strings.Join(args[:2], " ")
-	prompt, err := awaitSite1LoginPrompt(ctx, output.Name(), done)
-	if err != nil {
-		command.Process.Kill()
-		t.Fatalf("%s showed no code: %v", name, err)
+	if signIn.prompt, err = awaitSite1LoginPrompt(ctx, signIn.output, signIn.done); err != nil {
+		signIn.stop()
+		t.Fatalf("ur %s showed no code: %v", strings.Join(args[:2], " "), err)
 	}
-	api, request := self.world.T3().Api(), &oauth.DeviceConsentRequest{UserCode: prompt[2]}
-	consent := &oauth.DeviceConsentResult{}
-	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_consent", credential, request, consent)
-	if consent.ReauthenticationRequired || consent.AdminCommand == nil || consent.AdminCommand.Path != path || consent.AdminCommand.ConsentCode != prompt[3] {
-		command.Process.Kill()
-		t.Fatalf("%s asks for another request than POST %s, or the page shows another code", name, path)
-	}
-	request.ConsentReceipt, request.Approve = consent.AdminCommand.Receipt, true
-	decision := &struct {
-		Approved bool `json:"approved"`
-	}{}
-	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_approve", credential, request, decision)
-	if !decision.Approved {
-		command.Process.Kill()
-		t.Fatalf("%s: the consent page didn't take the yes", name)
-	}
-	<-done
-	text, err := os.ReadFile(output.Name())
+	return signIn
+}
+
+// What the command printed beside its code, and how it ended, once it has.
+func (self *userTerminalSignIn) end(t testing.TB) (printed string, ended error) {
+	t.Helper()
+	<-self.done
+	text, err := os.ReadFile(self.output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return site1LoginPrompt.ReplaceAllString(string(text), ""), string(consent.AdminCommand.Body), ended
+	return site1LoginPrompt.ReplaceAllString(string(text), ""), self.ended
+}
+
+// Ends the command if it still runs.
+func (self *userTerminalSignIn) stop() {
+	self.kill()
+	<-self.done
 }
 
 // The safety number that text shows after mark, its digits alone.
