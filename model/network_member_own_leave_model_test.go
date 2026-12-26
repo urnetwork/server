@@ -44,7 +44,7 @@ func TestNetworkAdminSignaturesAreTheLogs(t *testing.T) {
 		}
 		server.Tx(team.ctx, func(tx server.PgTx) {
 			left := NetworkAdminsLeftInTx(team.ctx, tx, team.owner, read())
-			if left.Role != NetworkMemberRoleOwner || left.OtherOwners != 0 || left.OtherSigners != 0 || left.Unsigned != 1 {
+			if left.Role != NetworkMemberRoleOwner || left.OtherOwners != 0 || left.OtherSigners != 0 || len(left.UnsignedMemberIds) != 1 {
 				t.Errorf("the Owner would leave %+v behind", left)
 			}
 		})

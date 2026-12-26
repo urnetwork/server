@@ -28,8 +28,6 @@ type memberLeaveFixture struct {
 	*memberRemoveFixture
 	teamName string
 	leavings *networkMemberLeavings
-	// what the team's log asks, nil for a log api doesn't keep
-	signatures *model.NetworkAdminSignatures
 }
 
 func newMemberLeaveFixture(t testing.TB, ctx context.Context, label string) (*memberLeaveFixture, *lastOwnerRoutePerson) {

@@ -456,9 +456,14 @@ type NetworkMemberResult struct {
 	Role     NetworkMemberRole `json:"role"`
 	// by name: read, policy, devices, people, keys, billing; for display, since
 	// an app decides by the signed state
-	Rights         []string   `json:"rights"`
-	Pending        bool       `json:"pending,omitempty"`
-	WaitingForSeat bool       `json:"waiting_for_seat,omitempty"`
+	Rights         []string `json:"rights"`
+	Pending        bool     `json:"pending,omitempty"`
+	WaitingForSeat bool     `json:"waiting_for_seat,omitempty"`
+	// their access was ended and the team can bring them back
+	// (network_member_suspend_model.go), pending then too, and whether it is the
+	// identity provider's end of the membership, which waits
+	Suspended      bool       `json:"suspended,omitempty"`
+	RemovalWaits   bool       `json:"removal_waits,omitempty"`
 	ReauthDeadline *time.Time `json:"reauth_deadline,omitempty"`
 }
 
@@ -573,6 +578,7 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 			refused = true
 			return
 		}
+		suspensions := networkMemberSuspensionsWithQuery(ctx, query, byJwt.NetworkId)
 		rows, err := query.Query(
 			ctx,
 			`
@@ -601,6 +607,8 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 					Rights:         member.Access().RightNames(),
 					Pending:        member.Pending,
 					WaitingForSeat: member.WaitingForSeat,
+					Suspended:      suspensions[member.MemberId].Any(),
+					RemovalWaits:   suspensions[member.MemberId].RemovalWaits,
 					ReauthDeadline: member.ReauthDeadline,
 				})
 			}

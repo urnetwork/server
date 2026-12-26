@@ -341,10 +341,28 @@ func (self *ConfigLogSequencer) checkTick(ctx context.Context, networkId server.
 	if err := log.CheckTick(tick, timeMs); err != nil {
 		return err
 	}
-	if self.settings.ActivationCap != nil && 0 < len(tick.GetActivatedProposalIds()) {
-		return self.settings.ActivationCap(ctx, networkId, log.State(), tick, timeMs)
+	return self.checkActivations(ctx, networkId, log.State(), tick, timeMs)
+}
+
+// What api asks of a tick's activations beside the log's verdict: config_admissions, and that no signature they rest
+// on is a suspended member's.
+func (self *ConfigLogSequencer) checkActivations(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error {
+	if len(tick.GetActivatedProposalIds()) == 0 {
+		return nil
 	}
-	return nil
+	if self.settings.ActivationCap != nil {
+		if err := self.settings.ActivationCap(ctx, networkId, state, tick, timeMs); err != nil {
+			return err
+		}
+	}
+	if self.settings.SuspendedSignatures == nil || state == nil {
+		return nil
+	}
+	memberIds := []sidecar.Id{}
+	for _, proposalId := range tick.GetActivatedProposalIds() {
+		memberIds = append(memberIds, state.ProposalMemberIds(proposalId)...)
+	}
+	return self.settings.SuspendedSignatures(ctx, networkId, memberIds)
 }
 
 // What an activation task finds of its proposal at the tip.
