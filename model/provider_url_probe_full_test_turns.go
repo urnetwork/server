@@ -192,10 +192,11 @@ type ProviderFullTestStatus struct {
 	StageName      string    `json:"stage_name"`
 	StageStartTime time.Time `json:"stage_start_time"`
 	// since when the stage tests its providers without a fault, and how long
-	// it ran and was stopped since then, up to UpdateTime
+	// it ran and was stopped for overdue web checks since then, up to
+	// UpdateTime
 	PassStartTime   time.Time     `json:"pass_start_time"`
 	RunDuration     time.Duration `json:"run_duration"`
-	StoppedDuration time.Duration `json:"stopped_duration"`
+	OverdueDuration time.Duration `json:"overdue_duration"`
 	Stop            string        `json:"stop"`
 	StopUntil       time.Time     `json:"stop_until"`
 	UpdateTime      time.Time     `json:"update_time"`
@@ -573,7 +574,7 @@ func (self *ProviderFullTestStatus) startStage(stage int, now time.Time) {
 
 func (self *ProviderFullTestStatus) startPass(now time.Time) {
 	self.PassStartTime = now
-	self.RunDuration, self.StoppedDuration = 0, 0
+	self.RunDuration, self.OverdueDuration = 0, 0
 }
 
 // The next status: a stop while a reason holds, and for StopDuration after;
@@ -582,20 +583,20 @@ func (self *ProviderFullTestStatus) startPass(now time.Time) {
 // A stage ends after a full pass: its providers were tested since the pass
 // began, and it ran at least MinDuration. A stop for web checks that fall
 // behind, or for a day's used share, stops that time and no more, since both
-// come and go whatever the tests do. A stage stopped for longer than it ran
-// does not end: then the tests don't fit beside the web checks, whatever holds
-// those up. Failed downloads and a missing offer are faults, and start the
-// pass over.
+// come and go whatever the tests do. A stage that overdue web checks stopped
+// for longer than it ran does not end: then the tests don't fit beside them,
+// whatever holds them up. Failed downloads and a missing offer are faults, and
+// start the pass over.
 func nextProviderFullTestStatus(status ProviderFullTestStatus, now time.Time, inputs *providerFullTestInputs, settings *ProviderFullTestSettings) ProviderFullTestStatus {
-	// up to now the last status held. A plan nobody renewed asked for nothing
-	// after PlanTtl
+	// up to now the last status held
 	elapsed := max(0, now.Sub(status.UpdateTime))
-	ran := time.Duration(0)
-	if status.Stop == ProviderFullTestStopNone {
-		ran = min(elapsed, settings.PlanTtl)
+	switch status.Stop {
+	case ProviderFullTestStopNone:
+		// a plan nobody renewed asked for nothing after PlanTtl
+		status.RunDuration += min(elapsed, settings.PlanTtl)
+	case ProviderFullTestStopOverdue:
+		status.OverdueDuration += elapsed
 	}
-	status.RunDuration += ran
-	status.StoppedDuration += elapsed - ran
 	status.UpdateTime = now
 	status.DayCount = inputs.dayCount
 	status.count(now, inputs, settings)
@@ -623,7 +624,7 @@ func nextProviderFullTestStatus(status ProviderFullTestStatus, now time.Time, in
 	if status.Stage+1 < len(settings.Stages) &&
 		!held &&
 		stage.MinDuration <= status.RunDuration &&
-		status.StoppedDuration <= status.RunDuration &&
+		status.OverdueDuration <= status.RunDuration &&
 		0 < status.ProviderCount &&
 		settings.AdvanceShare*float64(status.ProviderCount) <= float64(min(status.WithinPass, status.WithinCadence)) {
 		status.startStage(status.Stage+1, now)

@@ -3144,8 +3144,8 @@ from one to the next by itself:
 "On offer" is what the last complete score export admitted to any bucket. A
 stage begins after a full pass of the one before: 95 % of its providers were
 tested since the pass began and within the cadence, it ran its least time, not
-counting its stops and no less than they took, and no hold is set
-(`ProviderFullTestSettings.Holds`).
+counting its stops, overdue URL turns stopped it for no longer than it ran, and
+no hold is set (`ProviderFullTestSettings.Holds`).
 
 **Due.** A claimed turn is marked when its provider's last full test is older
 than the cadence less three renewal spacings (72 minutes), and it was not asked
