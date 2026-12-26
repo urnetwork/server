@@ -1,14 +1,16 @@
 package model
 
-// The days of a store plan, or of a card plan that renews, that the network had
-// paid for already in another way are given back, so that nobody pays for a day
-// twice.
+// The days of a store plan, of a card plan that renews, or of a month paid by x402,
+// that the network had paid for already in another way are given back, so that nobody
+// pays for a day twice.
 //
 // A plan paid by card, with a coin or with gamma starts where the paid days end
 // (pro_paid_cover_model.go). An App Store or Google Play period can't: the store
 // charges for it at its own start, and again at its end. Nor can the renewal of a
 // card plan that runs: Stripe charges for it where the period before it ended, also
-// when days given back or a gift year start there. So the credit of each such
+// when days given back or a gift year start there. And an x402 month starts at its
+// payment, since whoever pays one needs its plan and its data at once (a Team month
+// bought beside a live one starts where that ends). So the credit of each such
 // charged period gives its overlap back: the part of the period that another
 // paid window covers is added, once, after everything the network has paid for.
 //
@@ -40,7 +42,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The days given back for a store's period, or a card plan's:
+// The days given back for a store's period, a card plan's, or an x402 month:
 // makegood:store:<market>:<unix start>:<unix paid end>.
 const storeOverlapTransactionPrefix = makeGoodTransactionPrefix + "store:"
 
@@ -65,12 +67,12 @@ func parseStoreOverlapTransactionId(transactionId string) (market SubscriptionMa
 	return parts[0], time.Unix(start, 0).UTC(), time.Unix(paidEnd, 0).UTC(), true
 }
 
-// GiveBackStoreOverlapInTx gives back the days of a store's charged period, or of
-// one a card plan renewed for, from startTime to paidEndTime, that the network had
-// paid for in another way, and returns how much. The credit calls it after it added
-// the period's renewal, in the same ReadCommitted transaction, and never for a free
-// trial or a test purchase. 0 when nothing overlaps, or the period was given back
-// before.
+// GiveBackStoreOverlapInTx gives back the days of a store's charged period, of one a
+// card plan renewed for, or of an x402 month, from startTime to paidEndTime, that the
+// network had paid for in another way, and returns how much. The credit calls it
+// after it added the period's renewal, in the same ReadCommitted transaction, and
+// never for a free trial or a test purchase. 0 when nothing overlaps, or the period
+// was given back before.
 func GiveBackStoreOverlapInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -93,7 +95,7 @@ func GiveBackStoreOverlapInTx(
 		if givenPaidEndTime.Unix() == paidEndTime.Unix() {
 			return 0
 		}
-		if !startTime.Before(givenStartTime) && startTime.Before(givenPaidEndTime) {
+		if market != SubscriptionMarketX402 && !startTime.Before(givenStartTime) && startTime.Before(givenPaidEndTime) {
 			// upgraded within that period
 			startTime = givenPaidEndTime
 		}
@@ -239,16 +241,20 @@ func storePeriodStands(rows []proRenewalRow, market SubscriptionMarket, paidEndT
 
 // How much of [startTime, endTime) the rows of every other market pay for, each
 // moment once. The store's own rows are left out, and the days given back for
-// this period (transactionId).
+// this period (transactionId). Of x402's rows only the month itself is left out:
+// another one is a payment of its own, no renewal.
 func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId string, startTime time.Time, endTime time.Time) (overlap time.Duration) {
 	type window struct {
 		row         proRenewalRow
 		startTime   time.Time
 		paidEndTime time.Time
 	}
+	_, _, periodPaidEndTime, _ := parseStoreOverlapTransactionId(transactionId)
 	windows := []window{}
 	for _, row := range rows {
-		if paidEndTime, paid := row.paidEnd(); paid && row.market != market && row.transactionId != transactionId {
+		paidEndTime, paid := row.paidEnd()
+		own := row.market == market && (market != SubscriptionMarketX402 || paidEndTime.Unix() == periodPaidEndTime.Unix())
+		if paid && !own && row.transactionId != transactionId {
 			windows = append(windows, window{row: row, startTime: row.startTime, paidEndTime: paidEndTime})
 		}
 	}

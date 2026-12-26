@@ -284,8 +284,9 @@ func addTeamX402PeriodInTx(ctx context.Context, tx server.PgTx, networkId server
 // Grants one Team month bought by x402 in tx, which holds the network's
 // payment lock and the settle transaction's: the month starts at now, or where
 // the live chain ends, and runs TeamX402PeriodDuration. It writes the Pro
-// renewal and Pro's data for the same window (see the file header). Returns
-// the window.
+// renewal and Pro's data for the same window (see the file header), and adds the
+// paid Pro days that the month covers after everything the network has paid for.
+// Returns the window.
 func GrantTeamX402MonthInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -327,6 +328,7 @@ func GrantTeamX402MonthInTx(
 			return time.Time{}, time.Time{}, err
 		}
 	}
+	GiveBackStoreOverlapInTx(tx, ctx, networkId, SubscriptionMarketX402, startTime, endTime, now)
 	return startTime, endTime, nil
 }
 

@@ -81,8 +81,9 @@ func GetPaidProCoverEndBeside(ctx context.Context, networkId server.Id, given *P
 	return &end
 }
 
-// paidProCoverEnd of the network's rows. The days given back for the period `given`
-// count without its unused days, which reads the rows from that period's start.
+// paidProCoverEndBeside is paidProCoverEnd of the network's rows. The days given back
+// for the period `given` count without its unused days, which reads the rows from that
+// period's start.
 func paidProCoverEndBeside(tx server.PgTx, ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) time.Time {
 	rows := readProRenewalRowsInTx(tx, ctx, networkId, now)
 	if given != nil {
