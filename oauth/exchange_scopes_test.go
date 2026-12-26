@@ -11,11 +11,9 @@ package oauth
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -572,54 +570,6 @@ func TestExchangeWithTheProjectionsScopes(t *testing.T) {
 	})
 }
 
-// A base folding through the tip whose rows add the config repo's AclRepo row, which no production state holds yet
-// (question team-m2-15-config-repo-acl-row): what lets a test reach the config's r through the table at all.
-func (self *exchangeScopesWorld) foldWithConfigRepoRow() {
-	self.t.Helper()
-	snapshot := self.load()
-	state := snapshot.Config
-	previous := state.Base()
-	rows := state.Rows()
-	acl := &protocol.AclRows{}
-	if err := proto.Unmarshal(rows.GetAcl(), acl); err != nil {
-		self.t.Fatal(err)
-	}
-	acl.Repos = append(acl.Repos, &protocol.AclRepo{
-		RepoId: state.Genesis().GetConfigRepoId(),
-		Kind:   protocol.RepoKind_REPO_KIND_CONFIG,
-	})
-	slices.SortFunc(acl.Repos, func(a *protocol.AclRepo, b *protocol.AclRepo) int {
-		return bytes.Compare(a.GetRepoId(), b.GetRepoId())
-	})
-	aclBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(acl)
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	rows.Acl = aclBytes
-	rowsBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(rows)
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	rowsSha256 := sha256.Sum256(rowsBytes)
-	signedHeader := self.world.SignAsOwner(bridge.SignedType_SIGNED_PROJECTION_HEADER, &bridge.ProjectionHeader{
-		NetworkId:        sidecar.Id(self.networkId).Bytes(),
-		Version:          self.tip.GetVersion() + 1,
-		PrevChain:        self.tip.GetChain(),
-		FoldedThrough:    self.tip.GetVersion(),
-		ConfigVersion:    previous.GetConfigVersion(),
-		ConfigHeadSha256: previous.GetConfigHeadSha256(),
-		RowsSha256:       rowsSha256[:],
-		RowsByteCount:    uint32(len(rowsBytes)),
-		Threshold:        previous.GetThreshold(),
-	})
-	pin, err := self.sequencer.AppendBase(self.ctx, self.networkId, &model.ConfigLogBase{SignedHeader: signedHeader, Rows: rowsBytes})
-	if err != nil {
-		self.t.Fatalf("the base with the config row: %v", err)
-	}
-	self.world.SetTip(pin)
-	self.tip = pin
-}
-
 // The owner's first device files its forwarding Delegation (§7.9's forwarding row), answering its delegation_id.
 func (self *exchangeScopesWorld) fileForwardingDelegation(label string) []byte {
 	self.t.Helper()
@@ -667,7 +617,6 @@ func TestExchangeScopesForwardingClientGetsTheConfigsReadAlone(t *testing.T) {
 	setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
 	repoId := self.createGeneralRepo()
 	delegationId := self.fileForwardingDelegation("forwarding keys one")
-	self.foldWithConfigRepoRow()
 	snapshot := self.load()
 	source := self.source()
 	if snapshot.Config.ForwardingDelegation(sidecar.Id(self.ownerSidecarId)) == nil {
@@ -730,7 +679,6 @@ func TestExchangeWithAForwardingClientsToken(t *testing.T) {
 		fixture := newExchangeFixture(t)
 		self := newExchangeScopesWorldFor(t, fixture.networkId, fixture.userId, server.NewId())
 		self.fileForwardingDelegation("forwarding keys")
-		self.foldWithConfigRepoRow()
 		snapshot := self.load()
 		defer SetExchangeScopeSource(self.source())()
 		sidecarClientId := server.NewId()

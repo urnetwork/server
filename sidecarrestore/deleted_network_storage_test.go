@@ -431,8 +431,9 @@ func TestDeletedAccountsMovedRepoIsFreedBeforeItsLogGoes(t *testing.T) {
 	})
 }
 
-// The same under a hold: the moved repo's keys go the same day, and the rest of it and the log wait for the hold's end,
-// as any repo's do.
+// The same under a hold: the moved repo's keys go the same day and are kept nowhere. The rest of it goes too, copied
+// first into the hold's own folder, whole and byte for byte (owner decision 1284), and the folder and the log wait for
+// the hold's end.
 func TestDeletedAccountsMovedRepoLosesItsKeysUnderALegalHold(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		if !server.SidecarMg5Linked() {
@@ -451,7 +452,35 @@ func TestDeletedAccountsMovedRepoLosesItsKeysUnderALegalHold(t *testing.T) {
 		self.run()
 		repoKey := sidecar.EvsKeyId(held.repoIds[0])
 		connect.AssertEqual(t, testKeyCount(t, self.ctx, self.host.Blobs, "slot/"+repoKey+"/"), 0)
-		connect.AssertEqual(t, 0 < testKeyCount(t, self.ctx, self.host.Blobs, "idx/"+repoKey+"/"), true)
+		object, _ := self.repoObject(held.repoIds[0])
+		folder := "held/" + repoKey + "/" + sidecar.EvsKeyId(sidecar.Id(object.GetMigrationId())) + "/"
+		segments, err := self.host.Blobs.SegmentCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range []string{"idx/", "head/", "log/", "seg/"} {
+			cluster := self.first
+			if family == "seg/" {
+				cluster = segments
+			}
+			_, err := cluster.Head(self.ctx, family+repoKey+"/0")
+			if !errors.Is(err, sidecar.ErrBlobNotFound) {
+				t.Fatalf("the moved repo's %s: %v, want it gone", family, err)
+			}
+			copied, err := segments.Get(self.ctx, folder+family+"0")
+			if err != nil {
+				t.Fatalf("the hold keeps no copy of the moved repo's %s: %v", family, err)
+			}
+			kept, err := io.ReadAll(copied.Body)
+			if err := errors.Join(err, copied.Body.Close()); err != nil || string(kept) != "sealed held" {
+				t.Fatalf("the hold's copy of the moved repo's %s: %q %v", family, kept, err)
+			}
+		}
+		for key := range held.objects() {
+			if strings.Contains(key, folder) && strings.Contains(key, "slot/") {
+				t.Fatalf("the hold keeps a key of the moved repo: %s", key)
+			}
+		}
 		connect.AssertEqual(t, held.pending(model.DeletedNetworkStorageStageLog) != nil, true)
 
 		self.clock.AdvanceTo(holdEnd.Add(2 * time.Hour))

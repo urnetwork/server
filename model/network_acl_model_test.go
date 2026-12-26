@@ -364,7 +364,7 @@ func TestTopLevelInsertSitesWriteTheirSubject(t *testing.T) {
 		if result, err := DeviceAdd(&DeviceAddArgs{Code: code.AdoptCode}, clientSession); err != nil || result.Error != nil {
 			t.Fatalf("device add: %+v %v", result, err)
 		}
-		status, err := DeviceAdoptStatus(&DeviceAdoptStatusArgs{AdoptCode: code.AdoptCode}, noAuth)
+		status, err := DeviceAdoptStatus(&DeviceAdoptStatusArgs{AdoptCode: code.AdoptCode, AdoptSecret: code.AdoptSecret}, noAuth)
 		if err != nil || status.Error != nil {
 			t.Fatalf("adopt status: %+v %v", status, err)
 		}

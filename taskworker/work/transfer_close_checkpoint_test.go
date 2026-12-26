@@ -65,7 +65,7 @@ func transferCloseCheckpointExpectedSum(ctx context.Context, start time.Time, en
 		server.Raise(conn.QueryRow(
 			ctx,
 			`
-			SELECT COALESCE(SUM(contract_close.used_transfer_byte_count), 0)::bigint
+			SELECT COALESCE(SUM(LEAST(contract_close.used_transfer_byte_count, transfer_contract.transfer_byte_count)), 0)::bigint
 			FROM transfer_contract
 			INNER JOIN contract_close ON
 				contract_close.contract_id = transfer_contract.contract_id AND
@@ -137,7 +137,7 @@ func TestTransferAuditRollupTaskSplitsDayAcrossRuns(t *testing.T) {
 		args := &RollupTransferAuditEventsArgs{MinTime: &minTime}
 		runCount := 0
 		for {
-			result := rollupTransferAuditEvents(ctx, args, now, idle, advanceOneChunk)
+			result := rollupTransferAuditEvents(ctx, args, now, rollupTestFirstDay, idle, advanceOneChunk)
 			runCount += 1
 			if result.DayCount == 1 {
 				if result.Day != nil || result.MinTime != nil {

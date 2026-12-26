@@ -576,12 +576,6 @@ func (self *echSplitReplayConn) Read(p []byte) (int, error) {
 	return self.Conn.Read(p)
 }
 
-// The connection it wraps, whose socket the TLS config looks at
-// (tlsClientClosed).
-func (self *echSplitReplayConn) NetConn() net.Conn {
-	return self.Conn
-}
-
 // Reads conn's ClientHello and decides. It returns the connection to serve,
 // its read bytes replayed, and true when the split leaves it to TLS; false
 // when the split forwarded it or refused it, in which case the split owns

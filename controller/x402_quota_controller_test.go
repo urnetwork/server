@@ -71,15 +71,15 @@ func TestQuotaRefusalAnswersResourceExhausted(t *testing.T) {
 	}
 }
 
-// With x402 on, a Community network's refusal that a Pro month lifts is quoted: 402 with
-// x402's terms and the refusal's fields beside them.
-func TestWriteX402QuotaRefusalQuotesAProMonth(t *testing.T) {
+// With x402 on, a Community network's refusal that a Team month lifts is quoted that
+// month, never a Pro month, which agents don't buy (owner 2026-12-18): 402 with x402's
+// terms and the refusal's fields beside them.
+func TestWriteX402QuotaRefusalQuotesATeamMonth(t *testing.T) {
 	x402CdpTestPrices(t)
+	x402AgentTestTeamPrices(t)
 	t.Setenv("WARP_DOMAIN", "x402.example")
-	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{"sidecar_clients": 200}))
-	key := newX402CdpTestEd25519Key(t)
-	facilitator := newX402CdpTestFacilitator(t, key)
-	SetX402Config(x402CdpTestConfig(t, x402CdpTestDocument(facilitator.url, key, "base")))
+	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierTeam, map[string]int64{"sidecar_clients": 200}))
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth))
 	t.Cleanup(func() { SetX402Config(nil) })
 
 	refusal := &sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20, Upgrade: true}
@@ -99,7 +99,7 @@ func TestWriteX402QuotaRefusalQuotesAProMonth(t *testing.T) {
 		t.Fatalf("terms %v", body)
 	}
 	accept, _ := accepts[0].(map[string]any)
-	if accept["resource"] != "https://api.x402.example/network/enroll" || accept["maxAmountRequired"] != "5000000" {
+	if accept["resource"] != "https://api.x402.example/network/enroll" || accept["maxAmountRequired"] != "10000000" {
 		t.Errorf("term %v", accept)
 	}
 	if got := testingDecodeQuotaRefusal(t, w); !reflect.DeepEqual(got, refusal) {
@@ -108,10 +108,11 @@ func TestWriteX402QuotaRefusalQuotesAProMonth(t *testing.T) {
 }
 
 // Every refusal x402 cannot sell a way past writes nothing, and the caller answers the
-// plain body: x402 off; a Pro network, which only Team lifts; a refusal Pro's own limit
-// does not lift; no upgrade; a window that resets; and no Pro price to quote.
+// plain body: x402 off; no Team month on sale, whatever else is; no Team price to quote; a
+// Pro network, whose person changes its plan; a refusal Team's own limit does not lift; no
+// upgrade; and a window that resets.
 func TestWriteX402QuotaRefusalFallsBack(t *testing.T) {
-	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
+	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierTeam, map[string]int64{
 		"sidecar_clients":   200,
 		"acl_approvers_two": 0,
 	}))
@@ -125,18 +126,32 @@ func TestWriteX402QuotaRefusalFallsBack(t *testing.T) {
 	}
 
 	t.Setenv("WARP_DOMAIN", "x402.example")
-	key := newX402CdpTestEd25519Key(t)
-	facilitator := newX402CdpTestFacilitator(t, key)
-	SetX402Config(x402CdpTestConfig(t, x402CdpTestDocument(facilitator.url, key, "base")))
 	t.Cleanup(func() { SetX402Config(nil) })
+	x402CdpTestPrices(t)
 
-	// no Pro price: cannot quote
-	t.Cleanup(model.Testing_SetSkuPrices(0, 0, nil))
+	// a Team month priced and not sold: a Pro month is not quoted in its place
+	x402AgentTestTeamPrices(t)
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib))
+	w = httptest.NewRecorder()
+	if WriteX402QuotaRefusal(w, "/network/enroll", model.NetworkTierFree, lifted) || w.Body.Len() != 0 {
+		t.Fatal("quoted with no Team month on sale")
+	}
+
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth))
+
+	// no Team price: cannot quote
+	restorePrices := model.Testing_SetTeamX402Prices(&model.TeamX402Prices{})
 	w = httptest.NewRecorder()
 	if WriteX402QuotaRefusal(w, "/network/enroll", model.NetworkTierFree, lifted) || w.Body.Len() != 0 {
 		t.Fatal("quoted with no price")
 	}
-	x402CdpTestPrices(t)
+	restorePrices()
+
+	// with both, the same refusal is quoted, so each below falls back for its own reason
+	w = httptest.NewRecorder()
+	if !WriteX402QuotaRefusal(w, "/network/enroll", model.NetworkTierFree, lifted) {
+		t.Fatal("a refusal a Team month lifts was not quoted")
+	}
 
 	for _, c := range []struct {
 		tier    model.NetworkTier

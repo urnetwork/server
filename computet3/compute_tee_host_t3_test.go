@@ -40,6 +40,8 @@ type computeT3Tee struct {
 	denyAccount, denyTechnical bool
 	providerReads              int
 	calls                      int
+	// a client of the same device with a token issued at the fixture's time, as a device renews its 15 minutes
+	signIn func() *sidecar.ComputeTeeBrokerClientTest
 }
 
 // The fixture can withhold the account confirmation independently.
@@ -256,8 +258,6 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 	networkId, sidecarId := connect.Id(self.ledger.networkId), connect.Id(self.ledger.sidecarId)
 	fake.Gates.OpenService("compute", networkId)
 	fake.Abuse.Set(networkId, sidecar.AbuseStandingStandard, true)
-	token := fake.Authenticator.Issue(&sidecar.Principal{NetworkId: networkId, ClientId: connect.NewId(), SidecarId: &sidecarId,
-		Audience: computeservice.ComputeAudience, IssuedAt: now, ExpiresAt: now.Add(15 * time.Minute)})
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers.Environment = "local"
 	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{"local"}
@@ -298,13 +298,21 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 	// client's retry timer would otherwise wait on the fixture's stopped clock.
 	clientSettings := sidecar.DefaultInferSettings()
 	clientSettings.ComputeServiceRetryCount = 0
-	client, err := sidecar.NewComputeTeeBrokerClientForTest(&sidecar.ComputeTeeBrokerClientTestArgs{
-		BaseUrl: "https://compute.example", HttpClient: &http.Client{Transport: &computeT3TeeForwarder{handler: host.Engine().Handler()}},
-		Token: token, Clock: clock, CatalogVersion: 1, Settings: clientSettings})
-	if err != nil {
-		t.Fatal(err)
+	clientId := connect.NewId()
+	self.signIn = func() *sidecar.ComputeTeeBrokerClientTest {
+		t.Helper()
+		issued := clock.Now()
+		token := fake.Authenticator.Issue(&sidecar.Principal{NetworkId: networkId, ClientId: clientId, SidecarId: &sidecarId,
+			Audience: computeservice.ComputeAudience, IssuedAt: issued, ExpiresAt: issued.Add(15 * time.Minute)})
+		client, err := sidecar.NewComputeTeeBrokerClientForTest(&sidecar.ComputeTeeBrokerClientTestArgs{
+			BaseUrl: "https://compute.example", HttpClient: &http.Client{Transport: &computeT3TeeForwarder{handler: host.Engine().Handler()}},
+			Token: token, Clock: clock, CatalogVersion: 1, Settings: clientSettings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
 	}
-	return host.Engine(), client
+	return host.Engine(), self.signIn()
 }
 
 // Both K-112 checks must pass before the broker can read even an instance key.

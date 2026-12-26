@@ -819,6 +819,14 @@ func networkCreateWithSeedphraseSettings(
 
 			normalJwtUserAuth, _ := NormalUserAuth(authJwt.UserAuth)
 
+			// An app can send back the name that login read from the provider's
+			// token (AuthLoginResult.UserName). Neither the account's row nor
+			// the audit keeps the provider's name; a name of the person's own
+			// stays.
+			if strings.TrimSpace(networkCreate.UserName) == strings.TrimSpace(authJwt.UserName) {
+				networkCreate.UserName = ""
+			}
+
 			resultNetworkCreate := networkCreateAuthJwt(
 				clientSession.Ctx,
 				&networkCreate,
@@ -1284,7 +1292,7 @@ func networkCreateAuthJwt(
 			networkCreate.UserName,
 			parsedAuthJwt.AuthType,
 			normalizedUserAuth,
-			networkCreate.AuthJwt,
+			storedSsoAuthJwt(*networkCreate.AuthJwt, parsedAuthJwt),
 		)
 		if err != nil {
 			panic(err)

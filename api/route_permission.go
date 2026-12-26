@@ -116,6 +116,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-create":                  model.RolePermissionSelf,
 	// a person's own joining and switching (§7.5)
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
+	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
 	"GET /account/networks": model.RolePermissionSelf,
@@ -438,6 +439,21 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				}
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
 				if oauth.IsUrcliOwnKeyDeviceRequest(r) {
+					return false
+				}
+			}
+		}
+		// And `ur`'s one command that ends the person's own membership of this
+		// team, which every role may (oauth/urcli_own_leave.go).
+		if refused && ok && credential.signedInPerson &&
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) {
+					return false
+				}
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) {
 					return false
 				}
 			}

@@ -20,9 +20,10 @@ package model
 //
 // What an hour holds: what the raw read sums for it, every contract whose
 // close_time is in the hour with its destination's closed bytes (contract_close,
-// party destination), whether its outcome is claimed or not yet. Writers stamp
-// close_time with the current time inside transactions that PostgreSQL ends
-// at 15 minutes (the application roles' transaction_timeout,
+// party destination), at most the contract's size
+// (contract_counted_byte_count.go), whether its outcome is claimed or not yet.
+// Writers stamp close_time with the current time inside transactions that
+// PostgreSQL ends at 15 minutes (the application roles' transaction_timeout,
 // db_transaction_timeout.go), so an hour rolled RollDelay after its end already
 // holds every contract that will ever be stamped in it. Only a contract closed without an outcome (a dispute) can still
 // change: its outcome is claimed later with a fresh close_time, which moves it
@@ -308,7 +309,8 @@ func rollProviderTransferHour(
 // providerTransferRollupChunkSize contracts after the cursor ($1, $2) and
 // before $3, in (close_time, contract_id) order, each with its destination
 // client, whether its outcome is unclaimed, and its destination's closed bytes
-// ($4 is the destination party), 0 without a close. The first chunk starts at
+// ($4 is the destination party), at most its size, 0 without a close. The first
+// chunk starts at
 // the hour's start with the minimum id, so it includes every contract closed
 // exactly at the start.
 //
@@ -351,7 +353,7 @@ func providerTransferRollupChunkSql(resume bool) string {
 			chunk.contract_id,
 			chunk.destination_id,
 			chunk.unresolved,
-			COALESCE(contract_close.used_transfer_byte_count, 0)
+			%s
 		FROM chunk
 		LEFT JOIN contract_close ON
 			contract_close.contract_id = chunk.contract_id AND
@@ -361,6 +363,7 @@ func providerTransferRollupChunkSql(resume bool) string {
 		branch("outcome IS NOT NULL", "false"),
 		branch("outcome IS NULL AND close_time IS NOT NULL", "true"),
 		providerTransferRollupChunkSize,
+		contractCountedByteCountSql("contract_close.used_transfer_byte_count", contractSizeSql("contract_close.contract_id")),
 	)
 }
 
@@ -611,7 +614,7 @@ func repairProviderTransferUnresolved(ctx context.Context, settings *ProviderTra
 						transfer_contract.contract_id,
 						transfer_contract.close_time,
 						transfer_contract.outcome IS NULL,
-						COALESCE(contract_close.used_transfer_byte_count, 0)
+						`+contractCountedByteCountSql("contract_close.used_transfer_byte_count", "transfer_contract.transfer_byte_count")+`
 					FROM transfer_contract
 					LEFT JOIN contract_close ON
 						contract_close.contract_id = transfer_contract.contract_id AND
