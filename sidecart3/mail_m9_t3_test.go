@@ -23,17 +23,16 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Runs each of runs on a T3 Net of its own.
-func runT3MailIsland(t *testing.T, runs ...func(t testing.TB, tier *fault.MailIslandTier)) {
+// Runs run on a T3 Net of its own, closed at t's end. A test with several runs gives each a subtest: a process has one
+// open T3 Net at a time, since the Net's pg-commit faults take server's one commit hook (server.SetPgCommitFaultForTest).
+func runT3MailIsland(t *testing.T, run func(t testing.TB, tier *fault.MailIslandTier)) {
 	t.Helper()
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
-		for _, run := range runs {
-			net := NewNet(tb, nil)
-			t.Cleanup(net.Close)
-			// a label of the run's own, so its {mxr_<label>} meets no other run's on the private Redis
-			id := strings.ReplaceAll(server.NewId().String(), "-", "")
-			run(t, &fault.MailIslandTier{Net: net, Redis: net.Host().Redis, Label: "mi" + id[len(id)-12:]})
-		}
+	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(testing.TB) {
+		net := NewNet(t, nil)
+		t.Cleanup(net.Close)
+		// a label of the run's own, so its {mxr_<label>} meets no other run's on the private Redis
+		id := strings.ReplaceAll(server.NewId().String(), "-", "")
+		run(t, &fault.MailIslandTier{Net: net, Redis: net.Host().Redis, Label: "mi" + id[len(id)-12:]})
 	})
 }
 
@@ -50,5 +49,10 @@ func TestFs137DepositOnT3(t *testing.T) {
 
 // A paired device's internet mail: a desktop receiver sends it, and a phone receiver has the desktop prove it.
 func TestFs148SendOnT3(t *testing.T) {
-	runT3MailIsland(t, fault.Fs148SendDesktopReceiverQueuesTheSend, fault.Fs148SendPhoneReceiverHasTheDesktopProve)
+	t.Run("desktop receiver", func(t *testing.T) {
+		runT3MailIsland(t, fault.Fs148SendDesktopReceiverQueuesTheSend)
+	})
+	t.Run("phone receiver", func(t *testing.T) {
+		runT3MailIsland(t, fault.Fs148SendPhoneReceiverHasTheDesktopProve)
+	})
 }
