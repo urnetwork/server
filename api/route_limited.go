@@ -47,6 +47,7 @@ var limitedSignInRoutes = map[string]bool{
 	"GET /account/api-keys":                   true,
 	"GET /account/balance-codes":              true, // the redeemed ones, which are worth nothing
 	"GET /account/networks":                   true,
+	"GET /account/removal-teams":              true,
 	"GET /account/payments":                   true,
 	"GET /account/payout-wallet":              true,
 	"GET /account/usage":                      true,

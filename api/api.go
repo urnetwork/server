@@ -548,6 +548,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/account/removal-teams", handlers.GetAccountRemovalTeams),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// owner decision 1145: whether the team pays for its members at other networks' sites
 		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),

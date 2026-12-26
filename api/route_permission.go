@@ -119,7 +119,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
-	"GET /account/networks": model.RolePermissionSelf,
+	"GET /account/networks":      model.RolePermissionSelf,
+	"GET /account/removal-teams": model.RolePermissionAccount,
 
 	// members and invitations: whom a caller may remove, and as which role they
 	// may invite, the handler and the model ask further of one who holds people
