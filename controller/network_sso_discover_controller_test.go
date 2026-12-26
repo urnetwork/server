@@ -46,7 +46,8 @@ func TestSsoDiscoverRoutesOnlyAVerifiedDomain(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		team := newTestSsoTeam(t)
 		settings := DefaultNetworkSsoDiscoverSettings()
-		settings.AddressLimit = 0
+		settings.AddressLimit, settings.AddressLongLimit = 0, 0
+		app := newTestSsoApp("android")
 		testWriteDomainRow(t, team, team.teamId, "routed.example", true)
 		testWriteDomainRow(t, team, team.teamId, "unverified.example", false)
 		noIdpTeamId := server.NewId()
@@ -63,7 +64,16 @@ func TestSsoDiscoverRoutesOnlyAVerifiedDomain(t *testing.T) {
 				clientSession = session.NewLocalClientSession(team.ctx, "192.0.2.51:1", nil)
 				defer clientSession.Cancel()
 			}
-			return networkSsoDiscoverWithSettings(&NetworkSsoDiscoverArgs{Email: email}, clientSession, settings)
+			return networkSsoDiscoverWithSettings(testSsoDiscoverArgs(app, email), clientSession, settings)
+		}
+		// a request that names no app says nothing of the domain it asks about
+		for _, email := range []string{"someone@routed.example", "someone@unknown.example"} {
+			clientSession := session.NewLocalClientSession(team.ctx, "192.0.2.51:1", nil)
+			_, err := networkSsoDiscoverWithSettings(&NetworkSsoDiscoverArgs{Email: email}, clientSession, settings)
+			clientSession.Cancel()
+			if err == nil || !strings.HasPrefix(err.Error(), "400 ") {
+				t.Fatalf("%q with no app: %v", email, err)
+			}
 		}
 		answers := map[string]bool{}
 		for _, email := range []string{
@@ -93,20 +103,22 @@ func TestSsoDiscoverRoutesOnlyAVerifiedDomain(t *testing.T) {
 		passwordSession := session.NewLocalClientSession(team.ctx, "192.0.2.52:1", session.NewByJwt(personalNetworkId, passwordUserId, "personal", false, false))
 		defer passwordSession.Cancel()
 		routed, err := discover("nobody-holds-this@Routed.Example", passwordSession)
-		if err != nil || !strings.HasPrefix(routed.AuthorizationUrl, team.provider.server.URL+"/authorize?") {
+		if err != nil || !strings.HasPrefix(routed.AuthorizationUrl, team.provider.server.URL+"/authorize?") ||
+			!strings.Contains(routed.AuthorizationUrl, "login_hint=nobody-holds-this%40Routed.Example") {
 			t.Fatalf("a verified domain: %v %+v", err, routed)
 		}
 		state, code := team.provider.authorize(t, routed.AuthorizationUrl, "employee-9", "employee@routed.example")
-		finished := team.callback(t, state, code)
-		if finished.Error != nil || !finished.Linked || !finished.Pending || finished.NetworkId == nil || *finished.NetworkId != team.teamId {
+		// the sign-in the request carried is not read: the identity is nobody's
+		// until the app links it
+		finished := team.redeem(t, app, team.callback(t, app, state, code), nil)
+		if !finished.LinkRequired || finished.ByJwt != "" || finished.NetworkId == nil || *finished.NetworkId != team.teamId {
 			t.Fatalf("the flow discovery began: %+v", finished)
 		}
-		// with no sign-in of the caller's own, the identity of another person links to nobody
-		unlinked, err := discover("someone@routed.example", nil)
-		connect.AssertEqual(t, err, nil)
-		state, code = team.provider.authorize(t, unlinked.AuthorizationUrl, "employee-10", "other@routed.example")
-		if finished := team.callback(t, state, code); finished.Error == nil || finished.ByJwt != "" {
-			t.Fatalf("an unlinked identity signed in through discovery: %+v", finished)
+
+		// an IdP that does not answer is told as that
+		team.provider.server.Close()
+		if down, err := discover("someone@routed.example", nil); err != nil || down.AuthorizationUrl != "" || down.Error == nil || down.Error.Code != NetworkSsoErrorProviderUnavailable {
+			t.Fatalf("an IdP that is down: %v %+v", err, down)
 		}
 
 		// while no flow can be kept, every address is answered 503 alike
@@ -118,6 +130,10 @@ func TestSsoDiscoverRoutesOnlyAVerifiedDomain(t *testing.T) {
 			}
 		}
 	})
+}
+
+func testSsoDiscoverArgs(app *testSsoApp, email string) *NetworkSsoDiscoverArgs {
+	return &NetworkSsoDiscoverArgs{Email: email, State: app.state, CodeChallenge: NetworkSsoCodeChallenge(app.verifier)}
 }
 
 // A caller address is limited whatever it asks about: past the limit every
@@ -137,7 +153,7 @@ func TestSsoDiscoverIsLimitedPerAddress(t *testing.T) {
 		discover := func(address string, email string) error {
 			clientSession := session.NewLocalClientSession(team.ctx, address, nil)
 			defer clientSession.Cancel()
-			_, err := networkSsoDiscoverWithSettings(&NetworkSsoDiscoverArgs{Email: email}, clientSession, settings)
+			_, err := networkSsoDiscoverWithSettings(testSsoDiscoverArgs(newTestSsoApp("web"), email), clientSession, settings)
 			return err
 		}
 		connect.AssertEqual(t, discover(callerAddress, "someone@unknown.example"), nil)
@@ -148,5 +164,15 @@ func TestSsoDiscoverIsLimitedPerAddress(t *testing.T) {
 			}
 		}
 		connect.AssertEqual(t, discover(otherAddress, "someone@unknown.example"), nil)
+
+		// and over a day, whatever the short limit leaves
+		settings.AddressLimit, settings.AddressLongLimit = 0, 3
+		dayAddress := fmt.Sprintf("[2001:db8:%x:%x::1]:1", group(12), group(14)^0xffff)
+		for range settings.AddressLongLimit {
+			connect.AssertEqual(t, discover(dayAddress, "someone@unknown.example"), nil)
+		}
+		if err := discover(dayAddress, "someone@unknown.example"); err == nil || !strings.HasPrefix(err.Error(), "429 ") {
+			t.Fatalf("past the day's limit: %v", err)
+		}
 	})
 }

@@ -410,11 +410,12 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/team-seats-quote":                routeAccessNetwork, // what a change of a team's seats costs (§20.9), the Owner's or a Billing admin's by the role gate
 	"POST /network/team-seats":                      routeAccessNetwork, // adds seats, which charges, or removes them (§20.9), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
-	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
+	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once; answers the app a code, no credential (§7.6)
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
 	"POST /network/domain-verify":                   routeAccessNetwork, // looks a domain's TXT record up, which routes its sign-ins once found
 	"POST /network/domain-remove":                   routeAccessNetwork, // removes a team's domain
 	"POST /auth/sso-discover":                       routeAccessPublic,  // an address's domain to its team's IdP; says nothing of other addresses (§7.6)
+	"POST /auth/sso-sign-in":                        routeAccessPublic,  // the callback's code, redeemed once by the app that holds its verifier (§7.6)
 	"GET /network/dns":                              routeAccessNetwork, // the network's label, alias, records and quota (§12.8), the read roles by the role gate
 	"POST /network/dns/connect":                     routeAccessNetwork,
 	"POST /network/dns/dmarc-manage":                routeAccessNetwork,

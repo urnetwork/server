@@ -6,7 +6,6 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
-	"github.com/urnetwork/server/session"
 )
 
 // POST /network/idp (§7.6, TEAM-M6-05): Network class, the Owner's by the role
@@ -17,16 +16,17 @@ func CreateNetworkIdp(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /auth/sso/callback?state=&code=[&error=] (§7.6, TEAM-M6-05): Public,
-// its credential the flow its state names, taken once.
+// its credential the flow its state names, taken once. It answers a redirect to
+// the app that began the flow.
 func NetworkSsoCallback(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	args := &controller.NetworkSsoCallbackArgs{
-		State: query.Get("state"),
-		Code:  query.Get("code"),
-		Error: query.Get("error"),
-	}
-	impl := func(clientSession *session.ClientSession) (*controller.NetworkSsoCallbackResult, error) {
-		return controller.NetworkSsoCallback(args, clientSession)
-	}
-	router.WrapNoAuth(impl, w, r)
+	controller.NetworkSsoCallback(w, r)
+}
+
+// POST /auth/sso-sign-in (§7.6): Public, its credential the code of the
+// callback and the verifier its app holds. A request that links an identity
+// carries the person's own sign-in too.
+func NetworkSsoSignIn(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputOptionalAuthWhen(func(args *controller.NetworkSsoSignInArgs) bool {
+		return args != nil && args.Link
+	}, controller.NetworkSsoSignIn, w, r)
 }

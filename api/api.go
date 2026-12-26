@@ -562,6 +562,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/domain-verify", handlers.VerifyNetworkDomain),
 		router.NewRoute("POST", "/network/domain-remove", handlers.RemoveNetworkDomain),
 		router.NewRoute("POST", "/auth/sso-discover", handlers.NetworkSsoDiscover),
+		router.NewRoute("POST", "/auth/sso-sign-in", handlers.NetworkSsoSignIn),
 		// §12.8's record API for the console and network credentials (DNS-M5-12)
 		router.NewRoute("GET", "/network/dns", handlers.GetNetworkDns),
 		router.NewRoute("POST", "/network/dns/records", handlers.WriteNetworkDnsRecords),

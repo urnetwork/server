@@ -13,11 +13,14 @@ package controller
 // availability checks run before the domain is read, so their refusals say
 // nothing of it either.
 //
-// The caller's own sign-in, when the request carries one, is the flow's
-// linking user (D-TEAM-23). While the process has no flow store every call
-// answers 503, as BeginNetworkSso would for a routed one.
+// The request names the app that asks, its state and its code challenge, which
+// are read before the domain is. No credential is read: who the identity links
+// to is decided at the redeem (network_sso_sign_in_controller.go). While the
+// process has no flow store every call answers 503, as BeginNetworkSso would for
+// a routed one. The address is never logged.
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -35,35 +38,58 @@ type NetworkSsoDiscoverSettings struct {
 	// IdP for one caller. Non-positive limits nothing.
 	AddressLimit    int
 	AddressLookback time.Duration
+	// The same over a longer time: 200 in 24 h, so that nobody tries out
+	// domains by the thousand. Non-positive limits nothing.
+	AddressLongLimit    int
+	AddressLongLookback time.Duration
 }
 
 func DefaultNetworkSsoDiscoverSettings() *NetworkSsoDiscoverSettings {
 	return &NetworkSsoDiscoverSettings{
 		AddressLimit:    30,
 		AddressLookback: 10 * time.Minute,
+
+		AddressLongLimit:    200,
+		AddressLongLookback: 24 * time.Hour,
 	}
 }
 
 // The prefix of discovery's IP rate-limit histories.
-const networkSsoDiscoverRateLimitKeyPrefix = "sso_discover."
+const (
+	networkSsoDiscoverRateLimitKeyPrefix     = "sso_discover."
+	networkSsoDiscoverLongRateLimitKeyPrefix = "sso_discover_long."
+)
 
 type NetworkSsoDiscoverArgs struct {
 	// the address the person signs in with; only its domain is read
 	Email string `json:"email"`
+	// the app's state, whose platform names where the answer returns, and the
+	// S256 challenge of the verifier the app redeems it with
+	State         string `json:"state"`
+	CodeChallenge string `json:"code_challenge"`
+}
+
+// Never the address.
+func (self *NetworkSsoDiscoverArgs) String() string {
+	return "NetworkSsoDiscoverArgs{}"
+}
+
+// As String, for %#v.
+func (self *NetworkSsoDiscoverArgs) GoString() string {
+	return self.String()
 }
 
 type NetworkSsoDiscoverResult struct {
 	// the IdP's authorization request to send the browser to; absent when
 	// the address's domain routes to no IdP
 	AuthorizationUrl string `json:"authorization_url,omitempty"`
+	// provider_unavailable, where the team's IdP does not answer
+	Error *NetworkSsoError `json:"error,omitempty"`
 }
 
-// Counts one discovery against the caller's address hash and refuses past the
-// limit. A caller whose address cannot be read is not limited here.
+// Counts one discovery against the caller's address hash and refuses past
+// either limit. A caller whose address cannot be read is not limited here.
 func limitNetworkSsoDiscover(clientSession *session.ClientSession, settings *NetworkSsoDiscoverSettings) error {
-	if settings.AddressLimit <= 0 {
-		return nil
-	}
 	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
 	if err != nil {
 		clientAddressHash, _, err := clientSession.ClientAddressHashPort()
@@ -72,25 +98,37 @@ func limitNetworkSsoDiscover(clientSession *session.ClientSession, settings *Net
 		}
 		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
 	}
-	_, allowed, err := server.CheckIpRateLimitAttempt(
-		clientSession.Ctx,
-		rateLimitClient,
-		"",
-		server.NowUtc(),
-		server.IpRateLimitAttemptSettings{
-			KeyPrefix:       networkSsoDiscoverRateLimitKeyPrefix,
-			AddressLookback: settings.AddressLookback,
-			// the history holds this attempt and refuses at its limit
-			AddressLimit:   settings.AddressLimit + 1,
-			GlobalLookback: settings.AddressLookback,
-			GlobalLimit:    settings.AddressLimit + 1,
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("sso discover rate limit: %w", err)
-	}
-	if !allowed {
-		return fmt.Errorf("%d Too many sign-in attempts. Try again later.", http.StatusTooManyRequests)
+	for _, limit := range []struct {
+		keyPrefix string
+		count     int
+		lookback  time.Duration
+	}{
+		{networkSsoDiscoverRateLimitKeyPrefix, settings.AddressLimit, settings.AddressLookback},
+		{networkSsoDiscoverLongRateLimitKeyPrefix, settings.AddressLongLimit, settings.AddressLongLookback},
+	} {
+		if limit.count <= 0 {
+			continue
+		}
+		_, allowed, err := server.CheckIpRateLimitAttempt(
+			clientSession.Ctx,
+			rateLimitClient,
+			"",
+			server.NowUtc(),
+			server.IpRateLimitAttemptSettings{
+				KeyPrefix:       limit.keyPrefix,
+				AddressLookback: limit.lookback,
+				// the history holds this attempt and refuses at its limit
+				AddressLimit:   limit.count + 1,
+				GlobalLookback: limit.lookback,
+				GlobalLimit:    limit.count + 1,
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("sso discover rate limit: %w", err)
+		}
+		if !allowed {
+			return fmt.Errorf("%d Too many sign-in attempts. Try again later.", http.StatusTooManyRequests)
+		}
 	}
 	return nil
 }
@@ -108,15 +146,18 @@ func networkSsoDiscoverWithSettings(discover *NetworkSsoDiscoverArgs, clientSess
 	if err := limitNetworkSsoDiscover(clientSession, settings); err != nil {
 		return nil, err
 	}
+	app := &NetworkSsoApp{State: discover.State, Challenge: discover.CodeChallenge}
+	if !app.valid() {
+		return nil, fmt.Errorf("%d A sign-in names its app's state and code challenge.", http.StatusBadRequest)
+	}
 	idpId := model.NetworkSsoIdpOfEmail(clientSession.Ctx, discover.Email)
 	if idpId == nil {
 		return &NetworkSsoDiscoverResult{}, nil
 	}
-	var linkingSession *session.ClientSession
-	if clientSession.ByJwt != nil {
-		linkingSession = clientSession
+	begin, err := BeginNetworkSso(clientSession.Ctx, *idpId, app, discover.Email)
+	if errors.Is(err, errNetworkSsoProviderUnavailable) {
+		return &NetworkSsoDiscoverResult{Error: &NetworkSsoError{Code: NetworkSsoErrorProviderUnavailable, Message: err.Error()}}, nil
 	}
-	begin, err := BeginNetworkSso(clientSession.Ctx, *idpId, linkingSession)
 	if err != nil {
 		return nil, err
 	}
