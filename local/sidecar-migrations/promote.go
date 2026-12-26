@@ -673,12 +673,36 @@ func promote(serverDirectory string, groupNames ...string) ([]*promoteResult, er
 	}
 	// pending first: a crash between the writes leaves a group in no file, which
 	// does not build, rather than in two
-	for _, source := range append(slices.Clone(files.pending), files.registered, files.migrations) {
-		if err := writeFileAtomically(source.path, source.data); err != nil {
-			return nil, err
-		}
+	if err := writeSources(append(slices.Clone(files.pending), files.registered, files.migrations)); err != nil {
+		return nil, err
 	}
 	return results, nil
+}
+
+// Writes the sources in their order, up to the first that fails.
+func writeSources(sources []*goSource) error {
+	written := []string{}
+	for _, source := range sources {
+		if err := writeFileAtomically(source.path, source.data); err != nil {
+			return &promoteWriteError{written: written, err: err}
+		}
+		written = append(written, source.path)
+	}
+	return nil
+}
+
+// A write failed: the files in written hold the new text already, the others the old one.
+type promoteWriteError struct {
+	written []string
+	err     error
+}
+
+func (self *promoteWriteError) Error() string {
+	return self.err.Error()
+}
+
+func (self *promoteWriteError) Unwrap() error {
+	return self.err
 }
 
 // Moves one group in memory.

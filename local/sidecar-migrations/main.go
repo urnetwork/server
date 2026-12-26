@@ -26,11 +26,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Where check-tables reads the sibling checkouts, relative to the server
@@ -77,6 +79,10 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 			return usage()
 		}
 		results, err := promote(*serverDirectory, flags.Arg(0))
+		if broken := (*promoteWriteError)(nil); errors.As(err, &broken) && 0 < len(broken.written) {
+			fmt.Fprintf(errOut, "promote stopped midway: %s\nIt wrote these files and no other, so put them back before the next promote: %s\n", err, strings.Join(broken.written, ", "))
+			return 1
+		}
 		if err != nil {
 			fmt.Fprintf(errOut, "promote refused, and wrote nothing: %s\n", err)
 			return 1

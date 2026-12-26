@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -137,6 +138,30 @@ func TestPromoteMovesOnlyItsOwnGroup(t *testing.T) {
 		if !bytes.Contains(data, []byte(want)) {
 			t.Fatalf("the registered file does not say %q", want)
 		}
+	}
+}
+
+// A promote that breaks off while it writes names what it wrote, so that somebody can put it back.
+func TestPromoteThatBreaksOffNamesWhatItWrote(t *testing.T) {
+	directory := t.TempDir()
+	first := &goSource{path: filepath.Join(directory, "first.go"), data: []byte("package first\n")}
+	second := &goSource{path: filepath.Join(directory, "gone", "second.go"), data: []byte("package second\n")}
+	third := &goSource{path: filepath.Join(directory, "third.go"), data: []byte("package third\n")}
+	broken := (*promoteWriteError)(nil)
+	if err := writeSources([]*goSource{first, second, third}); !errors.As(err, &broken) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a write into a folder that is gone: %v", err)
+	}
+	if !slices.Equal(broken.written, []string{first.path}) {
+		t.Fatalf("it names %v", broken.written)
+	}
+	if data, err := os.ReadFile(first.path); err != nil || string(data) != "package first\n" {
+		t.Fatalf("the first file holds %q, %v", data, err)
+	}
+	if _, err := os.Stat(third.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file after the break was written: %v", err)
+	}
+	if err := writeSources([]*goSource{second, first}); !errors.As(err, &broken) || len(broken.written) != 0 {
+		t.Fatalf("a break at the first file: %v, %v", err, broken.written)
 	}
 }
 
