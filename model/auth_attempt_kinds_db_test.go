@@ -65,6 +65,17 @@ func (self *attemptKindsTestScreens) enterCode(code string) (*AuthVerifyResult, 
 	return verifyCodeTestTry(self.clientSession, self.userAuth, code)
 }
 
+// The account was made and its address verified earlier, from another address.
+func (self *attemptKindsTestScreens) verifiedElsewhere() {
+	self.t.Helper()
+	elsewhere := emailClaimTestSession(self.ctx, 2, nil)
+	_, userId := emailClaimSignUp(self.t, self.ctx, elsewhere, self.userAuth, attemptKindsTestPassword)
+	code := emailClaimProvenCode(self.t, elsewhere, self.userAuth, &userId)
+	if result := emailClaimVerify(self.t, elsewhere, self.userAuth, code); result.Network == nil {
+		self.t.Fatalf("the account was not verified: %+v", result)
+	}
+}
+
 func (self *attemptKindsTestScreens) requireVerified(code string) {
 	self.t.Helper()
 	result, err := self.enterCode(code)
@@ -119,12 +130,7 @@ func TestAuthPasswordResetSendsACodeAfterMistypedPasswords(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		screens := newAttemptKindsTestScreens(t, ctx, 1, "forgot")
-		// an account with a verified address
-		elsewhere := emailClaimTestSession(ctx, 2, nil)
-		_, userId := emailClaimSignUp(t, ctx, elsewhere, screens.userAuth, attemptKindsTestPassword)
-		if result := emailClaimVerify(t, elsewhere, screens.userAuth, emailClaimProvenCode(t, elsewhere, screens.userAuth, &userId)); result.Network == nil {
-			t.Fatalf("the account was not verified: %+v", result)
-		}
+		screens.verifiedElsewhere()
 
 		screens.lookUp()
 		for range 3 {
@@ -152,7 +158,8 @@ func TestAuthAttemptKindsKeepTheirLimits(t *testing.T) {
 		ctx := context.Background()
 		const refusal = "Too many recent sign-in attempts for this account"
 		screens := newAttemptKindsTestScreens(t, ctx, 1, "limits")
-		emailClaimSignUp(t, ctx, emailClaimTestSession(ctx, 2, nil), screens.userAuth, attemptKindsTestPassword)
+		// a reset code is sent only to a verified address
+		screens.verifiedElsewhere()
 
 		// the last code sent, which the codes entered are tried against
 		code := ""
