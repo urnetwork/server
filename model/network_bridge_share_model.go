@@ -21,8 +21,10 @@ import (
 // under K, which the invite code derives and the server, holding only the code's
 // hash, cannot, so the row holds no prefix, address or key in the clear (I-2):
 // api stores, versions and serves bytes. A sidecar of either network reads both
-// tables and replaces its own network's at a higher version only, so a replay of
-// an older table is refused.
+// tables. The invited network replaces its own at a higher version only, so a
+// replay of an older table is refused. The sharing network replaces nothing: what
+// the invited side looked at and accepted is what the share stays (§17.9: "A
+// target table never changes: other targets are another share").
 //
 // POST /acl/invite and POST /acl/accept-invite are ACL-M6-03's, and their
 // handlers call CreateNetworkBridgeShareInTx and AcceptNetworkBridgeShareInTx in
@@ -33,8 +35,8 @@ import (
 //
 // An outbound share is X's: §21.7 gives a network on probation or restricted
 // none (C-20). That standing is ABUSE's to read (model.AbuseStandingLimits), so
-// X's filing and X's replacement ask a check that refuses until ABUSE installs
-// it (SetNetworkBridgeShareOutboundCheck): a share fails closed rather than
+// X's filing asks a check that refuses until ABUSE installs it
+// (SetNetworkBridgeShareOutboundCheck): a share fails closed rather than
 // skipping §21.7.
 
 // network_bridge_share.accept_status (§17.9's status row).
@@ -81,6 +83,8 @@ var (
 	// An empty or oversized table, a version below 1, an unknown status, a
 	// second accept, or a network accepting its own share.
 	ErrNetworkBridgeShareInvalid = errors.New("Invalid bridge share.")
+	// The sharing network's write to a share it filed already.
+	ErrNetworkBridgeShareTargetsFixed = errors.New("A share's targets never change. Share again to share something else.")
 	// §21.7: the sharing network's standing gives it no outbound share, or its
 	// standing could not be read.
 	ErrNetworkBridgeShareOutboundRefused = errors.New("This network may not share outbound.")
@@ -344,11 +348,11 @@ func GetNetworkBridgeShare(ctx context.Context, shareId server.Id) (*NetworkBrid
 	return share, nil
 }
 
-// Replaces the table of callerNetworkId's side, X's targets or Y's aliases, at
-// a version above the stored one; the other side's table is untouched. Y may
-// carry a new accept status with its aliases, and X carries none. A network
-// that is neither side gets ErrNetworkBridgeShareNotFound, so the share's
-// existence is not shown to it.
+// Replaces Y's aliases at a version above the stored one, with a new accept
+// status or none; X's targets are untouched. X, the sharing side, is refused with
+// ErrNetworkBridgeShareTargetsFixed whatever it sends: its targets are what Y
+// accepted. A network that is neither side gets ErrNetworkBridgeShareNotFound, so
+// the share's existence is not shown to it.
 func PutNetworkBridgeShare(
 	ctx context.Context,
 	shareId server.Id,
@@ -366,72 +370,40 @@ func PutNetworkBridgeShare(
 	if status != "" && !status.valid() {
 		return ErrNetworkBridgeShareInvalid
 	}
-	share, err := GetNetworkBridgeShare(ctx, shareId)
+	share, err := getNetworkBridgeShareForNetwork(ctx, shareId, callerNetworkId)
 	if err != nil {
 		return err
 	}
-	sharing := share.NetworkId == callerNetworkId
-	invited := share.InvitedNetworkId != nil && *share.InvitedNetworkId == callerNetworkId
-	switch {
-	case sharing:
-		if status != "" {
-			return ErrNetworkBridgeShareInvalid
-		}
-		if err := checkNetworkBridgeShareOutbound(ctx, callerNetworkId); err != nil {
-			return err
-		}
-	case !invited:
-		return ErrNetworkBridgeShareNotFound
+	if share.NetworkId == callerNetworkId {
+		return ErrNetworkBridgeShareTargetsFixed
+	}
+	var statusValue *string
+	if status != "" {
+		value := string(status)
+		statusValue = &value
 	}
 	var replaced bool
 	server.Tx(ctx, func(tx server.PgTx) {
-		if sharing {
-			tag := server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_bridge_share
-					SET
-						target_table = $3,
-						target_table_version = $4
-					WHERE
-						share_id = $1 AND
-						network_id = $2 AND
-						target_table_version < $4
-				`,
-				shareId,
-				callerNetworkId,
-				table,
-				version,
-			))
-			replaced = tag.RowsAffected() == 1
-		} else {
-			tag := server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_bridge_share
-					SET
-						alias_table = $3,
-						alias_table_version = $4,
-						accept_status = COALESCE($5, accept_status)
-					WHERE
-						share_id = $1 AND
-						invited_network_id = $2 AND
-						alias_table_version < $4
-				`,
-				shareId,
-				callerNetworkId,
-				table,
-				version,
-				func() *string {
-					if status == "" {
-						return nil
-					}
-					value := string(status)
-					return &value
-				}(),
-			))
-			replaced = tag.RowsAffected() == 1
-		}
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_bridge_share
+				SET
+					alias_table = $3,
+					alias_table_version = $4,
+					accept_status = COALESCE($5, accept_status)
+				WHERE
+					share_id = $1 AND
+					invited_network_id = $2 AND
+					alias_table_version < $4
+			`,
+			shareId,
+			callerNetworkId,
+			table,
+			version,
+			statusValue,
+		))
+		replaced = tag.RowsAffected() == 1
 	})
 	if !replaced {
 		return ErrNetworkBridgeShareVersion
@@ -490,8 +462,8 @@ type NetworkBridgeShareResult struct {
 	AcceptStatus       NetworkBridgeShareAcceptStatus `json:"accept_status,omitempty"`
 }
 
-// PUT /network/bridge/share/<share_id>'s body: the caller's own side's sealed
-// table and its version, and for the invited side a new accept status or none.
+// PUT /network/bridge/share/<share_id>'s body: the invited side's sealed table
+// and its version, and a new accept status or none.
 type PutNetworkBridgeShareArgs struct {
 	Table        []byte                         `json:"table"`
 	Version      int64                          `json:"version"`
@@ -508,7 +480,7 @@ func networkBridgeShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareVersion):
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
-	case errors.Is(err, ErrNetworkBridgeShareInvalid):
+	case errors.Is(err, ErrNetworkBridgeShareInvalid), errors.Is(err, ErrNetworkBridgeShareTargetsFixed):
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused):
 		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
@@ -570,10 +542,10 @@ func GetNetworkBridgeShareForSidecar(shareId server.Id, clientSession *session.C
 	return share.result(), nil
 }
 
-// PUT /network/bridge/share/<share_id> (§17.16): replaces the caller's own
-// network's table at a higher version, a lower or equal one refused with 409,
-// and answers both tables as they now stand. Client class, on the strict_exp
-// allowlist.
+// PUT /network/bridge/share/<share_id> (§17.16): replaces the invited network's
+// table at a higher version, a lower or equal one refused with 409 and the sharing
+// network with 400, and answers both tables as they now stand. Client class, on
+// the strict_exp allowlist.
 func PutNetworkBridgeShareForSidecar(
 	shareId server.Id,
 	put *PutNetworkBridgeShareArgs,

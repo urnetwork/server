@@ -474,7 +474,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network looks, claims or completes (§8.11)
 	"POST /approval/cancel":                         routeAccessClient,   // an approver's signed cancel of its own decision's uses (§16.6)
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
-	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar's own network's sealed table (§17.16)
+	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // the invited network's sealed table (§17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)

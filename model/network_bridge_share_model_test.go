@@ -145,46 +145,69 @@ func TestNetworkBridgeShareServesBothSidesAndNoThird(t *testing.T) {
 	})
 }
 
-// Each side replaces its own table at a higher version alone, a lower or equal
-// one refused, and the other side's table untouched.
+// The invited side replaces its own table at a higher version alone, a lower or
+// equal one refused, and the other side's table untouched.
 func TestNetworkBridgeSharePutReplacesOwnSideAtAHigherVersion(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		bridgeShareTestAllowOutbound(t)
 		x := newBridgeShareTestSide(t, ctx)
 		y := newBridgeShareTestSide(t, ctx)
-		shareId, _, aliasTable := bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
-
-		newTargets := bridgeShareTestSeal(t, []byte("targets, second version"))
-		result, err := PutNetworkBridgeShareForSidecar(shareId, &PutNetworkBridgeShareArgs{Table: newTargets, Version: 2}, x.clientSession)
-		if err != nil || !bytes.Equal(result.TargetTable, newTargets) || result.TargetTableVersion != 2 {
-			t.Fatalf("a higher version: %+v %v", result, err)
-		}
-		if !bytes.Equal(result.AliasTable, aliasTable) || result.AliasTableVersion != 1 {
-			t.Fatal("the targets' write touched the aliases")
-		}
-		for _, version := range []int64{2, 1} {
-			replay := &PutNetworkBridgeShareArgs{Table: bridgeShareTestSeal(t, []byte("an older table")), Version: version}
-			if _, err := PutNetworkBridgeShareForSidecar(shareId, replay, x.clientSession); bridgeShareTestStatus(err) != "409" {
-				t.Fatalf("version %d at version 2: %v", version, err)
-			}
-		}
+		shareId, targetTable, aliasTable := bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
 
 		newAliases := bridgeShareTestSeal(t, []byte("aliases, third version"))
 		put := &PutNetworkBridgeShareArgs{Table: newAliases, Version: 3, AcceptStatus: NetworkBridgeShareAcceptStatusRefusedNoSpace}
-		result, err = PutNetworkBridgeShareForSidecar(shareId, put, y.clientSession)
+		result, err := PutNetworkBridgeShareForSidecar(shareId, put, y.clientSession)
 		if err != nil || !bytes.Equal(result.AliasTable, newAliases) || result.AliasTableVersion != 3 ||
 			result.AcceptStatus != NetworkBridgeShareAcceptStatusRefusedNoSpace {
 			t.Fatalf("the aliases at version 3: %+v %v", result, err)
 		}
-		if !bytes.Equal(result.TargetTable, newTargets) || result.TargetTableVersion != 2 {
+		if !bytes.Equal(result.TargetTable, targetTable) || result.TargetTableVersion != 1 {
 			t.Fatal("the aliases' write touched the targets")
+		}
+		for _, version := range []int64{3, 2, 1} {
+			replay := &PutNetworkBridgeShareArgs{Table: bridgeShareTestSeal(t, []byte("an older table")), Version: version}
+			if _, err := PutNetworkBridgeShareForSidecar(shareId, replay, y.clientSession); bridgeShareTestStatus(err) != "409" {
+				t.Fatalf("version %d at version 3: %v", version, err)
+			}
 		}
 		// a write with no status keeps the one stored
 		put = &PutNetworkBridgeShareArgs{Table: aliasTable, Version: 4}
 		result, err = PutNetworkBridgeShareForSidecar(shareId, put, y.clientSession)
 		if err != nil || result.AcceptStatus != NetworkBridgeShareAcceptStatusRefusedNoSpace {
 			t.Fatalf("a write with no status: %+v %v", result, err)
+		}
+	})
+}
+
+// The sharing side cannot swap the targets the other network accepted, at any
+// version, in good standing and before or after the accept (decision 1438: what
+// was looked at is what was accepted. Before it a higher version replaced them).
+func TestNetworkBridgeSharePutBySharingSideCannotSwapTheTargets(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x := newBridgeShareTestSide(t, ctx)
+		y := newBridgeShareTestSide(t, ctx)
+		accepted, targetTable, aliasTable := bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
+		open := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(CreateNetworkBridgeShareInTx(ctx, tx, open, x.networkId, targetTable, 1))
+		})
+		for _, shareId := range []server.Id{accepted, open} {
+			for _, version := range []int64{1, 2, 1 << 40} {
+				put := &PutNetworkBridgeShareArgs{Table: bridgeShareTestSeal(t, []byte("other targets")), Version: version}
+				if _, err := PutNetworkBridgeShareForSidecar(shareId, put, x.clientSession); bridgeShareTestStatus(err) != "400" {
+					t.Errorf("the sharing side at version %d: %v", version, err)
+				}
+			}
+			share, err := GetNetworkBridgeShare(ctx, shareId)
+			if err != nil || !bytes.Equal(share.TargetTable, targetTable) || share.TargetTableVersion != 1 {
+				t.Errorf("the targets changed: %+v %v", share, err)
+			}
+		}
+		if share, err := GetNetworkBridgeShare(ctx, accepted); err != nil || !bytes.Equal(share.AliasTable, aliasTable) || share.AliasTableVersion != 1 {
+			t.Errorf("the aliases changed: %+v %v", share, err)
 		}
 	})
 }
@@ -254,9 +277,10 @@ func TestNetworkBridgeShareStatusesAndRefusals(t *testing.T) {
 	})
 }
 
-// §21.7 (C-20): with no standing check installed, or one that refuses, the
-// sharing network can neither file nor replace its targets, while the invited
-// side, which shares nothing outbound, still replaces its aliases.
+// §21.7 (C-20): with no standing check installed, or one that refuses or cannot
+// be read, the sharing network files nothing, while the invited side, which shares
+// nothing outbound, still replaces its aliases. The sharing side replaces nothing
+// in any standing since decision 1438.
 func TestNetworkBridgeShareOutboundNeedsStanding(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -278,19 +302,21 @@ func TestNetworkBridgeShareOutboundNeedsStanding(t *testing.T) {
 			return networkId != x.networkId, nil
 		})
 		put := &PutNetworkBridgeShareArgs{Table: table, Version: 2}
-		if _, err := PutNetworkBridgeShareForSidecar(shareId, put, x.clientSession); bridgeShareTestStatus(err) != "403" {
-			t.Fatalf("the sharing side on probation: %v", err)
-		}
 		if _, err := PutNetworkBridgeShareForSidecar(shareId, put, y.clientSession); err != nil {
 			t.Fatalf("the invited side: %v", err)
 		}
-		Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
-			return false, errors.New("standing unreadable")
-		})
-		put = &PutNetworkBridgeShareArgs{Table: table, Version: 3}
-		if _, err := PutNetworkBridgeShareForSidecar(shareId, put, x.clientSession); bridgeShareTestStatus(err) != "403" {
-			t.Fatalf("the sharing side with its standing unreadable: %v", err)
+		fileRefused := func(name string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				if err := CreateNetworkBridgeShareInTx(ctx, tx, server.NewId(), x.networkId, table, 1); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+					t.Errorf("%s: %v", name, err)
+				}
+			})
 		}
+		fileRefused("a filing on probation")
+		Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return true, errors.New("standing unreadable")
+		})
+		fileRefused("a filing with the standing unreadable")
 	})
 }
 
