@@ -8,13 +8,14 @@
 #                           run every merge in sidecar/test.sh)
 #   sidecar-t3.sh nightly [phase ...]
 #                           the suites, then every FS row and clause registered on T3, under §22.8's rules with the
-#                           100 nightly explorer seeds, then §22.7's scenarios and CC3's leak self-test, then
+#                           100 nightly explorer seeds, then the tests on the local stack that no other phase
+#                           names, package by package, then §22.7's scenarios and CC3's leak self-test, then
 #                           FS-86's card commits on the 4-host file-cluster layouts
 #                           (server/local/file-cluster-t3/t3.sh up), a whole peak hour at the Team limit's
 #                           rate held to §16.11's cards ref commits row, which is that row's reading only with
 #                           nothing else running on the machine (RECORD-M10-07; QD-1068, owner decision 598),
 #                           printing its phases' numbers and the machine's load average whether it passes or not
-#                           (the local stack's run of it is the reduced-scale form, which nothing here runs), then
+#                           (the local stack's run of it, in the packages before it, is the reduced-scale form), then
 #                           T3's cluster faults on the same layouts (TEST-M2-07), which kill and start hosts and
 #                           so run only here, the two saying "not run" when the layouts do not answer, then
 #                           §22.8's disruption rows (TEST-M2-15), which use real time and real processes, then
@@ -23,9 +24,9 @@
 #                           every drive the layouts have and leave them up and empty
 #   sidecar-t3.sh nightly <phase> [<last phase>]
 #                           the nightly run from that phase on, after one that ended there, up to the last phase where
-#                           one is named: suites, rows, clauses, scenarios, card_commits, cluster_faults, disruptions,
-#                           cluster_suite, site_loss, in this order. It names every phase it leaves out as not run,
-#                           which is never a pass
+#                           one is named: suites, rows, clauses, packages, scenarios, card_commits, cluster_faults,
+#                           disruptions, cluster_suite, site_loss, in this order. It names every phase it leaves out as
+#                           not run, which is never a pass
 #
 # Everything builds with -tags sidecar_testhooks,sidecar_pending, so the hooks and the pending migration
 # groups are in, and runs with -count=1 and WARP_TEST_ENV_FAIL_FAST=1: server's TestEnv reruns a failed
@@ -79,7 +80,7 @@ minio_health=http://127.0.0.1:59000/minio/health/cluster
 layout_health=http://127.0.0.1:52101/minio/health/cluster
 
 # nightly's phases, each a function below, in the order they run
-phases=(suites rows clauses scenarios card_commits cluster_faults disruptions cluster_suite site_loss)
+phases=(suites rows clauses packages scenarios card_commits cluster_faults disruptions cluster_suite site_loss)
 
 usage() {
   echo "usage: sidecar-t3.sh suites | nightly [phase to go on from [last phase]], the phases: ${phases[*]}" >&2
@@ -194,7 +195,7 @@ skip() {
 
 # The store suites on their real stores (sidecart3.Suites names each test), and T3's own checks.
 suites() {
-  go_t3 ./sidecart3 -tags "$tags" -run '^(TestEveryStoreSuiteRunsOnT3|TestSuiteProblemsFailAFakeWithNoSuite|TestSidecarT3RunsEverySuiteTest|TestFailFastLeavesNoRerun|TestCrossslotKeysSpreadOverTheMasters|TestCrossslotCallsKeepEachShapeOnce|TestRunCrossslotRefusesOneNode|TestADialOutsideTheAttestedListIsRefused|TestInlinePathFailsAPlantedPostgresRead|TestInlinePathFailsOneRedisCallOverItsRow|TestInlinePathReadsAnUnsetLimitAsMissing|TestEveryPathRowResolvesOrReadsMissing|TestCapturePartReaderMakesAPartOnlyWhenTheScanReachesIt|TestCapturePartReaderEndsWithAPartsError|TestCapturePartReaderClosedPartWayEndsItsProducer)$'
+  go_t3 ./sidecart3 -tags "$tags" -run '^(TestEveryStoreSuiteRunsOnT3|TestSuiteProblemsFailAFakeWithNoSuite|TestSidecarT3RunsEverySuiteTest|TestSidecarT3RunsEveryLocalStackTest|TestFailFastLeavesNoRerun|TestCrossslotKeysSpreadOverTheMasters|TestCrossslotCallsKeepEachShapeOnce|TestRunCrossslotRefusesOneNode|TestADialOutsideTheAttestedListIsRefused|TestInlinePathFailsAPlantedPostgresRead|TestInlinePathFailsOneRedisCallOverItsRow|TestInlinePathReadsAnUnsetLimitAsMissing|TestEveryPathRowResolvesOrReadsMissing|TestCapturePartReaderMakesAPartOnlyWhenTheScanReachesIt|TestCapturePartReaderEndsWithAPartsError|TestCapturePartReaderClosedPartWayEndsItsProducer)$'
   go_t3 ./sidecarhost -tags "$tags" -run '^(TestRedisConformsOnTheTestStore|TestCountingRedisConformsOnTheTestStore)$'
   go_t3 ./model -tags "$tags" -run '^(TestSidecarPushStorePassesItsSuite|TestSocketStorePassesItsSuite|TestMxEdgeStorePassesTheSuite|TestTlsEdgeStorePassesItsSuite|TestSmtpEdgeStorePassesTheSuite|TestConfigLogSequencerPassesTheStoreSuite|TestCertsStorePassesTheSuite)$'
   # on model by itself, and again with api's handlers between
@@ -347,6 +348,31 @@ source_state() {
     git -C "$here/$repo" status --porcelain
     git -C "$here/$repo" diff HEAD
   done 2>/dev/null | git hash-object --stdin
+}
+
+# The tests on the local stack's MinIO that no other step names, each in the package whose block or host it drives. A test
+# that is one row's run alone (TestFs1OnT3 in ./evshost, for the milestone gates) is the rows' and not named again, and a
+# clause's is the clauses'; sidecart3's TestSidecarT3RunsEveryLocalStackTest fails for any other test that is in no step.
+packages() {
+  # each block's MinIO user held to its policy, a lost site's close, FS-86's card commits at reduced scale, which are no
+  # reading of the row (owner decision 598), and FS-99's mutant exchange
+  go_t3 . -tags "$tags,sidecar_localstack" -run '^(TestApiFileClusterUserReachesItsPrefixesAlone|TestEvsFileClusterUserDeletesNoSegmentUntilThePurge|TestGkmFileClusterUserIsRefusedTheSegmentBucket|TestMonitorFileClusterUserReadsNoObject|TestSocketsFileClusterUserReadsRevAlone|TestTaskworkerFileClusterUserDeletesSegments|TestFileClustersReadyOnceTheSentinelIsThere|TestSiteCloseWithRestrictedUsersAcrossMetadataClusters|TestFs86CardCommitsAtTheTeamLimitOnT3|TestFs86CardCommitsAtTheStressCaseOnT3|TestFs86CardCommitsOnTheLocalStackLogTheirP99MissesAndHoldTheRest|TestFs99EvsScopeMutantExchangeMintingXAdminFailsOnT3)$'
+  # the config log's adoption, and the holds api writes under FS-66, FS-69 and FS-92
+  go_t3 ./model -tags "$tags,sidecar_localstack" -run '^(TestConfigLogAdoptOneAdoptionOnMinio|TestConfigLogAdoptRefusesWithNothingWrittenOnMinio|TestConfigLogAdoptKillThenRetryOnMinio|TestConfigLogAdoptRenewalOnMinio|TestConfigLogAdoptRenewalKillThenRetryOnMinio|TestConfigLogSequencerPassesTheAdoptSuiteOnMinio|TestLegalHoldSourceReadsScopedSoftStateOnT3|TestFs66HoldPlacedByApiOnT3|TestFs69HoldsPlacedByApiOnT3|TestFs92HoldsPlacedByApiOnT3|TestFs92SealedHoldAnswersEqualANoHoldTwinOnT3)$'
+  go_t3 ./gkm -tags "$tags,sidecar_localstack" -run '^(TestFsKeysT3.*|TestGkmDraftMlsRoutesOnTheLocalStack)$'
+  # admission, the ACL and the Team through api's own routes, and the ACL's canary leaked under the leak leg's tag
+  go_t3 ./api -tags "$tags,sidecar_localstack" -run '^(TestAdmission.*OnT3|TestTheCascadeReadsEveryConfirmationOnT3|TestAclS13GrantStepsOnT3|TestAclMemberAddsOnlyForReadersOnT3|TestAclMemberRemovalDropsEveryRightOnT3|TestAclPolicyCanariesReachNoStoreOnT3|TestFs21TeamOnT3|TestFs97TeamAdminSetMemberOnT3|TestFs97TeamCleanupOnT3|TestTeam.*OnT3|TestS3bMemberAdmitStatementsOnT3|TestS4bMemberRevokeStatementsOnT3)$'
+  go_t3 ./api -tags "$tags,sidecar_localstack,sidecar_leaktest" -run '^TestAclPolicyCanaryLeakedIntoPostgresIsCaughtOnT3$'
+  # the evs block: stock git and git-lfs, the push histories, the rollback through the block config and on the pinned
+  # build, and format 2's sweep
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases|TestM10Format2SweepOnT3)$'
+  go_t3 ./sidecarctl -tags "$tags,sidecar_localstack" -run '^TestEvsDropReindexOnTheLocalStack$'
+  go_t3 ./smtpedgehost -tags "$tags,sidecar_localstack" -run '^(TestScenarioS6ProofGatedReleaseOnT3|TestScenarioS6UnauthenticatedMxOnT3|TestScenarioS6DataCeilingOnT3|TestScenarioS6ForwardingOnT3)$'
+  # what the generic Net runs beside the rows: the schedules registered on T2 alone, single cases of a row, the mail
+  # rows' cases, the invariants after every step and the revocation suite
+  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -run '^(TestCloudInviteMintedAsTheAdminCommandOnT3|TestCloudInviteMintSurvivesALostAnswerOnT3|TestCloudAdminCommandsRefuseOnAClosedTier|TestFs14OnT3|TestFs16OnT3|TestFs16ActivationAcrossFoldsOnT3|TestFs21OnT3|TestFs98CliMemberOnT3|TestFs98CliCompromiseOnT3|TestFs98CliProposalOnT3|TestFs98CliProposalExpiresOnT3|TestFs102ForgedOnT3|TestFs124ForgedOnT3|TestFs124CliApprovalsOnT3|TestFs124CliCosignOnT3|TestFs124CliRecoveryRotateOnT3|TestFs137OnT3|TestFs137OneReceiverOnT3|TestFs137SendOnT3|TestFs137DepositOnT3|TestFs143WizardOnT3|TestFs144KeptCredentialOnT3|TestFs145CloudEnclavesOnT3|TestFs148MailOnT3|TestFs148AppHostOnT3|TestFs148SendOnT3|TestAclReadersRowsEqualTheWritersCompileOnT3|TestAclRowsALyingWriterForksEveryFullReaderOnT3|TestFi11RunsAfterEveryStepOnT3|TestFi12RunsAfterEveryStepOnT3|TestFs1HistoriesLinearizeOnT3|TestFs58HistoriesLinearizeOnT3|TestRevocationSuiteDeviceFormOnT3|TestRevocationSuiteMemberFormOnT3|TestStoreViewDecodesEachFamilyOnT3)$'
+  # the end-to-end tests' T3 world, which only their tag builds: on real keys by default, and evs under bursts
+  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_e2e" -run '^(TestT3WorldRunsOnRealKeysByDefault|TestT3WorldRealKeysBootstrapRefusesWithoutGkmOrEvs|TestT3WorldInstallsTheReportKeySource|TestT3NetworkSyncEndsItsWaitOnADeviceRetiredMeanwhile|TestT3WorldEvsBursts|TestT3WorldEvsBurstsShareEachClient|TestT3WorldEvsReadAnsweredBeforeItsOwnWrite)$'
 }
 
 layout_up() {

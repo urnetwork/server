@@ -305,6 +305,10 @@ var (
 		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|evs/reads|record/read)(/[0-9a-f-]+)?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
+	// A file the daemon is writing stands in tmp/ until it is whole and takes its name: one that stood at the first look is
+	// gone by the second, and beside a daemon that runs on the second look can meet another.
+	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
+	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
 	// ur uninstall retires its records of the harnesses it left.
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
 	// place, and a spool it has sent. The identity,
@@ -363,7 +367,7 @@ func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffState
 // The same after an uninstall that keeps the data.
 func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before *userOffStateLook) {
 	t.Helper()
-	requireUserOffState(t, on, before, userOffDaemonChange, userOffRetiredChange)
+	requireUserOffState(t, on, before, userOffDaemonChange, userOffWrittenChange, userOffRetiredChange)
 }
 
 // Holds that a Linux computer ur came to and left is what it was before ur, beside the data: every file and link of the
@@ -528,7 +532,7 @@ func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, a
 	}
 	screen, state := "", lookUserOffState(t, on)
 	requireUserOffIdle(t, on, fmt.Sprintf("%q", argv), func() { screen = on.At(ctx, t, 0, argv) })
-	requireUserOffState(t, on, state, userOffDaemonChange)
+	requireUserOffState(t, on, state, userOffDaemonChange, userOffWritingChange)
 	if strings.Contains(screen, "[y/N]") {
 		t.Errorf("%s: %q asked a question:\n%s", on.Name, argv, screen)
 	}

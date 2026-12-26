@@ -187,7 +187,7 @@ func TestSidecarT3GoesOnFromAPhase(t *testing.T) {
 	}
 
 	// one test of each phase, in their order
-	marks := []string{"TestEveryStoreSuiteRunsOnT3", "nightly-clauses", "^TestScenario", "TestFs86CardCommitsAtTheTeamLimitOnTheLayouts",
+	marks := []string{"TestEveryStoreSuiteRunsOnT3", "nightly-clauses", "TestFsKeysT3", "^TestScenario", "TestFs86CardCommitsAtTheTeamLimitOnTheLayouts",
 		"TestT3AHostReturningHeals", "TestT3RedisRestartHealsByTheNextHeartbeat", "TestFileClusterSuitePassesOnT3", "TestFileClusterReseedStorageLossesOnT3"}
 	inOrder := func(calls string, marks []string) {
 		t.Helper()
@@ -211,8 +211,8 @@ func TestSidecarT3GoesOnFromAPhase(t *testing.T) {
 		!strings.Contains(output, "not run: suites, since this run began at disruptions; rows, ") || !strings.Contains(output, "; cluster_faults, ") {
 		t.Fatalf("nightly from disruptions ended %d:\n%s", status, output)
 	}
-	inOrder(calls, marks[5:])
-	for _, mark := range marks[:5] {
+	inOrder(calls, marks[6:])
+	for _, mark := range marks[:6] {
 		if strings.Contains(calls, mark) {
 			t.Errorf("nightly from disruptions ran %s", mark)
 		}
