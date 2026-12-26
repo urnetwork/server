@@ -829,8 +829,8 @@ type ProxyClient struct {
 	// the rows of proxy_client_openvpn_profile, for a proxy host, from the
 	// same read as wgPeers; never part of any json
 	openvpnProfiles []*ProxyOpenVpnProfileKey
-	// whether the read loaded them: a read that did not (GetActiveProxyWgClients)
-	// says nothing about the proxy's profiles
+	// whether the read loaded them: a read that did not says nothing about the
+	// proxy's profiles
 	openvpnProfilesLoaded bool
 	// the profile a create made, every field, for its answer only
 	createdOpenVpnProfile *OpenVpnProfile
@@ -1275,15 +1275,15 @@ func GetProxyClientsSince(
 	return
 }
 
-// GetActiveProxyWgClients reads the WireGuard proxy clients of a (host,
-// block): the rows with a client ipv4 whose client is active. A host serving
-// an alias (ProxyAliasHosts) reads the alias's clients with it, instead of its
-// change rows, which also hold every client without WireGuard. The read uses
-// the (proxy_host, block, client_ipv4) unique index. maxChangeId is the
-// (host, block)'s newest change from before the clients were read, 0 without
-// one: GetProxyClientsSince from there has every change the read may have
-// missed.
-func GetActiveProxyWgClients(
+// GetActiveProxyTunnelClients reads the WireGuard and OpenVPN proxy clients of a
+// (host, block): the rows with a client ipv4 or a profile whose client is
+// active. A host serving an alias (ProxyAliasHosts) reads the alias's clients
+// with it, instead of its change rows, which also hold every client without
+// either. The read uses the (proxy_host, block, client_ipv4) unique index and
+// the profiles' (proxy_host, block) index. maxChangeId is the (host, block)'s
+// newest change from before the clients were read, 0 without one:
+// GetProxyClientsSince from there has every change the read may have missed.
+func GetActiveProxyTunnelClients(
 	ctx context.Context,
 	proxyHost string,
 	block string,
@@ -1326,6 +1326,22 @@ func GetActiveProxyWgClients(
 				proxy_client.proxy_host = $1 AND
 				proxy_client.block = $2 AND
 				proxy_client.client_ipv4 IS NOT NULL
+			UNION ALL
+			SELECT
+				proxy_client.proxy_id,
+				proxy_client.proxy_client_json
+			FROM proxy_client
+			INNER JOIN network_client ON
+				network_client.client_id = proxy_client.client_id AND
+				network_client.active
+			WHERE
+				proxy_client.proxy_id IN (
+					SELECT proxy_client_openvpn_profile.proxy_id
+					FROM proxy_client_openvpn_profile
+					WHERE
+						proxy_client_openvpn_profile.proxy_host = $1 AND
+						proxy_client_openvpn_profile.block = $2
+				)
 			`,
 			proxyHost,
 			block,
@@ -1346,6 +1362,7 @@ func GetActiveProxyWgClients(
 			}
 		})
 		setProxyClientWgPeers(proxyClients, loadBlockProxyWgPeersInConn(ctx, conn, proxyHost, block), readTime)
+		setProxyClientOpenVpnProfiles(proxyClients, loadBlockProxyOpenVpnProfilesInConn(ctx, conn, proxyHost, block))
 	})
 	return
 }

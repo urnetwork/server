@@ -492,8 +492,8 @@ func (self *openVpnServer) WatchProxyClients(notification *proxyClientNotificati
 }
 
 // AnnounceCapability tells the api, until ctx ends, that this block serves
-// OpenVPN with its trust. Started once the block takes new sessions, ended when
-// it drains, as for the WireGuard secret capability.
+// OpenVPN with its trust, for its alias hosts too. Started once the block takes
+// new sessions, ended when it drains, as for the WireGuard secret capability.
 func (self *openVpnServer) AnnounceCapability(ctx context.Context) {
 	self.announceCapability(ctx, model.AnnounceProxyOpenVpnCapability)
 }
@@ -516,6 +516,7 @@ func (self *openVpnServer) announceCapability(ctx context.Context, announce func
 	settings := model.DefaultProxyOpenVpnSettings()
 	block := server.RequireBlock()
 	hosts := proxyOwnHosts()
+	hosts = append(hosts, servedAliasHosts(hostProxyAliasHosts(), hosts)...)
 	for {
 		for _, host := range hosts {
 			if ctx.Err() != nil || bridgeCtx.Err() != nil {

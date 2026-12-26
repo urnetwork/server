@@ -595,10 +595,10 @@ func CreateProxyOpenVpnProfileWithRecord(
 		glog.Errorf("[ovpn]no issuer: %s\n", err)
 		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultUnavailable, unavailable), nil
 	}
-	servicePorts, hostKnown := LoadServerProxyConfig().Hosts[proxyHost][block]
-	if !hostKnown {
-		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultUnavailable, unavailable), nil
-	}
+	// the proxy stays on its host, also when the host takes no new proxies; the
+	// host's word says whether it serves OpenVPN
+	serverProxyConfig := LoadServerProxyConfig()
+	servicePorts := serverProxyConfig.BlockServicePorts(proxyHost, block)
 	capableHosts := proxyOpenVpnCapableHosts(ctx, map[string]map[string]map[string]int{
 		proxyHost: {block: servicePorts},
 	}, issuer.Fingerprints())
@@ -1030,10 +1030,10 @@ func addProxyOpenVpnProfilesToClientList(ctx context.Context, result *NetworkCli
 		proxyIdProfiles = loadProxyOpenVpnProfilesInConn(ctx, conn, slices.Collect(maps.Keys(proxyClients)))
 	})
 	now := proxyOpenVpnNow()
-	hosts := LoadServerProxyConfig().Hosts
+	serverProxyConfig := LoadServerProxyConfig()
 	for proxyId, profiles := range proxyIdProfiles {
 		proxyClient := proxyClients[proxyId]
-		port := hosts[proxyClient.ProxyHost][proxyClient.Block][ProxyOpenVpnService]
+		port := serverProxyConfig.BlockServicePorts(proxyClient.ProxyHost, proxyClient.Block)[ProxyOpenVpnService]
 		for _, profile := range profiles {
 			if !profile.live(now) {
 				continue

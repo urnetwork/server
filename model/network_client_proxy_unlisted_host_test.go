@@ -1,9 +1,9 @@
 package model
 
-// The WireGuard proxies of a host that proxy.yml no longer lists, against the
-// database. The list says where new proxies go. The host's proxies stay, the
-// host or the one that serves its clients goes on giving its word, and they get
-// new configs as before.
+// The WireGuard and OpenVPN proxies of a host that proxy.yml no longer lists,
+// against the database. The list says where new proxies go. The host's proxies
+// stay, the host or the one that serves its clients goes on giving its word, and
+// they get new configs and profiles as before.
 
 import (
 	"context"
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/proxy"
 
 	"github.com/urnetwork/server"
 )
@@ -224,4 +226,60 @@ func TestCreateProxyWgConfigLeavesOtherHostsAddressesAlone(t *testing.T) {
 			})
 		})
 	}
+}
+
+// As the WireGuard configs: an OpenVPN proxy keeps its port in the list and gets
+// new profiles when its host is not listed, while the host gives its word and
+// the block's port is known.
+func TestCreateProxyOpenVpnProfileOnAHostThatIsNotListed(t *testing.T) {
+	runTestOpenVpn(t, func(t testing.TB, ctx context.Context) {
+		_, userSession := authClientTestNetwork(ctx, "test")
+		created := createTestOpenVpnProxy(t, userSession, &ProxyConfig{EnableOpenVpn: true})
+		if created.Error != nil {
+			t.Fatalf("create: %+v", created.Error)
+		}
+		host, block := created.ProxyConfigResult.ProxyHost, created.ProxyConfigResult.Block
+		ports := LoadServerProxyConfig().Hosts[host][block]
+		args := &ProxyOpenVpnProfileArgs{ClientId: *created.ClientId}
+
+		type hosts = map[string]map[string]map[string]int
+		refuse := func(what string, listed hosts) {
+			t.Helper()
+			defer setTestProxyHosts(listed)()
+			result, err := CreateProxyOpenVpnProfile(args, userSession, DefaultProxyOpenVpnSettings())
+			if err != nil || result.OpenVpnProfile != nil || result.Error == nil || !result.Error.Unavailable {
+				t.Fatalf("%s: %v %+v", what, err, result.Error)
+			}
+		}
+		otherPort := maps.Clone(ports)
+		otherPort[ProxyOpenVpnService] += 1
+		refuse("the listed hosts have different ports", hosts{
+			testProxyServingHost: {block: ports},
+			"proxy-c.local.test": {block: otherPort},
+		})
+		func() {
+			server.Redis(ctx, func(r server.RedisClient) {
+				server.Raise(r.Del(ctx, proxyOpenVpnCapabilityKey(host, block)).Err())
+			})
+			defer Testing_AnnounceProxyOpenVpnCapability(ctx, time.Hour)
+			refuse("a host that is gone", hosts{testProxyServingHost: {block: ports}})
+		}()
+
+		defer setTestProxyHosts(hosts{testProxyServingHost: {block: ports}})()
+		listed, _ := testListedWgProxy(t, userSession, *created.ClientId)
+		if len(listed.OpenVpnProfiles) != 1 {
+			t.Fatalf("listed %d profiles, want 1", len(listed.OpenVpnProfiles))
+		}
+		if port := listed.OpenVpnProfiles[0].Port; port != testOpenVpnPort {
+			t.Errorf("the list shows port %d, want %d", port, testOpenVpnPort)
+		}
+		made, err := CreateProxyOpenVpnProfile(args, userSession, DefaultProxyOpenVpnSettings())
+		if err != nil || made.Error != nil || made.OpenVpnProfile == nil {
+			t.Fatalf("the new profile was refused: %v %+v", err, made.Error)
+		}
+		if remote := fmt.Sprintf("remote %s %d\n", host, testOpenVpnPort); made.OpenVpnProfile.Port != testOpenVpnPort ||
+			made.OpenVpnProfile.Transport != proxy.OpenVpnTransportUdp || !strings.Contains(made.OpenVpnProfile.Ovpn, remote) {
+			t.Fatalf("the new profile has port %d and does not have the line %q", made.OpenVpnProfile.Port, remote)
+		}
+	})
 }

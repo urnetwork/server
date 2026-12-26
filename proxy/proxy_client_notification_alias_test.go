@@ -108,7 +108,7 @@ func (self *testAliasReads) getProxyClientsSince(
 	return maps.Clone(self.ownClients[proxyHost]), 1, nil
 }
 
-func (self *testAliasReads) getProxyWgClients(
+func (self *testAliasReads) getProxyTunnelClients(
 	ctx context.Context,
 	proxyHost string,
 	block string,
@@ -234,7 +234,7 @@ func TestProxyClientNotificationServesAliasHostWgClients(t *testing.T) {
 			testAliasNotificationSubscriptionSource(),
 			reads.getProxyClientsSince,
 			[]string{testAliasHost},
-			reads.getProxyWgClients,
+			reads.getProxyTunnelClients,
 		)
 		deliveries := &testAliasDeliveries{}
 		unwatch := deliveries.watch(notification)
@@ -294,7 +294,7 @@ func TestProxyClientNotificationFollowsAliasChanges(t *testing.T) {
 			testAliasNotificationSubscriptionSource(),
 			reads.getProxyClientsSince,
 			[]string{testAliasHost},
-			reads.getProxyWgClients,
+			reads.getProxyTunnelClients,
 		)
 		deliveries := &testAliasDeliveries{}
 		unwatch := deliveries.watch(notification)
@@ -359,7 +359,7 @@ func TestProxyClientNotificationAliasReadFailures(t *testing.T) {
 			testAliasNotificationSubscriptionSource(),
 			reads.getProxyClientsSince,
 			[]string{testAliasHost},
-			reads.getProxyWgClients,
+			reads.getProxyTunnelClients,
 		)
 		deliveries := &testAliasDeliveries{}
 		unwatch := deliveries.watch(notification)

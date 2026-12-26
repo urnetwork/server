@@ -220,7 +220,7 @@ func (self *ProxyWgPeer) SecretUnreadable() bool {
 // HostWgPeers lists the peers a proxy host adds for the proxy at now: the live
 // ones of its table rows, or, for a proxy that has no row, the one its json
 // names. Nil for a proxy without WireGuard. The proxy client must come from a
-// read that loads the rows (GetProxyClientsSince, GetActiveProxyWgClients,
+// read that loads the rows (GetProxyClientsSince, GetActiveProxyTunnelClients,
 // GetProxyClient); for any other it is nil, and the host adds nothing.
 func (self *ProxyClient) HostWgPeers(now time.Time) []*ProxyWgPeer {
 	if self.wgPeersReadTime.IsZero() {

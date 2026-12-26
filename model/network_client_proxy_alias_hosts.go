@@ -1,12 +1,12 @@
 package model
 
-// Alias hosts: a proxy host can also serve the WireGuard clients of other
-// proxy hosts, its aliases. An alias is a proxy host whose public names now
+// Alias hosts: a proxy host can also serve the WireGuard and OpenVPN clients of
+// other proxy hosts, its aliases. An alias is a proxy host whose public names now
 // resolve to the serving host, such as a host that takes no new proxy clients
 // and is being retired. Its SOCKS, HTTP, HTTPS and api clients need nothing
-// more, since every proxy host serves any signed proxy id. Its WireGuard
-// clients do, because a host restores the WireGuard peers of the proxy_client
-// rows that name it.
+// more, since every proxy host serves any signed proxy id. Its WireGuard and
+// OpenVPN clients do, because a host restores the WireGuard peers and OpenVPN
+// profiles of the proxy_client rows that name it.
 //
 // The vault's proxy_sizing.yml lists the aliases of each serving host, keyed
 // by the serving host's fully qualified name as go_memory_limit is:
@@ -17,15 +17,16 @@ package model
 //
 // Each alias names a proxy host exactly as its proxy_client rows do
 // (proxy_client.proxy_host). The serving host's proxy processes load each
-// alias's WireGuard clients of their own block next to their own
+// alias's tunnel clients of their own block next to their own
 // (proxy/proxy_client_notification.go), and a tunnel address one of the host's
 // own clients holds stays its own (proxy/server.go). New WireGuard configs of
 // the serving host and of its aliases get only tunnel addresses none of the
 // others uses in the same block (allocateProxyClientIpv4InTx). An alias takes
 // no new clients, but the ones it has can get new configs: the serving host
-// gives the word for the alias that it sets shared secrets (proxy/server.go
-// AnnounceSecretCapability), and follows the alias's changes. A serving host
-// with no entry serves only its own clients, as before.
+// gives the word for the alias that it sets shared secrets and serves OpenVPN
+// (proxy/server.go AnnounceSecretCapability, proxy/openvpn_server.go
+// AnnounceCapability), and follows the alias's changes. A serving host with no
+// entry serves only its own clients, as before.
 
 import (
 	"errors"
