@@ -18,7 +18,10 @@
 //     tls and opens its own to this process, in an operator's deployment, may
 //     offer no post-quantum group; every connection behind it then looks plain,
 //     whatever the app offered, and refusing them would lock every new app out.
-//     A minimum the control sets is an operator's word, and needs no such sign.
+//     The sign counts for the carrier, not for each front: where apps also reach
+//     this process directly on the carrier of such a front, the deployment sets
+//     the field to off. A minimum the control sets is an operator's word, and
+//     needs no such sign.
 //
 // An admitted connection that DefaultKeyExchangeMinVersion would refuse, because
 // the control loosened it or nothing post-quantum was seen yet, is counted.
