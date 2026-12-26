@@ -300,7 +300,9 @@ type payinSweepSlice struct {
 	// maker orders the exchange refused
 	Refusals int `json:"refusals,omitempty"`
 	// why its next order waits: the price is not one to sell at (fairBid)
-	PriceWait   string    `json:"price_wait,omitempty"`
+	PriceWait string `json:"price_wait,omitempty"`
+	// its last order may have been taken, but the exchange does not list it
+	Unlisted    bool      `json:"unlisted,omitempty"`
 	SoldBase8   uint64    `json:"sold_base8,omitempty"`
 	GrossMicro  int64     `json:"gross_micro,omitempty"`
 	FeesMicro   int64     `json:"fees_micro,omitempty"`
@@ -1367,7 +1369,7 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 					return err
 				}
 				if order != nil {
-					record.OrderId = order.OrderId
+					record.OrderId, slice.Unlisted = order.OrderId, false
 					return nil
 				}
 			}
@@ -1386,7 +1388,7 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 		// unknown: looked up by its client order id next run
 		return err
 	}
-	record.OrderId, record.Status = orderId, "OPEN"
+	record.OrderId, record.Status, slice.Unlisted = orderId, "OPEN", false
 	self.event(ctx, now, "order_placed", map[string]any{"slice": slice.Id, "kind": "maker", "order_id": orderId, "client_order_id": record.ClientOrderId, "size": record.Size, "price": price, "bid": book.Bid, "ask": book.Ask})
 	return nil
 }
@@ -1410,7 +1412,7 @@ func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSl
 		return err
 	}
 	if order != nil {
-		record.OrderId = order.OrderId
+		record.OrderId, slice.Unlisted = order.OrderId, false
 		return nil
 	}
 	if now.Sub(record.CreatedAt) > self.settings.OrderRecoverAfter {
@@ -1422,6 +1424,8 @@ func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSl
 		if len(slice.Orders) == 0 {
 			slice.Stage = payinSweepSlicePlanned
 		}
+		slice.Unlisted = true
+		self.event(ctx, now, "order_not_listed", map[string]any{"slice": slice.Id, "kind": record.Kind, "client_order_id": record.ClientOrderId})
 	}
 	return nil
 }
@@ -1595,7 +1599,7 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 		}
 		return err
 	}
-	record.OrderId = orderId
+	record.OrderId, slice.Unlisted = orderId, false
 	self.event(ctx, now, "order_placed", map[string]any{"slice": slice.Id, "kind": "ioc", "order_id": orderId, "client_order_id": record.ClientOrderId, "size": record.Size, "price": price, "bid": book.Bid})
 	return nil
 }

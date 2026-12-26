@@ -1924,8 +1924,13 @@ func TestPayinSweepTakenOrderIdFindsTheFirstOrder(t *testing.T) {
 	}
 	h.ex.orderTimes = map[string]time.Time{"order-1": now}
 	h.run(now.Add(h.settings.OrderRecoverAfter + time.Minute))
-	if slice := h.state(model.PayinSweepModeLive).Slices[0]; slice.Stage != payinSweepSlicePlanned || len(slice.Orders) != 0 {
+	state := h.state(model.PayinSweepModeLive)
+	if slice := state.Slices[0]; slice.Stage != payinSweepSlicePlanned || len(slice.Orders) != 0 {
 		t.Fatalf("an order that is not listed: %+v", slice)
+	}
+	// the coin sells nothing more until it is found, so the status names it
+	if unlisted := state.summary().UnlistedOrders; len(unlisted) != 1 || unlisted[0] != state.Slices[0].Id {
+		t.Fatalf("the status names %v", unlisted)
 	}
 	h.ex.hideOrders = false
 	now = now.Add(h.settings.MinSliceGap + time.Minute)
@@ -1933,7 +1938,8 @@ func TestPayinSweepTakenOrderIdFindsTheFirstOrder(t *testing.T) {
 		t.Fatal("a taken client order id did not leave the order unknown")
 	}
 	h.run(now.Add(time.Minute))
-	if slice := h.state(model.PayinSweepModeLive).Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || slice.Refusals != 0 {
+	state = h.state(model.PayinSweepModeLive)
+	if slice := state.Slices[0]; len(slice.Orders) != 1 || slice.Orders[0].OrderId != "order-1" || slice.Refusals != 0 || len(state.summary().UnlistedOrders) != 0 {
 		t.Fatalf("the first order is not followed: %+v", slice)
 	}
 	order := h.ex.orders["order-1"]
