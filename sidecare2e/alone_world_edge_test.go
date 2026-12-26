@@ -7,23 +7,31 @@ package sidecare2e
 // The certificate, who gets in and when the name stops answering are the app's and our server's own doing.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 type aloneEdge struct {
 	stack *dnsCertsStack
+
+	stateLock sync.Mutex
+	// the cookies of each browser, by the name that a journey gives it
+	browsers map[string]http.CookieJar
 }
 
-// startAloneEdge starts them itself, with the keys that it gives them.
+// startAloneEdge starts DNS itself, with the keys that it gives it.
 func withoutDnsBlocks(names []string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == WorldBlockDns || name == WorldBlockDnsedge })
 }
@@ -33,11 +41,45 @@ func startAloneEdge(t testing.TB, world *World) *aloneEdge {
 	settings := defaultDnsCertsSettings()
 	settings.NetworkCount = 0
 	settings.PebbleNonceRejectPercent = 0
-	return &aloneEdge{stack: startDnsCertsOnWorld(t, settings, world)}
+	// what our issuer signs a visitor's sign-in with
+	t.Cleanup(installUserWebIdSigner(t))
+	self := &aloneEdge{stack: startDnsCertsOnWorld(t, settings, world), browsers: map[string]http.CookieJar{}}
+	// the certificates' orders are worked on as they come, and not at the server's next round
+	ctx, cancel := context.WithCancel(world.T3().Context())
+	orders := sync.WaitGroup{}
+	orders.Go(func() {
+		for ctx.Err() == nil {
+			if _, err := dnsCertsKick(ctx, "tls_cert_orders"); err != nil && ctx.Err() == nil {
+				t.Errorf("the certificates' orders: %v", err)
+				return
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	})
+	world.T3().OnClose(func() {
+		cancel()
+		orders.Wait()
+	})
+	return self
+}
+
+func (self *aloneEdge) browser(name string) http.CookieJar {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	jar := self.browsers[name]
+	if jar == nil {
+		// never an error without a list of public suffixes
+		jar, _ = cookiejar.New(nil)
+		self.browsers[name] = jar
+	}
+	return jar
 }
 
 func (self *aloneEdge) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
-	// a stranger opens url: answers the status, where it sends them, and the page
+	// somebody opens url in the browser of that name: the status, where it sends them, and the page
 	of("/web/visit", func(ctx context.Context, value func(name string) string) (string, error) {
 		page, err := url.Parse(value("url"))
 		if err != nil || page.Scheme != "https" || page.Hostname() == "" {
@@ -47,6 +89,7 @@ func (self *aloneEdge) control(of func(path string, do func(ctx context.Context,
 		ctx, cancel := context.WithTimeout(ctx, settings.VisitTimeout)
 		defer cancel()
 		visitor := &http.Client{
+			Jar: self.browser(value("browser")),
 			Transport: &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
 				name, _, err := net.SplitHostPort(address)
 				if err != nil {
@@ -71,11 +114,7 @@ func (self *aloneEdge) control(of func(path string, do func(ctx context.Context,
 			// why nothing answered, "" where something did
 			Refused string `json:"refused"`
 		}{}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, page.String(), nil)
-		if err != nil {
-			return "", err
-		}
-		if response, err := visitor.Do(request); err != nil {
+		if response, err := userWebNavigate(ctx, visitor, page.String(), cmp.Or(value("from"), "none")); err != nil {
 			seen.Refused = err.Error()
 		} else {
 			defer response.Body.Close()
