@@ -6,7 +6,8 @@ package oauth
 //
 //	accounts   any signed-in URnetwork account but a guest or a lag guest: the visitor's own network credential, a
 //	           person's sign-in (edgeAuthorizingUser), whose network it signs in to still and, where that is a Team
-//	           requiring its IdP, through that IdP. The token names the visitor's own network and user
+//	           requiring its IdP, through that IdP. A sign-in that a Team's IdP gave serves the sites of that Team
+//	           alone. The token names the visitor's own network and user
 //	invited    such an account one of whose verified emails, hashed with the origin by sidecar.TlsInviteHash, is among
 //	           the request's ur_invite values (the owner's answer to tls-signin-plan-invite-identity, QD-1503), refused
 //	           otherwise with not_invited, which the consent page names; a visitor with no verified email is never
@@ -40,9 +41,9 @@ import (
 // front and the issuer compare byte for byte, not a bound.
 const edgeInviteHashByteCount = 16
 
-// The account an accounts or invited endpoint signs in: the visitor's own network credential, never a guest's, a lag
+// The account an accounts or invited endpoint of networkId signs in: the visitor's own network credential, never a guest's, a lag
 // guest's or one whose network the user no longer signs in to.
-func edgeAccountSignIn(ctx context.Context, user *AuthorizingUser, audience string) (*edgeVisitor, error) {
+func edgeAccountSignIn(ctx context.Context, networkId server.Id, user *AuthorizingUser, audience string) (*edgeVisitor, error) {
 	if user == nil || user.NetworkId == (server.Id{}) || user.UserId == (server.Id{}) {
 		return nil, ErrEdgeVisitorRefused
 	}
@@ -56,14 +57,8 @@ func edgeAccountSignIn(ctx context.Context, user *AuthorizingUser, audience stri
 	if signIn == nil {
 		return nil, ErrEdgeVisitorRefused
 	}
-	if signIn.SsoRequired {
-		sso, err := user.edgeCredential.AuthenticatedWithTeamIdp(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !sso {
-			return nil, ErrEdgeVisitorRefused
-		}
+	if err := refuseEdgeTeamSignIn(ctx, networkId, user, signIn); err != nil {
+		return nil, err
 	}
 	return &edgeVisitor{
 		audience:    audience,

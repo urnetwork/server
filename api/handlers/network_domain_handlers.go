@@ -28,9 +28,7 @@ func RemoveNetworkDomain(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RemoveNetworkDomain, w, r)
 }
 
-// POST /auth/sso-discover (§7.6, TEAM-M6-06): Public. A request that carries
-// the caller's own sign-in is authenticated as any other, and that user is
-// the one a new IdP identity may link to.
+// POST /auth/sso-discover (§7.6, TEAM-M6-06): Public. It reads no credential.
 func NetworkSsoDiscover(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputOptionalAuth(controller.NetworkSsoDiscover, w, r)
+	router.WrapWithInputNoAuth(controller.NetworkSsoDiscover, w, r)
 }

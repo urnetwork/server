@@ -78,6 +78,9 @@ type NetworkTeamIdpProvider struct {
 	// how api authenticates at the IdP's token endpoint: private_key_jwt or
 	// client_secret, whose secret is never answered
 	ClientAuth string `json:"client_auth"`
+	// the team's sign-ins go to this one (networkIdpUsedSql); one of them, where
+	// it has any
+	Used bool `json:"used,omitempty"`
 }
 
 // The team's identity provider state.
@@ -193,35 +196,7 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			return
 		}
 
-		idp := &NetworkTeamIdpState{
-			SsoRequired: ssoRequired,
-			Providers:   []*NetworkTeamIdpProvider{},
-		}
-		// never client_secret_ciphertext
-		rows, err = tx.Query(
-			ctx,
-			`
-				SELECT idp_id, issuer, client_id, client_auth
-				FROM network_idp
-				WHERE network_id = $1
-				ORDER BY idp_id
-				LIMIT $2
-			`,
-			networkId,
-			idpReadLimit+1,
-		)
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				provider := &NetworkTeamIdpProvider{}
-				server.Raise(rows.Scan(&provider.IdpId, &provider.Issuer, &provider.ClientId, &provider.ClientAuth))
-				if idpReadLimit <= len(idp.Providers) {
-					idp.More = true
-					continue
-				}
-				idp.Providers = append(idp.Providers, provider)
-			}
-		})
-		idp.Connected = 0 < len(idp.Providers)
+		idp := networkTeamIdpStateInTx(ctx, tx, networkId, ssoRequired, idpReadLimit)
 
 		domains := []*NetworkDomainState{}
 		moreDomains := false

@@ -5,19 +5,30 @@ package controller
 // api the relying party.
 //
 //	begin     BeginNetworkSso keeps a flow, its state, nonce and PKCE verifier
-//	          and the user whose own sign-in began it, if any, in the flow
+//	          and the state and challenge of the app that asked, in the flow
 //	          store, and answers the IdP's authorization request. POST
 //	          /auth/sso-discover (TEAM-M6-06) is its route
 //	callback  GET /auth/sso/callback takes the flow by its state once, so a
 //	          replayed state finds nothing; redeems the code with the verifier
 //	          and verifies the ID token, iss, aud, exp and the flow's nonce
-//	          under the IdP's JWKS; then resolves the identity
-//	          (model.ResolveNetworkSsoLoginInTx): an unlinked one links only to
-//	          the user that began the flow, and a first sign-in is a pending
-//	          member, which gets no credential until an admin's device admits it
-//	mint      a live member's credential for the IdP's network alone, through
-//	          model.MintNetworkSignIn with the IdP's mark, which an SSO-required
-//	          team asks of every sign-in
+//	          under the IdP's JWKS. It signs nobody in and links nothing, since
+//	          any browser may have followed the IdP's page: it keeps what it
+//	          verified and sends the browser back to the app with a code
+//	redeem    POST /auth/sso-sign-in (network_sso_sign_in_controller.go), by the
+//	          app that holds the flow's verifier: the identity resolved, linked
+//	          or pending, and a live member's credential for the IdP's network
+//	          alone, through model.MintNetworkSignIn with the IdP's mark, which
+//	          an SSO-required team asks of every sign-in
+//
+// Where the browser returns is fixed here by the platform in the app's state,
+// as for the sign-ins with Microsoft and X (oauthSchemes), and no request names
+// another address:
+//
+//	<scheme>://oauth/sso?state=<app state>&code=<sign-in code>
+//	<scheme>://oauth/sso?state=<app state>&error=<NetworkSsoError code>
+//	https://ur.io/auth/sso/callback#state=<app state>&code=...   (platform web)
+//
+// No credential, identity or text of the IdP is ever in that address.
 //
 // A flow waits in Redis under {sso_<state>} for FlowTtl, 10 minutes, and is
 // taken with GETDEL (model.RedisNetworkSsoFlowStore; QD-720, §2.8's api-3), so
@@ -115,23 +126,95 @@ func NetworkSsoCodeChallenge(codeVerifier string) string {
 	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
+// Why a sign-in through an IdP did not finish: what an app words itself, by the
+// code.
+const (
+	// the person backed out on the IdP's page, or it refused them
+	NetworkSsoErrorCancelled = "cancelled"
+	// the IdP did not answer, or not as OpenID Connect says
+	NetworkSsoErrorProviderUnavailable = "provider_unavailable"
+	// what it answered did not verify
+	NetworkSsoErrorNotVerified = "not_verified"
+	// the team removed the IdP meanwhile
+	NetworkSsoErrorProviderGone = "provider_gone"
+	// the sign-in ended, or was finished already: start again
+	NetworkSsoErrorExpired = "expired"
+	// the credential sent for linking is not the person's own sign-in
+	NetworkSsoErrorOwnSignIn = "own_sign_in"
+	// the identity belongs to another account
+	NetworkSsoErrorOtherAccount = "other_account"
+	// the identity's address is in none of the team's domains
+	NetworkSsoErrorOtherAddress = "other_address"
+	// the person has no access to the team
+	NetworkSsoErrorNoAccess = "no_access"
+)
+
 // The refusal of a sign-in flow, which names nothing of the request.
 type NetworkSsoError struct {
+	// a NetworkSsoError* value
+	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// The app that begins a sign-in, as the browser sign-ins with Microsoft and X
+// name it.
+type NetworkSsoApp struct {
+	// the attempt's state: base64url JSON whose platform names where the
+	// answer returns
+	State string
+	// the S256 challenge of the verifier the app keeps
+	Challenge string
+}
+
+const networkSsoReturnPath = "oauth/sso"
+
+// ur.io's page for the answer, fixed as Apple's is.
+const networkSsoWebReturnUrl = "https://ur.io/auth/sso/callback"
+
+const networkSsoAppStateMaxLength = 400
+
+// An S256 challenge is 32 bytes in unpadded base64url.
+const networkSsoAppChallengeLength = 43
+
+// Whether the state and challenge are an app's. An unknown platform is refused,
+// so an answer never goes to a default address.
+func (self *NetworkSsoApp) valid() bool {
+	if self.State == "" || networkSsoAppStateMaxLength < len(self.State) || !microsoftOAuthTokenPattern.MatchString(self.State) {
+		return false
+	}
+	platform := oauthPlatformForState(self.State)
+	if _, ok := oauthSchemes[platform]; !ok && platform != microsoftOAuthWebPlatform {
+		return false
+	}
+	digest, err := base64.RawURLEncoding.DecodeString(self.Challenge)
+	return err == nil && len(self.Challenge) == networkSsoAppChallengeLength && len(digest) == sha256.Size
+}
+
+// The address the browser returns to with the app's answer.
+func networkSsoReturnLocation(appState string, values url.Values) string {
+	values.Set("state", appState)
+	if oauthPlatformForState(appState) == microsoftOAuthWebPlatform {
+		return networkSsoWebReturnUrl + "#" + values.Encode()
+	}
+	return oauthSchemeForState(appState) + "://" + networkSsoReturnPath + "?" + values.Encode()
 }
 
 type NetworkSsoBeginResult struct {
 	AuthorizationUrl string `json:"authorization_url"`
 }
 
-// Begins a sign-in through the IdP: the flow kept until FlowTtl, and the
-// IdP's authorization request. linkingSession is the caller's own sign-in, a
-// network credential of its user, which an unlinked identity may link to; nil
-// begins with none.
-func BeginNetworkSso(ctx context.Context, idpId server.Id, linkingSession *session.ClientSession) (*NetworkSsoBeginResult, error) {
+// The IdP did not answer its own discovery.
+var errNetworkSsoProviderUnavailable = errors.New("The IdP is unavailable.")
+
+// Begins a sign-in through the IdP for app: the flow kept until FlowTtl, and
+// the IdP's authorization request, which starts with loginHint, "" for none.
+func BeginNetworkSso(ctx context.Context, idpId server.Id, app *NetworkSsoApp, loginHint string) (*NetworkSsoBeginResult, error) {
 	store := model.CurrentNetworkSsoFlowStore()
 	if store == nil {
 		return nil, fmt.Errorf("%d Sign-in through an IdP is not available yet.", http.StatusServiceUnavailable)
+	}
+	if app == nil || !app.valid() {
+		return nil, fmt.Errorf("%d A sign-in names its app's state and code challenge.", http.StatusBadRequest)
 	}
 	idp := model.GetNetworkIdp(ctx, idpId)
 	if idp == nil {
@@ -143,10 +226,12 @@ func BeginNetworkSso(ctx context.Context, idpId server.Id, linkingSession *sessi
 	}
 	settings := model.DefaultNetworkIdpSettings()
 	flow := &model.NetworkSsoFlow{
-		IdpId:       idp.IdpId,
-		NetworkId:   idp.NetworkId,
-		RedirectUri: origin + "/auth/sso/callback",
-		CreateTime:  server.NowUtc(),
+		IdpId:        idp.IdpId,
+		NetworkId:    idp.NetworkId,
+		RedirectUri:  origin + "/auth/sso/callback",
+		AppState:     app.State,
+		AppChallenge: app.Challenge,
+		CreateTime:   server.NowUtc(),
 	}
 	for _, value := range []*string{&flow.State, &flow.Nonce} {
 		if *value, err = networkSsoRandom(settings.FlowSecretByteCount); err != nil {
@@ -156,123 +241,128 @@ func BeginNetworkSso(ctx context.Context, idpId server.Id, linkingSession *sessi
 	if flow.CodeVerifier, err = networkSsoRandom(networkSsoPkceVerifierByteCount); err != nil {
 		return nil, err
 	}
-	if linkingSession != nil && linkingSession.ByJwt != nil && linkingSession.ByJwt.ClientId == nil &&
-		!linkingSession.ApiKeyAuthenticated && !linkingSession.UnsignedIdentity {
-		// a user's own sign-in, never a client's token or a key acting for it
-		userId := linkingSession.ByJwt.UserId
-		flow.LinkingUserId = &userId
+	authorizationUrl, err := currentNetworkOidcClient().AuthorizationUrl(ctx, idp, flow)
+	if err != nil {
+		return nil, errNetworkSsoProviderUnavailable
+	}
+	if authorizationUrl, err = networkSsoWithLoginHint(authorizationUrl, loginHint); err != nil {
+		return nil, errNetworkSsoProviderUnavailable
 	}
 	if err := store.Put(ctx, flow, settings.FlowTtl); err != nil {
 		return nil, err
 	}
-	authorizationUrl, err := currentNetworkOidcClient().AuthorizationUrl(ctx, idp, flow)
-	if err != nil {
-		return nil, fmt.Errorf("%d The IdP is unavailable.", http.StatusBadGateway)
-	}
 	return &NetworkSsoBeginResult{AuthorizationUrl: authorizationUrl}, nil
 }
 
-// GET /auth/sso/callback's query.
-type NetworkSsoCallbackArgs struct {
-	State string `json:"state"`
-	Code  string `json:"code"`
-	// the IdP's own refusal
-	Error string `json:"error,omitempty"`
-}
-
-// Never the code.
-func (self *NetworkSsoCallbackArgs) String() string {
-	return "NetworkSsoCallbackArgs{}"
-}
-
-// As String, for %#v.
-func (self *NetworkSsoCallbackArgs) GoString() string {
-	return self.String()
-}
-
-type NetworkSsoCallbackResult struct {
-	// the member's network credential; empty for a pending member
-	ByJwt     string           `json:"by_jwt,omitempty"`
-	NetworkId *server.Id       `json:"network_id,omitempty"`
-	Pending   bool             `json:"pending,omitempty"`
-	Linked    bool             `json:"linked,omitempty"`
-	Error     *NetworkSsoError `json:"error,omitempty"`
-}
-
-// Never the credential.
-func (self *NetworkSsoCallbackResult) String() string {
-	return "NetworkSsoCallbackResult{}"
-}
-
-// As String, for %#v.
-func (self *NetworkSsoCallbackResult) GoString() string {
-	return self.String()
-}
-
-// GET /auth/sso/callback (§7.6): the flow by its state, once; the code
-// redeemed and the ID token verified; the identity resolved, linked or JIT;
-// and a live member's credential for the IdP's network alone.
-func NetworkSsoCallback(callback *NetworkSsoCallbackArgs, clientSession *session.ClientSession) (*NetworkSsoCallbackResult, error) {
-	refuse := func(message string) (*NetworkSsoCallbackResult, error) {
-		return &NetworkSsoCallbackResult{Error: &NetworkSsoError{Message: message}}, nil
+// The authorization request with the address the person typed (OpenID Connect
+// Core §3.1.2.1's login_hint), so the IdP's page does not ask for it again.
+func networkSsoWithLoginHint(authorizationUrl string, loginHint string) (string, error) {
+	if loginHint == "" {
+		return authorizationUrl, nil
 	}
+	parsed, err := url.Parse(authorizationUrl)
+	if err != nil {
+		return "", err
+	}
+	query := parsed.Query()
+	query.Set("login_hint", loginHint)
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
+
+// What a browser is told that comes back with no flow of ours: there is no app
+// to return it to.
+const networkSsoNoFlowMessage = "This sign-in has ended or was already used. Go back to the app and start again."
+
+// GET /auth/sso/callback (§7.6), a raw handler: the flow by its state, once;
+// the code redeemed and the ID token verified; and the browser sent back to the
+// app with a sign-in code, or with why there is none.
+func NetworkSsoCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed.", http.StatusMethodNotAllowed)
+		return
+	}
+	query := r.URL.Query()
+	location, err := networkSsoCallbackLocation(r.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
+	switch {
+	case errors.Is(err, errNetworkSsoNoFlow):
+		http.Error(w, networkSsoNoFlowMessage, http.StatusBadRequest)
+	case err != nil:
+		if glog.V(1) {
+			glog.Infof("[sso]a callback did not finish: %s\n", err)
+		}
+		http.Error(w, "Sign-in through your Team isn't available right now. Go back to the app and try again.", http.StatusServiceUnavailable)
+	default:
+		http.Redirect(w, r, location, http.StatusFound)
+	}
+}
+
+var errNetworkSsoNoFlow = errors.New("no such sign-in flow")
+
+func networkSsoCallbackLocation(ctx context.Context, state string, code string, providerError string) (location string, returnErr error) {
+	// a store that raises is an outage, told as one
+	server.HandleError(func() {
+		location, returnErr = networkSsoCallbackLocationOf(ctx, state, code, providerError)
+	}, func(err error) {
+		location, returnErr = "", err
+	})
+	return
+}
+
+func networkSsoCallbackLocationOf(ctx context.Context, state string, code string, providerError string) (string, error) {
 	store := model.CurrentNetworkSsoFlowStore()
 	if store == nil {
-		return nil, fmt.Errorf("%d Sign-in through an IdP is not available yet.", http.StatusServiceUnavailable)
+		return "", errors.New("no flow store")
 	}
-	if callback.State == "" {
-		return refuse("The sign-in has no state.")
-	}
-	flow, err := store.Take(clientSession.Ctx, callback.State)
+	flow, err := store.Take(ctx, state)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if flow == nil {
 		// unknown, expired, or a replay of a state already taken
-		return refuse("The sign-in expired or was already used. Start again.")
+		return "", errNetworkSsoNoFlow
 	}
-	if callback.Error != "" || callback.Code == "" {
-		return refuse("The IdP did not sign you in.")
+	refuse := func(errorCode string) (string, error) {
+		return networkSsoReturnLocation(flow.AppState, url.Values{"error": {errorCode}}), nil
 	}
-	idp := model.GetNetworkIdp(clientSession.Ctx, flow.IdpId)
+	if providerError != "" || code == "" {
+		// the IdP's own words are never passed on
+		return refuse(NetworkSsoErrorCancelled)
+	}
+	idp := model.GetNetworkIdp(ctx, flow.IdpId)
 	if idp == nil || idp.NetworkId != flow.NetworkId {
-		return refuse("The IdP is gone.")
+		return refuse(NetworkSsoErrorProviderGone)
 	}
-	identity, err := currentNetworkOidcClient().Exchange(clientSession.Ctx, idp, flow, callback.Code)
+	identity, err := currentNetworkOidcClient().Exchange(ctx, idp, flow, code)
 	if err != nil {
 		if glog.V(1) {
 			glog.Infof("[sso][%s]idp %s refused: %s\n", idp.NetworkId, idp.IdpId, err)
 		}
-		return refuse("The IdP's answer did not verify.")
+		return refuse(NetworkSsoErrorNotVerified)
 	}
 	settings := model.DefaultNetworkIdpSettings()
-	var login *model.NetworkSsoLogin
-	var loginErr error
-	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
-		login, loginErr = model.ResolveNetworkSsoLoginInTx(clientSession.Ctx, tx, idp, identity, flow.LinkingUserId, server.NowUtc(), settings)
-	})
-	switch {
-	case errors.Is(loginErr, model.ErrNetworkSsoLinkRequired), errors.Is(loginErr, model.ErrIdpIdentityLinkedElsewhere):
-		return refuse(loginErr.Error())
-	case loginErr != nil:
-		return nil, loginErr
-	}
-	networkId := login.NetworkId
-	result := &NetworkSsoCallbackResult{NetworkId: &networkId, Linked: login.Linked}
-	if login.Pending {
-		result.Pending = true
-		return result, nil
-	}
-	signed, signIn, err := model.MintNetworkSignIn(clientSession.Ctx, login.UserId, idp.NetworkId, session.NetworkSsoSessionKind, true)
+	signInCode, err := networkSsoRandom(settings.FlowSecretByteCount)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if signIn == nil {
-		return refuse("You have no access to this team.")
+	if err := store.PutSignIn(ctx, signInCode, &model.NetworkSsoSignIn{
+		IdpId:         idp.IdpId,
+		NetworkId:     idp.NetworkId,
+		Sub:           identity.Sub,
+		Email:         identity.Email,
+		EmailVerified: identity.EmailVerified,
+		AppChallenge:  flow.AppChallenge,
+		ExpireTime:    networkSsoNow().Add(settings.SignInTtl),
+	}); err != nil {
+		return "", err
 	}
-	result.ByJwt = signed
-	return result, nil
+	return networkSsoReturnLocation(flow.AppState, url.Values{"code": {signInCode}}), nil
 }
+
+// The clock a sign-in's end is set by. A test replaces it.
+var networkSsoNow = server.NowUtc
 
 // Tunables of api's HTTP OIDC client.
 type HttpNetworkOidcClientSettings struct {
@@ -402,10 +492,23 @@ func (self *httpNetworkOidcClient) AuthorizationUrl(ctx context.Context, idp *mo
 
 // The claims of an IdP's ID token api reads.
 type networkOidcIdTokenClaims struct {
-	Nonce         string `json:"nonce"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
+	Nonce         string                 `json:"nonce"`
+	Email         string                 `json:"email"`
+	EmailVerified networkOidcClaimedBool `json:"email_verified"`
 	gojwt.RegisteredClaims
+}
+
+// A claim that is true, false or absent. Some IdPs write it as a string; any
+// other value is false.
+type networkOidcClaimedBool struct {
+	claimed bool
+	value   bool
+}
+
+func (self *networkOidcClaimedBool) UnmarshalJSON(b []byte) error {
+	text := strings.Trim(string(b), `"`)
+	self.claimed, self.value = text != "null", text == "true"
+	return nil
 }
 
 func (self *httpNetworkOidcClient) Exchange(ctx context.Context, idp *model.NetworkIdp, flow *model.NetworkSsoFlow, code string) (*model.NetworkOidcIdentity, error) {
@@ -484,5 +587,10 @@ func VerifyNetworkOidcIdToken(idToken string, keySet *jose.JSONWebKeySet, idp *m
 	if claims.Subject == "" || model.DefaultNetworkIdpSettings().SubMaxLength < len(claims.Subject) {
 		return nil, errors.New("the ID token names no sub")
 	}
-	return &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified}, nil
+	identity := &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified.value}
+	if claims.EmailVerified.claimed && !claims.EmailVerified.value {
+		// an address the IdP itself says is not proven is none
+		identity.Email = ""
+	}
+	return identity, nil
 }

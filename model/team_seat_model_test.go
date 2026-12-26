@@ -193,6 +193,7 @@ func TestIdpJoinWaitsForASeat(t *testing.T) {
 		networkId, _ := newTestIdpTeam(t, ctx)
 		now := server.NowUtc()
 		testPutTeamSeats(ctx, networkId, 1, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+		testWriteTeamDomain(ctx, networkId, "team.example")
 		idp := &NetworkIdp{IdpId: server.NewId(), NetworkId: networkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
 		join := func(sub string) server.Id {
 			t.Helper()

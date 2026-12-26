@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,11 +158,11 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 			t.Fatal(err)
 		}
 		for _, user := range []*computetest.FakeOauthUserArgs{
-			{Name: "dee", Subject: "synthetic-dee-subject", Email: dee.Email},
-			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: dee.Email},
-			{Name: "riley", Subject: "synthetic-riley-subject", Email: riley.Email},
+			{Name: "dee", Subject: "synthetic-dee-subject", Email: "dee@" + userTeamIdpStaffDomain},
+			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: "dee@" + userTeamIdpStaffDomain},
+			{Name: "riley", Subject: "synthetic-riley-subject", Email: "riley@" + userTeamIdpStaffDomain},
 			{Name: "riley-renamed", Subject: "synthetic-riley-subject", Email: "riley-renamed@" + userTeamIdpStaffDomain},
-			{Name: "ed", Subject: "synthetic-ed-subject", Email: ed.Email},
+			{Name: "ed", Subject: "synthetic-ed-subject", Email: "ed@" + userTeamIdpStaffDomain},
 		} {
 			if err := oidc.issuer.AddUser(user); err != nil {
 				t.Fatal(err)
@@ -182,7 +183,7 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		}
 
 		unlinked := oidc.signIn(t, ctx, "different-subject", "")
-		if unlinked.Error == nil || unlinked.Error.Message != model.ErrNetworkSsoLinkRequired.Error() {
+		if unlinked.Error != nil || !unlinked.LinkRequired {
 			t.Fatalf("the unmatched IdP subject did not require linking: %v", unlinked.Error)
 		}
 		if unlinked.Linked || unlinked.Pending || unlinked.ByJwt != "" || model.GetNetworkMemberOfUser(ctx, team.NetworkId, dee.UserId) != nil {
@@ -695,11 +696,17 @@ func (self *userTeamIdp) connectProvider(ctx context.Context, t testing.TB, team
 	}
 }
 
-func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, personalRoot string) *controller.NetworkSsoCallbackResult {
+// Signs in as the person's app does: discovery by the address, the provider's
+// page in a browser, the browser's return to the app, and the app's redeem.
+// With a personalRoot, the person's own sign-in, the app links an identity that
+// belongs to nobody yet.
+func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, personalRoot string) *controller.NetworkSsoSignInResult {
 	t.Helper()
+	appState := base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android","token":"` + server.NewId().String() + `"}`))
+	verifier := strings.ReplaceAll(server.NewId().String()+server.NewId().String(), "-", "")
 	var discovery controller.NetworkSsoDiscoverResult
-	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", personalRoot, &controller.NetworkSsoDiscoverArgs{
-		Email: self.discoveryEmail,
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", &controller.NetworkSsoDiscoverArgs{
+		Email: self.discoveryEmail, State: appState, CodeChallenge: controller.NetworkSsoCodeChallenge(verifier),
 	}, http.StatusOK, &discovery)
 	if discovery.AuthorizationUrl == "" {
 		t.Fatal("the API did not discover the verified team's IdP")
@@ -713,9 +720,8 @@ func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, persona
 		callback.Path != userTeamIdpCallbackPath {
 		t.Fatal("the IdP did not redirect to the synthetic API callback")
 	}
-	result := &controller.NetworkSsoCallbackResult{}
 	beforeCallback := len(self.issuer.Requests())
-	userTeamIdpApi(t, ctx, self.world, http.MethodGet, callback.RequestURI(), "", nil, http.StatusOK, result)
+	returned := userTeamIdpReturn(t, ctx, self.world, callback.RequestURI())
 	var exchanged bool
 	for _, request := range self.issuer.Requests()[beforeCallback:] {
 		if request.Endpoint == computetest.FakeOauthEndpointToken {
@@ -726,9 +732,43 @@ func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, persona
 		}
 	}
 	if !exchanged {
-		t.Fatalf("the private issuer did not accept the code exchange: %v", result.Error)
+		t.Fatalf("the private issuer did not accept the code exchange: %q", returned.Get("error"))
+	}
+	if returned.Get("state") != appState || returned.Get("code") == "" || returned.Has("error") {
+		t.Fatalf("the browser did not come back to the app with its state and a code: %q", returned.Get("error"))
+	}
+	redeem := func(code, credential string) *controller.NetworkSsoSignInResult {
+		result := &controller.NetworkSsoSignInResult{}
+		userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-sign-in", credential, &controller.NetworkSsoSignInArgs{
+			Code: code, CodeVerifier: verifier, Link: credential != "",
+		}, http.StatusOK, result)
+		return result
+	}
+	result := redeem(returned.Get("code"), "")
+	if result.LinkRequired && personalRoot != "" {
+		result = redeem(result.LinkCode, personalRoot)
 	}
 	return result
+}
+
+// Where the API's callback sends the browser: the app's own address, with the
+// answer in its query.
+func userTeamIdpReturn(t testing.TB, ctx context.Context, world *World, path string) url.Values {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, world.apiOrigin()+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := world.T3().Api().Transport().RoundTrip(request)
+	if err != nil {
+		t.Fatalf("the API's callback failed (%T)", err)
+	}
+	defer response.Body.Close()
+	location, err := url.Parse(response.Header.Get("Location"))
+	if err != nil || response.StatusCode != http.StatusFound || location.Scheme+"://"+location.Host+location.Path != "ur://oauth/sso" {
+		t.Fatalf("the API's callback answered %d and did not return to the app", response.StatusCode)
+	}
+	return location.Query()
 }
 
 func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, person *WorldPerson) {
@@ -779,7 +819,7 @@ func (self *userTeamIdp) admitInvite(t testing.TB, ctx context.Context, team *Wo
 	return member, invite
 }
 
-func (self *userTeamIdp) assertCredential(t testing.TB, ctx context.Context, team *WorldTeam, member *WorldTeamMember, result *controller.NetworkSsoCallbackResult) {
+func (self *userTeamIdp) assertCredential(t testing.TB, ctx context.Context, team *WorldTeam, member *WorldTeamMember, result *controller.NetworkSsoSignInResult) {
 	t.Helper()
 	if result.Error != nil || result.Pending || result.ByJwt == "" || result.NetworkId == nil || *result.NetworkId != team.NetworkId {
 		t.Fatalf("%s's admitted IdP identity could not sign in to its Team: %v", member.Name, result.Error)

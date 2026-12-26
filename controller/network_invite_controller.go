@@ -33,14 +33,30 @@ const (
 	networkSwitchCredentialMessage = "A network is switched with a person's own sign-in."
 	networkSwitchSameMessage       = "You are signed in to this network."
 	networkSwitchNoAccessMessage   = "You have no access to that network."
+	networkSwitchNoRepairMessage   = "Only an Owner whom the team's IdP keeps out can repair it this way."
 )
 
 type NetworkSwitchArgs struct {
 	NetworkId server.Id `json:"network_id"`
+	// an Owner whom the team's IdP keeps out asks for the repair of it
+	// (model/network_team_repair_model.go) in place of the switch
+	Repair bool `json:"repair,omitempty"`
 }
 
+// The codes of a refused switch that an app acts on.
+const (
+	// the team signs in through its IdP alone
+	NetworkSwitchErrorSsoRequired = session.TeamSsoRequiredCode
+	// the person signs in to nothing there, or not any more
+	NetworkSwitchErrorNoAccess = "no_access"
+)
+
 type NetworkSwitchError struct {
+	// a NetworkSwitchError* value, where there is one
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+	// the caller is an Owner of the team and may ask with repair
+	CanRepair bool `json:"can_repair,omitempty"`
 }
 
 // Prints without the credential.
@@ -51,8 +67,10 @@ type NetworkSwitchResult struct {
 	MemberId    *server.Id              `json:"member_id,omitempty"`
 	Role        model.NetworkMemberRole `json:"role,omitempty"`
 	// what the team's own roles let the person do beside it, by name; left out for none
-	Rights []string            `json:"rights,omitempty"`
-	Error  *NetworkSwitchError `json:"error,omitempty"`
+	Rights []string `json:"rights,omitempty"`
+	// what repair asked for: no sign-in to the team
+	Repair *model.NetworkTeamRepair `json:"repair,omitempty"`
+	Error  *NetworkSwitchError      `json:"error,omitempty"`
 }
 
 // Never the credential.
@@ -74,21 +92,42 @@ func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession
 	if byJwt == nil || byJwt.ClientId != nil || byJwt.ApiKeyId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSwitchCredentialMessage)
 	}
+	// nor is one that a team's IdP gave, which answers for that team alone
+	if viaIdp, err := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx); err != nil {
+		return nil, err
+	} else if viaIdp {
+		return nil, session.OwnSignInRequired()
+	}
 	refuse := func(message string) (*NetworkSwitchResult, error) {
 		return &NetworkSwitchResult{Error: &NetworkSwitchError{Message: message}}, nil
 	}
 	if args.NetworkId == byJwt.NetworkId {
 		return refuse(networkSwitchSameMessage)
 	}
+	closed := func(code string, message string) (*NetworkSwitchResult, error) {
+		return &NetworkSwitchResult{Error: &NetworkSwitchError{
+			Code: code, Message: message, CanRepair: model.NetworkTeamRepairOpen(clientSession.Ctx, args.NetworkId, byJwt.UserId),
+		}}, nil
+	}
+	if args.Repair {
+		repair, err := model.OfferNetworkTeamRepair(clientSession, args.NetworkId)
+		if err != nil {
+			return nil, err
+		}
+		if repair == nil {
+			return refuse(networkSwitchNoRepairMessage)
+		}
+		return &NetworkSwitchResult{NetworkId: &repair.NetworkId, NetworkName: repair.NetworkName, Repair: repair}, nil
+	}
 	signed, signIn, err := model.SwitchNetworkSignIn(clientSession, args.NetworkId, networkSwitchSessionKind)
 	if errors.Is(err, model.ErrNetworkSsoRequired) {
-		return refuse(model.ErrNetworkSsoRequired.Error())
+		return closed(NetworkSwitchErrorSsoRequired, model.ErrNetworkSsoRequired.Error())
 	}
 	if err != nil {
 		return nil, err
 	}
 	if signIn == nil {
-		return refuse(networkSwitchNoAccessMessage)
+		return closed(NetworkSwitchErrorNoAccess, networkSwitchNoAccessMessage)
 	}
 	networkId := signIn.NetworkId
 	return &NetworkSwitchResult{

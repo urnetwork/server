@@ -12,15 +12,19 @@ package model
 //	identity   (idp_id, sub), never an email (OIDC Core §5.7): a sub of another
 //	           IdP is another identity
 //	link       an identity links to an existing user only once that user has
-//	           signed in with its own credential in the same flow, the flow
-//	           begun from its own session (D-TEAM-23); an email alone, verified
-//	           or not, links nothing, so a password account registered with a
-//	           team's email before its domain was verified is never handed to
-//	           the IdP
+//	           signed in with its own credential in the same flow, at the
+//	           redeem of the flow's sign-in code by the app that began it
+//	           (D-TEAM-23); an email alone, verified or not, links nothing, so a
+//	           password account registered with a team's email before its domain
+//	           was verified is never handed to the IdP
+//	address    an identity links only with an address of a domain the team
+//	           holds verified, so a public IdP's other people begin nothing
 //	JIT        a linked user's first sign-in to the team makes it a pending
 //	           member (§7.6): unsigned IdP data adds no reader, so it reaches
-//	           nothing until an admin's device admits it and invites the
-//	           IdP-verified email
+//	           nothing until an admin invites the IdP-verified email, which
+//	           counts as the person's own for that team's invite alone
+//	           (network_invite_model.go), the person accepts, and an admin's
+//	           device admits theirs
 //	reauth     each IdP sign-in moves the member's reauth_deadline 7 days on,
 //	           which bounds access after the IdP disables the user where no
 //	           SCIM runs
@@ -29,7 +33,8 @@ package model
 //
 // A sign-in's flow waits between its start and its callback in Redis, under
 // {sso_<state>} for FlowTtl, and is taken once (RedisNetworkSsoFlowStore;
-// QD-720, §2.8's api-3).
+// QD-720, §2.8's api-3). What the callback verified waits the same way for the
+// app that began the flow (network_sso_sign_in_model.go).
 //
 // Not here, and listed by TEAM-M6-05's draft: a person with no URnetwork account
 // signing in first through an IdP, which needs an account the flow can make;
@@ -64,6 +69,10 @@ type NetworkIdpSettings struct {
 	// How long one sign-in flow lives between its start and its callback:
 	// 10 min, a sign-in at the IdP with a second factor (QD-720).
 	FlowTtl time.Duration
+	// How long what a callback verified waits for the app that began the flow:
+	// 10 min, in which a person with no URnetwork account makes one. A new code
+	// for the same sign-in keeps the first one's end.
+	SignInTtl time.Duration
 	// The random bytes in each of a flow's state and nonce: 16,
 	// which is 128 bits and 22 characters of base64url.
 	FlowSecretByteCount int
@@ -83,6 +92,7 @@ func DefaultNetworkIdpSettings() *NetworkIdpSettings {
 	return &NetworkIdpSettings{
 		ReauthWindow:        7 * 24 * time.Hour,
 		FlowTtl:             10 * time.Minute,
+		SignInTtl:           10 * time.Minute,
 		FlowSecretByteCount: 16,
 		FlowStateMaxLength:  64,
 		IssuerMaxLength:     1024,
@@ -525,6 +535,29 @@ type NetworkOidcIdentity struct {
 // user's own sign-in to link it to (D-TEAM-23).
 var ErrNetworkSsoLinkRequired = errors.New("Sign in with your URnetwork account first, then sign in with your team's IdP to link them.")
 
+// Refused: the identity belongs to nobody yet, and the IdP gives it no address in
+// a domain the team holds verified.
+var ErrNetworkSsoOtherAddress = errors.New("This isn't an account of your team. Use the one your team gave you.")
+
+// Whether the IdP's address for an identity is in a domain that the team holds
+// verified. An IdP may hold other people than the team's, a public one above
+// all, so an identity of another address begins nothing here.
+func networkSsoTeamAddressInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string) (teamAddress bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1
+				FROM network_domain
+				WHERE network_id = $1 AND domain = $2 AND verify_time IS NOT NULL
+			)
+		`,
+		networkId,
+		NetworkSsoDomainOfEmail(email),
+	).Scan(&teamAddress))
+	return
+}
+
 // One IdP sign-in's result.
 type NetworkSsoLogin struct {
 	NetworkId server.Id
@@ -540,7 +573,10 @@ type NetworkSsoLogin struct {
 // linkingUserId when it has none and the flow carried that user's own sign-in;
 // that user's membership of the IdP's network, made pending at its first
 // sign-in; and its reauth_deadline moved a window on. ErrNetworkSsoLinkRequired
-// for an unlinked identity with no linking user, whatever email it asserts.
+// for an unlinked identity with no linking user, whatever email it asserts, and
+// ErrNetworkSsoOtherAddress for one whose address is not the team's, before
+// anybody is asked to link it. A linked identity is its sub alone, so a new
+// address changes nothing for it.
 func ResolveNetworkSsoLoginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -553,6 +589,9 @@ func ResolveNetworkSsoLoginInTx(
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
 	if !linked {
+		if !networkSsoTeamAddressInTx(ctx, tx, idp.NetworkId, identity.Email) {
+			return nil, ErrNetworkSsoOtherAddress
+		}
 		if linkingUserId == nil {
 			return nil, ErrNetworkSsoLinkRequired
 		}
@@ -635,10 +674,13 @@ type NetworkSsoFlow struct {
 	// PKCE's code_verifier, whose S256 the authorization request carried
 	CodeVerifier string `json:"code_verifier"`
 	RedirectUri  string `json:"redirect_uri"`
-	// the user whose own sign-in began the flow, which an unlinked identity
-	// links to (D-TEAM-23); nil for a flow begun with no sign-in
-	LinkingUserId *server.Id `json:"linking_user_id,omitempty"`
-	CreateTime    time.Time  `json:"create_time"`
+	// the state of the app that began the flow, which names where its answer
+	// returns and comes back with it
+	AppState string `json:"app_state"`
+	// the S256 challenge of the verifier that app holds, which alone redeems
+	// the answer's code
+	AppChallenge string    `json:"app_challenge"`
+	CreateTime   time.Time `json:"create_time"`
 }
 
 // Where flows wait between their start and their callback. Take answers a flow
@@ -647,6 +689,11 @@ type NetworkSsoFlowStore interface {
 	Put(ctx context.Context, flow *NetworkSsoFlow, ttl time.Duration) error
 	// The flow, removed; nil for none: unknown, expired or taken.
 	Take(ctx context.Context, state string) (*NetworkSsoFlow, error)
+	// Keeps what a callback verified under its sign-in code, until its
+	// ExpireTime.
+	PutSignIn(ctx context.Context, code string, signIn *NetworkSsoSignIn) error
+	// The sign-in of the code, removed; nil for none, as Take.
+	TakeSignIn(ctx context.Context, code string) (*NetworkSsoSignIn, error)
 }
 
 // This process's flow store: the Redis one from the start (QD-720), which a

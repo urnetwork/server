@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 )
@@ -144,7 +146,10 @@ func checkUserTeamDomainLapseConsequences(t testing.TB, ctx context.Context, wor
 		t.Fatal("the new system drop did not advance the Owner's audit cursor")
 	}
 	discovery := userTeamDomainCall[controller.NetworkSsoDiscoverResult](t, ctx, world, http.MethodPost,
-		"/auth/sso-discover", "", &controller.NetworkSsoDiscoverArgs{Email: mail.delivery.To[0]})
+		"/auth/sso-discover", "", &controller.NetworkSsoDiscoverArgs{
+			Email: mail.delivery.To[0], State: base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android"}`)),
+			CodeChallenge: controller.NetworkSsoCodeChallenge(server.NewId().String()),
+		})
 	if discovery.AuthorizationUrl != "" {
 		t.Fatal("the company address still routed to the expired Team's IdP")
 	}

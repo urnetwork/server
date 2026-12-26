@@ -557,12 +557,18 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/team-seats-quote", handlers.TeamSeatsQuote),
 		router.NewRoute("POST", "/network/team-seats", handlers.TeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
+		router.NewRoute("POST", "/network/idp-secret", handlers.SetNetworkIdpSecret),
+		router.NewRoute("POST", "/network/idp-remove", handlers.RemoveNetworkIdp),
+		router.NewRoute("POST", "/network/sso-required", handlers.SetNetworkSsoRequired),
+		router.NewRoute("POST", "/network/member-readmit", handlers.ReadmitNetworkMembers),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
 		router.NewRoute("POST", "/network/domain-add", handlers.AddNetworkDomain),
 		router.NewRoute("POST", "/network/domain-verify", handlers.VerifyNetworkDomain),
 		router.NewRoute("POST", "/network/domain-remove", handlers.RemoveNetworkDomain),
 		router.NewRoute("POST", "/auth/sso-discover", handlers.NetworkSsoDiscover),
+		router.NewRoute("POST", "/auth/sso-sign-in", handlers.NetworkSsoSignIn),
+		router.NewRoute("POST", "/auth/team-repair", handlers.RepairNetworkTeam),
 		// §12.8's record API for the console and network credentials (DNS-M5-12)
 		router.NewRoute("GET", "/network/dns", handlers.GetNetworkDns),
 		router.NewRoute("POST", "/network/dns/records", handlers.WriteNetworkDnsRecords),

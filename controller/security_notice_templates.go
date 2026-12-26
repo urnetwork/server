@@ -867,6 +867,18 @@ func securityNetworkAuthorityAction(action string) string {
 		return "Who may manage the network through one of its own roles changed"
 	case model.SecurityNetworkAuthorityIdp:
 		return "A sign-in provider was added"
+	case model.SecurityNetworkAuthorityIdpSecret:
+		return "The sign-in provider got a new secret"
+	case model.SecurityNetworkAuthorityIdpRemoved:
+		return "A sign-in provider was removed"
+	case model.SecurityNetworkAuthoritySsoRequired:
+		return "People now sign in through the sign-in provider alone"
+	case model.SecurityNetworkAuthoritySsoNotRequired:
+		return "People may sign in without the sign-in provider again"
+	case model.SecurityNetworkAuthorityMemberReadmit:
+		return "Members whose access had ended were let in again"
+	case model.SecurityNetworkAuthorityIdpRepair:
+		return "An Owner signed in without the sign-in provider, to repair it. They can change the provider's settings, nothing else"
 	case model.SecurityNetworkAuthorityDomain:
 		return "A domain was added for verification"
 	case model.SecurityNetworkAuthorityDomainVerified:

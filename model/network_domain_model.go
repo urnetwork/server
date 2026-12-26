@@ -788,6 +788,17 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 	return answer, nil
 }
 
+// The address's domain, normalized as a team's domains are; "" for an address
+// or a domain that does not parse.
+func NetworkSsoDomainOfEmail(email string) string {
+	if at := strings.LastIndexByte(email, '@'); 0 < at {
+		if domain, err := NormalizeNetworkDomain(email[at+1:]); err == nil {
+			return domain
+		}
+	}
+	return ""
+}
+
 // The IdP that sign-ins of the address's domain route to (§7.6): the oldest
 // IdP of the team that holds the domain verified. Nil for anything else, with
 // nothing to tell the cases apart: an address that does not parse, a domain no
@@ -799,12 +810,7 @@ func NetworkSsoIdpOfEmail(ctx context.Context, email string) (idpId *server.Id) 
 		return nil
 	}
 	// a domain that does not parse still asks, so it costs what any other does
-	domain := ""
-	if at := strings.LastIndexByte(email, '@'); 0 < at {
-		if normalDomain, err := NormalizeNetworkDomain(email[at+1:]); err == nil {
-			domain = normalDomain
-		}
-	}
+	domain := NetworkSsoDomainOfEmail(email)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
