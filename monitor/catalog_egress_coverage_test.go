@@ -96,7 +96,8 @@ func TestCountrySiteCatalogRetainsAcceptanceControls(t *testing.T) {
 		section = section[:next+1]
 	}
 	for _, required := range []string{
-		"normal draws use equal general/country sampling",
+		"normal draws take the country list with the country's turn share",
+		"a post-quantum turn always draws the\ngeneral list",
 		"general URL measurements remain valid",
 		"50% of draws",
 		"100-site target for both the country and global lists",

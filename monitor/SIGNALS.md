@@ -20344,8 +20344,9 @@ Implementation (15-minute cadence; `signal_egress_country_sites.go` and
   read-only query (`location_type = 'country'`, at most 512 codes);
 - the aggregate URL-draw receipts:
   `sum by (source) (increase(urnetwork_url_probe_sources_total{job="taskworker"}[6h]))`
-  for `general`, `country`, `general_country_unavailable` and
-  `security_recheck`, through one loopback Mimir read evaluated two minutes
+  for `general`, `country`, `general_country_unavailable`,
+  `security_recheck` and, from a Taskworker that reports it,
+  `general_post_quantum`, through one loopback Mimir read evaluated two minutes
   behind now, with per-slot freshness of the counter on every desired
   Taskworker slot. A disabled URL workflow (`provider_egress_probe.yml`) has no
   receipts to read.
