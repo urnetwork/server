@@ -256,6 +256,7 @@ func TestTasksPendingRequestsAndScheduleInTx(t *testing.T) {
 			return &sidecar.TaskRequest{Name: name, OnceKey: onceKey, Args: []byte("args of " + onceKey), RunAt: runAt}
 		}
 		const name = "sidecarhost.test_pending"
+		startTime := time.Now().Add(-time.Second)
 		for _, scheduled := range []*sidecar.TaskRequest{request(name, "one"), request(name, "one"), request(name+"_other", "two"), request("other", name)} {
 			if err := tasks.Schedule(ctx, scheduled); err != nil {
 				tb.Fatal(err)
@@ -290,6 +291,23 @@ func TestTasksPendingRequestsAndScheduleInTx(t *testing.T) {
 		}
 		if len(pending) != 2 || !found["one"] || !found["three"] {
 			tb.Fatalf("read %v, want one and three", found)
+		}
+		// with how long each waits, which a run that fails and moves its time does not change
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at = $1, reschedule_error = 'x', reschedule_error_count = 3 WHERE run_once_key LIKE '%"one"]'`, runAt.Add(48*time.Hour)))
+		})
+		waiting, err := tasks.Pending(ctx, name)
+		if err != nil || len(waiting) != 2 {
+			tb.Fatalf("read %v, %v", waiting, err)
+		}
+		for _, got := range waiting {
+			wantErrorCount := 0
+			if got.Request.OnceKey == "one" {
+				wantErrorCount = 3
+			}
+			if got.ErrorCount != wantErrorCount || got.QueueTime.Before(startTime) || time.Now().Before(got.QueueTime) {
+				tb.Fatalf("read %+v of %s", got, got.Request.OnceKey)
+			}
 		}
 		if pending, err := tasks.PendingRequests(ctx, "sidecarhost.test_none"); err != nil || len(pending) != 0 {
 			tb.Fatalf("read %v, %v", pending, err)

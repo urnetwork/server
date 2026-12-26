@@ -531,12 +531,18 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/members", handlers.GetNetworkMembers),
 		// §7.10's member removal: the server's denial at once (TEAM-M6-11)
 		router.NewRoute("POST", "/network/member-remove", handlers.RemoveNetworkMember),
+		router.NewRoute("POST", "/network/member-leave", handlers.LeaveNetworkTeam),
+		router.NewRoute("POST", "/network/member-suspend", handlers.SuspendNetworkMember),
+		router.NewRoute("POST", "/network/member-restore", handlers.RestoreNetworkMember),
 		// §7.6's SCIM queue for admin devices (TEAM-M6-07)
 		router.NewRoute("GET", "/network/scim-changes", handlers.GetNetworkScimChanges),
 		// §7.6's SCIM bearer, issued and removed by the team's Owner (QD-828)
 		router.NewRoute("POST", "/network/scim-token", handlers.SetNetworkScimToken),
 		// §7.5's invitations and network switching (TEAM-M6-04)
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
+		// a team's open invites, and taking one back (decision 1452)
+		router.NewRoute("GET", "/network/member-invites", handlers.GetNetworkMemberInvites),
+		router.NewRoute("POST", "/network/member-invite-revoke", handlers.RevokeNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
 		// the proof an invited person's first device sends the device that invited them
 		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
@@ -545,6 +551,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/account/removal-teams", handlers.GetAccountRemovalTeams),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// owner decision 1145: whether the team pays for its members at other networks' sites
 		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),
@@ -610,6 +617,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
 		// the caller's own member's devices that wait to be let in, for `ur devices` (decision 1232)
 		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
+		// a person refuses a device that waits (D-UI-69, decision 1452)
+		router.NewRoute("POST", "/sidecar/waiting-refuse", handlers.SidecarWaitingRefuse),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
@@ -668,6 +677,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §17.16's cross-network share tables, sealed (BRIDGE-M6-02)
 		router.NewRoute("GET", "/network/bridge/share/([^/]+)", handlers.GetNetworkBridgeShare),
 		router.NewRoute("PUT", "/network/bridge/share/([^/]+)", handlers.PutNetworkBridgeShare),
+		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.EndNetworkBridgeShare),
+		router.NewRoute("GET", "/network/bridge/shares", handlers.GetNetworkBridgeShares),
 		// §7.9's authorization log (TEAM-M2-13)
 		router.NewRoute("POST", "/network/config/delta", handlers.NetworkConfigDelta),
 		router.NewRoute("POST", "/network/config/projection", handlers.NetworkConfigProjectionPublish),

@@ -367,9 +367,14 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/oauth-client-revoke": {path: "/network/oauth-client-revoke", body: map[string]any{"oauth_client_id": server.NewId()}},
 		// the team routes (§7.5, §7.6)
 		"POST /network/member-remove":        {path: "/network/member-remove", body: map[string]any{"member_id": server.NewId()}},
+		"POST /network/member-suspend":       {path: "/network/member-suspend", body: map[string]any{"member_id": server.NewId()}},
+		"POST /network/member-restore":       {path: "/network/member-restore", body: map[string]any{"member_id": server.NewId()}},
+		"POST /network/member-leave":         {path: "/network/member-leave", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/scim-changes":          {path: "/network/scim-changes"},
 		"POST /network/member-invite":        {path: "/network/member-invite", body: map[string]any{"email": "attacker@example.com", "role": model.NetworkMemberRoleOwner, "expire_days": 7}},
 		"POST /network/member-invite-accept": {path: "/network/member-invite-accept", body: map[string]any{"invite_bearer": "attacker"}},
+		"GET /network/member-invites":        {path: "/network/member-invites"},
+		"POST /network/member-invite-revoke": {path: "/network/member-invite-revoke", body: map[string]any{"invite_id": server.NewId()}},
 		"GET /network/member-invite-joins":   {path: "/network/member-invite-joins"},
 		"POST /auth/network-switch":          {path: "/auth/network-switch", body: map[string]any{"network_id": self.networkId}},
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},
@@ -382,6 +387,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/team-seats":       {path: "/network/team-seats", body: map[string]any{"seats": 9, "from_seats": 3, "from_next_seats": 3, "amount_now": 6000, "currency": "usd"}},
 		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
 		"GET /account/networks":      {path: "/account/networks"},
+		"GET /account/removal-teams": {path: "/account/removal-teams"},
 		"GET /network/team-settings": {path: "/network/team-settings"},
 		"GET /network/team-charges":  {path: "/network/team-charges"},
 		"POST /network/team-charges": {path: "/network/team-charges", body: map[string]any{"allowed": false}},

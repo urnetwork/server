@@ -597,6 +597,11 @@ func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession 
 	if plan != "" && !slices.Contains(gammaKnownPlans, plan) {
 		return gammaIntentError(PurchaseErrorCodePlanUnavailable, "That plan is not available with Gamma."), nil
 	}
+	if plan != "" {
+		if refusal := proRefusalForTeam(clientSession.Ctx, networkId); refusal != nil {
+			return gammaIntentError(refusal.Code, refusal.Message), nil
+		}
+	}
 	if itemId != "" && !slices.Contains(gammaKnownItems(), itemId) {
 		if refusal := dataPackRefusal(itemId, model.DataRailGamma); refusal != "" {
 			return gammaIntentError(PurchaseErrorCodeItemUnavailable, refusal), nil

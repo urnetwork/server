@@ -343,7 +343,7 @@ func TestNoX402RouteOffersACallerWithNoAccountUrPro(t *testing.T) {
 		w := post(X402PurchaseHandler, "/x402/purchase", "")
 		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
 		requireNoProOffer(t, "a probe", x402OfferText(t, w))
-		connect.AssertEqual(t, x402AgentFirstSkuId() == model.TeamX402SkuMonth, teamSold)
+		connect.AssertEqual(t, x402AgentFirstSkuId(t.Context()) == model.TeamX402SkuMonth, teamSold)
 
 		// asked for by its id
 		w = post(X402PurchaseHandler, "/x402/purchase", `{"sku_id":"`+X402SkuProMonth+`"}`)

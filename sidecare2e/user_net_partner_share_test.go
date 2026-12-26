@@ -661,7 +661,19 @@ func rotateUserNet4Signer(t testing.TB, ctx context.Context, globex *ItBridgeWor
 	writer := &itBridgeHeadWriter{world: globex, device: globex.owner}
 	renewer, err := sidecar.NewBridgeShareSignerRenewer(&sidecar.BridgeShareSignerRenewerArgs{
 		Keyring: keys, Config: follower.Client(), Heads: follower.Heads(),
-		HeadWriter: func() sidecar.BridgeHeadWriter { return writer },
+		Writer:  func() sidecar.BridgeShareSignerWriter { return writer },
+		CatchUp: follower.Client().CatchUp,
+		// the filer's own judge reads the list; the case's share stands and has no end
+		Renewable: func(ctx context.Context, shareId sidecar.Id) (int64, error) {
+			share, err := model.GetNetworkBridgeShare(ctx, server.Id(shareId))
+			if err != nil {
+				return 0, err
+			}
+			if share.AcceptStatus != model.NetworkBridgeShareAcceptStatusActive {
+				return 0, errors.New("the share is not active")
+			}
+			return 0, nil
+		},
 		Generation: func(ctx context.Context) (uint64, error) {
 			key, err := follower.CurrentConfigKey(ctx)
 			if err != nil {

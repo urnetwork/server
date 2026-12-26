@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -198,11 +199,24 @@ func (self *testComputePolicyWorld) must(t *testing.T, words string, args ...str
 	return out
 }
 
+// byteCount bytes in lowercase hex that stand for a value somebody measured, the same for label every run: the pipeline
+// refuses what is written down in tests, and anything that repeats (sidecar's attest_policy_build_values.go).
+func testComputePolicyMeasured(label string, byteCount int) string {
+	value := []byte{}
+	for counter := byte(0); len(value) < byteCount; counter += 1 {
+		block := sha256.Sum256(append([]byte("sidecarctl test value "+label), counter))
+		value = append(value, block[:]...)
+	}
+	return hex.EncodeToString(value[:byteCount])
+}
+
 // The first policy's change set: a TEE provider with a model and a reproduced profile, a direct provider, two
 // disclosures and the support line, every value synthetic, the TEE provider's disclosure saying the external audit is
 // pending as a production release's must until it passes.
 const testComputePolicyFirstChanges = `{
-  "roots": {"intel_sgx": ["0101010101010101010101010101010101010101010101010101010101010101"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": []},
+  "roots": {"intel_sgx": ["%[2]s"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": []},
+  "tcb": {"tdx": {"statuses": ["UpToDate"], "advisories": [], "min_tcb_evaluation_data_number": 17},
+    "snp": {"min_firmware": [], "policy_bits_set": 0, "policy_bits_clear": 0}, "max_ages": []},
   "providers": [{
     "id": "teetest", "cpus": ["tdx"], "schemes": ["chutes-e2e-v1"], "label": "AP", "roots": [],
     "models": [{"model": "test-model-27b", "provider_model_id": "chute-test-0001"}],
@@ -215,12 +229,12 @@ const testComputePolicyFirstChanges = `{
     "targets": [{"method": "POST", "path": "/v1/chat/completions"}],
     "models": [{"model": "test-model-35b", "provider_model_id": "test/test-model-35b", "aliases": [], "zero_retention": true, "upstreams": []}]}],
     "limited_use": ["teetest-test-model-27b"]},
-  "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days"}]},
+  "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days", "hosts": ["model.test.example"]}]},
   "disclosures": [
     {"change": "fact", "disclosure": {"id": "inference:teetest", "version": 1, "revision": 0, "grace_days": 14, "since_ms": 0,
       "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
     {"change": "fact", "disclosure": {"id": "support:urnetwork", "version": 1, "revision": 0, "grace_days": 0, "since_ms": 0,
-      "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}
+      "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Test triage reads it and keeps it 30 days."], "private": ["Synthetic private one."]}]}}
   ]
 }`
 
@@ -237,7 +251,36 @@ func (self *testComputePolicyWorld) writeChanges(t *testing.T, name string, chan
 // The first policy's change set's file.
 func (self *testComputePolicyWorld) firstChanges(t *testing.T) string {
 	t.Helper()
-	return self.writeChanges(t, "first-changes.json", fmt.Sprintf(testComputePolicyFirstChanges, strings.Repeat("ab", 48)))
+	return self.writeChanges(t, "first-changes.json", fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), testComputePolicyMeasured("intel root", 32)))
+}
+
+// A value left as zeros or as nothing is refused before anything is written, for staging as for production, each in
+// words that name its line and what belongs there.
+func TestComputePolicyBuildSaysWhichValuesAreMissing(t *testing.T) {
+	world := newTestComputePolicyWorld(t)
+	changes := fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), strings.Repeat("00", 32))
+	changes = strings.Replace(changes, `"min_tcb_evaluation_data_number": 17`, `"min_tcb_evaluation_data_number": 0`, 1)
+	changes = strings.Replace(changes, `"direct": {`, `"search": {"host": "search.test.example"}, "direct": {`, 1)
+	path := world.writeChanges(t, "missing-changes.json", changes)
+	for _, staging := range []string{"--staging=false", "--staging"} {
+		work := filepath.Join(world.directory, "missing.json")
+		out, err := world.run("build", work, "--changes="+path, staging)
+		if err == nil {
+			t.Fatalf("%s: built:\n%s", staging, out)
+		}
+		for _, says := range []string{
+			"roots.intel_sgx is all zeros: put in the SHA-256 of Intel's root certificate",
+			"tcb.tdx.min_tcb_evaluation_data_number is 0 or missing",
+			"search is no line a device can read, which needs host, asset, ceiling_amount, payer and signer_key",
+		} {
+			if !strings.Contains(err.Error(), says) {
+				t.Errorf("%s: %v doesn't say %q", staging, err, says)
+			}
+		}
+		if testComputePolicyExists(work) {
+			t.Errorf("%s: a refused policy was written", staging)
+		}
+	}
 }
 
 // Builds, signs and publishes the first policy into the tree, and answers its working file's path.
@@ -303,7 +346,7 @@ func TestComputePolicyCommandsRoundTrip(t *testing.T) {
 	    "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s", "expires_ms": 1830000000000,
 	    "replayed": [], "review": "listed", "review_list_sha256": "%[2]s"}}],
 	  "revoke": {"profiles": ["teetest-2026.12.1"], "chips": [], "gpu_serials": []}
-	}`, strings.Repeat("cd", 48), strings.Repeat("ef", 32)))
+	}`, testComputePolicyMeasured("next register", 48), testComputePolicyMeasured("review list", 32)))
 	second := filepath.Join(world.directory, "work-2.json")
 	out = world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"), "--changes="+changes)
 	if !strings.Contains(out, "built version 2") || !strings.Contains(out, "profile teetest-2026.12.2 added under teetest") ||
@@ -689,7 +732,7 @@ func TestComputePolicyBuildRefusesAPreviousThatDoesNotVerify(t *testing.T) {
 	if err := os.WriteFile(other+".sig", signatures[0], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	world.publishStaging(t, nil, nil)
+	world.publishStaging(t, []string{"--changes=" + world.firstChanges(t)}, nil)
 	for _, previous := range []string{unsigned, other, filepath.Join(world.stagingTree, "1.json")} {
 		out := filepath.Join(world.directory, "next-"+filepath.Base(filepath.Dir(previous))+"-"+filepath.Base(previous))
 		if _, err := world.run("build", out, "--previous="+previous); err == nil || testComputePolicyExists(out) {
@@ -787,7 +830,7 @@ func TestComputePolicyStatusReportsTheHorizon(t *testing.T) {
 // The first policy's change set without the external audit's pending line.
 func (self *testComputePolicyWorld) firstChangesWithoutAuditLine(t *testing.T) string {
 	t.Helper()
-	changes := fmt.Sprintf(testComputePolicyFirstChanges, strings.Repeat("ab", 48))
+	changes := fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), testComputePolicyMeasured("intel root", 32))
 	withoutLine := strings.Replace(changes, `, "`+sidecar.ComputePolicyExternalAuditLine+`"`, "", 1)
 	if withoutLine == changes {
 		t.Fatal("the fixture carries no audit line to drop")

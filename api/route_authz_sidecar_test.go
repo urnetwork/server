@@ -248,6 +248,8 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/wake",
 	// a member's own devices that wait to be let in (decision 1232)
 	"GET /sidecar/waiting",
+	// and refusing one that waits (D-UI-69)
+	"POST /sidecar/waiting-refuse",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
@@ -257,6 +259,8 @@ var sidecarAllowlist = []string{
 	// §17.16's share tables (BRIDGE-M6-02)
 	"GET /network/bridge/share/([^/]+)",
 	"PUT /network/bridge/share/([^/]+)",
+	"DELETE /network/bridge/share/([^/]+)",
+	"GET /network/bridge/shares",
 	// §7.9's authorization log (TEAM-M2-13)
 	"POST /network/config/delta",
 	"POST /network/config/projection",
@@ -298,6 +302,7 @@ var sidecarRouteFamilies = []string{
 	"/network/config/",
 	"/network/enroll",
 	"/network/bridge/share/",
+	"/network/bridge/shares",
 	"/acl/",
 	"/approval/cancel",
 	"/tls/",

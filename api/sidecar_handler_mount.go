@@ -349,6 +349,19 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 				answer = computeApiSheetWith(answer, map[string]any{"storage_stays": true})
 			}
 		}
+		if path == "/compute/balance" && answer != nil && answer.Status == http.StatusOK && r.URL.Query().Get("with") == handler.ComputeBalanceWithPeriod {
+			bundle, err := computeApiStorageBundle(clientSession.Ctx, caller.NetworkId)
+			if err != nil {
+				glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+				return
+			}
+			if bundle != nil {
+				answer = computeApiSheetWith(answer, map[string]any{"storage": &computeApiStorageBundleBody{
+					IncludedByteCount: bundle.IncludedByteCount, HeldByteCount: bundle.HeldByteCount, MonthNanoUsd: bundle.MonthNanoUsd,
+				}})
+			}
+		}
 		self.writeAnswer(w, answer)
 	}
 }
@@ -389,13 +402,24 @@ func (self *computeApiMount) planSaleRefusal(ctx context.Context, networkId serv
 // Tests replace it.
 var computeApiPlanStorageStays = model.NetworkPlanStorageStaysHome
 
+// The balance's storage: what the plan includes with us and what of it is used, before any of the balance is. Asked for
+// with the period, and absent where the network has none to use.
+type computeApiStorageBundleBody struct {
+	IncludedByteCount int64 `json:"included_byte_count"`
+	HeldByteCount     int64 `json:"held_byte_count"`
+	MonthNanoUsd      int64 `json:"month_nano_usd"`
+}
+
+// The storage a network's plan includes (model.ReadNetworkStorageBundle). Tests replace it.
+var computeApiStorageBundle = model.ReadNetworkStorageBundle
+
 // The plans' sheet with its sales closed and why, as not_for_sale: an app starts no purchase from it, a store's
 // neither, where the money would be taken before our server is asked.
 func computeApiPlansNotForSale(answer *handler.ComputeApiAnswer, code string) *handler.ComputeApiAnswer {
 	return computeApiSheetWith(answer, map[string]any{"sales_open": false, "not_for_sale": code})
 }
 
-// The plans' sheet with fields the frame does not know, in place of its own of the same name.
+// An answer with fields the frame does not know, in place of its own of the same name.
 func computeApiSheetWith(answer *handler.ComputeApiAnswer, fields map[string]any) *handler.ComputeApiAnswer {
 	internal := &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Body: []byte(`{"code":"internal","retry_after_ms":0}`)}
 	sheet := map[string]json.RawMessage{}
@@ -497,7 +521,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 // Community it carries the mark, and a personal network's own names the network's owner as its member (D-CACL-9),
 // none where the owner does not read, which the routes that need a payer refuse.
 func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
-	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId}
+	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId, ApiKey: !signedIn || byJwt.ApiKeyId != nil}
 	if byJwt.MemberId == nil {
 		billing := computeApiNetworkBilling(ctx, byJwt.NetworkId)
 		caller.Community = billing.Community

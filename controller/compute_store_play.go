@@ -297,6 +297,8 @@ type computePlayOutcome struct {
 	status string
 	// processed: this call credited
 	credited bool
+	// beside wrong_network: the network it belongs to was credited for it
+	held bool
 }
 
 // A gone network's purchase: refunded through Play, and recorded for support where the refund fails.
@@ -425,7 +427,21 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return nil, errors.New("compute play: a subscription no account id or binding names")
 	}
 	if reporter != nil && *networkId != *reporter {
-		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork}, nil
+		held, err := ComputeStoreHeld(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketGooglePlay, orderId, *networkId)
+		if err != nil {
+			return nil, err
+		}
+		if !held {
+			exists, err := self.deps.NetworkExists(ctx, *networkId)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				// refunded by whoever reports it, as by its notification
+				return self.gone(ctx, orderId, networkId)
+			}
+		}
+		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork, held: held}, nil
 	}
 	amount, err := self.periodGrant(ctx, product, sub, orderId)
 	if err != nil {
@@ -582,6 +598,9 @@ func (self *ComputePlayStore) VerifyPurchase(args *VerifyPlayPurchaseArgs, clien
 	outcome, err := self.period(clientSession.Ctx, args.PurchaseToken, &reporter)
 	if err != nil {
 		return nil, err
+	}
+	if outcome.status == VerifyPurchaseStatusWrongNetwork {
+		return verifyWrongNetworkResult(outcome.held), nil
 	}
 	return verifyStatusResult(outcome.status), nil
 }

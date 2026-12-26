@@ -192,6 +192,25 @@ func ComputeStoreCredit(env operator.Env, ctx context.Context, deps *ComputeStor
 	return &ComputeStoreCreditAnswer{Lot: answer.Lot, Credited: answer.Credited, Flagged: answer.Flagged}, nil
 }
 
+// Whether networkId was credited for the store purchase of marketRef, now or before: what lets the app of another
+// network finish with the store (VerifyStorePurchaseResult.Held).
+func ComputeStoreHeld(env operator.Env, ctx context.Context, deps *ComputeStoreDeps, market sidecarmodel.ComputeMarket, marketRef string, networkId server.Id) (held bool, returnErr error) {
+	filled := computeStoreDepsOf(deps)
+	if !filled.Active() {
+		return false, errComputeStoreInactive
+	}
+	db, err := env.Db()
+	if err != nil {
+		return false, err
+	}
+	returnErr = db.Tx(ctx, func(tx operator.DbTx) error {
+		lot, err := sidecarmodel.ComputeLotByMarketRefInTx(env, ctx, tx, market, marketRef, false)
+		held = err == nil && lot != nil && lot.NetworkId == networkId
+		return err
+	})
+	return
+}
+
 // Reverses the lot of a store's refunded, revoked or voided purchase (§9.12): nil where none was credited for it.
 func ComputeStoreReverse(env operator.Env, ctx context.Context, deps *ComputeStoreDeps, market sidecarmodel.ComputeMarket, marketRef string) (*sidecarcontroller.ComputeReverseAnswer, error) {
 	filled := computeStoreDepsOf(deps)

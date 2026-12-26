@@ -307,7 +307,15 @@ var apiKeyScopePermissions = map[string]map[RolePermission]bool{
 	ApiKeyScopeLogsRead: {
 		RolePermissionRead: true,
 	},
+	AdminTokenScopeMemberLeave: {
+		RolePermissionSelf: true,
+	},
 }
+
+// The scope of the one admin token that ends its member's own membership
+// (POST /network/member-leave). No API key and no OAuth client can have it:
+// their scopes are lists of their own.
+const AdminTokenScopeMemberLeave = "member_leave"
 
 // Whether scopes reach the permission: nil is a credential with no scopes of
 // its own, such as a token or a legacy API key, which reaches what its role

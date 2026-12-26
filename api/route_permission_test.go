@@ -91,7 +91,7 @@ func TestWhichRoutesEachRightOpens(t *testing.T) {
 	}
 	// every route here takes the one right beside read, and no other opens it
 	for name, routeKeys := range map[string][]string{
-		"people":  {"GET /network/members", "POST /network/member-invite", "POST /network/member-remove"},
+		"people":  {"GET /network/members", "POST /network/member-invite", "GET /network/member-invites", "POST /network/member-invite-revoke", "POST /network/member-remove", "POST /network/member-suspend", "POST /network/member-restore"},
 		"devices": {"POST /network/proxy/wg-config"},
 		"keys":    {"POST /account/api-key", "GET /network/oauth-clients", "POST /network/oauth-clients"},
 		"billing": {"POST /compute/paygo", "POST /stripe/payment-intent"},
@@ -122,14 +122,26 @@ func TestWhichRoutesEachRightOpens(t *testing.T) {
 	}
 }
 
-// Every admin route carries the role gate, and no other route does.
+// Every admin route carries the role gate, and of the others only those that
+// name what they ask of a team's member, each of them a route that is served.
 func TestEveryAdminRouteHasTheRoleGate(t *testing.T) {
+	members := 0
 	for _, route := range applyRouteAccess(Routes()) {
 		access := routeAccessFor(route)
 		admin := access == routeAccessNetwork || access == routeAccessAppAdmin
-		if route.RequiresRolePermission() != admin {
+		_, member := memberPermissionByRoute[routeAccessKey(route)]
+		if admin && member {
+			t.Errorf("%s is an admin route and names its permission twice", routeAccessKey(route))
+		}
+		if member {
+			members += 1
+		}
+		if route.RequiresRolePermission() != (admin || member) {
 			t.Errorf("%s (access %d): role gate %t", routeAccessKey(route), access, route.RequiresRolePermission())
 		}
+	}
+	if members != len(memberPermissionByRoute) {
+		t.Errorf("%d of the %d routes that ask a team's member are served", members, len(memberPermissionByRoute))
 	}
 }
 

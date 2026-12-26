@@ -445,7 +445,7 @@ func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {
 			tb.Fatal("the report bound nothing")
 		}
 		result, err = apple.VerifyTransaction(store.ctx, claims, other)
-		if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork {
+		if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork || !result.Held {
 			tb.Fatalf("another network's report: %+v %v", result, err)
 		}
 		// its renewal follows the binding through the chain
@@ -456,6 +456,40 @@ func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {
 		month := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
 		if !testComputeCreditedIs(store.credited(reporter), 2*month) || store.credited(other) != 0 {
 			tb.Fatalf("credited %v to the reporter, %v to the other", store.credited(reporter), store.credited(other))
+		}
+	})
+}
+
+// Another network's app that still has the transaction learns whether the server holds it for the network it names: not
+// before a notification or that network's own report credited it, so the app leaves it open in the store and reports it
+// again, and from then on. Its reports credit neither network.
+func TestAppleAnotherNetworksReportSaysWhetherItIsHeld(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		apple, _ := newTestComputeAppleStore(store)
+		payer, other := store.network(), store.network()
+		claims := (&testAppleTransaction{transactionId: "6500000000000001", productId: testComputeMini, networkId: &payer, purchase: server.NowUtc()}).claims()
+		for range 2 {
+			result, err := apple.VerifyTransaction(store.ctx, claims, other)
+			if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork || result.Held {
+				tb.Fatalf("before the notification: %+v %v", result, err)
+			}
+			if store.credited(payer) != 0 || store.credited(other) != 0 {
+				tb.Fatal("another network's report credited")
+			}
+		}
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims)); err != nil || !processed {
+			tb.Fatalf("the notification: %t %v", processed, err)
+		}
+		result, err := apple.VerifyTransaction(store.ctx, claims, other)
+		if err != nil || result.Status != VerifyPurchaseStatusWrongNetwork || !result.Held {
+			tb.Fatalf("after the notification: %+v %v", result, err)
+		}
+		if result, err := apple.VerifyTransaction(store.ctx, claims, payer); err != nil || result.Status != VerifyPurchaseStatusAlreadyCredited || result.Held {
+			tb.Fatalf("the network's own report: %+v %v", result, err)
+		}
+		if store.credited(other) != 0 {
+			tb.Fatal("another network's report credited its own")
 		}
 	})
 }
@@ -476,6 +510,69 @@ func TestAppleGoneNetworkCreditsNone(t *testing.T) {
 		}
 		if store.count(`SELECT count(*) FROM payment_reconciliation_event WHERE evidence = $1 AND action = 'credit_unfulfillable'`, "7000000000000001") != 1 {
 			tb.Fatal("the payment was not recorded for support")
+		}
+	})
+}
+
+// Money that no network can ever be credited for doesn't leave a purchase open in the store for good: another network's
+// report of one whose own network is gone, and a token that is no network's id, are recorded for support once and
+// answered invalid, on which the app finishes it. A payment that names no network waits for a report, which binds and
+// credits it, and support hears of it after a day without one.
+func TestApplePaymentNoNetworkCanGetIsRecordedForSupport(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		apple, _ := newTestComputeAppleStore(store)
+		reporter := store.network()
+		recorded := func(transactionId string, reason string) int64 {
+			return store.count(`SELECT count(*) FROM payment_reconciliation_event WHERE evidence = $1 AND action = 'credit_unfulfillable' AND details::jsonb->>'reason' = $2`, transactionId, reason)
+		}
+		gone := server.NewId()
+		goneClaims := (&testAppleTransaction{transactionId: "7100000000000001", productId: testComputeMini, networkId: &gone, purchase: server.NowUtc()}).claims()
+		badClaims := (&testAppleTransaction{transactionId: "7100000000000002", productId: testComputeMini, purchase: server.NowUtc()}).claims()
+		badClaims["appAccountToken"] = "no network"
+		for _, unowned := range []struct {
+			claims map[string]any
+			reason string
+		}{{claims: goneClaims, reason: "destination_deleted"}, {claims: badClaims, reason: "destination_unresolved"}} {
+			transactionId := unowned.claims["transactionId"].(string)
+			for range 2 {
+				result, err := apple.VerifyTransaction(store.ctx, unowned.claims, reporter)
+				if err != nil || result.Status != VerifyPurchaseStatusInvalid || result.Held {
+					tb.Fatalf("%s: %+v %v", unowned.reason, result, err)
+				}
+			}
+			if count := recorded(transactionId, unowned.reason); count != 1 {
+				tb.Fatalf("%s: recorded %d times", unowned.reason, count)
+			}
+		}
+		// no money of its own: a sandbox purchase is refused and nobody hears of it
+		sandbox := (&testAppleTransaction{transactionId: "7100000000000003", productId: testComputeMini, purchase: server.NowUtc()}).claims()
+		sandbox["appAccountToken"], sandbox["environment"] = "no network", appleEnvironmentSandbox
+		if result, err := apple.VerifyTransaction(store.ctx, sandbox, reporter); err != nil || result.Status != VerifyPurchaseStatusInvalid {
+			tb.Fatalf("a sandbox purchase: %+v %v", result, err)
+		}
+		if recorded("7100000000000003", "destination_unresolved") != 0 {
+			tb.Fatal("a sandbox purchase was recorded for support")
+		}
+
+		for _, unbound := range []struct {
+			transactionId string
+			age           time.Duration
+			recorded      int64
+		}{{transactionId: "7100000000000004", age: time.Hour}, {transactionId: "7100000000000005", age: appleStoreUnreportedAge + time.Hour, recorded: 1}} {
+			claims := (&testAppleTransaction{transactionId: unbound.transactionId, productId: testComputeMini, purchase: server.NowUtc().Add(-unbound.age)}).claims()
+			for range 2 {
+				if _, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims)); err == nil {
+					tb.Fatal("a notification that names no network was taken, and Apple sends it no more")
+				}
+			}
+			if count := recorded(unbound.transactionId, "destination_unresolved"); count != unbound.recorded {
+				tb.Fatalf("%s after its purchase: recorded %d times, want %d", unbound.age, count, unbound.recorded)
+			}
+			result, err := apple.VerifyTransaction(store.ctx, claims, reporter)
+			if err != nil || result.Status != VerifyPurchaseStatusCredited {
+				tb.Fatalf("the report that binds it: %+v %v", result, err)
+			}
 		}
 	})
 }

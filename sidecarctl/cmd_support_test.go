@@ -112,6 +112,7 @@ func TestSidecarctlSupportRoutes(t *testing.T) {
 	}{
 		{action: "list", args: []string{"--after=7", "--status=closed"}, target: "entries?after=7&product=urnetwork&status=closed"},
 		{action: "show", args: []string{"123", "--after=1"}, target: "entries/123?after=1"},
+		{action: "draft", args: []string{"123"}, target: "entries/123/draft"},
 		{action: "reply", args: []string{"123", "--expected-seq=1"}, target: "entries/123/notes"},
 		{action: "status", args: []string{"123", "closed", "--expected-seq=2", "--reason=answered"}, target: "entries/123/status"},
 		{action: "pause", args: []string{network, "--agent=agent"}, target: "pause"},

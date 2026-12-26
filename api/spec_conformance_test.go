@@ -39,6 +39,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -252,12 +253,19 @@ func registry() []specEndpoint {
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},
 		// AN-12's reads
 		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},
+		{"GET", "/account/removal-teams", nil, rt(controller.GetAccountRemovalTeamsResult{})},
 		{"GET", "/network/team-settings", nil, rt(model.GetNetworkTeamSettingsResult{})},
 		{"GET", "/network/team-charges", nil, rt(model.GetNetworkTeamChargesResult{})},
 		{"POST", "/network/team-charges", rt(model.SetNetworkTeamChargesArgs{}), rt(model.SetNetworkTeamChargesResult{})},
 		{"POST", "/network/member-remove", rt(controller.RemoveNetworkMemberArgs{}), rt(controller.RemoveNetworkMemberResult{})},
+		{"POST", "/network/member-suspend", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
+		{"POST", "/network/member-restore", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
+		{"POST", "/network/member-leave", rt(controller.LeaveNetworkTeamArgs{}), rt(controller.LeaveNetworkTeamResult{})},
 		{"POST", "/network/member-invite-join", rt(model.NetworkMemberInviteJoinArgs{}), rt(model.NetworkMemberInviteJoinResult{})},
 		{"GET", "/network/member-invite-joins", nil, rt(model.GetNetworkMemberInviteJoinsResult{})},
+		{"GET", "/network/member-invites", nil, rt(model.GetNetworkMemberInvitesResult{})},
+		{"POST", "/network/member-invite-revoke", rt(model.RevokeNetworkMemberInviteArgs{}), rt(model.RevokeNetworkMemberInviteResult{})},
+		{"POST", "/sidecar/waiting-refuse", rt(controller.SidecarWaitingRefuseArgs{}), rt(controller.SidecarWaitingRefuseResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"GET", "/sidecar/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"POST", "/network/scim-token", rt(model.NetworkScimTokenArgs{}), rt(model.NetworkScimTokenResult{})},
@@ -275,7 +283,14 @@ func registry() []specEndpoint {
 		{"POST", "/network/team-seats", rt(controller.TeamSeatsArgs{}), rt(controller.TeamSeatsResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},
-		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(model.NetworkBridgeShareResult{})},
+		// oneOf response (NetworkBridgeShareResult|AclLookInviteResult): the share holds every field of a look's but
+		// its end
+		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(struct {
+			model.NetworkBridgeShareResult
+			ExpireTime time.Time `json:"expire_time"`
+		}{})},
+		{"GET", "/network/bridge/shares", nil, rt(model.NetworkBridgeSharesResult{})},
+		{"DELETE", "/network/bridge/share/{shareId}", nil, rt(model.EndNetworkBridgeShareResult{})},
 		{"POST", "/account/payout-wallet", rt(model.SetPayoutWalletArgs{}), rt(model.SetPayoutWalletResult{})},
 		{"GET", "/account/payout-wallet", nil, rt(controller.GetPayoutWalletResult{})},
 		{"GET", "/account/points", nil, rt(controller.AccountPointsResult{})},

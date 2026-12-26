@@ -45,6 +45,8 @@ package model
 //	end      an invite is accepted only while the member who made it may invite
 //	         a person as its role, and ends with their membership, with that
 //	         right, and with the person it is for (network_invite_end.go)
+//	open     whoever may invite reads the open invites and takes one back
+//	         (network_invite_open_model.go)
 //
 // A refusal never repeats the bearer or the invite's email. A device's join is
 // MACed with the fragment's one-time secret, which only devices hold; api never
@@ -87,6 +89,8 @@ type NetworkInviteSettings struct {
 	AcceptKeyLimit int
 	// How long such a key lives, ur-cli's longest (oauth's MaxAuthKeyDuration).
 	AcceptKeyLifetime time.Duration
+	// The most open invites one read answers.
+	ReadLimit int
 }
 
 func DefaultNetworkInviteSettings() *NetworkInviteSettings {
@@ -94,6 +98,7 @@ func DefaultNetworkInviteSettings() *NetworkInviteSettings {
 		MaxExpireDays:     30,
 		AcceptKeyLimit:    5,
 		AcceptKeyLifetime: 5 * time.Minute,
+		ReadLimit:         100,
 	}
 }
 

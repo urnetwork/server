@@ -359,6 +359,9 @@ func StripePaymentSheet(
 		return stripePaymentSheetError(PurchaseErrorCodeInvalidRequest, "Unknown plan."), nil
 	}
 	networkId := clientSession.ByJwt.NetworkId
+	if refusal := proRefusalForTeam(clientSession.Ctx, networkId); refusal != nil {
+		return stripePaymentSheetError(refusal.Code, refusal.Message), nil
+	}
 	// the yearly plan's trial, the number the prices answer promised
 	trialDays := stripePurchaseTrialDays(clientSession.Ctx, networkId, plan)
 	// each sheet is a new card check: a network or address that a burst of

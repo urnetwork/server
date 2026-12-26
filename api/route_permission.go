@@ -121,17 +121,23 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-create":                  model.RolePermissionSelf,
 	// a person's own joining and switching (§7.5)
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
+	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
-	"GET /account/networks": model.RolePermissionSelf,
+	"GET /account/networks":      model.RolePermissionSelf,
+	"GET /account/removal-teams": model.RolePermissionAccount,
 
 	// members and invitations: whom a caller may remove, and as which role they
 	// may invite, the handler and the model ask further of one who holds people
 	// alone (network_member_remove_controller.go, network_invite_model.go)
-	"GET /network/members":        model.RolePermissionPeople,
-	"POST /network/member-invite": model.RolePermissionPeople,
-	"POST /network/member-remove": model.RolePermissionPeople,
-	"GET /network/scim-changes":   model.RolePermissionMembers,
+	"GET /network/members":               model.RolePermissionPeople,
+	"POST /network/member-invite":        model.RolePermissionPeople,
+	"POST /network/member-remove":        model.RolePermissionPeople,
+	"POST /network/member-suspend":       model.RolePermissionPeople,
+	"POST /network/member-restore":       model.RolePermissionPeople,
+	"GET /network/scim-changes":          model.RolePermissionMembers,
+	"GET /network/member-invites":        model.RolePermissionPeople,
+	"POST /network/member-invite-revoke": model.RolePermissionPeople,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
 	// whether the team pays at other networks' sites: every member reads it, and
@@ -308,10 +314,23 @@ func init() {
 	}
 }
 
+// Routes that every credential of a personal network reaches, a device's client
+// token and an API key of any scope included, and that ask a team member's
+// role all the same: no team member opens a page to pay on for the network
+// without the right to its billing.
+var memberPermissionByRoute = map[string]model.RolePermission{
+	"POST /stripe/create-checkout-session": model.RolePermissionBilling,
+	"POST /solana/payment-intent":          model.RolePermissionBilling,
+	"POST /subscription/create-payment-id": model.RolePermissionBilling,
+}
+
 // The permission routeKey asks: its table entry, and the Owner's for a route
-// the table does not map.
+// the tables do not map.
 func routePermissionFor(routeKey string) model.RolePermission {
 	if permission, ok := routePermissionByRoute[routeKey]; ok {
+		return permission
+	}
+	if permission, ok := memberPermissionByRoute[routeKey]; ok {
 		return permission
 	}
 	return model.RolePermissionOwner
@@ -406,6 +425,14 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 	return nil, false
 }
 
+// Whether a route of memberPermissionByRoute refuses the request: a team
+// member's credential alone is asked, as refuseRolePermission asks it. A
+// personal network's passes, whatever its scopes.
+func refuseMemberPermission(r *http.Request, routeKey string) bool {
+	credential, ok := roleCredentialOf(r)
+	return ok && credential.memberId != nil && refuseRolePermission(r, routeKey)
+}
+
 // Whether the role gate refuses the request on routeKey: a member credential
 // whose role and rights, cut by its scopes, lack the route's permission, or a scoped
 // credential of a personal network whose scopes lack it. A member whose role
@@ -443,6 +470,21 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				}
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
 				if oauth.IsUrcliOwnKeyDeviceRequest(r) {
+					return false
+				}
+			}
+		}
+		// And `ur`'s one command that ends the person's own membership of this
+		// team, which every role may (oauth/urcli_own_leave.go).
+		if refused && ok && credential.signedInPerson &&
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) {
+					return false
+				}
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) {
 					return false
 				}
 			}

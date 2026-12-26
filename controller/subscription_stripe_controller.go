@@ -633,10 +633,14 @@ func StripeWebhook(
 
 	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
 
-		// a Team's seats or its cancellation changed (team_stripe_seats.go); nothing
-		// else reads the event
+		// two read the event, each for its own subscriptions: the customer canceled
+		// or resumed a card plan in Stripe's billing portal (crypto_other_plan.go),
+		// and a Team's seats or its cancellation changed (team_stripe_seats.go). The
+		// card plan's comes first, so that a Team's error, which has Stripe deliver
+		// the event again, leaves nothing of it undone.
 		glog.Infof("type: customer.subscription.updated")
 
+		otherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
 		if err := stripeHandleTeamSubscriptionUpdated(stripeWebhook.Data.Object, clientSession); err != nil {
 			return nil, err
 		}
@@ -652,12 +656,6 @@ func StripeWebhook(
 		glog.Infof("type: customer.subscription.trial_will_end")
 
 		return stripeHandleSubscriptionTrialWillEnd(stripeWebhook.Data.Object, clientSession)
-
-	} else if stripeWebhook.Type == "customer.subscription.updated" && stripeWebhook.Data != nil {
-
-		// the customer canceled or resumed a card plan in Stripe's billing portal
-		otherPlanStripeUpdated(stripeWebhook.Data.Object, clientSession)
-		return &StripeWebhookResult{}, nil
 
 	}
 	// else IGNORE the event and answer 200. This is load-bearing: the endpoint
@@ -2566,6 +2564,11 @@ func StripeCreatePaymentIntent(
 	// purchase start's budgets with the Checkout sessions and the payment
 	// sheet, before anything of Stripe's (subscription_stripe_purchase_limit.go)
 	networkId := session.ByJwt.NetworkId
+	if refusal := proRefusalForTeam(session.Ctx, networkId); refusal != nil {
+		return &StripeCreatePaymentIntentResult{
+			Error: &StripeCreatePaymentIntentArgsErr{Code: refusal.Code, Message: refusal.Message},
+		}, nil
+	}
 	purchaseStart := newStripePurchaseStart(session, stripePurchaseEntryPaymentIntent, &networkId, false)
 	refused := func(refusal *stripePurchaseRefusal) *StripeCreatePaymentIntentResult {
 		return &StripeCreatePaymentIntentResult{
@@ -3243,6 +3246,14 @@ func StripeCreateCheckoutSession(
 	if args.ItemId != StripeItemProMonthly && args.ItemId != StripeItemProYearly && !isDataPackItem(args.ItemId) {
 		// refused before it spends a purchase start
 		return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
+	}
+
+	// no Pro beside a team's own plan: refused before it spends a purchase
+	// start. A data pack is sold to a team as to anybody
+	if !isDataPackItem(args.ItemId) {
+		if refusal := proRefusalForTeam(clientSession.Ctx, networkId); refusal != nil {
+			return stripeCheckoutError(refusal.Code, refusal.Message), nil
+		}
 	}
 
 	// card testers run stolen cards through checkouts: a network or address

@@ -340,8 +340,10 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 			// Invalid input reaches validation only after the caller passes authorization.
 			for _, request := range []struct{ method, path, body string }{
 				{method: http.MethodGet, path: "/compute/balance?unexpected=1"},
+				{method: http.MethodGet, path: "/compute/balance?with=charges"},
 				{method: http.MethodGet, path: "/compute/charges?limit=0"},
 				{method: http.MethodGet, path: "/compute/statement"},
+				{method: http.MethodGet, path: "/compute/statement?month=2026-12&part=rows"},
 				{method: http.MethodPost, path: "/compute/terms", body: "{}"},
 			} {
 				w := serve(request.method, request.path, credential.authorization, request.body)

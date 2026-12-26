@@ -16,9 +16,10 @@ import (
 )
 
 // §8.11's invites (ACL-M6-03), which need MG6: the code hashed and never stored
-// in the clear, uses counted, a window past 7 days refused, the row gone at its
-// last use and at its window's close, a claim and its completion, the tier and
-// sidecar checks, and the row going with its network. Run through
+// in the clear, uses counted, a window past 7 days refused, the row serving no
+// new network past its last use and gone at its window's close, a look that takes
+// nothing (decision 1438), a claim and its completion, the tier and sidecar
+// checks, and the row going with its network. Run through
 // .stack/server-test.sh. The target and alias tables are bridge_share's
 // stand-in seals: api never opens one.
 
@@ -128,8 +129,11 @@ func TestNetworkAclInviteKeepsOnlyTheCodesHash(t *testing.T) {
 }
 
 // Each claim takes one use: the first binds the invite's own share, a later
-// one a new share of the same targets, a repeat takes none, and the row goes at
-// its last use, so a claim after it finds nothing.
+// one a new share of the same targets, and a repeat takes none. Past the last use
+// the code serves no other network, while the networks that claimed it still find
+// their own share by it: the row stands at no uses until its window closes
+// (decision 1438, so an accept that was cut off is finished; before it the row
+// went at the last use).
 func TestNetworkAclInviteCountsItsUses(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -160,11 +164,18 @@ func TestNetworkAclInviteCountsItsUses(t *testing.T) {
 			!bytes.Equal(second.TargetTable, targetTable) || second.TargetTableVersion != 1 {
 			t.Fatalf("the second claim: %+v, %v", second, err)
 		}
-		if GetNetworkAclInvite(ctx, codeHash) != nil {
-			t.Fatal("the invite's row outlived its last use")
+		for range 2 {
+			if invite := GetNetworkAclInvite(ctx, codeHash); invite == nil || invite.UseCount != 0 {
+				t.Fatalf("after the last use: %+v", invite)
+			}
+			if _, err := aclShareTestClaim(y3, codeHash); bridgeShareTestStatus(err) != "404" {
+				t.Errorf("a claim past the last use: %v", err)
+			}
 		}
-		if _, err := aclShareTestClaim(y3, codeHash); bridgeShareTestStatus(err) != "404" {
-			t.Errorf("a claim past the last use: %v", err)
+		for y, claimed := range map[*bridgeShareTestSide]server.Id{y1: first.ShareId, y2: second.ShareId} {
+			if again, err := aclShareTestClaim(y, codeHash); err != nil || again.ShareId != claimed {
+				t.Errorf("a repeat past the last use: %+v, %v", again, err)
+			}
 		}
 		// each share is its own network's: y1's is not y2's to read
 		if _, err := GetNetworkBridgeShareForSidecar(second.ShareId, y1.clientSession); bridgeShareTestStatus(err) != "404" {
@@ -202,7 +213,7 @@ func TestNetworkAclInviteWindowIsSevenDaysAtMost(t *testing.T) {
 
 		// the window's close, at the claim and at the sweep
 		later := now.Add(7*24*time.Hour + time.Hour)
-		if _, err := ClaimNetworkAclInvite(ctx, y.networkId, codeHash, later); !errors.Is(err, ErrNetworkAclShareNotFound) {
+		if _, err := ClaimNetworkAclInvite(ctx, y.networkId, codeHash, nil, later); !errors.Is(err, ErrNetworkAclShareNotFound) {
 			t.Errorf("a claim after the window: %v", err)
 		}
 		if GetNetworkAclInvite(ctx, codeHash) != nil {
@@ -333,6 +344,268 @@ func TestNetworkAclInviteRefusals(t *testing.T) {
 		}
 		if invite := GetNetworkAclInvite(ctx, codeHash); invite == nil || invite.UseCount != 1 {
 			t.Errorf("a refused claim took a use: %+v", invite)
+		}
+	})
+}
+
+// y's look through the route.
+func aclShareTestLook(y *bridgeShareTestSide, codeHash []byte) (*AclLookInviteResult, error) {
+	return AclLookInvite(&AclAcceptInviteArgs{CodeHash: codeHash, Look: true}, y.clientSession)
+}
+
+// Every column of every invite and share, as text, for a call that may write
+// nothing.
+func aclShareTestRows(t testing.TB, ctx context.Context) string {
+	t.Helper()
+	rows := ""
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT
+				COALESCE((SELECT string_agg(network_acl_share::text, E'\n' ORDER BY code_hash) FROM network_acl_share), '') ||
+				E'\n\n' ||
+				COALESCE((SELECT string_agg(network_bridge_share::text, E'\n' ORDER BY share_id) FROM network_bridge_share), '')
+		`).Scan(&rows))
+	})
+	return rows
+}
+
+// Closes the code's window a minute ago.
+func aclShareTestExpire(t testing.TB, ctx context.Context, codeHash []byte) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_acl_share SET expire_time = $2 WHERE code_hash = $1`, codeHash, server.NowUtc().Add(-time.Minute)))
+	})
+}
+
+// A look shows what a claim would bind and who offers it, and however often and
+// by however many it is made it takes no use, binds nobody and changes no row.
+func TestNetworkAclLookTakesNoUseAndBindsNobody(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x := newBridgeShareTestSide(t, ctx)
+		y, z := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		Testing_CreateNetwork(ctx, x.networkId, "sharing-network", server.NewId())
+		_, codeHash, invited, targetTable := aclShareTestInvite(t, x, 1, 0)
+
+		before := aclShareTestRows(t, ctx)
+		for _, side := range []*bridgeShareTestSide{y, z, y} {
+			look, err := aclShareTestLook(side, codeHash)
+			if err != nil || look.NetworkId != x.networkId || look.NetworkName != "sharing-network" ||
+				!bytes.Equal(look.TargetTable, targetTable) || look.TargetTableVersion != 1 || !look.ExpireTime.Equal(invited.ExpireTime) {
+				t.Fatalf("a look: %+v, %v", look, err)
+			}
+		}
+		if after := aclShareTestRows(t, ctx); after != before {
+			t.Fatalf("a look changed a row:\n%s\nwas\n%s", after, before)
+		}
+		if claimed, err := aclShareTestClaim(y, codeHash); err != nil || claimed.ShareId != invited.ShareId {
+			t.Errorf("the claim after the looks: %+v, %v", claimed, err)
+		}
+	})
+}
+
+// A code that is unknown, spent, expired or withdrawn, and one whose network's
+// standing refuses outbound shares or does not read, all answer a look with the
+// same bytes, and none of those looks changes a row.
+func TestNetworkAclLookAnswersEveryDeadCodeAlike(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		x, held, unread := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		y, z := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		allow := Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return true, nil
+		})
+		defer allow()
+		_, unknown := aclShareTestCode(t)
+		_, spent, _, _ := aclShareTestInvite(t, x, 1, 0)
+		if _, err := aclShareTestClaim(z, spent); err != nil {
+			t.Fatal(err)
+		}
+		_, expired, _, _ := aclShareTestInvite(t, x, 1, 0)
+		aclShareTestExpire(t, ctx, expired)
+		_, withdrawn, invited, _ := aclShareTestInvite(t, x, 1, 0)
+		if !RemoveNetworkBridgeShare(ctx, invited.ShareId) {
+			t.Fatal("no share to withdraw")
+		}
+		_, heldHash, _, _ := aclShareTestInvite(t, held, 1, 0)
+		_, unreadHash, _, _ := aclShareTestInvite(t, unread, 1, 0)
+		Testing_SetNetworkBridgeShareOutboundCheck(func(ctx context.Context, networkId server.Id) (bool, error) {
+			if networkId == unread.networkId {
+				return true, errors.New("standing unreadable")
+			}
+			return networkId != held.networkId, nil
+		})
+
+		before := aclShareTestRows(t, ctx)
+		_, want := aclShareTestLook(y, unknown)
+		if bridgeShareTestStatus(want) != "404" {
+			t.Fatalf("an unknown code: %v", want)
+		}
+		for name, codeHash := range map[string][]byte{
+			"spent": spent, "expired": expired, "withdrawn": withdrawn, "of a held network": heldHash, "of a network that does not read": unreadHash,
+		} {
+			look, err := aclShareTestLook(y, codeHash)
+			if look != nil || err == nil || err.Error() != want.Error() {
+				t.Errorf("a code %s answers %+v, %v; an unknown one %v", name, look, err, want)
+			}
+		}
+		if after := aclShareTestRows(t, ctx); after != before {
+			t.Errorf("a refused look changed a row:\n%s\nwas\n%s", after, before)
+		}
+	})
+}
+
+// A look is a sidecar's, of a network whose plan includes shares, and of another
+// network's code; a body that also claims or completes is refused, and a look that
+// reaches the claim's handler is never taken for a claim.
+func TestNetworkAclLookRefusals(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x, y := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		_, codeHash, invited, _ := aclShareTestInvite(t, x, 1, 0)
+		_, unknown := aclShareTestCode(t)
+		before := aclShareTestRows(t, ctx)
+
+		if _, err := aclShareTestLook(x, codeHash); bridgeShareTestStatus(err) != "400" {
+			t.Errorf("x's look at its own code: %v", err)
+		}
+		appClientId := server.NewId()
+		app := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: y.networkId, ClientId: &appClientId})
+		if _, err := aclShareTestLook(&bridgeShareTestSide{networkId: y.networkId, clientSession: app}, codeHash); bridgeShareTestStatus(err) != "403" {
+			t.Errorf("a look by no sidecar: %v", err)
+		}
+		tableSha256 := sha256.Sum256([]byte("a table"))
+		for name, bad := range map[string]*AclAcceptInviteArgs{
+			"no code":         {Look: true},
+			"a short code":    {Look: true, CodeHash: codeHash[:31]},
+			"a table's hash":  {Look: true, CodeHash: codeHash, TargetTableSha256: tableSha256[:]},
+			"a share":         {Look: true, CodeHash: codeHash, ShareId: &invited.ShareId},
+			"an alias table":  {Look: true, CodeHash: codeHash, AliasTable: []byte{1}},
+			"a version":       {Look: true, CodeHash: codeHash, AliasTableVersion: 1},
+			"a status":        {Look: true, CodeHash: codeHash, AcceptStatus: NetworkBridgeShareAcceptStatusActive},
+			"no look at all":  {CodeHash: codeHash},
+			"no body to read": nil,
+		} {
+			if _, err := AclLookInvite(bad, y.clientSession); bridgeShareTestStatus(err) != "400" {
+				t.Errorf("a look with %s: %v", name, err)
+			}
+		}
+		if _, err := AclAcceptInvite(&AclAcceptInviteArgs{CodeHash: codeHash, Look: true}, y.clientSession); bridgeShareTestStatus(err) != "400" {
+			t.Errorf("a look at the claim's handler: %v", err)
+		}
+
+		// the caller's plan is read before the code, so it learns of no code
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{networkAclShareLimitKey: 0})()
+		_, liveErr := aclShareTestLook(y, codeHash)
+		_, unknownErr := aclShareTestLook(y, unknown)
+		if bridgeShareTestStatus(liveErr) != "403" || unknownErr == nil || liveErr.Error() != unknownErr.Error() {
+			t.Errorf("a plan without shares: a live code %v, an unknown one %v", liveErr, unknownErr)
+		}
+		if after := aclShareTestRows(t, ctx); after != before {
+			t.Errorf("a refused look changed a row:\n%s\nwas\n%s", after, before)
+		}
+	})
+}
+
+// An accept that was cut off is finished: the network that claimed a code's last
+// use still looks at it and claims the same share again, completed or not, while
+// any other network finds nothing. Once the share is ended, or the window closed,
+// the claimer finds nothing either.
+func TestNetworkAclLookServesACutOffAccept(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		for _, end := range []string{"the share's end", "the window's close"} {
+			x := newBridgeShareTestSide(t, ctx)
+			y, z := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+			_, codeHash, _, targetTable := aclShareTestInvite(t, x, 1, 0)
+			_, unknown := aclShareTestCode(t)
+			first, err := aclShareTestLook(y, codeHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed, err := aclShareTestClaim(y, codeHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			serves := func(when string) {
+				t.Helper()
+				look, err := aclShareTestLook(y, codeHash)
+				if err != nil || look.NetworkId != first.NetworkId || !bytes.Equal(look.TargetTable, targetTable) || !look.ExpireTime.Equal(first.ExpireTime) {
+					t.Errorf("y's look %s: %+v, %v", when, look, err)
+				}
+				if again, err := aclShareTestClaim(y, codeHash); err != nil || again.ShareId != claimed.ShareId {
+					t.Errorf("y's claim %s: %+v, %v", when, again, err)
+				}
+				if _, err := aclShareTestLook(z, codeHash); bridgeShareTestStatus(err) != "404" {
+					t.Errorf("z's look %s: %v", when, err)
+				}
+			}
+			serves("after its claim")
+			if _, err := AclAcceptInvite(&AclAcceptInviteArgs{
+				ShareId: &claimed.ShareId, AliasTable: bridgeShareTestSeal(t, []byte("aliases")), AliasTableVersion: 1, AcceptStatus: NetworkBridgeShareAcceptStatusActive,
+			}, y.clientSession); err != nil {
+				t.Fatal(err)
+			}
+			serves("after its completion")
+
+			if end == "the window's close" {
+				aclShareTestExpire(t, ctx, codeHash)
+			} else if !RemoveNetworkBridgeShare(ctx, claimed.ShareId) {
+				t.Fatal("no share to end")
+			}
+			_, want := aclShareTestLook(y, unknown)
+			if _, err := aclShareTestLook(y, codeHash); err == nil || err.Error() != want.Error() {
+				t.Errorf("y's look after %s: %v, want %v", end, err, want)
+			}
+			if _, err := aclShareTestClaim(y, codeHash); bridgeShareTestStatus(err) != "404" {
+				t.Errorf("y's claim after %s: %v", end, err)
+			}
+		}
+	})
+}
+
+// A claim that names the hash of another table than the invite's is refused and
+// takes no use, so what a person looked at is what they accept; the right hash
+// claims, and no hash asks nothing.
+func TestNetworkAclClaimOfAnotherTableTakesNoUse(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x, y := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		_, codeHash, invited, targetTable := aclShareTestInvite(t, x, 2, 0)
+		other := sha256.Sum256(bridgeShareTestSeal(t, []byte("other targets")))
+		right := sha256.Sum256(targetTable)
+
+		before := aclShareTestRows(t, ctx)
+		if _, err := AclAcceptInvite(&AclAcceptInviteArgs{CodeHash: codeHash, TargetTableSha256: other[:]}, y.clientSession); bridgeShareTestStatus(err) != "409" {
+			t.Errorf("a claim of another table: %v", err)
+		}
+		if _, err := AclAcceptInvite(&AclAcceptInviteArgs{CodeHash: codeHash, TargetTableSha256: right[:31]}, y.clientSession); bridgeShareTestStatus(err) != "400" {
+			t.Errorf("a claim with a short hash: %v", err)
+		}
+		if after := aclShareTestRows(t, ctx); after != before {
+			t.Fatalf("a refused claim changed a row:\n%s\nwas\n%s", after, before)
+		}
+		claimed, err := AclAcceptInvite(&AclAcceptInviteArgs{CodeHash: codeHash, TargetTableSha256: right[:]}, y.clientSession)
+		if err != nil || claimed.ShareId != invited.ShareId {
+			t.Fatalf("a claim of the table looked at: %+v, %v", claimed, err)
+		}
+		// a repeat is held to it too, and a completion names no table's hash
+		if _, err := AclAcceptInvite(&AclAcceptInviteArgs{CodeHash: codeHash, TargetTableSha256: other[:]}, y.clientSession); bridgeShareTestStatus(err) != "409" {
+			t.Errorf("a repeat of another table: %v", err)
+		}
+		if _, err := AclAcceptInvite(&AclAcceptInviteArgs{
+			ShareId: &claimed.ShareId, AliasTable: bridgeShareTestSeal(t, []byte("aliases")), AliasTableVersion: 1,
+			AcceptStatus: NetworkBridgeShareAcceptStatusActive, TargetTableSha256: right[:],
+		}, y.clientSession); bridgeShareTestStatus(err) != "400" {
+			t.Errorf("a completion with a table's hash: %v", err)
+		}
+		if invite := GetNetworkAclInvite(ctx, codeHash); invite == nil || invite.UseCount != 1 {
+			t.Errorf("the uses left: %+v", invite)
 		}
 	})
 }

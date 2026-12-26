@@ -15,6 +15,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,12 @@ type userTerminalSettings struct {
 	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
 	// added.
 	internet bool
+	// the DNS root's key, for programs that hold its DS themselves
+	rootKey *ecdsa.PrivateKey
+	// Changes the world before it starts; nil changes nothing.
+	world func(*WorldSettings)
+	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
+	sidecarYamlLines []string
 }
 
 // One person's computer with nothing but `ur`.
@@ -155,11 +162,16 @@ func requireUserTerminal(t *testing.T) (binary string, password string) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
+	requireOnlyLoopback(t)
+	return binary, password
+}
+
+func requireOnlyLoopback(t testing.TB) {
+	t.Helper()
 	interfaces, err := net.Interfaces()
 	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
 		t.Fatal("this test requires a network namespace with only loopback up")
 	}
-	return binary, password
 }
 
 // A server at the real ur's own addresses, with no network yet, and the listener of its one TLS ingress.
@@ -174,6 +186,8 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	if err := table.ApplyServiceUrls(client); err != nil {
 		t.Fatal(err)
 	}
+	// ur takes the broker's address from the table by itself too
+	client.Infer.ComputeServiceUrl = table.ComputeUrl()
 	api, err := url.Parse(client.ApiUrl)
 	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Hostname(), ".example") {
 		t.Fatalf("build the test and ur with the same .example host table, not %q", client.ApiUrl)
@@ -189,6 +203,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
+	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.Hosts.TlsEdgeRoot = client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
@@ -198,6 +213,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
+	settings.Dnssec.RootKey = terminalSettings.rootKey
 	if terminalSettings.internet {
 		check := os.Getenv(userTerminalProofCheckEnv)
 		if !filepath.IsAbs(check) {
@@ -211,6 +227,9 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 			}
 			return verifier
 		}
+	}
+	if terminalSettings.world != nil {
+		terminalSettings.world(settings)
 	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
@@ -251,7 +270,24 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	if tier := model.NetworkTierOf(ctx, network.NetworkId); tier != want {
 		t.Fatalf("the account is on %s, not %s", tier, want)
 	}
-	// The account's real password sign-in, as the person's browser makes it.
+	session := signInUserTerminalAccount(t, ctx, world, network)
+
+	ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil, environment...)
+	t.Cleanup(ur.close)
+	if err := ur.waitReady(ctx); err != nil {
+		t.Fatalf("ur daemon did not start: %v", err)
+	}
+	connectS5NativeUr(t, ctx, ur, world, network, "Bearer "+session)
+	// base 1 is what the first device writes to found its network
+	if err := s5Wait(ctx, func() error { return ur.status(ctx, 1) }); err != nil {
+		t.Fatalf("ur did not found the network: %v", err)
+	}
+	return &userTerminal{world: world, network: network, ur: ur, password: password}
+}
+
+// The account's real password sign-in, as the person's browser makes it: its session.
+func signInUserTerminalAccount(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) string {
+	t.Helper()
 	_, login, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
 	if !ok {
 		t.Fatal("the account has no owner")
@@ -262,18 +298,7 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
 		t.Fatal("the account did not sign in")
 	}
-
-	ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil, environment...)
-	t.Cleanup(ur.close)
-	if err := ur.waitReady(ctx); err != nil {
-		t.Fatalf("ur daemon did not start: %v", err)
-	}
-	connectS5NativeUr(t, ctx, ur, world, network, "Bearer "+*signedIn.Network.ByJwt)
-	// base 1 is what the first device writes to found its network
-	if err := s5Wait(ctx, func() error { return ur.status(ctx, 1) }); err != nil {
-		t.Fatalf("ur did not found the network: %v", err)
-	}
-	return &userTerminal{world: world, network: network, ur: ur, password: password}
+	return *signedIn.Network.ByJwt
 }
 
 // How long one step of a test may take. Its longest wait, a delivery's, ends within it.

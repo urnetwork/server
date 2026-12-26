@@ -373,6 +373,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/team-create":                     routeAccessNetwork, // makes a team network, its caller the first Owner (§7.5)
 	"GET /network/members":                          routeAccessNetwork, // a team's members (§7.5), Owners and Admins by the role gate
 	"POST /network/member-remove":                   routeAccessNetwork, // denies a team's member at once (§7.10), Owners and Admins by the role gate
+	"POST /network/member-suspend":                  routeAccessNetwork, // ends a member's access at once and keeps the membership (§7.10), by the removal's callers
+	"POST /network/member-restore":                  routeAccessNetwork, // gives a suspended member's access back, by the same
+	"POST /network/member-leave":                    routeAccessNetwork, // ends the caller's own membership of a team (§7.5's Leaving), and never another's
 	"GET /network/scim-changes":                     routeAccessNetwork, // a team's queued SCIM changes (§7.6), Owners and Admins by the role gate
 	"POST /network/scim-token":                      routeAccessNetwork, // issues a team's SCIM bearer, a credential, or removes it (§7.6), the Owner's by its role gate
 	"GET /network/oauth-clients":                    routeAccessNetwork, // a team's CI credentials (§7.8), Owners and Admins by the role gate
@@ -397,10 +400,13 @@ var routeAccessByRoute = map[string]routeAccess{
 	"PATCH /scim/v2/([^/]+)/Groups/([^/]+)":         routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":        routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
+	"GET /network/member-invites":                   routeAccessNetwork, // a team's open invites, for the roles the caller may invite as, by the model (§7.5)
+	"POST /network/member-invite-revoke":            routeAccessNetwork, // takes an open invite back, by whoever may make such a one, by the model (§7.5)
 	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
 	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
 	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5): the model asks for an Owner or Admin, and gives a device those of its own member's invites alone
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
+	"GET /account/removal-teams":                    routeAccessNetwork, // what the person's Teams still need of them before their account is deleted, the deletion's own sign-in only
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
 	"GET /network/team-charges":                     routeAccessNetwork, // whether the team pays at other networks' sites (owner decision 1145), every member
@@ -457,6 +463,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/push-token":                      routeAccessClient,   // the bearer's own client's wake token (§18.7)
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
 	"GET /sidecar/waiting":                          routeAccessClient,   // the bearer's own member's devices that wait to be let in, by the controller
+	"POST /sidecar/waiting-refuse":                  routeAccessClient,   // takes a device the network never let in off its list: the bearer's member's, one they invited, or an admin's any, by the controller (D-UI-69)
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
@@ -477,10 +484,12 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /abuse/action":                            routeAccessPublic,   // the abuse role's one route, off the public API: a staff bearer verified by hash, its own credential (§21.16, QD-126)
 	"POST /acl/ack":                                 routeAccessClient,   // the bearer's own client's applied projection version (§8.9)
 	"POST /acl/invite":                              routeAccessClient,   // a sidecar of the inviting network files a code's hash and its sealed targets (§8.11)
-	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network claims or completes (§8.11)
+	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network looks, claims or completes (§8.11)
 	"POST /approval/cancel":                         routeAccessClient,   // an approver's signed cancel of its own decision's uses (§16.6)
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
-	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar's own network's sealed table (§17.16)
+	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // the invited network's sealed table (§17.16)
+	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a device of an Owner or Admin of either network ends the share (§17.16)
+	"GET /network/bridge/shares":                    routeAccessClient,   // a sidecar's own network's shares (§17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
@@ -646,7 +655,7 @@ var lagGuestRoutes = map[string]bool{
 // it before its handler runs, whatever its class, a new or unclassified route
 // included, so an omission here fails closed. A route classified sidecar by
 // §5-§21 joins this list when it lands; §7.4 names those it knows
-// (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
+// (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
 // GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
 // that is not here. The route's own class still applies, so /smtp/appeal,
@@ -687,6 +696,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /sidecar/wake": true,
 	// the devices of the bearer's own member that wait to be let in (decision 1232)
 	"GET /sidecar/waiting": true,
+	// and refusing one that waits (D-UI-69)
+	"POST /sidecar/waiting-refuse": true,
 	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
 	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there
@@ -732,8 +743,10 @@ var strictExpRoutes = map[string]bool{
 	"POST /tls/custom-challenge":        true,
 	"GET /tls/custom-challenge/([^/]+)": true,
 	// §17.16's share tables (BRIDGE-M6-02)
-	"GET /network/bridge/share/([^/]+)": true,
-	"PUT /network/bridge/share/([^/]+)": true,
+	"GET /network/bridge/share/([^/]+)":    true,
+	"PUT /network/bridge/share/([^/]+)":    true,
+	"DELETE /network/bridge/share/([^/]+)": true,
+	"GET /network/bridge/shares":           true,
 	// §7.9's authorization log (TEAM-M2-13); an unadmitted client reads it and
 	// posts a recovery-signed statement only (the controller)
 	"POST /network/config/delta":      true,
@@ -988,6 +1001,12 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 			route = router.RequireRolePermission(route, func(r *http.Request) bool {
 				return refuseRolePermission(r, routeKey)
 			})
+		default:
+			if _, ok := memberPermissionByRoute[routeKey]; ok {
+				route = router.RequireRolePermission(route, func(r *http.Request) bool {
+					return refuseMemberPermission(r, routeKey)
+				})
+			}
 		}
 		switch access {
 		case routeAccessNetwork:

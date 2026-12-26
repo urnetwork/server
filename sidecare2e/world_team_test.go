@@ -66,6 +66,8 @@ type WorldTeamSettings struct {
 	OwnerDeviceCount int
 	// Optional device settings for the first Owner's devices.
 	OwnerDeviceSettings func(string, *sidecar.SidecarSettings)
+	// Optional device settings for the devices that members enroll later.
+	MemberDeviceSettings func(string, *sidecar.SidecarSettings)
 	// The tags the team's ACL document names, each owned by autogroup:admin, without their tag: prefix.
 	Tags []string
 	// An invite's expire_days (§7.5: 1 to 30).
@@ -601,7 +603,8 @@ func (self *WorldTeam) AddMemberDevices(ctx context.Context, member *WorldTeamMe
 // count devices of member, each enrolled under the member's team credential, Online and not yet admitted; name, where
 // set, starts their names (T3EnrollArgs.Name), so enrollments of several members may run at once.
 func (self *WorldTeam) EnrollMemberDevices(ctx context.Context, member *WorldTeamMember, count int, name string) ([]*sidecart3.T3Device, error) {
-	devices, err := self.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Root: member.Root, MemberId: member.MemberId, Count: count, Name: name})
+	devices, err := self.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Root: member.Root, MemberId: member.MemberId, Count: count, Name: name,
+		Settings: self.settings.MemberDeviceSettings})
 	if err != nil {
 		return nil, fmt.Errorf("%s's devices: %w", member.Name, err)
 	}

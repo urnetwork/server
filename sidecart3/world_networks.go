@@ -282,6 +282,7 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 			"evs_closure_uploads_per_min":           60,
 			"evs_erasure_pushes_per_min":            60,
 			"evs_drop_previews_per_day":             20,
+			"evs_drop_upload_bytes_per_day":         1024 * mib,
 			"evs_subscribers_per_repo":              1000,
 			"evs_repos_per_client":                  500,
 			"evs_read_receipts_per_repo_day":        256,
@@ -538,6 +539,7 @@ func installT3WorldApi(ctx context.Context, host *sidecar.ServiceHost, first sid
 	pops := []func(){}
 	pops = append(pops, model.SetApprovalGateStates(model.ApprovalGateStatesOf(cache)))
 	pops = append(pops, model.SetDnsScopeLabelSource(model.DnsScopeLabelSourceOf(cache)))
+	pops = append(pops, model.SetNetworkBridgeShareStates(cache))
 	pops = append(pops, model.SetSmtpApiGate(model.SmtpApiGateOf(cache)))
 	pops = append(pops, controller.SetSmtpReportKeySource(newT3WorldReportKeySource(cache, api, host.Clock)))
 	oauth.SetEdgeLoginSource(oauth.NewProjectionEdgeLoginSource(cache))

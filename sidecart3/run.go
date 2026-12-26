@@ -14,6 +14,8 @@ import (
 
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
+
+	"github.com/urnetwork/server"
 )
 
 // Runs builder's schedule once on a T3 Net of its own, and fails t with its trace if it fails. settings
@@ -85,6 +87,14 @@ func defaultCaseSettings(testCase *fault.Case) *Settings {
 	settings := DefaultSettings()
 	if testCase.StoreClock {
 		settings.StoreClock = DefaultStoreClockSettings()
+	}
+	switch testCase.Row.Id {
+	case "FS-38", "FS-56":
+		settings.BridgePlatform = true
+		if testCase.Name == "shares" {
+			// its networks' states are read by server's gate, on the wall clock
+			settings.Net.ClockStart = server.NowUtc()
+		}
 	}
 	return settings
 }

@@ -35,11 +35,13 @@ package controller
 // settle leaves its network unbound and unanswered. Before, the payment
 // settled first, and a create that panicked left it taken with no record.
 //
-// Agents are offered the Team month, data packs and compute credit, never the
-// Pro month (owner 2026-12-18: "agents don't buy UR pro. They buy teams with
-// x402"); a further seat needs a signed-in Team. A signed-in caller is served
-// as before. No OAuth client reaches these routes, so the listing-safe rule
-// (oauth/listing_safe.go) holds where it applies, on the hosted MCP.
+// Agents are offered the Team month, data packs and, while a network that is
+// not made yet could spend it (x402ComputeSalesOpenForNew), compute credit,
+// never the Pro month (owner 2026-12-18: "agents don't buy UR pro. They buy
+// teams with x402"); a further seat needs a signed-in Team. A signed-in caller
+// is served as before. No OAuth client reaches these routes, so the
+// listing-safe rule (oauth/listing_safe.go) holds where it applies, on the
+// hosted MCP.
 //
 // GET /.well-known/x402 lists the agents' sku routes, with no sign-in, in the
 // form x402scan reads (version 1, resources, instructions).
@@ -54,6 +56,7 @@ import (
 	"strings"
 
 	"github.com/urnetwork/glog"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -81,7 +84,8 @@ func x402IconUrl() string {
 }
 
 // Whether an agent with no account may buy the sku: the Team month, a data
-// pack or compute credit.
+// pack or compute credit, that one while sales are open for a network that is
+// not made yet (x402ComputeSalesOpenForNew).
 func x402AgentPreAuthSku(sku *X402Sku) bool {
 	if sku == nil || sku.Pro {
 		return false
@@ -93,10 +97,22 @@ func x402AgentPreAuthSku(sku *X402Sku) bool {
 	return false
 }
 
-// The agents' skus in catalog order, the Team month first.
-func x402AgentPreAuthSkus() []*X402Sku {
+// Whether an agent with no account may be quoted, and may pay for, compute
+// credit now: asked once for every such agent, as of a network nobody has
+// (sidecar/controller's ComputeSalesOpenForNew), so it opens by itself once a
+// new network can spend credit.
+func x402ComputeSalesOpenForNew(ctx context.Context) bool {
+	return sidecarcontroller.ComputeSalesOpenForNew(x402ComputeCreditDepsOf(nil).Env(), ctx)
+}
+
+// The skus offered to an agent with no account now, in catalog order, the Team
+// month first.
+func x402AgentPreAuthSkus(ctx context.Context) []*X402Sku {
 	skus := []*X402Sku{}
 	for _, kind := range []string{X402SkuKindTeam, X402SkuKindData, X402SkuKindComputeCredit} {
+		if kind == X402SkuKindComputeCredit && !sidecarcontroller.ComputeSalesShownForNew(x402ComputeCreditDepsOf(nil).Env(), ctx) {
+			continue
+		}
 		for _, sku := range X402Skus() {
 			if sku.Kind == kind && x402AgentPreAuthSku(sku) {
 				skus = append(skus, sku)
@@ -320,6 +336,10 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientS
 			return
 		}
 		http.Error(w, fmt.Sprintf("Unknown x402 sku: %s.", purchase.SkuId), http.StatusBadRequest)
+		return
+	}
+	if sku.Kind == X402SkuKindComputeCredit && !x402ComputeSalesOpenForNew(r.Context()) {
+		writeX402PurchaseError(w, x402ComputeSalesClosed())
 		return
 	}
 	if !x402AgentPreAuthSku(sku) {
@@ -625,7 +645,7 @@ func X402WellKnownHandler(w http.ResponseWriter, r *http.Request) {
 		Resources:    []string{},
 		Instructions: strings.Join(instructions, " "),
 	}
-	for _, sku := range x402AgentPreAuthSkus() {
+	for _, sku := range x402AgentPreAuthSkus(r.Context()) {
 		resourceUrl, err := x402ResourceUrl(x402AgentRoutePrefix + sku.SkuId)
 		if err != nil {
 			continue

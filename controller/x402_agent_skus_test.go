@@ -257,8 +257,11 @@ func TestX402PurchaseWithoutAnAccountIsQuoted402(t *testing.T) {
 	connect.AssertNotEqual(t, bazaar["schema"], nil)
 
 	// each agent sku's own route
+	// compute credit while no new network could spend it: refused, with no terms to pay
 	w = purchase(x402AgentRoutePrefix+"compute_credit_5", "")
-	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+	connect.AssertEqual(t, w.Code, http.StatusForbidden)
+	connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
+	connect.AssertEqual(t, strings.Contains(w.Body.String(), "not on sale right now"), true)
 	w = purchase(x402AgentRoutePrefix+X402SkuData1Tib, "")
 	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
 
@@ -290,7 +293,7 @@ func TestX402WellKnownListsTheAgentSkus(t *testing.T) {
 		connect.AssertEqual(t, strings.Contains(resource, X402SkuProMonth), false)
 	}
 	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/data_1tib"), true)
-	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/compute_credit_5"), true)
+	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/compute_credit_5"), false)
 }
 
 // fetch's 402 (owner 2026-12-18: "Team month, once it ships"): at the proxy

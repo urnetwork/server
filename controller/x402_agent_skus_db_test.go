@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/apikey"
@@ -160,6 +161,23 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		// compute credit: one lot's worth waiting for the ledger, once per
 		// settlement, whoever presents it again (AGENT-5 step 2)
 		creditTransaction := facilitator.nextTransaction("c4")
+		// closed until something the network may use can spend it: refused before the facilitator, and quoted to nobody
+		testComputeSpendableOnce.Do(func() {
+			sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
+		})
+		closedCallCount := facilitator.calls.Load()
+		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
+		connect.AssertEqual(t, w.Code, http.StatusForbidden)
+		connect.AssertEqual(t, strings.Contains(w.Body.String(), "not on sale right now"), true)
+		quote := httptest.NewRequest(http.MethodPost, "/x402/purchase", strings.NewReader(`{"sku_id":"compute_credit_10"}`))
+		quote.RemoteAddr = "192.0.2.61:4500"
+		quote.Header.Set("Authorization", "Bearer "+bearer)
+		w = httptest.NewRecorder()
+		X402PurchaseHandler(w, quote)
+		connect.AssertEqual(t, w.Code, http.StatusForbidden)
+		connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
+		connect.AssertEqual(t, facilitator.calls.Load(), closedCallCount)
+		testComputeSpendableSale.open(networkId)
 		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
 		connect.AssertEqual(t, w.Code, http.StatusOK)
 		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
@@ -167,6 +185,7 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		otherId, otherUserId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, otherId, "x402agentother", otherUserId)
 		otherBearer := session.NewByJwt(otherId, otherUserId, "x402agentother", false, false).Testing_Sign()
+		testComputeSpendableSale.open(otherId)
 		w = x402AgentTestBuy(t, otherBearer, "compute_credit_10", "10000000")
 		connect.AssertEqual(t, w.Code, http.StatusConflict)
 		connect.AssertEqual(t, x402AgentTestPurchaseCount(t, ctx, creditTransaction), 1)
@@ -330,6 +349,31 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 			})
 			return
 		}
+
+		// while a new network could spend no compute credit, it is refused, paid or not: nothing is verified or made
+		testComputeSpendableOnce.Do(func() {
+			sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
+		})
+		creditPayment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		for _, presented := range []string{"", creditPayment} {
+			w := buy("/x402/agent/compute_credit_5", presented)
+			connect.AssertEqual(t, w.Code, http.StatusForbidden)
+			connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
+			connect.AssertEqual(t, facilitator.calls.Load(), int64(0))
+		}
+		listed := func() bool {
+			for _, sku := range x402AgentPreAuthSkus(ctx) {
+				if sku.Kind == X402SkuKindComputeCredit {
+					return true
+				}
+			}
+			return false
+		}
+		connect.AssertEqual(t, listed(), false)
+		newNetworkId := server.Id(sidecarcontroller.ComputeSalesNewNetworkId)
+		testComputeSpendableSale.open(newNetworkId)
+		tb.Cleanup(func() { testComputeSpendableSale.close(newNetworkId) })
+		connect.AssertEqual(t, listed(), true)
 
 		// unauthenticated, no payment: 402, nothing verified
 		w := buy("/x402/agent/compute_credit_5", "")

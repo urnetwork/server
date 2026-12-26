@@ -57,6 +57,8 @@ var limitedSignInRefusedAdminRoutes = []string{
 	"POST /network/idp-remove",
 	"POST /network/idp-secret",
 	"POST /network/member-invite",
+	"POST /network/member-restore", // gives somebody's access back
+	"POST /network/member-leave",   // ends the person's own place, which only an invite brings back
 	"POST /network/member-readmit",
 	"POST /network/oauth-clients",
 	"POST /network/scim-token",

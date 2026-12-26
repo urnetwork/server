@@ -43,6 +43,11 @@ func TestComputeAbuseCommandsBuildTheirBodies(t *testing.T) {
 			args: []string{testAbuseKindNetworkId},
 			want: map[string]any{"kind": "compute_resume", "network_id": testAbuseKindNetworkId},
 		},
+		{
+			kind: controller.AbuseStaffKindComputeHold,
+			args: []string{testAbuseKindNetworkId},
+			want: map[string]any{"kind": "compute_hold", "network_id": testAbuseKindNetworkId},
+		},
 	}
 	for _, c := range cases {
 		_, body, err := parseComputeAbuseArgs(c.kind, c.args)
@@ -81,6 +86,8 @@ func TestComputeAbuseCommandsRefuseWhatTheyCannotBuild(t *testing.T) {
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--search"}, wantCode: 2, want: "--search takes --review"},
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--search", "--review=case-17"}, wantCode: 1, want: "waits for SRCH-M13-08's compute_search_flag: nothing was sent"},
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--fast"}, wantCode: 2, want: "flag provided but not defined"},
+		{args: []string{"compute", "hold"}, wantCode: 2, want: "takes one positional argument"},
+		{args: []string{"compute", "hold", testAbuseKindNetworkId, "--reason=spam"}, wantCode: 2, want: "hold only reads"},
 	}
 	for _, c := range cases {
 		stdout := &bytes.Buffer{}
@@ -106,6 +113,7 @@ func TestComputeAbuseCommandsPostWithTheBearer(t *testing.T) {
 	for _, args := range [][]string{
 		{"compute", "suspend", testAbuseKindNetworkId, "--reason=provider_complaint", "--api=" + routeServer.URL},
 		{"compute", "resume", testAbuseKindNetworkId, "--api=" + routeServer.URL},
+		{"compute", "hold", testAbuseKindNetworkId, "--api=" + routeServer.URL},
 	} {
 		stdout := &bytes.Buffer{}
 		stderr := &bytes.Buffer{}
@@ -118,12 +126,13 @@ func TestComputeAbuseCommandsPostWithTheBearer(t *testing.T) {
 		}
 	}
 	received := route.received()
-	if len(received) != 2 {
+	if len(received) != 3 {
 		t.Fatalf("the route received %d requests", len(received))
 	}
 	want := []map[string]any{
 		{"kind": "compute_suspend", "network_id": testAbuseKindNetworkId, "reason": "provider_complaint"},
 		{"kind": "compute_resume", "network_id": testAbuseKindNetworkId},
+		{"kind": "compute_hold", "network_id": testAbuseKindNetworkId},
 	}
 	for i, request := range received {
 		if request.path != "/abuse/action" || request.bearer != testAbuseKindBearer || testAbuseKindJson(t, request.body) != testAbuseKindJson(t, want[i]) {
@@ -225,7 +234,7 @@ func TestComputeAbuseCommandsKeepTheBearerOutOfEveryOutput(t *testing.T) {
 	}
 }
 
-// Both commands' kinds are in the route's table, and each body's fields are the ones bringyour.yml documents for it.
+// The commands' kinds are in the route's table, and each body's fields are the ones bringyour.yml documents for it.
 func TestComputeAbuseCommandsMatchTheRoute(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "connect", "api", "bringyour.yml"))
 	if err != nil {
@@ -260,6 +269,7 @@ func TestComputeAbuseCommandsMatchTheRoute(t *testing.T) {
 	for kind, args := range map[string][]string{
 		controller.AbuseStaffKindComputeSuspend: {testAbuseKindNetworkId, "--reason=spam"},
 		controller.AbuseStaffKindComputeResume:  {testAbuseKindNetworkId},
+		controller.AbuseStaffKindComputeHold:    {testAbuseKindNetworkId},
 	} {
 		if !slices.Contains(routeKinds, kind) {
 			t.Errorf("the route's table has no kind %s", kind)
@@ -279,9 +289,13 @@ func TestComputeAbuseCommandsMatchTheRoute(t *testing.T) {
 			t.Errorf("%s sends %v, and bringyour.yml documents %v", kind, sent, documented)
 		}
 	}
-	for _, word := range []string{"suspend", "resume"} {
+	for _, word := range []string{"suspend", "resume", "hold"} {
 		if command, _ := sidecarctlCommands.find([]string{"compute", word}); command == nil || command.words != "compute "+word {
 			t.Errorf("the binary has no compute %s", word)
 		}
+	}
+	// a suspension placed by mistake can't give this back, so the operator reads it before they act
+	if command, _ := sidecarctlCommands.find([]string{"compute", "suspend"}); command == nil || !strings.Contains(command.summary, "Work an agent hasn't pushed is lost") {
+		t.Error("compute suspend doesn't say what it loses")
 	}
 }

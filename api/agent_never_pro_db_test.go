@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
@@ -88,6 +90,8 @@ type agentNeverProProbe struct {
 	noAccount bool
 	// a plan lifts the refusal it is answered with
 	planRefusal bool
+	// the caller's network has something to spend compute credit on (computeApiCheckout)
+	creditOnSale bool
 }
 
 func (self *agentNeverProProbe) serve(t testing.TB, f *agentKeyDbFixture) *httptest.ResponseRecorder {
@@ -107,6 +111,9 @@ func (self *agentNeverProProbe) serve(t testing.TB, f *agentKeyDbFixture) *httpt
 	if self.asksX402 {
 		r.Header.Set("X-UR-X402", "1")
 	}
+	if self.creditOnSale {
+		r = r.WithContext(context.WithValue(r.Context(), computeApiSalesNetworkKey{}, operator.Id(f.networkId)))
+	}
 	w := httptest.NewRecorder()
 	f.router.ServeHTTP(w, r)
 	return w
@@ -121,6 +128,9 @@ func TestNoAgentRouteOffersUrPro(t *testing.T) {
 }
 
 func noAgentRouteOffersUrPro(t *testing.T, partOfPro bool, teamSold bool) {
+	registerComputeApiTestSales.Do(func() {
+		sidecarcontroller.RegisterComputeSpendableService("api_community_checkout_test", &computeApiCheckout{})
+	})
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -184,7 +194,7 @@ func noAgentRouteOffersUrPro(t *testing.T, partOfPro bool, teamSold bool) {
 			},
 			"POST /x402/agent/([^/]+)": {
 				{name: "a data pack", path: "/x402/agent/data_1tib"},
-				{name: "compute credit", path: "/x402/agent/compute_credit_5"},
+				{name: "compute credit", path: "/x402/agent/compute_credit_5", creditOnSale: true},
 				{name: "the Team month", path: "/x402/agent/team_1month"},
 				{name: "the Pro month by its id", path: "/x402/agent/pro_1month"},
 				{name: "no account, the Pro month by its id", path: "/x402/agent/pro_1month", noAccount: true},
