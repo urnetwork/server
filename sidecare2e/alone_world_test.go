@@ -76,6 +76,9 @@ func TestAloneWorld(t *testing.T) {
 		world, client, listener := newUserTerminalWorld(t, settings)
 		listener = &aloneHomeListener{Listener: listener}
 		web := newAloneWeb(ctx, world)
+		if !model.SidecarStage2Live() {
+			t.Fatal("a new account can't set a device up on this server: build it with the tag sidecar_stage2")
+		}
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
 		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
