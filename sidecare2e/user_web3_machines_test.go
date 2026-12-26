@@ -252,7 +252,8 @@ func (self *userWeb1World) visitNone(ctx context.Context, t testing.TB, site *us
 	}
 }
 
-// Waits until the site's name is served by these devices and no other.
+// Waits until the site's name is served by these devices and no other. Where it is not, the log says which device the
+// front took each of the last calls to sockets for, since a device that still renews its lease stays on the name.
 func (self *userWeb1World) awaitListeners(ctx context.Context, t testing.TB, site *userWeb1Site, want ...sidecar.Id) {
 	t.Helper()
 	if err := s5Wait(ctx, func() error {
@@ -262,7 +263,12 @@ func (self *userWeb1World) awaitListeners(ctx context.Context, t testing.TB, sit
 		}
 		return nil
 	}); err != nil {
-		t.Fatal(err)
+		calls := self.Ingress.Calls("", "sockets", "")
+		lines := []string{}
+		for _, call := range calls[max(0, len(calls)-20):] {
+			lines = append(lines, fmt.Sprintf("%s %s %s %s %d %s", call.At.UTC().Format("15:04:05.000"), call.Device, call.Method, call.Path, call.Status, call.Fault))
+		}
+		t.Fatalf("%v\nthe last calls to sockets:\n%s", err, strings.Join(lines, "\n"))
 	}
 }
 
