@@ -117,6 +117,7 @@ var limitedSignInRoutes = map[string]bool{
 	"POST /device/remove-association":            true,
 	"POST /network/auth-key-revoke":              true,
 	"POST /network/member-remove":                true,
+	"POST /network/member-suspend":               true, // ends somebody's access, as the removal
 	"POST /network/oauth-client-revoke":          true,
 	"POST /network/proxy/openvpn-profile/revoke": true,
 	"POST /network/remove-clients":               true,

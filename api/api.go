@@ -532,6 +532,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §7.10's member removal: the server's denial at once (TEAM-M6-11)
 		router.NewRoute("POST", "/network/member-remove", handlers.RemoveNetworkMember),
 		router.NewRoute("POST", "/network/member-leave", handlers.LeaveNetworkTeam),
+		router.NewRoute("POST", "/network/member-suspend", handlers.SuspendNetworkMember),
+		router.NewRoute("POST", "/network/member-restore", handlers.RestoreNetworkMember),
 		// §7.6's SCIM queue for admin devices (TEAM-M6-07)
 		router.NewRoute("GET", "/network/scim-changes", handlers.GetNetworkScimChanges),
 		// §7.6's SCIM bearer, issued and removed by the team's Owner (QD-828)

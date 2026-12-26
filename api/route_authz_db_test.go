@@ -367,6 +367,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/oauth-client-revoke": {path: "/network/oauth-client-revoke", body: map[string]any{"oauth_client_id": server.NewId()}},
 		// the team routes (§7.5, §7.6)
 		"POST /network/member-remove":        {path: "/network/member-remove", body: map[string]any{"member_id": server.NewId()}},
+		"POST /network/member-suspend":       {path: "/network/member-suspend", body: map[string]any{"member_id": server.NewId()}},
+		"POST /network/member-restore":       {path: "/network/member-restore", body: map[string]any{"member_id": server.NewId()}},
 		"POST /network/member-leave":         {path: "/network/member-leave", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/scim-changes":          {path: "/network/scim-changes"},
 		"POST /network/member-invite":        {path: "/network/member-invite", body: map[string]any{"email": "attacker@example.com", "role": model.NetworkMemberRoleOwner, "expire_days": 7}},
