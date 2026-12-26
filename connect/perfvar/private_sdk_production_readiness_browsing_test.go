@@ -403,7 +403,7 @@ func (self *privateSdkProductionReadinessMode) dumpIfUnfinished(t testing.TB) {
 	self.stateLock.Lock()
 	finished := self.finished
 	self.stateLock.Unlock()
-	if finished {
+	if finished || t.Skipped() {
 		return
 	}
 	elapsed := time.Duration(0)
