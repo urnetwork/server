@@ -154,13 +154,14 @@ func TestT3ScriptFailsWithItsFirstFailure(t *testing.T) {
 	if status != 3 {
 		t.Errorf("status %d, want the first failure's 3: %s", status, output)
 	}
-	for _, step := range []string{"TestFs38OnT3", "-run ^TestT3Rows$", "nightly-clauses", "^TestScenario", "TestT3PostgresRestartMidRequest"} {
+	for _, step := range []string{"TestFs38OnT3", "-run ^TestT3Rows$", "nightly-clauses", "TestEvsDropReindexOnTheLocalStack", "^TestScenario", "TestT3PostgresRestartMidRequest"} {
 		if countT3ScriptCalls(calls, step) != 1 {
 			t.Errorf("%s ran %d times past the failure", step, countT3ScriptCalls(calls, step))
 		}
 	}
 	requireT3ScriptOutput(t, output, "phase suites: failed", "phase rows: ok", "phase clauses: failed", "phase scenarios: ok", "phase card_commits: passed what ran, and not all of it did", "cadence nightly: failed: ./sidecarhost -tags", "; sidecar-gate nightly-clauses;")
-	if strings.Contains(output, "every phase ok") || strings.Contains(output, "passed what ran") {
+	// the cadence's own line: a phase that found no layouts does say that it passed what ran
+	if strings.Contains(output, "every phase ok") || strings.Contains(output, "cadence nightly: passed") {
 		t.Errorf("a failed run says it passed: %s", output)
 	}
 }
@@ -173,7 +174,7 @@ func TestT3ScriptEndsAtItsLastPhase(t *testing.T) {
 	if status != 0 || len(calls) != 3 || countT3ScriptCalls(calls[2:], "nightly-clauses") != 1 {
 		t.Errorf("status %d, calls %q: %s", status, calls, output)
 	}
-	requireT3ScriptOutput(t, output, "passed what ran; not run: suites, since this run began at rows; scenarios, since this run ended at clauses", "site_loss, since this run ended at clauses")
+	requireT3ScriptOutput(t, output, "passed what ran; not run: suites, since this run began at rows; packages, since this run ended at clauses; scenarios, since this run ended at clauses", "site_loss, since this run ended at clauses")
 	for _, args := range [][]string{{"nightly", "clauses", "rows"}, {"nightly", "rows", "clause"}, {"nightly", "rows", "clauses", "scenarios"}} {
 		if status, output, calls := fixture.run(nil, args...); status != 64 || countT3ScriptCalls(calls, "test") != 0 {
 			t.Errorf("%q: status %d, calls %q: %s", args, status, calls, output)
