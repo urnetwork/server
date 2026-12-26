@@ -128,7 +128,7 @@ type userFindCall struct {
 // The tools an agent of the FIND cases works with.
 func userFindTools() []string {
 	tools := userBot1Tools()
-	for _, name := range []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolRecordAppend, sidecar.HarnessToolRecordQuery, sidecar.HarnessToolRg, "grep", sidecar.HarnessToolSearch, sidecar.HarnessToolEvsRepos,
+	for _, name := range []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolJobWait, sidecar.HarnessToolRecordAppend, sidecar.HarnessToolRecordQuery, sidecar.HarnessToolRg, "grep", sidecar.HarnessToolSearch, sidecar.HarnessToolEvsRepos,
 		sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolEvsDelete, sidecar.HarnessToolGit} {
 		if !slices.Contains(tools, name) {
 			tools = append(tools, name)
@@ -419,14 +419,22 @@ func (self *userFindAgent) request(ctx context.Context, t testing.TB, calls ...*
 	self.promptCount += 1
 	id := fmt.Sprintf("%s-%03d", self.name, self.promptCount)
 	prompt := "Do request " + id + "."
-	match := &computetest.ScriptedMatch{AfterUserText: prompt}
-	turns := []*computetest.ScriptedTurn{}
+	last := ""
+	// each turn goes out once the calls before it gave their results, those that became jobs with them
+	next := func(turn *computetest.ScriptedTurn) {
+		if last != "" {
+			self.model.follow(last, turn)
+			return
+		}
+		turn.Match = &computetest.ScriptedMatch{AfterUserText: prompt}
+		self.script(turn)
+	}
 	add := func(calls []*computetest.ScriptedToolCall) {
 		if len(calls) == 0 {
 			return
 		}
-		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: calls})
-		match = &computetest.ScriptedMatch{AfterToolCallId: calls[len(calls)-1].Id}
+		next(&computetest.ScriptedTurn{ToolCalls: calls})
+		last = calls[len(calls)-1].Id
 	}
 	if slices.ContainsFunc(calls, func(call *userFindCall) bool { return call.writes }) {
 		add([]*computetest.ScriptedToolCall{userParPlan(t, id+"-plan", "Keep Dana's docs up to date, request "+id)})
@@ -445,8 +453,7 @@ func (self *userFindAgent) request(ctx context.Context, t testing.TB, calls ...*
 		add([]*computetest.ScriptedToolCall{scripted})
 	}
 	add(reads)
-	turns = append(turns, &computetest.ScriptedTurn{Match: match, Text: []string{"Request " + id + " is done."}})
-	self.script(turns...)
+	next(&computetest.ScriptedTurn{Text: []string{"Request " + id + " is done."}})
 	return self.send(ctx, self.agent, prompt), ids
 }
 
@@ -458,32 +465,33 @@ func (self *userFindAgent) askCut(ctx context.Context, t testing.TB, call *userF
 	from, ids := self.request(ctx, t, call)
 	ctx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
 	defer cancel()
-	shown := (*userToolCall)(nil)
+	turn := &userToolTurn{calls: map[string]*userToolCall{}}
 	for {
 		event := self.events.await(ctx, t, "the turn of "+self.agent.Name()+" away from its store to settle", &from, nil)
 		switch event.Type {
 		case sidecar.HarnessEventToolExecutionEnd:
 			id, failed := "", false
 			var result struct{ Content []*sidecar.HarnessPiBlock }
-			if !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || !event.Decode("result", &result) || id != ids[0] {
+			if !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || !event.Decode("result", &result) || id != ids[0] && id != userToolWaitId(ids[0]) {
 				t.Fatalf("the app showed the result of %q, which it was not asked for", id)
 			}
-			shown = &userToolCall{name: call.name, failed: failed}
+			shown := &userToolCall{name: call.name, failed: failed}
 			for _, block := range result.Content {
 				if block != nil && block.Type() == sidecar.HarnessPiBlockText {
 					shown.text += block.Text()
 				}
 			}
+			turn.calls[id] = shown
 		case sidecar.HarnessEventAgentSettled:
 			stop, detail := "", ""
 			event.Decode("stopReason", &stop)
 			event.Decode("errorMessage", &detail)
 			switch stop {
 			case sidecar.HarnessStopEnded:
-				return shown, false
+				return turn.outcome(ids[0]), false
 			case sidecar.HarnessStopAborted:
 				self.abandoned = self.model.Remaining()
-				return shown, true
+				return turn.outcome(ids[0]), true
 			}
 			t.Fatalf("the turn of %s away from its store ended with %q (%s)", self.agent.Name(), stop, detail)
 		}
@@ -517,14 +525,22 @@ func (self *userFindAgent) open() bool {
 	return slices.ContainsFunc(self.harness.Agents(), func(agent sidecar.HarnessAgent) bool { return agent.Id() == self.agent.Id() })
 }
 
-// Has the agent run calls in one prompt, and answers each call as the app showed it.
+// Has the agent run calls in one prompt, and answers each call as the app showed it, one that became a job with its
+// job's result.
 func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*userFindCall) []*userToolCall {
 	t.Helper()
 	from, ids := self.request(ctx, t, calls...)
 	turn := self.awaitTurn(ctx, self.agent, from)
 	shown := []*userToolCall{}
 	for index, call := range calls {
-		result := turn.call(t, ids[index])
+		id := ids[index]
+		result := turn.outcome(id)
+		if result == nil {
+			t.Fatalf("the %s shows no result of %s after %v: %+v, waited for as %+v", self.name, id, turn.order, turn.calls[id], turn.calls[userToolWaitId(id)])
+		}
+		if result != turn.calls[id] {
+			t.Logf("%s on the %s became a job, whose result job_wait gave: %d bytes", id, self.name, len(result.text))
+		}
 		if result.failed && !call.mayFail {
 			t.Fatalf("%s %.300v on the %s failed: %s", call.name, call.args, self.name, result.text)
 		}
