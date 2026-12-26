@@ -598,13 +598,15 @@ func appleCreditSubscriptionTransactionInTx(
 		// credit would add another Pro balance for it
 		return false
 	}
+	if model.AppleRefundStandsInTx(tx, ctx, transaction.transactionId) {
+		// Apple refunded it since these claims were signed: a repeated
+		// notification, or an app's first report, can come after the refund's
+		return false
+	}
 	if appleWindowCutInTx(tx, ctx, transaction) {
-		// it credited this paid window and something ended it early. While the
-		// purchase stands, with no refund on record, what was paid for is given
-		// back, and it is no second sale
-		if model.AppleRefundStandsInTx(tx, ctx, transaction.transactionId) {
-			return false
-		}
+		// it credited this paid window and something ended it early. The
+		// purchase stands, so what was paid for is given back, and it is no
+		// second sale
 		return appleGiveBackWindowRestInTx(tx, ctx, notificationId, transaction, server.NowUtc())
 	}
 	if !appleAddLedgerTransactionInTx(tx, ctx, notificationId, transaction) {
