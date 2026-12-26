@@ -11,6 +11,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// Changes which providers the price list offers, for a private integration child alone (compute_tier_prices_testhooks.go).
+var computeTierPriceSettings func(settings *computeservice.ComputeProviderSettings)
+
 // The API and renewal workers share the broker's gated seller registry.
 // Prices are read from the ledger host. No provider request is made.
 func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceListSource, error) {
@@ -28,6 +31,9 @@ func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceL
 		glog.Errorf("[compute]%s did not read, so Chutes' prices are not offered: %v\n", computeservice.GammaTreasuryConfigFileName, err)
 	}
 	settings = settings.WithTreasury(treasury)
+	if computeTierPriceSettings != nil {
+		computeTierPriceSettings(settings)
+	}
 	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: env.Db})
 	if err != nil {
 		return nil, err

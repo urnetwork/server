@@ -61,6 +61,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "harbor-rehearsal"
 		settings.OwnerDeviceCount = 1
+		settings.MemberDeviceSettings = turnOnUserTeamDirectory
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		settings.SidecarLimits[sidecar.DirectoryLimitRequestsPending] = 20
@@ -75,10 +76,10 @@ func TestE2eUserTeam6(t *testing.T) {
 		anaMember, ana := joinUserTeam6Member(ctx, t, world, team, "ana")
 		benMember, ben := joinUserTeam6Member(ctx, t, world, team, "ben")
 
-		adminPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+		adminPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), openUserTeam6App, sdk.SidecarComponentEvs)
 		defer adminPhone.close(t)
 		userFindAdmitPhone(ctx, t, owner, adminPhone.app)
-		benPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), sdk.SidecarComponentEvs)
+		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), openUserTeam6App, sdk.SidecarComponentEvs)
 		defer benPhone.close(t)
 		userFindAdmitPhone(ctx, t, ben, benPhone.app)
 
@@ -245,7 +246,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		checkUserTeam6SleepingHint(ctx, t, wake)
 		t.Log("the exact signed notice dispatched one APNs wake before the sleeping phone reconnected")
 
-		wake.open(ctx, t)
+		wake.openWithApp(ctx, t, openUserTeam6App)
 		adminCore := adminPhone.app.Core()
 		if _, err := adminCore.ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the reopened admin phone did not restore its verified authority: %v", err)
@@ -429,6 +430,23 @@ func TestE2eUserTeam6(t *testing.T) {
 			qualification.complete(t, world)
 		}
 	})
+}
+
+// Turns on what a member's device shows and takes once the owner has: its agents' runs, and requests for access.
+func turnOnUserTeamDirectory(_ string, settings *sidecar.SidecarSettings) {
+	settings.Directory.AnnounceUnasked = true
+	settings.Directory.AccessRequests = true
+}
+
+// Opens an app that takes requests for access. It announces nothing by itself, as every app.
+func openUserTeam6App(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+		func(settings *sidecar.SidecarSettings) { settings.Directory.AccessRequests = true })
+	if err != nil {
+		t.Fatalf("open the SDK app with requests for access: %v", err)
+	}
+	return app
 }
 
 // Delivers the member's fixture invitation and enrolls their first device.

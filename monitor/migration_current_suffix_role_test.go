@@ -35,7 +35,7 @@ func migrationCurrentSuffixExpectedPresenceForTest(artifact migrationArtifact, h
 	case server.SidecarMailDnsMigrationVersion(), server.CodeMigrationVersion("sidecar_mg_f1"),
 		server.CodeMigrationVersion("sidecar_feedback_triage"), server.SidecarMailPolicyMigrationVersion(),
 		server.SidecarMailObservationMigrationVersion(), server.SidecarTeamChargesMigrationVersion(),
-		server.CodeMigrationVersion("services_inquiry"):
+		server.CodeMigrationVersion("services_inquiry"), server.SidecarMemberSuspensionMigrationVersion():
 		// Each of these no-op markers follows its last required DDL.
 		// The raw schema predicate sees that DDL one prefix before
 		// the monitor requires it at the published marker.

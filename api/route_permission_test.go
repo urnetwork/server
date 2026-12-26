@@ -91,7 +91,7 @@ func TestWhichRoutesEachRightOpens(t *testing.T) {
 	}
 	// every route here takes the one right beside read, and no other opens it
 	for name, routeKeys := range map[string][]string{
-		"people":  {"GET /network/members", "POST /network/member-invite", "POST /network/member-remove"},
+		"people":  {"GET /network/members", "POST /network/member-invite", "POST /network/member-remove", "POST /network/member-suspend", "POST /network/member-restore"},
 		"devices": {"POST /network/proxy/wg-config"},
 		"keys":    {"POST /account/api-key", "GET /network/oauth-clients", "POST /network/oauth-clients"},
 		"billing": {"POST /compute/paygo", "POST /stripe/payment-intent"},

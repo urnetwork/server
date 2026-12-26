@@ -220,7 +220,9 @@ func NewNetworkSignInByJwt(signIn *NetworkSignIn, pro bool) *session.ByJwt {
 }
 
 // Refused: the team signs in only through its IdP (§7.6).
-var ErrNetworkSsoRequired = errors.New("This team signs in only through its IdP.")
+var ErrNetworkSsoRequired = errors.New(teamSsoRequiredMessage)
+
+const teamSsoRequiredMessage = "This team signs in only through its IdP."
 
 // Mints a network credential for the user's sign-in to networkId, of kind (the
 // session row's), or nil when the user has none there. viaIdp says the sign-in

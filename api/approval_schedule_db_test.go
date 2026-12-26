@@ -103,6 +103,10 @@ func (self *approvalScheduleState) ApprovalCapable(sidecarId sidecar.Id, memberI
 	return false
 }
 
+func (self *approvalScheduleState) Browser(sidecarId sidecar.Id) bool {
+	return false
+}
+
 func (self *approvalScheduleState) PresenceKey(keyId []byte, memberId sidecar.Id) *bridge.KeyRow {
 	return nil
 }

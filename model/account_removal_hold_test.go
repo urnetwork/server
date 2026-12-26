@@ -7,10 +7,14 @@ package model
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
@@ -119,6 +123,137 @@ func TestHeldTeamAccountRemovalSnapshotsOnlyProvenMetadata(t *testing.T) {
 					}
 				}
 			}
+		}
+	})
+}
+
+// The statements a transaction runs, in order.
+type recordingTx struct {
+	server.PgTx
+	statements []string
+}
+
+func (self *recordingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	self.statements = append(self.statements, sql)
+	return self.PgTx.Exec(ctx, sql, args...)
+}
+
+func (self *recordingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	self.statements = append(self.statements, sql)
+	return self.PgTx.Query(ctx, sql, args...)
+}
+
+func (self *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	self.statements = append(self.statements, sql)
+	return self.PgTx.QueryRow(ctx, sql, args...)
+}
+
+// A denial keeps for the hold what an account's deletion keeps, and nobody can
+// tell from it that there is a hold: with none, with one, for a member who came
+// after it and for one whose keys all did, the same statements run and the
+// denial answers the same.
+func TestADenialKeepsAHoldsMetadataAndDoesNotTellOfIt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		newTestLegalHoldStore(t)
+		network := newTestConvertNetwork(t, ctx, "held-denial")
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		id := network.networkId
+		freeUser, _, freeMember := testLeaveJoin(t, ctx, id, "held-free", NetworkMemberRoleMember)
+		heldUser, _, heldMember := testLeaveJoin(t, ctx, id, "held-held", NetworkMemberRoleMember)
+		newKeysUser, _, newKeysMember := testLeaveJoin(t, ctx, id, "held-new-keys", NetworkMemberRoleMember)
+		loggedUser, _, loggedMember := testLeaveJoin(t, ctx, id, "held-logged", NetworkMemberRoleMember)
+		// after they all joined, however long that took: the hold keeps what is of members of its time
+		placed := server.NowUtc().Add(time.Second).Truncate(time.Millisecond)
+		addKey := func(userId server.Id, createTime time.Time) server.Id {
+			keyId := server.NewId()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO account_api_key (api_key_id, network_id, api_key, creator_user_id, create_time)
+					VALUES ($1, $2, $3, $4, $5)
+				`, keyId, id, "held-"+keyId.String(), userId, createTime))
+			})
+			return keyId
+		}
+		statementsOf := func(userId server.Id, memberId server.Id) (statements []string) {
+			rollback := errors.New("synthetic rollback")
+			server.HandleError(func() {
+				server.Tx(ctx, func(tx server.PgTx) {
+					recording := &recordingTx{PgTx: tx}
+					copyHeldMemberKeysInTx(ctx, recording, &NetworkMember{NetworkId: id, UserId: userId, MemberId: memberId}, placed)
+					statements = recording.statements
+					panic(rollback)
+				}, server.OptNoRetry())
+			})
+			return
+		}
+		deny := func(memberId server.Id) *NetworkMemberDenied {
+			denied := denyTestMember(t, ctx, id, memberId, newTestMemberRemovalEvent(id, memberId))
+			// what differs between any two people
+			denied.Member, denied.DeletedApiKeys = nil, make([]*PublicAccountApiKey, len(denied.DeletedApiKeys))
+			return denied
+		}
+
+		addKey(freeUser, placed.Add(-time.Hour))
+		heldKey := addKey(heldUser, placed.Add(-time.Hour))
+		addKey(newKeysUser, placed.Add(time.Minute))
+		loggedKey := addKey(loggedUser, placed.Add(-time.Hour))
+		none := statementsOf(freeUser, freeMember)
+		answerNone := deny(freeMember)
+		if len(none) == 0 || len(answerNone.DeletedApiKeys) != 1 {
+			t.Fatalf("with no hold: %d statements, %d keys ended", len(none), len(answerNone.DeletedApiKeys))
+		}
+
+		var caseId server.Id
+		server.Tx(ctx, func(tx server.PgTx) {
+			var err error
+			caseId, _, err = OpenAbuseCaseInTx(ctx, tx, &AbuseCaseArgs{
+				NetworkId: &id, Category: AbuseCategoryOther,
+				Target:        AbuseTarget{Kind: AbuseTargetKindNetwork, Name: id.String()},
+				ReporterClass: AbuseReporterClassLawEnforcement, JoinKind: AbuseJoinKindNetwork, JoinKey: id.String(),
+			}, server.NowUtc(), DefaultAbuseSettings())
+			server.Raise(err)
+		})
+		if hold, created, err := PlaceLegalHold(ctx, &LegalHoldArgs{NetworkId: id, CaseId: caseId, Kind: sidecar.HoldKindPreserve2703f}, placed, nil); err != nil || !created || hold == nil {
+			t.Fatalf("placement failed: %v", err)
+		}
+		if complete, err := RunAbuseHoldCopy(ctx, id, caseId, placed, time.Now().Add(time.Minute), DefaultAbuseHoldCopySettings()); !complete || err != nil {
+			t.Fatalf("placement did not complete: %v", err)
+		}
+		lateUser, _, lateMember := testLeaveJoin(t, ctx, id, "held-late", NetworkMemberRoleMember)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_admin_event SET event_time = $3 WHERE network_id = $1 AND action = $4 AND target_id = $2
+			`, id, lateMember, placed.Add(time.Minute), AdminEventActionMemberAdd))
+		})
+		addKey(lateUser, placed.Add(time.Minute))
+
+		for label, member := range map[string]struct{ userId, memberId server.Id }{
+			"a member of the hold's time":      {heldUser, heldMember},
+			"one whose keys are newer than it": {newKeysUser, newKeysMember},
+			"one who came after it":            {lateUser, lateMember},
+		} {
+			if statements := statementsOf(member.userId, member.memberId); !slices.Equal(statements, none) {
+				t.Errorf("%s: %d statements, %d with no hold, or other ones", label, len(statements), len(none))
+			}
+			if answer := deny(member.memberId); !reflect.DeepEqual(answer, answerNone) {
+				t.Errorf("%s: the denial answered %+v, %+v with no hold", label, answer, answerNone)
+			}
+		}
+		copied := heldMemberRows(t, ctx, id, caseId)
+		if rows := copied["account_api_key"]; len(rows) != 1 || !strings.Contains(rows[0], heldKey.String()) {
+			t.Fatalf("the denials kept %d API keys' metadata, want the one key that is as old as the hold", len(rows))
+		}
+
+		// a member whom the log removes with no denial before it
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(removeConfigMemberInTx(ctx, tx, id, loggedMember, server.NowUtc(), newTestMemberRemovalEvent(id, loggedMember)))
+		})
+		copied = heldMemberRows(t, ctx, id, caseId)
+		if rows := copied["account_api_key"]; len(rows) != 2 || !strings.Contains(rows[1], loggedKey.String()) {
+			t.Fatalf("with the log's removal the hold keeps %d API keys' metadata, want both", len(rows))
 		}
 	})
 }

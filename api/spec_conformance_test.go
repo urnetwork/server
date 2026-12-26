@@ -39,6 +39,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -113,11 +114,16 @@ func registry() []specEndpoint {
 		{"POST", "/network/auth-client", rt(model.AuthNetworkClientArgs{}), rt(model.AuthNetworkClientResult{})},
 		{"POST", "/network/enroll", rt(model.NetworkEnrollArgs{}), rt(model.NetworkEnrollResult{})},
 		{"POST", "/network/idp", rt(model.CreateNetworkIdpArgs{}), rt(model.CreateNetworkIdpResult{})},
-		{"GET", "/auth/sso/callback", nil, rt(controller.NetworkSsoCallbackResult{})},
 		{"POST", "/network/domain-add", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/network/domain-verify", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
+		{"POST", "/network/idp-secret", rt(model.NetworkIdpSecretArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/idp-remove", rt(model.NetworkIdpRemoveArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/sso-required", rt(model.NetworkSsoRequiredArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/member-readmit", rt(model.NetworkMemberReadmitArgs{}), rt(model.NetworkMemberReadmitResult{})},
+		{"POST", "/auth/team-repair", rt(model.NetworkTeamRepairArgs{}), rt(model.NetworkTeamRepairResult{})},
 		{"POST", "/network/domain-remove", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/auth/sso-discover", rt(controller.NetworkSsoDiscoverArgs{}), rt(controller.NetworkSsoDiscoverResult{})},
+		{"POST", "/auth/sso-sign-in", rt(controller.NetworkSsoSignInArgs{}), rt(controller.NetworkSsoSignInResult{})},
 		{"GET", "/network/admin-events", nil, rt(model.GetNetworkAdminEventsResult{})},
 		{"GET", "/network/dns", nil, rt(sidecar.NetworkDns{})},
 		{method: "GET", path: "/sidecar/availability", resultType: rt(model.SidecarAvailabilityResult{})},
@@ -247,10 +253,14 @@ func registry() []specEndpoint {
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},
 		// AN-12's reads
 		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},
+		{"GET", "/account/removal-teams", nil, rt(controller.GetAccountRemovalTeamsResult{})},
 		{"GET", "/network/team-settings", nil, rt(model.GetNetworkTeamSettingsResult{})},
 		{"GET", "/network/team-charges", nil, rt(model.GetNetworkTeamChargesResult{})},
 		{"POST", "/network/team-charges", rt(model.SetNetworkTeamChargesArgs{}), rt(model.SetNetworkTeamChargesResult{})},
 		{"POST", "/network/member-remove", rt(controller.RemoveNetworkMemberArgs{}), rt(controller.RemoveNetworkMemberResult{})},
+		{"POST", "/network/member-suspend", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
+		{"POST", "/network/member-restore", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
+		{"POST", "/network/member-leave", rt(controller.LeaveNetworkTeamArgs{}), rt(controller.LeaveNetworkTeamResult{})},
 		{"POST", "/network/member-invite-join", rt(model.NetworkMemberInviteJoinArgs{}), rt(model.NetworkMemberInviteJoinResult{})},
 		{"GET", "/network/member-invite-joins", nil, rt(model.GetNetworkMemberInviteJoinsResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
@@ -270,7 +280,14 @@ func registry() []specEndpoint {
 		{"POST", "/network/team-seats", rt(controller.TeamSeatsArgs{}), rt(controller.TeamSeatsResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},
-		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(model.NetworkBridgeShareResult{})},
+		// oneOf response (NetworkBridgeShareResult|AclLookInviteResult): the share holds every field of a look's but
+		// its end
+		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(struct {
+			model.NetworkBridgeShareResult
+			ExpireTime time.Time `json:"expire_time"`
+		}{})},
+		{"GET", "/network/bridge/shares", nil, rt(model.NetworkBridgeSharesResult{})},
+		{"DELETE", "/network/bridge/share/{shareId}", nil, rt(model.EndNetworkBridgeShareResult{})},
 		{"POST", "/account/payout-wallet", rt(model.SetPayoutWalletArgs{}), rt(model.SetPayoutWalletResult{})},
 		{"GET", "/account/payout-wallet", nil, rt(controller.GetPayoutWalletResult{})},
 		{"GET", "/account/points", nil, rt(controller.AccountPointsResult{})},

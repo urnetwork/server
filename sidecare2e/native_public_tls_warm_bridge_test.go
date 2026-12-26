@@ -702,7 +702,13 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		ingressPort = strconv.Itoa(address.Port)
 	}
-	for _, origin := range []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl} {
+	named := []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl}
+	compute := ""
+	if world.Block(worldBlockComputeLedger) != nil {
+		named = append(named, settings.Infer.ComputeServiceUrl)
+		compute = strings.TrimSuffix(strings.TrimPrefix(settings.Infer.ComputeServiceUrl, "https://"), ":443")
+	}
+	for _, origin := range named {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
 			t.Fatalf("invalid native service TLS origin %q", origin)
@@ -733,14 +739,21 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 	websocket := httputil.NewSingleHostReverseProxy(exchange)
 	websocket.Transport = &http.Transport{}
 	api := world.T3().Api().Transport()
+	computeIngress := aloneComputeIngress(api)
 	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.TrimSuffix(r.Host, ":443")
 		if !origins[host] {
 			http.NotFound(w, r)
 			return
 		}
+		setAloneHomeAddress(listener, r)
 		if host == strings.TrimSuffix(platform.Host, ":443") {
 			websocket.ServeHTTP(w, r)
+			return
+		}
+		aloneComputeAsked.saw(r, compute != "" && host == compute)
+		if compute != "" && host == compute {
+			computeIngress.ServeHTTP(w, r)
 			return
 		}
 		request := r.Clone(r.Context())
@@ -808,7 +821,7 @@ func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (
 		t.Fatal(err)
 	}
 	now := time.Now()
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(4 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
 	if err != nil {

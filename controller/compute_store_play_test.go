@@ -443,7 +443,7 @@ func TestPlayNoAccountBindsAsPro(t *testing.T) {
 		if store.count(`SELECT count(*) FROM play_purchase_binding WHERE purchase_token = $1 AND network_id = $2`, "token_synthetic_unbound", reporter) != 1 {
 			tb.Fatal("the report bound nothing")
 		}
-		if result := testPlayReport(store.ctx, play, other, testComputeMini, "token_synthetic_unbound"); result.Status != VerifyPurchaseStatusWrongNetwork {
+		if result := testPlayReport(store.ctx, play, other, testComputeMini, "token_synthetic_unbound"); result.Status != VerifyPurchaseStatusWrongNetwork || !result.Held {
 			tb.Fatalf("another network's report: %s", result.Status)
 		}
 		if handled, err := play.Rtdn(store.ctx, notification); !handled || err != nil {

@@ -69,18 +69,28 @@ func IsUrcliOwnKeyRequest(r *http.Request) bool {
 // /oauth/device_approve: the waiting device authorization the body's user code names asks `ur login`'s one command.
 // With no store, or one that cannot answer, it admits nothing.
 func IsUrcliOwnKeyDeviceRequest(r *http.Request) bool {
+	request := waitingUrcliDeviceRequest(r)
+	return request != nil && isUrcliOwnKeyRequest(request)
+}
+
+// What the waiting device authorization that the body's user code names asks,
+// nil for none.
+func waitingUrcliDeviceRequest(r *http.Request) *AuthorizationRequest {
 	body, ok := readUrcliConsentBody(r)
 	if !ok {
-		return false
+		return nil
 	}
 	request := &DeviceConsentRequest{}
 	if json.Unmarshal(body, request) != nil {
-		return false
+		return nil
 	}
 	store := currentDeviceAuthorizationStore()
 	if store == nil {
-		return false
+		return nil
 	}
 	authorization, err := deviceAuthorizationOfUserCode(r.Context(), store, request.UserCode, DefaultDeviceGrantSettings(), server.NowUtc())
-	return err == nil && isUrcliOwnKeyRequest(authorization.authorizationRequest())
+	if err != nil {
+		return nil
+	}
+	return authorization.authorizationRequest()
 }
