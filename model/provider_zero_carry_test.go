@@ -22,8 +22,8 @@ func TestProviderZeroCarryEvidenceRule(t *testing.T) {
 		evidence ProviderZeroCarryEvidence
 		want     bool
 	}{
-		// one sergey837 provider in kz, 2026-11-08: 1,352 contracts from 121
-		// networks in a day, every one settled at zero bytes
+		// many contracts from many client networks in a day, every one settled
+		// at zero bytes
 		{"zombie", ProviderZeroCarryEvidence{RowCount: 1000, ContractCount: 878, NetworkCount: 61, CarriedByteCount: 0}, true},
 		// a small country's zombie: few client networks, many contracts
 		{"small country zombie", ProviderZeroCarryEvidence{RowCount: 261, ContractCount: 139, NetworkCount: 3, CarriedByteCount: 0}, true},

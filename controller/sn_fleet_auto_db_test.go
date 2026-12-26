@@ -540,9 +540,11 @@ func TestSnFleetAutoClaimEndToEndDb(t *testing.T) {
 			t.Fatalf("sent %d, open %d", len(env.relayer.sent), len(env.relayRows()))
 		}
 
-		// the census sees them, and the card with it
-		for _, member := range members {
-			env.bound(member.ClientId, 1, generation.FleetId, hotkey, 42, 11, 22, 1000+uint64(member.ClientId[15]))
+		// the census sees them, and the card with it. Each log has a block of its own: a
+		// block taken from the random client id was the same for both in 1 of 256 runs, and
+		// the second log then was no new one
+		for i, member := range members {
+			env.bound(member.ClientId, 1, generation.FleetId, hotkey, 42, 11, 22, 1000+uint64(i))
 		}
 		claim, _ = GetSnFleetClaim(env.session(owner))
 		if claim.Counts.Chosen != 2 || claim.Counts.Bound != 2 || claim.Counts.Ready != 2 || !claim.Manifest.Mirrored {

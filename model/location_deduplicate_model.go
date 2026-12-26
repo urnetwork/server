@@ -25,7 +25,8 @@ import (
 // place apart from taking the id. Every column that names a merged row is then
 // repointed to the kept row, one walk per column for the whole run in bounded
 // batches by the table's primary key (location_reference_walk.go), the merged
-// rows are deleted, and one more walk catches any reference written in
+// rows are deleted and their ids kept with the row each was merged into
+// (location_merge_model.go), and one more walk catches any reference written in
 // between. Regions are merged before cities, since a city is resolved within
 // the region its region row is, which must be settled first.
 
@@ -153,6 +154,11 @@ var locationReferences = []locationReference{
 	{table: "derived_location", column: "city_location_id", kind: locationReferenceUpdate, locationTypes: cityLocationTypes},
 	{table: "derived_location", column: "region_location_id", kind: locationReferenceUpdate, locationTypes: regionLocationTypes},
 	{table: "derived_location", column: "country_location_id", kind: locationReferenceCountry, locationTypes: countryLocationTypes},
+
+	// the row each merged id was merged into, keyed by merged_id: when that row
+	// is merged in turn, the ids before it lead to the last one in one step
+	// (location_merge_model.go)
+	{table: "location_merge", column: "location_id", kind: locationReferenceUpdate, locationTypes: []LocationType{LocationTypeCity, LocationTypeRegion}},
 }
 
 // Whether a merge of locationType rows must rewrite the column.
@@ -716,6 +722,7 @@ func applyLocationMerges(
 			)
 			server.Raise(err)
 			batchDeletedCount = int(tag.RowsAffected())
+			insertLocationMergesInTx(ctx, tx, memberIds[start:end], canonicalIds[start:end])
 			for _, memberId := range memberIds[start:end] {
 				posts = append(posts, locationSearch().RemoveInTxPost(ctx, memberId, tx))
 			}

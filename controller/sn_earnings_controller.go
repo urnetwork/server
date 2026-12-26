@@ -1151,16 +1151,43 @@ func snNetworkBindingStarts(ctx context.Context, networkId server.Id) []uint64 {
 	return slices.Compact(starts)
 }
 
+// snFleetFarBinding is the client's last binding when it begins later than the
+// epoch start, its snFleetBindingStart, nil when there is none. The coordinator
+// takes no other binding of the client before it is revoked.
+func snFleetFarBinding(versions []*model.SnFleetBindingVersion, start uint64) *model.SnFleetBindingVersion {
+	var far *model.SnFleetBindingVersion
+	for _, version := range versions {
+		if !version.Cleaned && start < version.ValidFromEpoch && version.ValidFromEpoch <= version.ValidToEpoch && (far == nil || far.ValidFromEpoch < version.ValidFromEpoch) {
+			far = version
+		}
+	}
+	return far
+}
+
 // snFleetBindingStartRefusal says why a client's binding can't start with the
 // epoch from, "" when it can. The coordinator takes any epoch after the current
 // one. An epoch number of another count, such as the chain's own, then makes a
 // binding that never counts, and no other can replace it before it is revoked.
 // Without a state the current epoch isn't known, and nothing is refused.
 func snFleetBindingStartRefusal(cfg *StConfig, state *StEpochState, versions []*model.SnFleetBindingVersion, from uint64, now time.Time) string {
-	if state == nil || slices.Contains(snFleetBindingStarts(state, versions), from) {
+	if state == nil {
 		return ""
 	}
 	start := snFleetBindingStart(versions, state.Epoch+1)
+	if far := snFleetFarBinding(versions, start); far != nil {
+		advice := "Revoke it first"
+		if far.ValidFromEpoch == state.Epoch+2 {
+			// made when the next epoch was too close
+			advice = "There is nothing more to do. To replace it, revoke it first"
+		}
+		return fmt.Sprintf(
+			"This device already has a binding, which starts with epoch %d. %s: run provider fleet revoke with the manifest it was made with, of generation %d, and --effective_epoch=%d. Then publish a manifest of a higher generation and sign this device again with %d as its first epoch.",
+			far.ValidFromEpoch, advice, far.Generation, state.Epoch+1, start,
+		)
+	}
+	if slices.Contains(snFleetBindingStarts(state, versions), from) {
+		return ""
+	}
 	startBlock := state.EpochStartBlock + (start-state.Epoch)*state.TEpochBlocks
 	startTime := now.Add(time.Duration(startBlock-min(startBlock, state.HeadBlock)) * snFleetAutoBlockTime(cfg))
 	return fmt.Sprintf(

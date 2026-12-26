@@ -79,6 +79,34 @@ func TestParseServicesLbInventoryReadsActiveEdgeInterfaces(t *testing.T) {
 	}
 }
 
+// Every configured host's addresses are its own, a host that is not an edge and
+// a transparent interface included, and an earlier version's are not.
+func TestServicesLbInventoryKnowsEveryHostAddress(t *testing.T) {
+	inventory, err := ParseServicesLbInventory([]byte(servicesLbInventoryTestYaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]bool{
+		"192.0.2.10":          true,
+		"::ffff:192.0.2.10":   true,
+		"192.0.2.11":          true,
+		"192.0.2.12":          false,
+		"198.51.100.5":        true,
+		"203.0.113.200":       false,
+		"2001:db8::10":        true,
+		"2001:db8::ffff":      true,
+		"2001:db8:0:1::10":    false,
+		"::ffff:198.51.100.6": false,
+	} {
+		if got := inventory.IsHostAddr(netip.MustParseAddr(address)); got != want {
+			t.Errorf("%s: a host's address %t, want %t", address, got, want)
+		}
+	}
+	if (&ServicesLbInventory{}).IsHostAddr(netip.MustParseAddr("192.0.2.10")) {
+		t.Error("an empty inventory has a host's address")
+	}
+}
+
 func TestParseServicesLbInventoryRefusesIncompleteDocuments(t *testing.T) {
 	for _, document := range []string{
 		// not yaml

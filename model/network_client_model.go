@@ -422,17 +422,18 @@ func authNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 // every client and proxy it opens, and every one is recorded for its revoke
 // to end (agent_key_client.go).
 func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, internalProbe ...bool) (*AuthNetworkClientResult, error) {
-	agentKeyId, refused := agentKeyClientAdmission(authClient, clientSession)
+	admission, refused := agentKeyClientAdmission(authClient, clientSession)
 	if refused != nil {
 		return refused, nil
 	}
-	return mintNetworkClient(authClient, clientSession, registration, validateParent, agentKeyId, internalProbe...)
+	return mintNetworkClient(authClient, clientSession, registration, validateParent, admission, internalProbe...)
 }
 
 // Parent validation belongs to the transaction that creates the child. Other
 // entry points keep their existing caller-owned authentication boundary. A
-// client agentKeyId opens is recorded as the key's in that transaction too.
-func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, agentKeyId *server.Id, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
+// client an agent key opens is recorded as the key's in that transaction too,
+// and its proxy is opened at the location the key was checked at.
+func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, admission agentKeyAdmission, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
 	// a mint refused in the transaction (409 session_limit_reached, ...) is
 	// the route's answer, not a 500
 	defer recoverSessionRefusal(&authClientResult, &authClientError)
@@ -596,12 +597,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			}
 
 			proxyDeviceState := initialDeviceState.ProxyDeviceState
+			proxyDeviceState.Location = admission.proxyLocation
 			if proxyDeviceState.Location == nil {
-				// try the country code
-				proxyDeviceState.Location = GetConnectLocationForCountryCode(
-					clientSession.Ctx,
-					initialDeviceState.CountryCode,
-				)
+				proxyDeviceState.Location = proxyConfigLocation(clientSession.Ctx, proxyConfig)
 			}
 			if proxyDeviceState.Location == nil {
 				authClientResult = &AuthNetworkClientResult{
@@ -1249,8 +1247,8 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			if registration != nil {
 				registration.bindInTx(tx, clientSession, clientId, deviceId)
 			}
-			if agentKeyId != nil {
-				recordApiKeyClientInTx(clientSession.Ctx, tx, *agentKeyId, clientSession.ByJwt.NetworkId, clientId)
+			if admission.agentKeyId != nil {
+				recordApiKeyClientInTx(clientSession.Ctx, tx, *admission.agentKeyId, clientSession.ByJwt.NetworkId, clientId)
 			}
 
 			// a failure here panics, which rolls back the client, its device
@@ -1266,7 +1264,8 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					UniqueExitStrict:   uniqueExitAssignment != nil && uniqueExitPlan.replaceMode == UniqueExitReplaceStrict,
 					// validated by the plans above; the proxy's device sets it
 					// on every discovery it makes
-					ExitClass: authClient.ProxyConfig.ExitClass,
+					ExitClass:     authClient.ProxyConfig.ExitClass,
+					LocationFixed: admission.proxyLocationFixed,
 				}
 				var err error
 				proxyDeviceConfigJson, err = createProxyDeviceConfigInTx(clientSession.Ctx, tx, proxyDeviceConfig)

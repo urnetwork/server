@@ -12563,6 +12563,13 @@ var migrations = []any{
 	// running release reads neither. Apply before deploying the api and the
 	// taskworker that read the table.
 	newSqlMigration(playPurchaseMoveSchemaSql),
+
+	// The ids of the merged location rows, each with the row it was merged into
+	// (location_merge_schema.go): one new empty table, created only when absent,
+	// under a five-second lock bound. Nothing existing is locked or rewritten. The
+	// running taskworker merges no locations until it is replaced. Apply before
+	// deploying the api and the taskworker that read and write it.
+	newSqlMigration(locationMergeSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

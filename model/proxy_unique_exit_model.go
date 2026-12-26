@@ -751,8 +751,9 @@ func UniqueExitProviderSpecs(location *sdk.ConnectLocation) ([]*ProviderSpec, er
 
 // UniqueExitLocationSpecs turns a proxy's exit_location_ids into the provider
 // specs its exits are drawn from: any of the named countries, regions or
-// cities, for example the states of a coast. Each id must name a location,
-// and at most MaxExitLocationIds may be given.
+// cities, for example the states of a coast. Each id must name a location, one
+// whose row was merged away the one it was merged into, and at most
+// MaxExitLocationIds may be given.
 func UniqueExitLocationSpecs(ctx context.Context, locationIds []server.Id, settings *UniqueExitSettings) ([]*ProviderSpec, error) {
 	if len(locationIds) == 0 {
 		return nil, errors.New("exit_location_ids names no location.")
@@ -760,22 +761,18 @@ func UniqueExitLocationSpecs(ctx context.Context, locationIds []server.Id, setti
 	if settings.MaxExitLocationIds < len(locationIds) {
 		return nil, fmt.Errorf("exit_location_ids may name at most %d locations.", settings.MaxExitLocationIds)
 	}
-	unique := []server.Id{}
+	locations := GetLocations(ctx, locationIds)
 	seen := map[server.Id]bool{}
+	specs := make([]*ProviderSpec, 0, len(locationIds))
 	for _, locationId := range locationIds {
-		if !seen[locationId] {
-			seen[locationId] = true
-			unique = append(unique, locationId)
-		}
-	}
-	locations := GetLocations(ctx, unique)
-	specs := make([]*ProviderSpec, 0, len(unique))
-	for _, locationId := range unique {
-		if location, ok := locations[locationId]; !ok || location == nil {
+		location, ok := locations[locationId]
+		if !ok || location == nil {
 			return nil, fmt.Errorf("exit_location_ids names an unknown location: %s.", locationId)
 		}
-		id := locationId
-		specs = append(specs, &ProviderSpec{LocationId: &id})
+		if !seen[location.LocationId] {
+			seen[location.LocationId] = true
+			specs = append(specs, &ProviderSpec{LocationId: &location.LocationId})
+		}
 	}
 	return specs, nil
 }

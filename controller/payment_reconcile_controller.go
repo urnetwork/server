@@ -723,6 +723,9 @@ type paymentReconcileRun struct {
 	// how long the run has waited for store call retries, all stores together
 	// (payment_reconcile_retry.go)
 	retryDelay time.Duration
+	// the pace the Solana legs read their chain source at (solanaRpcPace); nil
+	// before the first read
+	solanaPace *cryptoRpcPace
 	// per store, the errors that hold its watermark (countStoreError)
 	watermarkErrors map[string]int
 	// per store, the time its watermark advances to when not the run's start
@@ -3470,23 +3473,30 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 			return false, nil
 		}
 
-		// a transient failure is sent once more (payment_reconcile_retry.go)
+		// a transient failure is sent once more (payment_reconcile_retry.go),
+		// at the pace of the legs after it (crypto_rpc_pace.go)
 		statuses, err := paymentReconcileStoreCall(run, store, func() (*solanaSignatureStatusesResponse, error) {
-			return server.HttpPostRequireStatusOk(
-				ctx,
-				solanaRpcUrlFunc(),
-				map[string]any{
-					"jsonrpc": "2.0",
-					"id":      1,
-					"method":  "getSignatureStatuses",
-					"params": []any{
-						signatures[start:end],
-						map[string]any{"searchTransactionHistory": true},
+			var response *solanaSignatureStatusesResponse
+			err := run.solanaRpcPace().do(ctx, "getSignatureStatuses", func() error {
+				var err error
+				response, err = server.HttpPostRequireStatusOk(
+					ctx,
+					solanaRpcUrlFunc(),
+					map[string]any{
+						"jsonrpc": "2.0",
+						"id":      1,
+						"method":  "getSignatureStatuses",
+						"params": []any{
+							signatures[start:end],
+							map[string]any{"searchTransactionHistory": true},
+						},
 					},
-				},
-				server.NoCustomHeaders,
-				server.ResponseJsonObject[*solanaSignatureStatusesResponse],
-			)
+					server.NoCustomHeaders,
+					server.ResponseJsonObject[*solanaSignatureStatusesResponse],
+				)
+				return cryptoRpcHttpRefusal("getSignatureStatuses", err)
+			})
+			return response, err
 		})
 		if err == nil && len(statuses.Result.Value) != end-start {
 			err = fmt.Errorf(

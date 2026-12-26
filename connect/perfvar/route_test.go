@@ -3,6 +3,7 @@
 package perfvar
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -464,6 +465,7 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 	// same outer IP packet boundary. Applying InnerMtu here fragments server
 	// QUIC packets before the directional link can model its configured MTU.
 	edgeSettings.Mtu = carrierTunMtu(profile)
+	edgeSettings.TcpCongestionControl = cmp.Or(profile.PlatformTcpCongestionControl, profile.TcpCongestionControl)
 	edgeTun, err := clientconnect.CreateTun(environmentCtx, edgeSettings)
 	if err != nil {
 		cancel()
@@ -627,7 +629,7 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 		edgeTun:               edgeTun,
 		edgeAddress:           edgeAddress,
 		platformTrust: map[string]*routePlatformTrust{
-			"edge": {address: edgeAddress, h1Roots: h1Roots, h3Tls: handler.TransportTls()},
+			"edge": {address: edgeAddress, h1Roots: h1Roots, h3Tls: handler.TransportTls(), h1Certificate: serverTlsConfig.Certificates[0].Certificate[0]},
 		},
 		h1Port:                       h1Port,
 		h3Port:                       h3Port,
@@ -660,6 +662,8 @@ type routePlatformTrust struct {
 	address netip.Addr
 	h1Roots *x509.CertPool
 	h3Tls   *server.TransportTls
+	// DER, the one certificate of h1Roots
+	h1Certificate []byte
 }
 
 // Generate the fixture H1 certificate for the address used by the real dialer.
@@ -767,6 +771,7 @@ func (self *routeEnvironment) newClientNodeWithProfileAt(
 	// nested inside the VPN. Using it here fragments a legal 1,200-byte QUIC
 	// UDP payload before the link simulator can enforce its 1,280-byte path.
 	settings.Mtu = carrierTunMtu(accessProfile)
+	settings.TcpCongestionControl = accessProfile.TcpCongestionControl
 	clientTun, err := clientconnect.CreateTun(self.ctx, settings)
 	if err != nil {
 		self.t.Fatalf("create %s TUN: %v", name, err)

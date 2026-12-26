@@ -105,7 +105,7 @@ func ComputePassiveProviderBandwidth(
 			`
 			SELECT
 				COUNT(*),
-				COALESCE(SUM(contract_close.used_transfer_byte_count), 0)::bigint,
+				COALESCE(SUM(`+contractCountedByteCountSql("contract_close.used_transfer_byte_count", "transfer_contract.transfer_byte_count")+`), 0)::bigint,
 				MIN(transfer_contract.create_time),
 				MAX(contract_close.close_time)
 

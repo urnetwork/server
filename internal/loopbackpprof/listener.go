@@ -16,7 +16,11 @@
 //   - /debug/pprof/profile: a CPU profile of the process for `seconds`, 30 by
 //     default, cut to 60;
 //   - /debug/pprof/heap, allocs, mutex and block: a snapshot, protobuf, or
-//     text with `debug=1`.
+//     text with `debug=1`;
+//   - /debug/timercensus, on connect alone: which timers set off the runtime's
+//     heap walks, as text, from a census of the process's timer changes for
+//     `seconds`, 30 by default, cut to 60 (server timer_census_report.go). No
+//     census runs outside a request.
 //
 // Not served: goroutine, whose dump of a connect process's millions of
 // goroutines stops the world for as long as it takes; trace; cmdline;
@@ -37,6 +41,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -140,14 +145,32 @@ type Settings struct {
 	// the bound on reading a request's header: 10 s. Non-positive is refused
 	// at start.
 	ReadHeaderTimeout time.Duration
-	// the time to build and write a response beyond MaxCpuProfileDuration;
-	// their sum is the HTTP write timeout. 30 s. Non-positive is refused at
-	// start.
+	// the time to build and write a response beyond the longer of
+	// MaxCpuProfileDuration and MaxTimerCensusDuration; their sum is the HTTP
+	// write timeout. 30 s. Non-positive is refused at start.
 	WriteTimeoutMargin time.Duration
 	// how long an idle connection stays open: 1 m. Non-positive is refused at
 	// start.
 	IdleTimeout time.Duration
 
+	// Starts a census of the process's timer changes, and returns the finish
+	// that ends it and gives its text, called once, or the reason it can't
+	// start, such as a census that runs already. Nil, the default, for a
+	// service without one, where /debug/timercensus is 404.
+	StartTimerCensus func() (finish func() string, err error)
+	// a census's length when the request names no seconds: 30 s, as a CPU
+	// profile's, so the two can cover the same time. Non-positive is refused
+	// at start.
+	DefaultTimerCensusDuration time.Duration
+	// the longest census, to which a longer request is cut: 60 s, which bounds
+	// how long one request keeps every counted timer change sampled.
+	// Non-positive is refused at start.
+	MaxTimerCensusDuration time.Duration
+
+	// Nil outside package tests. Called with the request's context and the
+	// census's length before the census's wait, which waits the length it
+	// returns.
+	timerCensusWaitForTest func(ctx context.Context, duration time.Duration) time.Duration
 	// Nil outside package tests. Called with the request's context and the CPU
 	// profile's length before the profile's wait, which waits the length it
 	// returns.
@@ -157,12 +180,14 @@ type Settings struct {
 // The listener's defaults, a new instance on every call.
 func DefaultSettings() *Settings {
 	return &Settings{
-		DefaultCpuProfileDuration: 30 * time.Second,
-		MaxCpuProfileDuration:     60 * time.Second,
-		MaxConcurrentRequestCount: 2,
-		ReadHeaderTimeout:         10 * time.Second,
-		WriteTimeoutMargin:        30 * time.Second,
-		IdleTimeout:               1 * time.Minute,
+		DefaultCpuProfileDuration:  30 * time.Second,
+		MaxCpuProfileDuration:      60 * time.Second,
+		MaxConcurrentRequestCount:  2,
+		ReadHeaderTimeout:          10 * time.Second,
+		WriteTimeoutMargin:         30 * time.Second,
+		IdleTimeout:                1 * time.Minute,
+		DefaultTimerCensusDuration: 30 * time.Second,
+		MaxTimerCensusDuration:     60 * time.Second,
 	}
 }
 
@@ -170,6 +195,9 @@ func DefaultSettings() *Settings {
 func (self *Settings) validate() error {
 	if self.DefaultCpuProfileDuration <= 0 || self.MaxCpuProfileDuration <= 0 {
 		return errors.New("pprof listener CPU profile durations must be positive")
+	}
+	if self.DefaultTimerCensusDuration <= 0 || self.MaxTimerCensusDuration <= 0 {
+		return errors.New("pprof listener timer census durations must be positive")
 	}
 	if self.MaxConcurrentRequestCount <= 0 {
 		return errors.New("pprof listener concurrent request count must be positive")
@@ -180,13 +208,45 @@ func (self *Settings) validate() error {
 	return nil
 }
 
-// The length of a CPU profile asked for seconds, cut to MaxCpuProfileDuration.
-func (self *Settings) cpuProfileDuration(seconds int64) time.Duration {
+// The length of a request for seconds, cut to maxDuration.
+func cutSeconds(seconds int64, maxDuration time.Duration) time.Duration {
 	// compared in whole seconds first, so a large request can't overflow
-	if int64(self.MaxCpuProfileDuration/time.Second) < seconds {
-		return self.MaxCpuProfileDuration
+	if int64(maxDuration/time.Second) < seconds {
+		return maxDuration
 	}
-	return min(time.Duration(seconds)*time.Second, self.MaxCpuProfileDuration)
+	return min(time.Duration(seconds)*time.Second, maxDuration)
+}
+
+// The length a request asks for with its one parameter, seconds, or
+// defaultDuration without it, cut to maxDuration. Not ok, with the answer
+// written, when the query names anything else or a malformed value.
+func requestedDuration(w http.ResponseWriter, r *http.Request, defaultDuration time.Duration, maxDuration time.Duration) (duration time.Duration, ok bool) {
+	value, present, ok := pprofQueryValue(r.URL.Query(), "seconds")
+	if !ok {
+		http.Error(w, "only one seconds parameter is accepted", http.StatusBadRequest)
+		return 0, false
+	}
+	if !present {
+		return min(defaultDuration, maxDuration), true
+	}
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || seconds <= 0 {
+		http.Error(w, "seconds must be a positive whole number", http.StatusBadRequest)
+		return 0, false
+	}
+	return cutSeconds(seconds, maxDuration), true
+}
+
+// Waits duration, or until ctx is done: the client went away or the listener
+// closes.
+func waitDuration(ctx context.Context, duration time.Duration, waitForTest func(ctx context.Context, duration time.Duration) time.Duration) {
+	if waitForTest != nil {
+		duration = waitForTest(ctx, duration)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(duration):
+	}
 }
 
 // Unset or a true value (1, t, true) serves. Any other value, 0 and false
@@ -292,7 +352,7 @@ func New(service *Service, settings *Settings, registerer prometheus.Registerer)
 	self.httpServer = &http.Server{
 		Handler:           http.HandlerFunc(self.serveHttp),
 		ReadHeaderTimeout: settings.ReadHeaderTimeout,
-		WriteTimeout:      settings.MaxCpuProfileDuration + settings.WriteTimeoutMargin,
+		WriteTimeout:      max(settings.MaxCpuProfileDuration, settings.MaxTimerCensusDuration) + settings.WriteTimeoutMargin,
 		IdleTimeout:       settings.IdleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
@@ -330,7 +390,8 @@ func (self *Listener) run(listener net.Listener) {
 func (self *Listener) serveHttp(w http.ResponseWriter, r *http.Request) {
 	snapshotName, snapshot := pprofSnapshotName(r.URL.Path)
 	cpuProfile := r.URL.Path == "/debug/pprof/profile"
-	if !snapshot && !cpuProfile {
+	timerCensus := r.URL.Path == "/debug/timercensus" && self.settings.StartTimerCensus != nil
+	if !snapshot && !cpuProfile && !timerCensus {
 		http.NotFound(w, r)
 		return
 	}
@@ -339,9 +400,12 @@ func (self *Listener) serveHttp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only GET is served", http.StatusMethodNotAllowed)
 		return
 	}
-	if cpuProfile {
+	switch {
+	case cpuProfile:
 		self.serveCpuProfile(w, r)
-	} else {
+	case timerCensus:
+		self.serveTimerCensus(w, r)
+	default:
 		self.serveSnapshot(w, r, snapshotName)
 	}
 }
@@ -351,19 +415,9 @@ func (self *Listener) serveHttp(w http.ResponseWriter, r *http.Request) {
 // listener closes. The process runs one CPU profile at a time, so a second
 // is refused with 409.
 func (self *Listener) serveCpuProfile(w http.ResponseWriter, r *http.Request) {
-	value, present, ok := pprofQueryValue(r.URL.Query(), "seconds")
+	duration, ok := requestedDuration(w, r, self.settings.DefaultCpuProfileDuration, self.settings.MaxCpuProfileDuration)
 	if !ok {
-		http.Error(w, "only one seconds parameter is accepted", http.StatusBadRequest)
 		return
-	}
-	duration := min(self.settings.DefaultCpuProfileDuration, self.settings.MaxCpuProfileDuration)
-	if present {
-		seconds, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || seconds <= 0 {
-			http.Error(w, "seconds must be a positive whole number", http.StatusBadRequest)
-			return
-		}
-		duration = self.settings.cpuProfileDuration(seconds)
 	}
 	if !self.admit() {
 		http.Error(w, "busy: other profiles are being served", http.StatusServiceUnavailable)
@@ -383,13 +437,41 @@ func (self *Listener) serveCpuProfile(w http.ResponseWriter, r *http.Request) {
 	// deferred, so even a panic net/http recovers can't leave the process's
 	// profiler running
 	defer pprof.StopCPUProfile()
-	if self.settings.cpuProfileWaitForTest != nil {
-		duration = self.settings.cpuProfileWaitForTest(r.Context(), duration)
+	waitDuration(r.Context(), duration, self.settings.cpuProfileWaitForTest)
+}
+
+// A census of the process's timer changes for its seconds, or the default,
+// cut to MaxTimerCensusDuration, as text. It ends early when the client goes
+// away or the listener closes. One runs at a time, so a second is refused
+// with 409.
+func (self *Listener) serveTimerCensus(w http.ResponseWriter, r *http.Request) {
+	duration, ok := requestedDuration(w, r, self.settings.DefaultTimerCensusDuration, self.settings.MaxTimerCensusDuration)
+	if !ok {
+		return
 	}
-	select {
-	case <-r.Context().Done():
-	case <-time.After(duration):
+	if !self.admit() {
+		http.Error(w, "busy: other profiles are being served", http.StatusServiceUnavailable)
+		return
 	}
+	defer self.release()
+
+	finish, err := self.settings.StartTimerCensus()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	text := ""
+	func() {
+		// deferred, so even a panic net/http recovers can't leave the census
+		// running
+		defer func() {
+			text = finish()
+		}()
+		waitDuration(r.Context(), duration, self.settings.timerCensusWaitForTest)
+	}()
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	// a write error is the client gone, with no one left to tell
+	_, _ = io.WriteString(w, text)
 }
 
 // A snapshot of one runtime/pprof profile, as protobuf, or as text with
@@ -444,8 +526,8 @@ func (self *Listener) release() {
 	<-self.admission
 }
 
-// Stops serving, ends a CPU profile in flight early, waits for the requests
-// in flight, and withdraws the port. Safe on nil and more than once.
+// Stops serving, ends a CPU profile or a census in flight early, waits for the
+// requests in flight, and withdraws the port. Safe on nil and more than once.
 func (self *Listener) Close() {
 	if self == nil {
 		return

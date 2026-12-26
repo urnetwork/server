@@ -1099,7 +1099,9 @@ as section 1 has it.
   an agent key opened, or of a client that descends from one, is refused on the
   App admin and Own client payout routes on every network
   (`model.ClientCredentialRefusesAdmin`), and a proxy it opens is held to the
-  key's locations and caps and recorded to it.
+  key's locations and caps and recorded to it. A proxy a key with locations
+  opens keeps the location it was created with
+  (`proxy/proxy_device_fixed_location.go`).
 - **The hosted MCP** hands an agent key only proxies the key opened
   (`model.AgentKeyProxyReuse`).
 
