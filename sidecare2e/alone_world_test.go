@@ -68,6 +68,7 @@ func TestAloneWorld(t *testing.T) {
 		// with the real check of mail proofs where its program was built
 		aloneWebAddresses(t)
 		world, client, listener := newUserTerminalWorld(t, settings)
+		listener = &aloneHomeListener{Listener: listener}
 		web := newAloneWeb(ctx, world)
 		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
 		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
