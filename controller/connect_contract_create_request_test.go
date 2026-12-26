@@ -181,7 +181,12 @@ func (self *contractCreateRequestTestOob) SendControl(frames []*protocol.Frame, 
 	self.running.Add(1)
 	go func() {
 		defer self.running.Done()
-		resultFrames, err := ConnectControlFrames(self.ctx, self.clientId, frames, connect.DefaultContractManagerSettings())
+		// the database raises a canceled test's end, which nothing else on this goroutine takes
+		resultFrames, err := server.HandleError2(func() ([]*protocol.Frame, error) {
+			return ConnectControlFrames(self.ctx, self.clientId, frames, connect.DefaultContractManagerSettings())
+		}, func(err error) ([]*protocol.Frame, error) {
+			return nil, err
+		})
 		for _, frame := range frames {
 			connect.MessagePoolReturn(frame.MessageBytes)
 		}

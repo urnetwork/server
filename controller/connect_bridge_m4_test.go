@@ -148,7 +148,10 @@ func (self *bridgeM4Platform) AddClient(ctx context.Context, args *sidecartest.B
 
 // Every control frame to server's controller, as api's control route hands it: contracts, provide modes and keys.
 // While control is held, a call waits for the hold to end before the controller reads anything. A call counts itself
-// running before it looks for a hold, so a hold set after the look waits for the call to end.
+// running before it looks for a hold, so a hold set after the look waits for the call to end. The database raises a
+// canceled run's end out of the controller, for the caller's boundary to take, as api's router does: a client sends its
+// contracts' closes as its world ends, on a goroutine of its own, where the raise ended the whole test program. Here it
+// is the call's error.
 func (self *bridgeM4Platform) Control(ctx context.Context, clientId connect.Id, frames []*protocol.Frame) ([]*protocol.Frame, error) {
 	for {
 		self.runningControlCount.Update(func(count int) int { return count + 1 })
@@ -174,7 +177,11 @@ func (self *bridgeM4Platform) Control(ctx context.Context, clientId connect.Id, 
 		}
 	}
 	defer self.runningControlCount.Update(func(count int) int { return count - 1 })
-	return ConnectControlFrames(self.ctx, server.Id(clientId), frames, connect.DefaultContractManagerSettings())
+	return server.HandleError2(func() ([]*protocol.Frame, error) {
+		return ConnectControlFrames(self.ctx, server.Id(clientId), frames, connect.DefaultContractManagerSettings())
+	}, func(err error) ([]*protocol.Frame, error) {
+		return nil, err
+	})
 }
 
 // Holds every control call from now on, once each call already past the hold's check has ended, or fails t past
@@ -319,6 +326,24 @@ func TestScenarioS8OnT3(t *testing.T) {
 		settings := sidecartest.DefaultBridgeNetSettings()
 		settings.Platform = newBridgeM4Platform(t, ctx)
 		sidecartest.RunScenario(t, sidecartest.BridgeScenarioS8(settings), nil)
+	})
+}
+
+// A client closes its contracts as its world ends, once the run's context is canceled, on a goroutine nothing recovers.
+// The platform answers such a call with the end as its error: a raise there ended the test program, and every test after
+// it with it.
+func TestBridgeControlAfterTheRunEndedIsAnErrorOnT3(t *testing.T) {
+	testingAclRun(t, func(t testing.TB, ctx context.Context) {
+		endedCtx, cancel := context.WithCancel(ctx)
+		platform := newBridgeM4Platform(t, endedCtx)
+		cancel()
+		frames := []*protocol.Frame{closeContractFrame(t, server.NewId())}
+		defer returnConnectControlFrames(frames)
+		answers, err := platform.Control(ctx, connect.Id(server.NewId()), frames)
+		defer returnConnectControlFrames(answers)
+		if !server.IsDoneError(err) || 0 < len(answers) {
+			t.Fatalf("a close sent after the run ended was answered %d frames, %v", len(answers), err)
+		}
 	})
 }
 
