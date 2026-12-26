@@ -512,7 +512,7 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 	var withheld sidecar.SearchToolResult
 	if err := waitUserFind(ctx, t, func() error {
 		withheld = sidecar.SearchToolResult{}
-		readUserRecordMcp(ctx, t, session, "search", args, &withheld)
+		self.searchMcp(ctx, t, session, args, &withheld)
 		if withheld.Status.Tainted {
 			t.Fatal("a search that withheld the import tainted its run")
 		}
@@ -541,7 +541,7 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 	}
 	included := map[string]any{"query": "harbor", "repos": args["repos"], "untrusted": "include"}
 	var shown sidecar.SearchToolResult
-	readUserRecordMcp(ctx, t, session, "search", included, &shown)
+	self.searchMcp(ctx, t, session, included, &shown)
 	index := slices.IndexFunc(shown.Hits, func(hit *sidecar.SearchToolHit) bool { return hit.Trust == "untrusted" })
 	if !shown.Status.Tainted || index < 0 || shown.Hits[index].Stub {
 		t.Fatalf("a search that includes the import: %+v", shown.Status)
@@ -565,6 +565,29 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 	}
 }
 
+// One search over the agent's MCP session. The tool keeps the cause of a failure from the agent and from the daemon's log
+// (I-7, I-13), so a failure says beside the tool's word what the same search answers at Dana's terminal, which names the
+// cause, and what the laptop's daemon logged last.
+func (self *userFind1Journey) searchMcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, args map[string]any, result any) {
+	t.Helper()
+	answered := false
+	defer func() {
+		if answered {
+			return
+		}
+		arguments := []string{"search", fmt.Sprint(args["query"]), "--format=json"}
+		if repos, ok := args["repos"].([]string); ok {
+			for _, repo := range repos {
+				arguments = append(arguments, "--repo="+repo)
+			}
+		}
+		output, err := self.Laptop.run(ctx, arguments...)
+		t.Logf("the agent's search %v failed; at the laptop's terminal it answers: %v\n%s\nthe laptop's daemon:\n%s", args, err, output, self.Laptop.recentLog())
+	}()
+	readUserRecordMcp(ctx, t, session, "search", args, result)
+	answered = true
+}
+
 // Dana turns a repo's index off at her terminal. A search leaves the repo out and says so; one that names it scans what
 // the device holds of the ref's newest version, which the push that turned the index off moved: the files it read there,
 // by their text and by their names (DESIGN §11.14), and the answer says that the index is off.
@@ -581,7 +604,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	}
 	if err := waitUserFind(ctx, t, func() error {
 		var result sidecar.SearchToolResult
-		readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster"}, &result)
+		self.searchMcp(ctx, t, session, map[string]any{"query": "harbormaster"}, &result)
 		if !excluded(result.Coverage) || len(hits(&result)) != 0 {
 			return fmt.Errorf("it covers %d refs and shows %d hits of the repo", len(result.Coverage), len(hits(&result)))
 		}
@@ -595,7 +618,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	// a word of the file's text, then one of its name alone
 	for _, query := range []string{"harbormaster", "master.go"} {
 		var named sidecar.SearchToolResult
-		readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": query, "repos": []string{self.code.id.String()}}, &named)
+		self.searchMcp(ctx, t, session, map[string]any{"query": query, "repos": []string{self.code.id.String()}}, &named)
 		if scanned := hits(&named); !excluded(named.Coverage) || len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil || scanned[0].Open.Arguments["path"] != "src/master.go" {
 			t.Fatalf("a search for %q that names the repo shows %+v over %+v", query, scanned, named.Coverage)
 		}
