@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -91,8 +90,10 @@ func TestE2eUserBw12(t *testing.T) {
 		phone, laptop, to, screens := bw.Handset, bw.Receiver, bw.Address, bw.closing.Screens()
 		prizes, shop, friends := bw.Domains.Get(t, "prizes.example"), bw.Domains.Get(t, "shop.example"), bw.Domains.Get(t, "friends.example")
 		month := clock.Now()
+		// one a device, however often its mailbox changes meanwhile
 		if err := bw.closing.Surprises().Expect("each device leaves the one long message sealed while it may not open it", sidecartest.CaseSurpriseAlarm,
-			regexp.QuoteMeta(string(sidecar.SidecarEventMailReceiverAlarm)), 1, 1000); err != nil {
+			"^"+string(sidecar.SidecarEventMailReceiverAlarm)+" "+string(sidecar.SidecarMailReceiverAlarmDeposit)+
+				" repo "+phone.MailboxId(t).String()+" peer "+laptop.app.Core().Identity().SidecarId.String()+"$", 1, 4); err != nil {
 			t.Fatal(err)
 		}
 

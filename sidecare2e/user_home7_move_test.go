@@ -36,16 +36,16 @@ func TestE2eUserHome7Move(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		settings.Configure = append(settings.Configure, closing.join)
-		if err := closing.Surprises().Expect("a device that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
-			`\[tls\]\S+ (server|client) c=(true|false) \S+ completeHandshake failed: local error: tls: bad record MAC$`, 0, 4); err != nil {
-			t.Fatal(err)
-		}
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 		nas, laptop := world.Nas, world.Laptop
+		if err := closing.Surprises().Expect("the NAS or the laptop that has just started refuses the end of a handshake its last run began", sidecartest.CaseSurpriseError,
+			`\[tls\](`+nas.Binding.ClientId.String()+`|`+laptop.Binding.ClientId.String()+`) (server|client) c=(true|false) `+caseRedisId+` completeHandshake failed: local error: tls: bad record MAC$`, 0, 4); err != nil {
+			t.Fatal(err)
+		}
 		networkId := server.Id(world.NetworkId())
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		journey.repoId = journey.makeRepo(ctx, t, nas, privacy.Capture.CanaryText("the NAS's repo name"))

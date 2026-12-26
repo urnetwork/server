@@ -273,7 +273,7 @@ func TestE2eUserMerge16(t *testing.T) {
 		// The enclave cannot release it to itself, through its settings or beside them. Each reader of the file it wrote
 		// passes over it and says so.
 		if err := closing.Surprises().Expect("Dana's desk, her phone and the enclave's own readers pass over the settings the enclave wrote in her place",
-			sidecartest.CaseSurpriseAlarm, string(sidecar.SidecarEventRecordAlarm), 1, 8); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+" repo "+world.vaultId.String()+`\b`, 1, 8); err != nil {
 			t.Fatal(err)
 		}
 		world.requireSettingsKept(ctx, t, room, &sidecar.EnclaveReleasedVersion{RepoId: agentsRepoId, Path: path, Version: second, EffectKey: "the enclave's own"})

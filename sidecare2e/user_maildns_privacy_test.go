@@ -780,7 +780,9 @@ func (self *maildnsPrivate) checkMetadata(t testing.TB) {
 // resolvers, and raises the alarm.
 func (self *maildnsPrivate) checkForgery(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if err := self.closing.Surprises().Expect("the operator serves a forged TLSA record, and the zone watch says so at every pass", sidecartest.CaseSurpriseAlarm, "dns_alarm", 1, 1000); err != nil {
+	// the zone watch misses the laptop's own key in the answer, and the receiver's look at its key finds another's
+	if err := self.closing.Surprises().Expect("the operator serves a forged TLSA record, and the zone watch says so at every pass", sidecartest.CaseSurpriseAlarm,
+		"^"+string(sidecar.SidecarEventDnsAlarm)+" ("+string(sidecar.SidecarDnsAlarmUnrequested)+"|"+string(sidecar.SidecarDnsAlarmZoneMismatch)+")"+caseAlarmEnd, 1, 1000); err != nil {
 		t.Fatal(err)
 	}
 	owner := "_25._tcp.mx." + dns.Fqdn(self.domain())

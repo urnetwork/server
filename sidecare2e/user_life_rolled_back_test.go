@@ -78,7 +78,7 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 		writeUserTeam5Version(ctx, t, anaFiles.Repo(repoId), "plan.md", before)
 
 		if err := closing.Surprises().Expect("Ben's phone says once that the log it is served ends below what it holds",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 1, 1); err != nil {
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmRollback)+`\b`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 		alarms := make(chan *sdk.SidecarEvent, 16)

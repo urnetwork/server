@@ -372,10 +372,6 @@ func TestE2eUserHome4(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := home3Settings()
 		settings.Configure = append(settings.Configure, closing.join)
-		if err := closing.Surprises().Expect("the NAS stops while it opens a session with a device",
-			sidecartest.CaseSurpriseError, `\[tls\][0-9a-f-]{36} client c=false [0-9a-f-]{36} completeHandshake failed: context canceled$`, 0, 4); err != nil {
-			t.Fatal(err)
-		}
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
