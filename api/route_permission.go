@@ -443,6 +443,21 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				}
 			}
 		}
+		// And `ur`'s one command that ends the person's own membership of this
+		// team, which every role may (oauth/urcli_own_leave.go).
+		if refused && ok && credential.signedInPerson &&
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) {
+					return false
+				}
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) {
+					return false
+				}
+			}
+		}
 	}
 	if refused {
 		rolePermissionRefusalCounter.WithLabelValues(routeKey, string(permission)).Inc()
