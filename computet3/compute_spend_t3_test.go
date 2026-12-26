@@ -890,3 +890,68 @@ func TestStatementLotsAloneComeInWholeMonths(t *testing.T) {
 		}
 	})
 }
+
+// A month's statement and the lots alone say what a refund of each lot would return and until when, never past what is
+// available, to an Owner, a Billing admin and the network's own sign-in alone; what is said is what a refund returns.
+func TestStatementSaysWhatCanGoBackToACard(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		registerComputeT3Refunds()
+		spending := newComputeT3Spending(t3, computeT3Midday(time.Now().UTC()))
+		start := t3.queryInt(`SELECT settled_nano_usd FROM compute_account WHERE network_id = $1`, spending.networkId)
+		stripe := spending.purchase(spending.networkId, computeT3Usd(25), nil).Lot
+		promo := spending.promotion(spending.networkId, computeT3Usd(2)).Lot
+		// all but $9.996 of the balance is held
+		spending.hold(start+computeT3Usd(27)-9_996_000_000, nil)
+		memberA := spending.memberA
+		month := model.ComputeUtcDay(spending.clock.Now()).Format("2006-01")
+		lotsOf := func(caller *handler.ComputeApiCaller, query url.Values) map[operator.Id]*handler.ComputeStatementLotBody {
+			t.Helper()
+			answer := &handler.ComputeStatementAnswer{}
+			if status := spending.serve(http.MethodGet, "/compute/statement", caller, query, answer); status != http.StatusOK {
+				t.Fatalf("the statement answered %d", status)
+			}
+			lots := map[operator.Id]*handler.ComputeStatementLotBody{}
+			for _, lot := range answer.Lots {
+				lots[lot.LotId] = lot
+			}
+			if lots[operator.Id(stripe.LotId)] == nil || lots[operator.Id(promo.LotId)] == nil {
+				t.Fatalf("the lots of %s: %+v", month, answer.Lots)
+			}
+			return lots
+		}
+		network := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
+		network.Credential, network.SidecarId = handler.ComputeApiCredentialNetwork, nil
+		until := stripe.CreateTime.Add(spending.settings.RefundWindow).UnixMilli()
+		for _, query := range []url.Values{{"month": {month}}, {"month": {month}, "part": {handler.ComputeStatementPartLots}}} {
+			for label, caller := range map[string]*handler.ComputeApiCaller{
+				"the network's sign-in": network,
+				"an Owner":              spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER),
+				"a Billing admin":       spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN),
+			} {
+				lots := lotsOf(caller, query)
+				if lot := lots[operator.Id(stripe.LotId)]; lot.RefundableNanoUsd == nil || *lot.RefundableNanoUsd != computeT3Usd(9.99) || lot.RefundUntilMs == nil || *lot.RefundUntilMs != until {
+					t.Errorf("%s, %v: %+v", label, query, lot)
+				}
+				if lot := lots[operator.Id(promo.LotId)]; lot.RefundableNanoUsd != nil || lot.RefundUntilMs != nil {
+					t.Errorf("%s, %v: a promotion can go back: %+v", label, query, lot)
+				}
+			}
+			for _, role := range []bridge.MemberRole{bridge.MemberRole_MEMBER_ROLE_ADMIN, bridge.MemberRole_MEMBER_ROLE_NETWORK_ADMIN,
+				bridge.MemberRole_MEMBER_ROLE_IT_ADMIN, bridge.MemberRole_MEMBER_ROLE_AUDITOR} {
+				for _, lot := range lotsOf(spending.device(memberA, role), query) {
+					if lot.RefundableNanoUsd != nil || lot.RefundUntilMs != nil {
+						t.Errorf("%v, who may not refund, is told %+v", role, lot)
+					}
+				}
+			}
+		}
+		answer, err := controller.ComputeRefundLot(spending.env, t3.ctx, spending.settings, &controller.ComputeRefundLotRequest{NetworkId: spending.networkId, LotId: stripe.LotId})
+		if err != nil || answer.RefundedNanoUsd != computeT3Usd(9.99) {
+			t.Fatalf("the refund: %+v %v", answer, err)
+		}
+		if lot := lotsOf(network, url.Values{"month": {month}})[operator.Id(stripe.LotId)]; lot.RefundableNanoUsd != nil || lot.RefundedNanoUsd == nil || *lot.RefundedNanoUsd != computeT3Usd(9.99) {
+			t.Fatalf("after the refund: %+v", lot)
+		}
+	})
+}
