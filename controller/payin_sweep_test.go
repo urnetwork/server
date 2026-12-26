@@ -710,6 +710,31 @@ func TestPayinSweepRefundBeforeTheSaleComesOffWhatWaits(t *testing.T) {
 	}
 }
 
+// A pay-in refunded while its slice is for sale leaves a shortfall. If the slice
+// doesn't sell, its units make up for it: sold in the next week, they would be
+// more than the pay-ins that are left.
+func TestPayinSweepUnsoldUnitsMakeUpForARefund(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	h.receipt(model.CryptoAssetBtc, 60_000, 30, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetBtc, 40_000, 20, payinTestStart.Add(2*time.Hour))
+	h.ex.refuseOrders = true
+	h.run(start)
+	h.store.receipts = h.store.receipts[:1]
+	h.run(start.Add(time.Minute))
+	if state := h.state(model.PayinSweepModeLive); state.ShortfallBase8["btc"] != 40_000 || state.PendingBase8["btc"] != 0 {
+		t.Fatalf("while it is for sale: short %v, pending %v", state.ShortfallBase8, state.PendingBase8)
+	}
+	for i := 2; i < h.settings.MaxRefusals; i += 1 {
+		h.run(start.Add(time.Duration(i) * time.Minute))
+	}
+	if state := h.state(model.PayinSweepModeLive); state.Slices[0].Stage != payinSweepSliceSold || state.PendingBase8["btc"] != 60_000 || len(state.ShortfallBase8) != 0 {
+		t.Fatalf("unsold: slice %+v, short %v, pending %v", state.Slices[0], state.ShortfallBase8, state.PendingBase8)
+	}
+}
+
 // A week's batch is in even slices of about MaxSliceMicro, each due at a point
 // of its share drawn from the random source; together they take what waits.
 func TestPayinSweepWeeklyBatchSlicesSpreadWithJitter(t *testing.T) {

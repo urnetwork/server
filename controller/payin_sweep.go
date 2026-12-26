@@ -1605,10 +1605,16 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 }
 
 // completeSlice credits the slice's net USDC and returns what it left to
-// what waits.
+// what waits. An open shortfall is made up for first, as with a new pay-in. A
+// wallet coin's slices sell another coin than its shortfall counts.
 func (self *payinSweepJob) completeSlice(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	if slice.SizeBase8 > slice.SoldBase8 {
-		self.state.PendingBase8[slice.Coin] += slice.SizeBase8 - slice.SoldBase8
+		unsold := slice.SizeBase8 - slice.SoldBase8
+		if slices.ContainsFunc(payinSweepCoins, func(coin payinSweepCoin) bool { return coin.Name == slice.Coin && coin.Wallet }) {
+			self.state.PendingBase8[slice.Coin] += unsold
+		} else {
+			self.state.PendingBase8[slice.Coin] = self.takeIn(slice.Coin, self.state.PendingBase8[slice.Coin], unsold, true)
+		}
 	}
 	net := slice.GrossMicro - slice.FeesMicro
 	self.state.ProceedsMicro += net
