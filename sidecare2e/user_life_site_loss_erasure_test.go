@@ -284,6 +284,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop.T3Device, phone.app)
+		site.awaitListenersRepo(ctx, t, laptop)
 		drawer, shelf := &life5ErasureRepo{name: "drawer"}, &life5ErasureRepo{name: "shelf"}
 		repos := []*life5ErasureRepo{drawer, shelf}
 		phoneId := phone.app.Core().Identity().SidecarId
@@ -369,9 +370,11 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		}()
 		// the laptop hears of it, and the desktop is off
 		laptop.mirror(ctx, t, configRepoId, drawer.repoId, shelf.repoId)
-		before := laptop.Follower().Client().Pin()
 
-		site.lose(ctx, t, blocks)
+		before := site.lose(ctx, t, blocks, network.NetworkId)
+		for _, device := range []*life5Device{laptop, desktop} {
+			device.readTo(t, before)
+		}
 		site.newFrame(t)
 		site.step(ctx, t, sidecarrestore.StepHardware)
 		site.step(ctx, t, sidecarrestore.StepOps)
