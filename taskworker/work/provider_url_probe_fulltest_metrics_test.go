@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server/qualityprobe/download"
@@ -17,6 +18,7 @@ import (
 func TestUrlProbeFullTestMetrics(t *testing.T) {
 	const host = "files.synthetic.example"
 	read := func() [9]float64 {
+		speeds, _ := urlProbePerformanceTestFleet(t, urlProbeDownloadBytesPerSecond.WithLabelValues(host).(prometheus.Histogram))
 		return [9]float64{
 			testutil.ToFloat64(urlProbeFullTestsTotal.WithLabelValues("download", "de", "measured")),
 			testutil.ToFloat64(urlProbeFullTestsTotal.WithLabelValues("download", "de", "failed")),
@@ -24,7 +26,7 @@ func TestUrlProbeFullTestMetrics(t *testing.T) {
 			testutil.ToFloat64(urlProbeDownloadsBySiteTotal.WithLabelValues(host, "measured")),
 			testutil.ToFloat64(urlProbeDownloadsBySiteTotal.WithLabelValues(host, "failed")),
 			testutil.ToFloat64(urlProbeDownloadBytesTotal),
-			float64(testutil.CollectAndCount(urlProbeDownloadBytesPerSecond)),
+			float64(speeds),
 			testutil.ToFloat64(urlProbeFullTestsNotTestedTotal.WithLabelValues("download", "stalled")),
 			testutil.ToFloat64(urlProbeFullTestsNotTestedTotal.WithLabelValues("speed_test", "no_time")),
 		}
