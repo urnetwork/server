@@ -18,7 +18,7 @@ import (
 
 // api as its process links it, with no grant check registered by the test: a Member whom the network's rules let buy
 // passes the checkout route's check from their own device, a Member no rule names is refused there, and so is the first
-// one while no verified state is loaded.
+// one once their access ended, which the state doesn't say yet, and while no verified state is loaded.
 func TestApiLetsAMemberBuyByTheNetworksRule(t *testing.T) {
 	networkId := server.NewId()
 	view := sidecartest.NewFakeAclView()
@@ -57,6 +57,10 @@ func TestApiLetsAMemberBuyByTheNetworksRule(t *testing.T) {
 	setComputeApiRead(t, &computeApiBuyState, func(stateNetworkId server.Id) (handler.ComputeApiVerifiedState, *sidecar.AclState, bool) {
 		return state, acl, loaded && stateNetworkId == networkId
 	})
+	live := true
+	setComputeApiRead(t, &computeApiMemberAccess, func(ctx context.Context, memberNetworkId server.Id, memberId server.Id) (bridge.MemberRole, sidecar.MemberRights, bool) {
+		return bridge.MemberRole_MEMBER_ROLE_MEMBER, 0, live && memberNetworkId == networkId
+	})
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	// a body that asks for nothing, which the route refuses after its check of who may buy
 	checkout := func(token *session.ByJwt) int {
@@ -77,7 +81,11 @@ func TestApiLetsAMemberBuyByTheNetworksRule(t *testing.T) {
 	if status := checkout(otherToken); status != http.StatusForbidden {
 		t.Fatalf("a Member no rule names got %d at the checkout", status)
 	}
-	loaded = false
+	live = false
+	if status := checkout(namedToken); status != http.StatusForbidden {
+		t.Fatalf("a Member whose access ended got %d at the checkout", status)
+	}
+	live, loaded = true, false
 	if status := checkout(namedToken); status != http.StatusForbidden {
 		t.Fatalf("a Member got %d at the checkout with no verified state", status)
 	}
