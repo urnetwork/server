@@ -531,6 +531,7 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	restore := self.stopHolder(ctx, t)
 	self.pushBranches(ctx, t, []*userStore5Agent{waiting})
 	restore()
+	self.expectKilledStart(t, killed, slices.Concat(offline, steady))
 	for _, agent := range killed {
 		agent.native.Start(ctx, t)
 	}
@@ -574,6 +575,29 @@ func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
 			`\[tls\]` + caseRedisId + ` server c=false ` + nas + caseHandshakeUnanswered},
 	} {
 		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, deviceCount); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Says that the killed agents start again under the client ids they had, while the platform still holds what the devices
+// that stayed on wrote last to the runs that ended. connect repeats the proof of a new session's key 2, 6, 14 and 30 s
+// after the session began, so two repeats miss a daemon killed within 14 s of it. Their sender gives up after its minute,
+// and the run that starts later is handed them without what came before, which only the killed run had. It logs so once a
+// minute has passed. Nobody waits for them: their session ended with the killed run. A device that speaks with the new
+// run within the minute replaces them, and none is logged. The NAS speaks with each at once and has no part in this. A
+// start asks HeadCheckRoundPeerCount devices, so an agent has as many such sessions at most.
+func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore5Agent, stayed []*userStore5Agent) {
+	t.Helper()
+	senders := []string{self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
+	for _, agent := range stayed {
+		senders = append(senders, agent.native.Binding.ClientId.String())
+	}
+	for _, agent := range killed {
+		if err := self.closing.Surprises().Expect(agent.native.Name+"'s new run is handed the last a device that stayed on wrote to the run that was killed",
+			sidecartest.CaseSurpriseError, `^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
+				`\) exit gap timeout expected=0 queued=[0-9]+ age=1m\S+ budget=1m0s$`,
+			0, sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount); err != nil {
 			t.Fatal(err)
 		}
 	}
