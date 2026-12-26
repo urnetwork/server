@@ -638,11 +638,11 @@ func X402FetchProxyCapSkuId() string {
 	return ""
 }
 
-// What a data pack or compute credit says before it is paid, once hosted proxies
-// are a part of Pro: an agent that bought one to use a proxy would find it
-// refused. "" for any other sku, and until then.
+// What a data pack or compute credit says before it is paid, once a new network
+// needs Pro for a hosted proxy: an agent that bought one to use a proxy would find
+// it refused. "" for any other sku, and until then.
 func x402HostedProxyNote(sku *X402Sku, now time.Time) string {
-	if sku == nil || !model.HostedProxiesPartOfPro(now) {
+	if sku == nil || !model.HostedProxiesNeedProForNewNetworks(now) {
 		return ""
 	}
 	switch sku.Kind {
@@ -664,6 +664,17 @@ func x402WithHostedProxyNote(text string, sku *X402Sku) string {
 		return text
 	}
 	return strings.TrimSuffix(text, ".") + ". " + note
+}
+
+// What a network that buys the sku signed in is quoted. A network from before new
+// networks needed Pro keeps its hosted proxies until the launch, so until then
+// only one that is refused them reads the note.
+func x402NetworkQuoteText(ctx context.Context, networkId server.Id, skuId string, now time.Time) string {
+	text := fmt.Sprintf("payment required for %s", skuId)
+	if !model.HostedProxiesPartOfPro(now) && model.NetworkHostedProxies(ctx, networkId, now).Allowed() {
+		return text
+	}
+	return x402WithHostedProxyNote(text, X402SkuById(skuId))
 }
 
 // The data pack fetch offers a network out of data: the smallest x402 sells,
