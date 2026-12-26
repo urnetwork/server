@@ -42,9 +42,9 @@ func settledUsageChainTestCredits(t testing.TB, ctx context.Context, clients esc
 // A client opens a forward contract, its provider the return companion, and
 // the client the reply carrier that answers the companion. All three serve the
 // client, so each credits the provider with its bytes, and the epoch's usage
-// lists the provider alone, before the extender amendment and under it, with
-// nothing in the extender pool. The same holds for each way a contract is
-// inserted: with a Redis reservation, on the ledger alone and without escrow.
+// lists the provider alone, under both usage rules. The same holds for each way
+// a contract is inserted: with a Redis reservation, on the ledger alone and
+// without escrow.
 func TestReplyCarrierUsageCreditsTheServingClient(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -168,10 +168,10 @@ func TestCompanionOfAReplyCarrierServesTheSameClient(t *testing.T) {
 	})
 }
 
-// A reply carrier may have recorded the serving client as its usage origin.
-// Between two networks its payer tells the origin, so a return companion that
-// answers it still serves the client. In one network, where the payer is on
-// both sides, the recorded origin decides.
+// Between two networks the paying side is a contract's usage origin, and a
+// companion takes it from there: with the carrier's column set to the other
+// side, the next return companion serves the same client. In one network, where
+// the payer is on both sides, the column decides.
 func TestCompanionTakesTheOriginFromThePayingSide(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

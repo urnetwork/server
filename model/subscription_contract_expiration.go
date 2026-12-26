@@ -51,8 +51,8 @@ func contractExpirationDue(expirationTime *time.Time, created, lastReport, cutof
 
 // Whether a contract's usage origin is its source, in a read of transfer_contract
 // that a companion of it follows. Between two networks the origin is the paying
-// side, whatever the row recorded; without a payer, and between two clients of
-// one network, it is what the row recorded.
+// side; without a payer, and between two clients of one network, it is the
+// row's column.
 const contractUsageOriginIsSourceSql = `CASE
 			WHEN source_network_id <> destination_network_id AND payer_network_id = source_network_id THEN true
 			WHEN source_network_id <> destination_network_id AND payer_network_id = destination_network_id THEN false
