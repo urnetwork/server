@@ -294,8 +294,8 @@ func TestE2eUserBw7(t *testing.T) {
 		// 3. While Dana's devices are off nobody else can write her set again.
 		before := readBw5Publication(ctx, t, phone.Mail(ctx, t))
 		mailboxId := phone.MailboxId(t)
-		stopBw5App(ctx, t, bw, phone)
-		stopBw5App(ctx, t, bw, laptop)
+		phone.Stop(ctx, t)
+		laptop.Stop(ctx, t)
 		team.retire(ctx, t, departing)
 		if set := returning.mail.BlockSetForTest(mailboxId); set == nil || set.Version != before.Version {
 			t.Errorf("%s holds %+v before any device of Dana's has run", returning.Name, set)
@@ -438,7 +438,7 @@ func TestE2eUserBw7Receivers(t *testing.T) {
 		for _, device := range []*bwApp{phone, laptop} {
 			awaitBw5Message(ctx, t, device, "inbox", "noor"+bw7MessageSuffix)
 			unread[device.Name] = bw7Unread(t, device)
-			stopBw5App(ctx, t, bw, device)
+			device.Stop(ctx, t)
 		}
 
 		team.retire(ctx, t, old)

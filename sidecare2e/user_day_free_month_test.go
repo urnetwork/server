@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -355,29 +354,11 @@ func (self *userDay3Month) openSchedule(ctx context.Context, t testing.TB, revie
 	}
 }
 
-// What the NAS's own stops and starts leave in the services' log: it draws new provide keys at each start, so it
-// refuses the contract a service's client still holds for its last run and ends that one sequence, after which the
-// client opens another, as the messages that follow show.
-func (self *userDay3Month) startsNasAgain(t testing.TB) {
-	t.Helper()
-	nas := regexp.QuoteMeta(self.Receiver.app.Core().Identity().ClientId.String())
-	for line, reason := range map[string]string{
-		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) exit contract verification failed \(Service\)$`:                     "the NAS, started again, refuses a contract made for its last run",
-		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) ack could not register contracts = Contract verification failed\.$`: "the NAS, started again, does not answer a sequence of its last run",
-		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) exit could not receive ack = Contract verification failed\.$`:       "the NAS, started again, ends a sequence of its last run",
-	} {
-		if err := self.closing.Surprises().Expect(reason, sidecartest.CaseSurpriseError, line, 0, 4); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // The NAS is off for the week of the second review: the site's server keeps its message, no review runs, and the phone
 // shows what it had, also after its app was closed and opened again, and keeps what Sam writes. Once the NAS is back
 // nothing of it is lost.
 func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB, burner *userDay3Burner, kept *bwDelivery, next *bwDelivery) {
 	t.Helper()
-	self.startsNasAgain(t)
 	self.Receiver.Stop(ctx, t)
 	self.await(ctx, t, "the MX to have no receiver for the message", func() error {
 		mta, err := dialBwMta(ctx, self.World, burner.Dns, self.settings.Sender.SourceAddresses[0], self.settings.Sender)
