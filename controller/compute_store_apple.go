@@ -145,7 +145,50 @@ type computeAppleTransaction struct {
 	storefront string
 }
 
-// The compute transaction claims name, refused where they are not one of the compute products whole.
+// A transaction whose account token is no network's id: paid, and nobody's to credit.
+var errAppleStoreNoNetwork = errors.New("apple store: an account token that names no network")
+
+// Records, for support, a payment of the transaction that no network can be credited for: destination_unresolved where
+// nothing names one, destination_deleted where it is gone. Nothing for one that took no money of its own.
+func (self *computeAppleTransaction) recordUnowned(ctx context.Context, reason string, networkId *server.Id) {
+	if self.shared || self.revoked || self.sandbox {
+		return
+	}
+	computeStoreRecordUnowned(ctx, model.SubscriptionMarketApple, self.transactionId, reason, networkId)
+}
+
+// How long a payment that names no network, an offer code's redeemed in the store or a purchase begun there, waits for
+// an app to report it, and so to bind it to the network signed in there, before support hears of it: a day. Apple sends
+// the notification again for longer than that, and a later report is still credited.
+const appleStoreUnreportedAge = 24 * time.Hour
+
+// Notes a crediting notification of a transaction that nothing names a network for yet.
+func (self *computeAppleTransaction) unreported(ctx context.Context, now time.Time) {
+	if appleStoreUnreportedAge <= now.Sub(self.purchaseTime) {
+		self.recordUnowned(ctx, "destination_unresolved", nil)
+	}
+}
+
+// What the report of another network than networkId, the transaction's own, is answered: wrong_network, with whether
+// the server holds the purchase for its own, which lets the app finish it with the store. One whose own network is gone
+// is held by nobody ever: it is recorded for support as that network's own report was, and answered as such, so the app
+// finishes it and its person reads to ask support.
+func (self *computeAppleTransaction) anothersReport(ctx context.Context, networkId server.Id, held bool, networkExists func(ctx context.Context, networkId server.Id) (bool, error)) (*VerifyStorePurchaseResult, error) {
+	if !held {
+		exists, err := networkExists(ctx, networkId)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			self.recordUnowned(ctx, "destination_deleted", &networkId)
+			return NewVerifyStorePurchaseInvalid(), nil
+		}
+	}
+	return verifyWrongNetworkResult(held), nil
+}
+
+// The compute transaction claims name, refused where they are not one of the compute products whole. With
+// errAppleStoreNoNetwork the transaction is answered too, whole but for its network.
 func (self *ComputeAppleStore) transactionOf(claims map[string]any) (*computeAppleTransaction, error) {
 	transaction := &computeAppleTransaction{}
 	transaction.transactionId, _ = appleControllerStringClaim(claims, "transactionId")
@@ -170,12 +213,12 @@ func (self *ComputeAppleStore) transactionOf(claims map[string]any) (*computeApp
 			return nil, fmt.Errorf("compute apple: a %s product of type %q", productId, kind)
 		}
 	}
+	namesNoNetwork := false
 	if token, _ := appleControllerStringClaim(claims, "appAccountToken"); token != "" {
 		networkId, err := server.ParseId(token)
-		if err != nil || networkId == (server.Id{}) {
-			return nil, errors.New("compute apple: an account token that names no network")
+		if namesNoNetwork = err != nil || networkId == (server.Id{}); !namesNoNetwork {
+			transaction.networkId = &networkId
 		}
-		transaction.networkId = &networkId
 	}
 	transaction.appTransactionId, _ = appleControllerStringClaim(claims, "appTransactionId")
 	purchaseMillis, ok := appleControllerInt64Claim(claims, "purchaseDate")
@@ -199,6 +242,9 @@ func (self *ComputeAppleStore) transactionOf(claims map[string]any) (*computeApp
 	transaction.shared = ownership == computeAppleOwnershipShared
 	transaction.transactionReason, _ = appleControllerStringClaim(claims, "transactionReason")
 	transaction.storefront, _ = appleControllerStringClaim(claims, "storefront")
+	if namesNoNetwork {
+		return transaction, errAppleStoreNoNetwork
+	}
 	return transaction, nil
 }
 
@@ -351,6 +397,9 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 	transaction, err := self.transactionOf(claims)
 	if err != nil {
 		glog.Infof("[compute]verify apple transaction: %s\n", err)
+		if errors.Is(err, errAppleStoreNoNetwork) {
+			transaction.recordUnowned(ctx, "destination_unresolved", nil)
+		}
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	if transaction.shared || (transaction.sandbox && !self.settings.SandboxCredit) {
@@ -375,14 +424,15 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 		}
 	}
 	if networkId == nil {
-		return verifyWrongNetworkResult(false), nil
+		// the bind answers who holds the purchase, the reporter or an earlier one, so there is always one
+		return nil, errAppleAccountTokenInvalid
 	}
 	if *networkId != sessionNetworkId {
 		held, err := ComputeStoreHeld(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId, *networkId)
 		if err != nil {
 			return nil, err
 		}
-		return verifyWrongNetworkResult(held), nil
+		return transaction.anothersReport(ctx, *networkId, held, self.deps.NetworkExists)
 	}
 	answer, err := self.credit(ctx, transaction, *networkId)
 	if err != nil {
@@ -425,6 +475,9 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 	}
 	transaction, err := self.transactionOf(notification.TransactionInfo)
 	if err != nil {
+		if credits && errors.Is(err, errAppleStoreNoNetwork) {
+			transaction.recordUnowned(ctx, "destination_unresolved", nil)
+		}
 		return false, err
 	}
 	if !credits && !plan {
@@ -447,6 +500,7 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 				return false, nil
 			}
 			// nothing names its network until the app's report binds it: Apple sends it again
+			transaction.unreported(ctx, server.NowUtc())
 			return false, errAppleAccountTokenInvalid
 		}
 	}

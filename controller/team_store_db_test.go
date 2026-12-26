@@ -115,7 +115,15 @@ func TestTeamFromTheAppStore(t *testing.T) {
 
 		// another network's app, a sandbox purchase of no tester, a product nobody sells, a family's copy
 		_, otherSession := newTeamStripeTestNetwork(t, ctx)
-		connect.AssertEqual(t, report(claims, otherSession), VerifyPurchaseStatusWrongNetwork)
+		another, err := VerifyAppleTransactionClaims(claims, []string{"pro"}, otherSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, []any{another.Status, another.Held}, []any{VerifyPurchaseStatusWrongNetwork, true})
+		uncredited := testTeamAppleClaims(networkId, "team.seats3.monthly", "apple_team_uncredited", "apple_team_uncredited", start, end)
+		another, err = VerifyAppleTransactionClaims(uncredited, []string{"pro"}, otherSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, []any{another.Status, another.Held}, []any{VerifyPurchaseStatusWrongNetwork, false})
+		// one whose own network is gone is support's, and the app finishes it
+		connect.AssertEqual(t, report(testTeamAppleClaims(server.NewId(), "team.seats3.monthly", "apple_team_gone", "apple_team_gone", start, end), otherSession), VerifyPurchaseStatusInvalid)
 		sandbox := testTeamAppleClaims(networkId, "team.seats3.monthly", "apple_team_sandbox", "apple_team_sandbox", start, end)
 		sandbox["environment"] = "Sandbox"
 		connect.AssertEqual(t, report(sandbox, clientSession), VerifyPurchaseStatusInvalid)

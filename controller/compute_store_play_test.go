@@ -393,6 +393,15 @@ func TestPlayGoneNetworkRefunded(t *testing.T) {
 		if refunds := fake.refunded(); len(refunds) != 1 || refunds[0] != "GPA.4444-4444-4444-44444" {
 			tb.Fatalf("refunds %v", refunds)
 		}
+		// as well where another network's app reports it before Play's notice: its money goes back, and neither is credited
+		reporter := store.network()
+		fake.subscription("token_synthetic_gone_reported", testComputeMini, "GPA.4444-4444-4444-44445", start, start.AddDate(0, 1, 0), gone.String(), "")
+		if result := testPlayReport(store.ctx, play, reporter, testComputeMini, "token_synthetic_gone_reported"); result.Status != VerifyPurchaseStatusInvalid {
+			tb.Fatalf("another network's report of a gone one's: %s", result.Status)
+		}
+		if refunds := fake.refunded(); len(refunds) != 2 || refunds[1] != "GPA.4444-4444-4444-44445" || store.credited(reporter) != 0 {
+			tb.Fatalf("refunds %v, credited %v", refunds, store.credited(reporter))
+		}
 		if store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.4444-4444-4444-44444") != nil {
 			tb.Fatal("a gone network was credited")
 		}
