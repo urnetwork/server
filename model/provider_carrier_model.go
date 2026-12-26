@@ -655,6 +655,9 @@ func FindProviderCarriers(args *FindProviderCarriersArgs, clientSession *session
 	switch {
 	case args.LocationId != nil:
 		targetId = args.LocationId
+		if keptLocationId, ok := directoryKeptLocationIds()[*args.LocationId]; ok {
+			targetId = &keptLocationId
+		}
 	case args.LocationGroupId != nil:
 		targetId = args.LocationGroupId
 	default:

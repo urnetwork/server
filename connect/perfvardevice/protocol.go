@@ -58,6 +58,9 @@ type Config struct {
 	// the device with the packet tunnel's Go limit and policy; else as in the
 	// test's own process, with no limit
 	IosMemory bool `json:"ios_memory"`
+	// the device has one exit, through the one provider it is given, so that
+	// everything it carries shares that exit (oneExitDiscovery)
+	OneExit bool `json:"one_exit"`
 }
 
 // What the device's process answers: once when its window is full, once for
@@ -80,6 +83,11 @@ type Report struct {
 	MemoryDropLines     []string `json:"memory_drop_lines"`
 	RootUsedByteCount   int64    `json:"root_used_bytes"`
 	RootBudgetByteCount int64    `json:"root_budget_bytes"`
+	// the exits the device holds, each as its window and its id
+	Exits []string `json:"exits"`
+	// with Config.OneExit: how often the device was given its provider since it
+	// started, and so how many exits it can have had
+	ProviderOfferCount int64 `json:"provider_offers"`
 }
 
 func WriteLine(connection net.Conn, value any) error {
