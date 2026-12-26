@@ -60,8 +60,8 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 			}
 		}))
 		defer listen.Close()
-		if err := closing.Surprises().Expect("evs shows the phone another history than the one it read, and every read of it alarms",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 1, cap(alarms)); err != nil {
+		if err := closing.Surprises().Expect("evs shows the phone another history than the one it read, as it was put back and with the desktop's push on it, each head alarmed once (DESIGN.md 6.4)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+" "+string(sidecar.SidecarHeadAlarmFork)+" repo "+journey.repoId.String()+`\b`, 1, 2); err != nil {
 			t.Fatal(err)
 		}
 

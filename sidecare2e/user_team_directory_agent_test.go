@@ -798,7 +798,8 @@ func (self *userTeam6Agents) forge(ctx context.Context, t testing.TB) {
 		}
 	})()
 	// each device that reads the card alarms it once
-	if err := self.closing.Surprises().Expect("Ben's laptop writes a card in Ana's place", sidecartest.CaseSurpriseAlarm, string(sidecar.SidecarEventRecordAlarm), 1, 4); err != nil {
+	if err := self.closing.Surprises().Expect("Ben's laptop writes a card in Ana's place", sidecartest.CaseSurpriseAlarm,
+		"^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+`( repo \S+)? peer `+benId.String()+"$", 1, 4); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cards.Write(ctx, &sidecar.EvsWriteArgs{

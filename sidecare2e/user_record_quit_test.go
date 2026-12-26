@@ -83,7 +83,11 @@ func TestE2eUserRec1Quits(t *testing.T) {
 			{
 				name: "thursday", how: "a full disk",
 				after: func() func() {
-					desk.closing.Surprises().Expect("a full disk is an error of the laptop's own daemon", sidecartest.CaseSurpriseError, "no space left on device", 0, 64)
+					// for as long as it takes to end one daemon and start the next, whose jobs may or may not come due in it
+					if err := desk.closing.Surprises().Expect("a full disk is an error of the laptop's own daemon", sidecartest.CaseSurpriseError,
+						`^E.*\[[a-z_]+\].*no space left on device$`, 0, 8); err != nil {
+						t.Fatal(err)
+					}
 					return disk.fill(t)
 				},
 				starts: true,

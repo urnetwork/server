@@ -576,9 +576,6 @@ func TestE2eUserWeb6ZoneWatch(t *testing.T) {
 	closing.leaveOut("an alarm is the desktop's event and no entry of a record", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case waits for each alarm in the step that causes it", sidecartest.CaseCheckScreen)
 	closing.leaveOut("the case sets nothing itself: the forged record is not a person's, and it is taken away again", sidecartest.CaseCheckOnce)
-	if err := closing.Surprises().Expect("the zone answers an MX nobody of the network set", sidecartest.CaseSurpriseAlarm, "dns_alarm", 1, 200); err != nil {
-		t.Fatal(err)
-	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultWeb6NamesSettings()
 		mail := defaultWorldSmokeMailSettings()
@@ -692,8 +689,20 @@ func TestE2eUserWeb6ZoneWatch(t *testing.T) {
 		}
 		watch.resolvers[1].offline.Store(false)
 		watch.awaitPasses(ctx, t, 1)
+		for _, alarm := range watch.heard()[before:] {
+			// the change itself may reach one resolver first
+			if alarm != sidecar.SidecarDnsAlarmUnrequested && alarm != sidecar.SidecarDnsAlarmSplit {
+				t.Errorf("the desktop raised %s of an MX nobody set", alarm)
+			}
+		}
 		quiet("with the network's own MX back")
 		t.Logf("with the network's own MX back, %d passes raised nothing", settings.QuietPassCount)
+		// each pass that meets the forged record says so, and no other alarm comes
+		alarmCount := len(watch.heard())
+		if err := closing.Surprises().Expect("the zone answers an MX nobody of the network set", sidecartest.CaseSurpriseAlarm,
+			"^"+string(sidecar.SidecarEventDnsAlarm)+"$", alarmCount, alarmCount); err != nil {
+			t.Fatal(err)
+		}
 		closing.finish(ctx, t)
 		run.Complete()
 	})

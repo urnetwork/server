@@ -1209,5 +1209,4 @@ func (self *userStore2Folder) arrangeFolderClose(ctx context.Context, t testing.
 		network: world.Network, client: core.ConfigFollower().Client(), community: world.Nas != nil, deviceNames: deviceNames, files: files,
 		statements: append(append(statements, shares...), "repo_create by phone", "repo_grant by phone", "sidecar_revoke by "+desktop.Name),
 	})
-	closing.Surprises().Expect("a full disk is an error of the desktop's own daemon", sidecartest.CaseSurpriseAlarm, "no space left on device", 0, 64)
 }
