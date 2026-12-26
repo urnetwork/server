@@ -45,8 +45,11 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 	if err := hosts.ApplyServiceUrls(clientSettings); err != nil {
 		t.Fatal(err)
 	}
+	// ur takes the broker's address from the table by itself too
+	clientSettings.Infer.ComputeServiceUrl = hosts.ComputeUrl()
 	api, err := url.Parse(clientSettings.ApiUrl)
-	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Host, ".example") {
+	// the table may name an unprivileged port, which the world's origins then carry
+	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Hostname(), ".example") {
 		t.Fatal("the native payment fixture requires a synthetic API origin")
 	}
 
