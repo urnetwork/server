@@ -32,7 +32,9 @@
 # dial outside the attested list, never port 5432, 6432 or 6379-6427. This takes no suite lock, as
 # sidecar/test.sh takes none: tests/run-all.sh holds the network-intensive lock around both.
 #
-# GO names the go command (as in GO=lowgo), TEST_TIMEOUT go test's -timeout, CARD_COMMITS_TIMEOUT the card
+# GO names the go command (as in GO=lowgo), TEST_TIMEOUT go test's -timeout, ROWS_TIMEOUT the FS rows' own,
+# whose runs take hours (sidecart3's rows_test.go says how SIDECAR_T3_ROWS_DIR makes a stopped run go on and
+# how many processes share them), CARD_COMMITS_TIMEOUT the card
 # commits' -timeout, past their hour, SIDECAR_T3_STATE_DIR where the last connect pin run is kept (a lost one
 # only reruns the rows).
 #
@@ -43,6 +45,7 @@ set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GO=${GO:-go}
 TEST_TIMEOUT=${TEST_TIMEOUT:-30m}
+ROWS_TIMEOUT=${ROWS_TIMEOUT:-24h}
 CARD_COMMITS_TIMEOUT=${CARD_COMMITS_TIMEOUT:-90m}
 state_dir=${SIDECAR_T3_STATE_DIR:-${TMPDIR:-/tmp}/sidecar-t3-state}
 export WARP_TEST_ENV_FAIL_FAST=1
@@ -112,7 +115,7 @@ suites() {
 
 # Each registered case, then each registered clause in the package that supplies its real test host.
 rows() {
-  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -run '^TestT3Rows$'
+  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -timeout "$ROWS_TIMEOUT" -run '^TestT3Rows$'
   (cd "$here" && GO="$GO" TEST_TIMEOUT="$TEST_TIMEOUT" \
     SIDECAR_GATE_STORE_WRAPPER="${SIDECAR_GATE_STORE_WRAPPER:-$here/local/sidecar-gate/test-stores.sh}" \
     "$GO" run ./local/sidecar-gate nightly-clauses) || exit $?
