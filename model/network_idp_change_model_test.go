@@ -830,6 +830,33 @@ func TestAnOwnersCommandChangesTheProvidersOnce(t *testing.T) {
 				requireUnspent(who+"'s "+what, jti)
 			}
 		}
+		// an agent, a program or a script holds the Owner's key or token, and no command that they agreed to
+		ofOwner := func(change func(program *session.ClientSession)) *session.ClientSession {
+			byJwt := *self.owner.ByJwt
+			program := session.Testing_CreateClientSession(ctx, &byJwt)
+			t.Cleanup(program.Cancel)
+			change(program)
+			return program
+		}
+		clientId := server.NewId()
+		for who, program := range map[string]*session.ClientSession{
+			"an API key":            ofOwner(func(program *session.ClientSession) { program.ApiKeyAuthenticated = true }),
+			"a device or a sidecar": ofOwner(func(program *session.ClientSession) { program.ByJwt.ClientId = &clientId }),
+			"an unsigned identity":  ofOwner(func(program *session.ClientSession) { program.UnsignedIdentity = true }),
+			"an OAuth client's token": ofOwner(func(program *session.ClientSession) {
+				program.UnsignedIdentity = true
+				program.OauthClient = &session.OauthClientUse{NetworkId: self.networkId, Scopes: []string{"all"}}
+			}),
+		} {
+			for what, change := range changes {
+				if err := change(program); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+					t.Fatalf("%s: %s: %v", who, what, err)
+				}
+			}
+			if _, err := GetNetworkTeamSettings(program); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+				t.Fatalf("%s reads the team's settings: %v", who, err)
+			}
+		}
 		requireSecret("after the refusals", "first-secret")
 
 		// the secret: the one that was agreed to, from its header alone
@@ -913,6 +940,20 @@ func TestAnOwnersCommandChangesTheProvidersOnce(t *testing.T) {
 			AdminEventActionIdpSecret: 2, AdminEventActionIdpRemove: 1, AdminEventActionSsoRequiredOn: 1, AdminEventActionSsoRequiredOff: 1,
 		} {
 			connect.AssertEqual(t, testAdminEventCount(ctx, self.networkId, action), count)
+		}
+
+		// and the team's other Owners and Admins are told of each
+		told := map[string]bool{}
+		for _, notice := range unsentTestNotices(t, ctx, self.networkId, SecurityNetworkAuthorityTemplateName) {
+			for _, change := range notice.changes(t) {
+				action, _ := change["action"].(string)
+				told[action] = true
+			}
+		}
+		for _, action := range []string{SecurityNetworkAuthorityIdpSecret, SecurityNetworkAuthorityIdpRemoved, SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoNotRequired} {
+			if !told[action] {
+				t.Errorf("nobody was told of %s: %v", action, told)
+			}
 		}
 
 		// letting people in again and the account's reads are still the person's alone
