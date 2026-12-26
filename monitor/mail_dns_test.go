@@ -3,6 +3,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -446,5 +447,23 @@ func TestMailDnsJobWarnings(t *testing.T) {
 	}
 	if len(harness.sink.Attempts()) != 0 {
 		t.Error("a warning paged the rota")
+	}
+}
+
+// The failing repair's warning tells the rota what the pass does then, by the job's own settings: it goes on, so nobody
+// looks for other networks that wait.
+func TestMailDnsRepairWarningSaysThatThePassGoesOn(t *testing.T) {
+	index := slices.IndexFunc(logClasses, func(class logClass) bool { return class.name == "mail-dns-repair-failing" })
+	if index < 0 {
+		t.Fatal("no class of a failing repair")
+	}
+	class, settings := logClasses[index], model.DefaultMailDnsSettings()
+	for _, want := range []string{
+		fmt.Sprintf("The pass goes on with the other networks, tries this one %d times in all", settings.NetworkTries),
+		fmt.Sprintf("More than %d failing at once", settings.FailedNetworks),
+	} {
+		if !strings.Contains(class.mechanism+" "+class.context, want) {
+			t.Errorf("the warning does not say %q: %s %s", want, class.mechanism, class.context)
+		}
 	}
 }

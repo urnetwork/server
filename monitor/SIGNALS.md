@@ -53057,8 +53057,10 @@ Classes:
   `sidecarctl mail-records release <record> <networks>` lets the next pass
   repair that record, for no more networks than the sample counted.
 - `mail-dns-repair-failing` **WARN** from M9. One network's records could
-  not be written twice in a row, and the pass waits there. Read the
-  taskworker's error beside the line and repair what refuses the write.
+  not be written twice in a row. The pass goes on with the other networks,
+  tries this one 4 times in all and leaves it to its next check, within the
+  hour; with more than 16 failing at once it waits for the fault to end. Read
+  the taskworker's error beside the line and repair what refuses the write.
 - `mail-dns-edge-unserved` **WARN** from M9. A name server did not serve a
   record whose row stands in its zone. The records job writes nothing;
   compare the edges' serials and answers, and reload the one that differs.
