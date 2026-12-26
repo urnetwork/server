@@ -18,6 +18,13 @@ package model
 // team's people: whom a removal leaves outside is for the full sign-in that
 // works again after it.
 //
+// Removing an IdP and ending the requirement are for the last Owner who can: a
+// company takes a person out by deactivating them at its provider, and an Owner
+// taken out so must not come back by removing it. While another Owner of the team
+// can sign in in full, a repair does neither (owner decision 1453), whatever it
+// could do when it was given. Reading and a new secret stay open, since a secret
+// lets in nobody whom the provider keeps out.
+//
 // Who gets one is a live Owner of the team: in its member rows, and in its
 // verified log, where no open proposal is about to remove them, change their
 // role or suspend them (sidecar's ConfigState.OwnerStands). An Admin, an Owner
@@ -38,11 +45,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -65,9 +74,13 @@ const (
 	NetworkTeamRepairErrorExpired = "expired"
 	// it did this once already: sign in again
 	NetworkTeamRepairErrorUsed = "used"
+	// another Owner can sign in and do this
+	NetworkTeamRepairErrorOtherOwner = "other_owner"
 	// what the message says
 	NetworkTeamRepairErrorRefused = "refused"
 )
+
+const networkTeamRepairExpiredMessage = "This sign-in ended. Sign in again."
 
 type NetworkTeamRepairSettings struct {
 	// how long a repair lasts: 10 min
@@ -129,7 +142,9 @@ type NetworkTeamRepairError struct {
 type NetworkTeamRepairResult struct {
 	Idp *NetworkTeamIdpState `json:"idp,omitempty"`
 	// the actions this repair has done, which it does not do again
-	Done  []string                `json:"done,omitempty"`
+	Done []string `json:"done,omitempty"`
+	// the actions it can still do now, of secret, remove and not_require
+	Open  []string                `json:"open,omitempty"`
 	Error *NetworkTeamRepairError `json:"error,omitempty"`
 }
 
@@ -146,30 +161,46 @@ func networkTeamRepairKey(token string) string {
 	return "{teamrepair_" + hex.EncodeToString(digest[:]) + "}"
 }
 
+// A network's verified state at its log's tip, as repairs read it
+// (*sidecar.ConfigState).
+type networkTeamRepairLog interface {
+	OwnerStands(memberId sidecar.Id, timeMs int64) bool
+	Pin() *bridge.AuthPin
+}
+
+// How often a repair reads the log again that moved before its change.
+const networkTeamRepairLogReads = 3
+
 // What repairs depend on apart from the stores, so tests can replace it.
 type networkTeamRepairs struct {
 	settings *NetworkTeamRepairSettings
 	now      func() time.Time
-	// the network's verified state at its log's tip, nil before the log begins
-	tipState func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error)
+	// nil before the log begins
+	tipLog func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error)
 }
 
 func newNetworkTeamRepairs() *networkTeamRepairs {
 	return &networkTeamRepairs{
 		settings: DefaultNetworkTeamRepairSettings(),
 		now:      server.NowUtc,
-		tipState: networkTeamRepairTipState,
+		tipLog:   networkTeamRepairTipLog,
 	}
 }
 
-// Whether the network's log, where it has begun, names the member as an Owner
-// about whom nothing is open.
-func (self *networkTeamRepairs) logStands(ctx context.Context, networkId server.Id, memberId server.Id) (bool, error) {
-	state, err := self.tipState(ctx, networkId)
-	if err != nil {
-		return false, err
+// Whether the log, where it has begun, names the member as an Owner about whom
+// nothing is open.
+func (self *networkTeamRepairs) stands(log networkTeamRepairLog, memberId server.Id) bool {
+	return log == nil || log.OwnerStands(sidecar.Id(memberId), self.now().UnixMilli())
+}
+
+// Whether the network's log went on since log was read.
+func networkTeamRepairLogMovedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, log networkTeamRepairLog) bool {
+	if !server.SidecarMg2Linked() {
+		return false
 	}
-	return state == nil || state.OwnerStands(sidecar.Id(memberId), self.now().UnixMilli()), nil
+	head, err := getNetworkAclHeadInTx(ctx, tx, networkId)
+	server.Raise(err)
+	return head != nil && (log == nil || log.Pin().GetVersion() < head.Version)
 }
 
 // The user's live Owner membership of a team that keeps them out now, or nil:
@@ -223,7 +254,7 @@ func (self *networkTeamRepairs) give(ctx context.Context, networkId server.Id, u
 		return nil, nil
 	}
 	// the log is read with no connection held
-	if stands, err := self.logStands(ctx, networkId, *memberId); err != nil || !stands {
+	if log, err := self.tipLog(ctx, networkId); err != nil || !self.stands(log, *memberId) {
 		return nil, err
 	}
 	b := make([]byte, self.settings.TokenByteCount)
@@ -343,7 +374,7 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 	refuse := func(code string, message string) *NetworkTeamRepairResult {
 		return &NetworkTeamRepairResult{Error: &NetworkTeamRepairError{Code: code, Message: message}}
 	}
-	expired := refuse(NetworkTeamRepairErrorExpired, "This sign-in ended. Sign in again.")
+	expired := refuse(NetworkTeamRepairErrorExpired, networkTeamRepairExpiredMessage)
 	switch args.Action {
 	case NetworkTeamRepairRead, NetworkTeamRepairNotRequire:
 	case NetworkTeamRepairSecret, NetworkTeamRepairRemove:
@@ -358,12 +389,6 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 		return nil, err
 	}
 	if record == nil {
-		return expired, nil
-	}
-	if stands, err := self.logStands(ctx, record.NetworkId, record.MemberId); err != nil {
-		glog.Infof("[idp]%s: the log's tip did not read for a repair: %s\n", record.NetworkId, err)
-		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, "The authorization log is unavailable.")
-	} else if !stands {
 		return expired, nil
 	}
 	var sealed []byte
@@ -399,7 +424,36 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 			return event
 		},
 	}
-	var result *NetworkTeamRepairResult
+	for range networkTeamRepairLogReads {
+		// read with no connection held
+		log, err := self.tipLog(ctx, record.NetworkId)
+		if err != nil {
+			glog.Infof("[idp]%s: the log's tip did not read for a repair: %s\n", record.NetworkId, err)
+			break
+		}
+		if !self.stands(log, record.MemberId) {
+			return expired, nil
+		}
+		if result := self.change(args, record, change, log, sealed, refuse); result != nil {
+			return result, nil
+		}
+	}
+	return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, "The authorization log is unavailable.")
+}
+
+// One action of a repair in one transaction, or nil where the log went on since
+// it was read, which changes nothing.
+func (self *networkTeamRepairs) change(
+	args *NetworkTeamRepairArgs,
+	record *networkTeamRepairRecord,
+	change *networkIdpChange,
+	log networkTeamRepairLog,
+	sealed []byte,
+	refuse func(code string, message string) *NetworkTeamRepairResult,
+) (result *NetworkTeamRepairResult) {
+	ctx := change.ctx
+	expired := refuse(NetworkTeamRepairErrorExpired, networkTeamRepairExpiredMessage)
+	stands := func(memberId server.Id) bool { return self.stands(log, memberId) }
 	server.Tx(ctx, func(tx server.PgTx) {
 		result = nil
 		// the change this repair made may be what let its Owner in again: they
@@ -414,12 +468,20 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 			result = expired
 			return
 		}
+		if networkTeamRepairLogMovedInTx(ctx, tx, record.NetworkId, log) {
+			return
+		}
 		if args.IdpId != nil && !HoldNetworkIdpInTx(ctx, tx, record.NetworkId, *args.IdpId) {
 			// spends nothing
 			result = refuse(NetworkTeamRepairErrorRefused, networkIdpGoneMessage)
 			return
 		}
 		if args.Action != NetworkTeamRepairRead && (args.Action != NetworkTeamRepairNotRequire || ssoRequired) {
+			if args.Action != NetworkTeamRepairSecret && change.otherOwnerInTx(tx, ssoRequired, stands) {
+				// spends nothing
+				result = refuse(NetworkTeamRepairErrorOtherOwner, "Another Owner of the Team can sign in and do this now.")
+				return
+			}
 			_, first, err := ClaimAdminTokenUseInTx(ctx, tx, networkTeamRepairUse(args.Token, args.Action, record.MemberId), change.now)
 			if errors.Is(err, ErrAdminTokenUseNoResult) {
 				first, err = false, nil
@@ -448,8 +510,29 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 			Idp:  networkTeamIdpStateInTx(ctx, tx, record.NetworkId, ssoRequired, DefaultNetworkTeamSettingsReadSettings().IdpReadLimit),
 			Done: networkTeamRepairDoneInTx(ctx, tx, args.Token, record.MemberId),
 		}
+		result.Open = networkTeamRepairOpen(result.Idp, result.Done, change.otherOwnerInTx(tx, ssoRequired, stands))
 	}, server.TxReadCommitted)
-	return result, nil
+	return
+}
+
+// The actions a repair can still do for a team as idp shows it.
+func networkTeamRepairOpen(idp *NetworkTeamIdpState, done []string, otherOwner bool) (open []string) {
+	takesSecret := slices.ContainsFunc(idp.Providers, func(provider *NetworkTeamIdpProvider) bool {
+		return provider.ClientAuth == NetworkIdpClientAuthClientSecret
+	})
+	for _, action := range []struct {
+		name string
+		can  bool
+	}{
+		{NetworkTeamRepairSecret, takesSecret},
+		{NetworkTeamRepairRemove, 0 < len(idp.Providers) && !otherOwner},
+		{NetworkTeamRepairNotRequire, idp.SsoRequired && !otherOwner},
+	} {
+		if action.can && !slices.Contains(done, action.name) {
+			open = append(open, action.name)
+		}
+	}
+	return
 }
 
 // A sign-in that the team's IdP keeps out, with the repair its Owner gets.
@@ -486,6 +569,49 @@ func init() {
 	})
 }
 
+// Runs signIn, the transaction of a sign-in of the person's own, which raises a
+// refusal. A team's refusal goes to offer, whose answer is returned; one it
+// answers nil for, and any other, is raised on.
+func withTeamSignInRefusal(signIn func(), offer func(refusal error) error) (offered error) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		if refusal, ok := recovered.(error); ok && session.IsTeamSignInRefusal(refusal) {
+			offered = offer(refusal)
+		}
+		if offered == nil {
+			panic(recovered)
+		}
+	}()
+	signIn()
+	return
+}
+
+// The refusal of a sign-in by a code that an address got, with the repair its
+// Owner gets, or nil for anybody who gets none. The refused sign-in left the code
+// unused, and a repair spends it, so that a code gives one.
+func offerTeamRepairForCode(ctx context.Context, credential *session.ByJwt, userAuthVerifyId server.Id, refusal error) error {
+	if !NetworkTeamRepairOpen(ctx, credential.NetworkId, credential.UserId) {
+		return nil
+	}
+	spent := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		if spent = verifyCodeUnusedInTx(ctx, tx, userAuthVerifyId); spent {
+			useVerifyCodeInTx(ctx, tx, userAuthVerifyId)
+		}
+	}, server.TxReadCommitted)
+	if !spent {
+		return nil
+	}
+	var offered *TeamRepairOfferedError
+	if errors.As(session.CompleteTeamSignInRefusal(ctx, credential, refusal), &offered) {
+		return offered
+	}
+	return nil
+}
+
 // A repair for the caller of POST /auth/network-switch, who asked for one: their
 // own full sign-in in another network of theirs. Nil for anybody who gets none.
 func OfferNetworkTeamRepair(clientSession *session.ClientSession, networkId server.Id) (*NetworkTeamRepair, error) {
@@ -508,13 +634,19 @@ func NetworkTeamRepairOpen(ctx context.Context, networkId server.Id, userId serv
 }
 
 // The log's tip that repairs read. A test replaces it.
-var networkTeamRepairTipState = configTipState
+var networkTeamRepairTipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) {
+	state, err := configTipState(ctx, networkId)
+	if err != nil || state == nil {
+		return nil, err
+	}
+	return state, nil
+}
 
 // Replaces the log's tip for a test, returning a restore function.
-func Testing_SetNetworkTeamRepairTipState(tipState func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error)) func() {
-	previous := networkTeamRepairTipState
-	networkTeamRepairTipState = tipState
+func testing_SetNetworkTeamRepairTipLog(tipLog func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error)) func() {
+	previous := networkTeamRepairTipLog
+	networkTeamRepairTipLog = tipLog
 	return func() {
-		networkTeamRepairTipState = previous
+		networkTeamRepairTipLog = previous
 	}
 }

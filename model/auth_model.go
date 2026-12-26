@@ -1413,7 +1413,7 @@ func AuthVerify(
 	outcome := authVerifySignIn
 	var signed string
 	var signedCredential *session.ByJwt
-	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+	verifyInTx := func(tx server.PgTx) {
 		// a rerun starts over
 		newAccount = false
 		invalid = false
@@ -1523,7 +1523,19 @@ func AuthVerify(
 		}
 
 		signed, signedCredential = signAuthVerifyInTx(clientSession.Ctx, tx, presented, renewal, fresh)
-	}, server.TxReadCommitted)
+	}
+	refusal := withTeamSignInRefusal(func() {
+		server.Tx(clientSession.Ctx, verifyInTx, server.TxReadCommitted)
+	}, func(refusal error) error {
+		if outcome == authVerifyTakeOver {
+			// the account changes hands with a sign-in alone
+			return nil
+		}
+		return offerTeamRepairForCode(clientSession.Ctx, fresh, *userAuthVerifyId, refusal)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
 
 	if invalid {
 		return invalidCode()

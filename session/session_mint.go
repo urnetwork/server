@@ -334,13 +334,20 @@ func SetTeamSignInRefusal(refuse TeamSignInRefusal) {
 	teamSignInRefusal.Store(&refuse)
 }
 
-func completeTeamSignInRefusal(ctx context.Context, credential *ByJwt, err error) error {
+// Completes the refusal err of the fresh sign-in credential, which the person
+// made their own way. Any other error stays as it is.
+func CompleteTeamSignInRefusal(ctx context.Context, credential *ByJwt, err error) error {
 	refuse := teamSignInRefusal.Load()
-	if refuse == nil || credential.TeamSso || credential.GuestMode || credential.LagGuest || credential.ClientId != nil ||
-		!IsTeamSsoRequired(err) && !errors.Is(err, ErrByJwtInactive) {
+	if refuse == nil || credential.TeamSso || credential.GuestMode || credential.LagGuest || credential.ClientId != nil || !IsTeamSignInRefusal(err) {
 		return err
 	}
 	return (*refuse)(ctx, credential, err)
+}
+
+// Whether err is how a fresh sign-in of the person's own is refused at a team
+// that keeps them out: it takes its IdP alone, or their membership is not live.
+func IsTeamSignInRefusal(err error) bool {
+	return IsTeamSsoRequired(err) || errors.Is(err, ErrByJwtInactive)
 }
 
 // Whether err is RefuseOutsideTeamIdpInTx's refusal.
@@ -367,7 +374,7 @@ func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (si
 		return err
 	})
 	if err != nil {
-		err = completeTeamSignInRefusal(ctx, credential, err)
+		err = CompleteTeamSignInRefusal(ctx, credential, err)
 	}
 	if err == nil {
 		if observation, ok := ctx.Value(clientObservationContextKey{}).(*ClientSession); ok {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -145,8 +146,6 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 		require(networkIdpOwnSignInMessage)
 		self.signIn(self.second, ownerUserId, now)
 		require(networkIdpOwnSignInMessage)
-		self.signIn(self.first, ownerUserId, now.Add(-8*24*time.Hour))
-		require(networkIdpOwnSignInMessage)
 		self.signIn(self.first, ownerUserId, now)
 		require("")
 
@@ -267,9 +266,18 @@ func testNetworkTeamRepairs(now *time.Time) *networkTeamRepairs {
 	repairs := newNetworkTeamRepairs()
 	repairs.now = func() time.Time { return *now }
 	// the team's log has not begun
-	repairs.tipState = func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) { return nil, nil }
+	repairs.tipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) { return nil, nil }
 	return repairs
 }
+
+// A log at position 0 whose Owners about whom nothing is open are these.
+type testTeamLog map[server.Id]bool
+
+func (self testTeamLog) OwnerStands(memberId sidecar.Id, timeMs int64) bool {
+	return self[server.Id(memberId)]
+}
+
+func (self testTeamLog) Pin() *bridge.AuthPin { return &bridge.AuthPin{} }
 
 // A repair is a live Owner's alone, while the team keeps them out: no Admin's, no
 // demoted or pending Owner's, no stranger's, nobody's whose log does not read,
@@ -330,8 +338,8 @@ func TestATeamsRepairIsALiveOwnersAlone(t *testing.T) {
 		if err != nil || repair == nil {
 			t.Fatal(err)
 		}
-		tipState := repairs.tipState
-		repairs.tipState = func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) {
+		tipLog := repairs.tipLog
+		repairs.tipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) {
 			return nil, errors.New("the log does not read")
 		}
 		if _, err := repairs.repair(&NetworkTeamRepairArgs{Token: repair.Token, Action: NetworkTeamRepairRead}, ctx); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
@@ -341,8 +349,8 @@ func TestATeamsRepairIsALiveOwnersAlone(t *testing.T) {
 			t.Fatalf("a repair was given with no log: %v", err)
 		}
 		// a log that has begun and names the member as nobody
-		repairs.tipState = func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) {
-			return &sidecar.ConfigState{}, nil
+		repairs.tipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) {
+			return testTeamLog{}, nil
 		}
 		if given(ownerUserId) {
 			t.Fatal("a repair was given to an Owner whom the log does not name")
@@ -350,7 +358,7 @@ func TestATeamsRepairIsALiveOwnersAlone(t *testing.T) {
 		if result, err := repairs.repair(&NetworkTeamRepairArgs{Token: repair.Token, Action: NetworkTeamRepairRead}, ctx); err != nil || result.Error == nil || result.Error.Code != NetworkTeamRepairErrorExpired {
 			t.Fatalf("a repair of an Owner whom the log does not name: %v %+v", err, result)
 		}
-		repairs.tipState = tipState
+		repairs.tipLog = tipLog
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET role = $2 WHERE member_id = $1`, demotedMemberId, string(NetworkMemberRoleAdmin)))
 		})
@@ -402,7 +410,8 @@ func TestATeamsRepairDoesEachChangeOnce(t *testing.T) {
 			return result
 		}
 		token := give()
-		if read := run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairRead}, ""); len(read.Idp.Providers) != 2 || !read.Idp.SsoRequired || len(read.Done) != 0 {
+		if read := run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairRead}, ""); len(read.Idp.Providers) != 2 || !read.Idp.SsoRequired || len(read.Done) != 0 ||
+			!slices.Equal(read.Open, []string{NetworkTeamRepairSecret, NetworkTeamRepairRemove, NetworkTeamRepairNotRequire}) {
 			t.Fatalf("read %+v", read)
 		}
 		secret := &NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairSecret, IdpId: &self.first.IdpId, ClientSecret: "renewed"}
@@ -425,8 +434,8 @@ func TestATeamsRepairDoesEachChangeOnce(t *testing.T) {
 			t.Fatalf("the repair's answer tells of the team's people: %s", wire)
 		}
 		run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairRemove, IdpId: &self.second.IdpId}, NetworkTeamRepairErrorUsed)
-		if done := run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairNotRequire}, "").Done; len(done) != 3 {
-			t.Fatalf("done %v", done)
+		if ended := run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairNotRequire}, ""); len(ended.Done) != 3 || len(ended.Open) != 0 {
+			t.Fatalf("done %v, open %v", ended.Done, ended.Open)
 		}
 		if !self.isIn(ownerUserId) || self.isIn(lateUserId) {
 			t.Fatalf("after the removal the Owner is in = %t, the late member = %t", self.isIn(ownerUserId), self.isIn(lateUserId))
@@ -455,7 +464,7 @@ func TestAnOwnersOwnSignInIsRefusedWithARepair(t *testing.T) {
 		ctx := context.Background()
 		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
 		defer restore()
-		defer Testing_SetNetworkTeamRepairTipState(func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) { return nil, nil })()
+		defer testing_SetNetworkTeamRepairTipLog(func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) { return nil, nil })()
 		network := newTestConvertNetwork(t, ctx, "repair-login")
 		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
 		signIn := func() (string, error) {
@@ -493,6 +502,243 @@ func TestAnOwnersOwnSignInIsRefusedWithARepair(t *testing.T) {
 		offered = nil
 		if signed, err := signIn(); signed != "" || err == nil || errors.As(err, &offered) {
 			t.Fatalf("a former Owner's sign-in: %v", err)
+		}
+	})
+}
+
+// A company takes an Owner out by deactivating them at its provider, which ends
+// their window (owner decision 1453). They keep their own password, and the
+// repair they get then renews a secret and nothing more while another Owner of the
+// team can sign in: it neither removes the IdP nor ends the requirement, and lets
+// them in to nothing. Once the other's window ends, or the log is deciding about
+// the other, it does both.
+func TestATeamsRepairLeavesRemovalToAnotherOwner(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for _, required := range []bool{true, false} {
+			for _, end := range []string{"the other's window ends", "the log is deciding about the other", "the other's membership is pending", "the other is an Admin now"} {
+				self := newIdpChangeFixture(t)
+				ctx, now := self.ctx, server.NowUtc()
+				repairs := testNetworkTeamRepairs(&now)
+				ownerUserId := self.owner.ByJwt.UserId
+				ownerMemberId := GetNetworkMemberOfUser(ctx, self.networkId, ownerUserId).MemberId
+				otherUserId, otherMemberId, _ := self.person(t, NetworkMemberRoleOwner)
+				// a member who is in counts for nothing
+				memberUserId, _, _ := self.person(t, NetworkMemberRoleAdmin)
+				self.signIn(self.first, ownerUserId, now.Add(-8*24*time.Hour))
+				self.signIn(self.first, memberUserId, now)
+				if required {
+					self.signIn(self.first, otherUserId, now)
+				}
+				set := func(sql string, args ...any) {
+					server.Tx(ctx, func(tx server.PgTx) {
+						server.RaisePgResult(tx.Exec(ctx, sql, args...))
+					})
+				}
+				set(`UPDATE network_team SET sso_required = $2 WHERE network_id = $1`, self.networkId, required)
+				log := testTeamLog{ownerMemberId: true, otherMemberId: true}
+				repairs.tipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) { return log, nil }
+				deadline := *GetNetworkMemberOfUser(ctx, self.networkId, ownerUserId).ReauthDeadline
+
+				repair, err := repairs.give(ctx, self.networkId, ownerUserId)
+				if err != nil || repair == nil {
+					t.Fatalf("the repair: %v", err)
+				}
+				run := func(action string, idpId *server.Id) *NetworkTeamRepairResult {
+					t.Helper()
+					args := &NetworkTeamRepairArgs{Token: repair.Token, Action: action, IdpId: idpId}
+					if action == NetworkTeamRepairSecret {
+						args.ClientSecret = "renewed"
+					}
+					result, err := repairs.repair(args, ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return result
+				}
+				if read := run(NetworkTeamRepairRead, nil); !slices.Equal(read.Open, []string{NetworkTeamRepairSecret}) {
+					t.Fatalf("required %t: open while another Owner can sign in: %v", required, read.Open)
+				}
+				before := self.actions()
+				refused := map[string]*server.Id{NetworkTeamRepairRemove: &self.first.IdpId}
+				if required {
+					refused[NetworkTeamRepairNotRequire] = nil
+				}
+				for action, idpId := range refused {
+					if result := run(action, idpId); result.Error == nil || result.Error.Code != NetworkTeamRepairErrorOtherOwner || result.Idp != nil {
+						t.Fatalf("required %t: %s while another Owner can sign in: %+v", required, action, result)
+					}
+				}
+				owner := GetNetworkMemberOfUser(ctx, self.networkId, ownerUserId)
+				if !slices.Equal(self.actions(), before) || GetNetworkIdp(ctx, self.first.IdpId) == nil || GetNetworkTeam(ctx, self.networkId).SsoRequired != required ||
+					owner.ReauthDeadline == nil || !owner.ReauthDeadline.Equal(deadline) || self.isIn(ownerUserId) {
+					t.Fatalf("required %t: a refused repair changed something: %+v", required, owner)
+				}
+				if result := run(NetworkTeamRepairSecret, &self.first.IdpId); result.Error != nil || !slices.Equal(result.Done, []string{NetworkTeamRepairSecret}) || self.isIn(ownerUserId) {
+					t.Fatalf("required %t: a new secret: %+v", required, result)
+				}
+
+				switch end {
+				case "the other's window ends":
+					set(`UPDATE network_member SET reauth_deadline = $2 WHERE member_id = $1`, otherMemberId, now)
+				case "the log is deciding about the other":
+					delete(log, otherMemberId)
+				case "the other's membership is pending":
+					set(`UPDATE network_member SET pending = true WHERE member_id = $1`, otherMemberId)
+				case "the other is an Admin now":
+					set(`UPDATE network_member SET role = $2 WHERE member_id = $1`, otherMemberId, string(NetworkMemberRoleAdmin))
+				}
+				want := []string{NetworkTeamRepairRemove}
+				if required {
+					want = append(want, NetworkTeamRepairNotRequire)
+				}
+				if read := run(NetworkTeamRepairRead, nil); !slices.Equal(read.Open, want) {
+					t.Fatalf("required %t, %s: open %v, want %v", required, end, read.Open, want)
+				}
+				if required {
+					if result := run(NetworkTeamRepairNotRequire, nil); result.Error != nil || GetNetworkTeam(ctx, self.networkId).SsoRequired {
+						t.Fatalf("%s: the requirement's end: %+v", end, result)
+					}
+				}
+				if result := run(NetworkTeamRepairRemove, &self.first.IdpId); result.Error != nil || !self.isIn(ownerUserId) {
+					t.Fatalf("required %t, %s: the removal: %+v", required, end, result)
+				}
+			}
+		}
+	})
+}
+
+// The log went on after a repair read it: it reads the log again, and gives up
+// where that never catches up.
+func TestATeamsRepairReadsALogThatWentOnAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newIdpChangeFixture(t)
+		ctx, now := self.ctx, server.NowUtc()
+		repairs := testNetworkTeamRepairs(&now)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, self.networkId))
+		})
+		repair, err := repairs.give(ctx, self.networkId, self.owner.ByJwt.UserId)
+		if err != nil || repair == nil {
+			t.Fatalf("the repair: %v", err)
+		}
+		if _, err := AdvanceNetworkAclHead(ctx, self.networkId, 1, bytes.Repeat([]byte{1}, 32), false); err != nil {
+			t.Fatal(err)
+		}
+		reads := 0
+		repairs.tipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) {
+			reads += 1
+			return nil, nil
+		}
+		if _, err := repairs.repair(&NetworkTeamRepairArgs{Token: repair.Token, Action: NetworkTeamRepairNotRequire}, ctx); err == nil || !strings.HasPrefix(err.Error(), "503 ") || reads != networkTeamRepairLogReads {
+			t.Fatalf("a repair by an old log, read %d times: %v", reads, err)
+		}
+		if !GetNetworkTeam(ctx, self.networkId).SsoRequired {
+			t.Fatal("a repair by an old log changed the team")
+		}
+	})
+}
+
+// An Owner's access may end while their session is open: from that moment none of
+// the provider's changes is theirs, though they are an Owner still.
+func TestAnOwnerPastTheirDeadlineChangesNoProvider(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newIdpChangeFixture(t)
+		ctx := self.ctx
+		lateUserId, lateMemberId, _ := self.person(t, NetworkMemberRoleMember)
+		self.signIn(self.first, lateUserId, server.NowUtc().Add(-10*24*time.Hour))
+		changes := map[string]func() error{
+			"secret": func() error {
+				_, err := SetNetworkIdpSecret(&NetworkIdpSecretArgs{IdpId: self.first.IdpId, ClientSecret: "x"}, self.owner)
+				return err
+			},
+			"remove": func() error {
+				_, err := RemoveNetworkIdp(&NetworkIdpRemoveArgs{IdpId: self.first.IdpId}, self.owner)
+				return err
+			},
+			"required": func() error {
+				_, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: false}, self.owner)
+				return err
+			},
+			"readmit": func() error {
+				_, err := ReadmitNetworkMembers(&NetworkMemberReadmitArgs{MemberIds: []server.Id{lateMemberId}}, self.owner)
+				return err
+			},
+		}
+		self.signIn(self.first, self.owner.ByJwt.UserId, server.NowUtc().Add(-8*24*time.Hour))
+		before := self.actions()
+		for what, change := range changes {
+			if err := change(); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+				t.Errorf("%s by an Owner past their deadline: %v", what, err)
+			}
+		}
+		if secret, err := GetNetworkIdp(ctx, self.first.IdpId).ClientSecret(); err != nil || secret != "first-secret" || !slices.Equal(self.actions(), before) || self.isIn(lateUserId) {
+			t.Fatalf("an Owner past their deadline changed something: %v", err)
+		}
+		// and they are again once they signed in through it
+		self.signIn(self.first, self.owner.ByJwt.UserId, server.NowUtc())
+		for _, what := range []string{"readmit", "required", "secret", "remove"} {
+			if err := changes[what](); err != nil {
+				t.Errorf("%s by a live Owner: %v", what, err)
+			}
+		}
+	})
+}
+
+// A sign-in by an address's code is refused and offered a repair like the others,
+// and the repair spends the code: the same one gives no second.
+func TestAnOwnersCodeIsRefusedWithOneRepair(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		defer testing_SetNetworkTeamRepairTipLog(func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) { return nil, nil })()
+		network := newTestConvertNetwork(t, ctx, "repair-code")
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		clientSession := session.Testing_CreateClientSession(ctx, nil)
+		defer clientSession.Cancel()
+		verify := func(code string) (*AuthVerifyResult, error) {
+			return AuthVerify(AuthVerifyArgs{UserAuth: network.userAuth, VerifyCode: code}, clientSession)
+		}
+		newCode := func() string {
+			t.Helper()
+			code, err := AuthVerifyCreateCode(AuthVerifyCreateCodeArgs{UserAuth: network.userAuth}, clientSession)
+			if err != nil || code.VerifyCode == nil {
+				t.Fatalf("a code: %v", err)
+			}
+			return *code.VerifyCode
+		}
+		for _, sql := range []string{
+			`UPDATE network_team SET sso_required = true WHERE network_id = $1`,
+			// past their window, with nothing required
+			`UPDATE network_team SET sso_required = false WHERE network_id = $1`,
+		} {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, sql, network.networkId))
+				if strings.Contains(sql, "false") {
+					server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET reauth_deadline = $2 WHERE network_id = $1`, network.networkId, server.NowUtc().Add(-time.Hour)))
+				}
+			})
+			code := newCode()
+			result, err := verify(code)
+			var offered *TeamRepairOfferedError
+			if result != nil || !session.IsTeamSsoRequired(err) || !errors.As(err, &offered) || offered.Repair == nil {
+				t.Fatalf("the Owner's code: %v", err)
+			}
+			if result, err := verify(code); err != nil || result == nil || result.Error == nil || result.Network != nil {
+				t.Fatalf("the same code again: %v %+v", err, result)
+			}
+		}
+		// nobody else's code buys one, or is spent
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, network.networkId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET role = $2, reauth_deadline = NULL WHERE network_id = $1`, network.networkId, string(NetworkMemberRoleAdmin)))
+		})
+		code := newCode()
+		for range 2 {
+			var offered *TeamRepairOfferedError
+			if result, err := verify(code); result != nil || !session.IsTeamSsoRequired(err) || errors.As(err, &offered) {
+				t.Fatalf("a former Owner's code: %v", err)
+			}
 		}
 	})
 }

@@ -391,6 +391,50 @@ func (self *networkIdpChange) lateMembersInTx(tx server.PgTx, limit int) (lateMe
 	return
 }
 
+// Whether the session's caller holds the permission in the team and is in it now:
+// their access may have ended since their request was let in.
+func (self *networkIdpChange) callerPermitsInTx(tx server.PgTx, clientSession *session.ClientSession, permission RolePermission) bool {
+	if !teamCallerPermitsWithQuery(self.ctx, tx, clientSession, permission) {
+		return false
+	}
+	caller := getNetworkMemberOfUserWithQuery(self.ctx, tx, self.networkId, self.userId)
+	return caller != nil && (caller.ReauthDeadline == nil || self.now.Before(*caller.ReauthDeadline))
+}
+
+// Whether another Owner of the team can sign in to it in full now: one whose
+// window through an IdP is still ahead, or who has none where the team requires
+// no IdP, and who stands. Their rows stay to the end of tx.
+func (self *networkIdpChange) otherOwnerInTx(tx server.PgTx, ssoRequired bool, stands func(memberId server.Id) bool) (other bool) {
+	result, err := tx.Query(
+		self.ctx,
+		`
+			SELECT member_id
+			FROM network_member
+			WHERE
+				network_id = $1 AND
+				user_id <> $2 AND
+				role = $3 AND
+				NOT pending AND
+				($4 < reauth_deadline OR reauth_deadline IS NULL AND NOT $5)
+			ORDER BY member_id
+			FOR SHARE
+		`,
+		self.networkId,
+		self.userId,
+		string(NetworkMemberRoleOwner),
+		self.now,
+		ssoRequired,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var memberId server.Id
+			server.Raise(result.Scan(&memberId))
+			other = other || stands(memberId)
+		}
+	})
+	return
+}
+
 // Runs one change of a full sign-in: the team's tier, then in one transaction
 // the caller's Owner membership, the team's lock and the change, whose refusal
 // changes nothing.
@@ -410,7 +454,7 @@ func changeNetworkIdp(clientSession *session.ClientSession, change func(self *ne
 	refused := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		refused, result = false, &NetworkIdpChangeResult{}
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner) {
+		if !self.callerPermitsInTx(tx, clientSession, RolePermissionOwner) {
 			refused = true
 			return
 		}
@@ -500,7 +544,7 @@ func ReadmitNetworkMembers(args *NetworkMemberReadmitArgs, clientSession *sessio
 	refused := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		refused, result = false, &NetworkMemberReadmitResult{MemberIds: []server.Id{}}
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionMembers) {
+		if !self.callerPermitsInTx(tx, clientSession, RolePermissionMembers) {
 			refused = true
 			return
 		}
