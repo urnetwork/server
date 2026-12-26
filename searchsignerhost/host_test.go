@@ -137,3 +137,21 @@ func TestSearchSignerHostReadsNoVaultInTests(t *testing.T) {
 		t.Fatalf("the host read %v before its engine started", read)
 	}
 }
+
+// RunHost's block holds a policy of its own, none until one is read, and one it is given stays.
+func TestTheSignerHoldsAPolicyOfItsOwn(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deps := newHostTestWorld(t).deps(nil)
+	if err := holdPolicy(ctx, deps); err != nil || deps.Policy == nil {
+		t.Fatalf("no holder: %v", err)
+	}
+	if policy := deps.Policy(); policy != nil {
+		t.Fatalf("policy %d is held with none signed", policy.Version)
+	}
+	given := &sidecar.ComputePolicy{Version: 7}
+	deps.Policy = func() *sidecar.ComputePolicy { return given }
+	if err := holdPolicy(ctx, deps); err != nil || deps.Policy() != given {
+		t.Fatalf("the given policy was replaced: %v", err)
+	}
+}

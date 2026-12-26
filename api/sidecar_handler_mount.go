@@ -521,7 +521,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 // Community it carries the mark, and a personal network's own names the network's owner as its member (D-CACL-9),
 // none where the owner does not read, which the routes that need a payer refuse.
 func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
-	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId}
+	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId, ApiKey: !signedIn || byJwt.ApiKeyId != nil}
 	if byJwt.MemberId == nil {
 		billing := computeApiNetworkBilling(ctx, byJwt.NetworkId)
 		caller.Community = billing.Community

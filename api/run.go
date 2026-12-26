@@ -134,6 +134,7 @@ func (self RunOptions) Validate() error {
 // readiness, warmup, metrics, and drain behavior cannot diverge.
 func Run(ctx context.Context, options RunOptions) error {
 	controller.InstallComputeEnclaveWallet()
+	controller.InstallComputeAbuseHoldRooms()
 	// the model files config holds are checked beside the start, not before it: until its check ends a file answers 503
 	server.ConfigComputeModelStore().Check()
 	startStatsPusher := options.StartStatsPusher
