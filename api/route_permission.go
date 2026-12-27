@@ -207,8 +207,6 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/auth-key-revoke": model.RolePermissionOwnDevices,
 	// a key's sealed name, by whoever may revoke the key
 	"POST /network/auth-key-name": model.RolePermissionOwnDevices,
-	// Every role can check whether its network permits enrolling its own device.
-	"GET /sidecar/availability": model.RolePermissionOwnDevices,
 
 	// keys and OAuth clients
 	"GET /account/api-keys":             model.RolePermissionKeys,
@@ -325,11 +323,15 @@ func init() {
 // Routes that every credential of a personal network reaches, a device's client
 // token and an API key of any scope included, and that ask a team member's
 // role all the same: no team member opens a page to pay on for the network
-// without the right to its billing.
+// without the right to its billing. GET /sidecar/availability refuses an API
+// key in its handler, and a client token that is no device of the network's own
+// people by its class.
 var memberPermissionByRoute = map[string]model.RolePermission{
 	"POST /stripe/create-checkout-session": model.RolePermissionBilling,
 	"POST /solana/payment-intent":          model.RolePermissionBilling,
 	"POST /subscription/create-payment-id": model.RolePermissionBilling,
+	// Every role can check whether its network permits enrolling its own device.
+	"GET /sidecar/availability": model.RolePermissionOwnDevices,
 }
 
 // The permission routeKey asks: its table entry, and the Owner's for a route

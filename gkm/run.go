@@ -1,11 +1,11 @@
 // Package gkm is server/cli/gkm's host (KEYS-M2-17; D-OPS-2, D-REPO-3, §10.14, §19.4): sidecar's gkmservice engine on
 // server's stores, run as one warp block at gkm.<root> by sidecarhost.Run, and what a T3 test starts the engine
-// through. gkm is its own service so api's daily deploys cannot stall MLS commits (D-OPS-2); its reconciler runs in
+// through. gkm is its own service so api's daily deploys cannot stall key rotations (D-OPS-2); its reconciler runs in
 // taskworker (taskworker/gkm_reconciler.go).
 //
 // gkm is stateless over §10.6's objects: the block holds no Postgres pool, so sidecarhost.Run never reads
 // migration_audit for it, no migration is ever its (§10.14's tables: none), and §22.7 asserts it reaches none
-// (plan-KEYS-hint-addressing). Redis carries only {gka_<group_id>}, the hints' {scp_} and §11.13's {nvb_}. The engine
+// (plan-KEYS-hint-addressing). Redis carries only the hints' {scp_} and §11.13's {nvb_}. The engine
 // never imports server, so go-redis, minio-go and prometheus reach it only through what this package builds:
 //
 //   - Blobs: every metadata cluster vault's file-clusters-gkm.yml names (server.LoadFileClusters), one bucket each;

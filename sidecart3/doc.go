@@ -85,7 +85,7 @@
 //     service requests reach the hosts it serves at their origins. evs and gkm are served so (world_evs.go,
 //     world_gkm.go), and a world's devices run their real KeyDelivery key clients there as ur daemon
 //     composes them, or sidecartest's FakeGkm on the real stores where a case asks for it
-//     (T3WorldSettings.FakeGkm); the MLS key client is not here.
+//     (T3WorldSettings.FakeGkm).
 //   - a link's conditions (SetLink) and a contract's class (SetContractClass) on server's exchange, which
 //     takes neither: a row that asks for one fails as unapplied (sidecartest.Net.Unapplied).
 //   - the capture of the exchange's frames (CC2).

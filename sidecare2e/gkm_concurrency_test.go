@@ -2,8 +2,7 @@
 
 // Group keys under membership churn, rotations under contention, late and offline devices, and chaos (the end-to-end
 // plan's e2e-gkm-concurrency; the owner's end-to-end tests of 2026-11-21): N sidecars of one network (ClientCount, 8
-// by default) on the world's real keys, each device's key client its own at gkm's block in KeyDelivery mode (no MLS,
-// owner decision 610), with §10.6's reconciler running beside the blocks as taskworker runs it, so a shrink or a
+// by default) on the world's real keys, each device's key client its own at gkm's block, with §10.6's reconciler running beside the blocks as taskworker runs it, so a shrink or a
 // growth of a repo's key holders hints pending to its writers (gkm_concurrency_harness_test.go).
 //
 // The network saves an ACL document with grant 1 alone, so no rule gives a member device evs access (§8.5's implicit
@@ -202,7 +201,7 @@ type gkmConcurrencySettings struct {
 	PendingCommitJitter time.Duration
 	LateDeliverJitter   time.Duration
 	ResyncInterval      time.Duration
-	// The reconciler's repeat of a pending hint while a repo's gate stays closed, and of its dropped-leaf hint.
+	// The reconciler's repeat of a pending hint while a repo's gate stays closed.
 	ReconcilerHintInterval time.Duration
 	// §8.9's targets: a statement reaches a server gate within GateLatency and is applied on a connected client within
 	// ClientApplyLatency (its p99).
@@ -498,7 +497,6 @@ func runGkmConcurrency(t testing.TB, settings *gkmConcurrencySettings) {
 	worldSettings.T3 = t3Settings
 	worldSettings.GkmReconciler = gkmservice.DefaultGkmReconcilerSettings()
 	worldSettings.GkmReconciler.PendingHintInterval = settings.ReconcilerHintInterval
-	worldSettings.GkmReconciler.DroppedLeafHintInterval = settings.ReconcilerHintInterval
 	world := NewWorld(t, worldSettings)
 	defer world.Close()
 	// the recorder before any device, so every ReaderKey, claim and delivery passes it

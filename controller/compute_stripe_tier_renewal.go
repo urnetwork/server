@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
 var _ sidecarcontroller.ComputeStripeTierRenewal = (*ComputeServerStripe)(nil)
@@ -71,6 +72,9 @@ func (self *ComputeServerStripe) TierAtRenewal(ctx context.Context, request *sid
 	if ends != (request.RenewsTier == 0) || !ends && from != request.RenewsTier {
 		return &sidecarcontroller.ComputeStripeTierRenewalAnswer{Moved: true}, nil
 	}
+	if err := self.tierTodayEnds(ctx, request.NetworkId, subscription); err != nil {
+		return nil, err
+	}
 	changeId := server.NewId()
 	update := func(paid sidecar.ComputeTier, item *stripe.SubscriptionItem, step string) (*stripe.Subscription, error) {
 		params := computeStripeTierRenewalParams(config, request, subscription, item, from, paid)
@@ -93,6 +97,37 @@ func (self *ComputeServerStripe) TierAtRenewal(ctx context.Context, request *sid
 		}
 	}
 	return &sidecarcontroller.ComputeStripeTierRenewalAnswer{StartTime: computeStripeRenewalTime(now)}, nil
+}
+
+// Ends the last change of today of subscription, networkId's, which is kept so that a repeat of it is the same one to Stripe
+// (updateTier): the change about to be made undoes it, and the same change of today asked for after that is another one.
+// Under the first one's key Stripe would answer it from the kept answer and change nothing. An error, and nothing may be
+// changed, where that can't be made sure of, and while the change of today may still run at Stripe, its answer lost: what
+// the month is paid at is not known until it is over.
+func (self *ComputeServerStripe) tierTodayEnds(ctx context.Context, networkId server.Id, subscription *stripe.Subscription) error {
+	redis, err := self.deps.Env().Redis()
+	if err != nil {
+		return fmt.Errorf("compute stripe: the last change of %s: %w", subscription.ID, err)
+	}
+	attempt, err := sidecarmodel.ComputeTierAttemptStanding(ctx, redis, networkId)
+	if err != nil {
+		return fmt.Errorf("compute stripe: the last change of %s: %w", subscription.ID, err)
+	}
+	if attempt == nil || attempt.SubscriptionId != subscription.ID {
+		return nil
+	}
+	now, err := self.now()
+	if err != nil {
+		return err
+	}
+	made := subscription.Metadata[computeStripeMetadataTierChange] == strconv.FormatInt(attempt.TimeMs, 10) && subscription.Metadata[computeStripeMetadataTierStep] == ""
+	if !made && now.Sub(time.UnixMilli(attempt.TimeMs)) < self.deps.Ledger.TierChangeLockTime {
+		return fmt.Errorf("compute stripe: a move of %s to %s may still be under way", subscription.ID, attempt.To)
+	}
+	if err := sidecarmodel.ComputeTierAttemptEnd(ctx, redis, networkId, attempt); err != nil {
+		return fmt.Errorf("compute stripe: the last change of %s: %w", subscription.ID, err)
+	}
+	return nil
 }
 
 // The one item of networkId's tier subscription, nil where subscription is none of it.
