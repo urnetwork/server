@@ -22,6 +22,10 @@ func TestPayChainStopReachesSearchSigner(t *testing.T) {
 		world := newT3SearchSigner(t3)
 		defer world.base.Close()
 		defer func() { world.signer.Close() }()
+		// an engine that makes an address for each search is paid once a facilitator is recorded
+		if err := world.signer.AddFacilitator(ctx, sidecar.WebSearchAddress(computetest.NewFakeEvmKey("pay-seven", "facilitator").Address())); err != nil {
+			t.Fatal(err)
+		}
 		world.settle()
 		primary := computeservice.NewComputeChainStop(t3.db)
 		state, err := primary.Status(ctx)

@@ -14,8 +14,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/searchsigner"
-
-	"github.com/urnetwork/server"
 )
 
 // The block's options for sidecarhost.Run: the searchsigner service with its engine as a stream on the signer's port
@@ -92,27 +90,6 @@ func TestSearchSignerHostReadsItsBaseSources(t *testing.T) {
 		} else if strings.Contains(err.Error(), "planted-canary") {
 			t.Fatal("an error quotes a source's URL")
 		}
-	}
-}
-
-// Signing stays off unless the block's config, searchsigner.yml, sets signing_enabled true (D-CPHASE-9): absent, the
-// key absent or not a boolean, and false, each off.
-func TestSearchSignerSigningIsOffUnlessItsConfigTurnsItOn(t *testing.T) {
-	if configSigningEnabled() {
-		t.Fatal("signing on with no config file")
-	}
-	for _, text := range []string{"other: true\n", "signing_enabled: maybe\n", "signing_enabled: false\n", "signing_enabled: [true]\n"} {
-		pop := server.Config.PushSimpleResource(HostConfigFileName, []byte(text))
-		on := configSigningEnabled()
-		pop()
-		if on {
-			t.Fatalf("signing on from %q", text)
-		}
-	}
-	pop := server.Config.PushSimpleResource(HostConfigFileName, []byte("signing_enabled: true\n"))
-	defer pop()
-	if !configSigningEnabled() {
-		t.Fatal("signing off with signing_enabled true")
 	}
 }
 

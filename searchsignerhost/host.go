@@ -22,9 +22,13 @@
 // sidecarhost.Run serves /status on the status port from the first moment and the engine's mTLS listener on a port
 // of its own once it is ready. The block runs without Run's Postgres flag, whose shared readiness check reads server's
 // migration_audit, which the signer's own database never holds: the engine's readiness waits instead for MG-S1 at
-// its own list's head (server.SearchSignerSchemaReady), so a production block stays unready until MG-S1 is registered
-// at M13's Gn-out and `sidecarctl searchsigner migrate` has run. Signing stays off unless the block's config,
-// searchsigner.yml, sets signing_enabled (D-CPHASE-9: until G-SRCH-parallel passes); no env's config sets it.
+// its own list's head (server.SearchSignerSchemaReady), so a block stays unready until
+// `sidecarctl searchsigner migrate` has run.
+//
+// The block's config, searchsigner.yml, turns signing on (signing_enabled, D-CPHASE-9; off where it says nothing), and
+// says which search engines are paid and up to how much a day (engines), and the balance under which the payer's low
+// float alarms (float_low_usd). An engine that engines leaves out or turns off is closed alone. What it holds is read
+// at the start: a change is a restart, one host after the other.
 //
 // The signer reads the newest verified compute policy through HostDeps.Policy, which RunHost fills with a holder of its
 // own (computeservice's policy_holder.go): the same signed files the broker reads, verified here under the key this
@@ -43,7 +47,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -79,12 +82,6 @@ const (
 // The files the engine may read through HostDeps.SecretFile: the signer's own, never the block's role or instance
 // files, which server's pools read.
 var hostSecretFileNames = []string{HostKeysFileName, HostServerFileName, HostBaseFileName, HostRefillFileName}
-
-// The block's config file, which turns signing on (D-CPHASE-9), and its key: identifiers.
-const (
-	HostConfigFileName          = "searchsigner.yml"
-	hostConfigSigningEnabledKey = "signing_enabled"
-)
 
 // The block's tunables beyond the engine's.
 type HostSettings struct {
@@ -139,8 +136,8 @@ type HostDeps struct {
 	SchemaReady func(ctx context.Context) (bool, string, error)
 	// The jobs' lock across the signer's hosts. nil: the engine's, a Postgres advisory lock on Db.
 	JobLock searchsigner.SearchSignerJobLock
-	// Whether signing is on (D-CPHASE-9). nil: the block's config, searchsigner.yml's signing_enabled, off where it
-	// says nothing.
+	// Whether signing is on (D-CPHASE-9), with every engine under the settings' own caps. nil: the block's config,
+	// searchsigner.yml, says it, off where it says nothing, and which engines are paid (config.go).
 	SigningEnabled func() bool
 	// The engine's clock: real time.
 	Clock sidecar.Clock
@@ -174,22 +171,6 @@ func vaultSecretFile(name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s did not read", name)
 	}
 	return data, nil
-}
-
-// Whether the block's config turns signing on: searchsigner.yml's signing_enabled, false where the file or the key is
-// absent or does not read as a boolean (D-CPHASE-9).
-func configSigningEnabled() bool {
-	resource, err := server.Config.SimpleResource(HostConfigFileName)
-	if err != nil {
-		return false
-	}
-	parsed, err := resource.ParseE()
-	if err != nil {
-		return false
-	}
-	// a YAML boolean true and nothing else: not a list holding one, not a string
-	enabled, ok := parsed[hostConfigSigningEnabledKey].(bool)
-	return ok && enabled
 }
 
 // The Base sources' file.
@@ -265,26 +246,14 @@ func hostRedisPersistence(ctx context.Context) (persistence *searchsigner.Search
 	}()
 	persistence = &searchsigner.SearchSignerRedisPersistence{}
 	read := func(ctx context.Context, client redis.Cmdable) error {
-		save, err := client.ConfigGet(ctx, "save").Result()
-		if err != nil {
-			return err
-		}
-		appendOnly, err := client.ConfigGet(ctx, "appendonly").Result()
-		if err != nil {
-			return err
-		}
-		saveRules, saveOk := save["save"]
-		appendOnlyValue, appendOnlyOk := appendOnly["appendonly"]
-		if !saveOk || !appendOnlyOk {
-			return errors.New("the signer's Redis answered without its persistence settings")
-		}
-		if strings.TrimSpace(saveRules) != "" {
+		snapshots, appendOnly, err := server.RedisPersistence(ctx, client)
+		if snapshots {
 			persistence.Snapshots = true
 		}
-		if strings.TrimSpace(strings.ToLower(appendOnlyValue)) != "no" {
+		if appendOnly {
 			persistence.AppendOnly = true
 		}
-		return nil
+		return err
 	}
 	server.Redis(ctx, func(client server.RedisClient) {
 		var err error
@@ -338,7 +307,7 @@ func (self hostVerbose) Infof(format string, args ...any) {
 	glog.Verbose(self).Infof(format, args...)
 }
 
-// The engine on the block's own stores and deps', under settings, its signer's Enabled the block's config's. An error
+// The engine on the block's own stores and deps', under settings and the block's config (config.go). An error
 // for a block that cannot start: no database granted, or the listener's file not reading.
 func NewHost(ctx context.Context, settings *HostSettings, deps *HostDeps) (*searchsigner.SearchSignerEngine, error) {
 	if settings == nil {
@@ -351,18 +320,18 @@ func NewHost(ctx context.Context, settings *HostSettings, deps *HostDeps) (*sear
 	if engineSettings == nil {
 		engineSettings = searchsigner.DefaultSearchSignerEngineSettings()
 	}
-	// a copy, the caller's left as they were, with the signer's switch the block's
+	// a copy, the caller's left as they were, with what the block's config says
 	engineSettingsCopy := *engineSettings
 	signerSettings := searchsigner.DefaultSearchSignerSettings()
 	if engineSettings.Signer != nil {
 		signerSettingsCopy := *engineSettings.Signer
 		signerSettings = &signerSettingsCopy
 	}
-	signingEnabled := deps.SigningEnabled
-	if signingEnabled == nil {
-		signingEnabled = configSigningEnabled
+	if deps.SigningEnabled != nil {
+		signerSettings.Enabled = deps.SigningEnabled()
+	} else {
+		signerSettings = HostConfigSettings(signerSettings)
 	}
-	signerSettings.Enabled = signingEnabled()
 	engineSettingsCopy.Signer = signerSettings
 
 	db := deps.Db
