@@ -621,8 +621,9 @@ func TestFrontQuicFailureApiRefusalsKeepTheConnection(t *testing.T) {
 				t.Fatalf("a name the api doesn't serve is answered %d", response.StatusCode)
 			}
 			response = request(clientConn, "/v1", func(request *http.Request) {
-				for i := range 40 {
-					request.Header.Set(fmt.Sprintf("X-Synthetic-%d", i), fmt.Sprintf("%02048d", i))
+				const valueBytes = 2048
+				for i := range env.settings.Front.Http.MaxRequestHeadersTotalBytes/valueBytes + 1 {
+					request.Header.Set(fmt.Sprintf("X-Synthetic-%d", i), fmt.Sprintf("%0*d", valueBytes, i))
 				}
 			})
 			if response.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
