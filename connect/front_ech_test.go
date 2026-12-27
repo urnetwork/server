@@ -43,7 +43,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
-	"github.com/urnetwork/quic-go"
 
 	"github.com/urnetwork/server/nginx"
 )
@@ -407,7 +406,7 @@ func TestFrontEchWithTheVaultKeyReachesTheInnerName(t *testing.T) {
 	// the connection to connect
 	quicCtx, cancel := context.WithTimeout(env.ctx, testFrontProgressTimeout)
 	defer cancel()
-	quicConn, err := quic.DialAddr(quicCtx, env.quicAddress, env.clientTlsConfig(testFrontConnectName, configList), testFrontClientQuicConfig())
+	quicConn, err := dialLoopbackQuic(quicCtx, env.quicAddress, env.clientTlsConfig(testFrontConnectName, configList), testFrontClientQuicConfig())
 	if err != nil {
 		t.Fatalf("the ech quic handshake for the connect name: %v", err)
 	}

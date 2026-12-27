@@ -217,7 +217,7 @@ func TestPlatformAuthQuicAnswersTheRequestStream(t *testing.T) {
 			handler.servePlatformAuthQuic(conn, ResidentCarrierH3)
 		}
 	}()
-	conn, err := quic.DialAddr(t.Context(), listener.Addr().String(), &tls.Config{RootCAs: pool, ServerName: "connect.platform.example", NextProtos: []string{"platform-auth-test"}, MinVersion: tls.VersionTLS13}, &quic.Config{})
+	conn, err := dialLoopbackQuic(t.Context(), listener.Addr().String(), &tls.Config{RootCAs: pool, ServerName: "connect.platform.example", NextProtos: []string{"platform-auth-test"}, MinVersion: tls.VersionTLS13}, &quic.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
