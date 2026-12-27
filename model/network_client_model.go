@@ -5315,8 +5315,9 @@ func ConnectNetworkClientWithOptions(
 	return
 }
 
-// The exclusive endpoint fence orders retirement; read committed observes its
-// current head after a wait. Conflicts still retry within Tx's existing bound.
+// Deletes the connection's row. With a session signer configured, the exclusive
+// endpoint fence orders retirement and read committed observes its current head
+// after a wait. Conflicts still retry within Tx's existing bound.
 // This is the transport's single final write. When it fails while the
 // handler stays alive, handler expiry never reaches the row; the handler's
 // connection reconcile retires it (RetireNetworkClientHandlerConnection).
@@ -5332,9 +5333,12 @@ func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error 
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		disconnectErr = nil
+		// only the session journal's signer needs the connection's client
 		var originalClientId *server.Id
-		if err := tx.QueryRow(ctx, `SELECT client_id FROM network_client_connection WHERE connection_id=$1`, connectionId).Scan(&originalClientId); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			server.Raise(err)
+		if providerWorkSessionSourceFromContext(ctx) != nil {
+			if err := tx.QueryRow(ctx, `SELECT client_id FROM network_client_connection WHERE connection_id=$1`, connectionId).Scan(&originalClientId); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				server.Raise(err)
+			}
 		}
 		if originalClientId != nil {
 			providerWorkLockCurrentSessionMutationInTx(ctx, tx, *originalClientId)
@@ -5385,10 +5389,11 @@ func GetConnectedNetworkClientHandlerConnectionIds(ctx context.Context, handlerI
 	return
 }
 
-// Disconnects a row that its live handler no longer holds, with the endpoint
-// fence and session events of DisconnectNetworkClient, but never queues: the
-// shared bridge, the endpoint fence, the session head and the row itself are
-// each taken with a try-lock or SKIP LOCKED, as handler expiry takes them
+// Disconnects a row that its live handler no longer holds, as
+// DisconnectNetworkClient does, but never queues: the row itself, and with a
+// session signer the shared bridge, the endpoint fence and the session head
+// (providerWorkTryLockSessionMutationInTx), are each taken with a try-lock or
+// SKIP LOCKED, as handler expiry takes them
 // (retireNetworkClientHandlerPageInTx). Any one held elsewhere defers the row:
 // deferred is true, and the caller retries it later. A queued retire held a
 // pooled connection, and the caller's whole pass, for as long as the owner
@@ -5426,31 +5431,10 @@ func RetireNetworkClientHandlerConnection(
 			return
 		}
 		server.Raise(errors.Join(err, ctx.Err()))
-		var acquired bool
-		err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(-776::bigint)`).Scan(&acquired)
-		server.Raise(errors.Join(err, ctx.Err()))
-		if !acquired {
+		if !providerWorkTryLockSessionMutationInTx(ctx, tx, clientId) {
 			deferred = true
 			return
 		}
-		err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(776,('x'||substr(md5($1::uuid::text),1,8))::bit(32)::int)`, clientId).Scan(&acquired)
-		server.Raise(errors.Join(err, ctx.Err()))
-		if !acquired {
-			deferred = true
-			return
-		}
-		var busy bool
-		err = tx.QueryRow(ctx, `WITH owned AS (
-			 SELECT client_id FROM provider_work_session_head WHERE client_id=$1 FOR UPDATE SKIP LOCKED)
-			 SELECT EXISTS(SELECT 1 FROM provider_work_session_head WHERE client_id=$1)
-			 AND NOT EXISTS(SELECT 1 FROM owned)`, clientId).Scan(&busy)
-		server.Raise(errors.Join(err, ctx.Err()))
-		if busy {
-			deferred = true
-			return
-		}
-		_, err = tx.Exec(ctx, `SELECT set_config('urnetwork.provider_work_cooperating','1',true)`)
-		server.Raise(errors.Join(err, ctx.Err()))
 		// the row itself: its own transport's disconnect or another owner may
 		// hold it, and a row disconnected meanwhile needs nothing
 		var lockedConnectionId server.Id

@@ -12575,6 +12575,13 @@ var migrations = []any{
 	// one new, empty table. A running release does not read it. Apply before deploying
 	// the taskworker, the api and connect, which use it.
 	newSqlMigration(guestUseDaySchemaSql),
+	// The provider work session journal, written only for its signer
+	// (db_provider_work_session_opt_in.go): the journal's trigger appends only in
+	// a transaction that opts in. It replaces one function's body under a
+	// five-second lock bound, with no table lock; the running release opts in for
+	// every connection it writes and keeps its journal. The monitor pins the
+	// body, so update it first.
+	newSqlMigration(providerWorkSessionMutationOptInSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

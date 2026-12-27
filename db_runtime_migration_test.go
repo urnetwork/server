@@ -195,12 +195,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (guest_use_day_schema.go): a new table that the restore of a plan reads in the
 // api that ships with it; a head without it fails those reads, so it takes no
 // allowance.
-// Binaries require the full head 1084. Pinned to this list: whoever appends
-// migration 1085 updates this test, and decides there whether binaries with it
+// Then the provider work session journal's opt-in, 1085
+// (db_provider_work_session_opt_in.go), a function body only: without it the
+// journal's trigger still appends for the connections of this release, which
+// take none of the journal's locks first, so two of them for one client can
+// refuse each other and retry. It takes no allowance.
+// Binaries require the full head 1085. Pinned to this list: whoever appends
+// migration 1086 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1084 || required != 1084 {
-		t.Fatalf("%d migrations require head %d, want 1084 requiring 1084", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1085 || required != 1085 {
+		t.Fatalf("%d migrations require head %d, want 1085 requiring 1085", count, required)
 	}
 }
 
