@@ -282,7 +282,7 @@ class MakeInputsTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def make(self, *parts):
-        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None))
+        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None, debian=None))
 
     def test_each_test_gets_a_row_for_what_its_source_asks_for(self):
         (self.root / "server/.git").mkdir()
@@ -301,6 +301,23 @@ class MakeInputsTest(unittest.TestCase):
         rows = worker.read_inputs(self.output / "inputs.tsv")
         self.assertEqual({"TestE2eA", "TestE2eB"}, set(rows))
         self.assertEqual((["one"], "abc1"), (self.built, rows["TestE2eA"]["UR_DIGEST"]))
+
+    def test_tmux_is_the_packages_that_debian_published(self):
+        """A package of another version or a cut-off copy would let the case speak of a tmux that nobody runs."""
+        debian, pins = self.root / "debian", self.root / "packages.sha256"
+        debian.mkdir()
+        (debian / "tmux.deb").write_bytes(b"tmux")
+        pins.write_text(f"{worker.sha256(debian / 'tmux.deb')}  tmux.deb\n", encoding="utf-8")
+        self.output.mkdir()
+        with mock.patch.object(make_inputs, "TMUX_PACKAGES", pins):
+            given = make_inputs.tmux(make_inputs.Host("go", self.output, debian=debian), "tmux")
+            self.assertEqual({"UR_E2E_TMUX": self.output / "tmux"}, given)
+            self.assertEqual(b"tmux", (self.output / "tmux/tmux.deb").read_bytes())
+            with self.assertRaisesRegex(make_inputs.LeftOut, "tmux.deb is not at hand"):
+                make_inputs.tmux(make_inputs.Host("go", self.output), "without")
+            (debian / "tmux.deb").write_bytes(b"tmu")
+            with self.assertRaisesRegex(make_inputs.LeftOut, "is not the package"):
+                make_inputs.tmux(make_inputs.Host("go", self.output, debian=debian), "cut")
 
     def test_a_folder_that_holds_something_else_is_not_touched(self):
         self.output.mkdir()

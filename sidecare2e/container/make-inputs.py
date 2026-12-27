@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I -B
 """Builds what the suite's tests take from this host before a campaign, and lists it for worker.py --inputs.
 
-  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT]
+  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT] [--debian FOLDER]
 
 OUTPUT is a new folder, or one that this command filled before. OUTPUT/inputs.tsv is the list, and OUTPUT/logs holds each
 part's build. Everything is built from the checkouts beside this one, which are only read, and nothing is downloaded. GO can
@@ -30,6 +30,8 @@ LIST = "inputs.tsv"
 RECIPES = worker.HOST_TABLES
 HOST_TABLE = RECIPES / worker.DEFAULT_HOST_TABLE / "api_hosts_v1.json"
 PINS = RECIPES / "life6-stock/workspaces.tsv"
+# Debian's packages of tmux for the worker, which its image lacks, with their checksums in the archive's own index.
+TMUX_PACKAGES = RECIPES / "tmux/packages.sha256"
 # Recordings that take six times the room of everything else in a pinned tree, and that no build reads.
 PINS_SKIPPED = {"server": "/connect/sim-latency/"}
 SITE_PACKAGES = ("astro", "react")
@@ -55,8 +57,8 @@ def say(words):
 class Host:
     """The checkouts beside this one, this host's tools, and the folder that the parts fill."""
 
-    def __init__(self, go, output, packages=None):
-        self.go, self.output, self.packages = go, output, packages
+    def __init__(self, go, output, packages=None, debian=None):
+        self.go, self.output, self.packages, self.debian = go, output, packages, debian
         self.used = {}  # the checkouts that a part read, by name
 
     def checkout(self, name):
@@ -174,6 +176,20 @@ def notice(host, part):
     return {"UR_NOTICE_SURFACES": folder / "surfaces.tar"}
 
 
+def tmux(host, part):
+    """The packages that the case unpacks in the worker, each as Debian's archive published it."""
+    folder = host.output / part
+    folder.mkdir()
+    for line in TMUX_PACKAGES.read_text(encoding="utf-8").splitlines():
+        digest, name = line.split()
+        if host.debian is None or not (host.debian / name).is_file():
+            raise LeftOut(f"{name} is not at hand: name the folder that holds it with --debian")
+        shutil.copyfile(host.debian / name, folder / name)
+        if worker.sha256(folder / name) != digest:
+            raise LeftOut(f"{host.debian / name} is not the package that {TMUX_PACKAGES} names")
+    return {"UR_E2E_TMUX": folder}
+
+
 def pinned_tree(host, part, leg):
     """Checks out the commits that LIFE-6's leg pins, side by side under OUTPUT, in repositories of their own that borrow
     the checkouts' objects: nothing is written to a checkout, not even the entry that a worktree leaves."""
@@ -245,6 +261,7 @@ PARTS = {
                     ("UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_NEWER_SHA256", "UR_LIFE6_NEWER_BINARY")),
     "life6-before-format": (before_format, "go", ("UR_LIFE6_BEFORE_FORMAT_BINARY",)),
     "notice": (notice, "node", ("UR_NOTICE_SURFACES",)),
+    "tmux": (tmux, "node", ("UR_E2E_TMUX",)),
     "inst20": (uninstall_site, "node", ("UR_INST20_SITE",)),
     "site1": (journey_site, "node", ("UR_SITE1_SITE",)),
     "site7": (measured_site, "node", ("UR_SITE7_SITE",)),
@@ -300,7 +317,8 @@ def main(settings):
         shutil.rmtree(output / part, ignore_errors=True)
         (output / "logs" / f"{part}.log").unlink(missing_ok=True)
 
-    host = Host(os.environ.get("GO") or "go", output, settings.packages and settings.packages.resolve())
+    host = Host(os.environ.get("GO") or "go", output, settings.packages and settings.packages.resolve(),
+                settings.debian and settings.debian.resolve())
     host.checkout(worker.SERVER.name)
     places = {"go": threading.Semaphore(settings.jobs), "node": threading.Semaphore(1)}
     with ThreadPoolExecutor(len(chosen)) as pool:
@@ -326,6 +344,7 @@ def options_from_cli():
     parser.add_argument("--jobs", type=int, default=1, help="Go builds side by side (default 1). The largest packages take 11 GB "
                         "to compile, so ask for more only where GO holds compiles back. Site builds run beside them, one at a time.")
     parser.add_argument("--packages", type=Path, help="the mmm checkout whose ur.io packages are installed (default: the one beside this)")
+    parser.add_argument("--debian", type=Path, help="a folder with the Debian packages that testdata/tmux/packages.sha256 names")
     settings = parser.parse_args()
     if settings.jobs < 1:
         parser.error("expected at least one job")
