@@ -51,7 +51,8 @@ func showedPlanAnswer(device string, shown string, want string) {
 }
 
 // Holds the companies to the calls and the logins the case made there, each once: calls by plan, and a login for each of
-// logins. The close reads them once the case is over, so a retry that came after its step counts too.
+// logins, which names a plan once for each device that signed in to it. The close reads them once the case is over, so a
+// retry that came after its step counts too.
 func (self *caseClose) expectPlans(t testing.TB, plans *userPlanWorld, calls map[string]int, logins ...string) {
 	t.Helper()
 	effects := self.Effects()
@@ -67,8 +68,10 @@ func (self *caseClose) expectPlans(t testing.TB, plans *userPlanWorld, calls map
 			effects.Did(userDecPlanCall, key)
 		}
 	}
+	signedIn := map[string]int{}
 	for _, plan := range logins {
-		effects.Did(userDecPlanLogin, plan+" 1")
+		signedIn[plan]++
+		effects.Did(userDecPlanLogin, fmt.Sprintf("%s %d", plan, signedIn[plan]))
 	}
 	companies := plans.companies
 	effects.Read(userDecPlanCall, func(context.Context) ([]string, error) {

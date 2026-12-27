@@ -279,16 +279,13 @@ func (self *userPickSeat) acceptPlan(name, id string) error {
 func (self *userPickSeat) connectChatGpt(t testing.TB, ctx context.Context) error {
 	t.Helper()
 	plans := self.world.userPlanWorld
-	if err := plans.companies.browser.SetVisitor(plans.companies.name); err != nil {
-		return err
-	}
 	if err := self.acceptPlan("ChatGPT", sidecar.PlanIdChatGpt); err != nil {
 		return err
 	}
 	self.app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
 		return "", plans.approveBrowser(ctx, page.Url, plans.companies.name)
 	}})
-	return self.app.Plans().Connect(sidecar.PlanIdChatGpt, "")
+	return self.app.Plans().Connect(sidecar.PlanIdChatGpt)
 }
 
 // Signs the person in to Grok at this device's app: they take what xAI receives and whose page it is, and type the app's
@@ -303,7 +300,7 @@ func (self *userPickSeat) connectGrok(t testing.TB, ctx context.Context) error {
 	self.app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
 		return "", plans.answerCode(ctx, page.Url, page.UserCode, plans.companies.name, "approve")
 	}})
-	return self.app.Plans().Connect(sidecar.PlanIdGrok, "")
+	return self.app.Plans().Connect(sidecar.PlanIdGrok)
 }
 
 // The person's saved picks as Settings › Models reads them.

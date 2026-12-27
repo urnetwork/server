@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// MODEL-7 on Community with no shared store: each device signs in to a plan for itself.
+// MODEL-7 on Community with no shared store: each device signs in to a plan for itself, as everywhere.
 
 package sidecare2e
 
@@ -154,7 +154,7 @@ func TestE2eUserModel7Island(t *testing.T) {
 		}
 
 		// Ending the laptop's login, at its terminal, leaves the phone's.
-		if shown, err := laptopTerminal.planConverse(t, ctx, []userPlanStep{{prompt: "Disconnect chatgpt on all your devices?", answer: "y"}},
+		if shown, err := laptopTerminal.planConverse(t, ctx, []userPlanStep{{prompt: "Disconnect chatgpt on this device?", answer: "y"}},
 			"plan", "disconnect", "chatgpt"); err != nil || !strings.Contains(shown, "Disconnected chatgpt.") {
 			t.Fatalf("ur plan disconnect chatgpt: %v\n%s", err, shown)
 		}
@@ -178,8 +178,8 @@ func TestE2eUserModel7Island(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t)
-		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Disconnected chatgpt."},
-			{phone.Name, userModelTerminalView}: {"Connect your chatgpt plan?"}})
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {userPlanChatGptAsks, "Disconnected chatgpt."},
+			{phone.Name, userModelTerminalView}: {userPlanChatGptAsks}})
 		qualification.complete()
 	})
 }

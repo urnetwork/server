@@ -41,6 +41,9 @@ const (
 	NetworkNameNoticeAsk        = "ask"
 	NetworkNameNoticeIncomplete = "incomplete"
 	NetworkNameNoticeTake       = "take"
+	// the claim that is still open, and what was done with the link of a mail (Reason: the act)
+	NetworkNameNoticeCaseAgain = "case_again"
+	NetworkNameNoticeActed     = "acted"
 
 	// either side
 	NetworkNameNoticeMessage  = "message"

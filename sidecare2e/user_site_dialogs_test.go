@@ -48,7 +48,6 @@ type sitePageRelease struct {
 	MlDsa87Key []byte `json:"ml_dsa_87_key"`
 	Policy     []byte `json:"policy"`
 	Signature  []byte `json:"signature"`
-	PlanSignIn bool   `json:"plan_sign_in"`
 	// How often the page asks for the policies the case publishes after this one (sitePage.PublishPolicy). Zero never asks.
 	FetchIntervalMs int64                                       `json:"fetch_interval_ms"`
 	Featured        []byte                                      `json:"featured"`

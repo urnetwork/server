@@ -19,9 +19,16 @@ package controller
 // (model/network_name_claim_model.go, model/network_name_staff_model.go); a route decides nothing.
 
 import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -58,6 +65,7 @@ var networkNameErrorMessages = map[string]string{
 	model.NetworkNameErrorLong:        "The text is too long.",
 	model.NetworkNameErrorTooSoon:     "That's too soon after the last change.",
 	model.NetworkNameErrorUnavailable: "Names aren't available on this server.",
+	model.NetworkNameErrorClaimOpen:   "Your claim on this name is still open. Add to it in its case.",
 }
 
 // The refusal an error is, or the error itself where it is none: that one is a failure of the server.
@@ -472,11 +480,45 @@ type networkNameFormLimit struct {
 	lookback time.Duration
 }
 
-// Counts one call of the caller's address, and refuses past the limit. The address is kept as its keyed hash alone (I-13).
-// An address that can't be read is one caller for everybody without one, so it lifts no limit.
-func (self *networkNameFormLimit) take(clientSession *session.ClientSession) error {
-	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
-	if err != nil {
+const networkNameFormKeyPurpose = "network-name-form"
+
+// Who a call counts for alone: the network that is signed in, or the case whose key it has. "" is anybody else, whom the
+// address counts for, together with everybody else like that.
+func networkNameFormCaller(clientSession *session.ClientSession, caseIdText string, caseKey string) string {
+	if clientSession.ByJwt != nil && clientSession.ByJwt.ClientId == nil {
+		return "network:" + clientSession.ByJwt.NetworkId.String()
+	}
+	if caseId, err := server.ParseId(caseIdText); err == nil && caseKey != "" && model.NetworkNameCaseKeyOpens(caseId, caseKey) {
+		return "case:" + caseId.String()
+	}
+	return ""
+}
+
+// Counts one call, and refuses past the limit. A caller of its own is counted alone, so that nobody else's calls keep a
+// side out of its case. An address, and a caller, is kept as its keyed hash alone (I-13). An address that can't be read is
+// one caller for everybody without one, so it lifts no limit.
+func (self *networkNameFormLimit) take(clientSession *session.ClientSession, caller string) error {
+	settings := server.IpRateLimitAttemptSettings{
+		KeyPrefix:       "network_name_form.",
+		AddressLookback: self.lookback,
+		// the history holds this attempt and refuses at its limit
+		AddressLimit:   self.limit + 1,
+		GlobalLookback: self.lookback,
+		GlobalLimit:    100 * self.limit,
+	}
+	target := self.target
+	var rateLimitClient *server.RateLimitClient
+	if caller != "" {
+		mac := hmac.New(sha256.New, session.DerivedKeys(networkNameFormKeyPurpose)[0])
+		mac.Write([]byte(caller))
+		callerHash := [32]byte(mac.Sum(nil))
+		settings.KeyPrefix = "network_name_form.own."
+		// its shared history is its own too
+		target += "." + hex.EncodeToString(callerHash[:])
+		rateLimitClient = server.NewStoredRateLimitClient(callerHash)
+	} else if addressClient, err := server.NewRateLimitClient(clientSession.ClientAddress); err == nil {
+		rateLimitClient = addressClient
+	} else {
 		clientAddressHash, _, err := clientSession.ClientAddressHashPort()
 		if err != nil {
 			clientAddressHash = [32]byte{}
@@ -484,14 +526,7 @@ func (self *networkNameFormLimit) take(clientSession *session.ClientSession) err
 		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
 	}
 	now := server.NowUtc()
-	_, allowed, err := server.CheckIpRateLimitAttempt(clientSession.Ctx, rateLimitClient, self.target, now, server.IpRateLimitAttemptSettings{
-		KeyPrefix:       "network_name_form.",
-		AddressLookback: self.lookback,
-		// the history holds this attempt and refuses at its limit
-		AddressLimit:   self.limit + 1,
-		GlobalLookback: self.lookback,
-		GlobalLimit:    100 * self.limit,
-	})
+	_, allowed, err := server.CheckIpRateLimitAttempt(clientSession.Ctx, rateLimitClient, target, now, settings)
 	if err != nil {
 		return err
 	}
@@ -519,7 +554,7 @@ type NetworkNameRightsArgs struct {
 }
 
 func FileNetworkNameRights(args *NetworkNameRightsArgs, clientSession *session.ClientSession) (*NetworkNameDoneResult, error) {
-	if err := networkNameRightsLimit.take(clientSession); err != nil {
+	if err := networkNameRightsLimit.take(clientSession, networkNameFormCaller(clientSession, "", "")); err != nil {
 		return networkNameDone("", err)
 	}
 	reader := model.NewNetworkNameCaseReader(clientSession, "")
@@ -551,7 +586,7 @@ type NetworkNameReportArgs struct {
 }
 
 func ReportNetworkName(args *NetworkNameReportArgs, clientSession *session.ClientSession) (*NetworkNameDoneResult, error) {
-	err := networkNameReportLimit.take(clientSession)
+	err := networkNameReportLimit.take(clientSession, networkNameFormCaller(clientSession, "", ""))
 	if err == nil {
 		err = model.ReportNetworkName(clientSession.Ctx, &model.NetworkNameReportArgs{
 			ActId: args.ActId, Name: args.Name, Category: args.Category, Text: args.Text, Links: args.Links, Place: args.Place,
@@ -567,6 +602,8 @@ type NetworkNameCaseArgs struct {
 	CaseId string `json:"case_id"`
 	// for somebody with no account here, from the link in their mail
 	CaseKey string `json:"case_key,omitempty"`
+	// from the mail that says the name waits: with it the network that is signed in can have the name
+	TakeKey string `json:"take_key,omitempty"`
 }
 
 type NetworkNameCaseEntry struct {
@@ -679,11 +716,12 @@ func networkNameCaseView(nameCase *model.NetworkNameCaseView) *NetworkNameCaseVi
 
 func GetNetworkNameCase(args *NetworkNameCaseArgs, clientSession *session.ClientSession) (*NetworkNameCaseResult, error) {
 	view, err := func() (*model.NetworkNameCaseView, error) {
-		if err := networkNameCaseLimit.take(clientSession); err != nil {
+		if err := networkNameCaseLimit.take(clientSession, networkNameFormCaller(clientSession, args.CaseId, args.CaseKey)); err != nil {
 			return nil, err
 		}
 		if caseId, err := server.ParseId(args.CaseId); err == nil {
 			reader := model.NewNetworkNameCaseReader(clientSession, args.CaseKey)
+			reader.TakeKey = args.TakeKey
 			if view := model.GetNetworkNameCase(clientSession.Ctx, caseId, reader, server.NowUtc()); view != nil {
 				return view, nil
 			}
@@ -704,6 +742,7 @@ func networkNameCaseResult(view *model.NetworkNameCaseView, err error) (*Network
 type NetworkNameCaseActArgs struct {
 	CaseId  string `json:"case_id"`
 	CaseKey string `json:"case_key,omitempty"`
+	TakeKey string `json:"take_key,omitempty"`
 	// answer, extend, appeal, withdraw or take
 	Act string `json:"act"`
 	// the press's own: sent again it does nothing twice
@@ -715,7 +754,7 @@ type NetworkNameCaseActArgs struct {
 
 func ActInNetworkNameCase(args *NetworkNameCaseActArgs, clientSession *session.ClientSession) (*NetworkNameCaseResult, error) {
 	view, err := func() (*model.NetworkNameCaseView, error) {
-		if err := networkNameCaseLimit.take(clientSession); err != nil {
+		if err := networkNameCaseLimit.take(clientSession, networkNameFormCaller(clientSession, args.CaseId, args.CaseKey)); err != nil {
 			return nil, err
 		}
 		caseId, err := server.ParseId(args.CaseId)
@@ -723,6 +762,7 @@ func ActInNetworkNameCase(args *NetworkNameCaseActArgs, clientSession *session.C
 			return nil, &model.NetworkNameError{Code: model.NetworkNameErrorNoCase}
 		}
 		reader := model.NewNetworkNameCaseReader(clientSession, args.CaseKey)
+		reader.TakeKey = args.TakeKey
 		return model.ActInNetworkNameCase(clientSession, &model.NetworkNameCaseAct{
 			CaseId: caseId, Act: args.Act, ActId: args.ActId, Text: args.Text, Links: args.Links,
 		}, reader, server.NowUtc())
@@ -743,6 +783,40 @@ type NetworkNameMovedAddressesResult struct {
 
 const networkNameMovedAddressesPage = 1000
 
+// The whole list as it was read last: calls without a sign-in read the tables once in this time, whoever asks and for
+// whatever page.
+type networkNameMovedList struct {
+	stateLock sync.Mutex
+	addresses []*model.MovedNetworkNameAddress
+	readTime  time.Time
+}
+
+const NetworkNameMovedAddressesAge = 5 * time.Minute
+
+var networkNameMoved networkNameMovedList
+
+func (self *networkNameMovedList) read(ctx context.Context, now time.Time) []*model.MovedNetworkNameAddress {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.readTime.IsZero() || !now.Before(self.readTime.Add(NetworkNameMovedAddressesAge)) {
+		addresses := []*model.MovedNetworkNameAddress{}
+		for after := ""; ; {
+			page := model.GetMovedNetworkNameAddresses(ctx, after, networkNameMovedAddressesPage)
+			addresses = append(addresses, page...)
+			if len(page) < networkNameMovedAddressesPage {
+				break
+			}
+			after = page[len(page)-1].Name
+		}
+		// by their bytes, as the pages below go, whatever order the database has
+		slices.SortFunc(addresses, func(a *model.MovedNetworkNameAddress, b *model.MovedNetworkNameAddress) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+		self.addresses, self.readTime = addresses, now
+	}
+	return self.addresses
+}
+
 // The addresses that came to another network by a claim, for a program that fills logins: one saved before since_ms was
 // for the site that was there before. The list is whole and the same for everybody, so that asking says nothing.
 func GetMovedNetworkNameAddresses(after string, clientSession *session.ClientSession) (*NetworkNameMovedAddressesResult, error) {
@@ -751,12 +825,15 @@ func GetMovedNetworkNameAddresses(after string, clientSession *session.ClientSes
 	if root == "" {
 		return nil, fmt.Errorf("%d The list is not available.", http.StatusServiceUnavailable)
 	}
-	addresses := model.GetMovedNetworkNameAddresses(clientSession.Ctx, after, networkNameMovedAddressesPage)
+	addresses := networkNameMoved.read(clientSession.Ctx, server.NowUtc())
+	first := sort.Search(len(addresses), func(i int) bool { return after < addresses[i].Name })
+	addresses = addresses[first:]
+	if networkNameMovedAddressesPage < len(addresses) {
+		addresses = addresses[:networkNameMovedAddressesPage]
+		result.Next = addresses[len(addresses)-1].Name
+	}
 	for _, address := range addresses {
 		result.Addresses = append(result.Addresses, &NetworkNameMovedAddress{Host: address.Name + "." + root, SinceMs: address.Since.UnixMilli()})
-	}
-	if len(addresses) == networkNameMovedAddressesPage {
-		result.Next = addresses[len(addresses)-1].Name
 	}
 	return result, nil
 }

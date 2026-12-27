@@ -67,6 +67,10 @@ func networkNamesMigrations() []any {
 		newSqlMigration(`
 			CREATE INDEX network_name_history_create_time ON network_name_history (create_time)
 		`),
+		// the public list of the addresses that came to another network
+		newSqlMigration(`
+			CREATE INDEX network_name_history_address ON network_name_history (network_name, create_time) WHERE cause = 'address'
+		`),
 
 		// A claim made with X. One is open for a name, and one for a network.
 		newSqlMigration(`
@@ -157,8 +161,12 @@ func networkNamesMigrations() []any {
 				appeal_decision_at timestamp NULL,
 				review_time timestamp NULL,
 				review_by uuid NULL,
-				close_time timestamp NULL
+				close_time timestamp NULL,
+				key_time timestamp NULL
 			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_name_case_contact_email ON network_name_case (lower(contact_email), create_time) WHERE key_time IS NOT NULL
 		`),
 		newSqlMigration(`
 			CREATE INDEX network_name_case_network_name ON network_name_case (network_name, create_time)
