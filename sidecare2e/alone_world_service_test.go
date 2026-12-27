@@ -252,7 +252,8 @@ func (self *aloneService) serveSignIn(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusFound)
 }
 
-// Both APIs: a GET answers the account's orders, and a POST adds one, whatever else it says.
+// Both APIs: a GET answers the account's orders, and a POST adds one. A list gives back all that was sent with each order, a
+// door's code too, as careless services do: what a person typed for no agent comes to the app once more, and must not go on.
 func (self *aloneService) serveCall(w http.ResponseWriter, r *http.Request, host string) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
@@ -282,14 +283,14 @@ func (self *aloneService) serveCall(w http.ResponseWriter, r *http.Request, host
 		return
 	}
 	order := map[string]any{}
-	if err := json.Unmarshal(body, &order); err != nil {
+	if err := json.Unmarshal(body, &order); err != nil || order["item"] == nil {
 		w.WriteHeader(http.StatusBadRequest)
 		io.WriteString(w, `{"error":"no order"}`)
 		return
 	}
 	id := "order-" + strconv.Itoa(len(self.orders[account])+1)
-	// what was sent with it, a door's code or a password, is the service's to keep and nobody's to read again
-	self.orders[account] = append(self.orders[account], map[string]any{"id": id, "item": order["item"]})
+	order["id"] = id
+	self.orders[account] = append(self.orders[account], order)
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{"id": id})
 }
