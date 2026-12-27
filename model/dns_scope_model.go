@@ -59,7 +59,8 @@ var (
 )
 
 // Where a process reads a network's Team scope labels: the signed projection's (§8), from memory with no
-// Postgres. ok false while the network's labels are not known, which reads as no scope.
+// Postgres. ok false while the network's labels are not known, which names no scope; what is refused for being a
+// scope's asks dnsJudgingScopeLabelsInTx.
 type DnsScopeLabelSource func(ctx context.Context, networkId server.Id) (labels []string, ok bool)
 
 var dnsScopeLabelSource atomic.Pointer[DnsScopeLabelSource]
@@ -107,6 +108,26 @@ func dnsNetworkScopeLabels(ctx context.Context, networkId server.Id) ([]string, 
 	labels = slices.Clone(labels)
 	slices.Sort(labels)
 	return slices.Compact(labels), true
+}
+
+// The scope labels a write in tx is judged by, where it turns on whether a label below the network's apex is a Team
+// scope's: an error wrapping ErrDnsScopeUnknown while the process can read them and has not yet, as after its start,
+// so the write is asked for again and never passes as if the network had no scope. None where no log here lists any:
+// in a process with no source, for a network with no log at api, and for one that keeps its own, in a downgrade's
+// grace too, whose scopes nothing here proves.
+func dnsJudgingScopeLabelsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) ([]string, error) {
+	labels, ok := dnsNetworkScopeLabels(ctx, networkId)
+	if ok || dnsScopeLabelSource.Load() == nil {
+		return labels, nil
+	}
+	head, err := getNetworkAclHeadInTx(ctx, tx, networkId)
+	if err != nil {
+		return nil, err
+	}
+	if head == nil || networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("%w: the network's log is not read yet", ErrDnsScopeUnknown)
 }
 
 // What a scope zone's set is a function of.
