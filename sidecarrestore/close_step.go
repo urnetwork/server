@@ -5,7 +5,8 @@ package sidecarrestore
 // admin events (§7.11), which of their repos the restore could not bring back whole:
 //
 //	not re-seeded  a repo the resumed log projects as live or restorable that nothing re-seeded: no place/ on the first
-//	               cluster, or no repo/ where it is placed
+//	               cluster, or no repo/ where it is placed, or one that is still keying, which a device set up and which
+//	               took nothing back, since evs takes a re-seed's history only once repo/ is past keying
 //	under reseed   a repo that came back only below a surviving reader's pin, under an EvsReseed (reseed/<repo>/ holds
 //	               a statement), where a lost ERASE may let a stale mirror's slot keys return (§11.12's residual): the
 //	               report names the repo, never an erasure
@@ -170,10 +171,15 @@ func readCloseRepo(ctx context.Context, blobs sidecar.BlobStore, firstCluster si
 	if err != nil {
 		return closeRepoBack, err
 	}
-	if _, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId); errors.Is(err, sidecar.ErrEvsRepoNotFound) {
+	object, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
+	if errors.Is(err, sidecar.ErrEvsRepoNotFound) {
 		return closeRepoNotReseeded, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return closeRepoBack, err
+	}
+	if object.GetState() == protocol.EvsRepoState_EVS_REPO_KEYING {
+		return closeRepoNotReseeded, nil
 	}
 	statements, _, err := cluster.List(ctx, "reseed/"+sidecar.EvsKeyId(repoId)+"/", "", min(1, pageCount))
 	if err != nil {
