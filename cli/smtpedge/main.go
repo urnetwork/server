@@ -82,8 +82,11 @@ func newSendAuthorizationSource(apiUrl string, credential string, quota sidecar.
 func blockDeps(ctx context.Context, settings *smtpedgehost.HostSettings, apiUrl string, socketsUrl string) (*smtpedgehost.HostDeps, func()) {
 	doh := connect.NewDohCache(connect.DefaultDohSettings())
 	resolver := sidecar.NewSmtpMxDnsResolver(doh, nil, nil, nil)
+	storeSettings := model.DefaultSmtpEdgeStoreSettings()
+	// the daily delivery test names the sending address of its own mail (cli/mailcheck)
+	storeSettings.TestDomain = model.LoadSmtpTestDomain()
 	deps := &smtpedgehost.HostDeps{
-		Store:    model.NewSmtpEdgeStore(nil),
+		Store:    model.NewSmtpEdgeStore(storeSettings),
 		Resolver: resolver,
 		Ptr:      resolver,
 		Dialer:   smtpedgeservice.NewSmtpMxNetDialer(settings.Config.Settings),

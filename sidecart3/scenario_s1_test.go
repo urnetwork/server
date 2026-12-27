@@ -157,6 +157,11 @@ func newS1Network(ctx context.Context, t testing.TB, run *sidecartest.ScenarioRu
 	self := &s1Network{run: run, networkId: server.NewId(), userId: server.NewId()}
 	networkName := fmt.Sprintf("s1%s", strings.ReplaceAll(self.networkId.String(), "-", "")[:12])
 	model.Testing_CreateNetwork(ctx, self.networkId, networkName, self.userId)
+	// S1 reads the log through api, which only a network on the hosted store has a device follow (DESIGN-SECOND-PASS
+	// §48.11): a Community network's device waits for a store of its own.
+	if err := GrantComputePlan(ctx, self.networkId, 24*time.Hour); err != nil {
+		return nil, fmt.Errorf("S1's compute plan: %w", err)
+	}
 	sidecarYaml := append([]string{"sidecar:", fmt.Sprintf("  preview_networks: [%q]", self.networkId)}, sidecarYamlLines...)
 	self.closes = append(self.closes, server.Testing_PushSidecarConfig(strings.Join(sidecarYaml, "\n")+"\n"))
 	cluster, err := run.Net.Host().Blobs.FirstCluster()

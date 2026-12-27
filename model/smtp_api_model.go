@@ -323,7 +323,8 @@ func getSmtpDkimKeyRowInTx(ctx context.Context, tx server.PgTx, selector string,
 
 // POST /smtp/dkim-keys's write (see the file header), at now. In one transaction: each retirement of a selector
 // the caller holds marks it retired, kept in DNS 7 days, and one it does not hold, or already retired, is no
-// error; each publish of a selector the caller published with the same key is no error, and any other stored
+// error; each publish of a selector the caller published with the same key is no error and puts back a record the zone
+// lost or holds another key in, and any other stored
 // selector is refused; each new one past the network's dns_dkim_selectors device selectors, burners' never
 // counted, refuses the whole call with the quota's refusal; each new one is a smtp_dkim_key row and its record,
 // with its admin event, through §12's writers. The answer echoes every selector published and retired.
@@ -428,31 +429,32 @@ func PublishSmtpDkimKeys(
 					if networkId != caller.NetworkId || row.sidecarId != caller.SidecarId || row.state != SmtpDkimKeyStatePublished || string(row.publicKey) != string(publish.PublicKey) {
 						refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
 					}
-					// the same key published again: answered as before
-					result.Published = append(result.Published, publish.Selector)
-					continue
 				}
 				burnerLabel := targets[publish.Selector]
-				if burnerLabel == "" {
-					if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
+				if row == nil {
+					if burnerLabel == "" {
+						if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
+							refuse(err)
+						}
+						publishedDeviceCount += 1
+					}
+					key := &smtpedgeservice.SmtpDkimKey{
+						Selector:  publish.Selector,
+						Domain:    publish.Domain,
+						NetworkId: sidecar.Id(caller.NetworkId),
+						SidecarId: sidecar.Id(caller.SidecarId),
+						Algorithm: SmtpDkimAlgorithmRsaSha256,
+						PublicKey: publish.PublicKey,
+					}
+					if inserted, err := InsertSmtpDkimKeyInTx(ctx, tx, key, now); err != nil || !inserted {
+						if err == nil {
+							err = smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired.")
+						}
 						refuse(err)
 					}
-					publishedDeviceCount += 1
 				}
-				key := &smtpedgeservice.SmtpDkimKey{
-					Selector:  publish.Selector,
-					Domain:    publish.Domain,
-					NetworkId: sidecar.Id(caller.NetworkId),
-					SidecarId: sidecar.Id(caller.SidecarId),
-					Algorithm: SmtpDkimAlgorithmRsaSha256,
-					PublicKey: publish.PublicKey,
-				}
-				if inserted, err := InsertSmtpDkimKeyInTx(ctx, tx, key, now); err != nil || !inserted {
-					if err == nil {
-						err = smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired.")
-					}
-					refuse(err)
-				}
+				// a key published again is answered as before, and its record is written again where the zone
+				// lost it or holds another (§15.9.1): the writer writes nothing where it stands
 				selector := &DnsDkimSelector{
 					Root:        root,
 					NetworkId:   caller.NetworkId,
@@ -809,7 +811,8 @@ func decodeSmtpReportsCursor(text string, settings *SmtpApiSettings) (*smtpRepor
 // list is in its key's order, complaints by arrival then id and aggregate rows by smtp_dmarc_daily's primary key,
 // each read on its index from the cursor's key, at most ReportsPageCount complaints, their sealed copies at most
 // ReportsPageSealedByteCount together (the page's first always taken), and at most ReportsPageAggregateRowCount
-// rows. Needs MG5.
+// rows. A person's own report (SmtpPersonReportComplaint) is on no page: its Message-ID hash would tell the network
+// which of its recipients reported it (§21.8). Needs MG5.
 func GetSmtpReportsPage(ctx context.Context, networkId server.Id, since time.Time, cursorText string, settings *SmtpApiSettings) (*SmtpReportsResult, error) {
 	if !server.SidecarMg5Linked() {
 		return nil, fmt.Errorf("%w: the reports need MG5", ErrSmtpApiUnavailable)
@@ -837,7 +840,9 @@ func GetSmtpReportsPage(ctx context.Context, networkId server.Id, since time.Tim
 					complaint_id, reporter, complaint_type, arrival_time, domain, dkim_domain, dkim_selector,
 					dkim_result, message_id_hash, x_ur_ref, feedback_id, join_result, sealed_report
 				FROM smtp_complaint
-				WHERE network_id = $1 AND $2 <= arrival_time AND (arrival_time, complaint_id) > ($2, $3)
+				WHERE
+					network_id = $1 AND $2 <= arrival_time AND (arrival_time, complaint_id) > ($2, $3) AND
+					NOT (reporter IS NULL AND complaint_type = $5)
 				ORDER BY arrival_time, complaint_id
 				LIMIT $4
 				`,
@@ -845,6 +850,7 @@ func GetSmtpReportsPage(ctx context.Context, networkId server.Id, since time.Tim
 				time.UnixMicro(cursor.ComplaintTimeUs).UTC(),
 				cursor.ComplaintId,
 				settings.ReportsPageCount+1,
+				smtpedgeservice.SmtpComplaintTypeAbuse,
 			)
 			sealedByteCount := 0
 			cut := false

@@ -63,9 +63,23 @@ func AcceptNetworkMemberInvite(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
+// POST /network/member-invite-read (§7.5): which team the invite is for, with no
+// sign-in. Its body has the bearer, so it is at most 1 KiB and never logged.
+func ReadNetworkMemberInvite(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	}
+	router.WrapWithInputNoAuth(router.PrivateErrorsWithInput(controller.ReadNetworkMemberInvite), w, r)
+}
+
 // POST /auth/network-switch (§7.5, TEAM-M6-04).
 func NetworkSwitch(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.NetworkSwitch, w, r)
+}
+
+// POST /auth/terminal-sign-in: the person's own sign-in for one command of `ur`.
+func TerminalSignIn(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.TerminalSignIn, w, r)
 }
 
 // POST /network/member-invite-join: the proof an invited person's first device
@@ -74,7 +88,7 @@ func NetworkMemberInviteJoin(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, model.DefaultNetworkInviteJoinSettings().MaxBodyByteCount)
 	}
-	router.WrapWithInputRequireAuth(model.NetworkMemberInviteJoin, w, r)
+	router.WrapWithInputRequireAuth(controller.NetworkMemberInviteJoin, w, r)
 }
 
 // GET /network/member-invite-joins?after=<sidecar_id>: the devices that ask to

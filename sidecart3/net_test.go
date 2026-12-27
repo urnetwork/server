@@ -13,6 +13,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -460,4 +465,105 @@ func TestT3AFailedAttemptIsNotRetried(t *testing.T) {
 			t.Errorf("the row was built %d times", builds.Load())
 		}
 	})
+}
+
+// Which rows TestT3Rows takes, as i/n: every nth from the ith, so n runs with i from 1 to n hold each row once.
+// Unset takes them all, as sidecar-t3.sh does without ROWS_PARTS.
+const t3RowsPartEnv = "SIDECAR_T3_ROWS_PART"
+
+// The registrations of part, t3RowsPartEnv's form.
+func t3RowsPart(registrations []*fault.Registration, part string) ([]*fault.Registration, error) {
+	if part == "" {
+		return registrations, nil
+	}
+	indexText, countText, _ := strings.Cut(part, "/")
+	index, indexErr := strconv.Atoi(indexText)
+	count, countErr := strconv.Atoi(countText)
+	if indexErr != nil || countErr != nil || index < 1 || count < index || len(registrations) < count {
+		return nil, fmt.Errorf("%s=%q is no part i/n of %d rows", t3RowsPartEnv, part, len(registrations))
+	}
+	taken := []*fault.Registration{}
+	for i := index - 1; i < len(registrations); i += count {
+		taken = append(taken, registrations[i])
+	}
+	return taken, nil
+}
+
+// Every row is in exactly one part, and what is no part takes none.
+func TestT3RowsPartsHoldEachRowOnce(t *testing.T) {
+	registrations := fault.Registered()
+	const count = 7
+	seen := map[*fault.Registration]int{}
+	for index := range count {
+		part, err := t3RowsPart(registrations, fmt.Sprintf("%d/%d", index+1, count))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, registration := range part {
+			seen[registration] += 1
+		}
+	}
+	for _, registration := range registrations {
+		if seen[registration] != 1 {
+			t.Errorf("%s is in %d parts", registration, seen[registration])
+		}
+	}
+	for _, part := range []string{"0/7", "8/7", "1", "a/b", "1/0", "1/100000"} {
+		if taken, err := t3RowsPart(registrations, part); err == nil {
+			t.Errorf("%q took %d rows", part, len(taken))
+		}
+	}
+}
+
+// The cases registered on T3 that server/controller runs there: their windows' contracts come from server's controller
+// through a platform only that package's tests hold (sidecartest.BridgeNetPlatform), and a Net of this package refuses a
+// client on sidecartest's own (NetSettings.RefusePlatformFakes).
+var t3RowsElsewhere = []struct {
+	row, caseName string
+	// the test that runs the case on T3, and its file from this package
+	testName, file string
+}{
+	{row: "FS-38", testName: "TestFs38OnT3", file: "../controller/connect_bridge_m4_test.go"},
+	{row: "FS-38", caseName: "shares", testName: "TestFs38ShareOnT3", file: "../controller/connect_bridge_m6_test.go"},
+	{row: "FS-56", testName: "TestFs56OnT3", file: "../controller/connect_bridge_m4_test.go"},
+}
+
+// What TestT3Rows runs: every case registered on T3 but those that run elsewhere.
+func t3RowRegistrations() []*fault.Registration {
+	registrations := []*fault.Registration{}
+	for _, registration := range fault.Registered() {
+		elsewhere := false
+		for _, other := range t3RowsElsewhere {
+			elsewhere = elsewhere || other.row == registration.Row && other.caseName == registration.Case
+		}
+		if !elsewhere && slices.Contains(registration.Tiers, fault.TierT3) {
+			registrations = append(registrations, registration)
+		}
+	}
+	return registrations
+}
+
+// A case TestT3Rows leaves out is registered on T3, the test named for it is in the package that runs it, and
+// sidecar-t3.sh's rows run it there.
+func TestT3RowsElsewhereHaveATest(t *testing.T) {
+	script, err := os.ReadFile("../sidecar-t3.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range t3RowsElsewhere {
+		if fault.Lookup(other.row, other.caseName, fault.TierT3) == nil {
+			t.Errorf("%s %q is not registered on T3", other.row, other.caseName)
+		}
+		source, err := os.ReadFile(other.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), "func "+other.testName+"(") {
+			t.Errorf("%s has no %s, which runs %s %q on T3", other.file, other.testName, other.row, other.caseName)
+		}
+		step := regexp.MustCompile(`(?m)^ +go_t3 \./` + filepath.Base(filepath.Dir(other.file)) + ` .*\b` + other.testName + `\b`)
+		if !step.Match(script) {
+			t.Errorf("sidecar-t3.sh does not run %s, which runs %s %q on T3", other.testName, other.row, other.caseName)
+		}
+	}
 }

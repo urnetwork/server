@@ -19,7 +19,7 @@ import (
 
 // Two enrolled devices show the authored non-search disclosures through the
 // SDK and the regular workspace ur binary without making a provider call.
-func TestE2eUserSafe2SettingsDisclosureInventory(t *testing.T) {
+func TestE2eSafe2SettingsDisclosureInventory(t *testing.T) {
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
@@ -86,7 +86,8 @@ func safetyDisclosureModule(t *testing.T) string {
 	return strings.TrimSpace(string(directory))
 }
 
-func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
+// The authored text of every disclosure, as the next policy signs it.
+func readSafetyDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
 	path := filepath.Join(safetyDisclosureModule(t), "testdata", "disclosure", "disclosures.json")
 	data, err := os.ReadFile(path)
@@ -97,19 +98,27 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatalf("read the authored disclosure fixture: %v", err)
 	}
+	for _, entry := range fixture {
+		if entry == nil || entry.English() == nil {
+			t.Fatal("the authored disclosure fixture contains a null entry or one with no English text")
+		}
+	}
+	return fixture
+}
+
+// The authored disclosures but for the search ones, which have to be these, in this order.
+func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
+	t.Helper()
 	var disclosures []*sidecar.ComputePolicyDisclosure
 	var ids []string
-	for _, entry := range fixture {
-		if entry == nil {
-			t.Fatal("the authored disclosure fixture contains a null entry")
-		}
+	for _, entry := range readSafetyDisclosures(t) {
 		if strings.HasPrefix(entry.Id, "search:") {
 			continue
 		}
 		disclosures = append(disclosures, entry)
 		ids = append(ids, entry.Id)
 	}
-	wantIDs := []string{
+	wantIds := []string{
 		"inference:local", "inference:chutes", "inference:engy", "inference:saygm",
 		"harness:claude", "harness:codex", "harness:grok", "harness:agy", "harness:gemini", "harness:copilot",
 		"enclave:hippius", "enclave:lium", "enclave:cathedral", "enclave:gcp", "enclave:aws",
@@ -120,10 +129,11 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	// Pin the additional entry to the paired registry, independently of
 	// the JSON. Without that entry the earlier registry must still match.
 	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
-		wantIDs = append(wantIDs, "plan:google")
+		wantIds = append(wantIds, "plan:google")
 	}
-	if !slices.Equal(ids, wantIDs) {
-		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIDs)
+	wantIds = append(wantIds, "import:enclave")
+	if !slices.Equal(ids, wantIds) {
+		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIds)
 	}
 	return disclosures
 }

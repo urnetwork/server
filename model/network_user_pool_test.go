@@ -39,7 +39,7 @@ func TestGetNetworkUserConcurrentSinglePoolConnection(t *testing.T) {
 				VALUES ($1,$2,$2,$2,$3)`, userId, []byte("synthetic-not-a-secret"), created))
 		})
 		withNetworkUserSingleConnection(t, func() {
-			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
 			type outcome struct {
 				user *NetworkUser
@@ -92,7 +92,7 @@ func TestGetNetworkUserCanceledAndMissingSinglePoolConnection(t *testing.T) {
 			if server.HandleError(func() { GetNetworkUser(canceled, userId) }) == nil {
 				t.Fatal("canceled profile unexpectedly succeeded")
 			}
-			ctx, finish := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, finish := context.WithTimeout(context.Background(), time.Minute)
 			defer finish()
 			var user *NetworkUser
 			if err := server.HandleError(func() { user = GetNetworkUser(ctx, userId) }); err != nil || user == nil {

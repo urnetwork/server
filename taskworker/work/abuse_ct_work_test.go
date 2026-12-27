@@ -2,10 +2,22 @@ package work
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"io"
+	"math/big"
+	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -28,6 +40,8 @@ type testAbuseCtSource struct {
 	batches   [][]*sidecar.TlsCtCertificate
 	// the reads that fail, by their index
 	failReads []int
+	// the reads that fail past their batch, which they answer beside the error
+	failPastReads []int
 	// the cursor each read asked from
 	readCursors []string
 }
@@ -52,6 +66,9 @@ func (self *testAbuseCtSource) Issuances(ctx context.Context, domain string, cur
 	}
 	if len(self.batches) <= next {
 		return nil, cursor, nil
+	}
+	if slices.Contains(self.failPastReads, read) {
+		return self.batches[next], testAbuseCtCursor(next), sidecar.ErrTlsCtSource
 	}
 	return self.batches[next], testAbuseCtCursor(next), nil
 }
@@ -159,7 +176,8 @@ func TestAbuseCtWatchReportsARefusedNameWithNoAction(t *testing.T) {
 }
 
 // A batch that fails, at the source or at intake, leaves the cursor before it, and the next run, taking the result's
-// cursors as its args, reads from there rather than from the start. A source that fails acts on nothing.
+// cursors as its args, reads from there rather than from the start. A source that fails acts on nothing, and one that
+// fails partway has what it gave screened and its cursor past that, the run ended as failed.
 func TestAbuseCtWatchResumesAfterAFailedBatch(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -194,6 +212,23 @@ func TestAbuseCtWatchResumesAfterAFailedBatch(t *testing.T) {
 			t.Fatalf("reported %q", intake.reported())
 		}
 
+		// the source fails partway through its second read: what it gave is screened, nothing more is asked of it in
+		// this run, and the next goes on from there
+		source = &testAbuseCtSource{name: sidecar.TlsCtSourceCrtSh, batches: batches, failPastReads: []int{1}}
+		intake = newIntake()
+		watch = &abuseCtWatch{settings: DefaultAbuseCtWatchSettings(), deps: intake.deps(clock, source)}
+		result = watch.run(ctx, &AbuseCtWatchArgs{})
+		if !result.Failed || result.Cursors[key] != testAbuseCtCursor(1) || len(source.cursors()) != 2 {
+			t.Fatalf("a source failing partway: %+v after %d reads", result, len(source.cursors()))
+		}
+		if !slices.Equal(intake.reported(), []string{"paypal.zephyr." + testAbuseScanRoot, "paypal-secure.zephyr." + testAbuseScanRoot}) {
+			t.Fatalf("a source failing partway: reported %q", intake.reported())
+		}
+		result = watch.run(ctx, &AbuseCtWatchArgs{Cursors: result.Cursors, ListsSha256: result.ListsSha256})
+		if result.Failed || result.Cursors[key] != testAbuseCtCursor(2) || len(intake.reported()) != 2 {
+			t.Fatalf("the run after a source failed partway: %+v, reported %q", result, intake.reported())
+		}
+
 		// intake fails on the second batch's name: the cursor stays before that batch, which the next run reads again
 		source = &testAbuseCtSource{name: sidecar.TlsCtSourceCrtSh, batches: batches}
 		intake = newIntake()
@@ -226,6 +261,178 @@ func TestAbuseCtWatchResumesAfterAFailedBatch(t *testing.T) {
 		result = watch.run(ctx, &AbuseCtWatchArgs{Cursors: map[string]string{key: testAbuseCtCursor(0)}, ListsSha256: abuseCtScreenListsSha256()})
 		if !result.Failed || result.Cursors[key] != testAbuseCtCursor(0) || 0 < len(intake.reported()) {
 			t.Fatalf("a source down: %+v, reported %q", result, intake.reported())
+		}
+	})
+}
+
+// crt.sh listing certificates 1 to count of one name in the test root, each of its answers taking answerTime.
+type testAbuseCtSlowCrtSh struct {
+	certificate string
+	count       int
+	answerTime  time.Duration
+
+	stateLock sync.Mutex
+	// the certificates given, by their ids, in order
+	givenIds []string
+}
+
+func newTestAbuseCtSlowCrtSh(t *testing.T, name string, count int, answerTime time.Duration) *testAbuseCtSlowCrtSh {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{name},
+		NotBefore:    time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:     time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testAbuseCtSlowCrtSh{
+		certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		count:       count,
+		answerTime:  answerTime,
+	}
+}
+
+func (self *testAbuseCtSlowCrtSh) RoundTrip(request *http.Request) (*http.Response, error) {
+	select {
+	case <-request.Context().Done():
+		return nil, request.Context().Err()
+	case <-time.After(self.answerTime):
+	}
+	id := request.URL.Query().Get("d")
+	body := self.certificate
+	if id == "" {
+		entries := []map[string]any{}
+		for index := range self.count {
+			entries = append(entries, map[string]any{"id": index + 1})
+		}
+		encoded, err := json.Marshal(entries)
+		if err != nil {
+			return nil, err
+		}
+		body = string(encoded)
+	} else {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.givenIds = append(self.givenIds, id)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+}
+
+func (self *testAbuseCtSlowCrtSh) given() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.givenIds)
+}
+
+// A backlog whose certificates take longer to fetch than the task runner gives a run: each run ends inside TaskMaxTime
+// with the cursor it reached, not failed, the source after the slow one is read in the first, and the runs together
+// read each certificate once. The runner stopped such a run, which dropped its cursors, so the next began at the same
+// place, for ever.
+func TestAbuseCtWatchEndsARunInsideItsTaskWithItsCursors(t *testing.T) {
+	pushTestAbuseScanConfig(t, testAbuseScanConfig)
+	// read before the bubble, whose clock is its own
+	config := server.GetAbuseConfig()
+	settings := DefaultAbuseCtWatchSettings()
+	const certificateCount = 1000
+	crtSh := newTestAbuseCtSlowCrtSh(t, "paypal.zephyr."+testAbuseScanRoot, certificateCount, 2*time.Second)
+	if crtSh.answerTime*certificateCount <= settings.TaskMaxTime {
+		t.Fatalf("%d answers of %s fit in one run", certificateCount, crtSh.answerTime)
+	}
+	client, err := sidecar.NewTlsCtClient(&sidecar.TlsCtClientArgs{Transport: crtSh, Settings: settings.Client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	slow := client.Sources()[1]
+	after := &testAbuseCtSource{
+		name:    sidecar.TlsCtSourceCertSpotter,
+		batches: [][]*sidecar.TlsCtCertificate{{testAbuseCtCertificate("shop.zephyr." + testAbuseScanRoot)}},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		intake := &testAbuseCtIntake{labelNetworks: map[string]server.Id{"zephyr": server.NewId()}}
+		deps := intake.deps(newTestAbuseScanClock(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)), slow, after)
+		deps.config = func() *server.AbuseConfig {
+			return config
+		}
+		watch := &abuseCtWatch{settings: settings, deps: deps}
+		args := &AbuseCtWatchArgs{}
+		// one run as the task runner bounds it
+		run := func() *AbuseCtWatchResult {
+			ctx, cancel := context.WithTimeout(t.Context(), settings.TaskMaxTime)
+			defer cancel()
+			result := watch.run(ctx, args)
+			if ctx.Err() != nil {
+				t.Fatalf("a run outlasted its task, which drops its cursors: %d certificates read", len(crtSh.given()))
+			}
+			if result.Failed {
+				t.Fatalf("a run that ended on time failed: %+v", result)
+			}
+			args = &AbuseCtWatchArgs{Cursors: result.Cursors, ListsSha256: result.ListsSha256}
+			return result
+		}
+		first := run()
+		if given := crtSh.given(); !first.More || first.Cursors[testAbuseScanRoot+" "+slow.Name()] != strconv.Itoa(len(given)) {
+			t.Fatalf("the first run: %+v after %d certificates", first, len(given))
+		}
+		if cursor := first.Cursors[testAbuseScanRoot+" "+after.Name()]; cursor != testAbuseCtCursor(0) {
+			t.Fatalf("the source after the slow one was read to %q", cursor)
+		}
+		for range certificateCount {
+			if !run().More {
+				break
+			}
+		}
+		given := crtSh.given()
+		if len(given) != certificateCount {
+			t.Fatalf("%d certificates given, want each of %d once", len(given), certificateCount)
+		}
+		for index, id := range given {
+			if id != strconv.Itoa(index+1) {
+				t.Fatalf("certificate %s given in place %d", id, index+1)
+			}
+		}
+	})
+}
+
+// A batch cut short by the end of the source's time that then cannot reach intake is a failed run's, read again after
+// RetryInterval. Taken for one with more to read, it was asked of CT again each minute for as long as intake was down.
+func TestAbuseCtWatchFailsWhereABatchCutShortCannotReachIntake(t *testing.T) {
+	pushTestAbuseScanConfig(t, testAbuseScanConfig)
+	// read before the bubble, whose clock is its own
+	config := server.GetAbuseConfig()
+	settings := DefaultAbuseCtWatchSettings()
+	crtSh := newTestAbuseCtSlowCrtSh(t, "paypal.zephyr."+testAbuseScanRoot, settings.Client.CertificateMaxCount, 8*time.Second)
+	if crtSh.answerTime*time.Duration(crtSh.count) <= settings.RunMaxTime {
+		t.Fatalf("%d answers of %s fit in one run", crtSh.count, crtSh.answerTime)
+	}
+	client, err := sidecar.NewTlsCtClient(&sidecar.TlsCtClientArgs{Transport: crtSh, Settings: settings.Client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	synctest.Test(t, func(t *testing.T) {
+		intake := &testAbuseCtIntake{labelNetworks: map[string]server.Id{"zephyr": server.NewId()}}
+		deps := intake.deps(newTestAbuseScanClock(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)), client.Sources()[1])
+		deps.config = func() *server.AbuseConfig {
+			return config
+		}
+		deps.accept = func(ctx context.Context, report *model.AbuseReport) (*controller.AbuseIntakeResult, error) {
+			return nil, errors.New("abuse intake: the store did not answer")
+		}
+		watch := &abuseCtWatch{settings: settings, deps: deps}
+		result := watch.run(t.Context(), &AbuseCtWatchArgs{})
+		if given := len(crtSh.given()); given == 0 || crtSh.count <= given {
+			t.Fatalf("%d of %d certificates given: the source's time did not cut its batch short", given, crtSh.count)
+		}
+		if !result.Failed || result.More || len(result.Cursors) != 0 {
+			t.Fatalf("a batch cut short whose report failed: %+v", result)
 		}
 	})
 }

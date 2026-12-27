@@ -28,7 +28,7 @@ const (
 
 // Two devices of one member exercise the verified disclosures through the
 // stock SDK control methods, the Harness terminal and the inference router.
-func TestE2eUserSafe2ModelAndListenerDisclosures(t *testing.T) {
+func TestE2eSafe2ModelAndListenerDisclosures(t *testing.T) {
 	requireUserSdkFixture(t)
 	notice := readSafetyListenerDisclosureFixture(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
@@ -38,7 +38,7 @@ func TestE2eUserSafe2ModelAndListenerDisclosures(t *testing.T) {
 
 // The app and terminal show the same localized text for a custom connection.
 // The terminal's confirmation reaches the other device through the member vault.
-func TestE2eUserSafe2CustomConnectorDisclosure(t *testing.T) {
+func TestE2eSafe2CustomConnectorDisclosure(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
@@ -46,13 +46,25 @@ func TestE2eUserSafe2CustomConnectorDisclosure(t *testing.T) {
 	})
 }
 
-func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld)) {
+// Runs a case in the direct compute world, with nothing added to it but these lines of sidecar.yml.
+func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
+	t.Helper()
+	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{}, run, sidecarYamlLines...)
+}
+
+// The same world with what extension adds.
+func runExtendedSafetyDisclosureWorld(t *testing.T, extension *directComputeExtension, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.CaseClose = caseCloseRunning.Load()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, sidecarYamlLines...)
+		if extension.world != nil {
+			extension.world(settings)
+		}
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
@@ -61,16 +73,28 @@ func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB
 		}
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		run(ctx, t, newDirectComputeWorld(t, ctx, world))
+		run(ctx, t, newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension))
 	})
 }
 
 func addSafetyDisclosurePair(ctx context.Context, t testing.TB, world *directComputeWorld, name string) (*WorldNetwork, sidecar.Id) {
 	t.Helper()
-	network := world.addNetwork(ctx, name, 2, world.configureDirectDevice)
-	laptop, phone := network.Owner(), network.Clients[1]
-	if laptop.MemberId != phone.MemberId || laptop.Sidecar().Identity().SidecarId == phone.Sidecar().Identity().SidecarId {
-		t.Fatal("the disclosures require two separately enrolled devices of one member")
+	return addSafetyDisclosureDevices(ctx, t, world, name, 2)
+}
+
+// One member's network of count devices and the vault her acknowledgments are kept in.
+func addSafetyDisclosureDevices(ctx context.Context, t testing.TB, world *directComputeWorld, name string, count int) (*WorldNetwork, sidecar.Id) {
+	t.Helper()
+	network := world.addNetwork(ctx, name, count, world.configureDirectDevice)
+	sidecarIds := map[sidecar.Id]bool{}
+	for _, device := range network.Clients {
+		sidecarIds[device.Sidecar().Identity().SidecarId] = true
+		if device.MemberId != network.Owner().MemberId {
+			t.Fatal("the disclosures require devices of one member")
+		}
+	}
+	if len(sidecarIds) != count {
+		t.Fatalf("the disclosures require %d separately enrolled devices, got %d", count, len(sidecarIds))
 	}
 	for _, device := range network.Clients {
 		if _, err := device.EvsClient(); err != nil {
@@ -567,6 +591,15 @@ func declineSafetyModelNotice(ctx context.Context, t testing.TB, caller *directC
 	renderer.Render(ctx, dialog)
 	if shown := strings.ReplaceAll(screen.String(), "\n  ", "\n"); !strings.Contains(shown, strings.TrimSpace(view.TerminalText())) {
 		t.Fatalf("the terminal rendered different text from the SDK: %q", shown)
+	}
+	// An answer over the run's own channel can only decline: it never stands for the person's acknowledgment.
+	accepted, confirmed := sidecar.HarnessDisclosureAcknowledgment, true
+	for _, answer := range []*sidecar.HarnessUiResponse{
+		{Id: request.Id, Acknowledged: true}, {Id: request.Id, Value: &accepted}, {Id: request.Id, Confirmed: &confirmed},
+	} {
+		if err := harness.UiBroker().Respond(answer); !errors.Is(err, sidecar.ErrHarnessUiAnswerRefused) {
+			t.Fatalf("an answer over the run's channel to the model notice: %v", err)
+		}
 	}
 	declined := renderer.Answer(ctx, sidecar.HarnessUiDisclosureDecline, nil)
 	if declined == nil || declined.Response == nil {

@@ -102,7 +102,7 @@ func TestMigrationDerivedLocationPublishedArtifactsAreRequired(t *testing.T) {
 // nullability and default, and the primary key; a catalog label alone is not
 // proof.
 func TestMigrationDerivedLocationQueryPinsExactShapes(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -125,7 +125,7 @@ func TestMigrationDerivedLocationQueryPinsExactShapes(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("complete derived-location migration artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }

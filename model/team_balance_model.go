@@ -356,8 +356,9 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 						subscription_renewal.network_id = network_team.network_id AND
 						subscription_renewal.subscription_type = $1 AND
 						-- a prepaid month bought by x402 is no period of the subscription
-						-- (team_x402_model.go)
-						subscription_renewal.market <> $4 AND
+						-- (team_x402_model.go), and neither is one a store sold
+						-- (team_store_model.go)
+						NOT (subscription_renewal.market = ANY($4::varchar[])) AND
 						subscription.start_time <= subscription_renewal.start_time
 					ORDER BY end_time DESC, start_time DESC
 					LIMIT 1
@@ -378,7 +379,7 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 			SubscriptionTypeTeam,
 			now,
 			teamBalanceSettings.MaxTeamsPerRun,
-			SubscriptionMarketX402,
+			append(teamStoreMarkets(), SubscriptionMarketX402),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

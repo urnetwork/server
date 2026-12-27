@@ -17,7 +17,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/server"
@@ -28,11 +27,6 @@ import (
 // The fixture namespace maps the synthetic issuer host to 127.0.0.1. The native front reaches it on the issuer's own
 // port when it redeems a code or fetches the JWKS.
 func startUserWebIssuer(t testing.TB, world *World, issuer *url.URL, observers ...func(*http.Response) error) (string, *x509.CertPool) {
-	t.Helper()
-	return startUserWebIssuerWithPage(t, world, issuer, nil, observers...)
-}
-
-func startUserWebIssuerWithPage(t testing.TB, world *World, issuer *url.URL, page http.Handler, observers ...func(*http.Response) error) (string, *x509.CertPool) {
 	t.Helper()
 	addresses, err := net.DefaultResolver.LookupIPAddr(t.Context(), issuer.Hostname())
 	if err != nil || len(addresses) != 1 || !addresses[0].IP.Equal(net.IPv4(127, 0, 0, 1)) {
@@ -56,13 +50,7 @@ func startUserWebIssuerWithPage(t testing.TB, world *World, issuer *url.URL, pag
 		},
 	}
 	certificate, caPath := newS5PlatformCertificate(t, t.TempDir(), map[string]bool{issuer.Hostname(): true})
-	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if page != nil && (r.URL.Path == "/authorize" || strings.HasPrefix(r.URL.Path, "/_astro/")) {
-			page.ServeHTTP(w, r)
-			return
-		}
-		proxy.ServeHTTP(w, r)
-	}))
+	ingress := httptest.NewUnstartedServer(proxy)
 	ingress.Listener.Close()
 	ingress.Listener = listener
 	ingress.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}

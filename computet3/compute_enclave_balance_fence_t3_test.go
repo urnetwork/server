@@ -161,3 +161,34 @@ func TestComputeEnclaveManualStopBeforeBalanceOnT3(t *testing.T) {
 		}
 	})
 }
+
+// A person's stop that the provider refused leaves a stopping room with no balance stop due, which the next balance pass
+// finishes all the same: nothing else asks for it again.
+func TestComputeEnclaveStopTheProviderRefusedIsFinishedOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		fixture := newComputeT3Enclave(t3, 100_000)
+		ref := fixture.launchWalletRoom(false, false)
+		provider := &computeT3PendingDelete{computeT3EnclaveProvider: fixture.provider, entered: make(chan struct{}), contended: make(chan struct{}), refuse: true}
+		close(provider.contended)
+		refused, err := computeservice.NewEnclaveOrchestrator(&computeservice.EnclaveOrchestratorArgs{
+			Env: t3.env, Redis: t3.redis, Provider: provider, FirstHold: fixture.accounting, Settings: fixture.enclaveSettings, ChainStop: fixture,
+		})
+		if err != nil {
+			t3.t.Fatal(err)
+		}
+		if _, err := refused.Stop(t3.ctx, ref); !errors.Is(err, computeservice.ErrEnclaveProvider) {
+			t3.t.Fatalf("a stop the provider refused: %v", err)
+		}
+		row, err := fixture.store.Read(t3.ctx, ref)
+		if err != nil || row.State != protocol.EnclaveState_ENCLAVE_STATE_STOPPING || row.VmGone ||
+			t3.queryInt("SELECT count(*) FROM compute_enclave WHERE enclave_id=$1 AND balance_stop_time <= now()", ref.EnclaveId) != 0 {
+			t3.t.Fatalf("the room to finish: %+v, %v", row, err)
+		}
+		if err := fixture.orchestrator.ReconcileBalanceStops(t3.ctx); err != nil {
+			t3.t.Fatal(err)
+		}
+		if row, err = fixture.store.Read(t3.ctx, ref); err != nil || row.State != protocol.EnclaveState_ENCLAVE_STATE_STOPPED || !row.VmGone {
+			t3.t.Fatalf("after the next pass: %+v, %v", row, err)
+		}
+	})
+}

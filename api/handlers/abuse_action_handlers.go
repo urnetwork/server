@@ -201,6 +201,20 @@ func abuseActionErrorAnswer(err error) (int, string) {
 		return http.StatusConflict, "A production takes one legal and one engineering sign-off, by two people."
 	case errors.Is(err, model.ErrLegalProductionUnsigned):
 		return http.StatusConflict, "The production lacks a sign-off."
+	// preservation holds (ABUSE-M5-14): a refusal names its rule, since a 503 asks for the same request again
+	case errors.Is(err, model.ErrLegalHoldInvalid):
+		return http.StatusBadRequest, "The request does not read as the kind's, or misses what it needs."
+	case errors.Is(err, model.ErrLegalHoldNotFound),
+		errors.Is(err, model.ErrNetworkNotFound):
+		return http.StatusNotFound, "Not found."
+	case errors.Is(err, model.ErrLegalHoldsDisabled):
+		return http.StatusConflict, "Holds are not enabled, so none was placed."
+	case errors.Is(err, model.ErrLegalHoldConflict):
+		return http.StatusConflict, "The case has a hold on other terms."
+	case errors.Is(err, model.ErrLegalHoldNotRenewable):
+		return http.StatusConflict, "The hold's kind does not renew, or it was renewed already."
+	case errors.Is(err, model.ErrLegalHoldExpired):
+		return http.StatusConflict, "The hold's deadline has passed."
 	}
 	return http.StatusServiceUnavailable, "Unavailable."
 }

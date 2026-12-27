@@ -11,12 +11,12 @@ package controller
 // save that an unadmitted client of a member may read the log and post a
 // recovery-signed statement only (§7.9's Recovery `before admission` row),
 // and base 1 comes from the network's first device, which carries its
-// genesis: the owner's top-level client, bound to the sidecar the genesis
-// names, and neither tagged nor ephemeral: before base 1 a tagged or
-// ephemeral enrollment answers no_genesis (TEAM-M1-04), and base 1 refuses
-// such a client whenever it was minted. The statements themselves are judged
-// by their signatures and the log's rules (model/config_log_model.go), so
-// this is defense in depth, not the authority.
+// genesis: the owner's client, an app's sidecar among them, bound to the
+// sidecar the genesis names, and neither it nor its device's client tagged or
+// ephemeral: before base 1 a tagged or ephemeral enrollment answers no_genesis
+// (TEAM-M1-04), and base 1 refuses such a client whenever it was minted. The
+// statements themselves are judged by their signatures and the log's rules
+// (model/config_log_model.go), so this is defense in depth, not the authority.
 //
 // One check is api's alone: a forwarding Delegation's host client is the
 // source client of its sidecar's current client, with that client's
@@ -57,6 +57,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -204,6 +205,23 @@ func configOwnerMember(clientSession *session.ClientSession) (server.Id, bool) {
 	return *network.AdminUserId, true
 }
 
+// Whether an unadmitted client may post the statement (§8.9): one a recovery key
+// signed, or its own admission, which its pre-approved key's Delegation signed
+// (model.ClientFilesOwnAdmission).
+func configUnadmittedFiles(clientSession *session.ClientSession, signedBytes []byte) (bool, error) {
+	signed := &bridge.Signed{}
+	if proto.Unmarshal(signedBytes, signed) != nil || len(signed.GetKeyId()) != sha256.Size {
+		return false, nil
+	}
+	if len(signed.GetSignerId()) == len(sidecar.Id{}) {
+		return true, nil
+	}
+	if clientSession.ByJwt.ClientId == nil {
+		return false, nil
+	}
+	return model.ClientFilesOwnAdmission(clientSession.Ctx, clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId, signedBytes)
+}
+
 // POST /network/config/delta: verifies the statement at the tip and appends
 // it, answering {n, A_n}; a retry of the same bytes answers its entry.
 func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
@@ -223,9 +241,12 @@ func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.Cli
 		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	}
 	if !admitted {
-		signed := &bridge.Signed{}
-		if proto.Unmarshal(args.Signed, signed) != nil || len(signed.GetSignerId()) != len(sidecar.Id{}) || len(signed.GetKeyId()) != sha256.Size {
-			return nil, configUnadmitted("an unadmitted client posts a recovery-signed statement only")
+		files, err := configUnadmittedFiles(clientSession, args.Signed)
+		if err != nil {
+			return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+		}
+		if !files {
+			return nil, configUnadmitted("an unadmitted client posts a recovery-signed statement or its own pre-approved admission only")
 		}
 	}
 	// what the log's rule cannot judge: a forwarding Delegation's host client, against api's own client rows
@@ -287,15 +308,12 @@ func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, cl
 			sidecarId == (server.Id{}) || !bytes.Equal(genesis.GetOwnerSidecarId(), sidecar.Id(sidecarId).Bytes()) {
 			return nil, configUnadmitted("base 1 comes from the device its genesis names, in its own network")
 		}
-		// §7.9's who: the network owner's own top-level client, the genesis naming that owner as its member: in
-		// a personal network the owner's user, admin_user_id; in a team an Owner's membership, which the
-		// client's credential names, never the team's synthetic owner of record (TEAM-M6-02)
+		// §7.9's who: the network owner's own sidecar, the genesis naming that owner as its member: in a personal
+		// network the owner's user, admin_user_id; in a team an Owner's membership, which the client's credential
+		// names, never the team's synthetic owner of record (TEAM-M6-02). An app's sidecar, a child of its device's
+		// client, is one like any other: a person's phone may be the network's first device (START-1)
 		if !configGenesisOwner(clientSession, genesis) {
 			return nil, configUnadmitted("base 1 comes from the network owner's device")
-		}
-		networkClient := model.GetNetworkClient(clientSession.Ctx, *clientSession.ByJwt.ClientId)
-		if networkClient == nil || networkClient.SourceClientId != nil {
-			return nil, configUnadmitted("base 1 comes from a top-level client")
 		}
 		// and an untagged, lasting one: enrollment refuses a tagged or ephemeral
 		// client before base 1 (no_genesis), and this refuses one minted after
@@ -384,7 +402,7 @@ type NetworkConfigAdoptArgs struct {
 }
 
 // POST /network/config/adopt: api takes the log from a local store during an upgrade or after payment in a grace,
-// answering the adopted tip {n, A_n}. The caller is an untagged, lasting top-level client
+// answering the adopted tip {n, A_n}. The caller is an untagged, lasting client, an app's among them,
 // whose sidecar the run admits standing at its tip; an upgrade's Genesis names that sidecar, the network owner's,
 // as base 1's does (§7.9's who).
 func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigAdoptResult, error) {
@@ -442,6 +460,10 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 		})
 	}
 	if err != nil {
+		// the caller reads only that the log is unavailable, and tries again: why stands here
+		if status := (&model.ConfigLogError{}); errors.As(err, &status) && status.Status == http.StatusServiceUnavailable {
+			glog.Warningf("[config]%s's log was not adopted: %v\n", networkId, status.Unwrap())
+		}
 		return nil, err
 	}
 	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
@@ -458,15 +480,11 @@ func configLogAdoptionOf(args *NetworkConfigAdoptArgs, pin *bridge.AuthPin) *mod
 	}
 }
 
-// The device a log may be handed over by: an untagged, lasting top-level client's.
+// The device a log may be handed over by: an untagged, lasting client's, an app's among them.
 func configLogHandoverDevice(clientSession *session.ClientSession) (server.Id, error) {
 	sidecarId := configClientSidecar(clientSession)
 	if sidecarId == (server.Id{}) {
 		return server.Id{}, configUnadmitted("an adoption comes from a bound device")
-	}
-	networkClient := model.GetNetworkClient(clientSession.Ctx, *clientSession.ByJwt.ClientId)
-	if networkClient == nil || networkClient.SourceClientId != nil {
-		return server.Id{}, configUnadmitted("an adoption comes from a top-level client")
 	}
 	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(clientSession.Ctx, *clientSession.ByJwt.ClientId)
 	if err != nil {
@@ -476,4 +494,35 @@ func configLogHandoverDevice(clientSession *session.ClientSession) (server.Id, e
 		return server.Id{}, configUnadmitted("an adoption comes from an untagged device that is not ephemeral")
 	}
 	return sidecarId, nil
+}
+
+// POST /network/config/release: an Owner's device, whose store takes over the hosted log of a network whose plan keeps
+// its store on its own devices, has api stop it at its tip {n, A_n}, which it answers; from then on api appends nothing
+// until the log is handed back by POST /network/config/adopt (§7.9's downgrade row). The caller is an untagged, lasting
+// client whose sidecar the log admits as an Owner's at that tip. A log an entry landed in as it stopped answers 409
+// config_tip_moved with that tip, and stays stopped there for the next call.
+func NetworkConfigRelease(args *NetworkConfigPinResult, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+	if args == nil || args.N == 0 || len(args.Chain) != sha256.Size {
+		return nil, fmt.Errorf("%d A release names the log's position and chain digest.", http.StatusBadRequest)
+	}
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		return nil, err
+	}
+	sidecarId := configClientSidecar(clientSession)
+	if sidecarId == (server.Id{}) {
+		return nil, configUnadmitted("a release comes from a bound device")
+	}
+	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(clientSession.Ctx, *clientSession.ByJwt.ClientId)
+	if err != nil {
+		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	if taggedOrEphemeral {
+		return nil, configUnadmitted("a release comes from an untagged device that is not ephemeral")
+	}
+	pin, err := sequencer.Release(clientSession.Ctx, clientSession.ByJwt.NetworkId, &bridge.AuthPin{Version: args.N, Chain: args.Chain}, sidecar.Id(sidecarId))
+	if err != nil {
+		return nil, err
+	}
+	return configPinResult(pin), nil
 }

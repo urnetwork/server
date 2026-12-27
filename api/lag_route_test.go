@@ -14,12 +14,13 @@ import (
 
 // A lag.dev guest's client token through the routes the API serves
 // (lag.dev/PLAN.md A1, session/AUTH.md §1). Pure, as the other route table
-// tests: tokens are signed with the local vault key and no handler runs.
+// tests: tokens are signed with a key of the test's own and no handler runs.
 
 // The guest's token reaches only the guest's two routes. Every other route
 // refuses it with 403 before its handler runs, whatever its class: a public
 // route, a client route, an own client route and every admin route alike.
 func TestLagGuestTokenServesOnlyTheLagRoutes(t *testing.T) {
+	useRouteAccessTestKey(t)
 	guest := session.NewByJwt(server.NewId(), server.NewId(), "lag-guest", false, false)
 	guest.LagGuest = true
 	guestToken := guest.Client(server.NewId(), server.NewId()).Testing_Sign()

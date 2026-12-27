@@ -24,7 +24,6 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -113,19 +112,18 @@ func (self *userDay1CreditTransport) RoundTrip(request *http.Request) (*http.Res
 
 // The phone uses its ordinary Checkout client. The desktop independently
 // opens the ledger statement after the private processor settles the purchase.
-func buyUserDay1Credit(ctx context.Context, t testing.TB, world *World, networkId server.Id, desktop *sidecart3.T3Device,
+func buyUserDay1Credit(ctx context.Context, t testing.TB, compute *userDay1Compute, networkId server.Id, desktop *sidecart3.T3Device,
 	phone *sdk.Sidecar, fixture *computeLedgerStripeFixture) *userDay1CreditDigest {
 	t.Helper()
-	fixture.computeLedgerWorld = &computeLedgerWorld{World: world, clock: sidecartest.NewFakeClock(time.Now().UTC())}
-	fixture.installLedgerKeys()
-	fixture.installStripe(fixture.stripe)
+	// the store dates its events by the wall clock, which the ledger's own clock falls behind over the day
+	fixture.clock.AdvanceTo(time.Now().UTC().Truncate(time.Millisecond))
 	computeledger.RegisterComputeSpendableService("day1-private-"+networkId.String(), computeLedgerStripeBuyer{networkId: sidecar.Id(networkId)})
 	phoneBuyer, err := phone.Core().ComputeClient()
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, err := phoneBuyer.Balance(ctx)
-	if err != nil || before == nil || !before.MayBuy || !before.SalesOpen || before.HeldNanoUsd != 0 {
+	if err != nil || before == nil || !before.MayBuy || !before.SalesOpen || before.HeldNanoUsd != 0 || before.AvailableNanoUsd != userDayFunding-userDaySpent {
 		t.Fatalf("Dana's phone did not witness an available checkout for this account: %v", err)
 	}
 	transfer := snapshotUserDay1Transfer(ctx, t, networkId)
@@ -163,10 +161,14 @@ func buyUserDay1Credit(ctx context.Context, t testing.TB, world *World, networkI
 		months = append(months, endMonth)
 	}
 	var purchased *sidecar.ComputeLotRow
+	var spent, count int64
 	for _, month := range months {
 		statement, err := reader.Statement(ctx, month)
-		if err != nil || statement == nil || len(statement.Rows) != 0 {
-			t.Fatalf("the desktop could not open the workday's charge-free statement: %v", err)
+		if err != nil || statement == nil {
+			t.Fatalf("the desktop could not open the workday's statement: %v", err)
+		}
+		for _, view := range statement.Rows {
+			spent, count = spent+view.Row.AmountNanoUsd, count+view.Row.Count
 		}
 		for _, lot := range statement.Lots {
 			if lot.Market != sidecar.ComputeMarketStripe {
@@ -178,10 +180,13 @@ func buyUserDay1Credit(ctx context.Context, t testing.TB, world *World, networkI
 			purchased = lot
 		}
 	}
+	if spent != userDaySpent || count != userDayChargeCount {
+		t.Fatalf("the desktop's statement holds %d charges of %d nano-USD, want the day's %d of %d", count, spent, userDayChargeCount, int64(userDaySpent))
+	}
 	if purchased == nil || !reflect.DeepEqual(transfer, snapshotUserDay1Transfer(ctx, t, networkId)) {
 		t.Fatal("the one compute purchase did not reconcile independently of the transfer account")
 	}
-	checkUserModelSpend(t, phone)
+	compute.checkPhoneSpend(ctx, t, phone, userDayFunding-userDaySpent+amount)
 	t.Log("the phone's private checkout settled once, and the desktop reconciled its lot and the unchanged transfer balance")
 	return &userDay1CreditDigest{LotId: purchased.LotId.String(), PurchasedNanoUsd: amount, AvailableNanoUsd: sdkBalance.AvailableNanoUsd}
 }

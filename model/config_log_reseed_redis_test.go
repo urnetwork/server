@@ -10,7 +10,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -397,6 +399,44 @@ func TestConfigReseedBaseLandedMarksOnlyWhileReseedIsOn(t *testing.T) {
 		connect.AssertEqual(t, testConfigReseedList(t, uploads, ctx, networkId).Resumed, false)
 		baseLanded(ctx, networkId, &bridge.AuthPin{Version: 4})
 		connect.AssertEqual(t, testConfigReseedList(t, uploads, ctx, networkId).Resumed, true)
+	})
+}
+
+// While a network's adopted run waits for the base that resumes it, api takes no statement and no tick of it: that base's
+// descent may still discard the run. A network with no run, one that resumed, and every network outside a restore go on.
+func TestConfigReseedTakesNoStatementBeforeTheResumeBase(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		uploads := NewConfigReseedUploads(nil)
+		networkId, otherNetworkId := server.NewId(), server.NewId()
+		connect.AssertEqual(t, uploads.MarkWritten(ctx, networkId, 3), nil)
+		settings := DefaultConfigLogSettings()
+		settings.ResumeDue = NewConfigReseedResumeDue(nil)
+		sequencer := &ConfigLogSequencer{settings: settings}
+		waits := func(networkId server.Id) bool {
+			t.Helper()
+			err := sequencer.resumeCheck(ctx, networkId)
+			refused := &ConfigLogError{}
+			if err != nil && (!errors.As(err, &refused) || refused.Status != http.StatusServiceUnavailable) {
+				t.Fatalf("the check answered %v", err)
+			}
+			return err != nil
+		}
+		connect.AssertEqual(t, waits(networkId), false)
+
+		t.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  reseed: true\n"))
+		connect.AssertEqual(t, waits(networkId), true)
+		connect.AssertEqual(t, waits(otherNetworkId), false)
+		if _, err := sequencer.AppendStatement(ctx, networkId, nil); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Errorf("a statement before the resume base: %v", err)
+		}
+		if _, err := sequencer.AppendTick(ctx, networkId, &bridge.ApiTick{}); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Errorf("a tick before the resume base: %v", err)
+		}
+		if resumed, err := uploads.MarkResumed(ctx, networkId, 4); err != nil || !resumed {
+			t.Fatalf("the resume base: %t, %v", resumed, err)
+		}
+		connect.AssertEqual(t, waits(networkId), false)
 	})
 }
 

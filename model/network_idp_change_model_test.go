@@ -93,7 +93,8 @@ func requireIdpChange(t testing.TB, what string, result *NetworkIdpChangeResult,
 
 // An Owner renews an IdP's secret, requires the IdP once they signed in through
 // it, and removes it. The team's page names the one its sign-ins go to. Whom only
-// the removed one signed in stays in if they were in, and out if they were out;
+// the removed one signed in stays in to their deadline if they were in, since the
+// team has another, and out if they were out;
 // an Admin lets the ones they choose in again, and never an Owner.
 func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -186,7 +187,7 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 		if used := usedOf(removed.Idp); !slices.Equal(used, []server.Id{self.second.IdpId}) || !removed.Idp.SsoRequired {
 			t.Fatalf("after the first IdP: %+v", removed.Idp)
 		}
-		if member := GetNetworkMemberOfUser(ctx, self.networkId, inUserId); !self.isIn(inUserId) || member.ReauthDeadline != nil {
+		if member := GetNetworkMemberOfUser(ctx, self.networkId, inUserId); !self.isIn(inUserId) || member.ReauthDeadline == nil {
 			t.Fatalf("a member who was in: %+v", member)
 		}
 		if _, linked := testIdpIdentityUser(ctx, self.first.IdpId, inUserId.String()); linked {
@@ -241,6 +242,9 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 		requireIdpChange(t, "remove the last IdP", last, err, "")
 		if last.Idp.Connected || last.Idp.SsoRequired || GetNetworkTeam(ctx, self.networkId).SsoRequired || self.isIn(bothUserId) {
 			t.Fatalf("after the last IdP: %+v", last.Idp)
+		}
+		if member := GetNetworkMemberOfUser(ctx, self.networkId, inUserId); !self.isIn(inUserId) || member.ReauthDeadline != nil {
+			t.Fatalf("a member who was in, with no IdP left: %+v", member)
 		}
 		result, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: true}, self.owner)
 		requireIdpChange(t, "require no IdP", result, err, networkIdpNoneMessage)
@@ -1119,7 +1123,19 @@ func TestTheProvidersCommandsSayWhatTheyDo(t *testing.T) {
 		{"/network/idp-remove", `{"idp_id":"` + server.Id{}.String() + `"}`, false},
 		{"/network/idp-remove", `{"idp_id":null}`, false},
 		{"/network/idp-remove", `{"idp_id":"` + idpId + `","note":"x"}`, false},
+		{"/network/idp-remove", `{"idp_id":"` + idpId + `","plan":true}`, true},
+		{"/network/idp-remove", `{"idp_id":"` + idpId + `","plan":false}`, false},
+		{"/network/idp-remove", `{"plan":true}`, false},
 		{"/network/idp-remove", ``, false},
+		{"/network/idp-key", `{"next":false}`, true},
+		{"/network/idp-key", `{"next":true}`, true},
+		{"/network/idp-key", `{"Next":true}`, false},
+		{"/network/idp-key", `{"next":true,"private_key":"` + secret + `"}`, false},
+		{"/network/idp-key", `{}`, false},
+		{"/network/idp-key-use", `{"key_id":"` + idpId + `"}`, true},
+		{"/network/idp-key-use", `{"key_id":"` + server.Id{}.String() + `"}`, false},
+		{"/network/idp-key-use", `{"key_id":null}`, false},
+		{"/network/idp-key-use", ``, false},
 		{"/network/sso-required", `{"required":true}`, true},
 		{"/network/sso-required", `{"required":false}`, true},
 		{"/network/sso-required", `{"Required":false,"required":true}`, false},

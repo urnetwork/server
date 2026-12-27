@@ -15,7 +15,7 @@ import (
 // The registered public signal distinguishes pending, coherent, missing and
 // unknown-successor evidence without weakening immutable-prefix custody.
 func TestMigrationsCryptoPaymentPublicationBoundary(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 853 {
 		t.Fatal("crypto payment migration source is not present")
 	}
@@ -43,7 +43,7 @@ func TestMigrationsCryptoPaymentPublicationBoundary(t *testing.T) {
 		if head < test.version {
 			catalogRows = append(catalogRows, Row{fmt.Sprint(head), strings.Repeat("f", 64)})
 		}
-		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), test.name, row, catalogRows)
+		alerts := migrationFutureSchemaAlerts(t, newPublishedMigrationsSignal(), test.name, row, catalogRows)
 		if test.class == "" {
 			if len(alerts) != 0 {
 				t.Fatal("coherent crypto payment schema did not remain quiet")

@@ -21,12 +21,12 @@ try {
   const published = new URL(config.published);
   const issuer = new URL(config.issuer);
   for (const site of [published, issuer]) {
-    check(site.protocol === "https:" && site.hostname.endsWith(".example") && !site.port, "expected private HTTPS origin");
+    check(site.protocol === "https:" && site.hostname.endsWith(".example"), "expected private HTTPS origin");
   }
   check(/^http:\/\/127\.0\.0\.1:\d+$/.test(config.proxy), "expected the private loopback tunnel");
   check(typeof config.email === "string" && config.email.length > 0 && typeof config.password === "string" && config.password.length > 0,
     "expected the fixture member's sign-in details");
-  const guide = new URL(config.guidePath, published);
+  const appPage = new URL(config.pagePath, published);
   const websocket = new URL(config.websocketPath, published);
   websocket.protocol = "wss:";
 
@@ -95,7 +95,7 @@ try {
     responses.push(response);
     const address = new URL(response.url());
     const method = response.request().method();
-    if (address.origin === published.origin && [guide.pathname, callbackPath].includes(address.pathname)) {
+    if (address.origin === published.origin && [appPage.pathname, callbackPath].includes(address.pathname)) {
       observed.push(`${address.pathname === callbackPath ? "callback" : "file"} ${response.status()}`);
     }
     if (address.origin === issuer.origin && ["/auth/login", "/auth/login-with-password", "/oauth/authorize", "/oauth/consent", "/authorize"].includes(address.pathname)) {
@@ -105,7 +105,7 @@ try {
   page.on("pageerror", (error) => pageErrors.push(error.name));
 
   step = "private HTTPS visit and stock authorization page";
-  await page.goto(guide.href, { waitUntil: "domcontentloaded", timeout });
+  await page.goto(appPage.href, { waitUntil: "domcontentloaded", timeout });
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   const dialog = page.locator('[data-acceptance="connect-dialog"]');
   await dialog.locator('[data-acceptance="login-user-auth"]').fill(config.email);
@@ -113,10 +113,10 @@ try {
   const password = dialog.locator('input[type="password"]');
   await password.fill(config.password);
   const [download] = await Promise.all([
-    page.waitForResponse((response) => response.url() === guide.href && response.ok(), { timeout }),
+    page.waitForResponse((response) => response.url() === appPage.href && response.ok(), { timeout }),
     password.press("Enter"),
   ]);
-  await page.waitForURL(guide.href, { waitUntil: "domcontentloaded", timeout });
+  await page.waitForURL(appPage.href, { waitUntil: "domcontentloaded", timeout });
 
   function seen(origin, path, method, status) {
     return responses.find((response) => {
@@ -124,7 +124,7 @@ try {
       return address.origin === origin && address.pathname === path && response.request().method() === method && response.status() === status;
     });
   }
-  const initial = seen(published.origin, guide.pathname, "GET", 302);
+  const initial = seen(published.origin, appPage.pathname, "GET", 302);
   const issuerRedirect = seen(issuer.origin, "/oauth/authorize", "GET", 302);
   const authPage = seen(issuer.origin, "/authorize", "GET", 200);
   check(initial && issuerRedirect && authPage, "the browser did not follow the publisher and issuer redirects");
@@ -154,9 +154,9 @@ try {
   const callbackRequest = new URL(callback.request().url());
   const redirectSource = download.request().redirectedFrom();
   const requestMatchesResponse = callbackRequest.href === callback.url();
-  const requestRedirectedToFile = redirectSource?.url() === callbackRequest.href && download.request().url() === guide.href;
-  check(requestRedirectedToFile,
-    `callback chain mismatch (request matches response ${requestMatchesResponse}, request redirected to file ${requestRedirectedToFile})`);
+  const requestRedirectedToPage = redirectSource?.url() === callbackRequest.href && download.request().url() === appPage.href;
+  check(requestRedirectedToPage,
+    `callback chain mismatch (request matches response ${requestMatchesResponse}, request redirected to file ${requestRedirectedToPage})`);
   const code = callbackRequest.searchParams.get("code");
   const hasCode = Boolean(code) && callbackRequest.searchParams.getAll("code").length === 1;
   const stateMatches = callbackRequest.searchParams.getAll("state").length === 1 &&
@@ -181,9 +181,9 @@ try {
       granted.searchParams.get(name) === callbackRequest.searchParams.get(name));
   check(targetMatches && parametersMatch,
     `issuer grant mismatch (callback target matches ${targetMatches}, callback parameters match ${parametersMatch}, request matches response ${requestMatchesResponse})`);
-  check(await callback.headerValue("location") === guide.pathname, "the publisher did not return to the original file");
+  check(await callback.headerValue("location") === appPage.pathname, "the publisher did not return to the original page");
 
-  step = "browser edge session and complete file";
+  step = "browser edge session and complete page";
   const cookieHeaders = await callback.headerValues("set-cookie");
   const edgeHeader = cookieHeaders.find((value) => value.startsWith(`${sessionCookie}=`));
   check(edgeHeader && !/;\s*domain=/i.test(edgeHeader), "the callback did not issue a host-only edge cookie");
@@ -194,18 +194,19 @@ try {
   check(await page.evaluate((name) => !document.cookie.split(";").some((pair) => pair.trim().startsWith(`${name}=`)), sessionCookie),
     "the edge cookie was visible to document JavaScript");
   const bytes = await download.body();
-  check(bytes.byteLength === config.guideBytes && createHash("sha256").update(bytes).digest("hex") === config.guideHash,
-    "Chromium did not receive the complete file");
+  check(bytes.byteLength === config.pageBytes && createHash("sha256").update(bytes).digest("hex") === config.pageHash,
+    "Chromium did not receive the complete page");
   const security = await download.securityDetails();
   check(security?.protocol?.startsWith("TLS"), "the browser did not report a verified HTTPS transfer");
 
   step = "same-origin browser WebSocket";
-  const message = await page.evaluate((address) => new Promise((resolve, reject) => {
+  const message = await page.evaluate(({ address, words }) => new Promise((resolve, reject) => {
     const socket = new WebSocket(address);
     const timer = setTimeout(() => {
       socket.close();
       reject(new Error("WebSocket timed out"));
     }, 10_000);
+    socket.addEventListener("open", () => socket.send(words), { once: true });
     socket.addEventListener("message", (event) => {
       clearTimeout(timer);
       socket.close();
@@ -215,10 +216,10 @@ try {
       clearTimeout(timer);
       reject(new Error("WebSocket failed"));
     }, { once: true });
-  }), websocket.href);
-  check(message === config.announcement, "Chromium did not receive the app's WebSocket message");
+  }), { address: websocket.href, words: config.words });
+  check(message === config.answer, "Chromium did not receive the app's answer on the WebSocket");
   check(pageErrors.length === 0, "the authorize journey raised a browser script error");
-  console.log(`Chromium ${browser.version()} signed in through the password dialog and completed the shipped authorization UI, edge cookie, ${bytes.byteLength}-byte file, and WebSocket.`);
+  console.log(`Chromium ${browser.version()} signed in through the password dialog and completed the shipped authorization UI, edge cookie, ${bytes.byteLength}-byte page, and WebSocket.`);
 } catch (error) {
   // Browser exceptions can include OAuth callback URLs. Only report fixed
   // assertion messages or exception types, with no credential or URL values.

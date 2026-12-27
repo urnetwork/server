@@ -8,6 +8,9 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/mail"
 	"os"
@@ -25,8 +28,17 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// MAIL-4's first internet send and a restart before the edge writes its cleared envelope.
-func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
+// Dana's devices, as the close of MAIL-4's restart names them.
+const (
+	userMail4Laptop = "Dana's laptop"
+	userMail4Phone  = "Dana's phone"
+)
+
+// MAIL-4's first internet send and a restart before the edge writes its cleared envelope. With chaos evs takes the approved
+// draft into the outbox and its answer is lost.
+func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
+	run := newUserVariantRun(t, "MAIL-4", userVariantHosted)
+	closing := newCaseClose(t, run.Case, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		proofReached := make(chan string, 1)
 		envelopeHeld := make(chan struct{})
@@ -34,6 +46,7 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		var startedEdge atomic.Bool
 		var firstEnvelope sync.Once
 		worldSettings := DefaultWorldSettings()
+		closing.join(worldSettings)
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockDns, WorldBlockDnsedge}
 		worldSettings.SmtpFixtureVerifier = func(ctx context.Context) sidecar.SmtpProofVerifier {
 			verifier := sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{
@@ -97,7 +110,7 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		senderSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		senderSettings.Receive.Enabled = false
 		senderSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(senderSettings); err != nil {
 			t.Fatal(err)
@@ -135,6 +148,9 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 			From: alias.Address, To: []string{shop.Address("accounts")},
 			Subject: "Rehearsal room payment", Text: "Please send the invoice for the rehearsal room.",
 		}
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "a draft's subject", draft.Subject)
+		closing.Plant(capture, "a draft's text", draft.Text)
 		check := checkUserMailDraft(ctx, t, control, draft, shop.Domain(), settings.Mail)
 		if sidecar.SmtpCheckPrediction(check.Prediction) != sidecar.SmtpCheckOk || check.ByteCount == 0 || check.ByteCount > check.CapByteCount {
 			t.Fatalf("the composer's initial prediction for this small draft: %+v", check)
@@ -159,17 +175,24 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		}) {
 			t.Fatalf("the sender's exact request did not land in the shared vault: %d pending, %v", len(filed), err)
 		}
-		approveUserMailDraft(ctx, t, approverDevice.Sidecar(), owner.Sidecar().Identity().SidecarId, *pending.ApprovalId, draft, settings.Mail)
+		preview := approveUserMailDraft(ctx, t, approverDevice.Sidecar(), owner.Sidecar().Identity().SidecarId, *pending.ApprovalId, draft, settings.Mail)
+		showUserNet(closing, userMail4Phone, "the card of the draft", preview, draft.Subject, draft.Text, draft.To[0])
 		if err := approverRecord.Flush(ctx); err != nil {
 			t.Fatalf("filing the other device's signed decision in the vault: %v", err)
 		}
 		if _, err := senderRecord.Approvals().Decision(ctx, *pending.ApprovalId); err != nil {
 			t.Fatalf("reading the other device's signed decision from the vault: %v", err)
 		}
+		mailboxId, ok := worldMemberMailboxId(owner)
+		if !ok {
+			t.Fatal("Dana's laptop has no mailbox")
+		}
+		over := run.Disturb(t, world, 0, 1, userLostPush(1, mailboxId))
 		queued := submitApprovedUserMail(ctx, t, control, draft, *pending.ApprovalId, settings.Mail)
 		if !queued.SentCopy || len(queued.Recipients) != 1 || queued.Recipients[0].Address != draft.To[0] || queued.Recipients[0].Outcome != string(sidecar.MailSendQueued) {
 			t.Fatalf("the approved draft did not queue exactly one recipient: %+v", queued)
 		}
+		over()
 
 		var provedMessageId string
 		proofCtx, cancelProof := context.WithTimeout(ctx, settings.Mail.Timeout)
@@ -209,7 +232,7 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		if err := world.Restart(WorldBlockSmtpedge); err != nil {
 			t.Fatalf("restarting the SMTP edge before it writes the envelope: %v", err)
 		}
-		result := awaitUserMailControlSend(ctx, t, control, *queued.SendId, settings.Mail)
+		result := awaitUserMailControlSend(ctx, t, world, owner, control, *queued.SendId, settings.Mail)
 		if result.Domain != shop.Domain() || sidecar.SmtpTlsLevel(result.TlsLevel) != sidecar.SmtpTlsLevelDane {
 			t.Fatalf("the restarted edge did not deliver to the authenticated MX: %+v", result)
 		}
@@ -246,6 +269,35 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		if count := len(mx.Transactions()); count != 1 {
 			t.Fatalf("the MX accepted the prepared draft %d times", count)
 		}
+		shown, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		showUserNet(closing, userMail4Laptop, "what became of the send", string(shown), shop.Domain(), fmt.Sprintf(`"outcome":%d`, sidecar.SmtpOutcomeSent))
+		// the edge fell before the envelope and Dana sent the draft twice, and the shop took it once
+		const delivery = "a message at the shop"
+		closing.Effects().Did(delivery, provedMessageId)
+		closing.Effects().Read(delivery, func(context.Context) ([]string, error) {
+			ids := []string{}
+			for _, transaction := range mx.Transactions() {
+				taken, err := mail.ReadMessage(bytes.NewReader(transaction.Message))
+				if err != nil {
+					return nil, err
+				}
+				ids = append(ids, strings.Trim(taken.Header.Get("Message-ID"), "<>"))
+			}
+			return ids, nil
+		})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				owner.Sidecar().Identity().SidecarId: userMail4Laptop, approverDevice.Sidecar().Identity().SidecarId: userMail4Phone,
+			},
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterSmtp: int64(len(draft.Text))},
+			statements: []string{"sidecar_admit by " + userMail4Laptop, "repo_create(mailcfg) by " + userMail4Laptop, "repo_create(mailbox) by " + userMail4Laptop},
+		})
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -284,7 +336,8 @@ func (self *mailRestartProofSession) VerifyPart(ctx context.Context, part *sidec
 	}
 }
 
-// Opens the ordinary member Record on the device's verified EVS replica and prepares its own stream.
+// Opens the ordinary member Record on the device's verified EVS replica and prepares its own stream in each of its logs. A
+// device new to a Team waits there for the keys of the Team's logs, which the Team's devices wrap to it one after another.
 func bindUserMailApprovalRecord(ctx context.Context, t testing.TB, device *sidecart3.T3Device, vaultId sidecar.Id) *sidecar.SidecarRecord {
 	t.Helper()
 	if _, err := worldKeysAwaitGeneration(ctx, device, vaultId, 1, defaultWorldKeysSettings()); err != nil {
@@ -297,9 +350,13 @@ func bindUserMailApprovalRecord(ctx context.Context, t testing.TB, device *sidec
 	if err := record.BindMemberReplica(device.Follower().Client(), device.Sidecar().EvsClient()); err != nil {
 		t.Fatal(err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
-	}
+	awaitPassiveVaultT3(t, ctx, device.Name+"'s own streams in its logs", func(ctx context.Context) (bool, error) {
+		err := record.PrepareDirectWrites(ctx)
+		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 	return record
 }
 
@@ -368,7 +425,7 @@ func checkUserMailDraft(ctx context.Context, t testing.TB, control *sidecar.Daem
 }
 
 // Lets the other enrolled device render the live request and sign the decision on its own device channel.
-func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sidecar, requesterId, approvalId sidecar.Id, draft *sidecar.DaemonMailDraftParams, settings *WorldMailSettings) {
+func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sidecar, requesterId, approvalId sidecar.Id, draft *sidecar.DaemonMailDraftParams, settings *WorldMailSettings) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
@@ -393,12 +450,17 @@ func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sid
 				if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
 					t.Fatal(err)
 				}
-				return
+				said := []string{request.Render.Preview}
+				for _, field := range request.Render.Fields {
+					said = append(said, field.Name+": "+field.Value)
+				}
+				return strings.Join(said, "\n")
 			}
 		}
 		select {
 		case <-ctx.Done():
 			t.Fatalf("the other device never showed the draft's request: %v (%v)", err, ctx.Err())
+			return ""
 		case <-time.After(settings.RetryInterval):
 		}
 	}
@@ -429,13 +491,18 @@ func submitApprovedUserMail(ctx context.Context, t testing.TB, control *sidecar.
 }
 
 // Polls the application's durable per-domain result across the edge restart.
-func awaitUserMailControlSend(ctx context.Context, t testing.TB, control *sidecar.DaemonClient, sendId sidecar.Id, settings *WorldMailSettings) *sidecar.DaemonMailDomainOutcome {
+func awaitUserMailControlSend(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, control *sidecar.DaemonClient, sendId sidecar.Id, settings *WorldMailSettings) *sidecar.DaemonMailDomainOutcome {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
+	// what the device last answered, which the call the deadline cuts off does not replace
+	last := &sidecar.DaemonMailSendResultReply{}
 	for {
 		reply := &sidecar.DaemonMailSendResultReply{}
 		err := control.Call(ctx, sidecar.DaemonMethodMailSendResult, &sidecar.DaemonMailSendResultParams{SendId: &sendId}, false, reply)
+		if err == nil {
+			last = reply
+		}
 		if err == nil && len(reply.Domains) == 1 {
 			outcome := reply.Domains[0]
 			switch sidecar.SmtpOutcomeKind(outcome.Outcome) {
@@ -448,7 +515,12 @@ func awaitUserMailControlSend(ctx context.Context, t testing.TB, control *sideca
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the application's send result did not become sent: %+v, %v (%v)", reply, err, ctx.Err())
+			lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
+				return !strings.Contains(line, "smtp") && !strings.Contains(line, "mail")
+			})
+			answered, _ := json.Marshal(last)
+			t.Fatalf("the application's send result did not become sent: %s, %v (%v); %s's mail lines:\n%s",
+				answered, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
 		case <-time.After(settings.RetryInterval):
 		}
 	}

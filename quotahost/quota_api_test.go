@@ -234,6 +234,101 @@ func TestQuotaLimitsServeTheCacheAndRefreshBehindIt(t *testing.T) {
 	connect.AssertEqual(t, again.Limits["tls_endpoints"], int64(1))
 }
 
+// A host reads the whole answer api gives: the stored bytes and a grace's kind and end beside the tier, the limits and
+// the switch, from the cache as from the load, and the caller's copy is its own.
+func TestQuotaLimitsAnswerIsWhole(t *testing.T) {
+	api := newTestingQuotaApi()
+	quota, _ := newTestingApiQuota(t, api)
+	ctx := t.Context()
+	networkId := connect.NewId()
+	graceEndTime := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{
+		Tier:            string(model.NetworkTierFree),
+		Limits:          map[string]int64{"storage": 5},
+		Enforced:        true,
+		GraceKind:       sidecar.QuotaGraceKindLapse,
+		GraceEndTime:    &graceEndTime,
+		StoredByteCount: 42,
+	})
+	reads := []struct {
+		name string
+		read func() (*sidecar.QuotaLimits, error)
+	}{
+		{name: "load", read: func() (*sidecar.QuotaLimits, error) { return quota.Limits(ctx, networkId) }},
+		{name: "cache", read: func() (*sidecar.QuotaLimits, error) { return quota.Limits(ctx, networkId) }},
+		{name: "reload", read: func() (*sidecar.QuotaLimits, error) { return quota.ReloadLimits(ctx, networkId) }},
+	}
+	for _, c := range reads {
+		limits, err := c.read()
+		if err != nil {
+			t.Fatalf("%s: %s", c.name, err)
+		}
+		if limits.Tier != string(model.NetworkTierFree) || limits.Limits["storage"] != 5 || !limits.Enforced ||
+			limits.GraceKind != sidecar.QuotaGraceKindLapse || limits.StoredByteCount != 42 ||
+			limits.GraceEndTime == nil || !limits.GraceEndTime.Equal(time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Fatalf("%s: answered %+v", c.name, limits)
+		}
+		// what one caller does with its copy reaches no other
+		*limits.GraceEndTime = time.Time{}
+		limits.Limits["storage"] = 0
+	}
+}
+
+// A reload answers from a load that began after the call, never from the cache or from a load running already, and leaves
+// what it found in the cache. One that fails answers the error, not the limits held.
+func TestQuotaReloadLimitsReadsPastTheCache(t *testing.T) {
+	api := newTestingQuotaApi()
+	quota, clock := newTestingApiQuota(t, api)
+	ctx := t.Context()
+	networkId := connect.NewId()
+	setRecipients := func(count int64) {
+		api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{Tier: string(model.NetworkTierFree), Limits: map[string]int64{"smtp_recipients_per_day": count}})
+	}
+	requireRecipients := func(limits *sidecar.QuotaLimits, err error, count int64, calls int) {
+		t.Helper()
+		if err != nil || limits.Limits["smtp_recipients_per_day"] != count || api.calls() != calls {
+			t.Fatalf("limits %+v, %v after %d loads, want %d after %d", limits, err, api.calls(), count, calls)
+		}
+	}
+	setRecipients(1)
+	limits, err := quota.Limits(ctx, networkId)
+	requireRecipients(limits, err, 1, 1)
+	setRecipients(2)
+	limits, err = quota.ReloadLimits(ctx, networkId)
+	requireRecipients(limits, err, 2, 2)
+	limits, err = quota.Limits(ctx, networkId)
+	requireRecipients(limits, err, 2, 2)
+
+	// the load running now may have read the limits before the call
+	block := make(chan struct{})
+	func() {
+		api.stateLock.Lock()
+		defer api.stateLock.Unlock()
+		api.block = block
+	}()
+	clock.Advance(quota.settings.LimitsTtl)
+	if limits, err = quota.Limits(ctx, networkId); err != nil || limits.Limits["smtp_recipients_per_day"] != 2 {
+		t.Fatalf("limits %+v, %v while a load runs behind them", limits, err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := quota.ReloadLimits(ctx, networkId)
+		ended <- err
+	}()
+	close(block)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if calls := api.calls(); calls != 4 {
+		t.Fatalf("the reload behind a running load left %d loads, want 4", calls)
+	}
+
+	api.setDown(true)
+	if limits, err := quota.ReloadLimits(ctx, networkId); limits != nil || !errors.Is(err, errTestingApiDown) {
+		t.Fatalf("a failed reload answered %+v, %v", limits, err)
+	}
+}
+
 // enforce_sidecar_limits's state rides the cached limits to the host's engines and changes with a refresh, as a
 // tightening does: the source's answer is what Quota.Limits answers (owner decision 520). So does where the network's
 // storage is, and an answer that does not say it is carried as one that does not.
@@ -497,6 +592,40 @@ func TestBlockQuotaNeedsItsUrlAndCredential(t *testing.T) {
 	// the test vault holds no internal-gate-evs.yml
 	if quota, err := NewBlockQuota(t.Context(), server.InternalGateCallerEvs, "https://api.example", nil); !errors.Is(err, server.ErrInternalGateCredentialRefused) || quota != nil {
 		t.Fatalf("a block with no credential answered %v", err)
+	}
+}
+
+// Every kind of grace api writes reaches a block, Pro's plan change among them: one network in its change window made the
+// whole list unusable, so no block that started then ever got ready.
+func TestQuotaApiOverLimitTakesEveryGraceKindApiWrites(t *testing.T) {
+	end := time.Date(2027, 3, 6, 12, 0, 0, 0, time.UTC)
+	kinds := []string{
+		"", model.NetworkDowngradeGraceKindLapse, model.NetworkDowngradeGraceKindChosen, model.NetworkDowngradeGraceKindChange,
+	}
+	graces := map[connect.Id]*sidecar.QuotaGrace{}
+	networkIds := map[string]connect.Id{}
+	for _, kind := range kinds {
+		networkIds[kind] = connect.NewId()
+		graces[networkIds[kind]] = &sidecar.QuotaGrace{
+			Kind: kind, EndTime: end, Refusal: &sidecar.QuotaRefusal{LimitKey: "storage", Used: 10, Upgrade: true},
+		}
+	}
+	wire, err := json.Marshal(NewQuotaApiOverLimit(&sidecar.QuotaOverLimit{GraceNetworks: graces}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := &QuotaApiOverLimit{}
+	if err := json.Unmarshal(wire, decoded); err != nil {
+		t.Fatal(err)
+	}
+	back, err := decoded.OverLimit()
+	if err != nil {
+		t.Fatalf("a block reads nothing of a list with every kind: %v", err)
+	}
+	for _, kind := range kinds {
+		if grace := back.GraceNetworks[networkIds[kind]]; grace == nil || grace.Kind != kind || !grace.EndTime.Equal(end) {
+			t.Errorf("the grace of kind %q came back as %+v", kind, grace)
+		}
 	}
 }
 

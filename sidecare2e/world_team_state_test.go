@@ -100,16 +100,20 @@ func worldInstallTeamData(byteCount int64) func() {
 }
 
 // taskworker's part for the log's effects (taskworker.go's model.ApplyConfigLogEffectsTask): a task worker claiming
-// that task alone, composed as taskworker composes it, over the world's stores and api's sequencer, which the
-// sequencer's Effects hook schedules a network at a time after each append. The world runs no taskworker, and what a
-// team reads from the effects needs them: network_member's role mirrored from AdminSet and MemberAdmit (TEAM-M6-03),
-// on which api's role gate reads each member's permissions. Runs until the returned stop.
+// that task and the close of contracts it schedules alone, composed as taskworker composes it, over the world's stores
+// and api's sequencer, which the sequencer's Effects hook schedules a network at a time after each append. The world
+// runs no taskworker, and what a team reads from the effects needs them: network_member's role mirrored from AdminSet
+// and MemberAdmit (TEAM-M6-03), on which api's role gate reads each member's permissions. Runs until the returned stop.
 func worldRunConfigLogEffects(ctx context.Context) func() {
 	settings := task.DefaultTaskWorkerSettings()
 	settings.ClaimRegisteredTargetsOnly = true
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	worker := task.NewTaskWorker(workerCtx, settings)
-	worker.AddTargets(task.NewTaskTargetWithPost(model.ApplyConfigLogEffectsTask, model.ApplyConfigLogEffectsTaskPost))
+	worker.AddTargets(
+		task.NewTaskTargetWithPost(model.ApplyConfigLogEffectsTask, model.ApplyConfigLogEffectsTaskPost),
+		// the effects' second close of a suspended, parked or revoked subject's contracts (§8.6)
+		task.NewTaskTarget(model.CloseConfigLogSubjectContractsTask),
+	)
 	var lifetime sync.WaitGroup
 	lifetime.Go(func() {
 		// as taskworker's own supervision: an error ends a pass, and the next starts after the worker's retry wait
@@ -203,12 +207,6 @@ func worldNetworkOwnerOfRecord(ctx context.Context, networkId server.Id) (userId
 		returnErr = fmt.Errorf("the owner of record of %s: %w", networkId, err)
 	})
 	return
-}
-
-// Sets one of pro.yml's free: sidecar: limits, the tier the world's personal networks are on, to value, until the
-// returned pop: a limits phase's cap set just above what a network holds.
-func worldSetFreeLimit(limitKey string, value int64) func() {
-	return model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{limitKey: value})
 }
 
 // The admissions §20.4's config_admissions counts in state at now, as api's sequencer counts them
@@ -326,6 +324,17 @@ func worldDeviceConnectedCount(ctx context.Context, networkId server.Id) (count 
 		count = int64(model.GetNetworkEnforceableConnectedCount(ctx, networkId))
 	}, func(err error) {
 		returnErr = fmt.Errorf("the connected devices: %w", err)
+	})
+	return
+}
+
+// How many of networkId's sidecar clients server counts connected: the live entries of its
+// {sq_<network_id>}connected_sidecar set (§20.7's one ZCOUNT).
+func worldSidecarConnectedCount(ctx context.Context, networkId server.Id) (count int64, returnErr error) {
+	server.HandleError(func() {
+		count = model.GetNetworkSidecarConnectedCount(ctx, networkId)
+	}, func(err error) {
+		returnErr = fmt.Errorf("the connected sidecar clients: %w", err)
 	})
 	return
 }

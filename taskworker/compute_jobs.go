@@ -13,10 +13,10 @@ package taskworker
 //     one shard split its rows, which the booking claims FOR UPDATE SKIP LOCKED and books under each network's fence
 //     (BAL-M12-04), so no row is booked twice and no loop holds a transaction across another's;
 //   - compute_provider_balance (GAMMA-M12-10) is an hourly chain only where the process installed its run
-//     (work.ComputeJobDeps.ProviderBalanceRun) before registering; this process installs none yet, since taskworker
-//     holds no provider registry or adapters' credentials, so its name is bound and its chain does not start, and the
-//     retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152) only acknowledge a run queued
-//     before they were retired;
+//     (work.ComputeJobDeps.ProviderBalanceRun) before registering, which it does where compute_gamma.yml lists an
+//     account whose adapter this release enables here (compute_provider_balance.go); elsewhere its name is bound and
+//     its chain does not start, and the retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152)
+//     only acknowledge a run queued before they were retired;
 //   - compute_direct_settle and compute_direct_topup are chains only where a provider that is called directly, or one
 //     whose balance is topped up, is open (compute_direct_settle.go, compute_direct_topup.go).
 //
@@ -25,17 +25,21 @@ package taskworker
 // that does not link a job's group schedules nothing for it, and a run of it queued elsewhere fails and waits. Every
 // job's name is bound in the registry either way, so a queued run never finds no function.
 //
-// Web search's three runs are installed beside them (compute_search_jobs.go), with its row of compute_op_recover. What
-// the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the settings, compute_storage's
-// sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log.
+// What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the settings,
+// compute_storage's sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a
+// log. Web search's three runs are installed beside them (compute_search.go), with its row of compute_op_recover, the
+// enclave meter's (compute_enclave_meter.go), compute_provider_prices' (compute_provider_prices.go), compute_reconcile's
+// (compute_reconcile.go) and compute_direct_settle's (compute_direct_settle.go).
 
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/urnetwork/glog"
+	operator "github.com/urnetwork/operator-core"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/work"
@@ -113,25 +117,44 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}, ProviderTables: runtime.linked(work.ComputeJobGroupProviders)}
 	installComputeDirectTopUpRun(deps)
 	installComputeChainStopWatchRun(deps, runtime.linked)
+	installComputeProviderBalanceRun(deps, runtime.linked, NewComputeProviderBalanceRun(nil))
 	// compute_storage's hourly sample of the hosted store (DESIGN-SECOND-PASS.md §48.11), where this binary links its
 	// tables
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
-	installComputeEnclaveMeterRun(ctx, lifetime, runtime.linked)
-	installComputeProviderPricesRun(ctx, lifetime, runtime.linked)
-	installComputeSearchRuns(ctx, lifetime, runtime.linked)
-	installComputeReconcileRun(ctx, lifetime, runtime.settings, runtime.linked)
-	installComputeDirectSettleRun(ctx, lifetime, computeEnvProviderSettings(), runtime.linked)
+	installComputeReconcileRun(ctx, lifetime, deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
+	removePrices, err := installComputeProviderPricesRun(&controller.ComputeProviderPricesArgs{
+		TeeEligibility: computeProviderPricesGate(operator.GlobalEnv()),
+	}, runtime.linked)
+	if err != nil {
+		glog.Errorf("[computejobs]compute_provider_prices is not installed, so its runs wait: %v\n", err)
+	}
+	removeHotkeyClient := installComputeHotkeyClient(os.Getenv(sidecarhost.ComputeUrlEnvName), func() (string, error) {
+		return server.LoadInternalGateCredential(server.InternalGateCallerTaskworker)
+	})
+	removeDirectSettle := installComputeDirectSettleRun(runtime.linked, NewComputeDirectSettleRun(nil))
+	removeEnclaveMeter := installComputeEnclaveMeter(runtime.settings.Ledger, runtime.linked)
+	removeSearch, err := installComputeSearchRuns(&computeSearchJobArgs{}, runtime.linked)
+	if err != nil {
+		glog.Errorf("[computejobs]web search's jobs are not installed, so their runs wait: %v\n", err)
+	}
 	// compute_auto_renew's Stripe and payer check, compute_refund_send's refunds, and the billing notices
 	// compute_auto_renew and compute_suspend owe (BAL-M12-11, BAL-M12-12)
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeRefunds()
 	controller.InstallComputeNotices()
 	controller.InstallComputeEnclaveWallet()
+	// compute_credit_expiry's terms time, from the file the balance route shows a date by
+	controller.InstallComputeCreditTerms()
 	lifetime.Go(func() {
 		<-ctx.Done()
 		removeDeps()
+		removePrices()
+		removeDirectSettle()
+		removeHotkeyClient()
+		removeSearch()
+		removeEnclaveMeter()
 	})
 	registerComputeJobsOnce.Do(runtime.register)
 	runtime.start(ctx, lifetime)

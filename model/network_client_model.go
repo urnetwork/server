@@ -251,8 +251,10 @@ type AuthNetworkClientArgs struct {
 	// strict_exp and admin_refused too, kept for life and inherited by F's
 	// children (network_client_owner_model.go's checkForwardOnlyMint).
 	ForwardOnly bool `json:"forward_only,omitempty"`
-	// A new forwarding client's ClientKey, Ed25519, 32 bytes: with no binding,
-	// what its proofs are checked against. Taken only with forward_only.
+	// The ClientKey, Ed25519, 32 bytes, of a new forwarding client or of the
+	// sidecar an app enrolls as its device client's child: with no binding, what
+	// the client's proofs are checked against, and what a repeat of a mint whose
+	// answer was lost finds the client by.
 	ClientPublicKey []byte `json:"client_public_key,omitempty"`
 
 	// what POST /network/enroll adds to the mint (EnrollNetworkClient), which no
@@ -1049,6 +1051,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			if enrollment != nil {
 				enrollment.authKey = nil
 				enrollment.refusal = nil
+				enrollment.mintedClientId = nil
 			}
 
 			if !validateParent {
@@ -1135,6 +1138,18 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				marks = egressMarks
 			}
 			refuseLimitedSignInMarks(clientSession, marks)
+			// a new top-level client that declares no egress is exempt from the
+			// client caps for its life, so it is a strict_exp one (QD-1699). A
+			// child takes its parent's marks, and a client made before this rule
+			// keeps its own at a re-auth
+			if authClient.SourceClientId == nil && marks.declaresNoEgress && !marks.strictExp {
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: clientNoEgressStrictExpMessage,
+					},
+				}
+				return
+			}
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, authClient.ProxyConfig != nil); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
@@ -1245,6 +1260,11 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 						hook()
 					}
 					authKey, err := enrollment.consume(clientSession.Ctx, tx, clientSession.ByJwt)
+					if errors.Is(err, errEnrollmentMinted) {
+						// an earlier try of it made its client, which
+						// EnrollNetworkClient reissues; nothing is written here
+						return
+					}
 					if errors.Is(err, ErrAuthKeyRefused) {
 						enrollment.refusal = err
 						authClientResult = &AuthNetworkClientResult{
@@ -1458,7 +1478,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					ownerUserId:     &ownerUserId,
 					ephemeral:       authClient.Ephemeral,
 					marks:           marks,
-					clientPublicKey: forwardOnlyMintKey(authClient, parentMarks),
+					clientPublicKey: childMintKey(authClient, parentMarks),
 				}
 				// Keep the authenticated membership on marked, directly minted devices too. In a team a
 				// removed and rejoined member has a different member_id despite retaining the same user_id.
@@ -1612,8 +1632,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					authClientResult.Plan = hostedProxies.newProxyPlan()
 				}
 				if uniqueExitAssignment != nil {
-					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
+					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignmentInTx(
 						clientSession.Ctx,
+						tx,
 						uniqueExitAssignment,
 						uniqueExitPlan.replaceMode,
 						uniqueExitPlan.exitClass,
@@ -1679,9 +1700,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			}
 			return
 		}
-		// an enrollment always mints a new client
-		if enrollment != nil {
-			authClientError = errors.New("an enrollment reissues no client")
+		// an enrollment reissues only the client its own earlier try minted
+		if enrollment != nil && (enrollment.mintedClientId == nil || *enrollment.mintedClientId != *authClient.ClientId) {
+			authClientError = errors.New("an enrollment reissues no other client")
 			return
 		}
 
@@ -1694,10 +1715,39 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// important: must check `network_id = session network_id`
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 			server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
-			server.Raise(session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false))
+			if enrollment != nil {
+				// each try of the transaction decides again
+				enrollment.authKey = nil
+				enrollment.refusal = nil
+			}
+			refuseEnrollment := func(err error) {
+				enrollment.refusal = err
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: networkEnrollAuthKeyInvalidMessage,
+					},
+				}
+			}
+			if err := session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false); err != nil {
+				// as the mint's: an enrollment's credential is its key
+				// creator's sign-in, whose end refuses the key
+				if enrollment == nil || errors.Is(err, session.ErrAuthUnavailable) {
+					server.Raise(err)
+				}
+				refuseEnrollment(ErrAuthKeyRefused)
+				return
+			}
 			if err := lockProberShardClientAdmissionInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId); err != nil {
 				authClientError = err
 				return
+			}
+			if enrollment != nil {
+				err := enrollment.stand(clientSession.Ctx, tx, clientSession.ByJwt)
+				if errors.Is(err, ErrAuthKeyRefused) {
+					refuseEnrollment(err)
+					return
+				}
+				server.Raise(err)
 			}
 			// the client and its device are checked before either is written,
 			// so a refusal writes nothing. The client row is still locked
@@ -1917,14 +1967,21 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			byJwtWithClientId.AdminRefused = marks.adminRefused
 			byJwtWithClientId.DeclaresNoEgress = marks.declaresNoEgress
 			byJwtWithClientId.EgressWindow = authClient.EgressWindow
-			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || enrollment != nil {
 				// an API key reissuing its client keeps the client's own
-				// session rather than starting another (owner decision 1)
+				// session rather than starting another (owner decision 1), and
+				// so does an enrollment asked again: the answers of both its
+				// tries hold, whichever the device hears
 				server.Raise(session.ReuseClientSessionInTx(clientSession.Ctx, tx, byJwtWithClientId))
 			}
 			server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, byJwtWithClientId, clientSession.ByJwt.ClientId == nil))
 			byClientJwtSigned, mintErr := mint(clientSession.Ctx, tx, byJwtWithClientId)
 			server.Raise(mintErr)
+			closeCapability := ""
+			if enrollment != nil && enrollment.authKey.Ephemeral {
+				// the lost answer held the first
+				closeCapability = replaceClientLeaseCapabilityInTx(clientSession.Ctx, tx, *authClient.ClientId, server.NowUtc())
+			}
 			authClientResult = &AuthNetworkClientResult{
 				ByClientJwt:      &byClientJwtSigned,
 				ClientId:         authClient.ClientId,
@@ -1934,6 +1991,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				AclEnforcing:     marks.aclEnforcing,
 				EgressWindow:     authClient.EgressWindow,
 				ForwardOnly:      marks.forwardOnly,
+				Close:            closeCapability,
 			}
 		}, server.TxReadCommitted)
 	}
@@ -1984,6 +2042,9 @@ type RemoveNetworkClientArgs struct {
 	// carrying one, as its bytes were signed, in place of client_id
 	// (network_client_remove_signed.go)
 	Signed []byte `json:"signed,omitempty"`
+	// In a team, the removal of a client that isn't the caller's own, signed by
+	// a device of the caller's (network_member_act_model.go)
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type RemoveNetworkClientResult struct {
@@ -1992,8 +2053,8 @@ type RemoveNetworkClientResult struct {
 
 type RemoveNetworkClientError struct {
 	Message string `json:"message"`
-	// a signed removal's refusal code (RemoveClientSignedCode*); none for
-	// client_id's
+	// a signed removal's refusal code (RemoveClientSignedCode*), or why a
+	// team's statement isn't taken (NetworkMemberActCode*); none for client_id's
 	Code string `json:"code,omitempty"`
 }
 
@@ -2433,6 +2494,8 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 		return 0, 0, err
 	}
 	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds, processChannels)
+	// a removed sidecar gives its place among the connected sidecars back
+	addSidecarClientsRemovedPostCommit(ctx, tx, networkId, deactivatedClientIds)
 	return lockedCount, deactivatedCount, nil
 }
 
@@ -3005,6 +3068,8 @@ const MaxRemoveNetworkClientsCount = 1000000
 
 type RemoveNetworkClientsArgs struct {
 	ClientIds []server.Id `json:"client_ids"`
+	// as RemoveNetworkClientArgs's, about all of client_ids
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type RemoveNetworkClientsResult struct {
@@ -3026,6 +3091,8 @@ type RemoveNetworkClientsResult struct {
 	// runs (MaxConcurrentBulkClientRemovalRuns) was already reached, so this
 	// request's ids were NOT scheduled; the caller should retry later
 	TooManyConcurrentRuns bool `json:"too_many_concurrent_runs,omitempty"`
+	// why a team's statement isn't taken: nothing was removed
+	Error *RemoveNetworkClientError `json:"error,omitempty"`
 }
 
 // MaxConcurrentBulkClientRemovalRuns caps how many networks may have a
@@ -3306,6 +3373,14 @@ type NetworkClientsResult struct {
 	// whole list
 	NextCursor *string `json:"next_cursor,omitempty"`
 
+	// on the first page of the devices list by order alone
+	// (network_client_list_recent.go)
+	Counts *NetworkClientCounts `json:"counts,omitempty"`
+	// beside the counts: the network has more devices that signed in lately than
+	// its devices are shown to each other live (NetworkPeersEnabled), so an app's
+	// list of them is empty
+	PeersOff bool `json:"peers_off,omitempty"`
+
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
@@ -3418,8 +3493,8 @@ func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsRes
 	return getNetworkClientList(clientSession, networkClientListDevices, nil)
 }
 
-// A devices list request's query (GET /network/clients with `client_id`,
-// `limit` or `cursor`). Empty is absent.
+// A devices list request's query (GET /network/clients with one of these). Empty
+// is absent.
 type ListNetworkClientsArgs struct {
 	// one device of the network: the answer lists it alone, or none when the
 	// network has no such device. Not with `Cursor` or `Limit`.
@@ -3428,6 +3503,13 @@ type ListNetworkClientsArgs struct {
 	Cursor string
 	// the page size; empty for the default
 	Limit string
+	// NetworkClientsOrderRecent for the order that people read the list in
+	// (network_client_list_recent.go); empty for the client ids'
+	Order string
+	// with Order alone: a text to look for, and the devices that are shown, a
+	// NetworkClientsShow* value
+	Search string
+	Show   string
 }
 
 // The rows a list reads: one client, or a page in client id order, the order
@@ -3448,9 +3530,19 @@ type networkClientListFilter struct {
 
 // The devices list of GetNetworkClients one device or a page at a time, so an
 // answer is bounded however many devices the network has. A page's
-// `next_cursor` is absent on the last page. An invalid `client_id`, `limit` or
-// `cursor`, or a `client_id` with either of the others, is a 400.
+// `next_cursor` is absent on the last page. An invalid value, a `client_id` with
+// any other, and a `search` or `show` without an `order` are a 400.
 func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSession *session.ClientSession) (*NetworkClientsResult, error) {
+	switch {
+	case listNetworkClients.Order == NetworkClientsOrderRecent && listNetworkClients.ClientId == "":
+		return listRecentNetworkClients(listNetworkClients, clientSession, DefaultNetworkClientListRecentSettings())
+	case listNetworkClients.Order != "" && listNetworkClients.Order != NetworkClientsOrderRecent:
+		return nil, fmt.Errorf("%d order must be recent.", http.StatusBadRequest)
+	case listNetworkClients.ClientId != "" && listNetworkClients.Order+listNetworkClients.Search+listNetworkClients.Show != "":
+		return nil, fmt.Errorf("%d client_id can't be combined with order, search or show.", http.StatusBadRequest)
+	case listNetworkClients.Search+listNetworkClients.Show != "":
+		return nil, fmt.Errorf("%d search and show need order.", http.StatusBadRequest)
+	}
 	filter := &networkClientListFilter{}
 	if listNetworkClients.ClientId != "" {
 		if listNetworkClients.Cursor != "" || listNetworkClients.Limit != "" {

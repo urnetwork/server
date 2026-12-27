@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,11 +30,6 @@ const (
 	life6AfterFormatRollback   = "after-format-rollback"
 )
 
-// Exercises the operator's format gate, an ordinary file write that raises one repo, and safe rollback and recovery.
-func TestE2eUserLife6HostedEvsFormatTransition(t *testing.T) {
-	runLife6EvsFormatTransition(t, nil)
-}
-
 func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification) {
 	t.Helper()
 	olderPath, newerPath := os.Getenv("UR_LIFE6_EVS_OLDER_BINARY"), os.Getenv("UR_LIFE6_EVS_NEWER_BINARY")
@@ -43,13 +37,11 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 	if olderPath == "" && newerPath == "" && olderDigest == "" && newerDigest == "" {
 		t.Skip("requires the two pinned stock EVS binaries and their SHA-256 digests")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the EVS format fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the EVS format fixture")
 	if olderDigest == newerDigest {
 		t.Fatal("the EVS format fixture needs two different binaries")
 	}
+	closing := newLife6EvsClose(t)
 	older := copyLife6EvsArtifact(t, olderPath, olderDigest, life6EvsOlderServer)
 	newer := copyLife6EvsArtifact(t, newerPath, newerDigest, life6EvsNewerServer)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -60,6 +52,7 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -242,6 +235,27 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 		verifyLife6FormatFile(ctx, t, targetReader, writer, activated, next.ack.result.Version)
 		verifyLife6FormatFile(ctx, t, targetReader, writer, next, next.ack.result.Version)
 		readLife6EvsAcks(ctx, t, controlReader, writer, []life6EvsAck{control.ack, controlNext.ack})
+		// The files of the target's named format-2 ref are verified above; the close reads the default refs.
+		once := func(repo *sidecar.EvsRepo, path string, bodies ...string) *caseRepoFile {
+			file := &caseRepoFile{repo: repo, path: path}
+			for index, body := range bodies {
+				file.versions = append(file.versions, &caseFileWrite{deviceName: "writer", byteCount: len(body)})
+				lifePlant(world, "reader", fmt.Sprintf("%s v%d", path, index+1), body)
+			}
+			return file
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: writerDevice.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{writer.SidecarId: "writer", reader.SidecarId: "reader"},
+			files: []*caseRepoFile{
+				once(targetWriter, legacy.ack.path, legacy.ack.content), once(controlWriter, control.ack.path, control.ack.content, controlNext.ack.content),
+			},
+			statements: []string{
+				"sidecar_admit by writer", "repo_create by writer", "repo_grant by writer", "repo_create by writer", "repo_grant by writer",
+			},
+			uncounted: life6EvsUncounted,
+		})
+		closing.finish(ctx, t)
 		if err := world.Stop(WorldBlockEvs); err != nil {
 			t.Fatalf("drain and reap the restored EVS: %v", err)
 		}

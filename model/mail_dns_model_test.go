@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -71,6 +72,63 @@ func TestMailDnsPersistence(t *testing.T) {
 	row.grace(settings, now, MailDnsObservation{ReplacedTtl: 365 * 24 * time.Hour})
 	if !row.graceUntil.Equal(now.Add(24 * time.Hour)) {
 		t.Fatal("grace cap")
+	}
+}
+
+// A stored row found changed inside its own window reads wrong and counts as no failure: the prompt's two failing checks
+// both come after the caches have had their time (D-MAILDNS-8).
+func TestMailDnsPersistenceCountsPastTheWindow(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	row := &mailDnsCheck{domain: "abc.zone.example", kind: "label"}
+	row.grace(settings, now, MailDnsObservation{ReplacedTtl: time.Hour})
+	drift := MailDnsObservation{State: "wrong", Reason: "hosted_drift"}
+	for _, check := range []struct {
+		after  time.Duration
+		count  int
+		prompt string
+	}{
+		{time.Minute, 0, "hidden"},
+		{time.Hour, 1, "hidden"},
+		{2*time.Hour - time.Minute, 2, "hidden"},
+		{2 * time.Hour, 3, "ours"},
+	} {
+		row.observe(settings, now.Add(check.after), drift)
+		if row.State != "wrong" || row.failCount != check.count || row.prompt(settings, true) != check.prompt {
+			t.Fatalf("%s after the change the row is %s with %d failures and prompts %s", check.after, row.State, row.failCount, row.prompt(settings, true))
+		}
+	}
+}
+
+// While a fix propagates, a person's shows as checking, and a device's where the fault it ended had lasted long enough
+// to prompt someone. A key put back sooner, and the server's own repair, prompt no one.
+func TestMailDnsFixPrompt(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	first := now.Add(-settings.FirstRetry)
+	for _, test := range []struct {
+		by        string
+		failCount int
+		prompt    string
+	}{
+		{by: "", failCount: 2, prompt: "hidden"},
+		{by: "server", failCount: 2, prompt: "hidden"},
+		{by: "device", failCount: 1, prompt: "hidden"},
+		{by: "device", failCount: 2, prompt: "checking"},
+		{by: "person", failCount: 0, prompt: "checking"},
+	} {
+		check := mailDnsCheck{
+			MailRecord: MailRecord{State: "propagating", Reason: "waiting_for_dns", FixedBy: test.by},
+			kind:       "label", lastCheck: now, failCount: test.failCount,
+		}
+		if test.failCount != 0 {
+			check.firstFail = &first
+		}
+		for _, admin := range []bool{true, false} {
+			if got := check.prompt(settings, admin); got != test.prompt {
+				t.Errorf("a fix by %q after %d failures prompts %s, admin %t", test.by, test.failCount, got, admin)
+			}
+		}
 	}
 }
 
@@ -158,8 +216,14 @@ func TestMailDnsSignedTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A host names the key's record by key and verifies the rest of the query as sent.
+	signed, suffix, found := strings.Cut(u.RawQuery, "&sig=")
+	if !found || query.Get("key") != "_dck1" || !strings.HasSuffix(suffix, "&key=_dck1") || strings.Contains(signed, "key=") {
+		t.Fatalf("signed query %q", u.RawQuery)
+	}
 	query.Del("sig")
-	hash := sha256.Sum256([]byte(query.Encode()))
+	query.Del("key")
+	hash := sha256.Sum256([]byte(signed))
 	if err = rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, hash[:], sig); err != nil || query.Get("net") != "label" || query.Get("domain") != "shop.example" ||
 		query.Get("acme") != "synthetic" || query.Get("tok") != "reports" || strings.Contains(strings.ToLower(apply), "spf=") {
 		t.Fatalf("signed template %v %v", query, err)
@@ -249,6 +313,38 @@ func TestMailDnsRepairWarnsOncePerNetwork(t *testing.T) {
 	first, other := server.NewId(), server.NewId()
 	if pass.failedRepair(first) || !pass.failedRepair(first) || pass.failedRepair(first) || pass.failedRepair(other) || !pass.failedRepair(other) {
 		t.Fatalf("repair warnings %+v", pass)
+	}
+}
+
+// A pass leaves a network that failed NetworkTries times in a row, carries its count in the job's args from one batch to
+// the next, and once the checks end counts only the networks it left without one.
+func TestMailDnsPassLeavesANetworkThatKeepsFailing(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	pass := &MailDnsPass{}
+	left, once, passed := server.NewId(), server.NewId(), server.NewId()
+	for try := range settings.NetworkTries {
+		if len(pass.left(settings)) != 0 {
+			t.Fatalf("left after %d tries: %+v", try, pass.Failures)
+		}
+		pass.failed(left)
+		data, err := json.Marshal(pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass = &MailDnsPass{}
+		if err := json.Unmarshal(data, pass); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass.failed(once)
+	pass.failed(passed)
+	pass.passed(passed)
+	if !slices.Equal(pass.left(settings), []server.Id{left}) || !pass.counts(left) || !pass.counts(once) || pass.counts(passed) {
+		t.Fatalf("the pass counts %+v and leaves %v", pass.Failures, pass.left(settings))
+	}
+	pass.endChecks(settings)
+	if !pass.counts(left) || pass.counts(once) {
+		t.Fatalf("after the checks the pass counts %+v", pass.Failures)
 	}
 }
 

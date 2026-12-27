@@ -453,7 +453,7 @@ func VerifyAppleTransactionClaims(
 	clientSession *session.ClientSession,
 ) (*VerifyStorePurchaseResult, error) {
 	if productId, _ := appleControllerStringClaim(transactionClaims, "productId"); sidecar.ComputeStoreProductFamilyOf(productId) {
-		return computeAppleStoreProcess().VerifyTransaction(clientSession.Ctx, transactionClaims, clientSession.ByJwt.NetworkId)
+		return computeAppleStoreProcess().VerifyReport(clientSession, transactionClaims)
 	}
 	// and a team.* product to the Team's (team_store.go)
 	if productId, _ := appleControllerStringClaim(transactionClaims, "productId"); sidecar.TeamStoreProductFamilyOf(productId) {

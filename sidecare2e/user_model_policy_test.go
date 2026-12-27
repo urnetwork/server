@@ -48,6 +48,8 @@ func TestE2eUserModel5(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newUserModelClose(t, "MODEL-5", "the case reads that no remote call was authorized, signed or sent (requireUserPolicyUnsent)",
+		"the case reads each saved rule and limit back on every device and terminal of the network (checkListed, assertUserModelSettings)")
 	executable := buildUserGatewayUr(t)
 	const localPrompt = "Check Cleo's local model while the remote catalog is restricted."
 	const localAnswer = "Cleo's local answer stayed on the device."
@@ -61,21 +63,32 @@ func TestE2eUserModel5(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		publishUserPolicyTeeListing(t, ctx, world)
-		team, ana, cleo := newUserModelPolicyTeam(t, ctx, world)
+		team, ana, cleo := newUserModelPolicyTeam(t, ctx, world, userPolicyCi)
+		installUserTeam4SocketKey(ctx, t, team, ana)
 		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
 		running := cleo.Sidecar()
 		device := installUserModelPolicyRouter(t, ctx, world, cleo, local)
+		installUserModelPolicyRouter(t, ctx, world, ana, local)
 		record, err := running.Record()
 		if err != nil {
 			t.Fatal(err)
 		}
-		cli := newUserModelPolicyCli(t, ctx, executable, running)
+		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		harness, agent := newUserDirectHarness(t, ctx, running, device.Router, record.Writer())
 		defer harness.Close()
-		userPolicyAvailable(t, ctx, cli, userPolicyLocal, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
+		surfaces := openUserPolicySurfaces(t, ctx, world, executable, team, ana, cleo, cli, device)
+		defer surfaces.close()
+		listed := userPolicyAvailable(t, ctx, cli, userPolicyLocal, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
+		surfaces.checkListed(t, ctx, listed)
+		surfaces.checkRunner(t, ctx, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
+		surfaces.checkReach(t, ctx, map[string]bool{"dial": false, "listen": false})
 
-		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelAp, "chutes")
-		listed := userPolicyAvailable(t, ctx, cli, userPolicyLocal, userPolicyTee)
+		// Ana raises the floor and narrows the providers from her own terminal.
+		surfaces.push(t, ctx, sidecar.ComputeLabelAp, []string{"chutes"}, "dial")
+		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal, userPolicyTee)
+		surfaces.checkListed(t, ctx, listed)
+		surfaces.checkRunner(t, ctx, userPolicyTee)
+		surfaces.checkAgentRefused(t, ctx, "Your team allows models in a TEE or on your device")
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyFloorText)
 		for _, name := range []struct {
 			name      string
@@ -86,11 +99,19 @@ func TestE2eUserModel5(t *testing.T) {
 			{name: userPolicyDirectAlias, reasoning: "off"},
 		} {
 			assertUserModelPolicyRefusal(t, ctx, cli, device.Router, name.name, name.reasoning, sidecar.ComputeModelRuleFloor, userPolicyFloorText)
+			if name.reasoning == "" {
+				surfaces.checkRefused(t, ctx, name.name, userPolicyFloorText)
+			}
 		}
+		surfaces.checkNetworkRefused(t, ctx, directFixtureModel, sidecar.ComputeModelRuleFloor)
 
 		// Cleo may narrow her own choices while Ana's floor remains above them.
 		allow := []string{"local-*", directFixtureModel}
-		cli.confirm(t, ctx, "set the models key?", "models", "set", "--tee-only=on", "--allow="+allow[0], "--allow="+allow[1])
+		// She turns TEE only on in the app and types the allow list in her terminal.
+		if err := surfaces.app.Models().SetSettings(`{"tee_only":true}`); err != nil {
+			t.Fatalf("Cleo's app did not save TEE only: %v", err)
+		}
+		cli.confirm(t, ctx, "set the models key?", "models", "set", "--allow="+allow[0], "--allow="+allow[1])
 		assertUserModelSettings(t, ctx, cli, true, allow)
 		if qualification.at(userModel5AfterPersonalLimits) {
 			qualification.checkRecovery(t, ctx, world, cleo, cli, true, allow)
@@ -98,10 +119,16 @@ func TestE2eUserModel5(t *testing.T) {
 		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal)
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyFloorText)
 		assertUserPolicyUnavailable(t, listed, userPolicyTee, userPolicyAllowText)
-		if output, err := cli.command(ctx, cli.executable, "models").CombinedOutput(); err != nil ||
-			!bytes.Contains(output, []byte("no remote model:")) || !bytes.Contains(output, []byte(userPolicyLocal)) {
+		surfaces.checkListed(t, ctx, listed)
+		surfaces.checkRefused(t, ctx, userPolicyTee, userPolicyAllowText)
+		surfaces.checkRunner(t, ctx, userPolicyTee)
+		output, err := cli.command(ctx, cli.executable, "models").CombinedOutput()
+		if err != nil || !bytes.Contains(output, []byte("no remote model:")) || !bytes.Contains(output, []byte(userPolicyLocal)) {
 			t.Fatalf("Cleo's terminal did not explain the empty remote list: %q, %v", output, err)
 		}
+		closing.ran("cleo's laptop", "models", output)
+		// Her limits are her own: Ana picks from what the network allows.
+		userPolicyAvailable(t, ctx, surfaces.anaCli, userPolicyLocal, userPolicyTee)
 		if err := agent.SetModel(directFixtureModel); !errors.Is(err, sidecar.ErrInferModelUnavailable) || !strings.Contains(err.Error(), userPolicyFloorText) {
 			t.Fatalf("Cleo's existing Harness model selection: %v", err)
 		}
@@ -113,13 +140,16 @@ func TestE2eUserModel5(t *testing.T) {
 			t.Fatalf("Cleo's ordinary child-agent launch: %v", err)
 		}
 		requireDirectInferError(t, refused.Err, sidecar.InferErrorModelRefused, string(sidecar.ComputeModelRuleFloor))
-		if output, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+userPolicyLocal, localPrompt)); err != nil ||
-			strings.TrimSpace(string(output)) != localAnswer || len(local.Calls()) != 1 {
+		output, err = runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+userPolicyLocal, localPrompt))
+		if err != nil || strings.TrimSpace(string(output)) != localAnswer || len(local.Calls()) != 1 {
 			t.Fatalf("the local model under both restrictions: %q, %v", output, err)
 		}
+		closing.ran("cleo's laptop", "infer --model="+userPolicyLocal+" "+localPrompt, output)
+		closing.plant(userModelAsked, localPrompt)
+		closing.plant(userModelTold, localAnswer)
 
 		// Lowering the floor alone keeps the provider restriction and Cleo's key.
-		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelNone, "chutes")
+		surfaces.push(t, ctx, sidecar.ComputeLabelNone, []string{"chutes"}, "dial")
 		assertUserModelSettings(t, ctx, cli, true, allow)
 		if qualification.at(userModel5AfterLowerFloor) {
 			qualification.checkRecovery(t, ctx, world, cleo, cli, true, allow)
@@ -127,10 +157,19 @@ func TestE2eUserModel5(t *testing.T) {
 		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal)
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyProviderText)
 		assertUserModelPolicyRefusal(t, ctx, cli, device.Router, directFixtureModel, "", sidecar.ComputeModelRuleProvider, userPolicyProviderText)
+		surfaces.checkListed(t, ctx, listed)
+		surfaces.checkRefused(t, ctx, directFixtureModel, userPolicyProviderText)
+		surfaces.checkRunner(t, ctx, userPolicyTee)
+		surfaces.checkNetworkRefused(t, ctx, directFixtureModel, sidecar.ComputeModelRuleProvider)
 
-		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelNone, "chutes", "engy")
+		surfaces.push(t, ctx, sidecar.ComputeLabelNone, []string{"chutes", "engy"}, "dial", "listen")
+		userPolicyAvailable(t, ctx, surfaces.anaCli, userPolicyLocal, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
 		assertUserModelSettings(t, ctx, cli, true, allow)
 		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal)
+		surfaces.checkListed(t, ctx, listed)
+		surfaces.checkRefused(t, ctx, directFixtureModel, userPolicyTeeOnlyText)
+		surfaces.checkRunner(t, ctx, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
+		surfaces.checkAgentRefused(t, ctx, "TEE only is on")
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyTeeOnlyText)
 		assertUserPolicyUnavailable(t, listed, userPolicyTee, userPolicyAllowText)
 		assertUserModelPolicyRefusal(t, ctx, cli, device.Router, directFixtureModel, "", sidecar.ComputeModelRuleTeeOnly, userPolicyTeeOnlyText)
@@ -138,16 +177,31 @@ func TestE2eUserModel5(t *testing.T) {
 		// Relaxing only TEE-only leaves the earlier allow list intact.
 		cli.confirm(t, ctx, "set the models key?", "models", "set", "--tee-only=off")
 		assertUserModelSettings(t, ctx, cli, false, allow)
+		surfaces.checkReach(t, ctx, map[string]bool{"dial": true, "listen": true})
 		if qualification.at(userModel5AfterRelaxTeeOnly) {
 			qualification.checkRecovery(t, ctx, world, cleo, cli, false, allow)
 		}
 		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal, directFixtureModel)
 		assertUserPolicyUnavailable(t, listed, userPolicyOtherDirect, userPolicyAllowText)
 		assertUserModelPolicyRefusal(t, ctx, cli, device.Router, userPolicyOtherDirect, "", sidecar.ComputeModelRuleAllow, userPolicyAllowText)
-		requireUserDirectCalls(t, world, 0)
+		surfaces.checkListed(t, ctx, listed)
+		surfaces.checkRefused(t, ctx, userPolicyOtherDirect, userPolicyAllowText)
+		if err := surfaces.appView.SetModel(surfaces.appAgent, directFixtureModel); err != nil {
+			t.Fatalf("Cleo's app could not pick the model both rules allow: %v", err)
+		}
+		requireUserPolicyUnsent(t, world, 0)
 		if qualification != nil {
 			qualification.completed = true
 		}
+		output, err = runUserCliWithoutTty(cli.command(ctx, cli.executable, "infer", "--model="+userPolicyOtherDirect, localPrompt))
+		if err == nil {
+			t.Fatalf("a model outside Cleo's own list answered: %q", output)
+		}
+		closing.ran("cleo's laptop", "infer --model="+userPolicyOtherDirect+" "+localPrompt, output)
+		requireUserPolicyUnsent(t, world, 0)
+		closing.Screens().Says("cleo's laptop", userModelTerminalView, "no remote model:", localAnswer)
+		closing.Screens().Says("cleo's laptop", userModelTerminalView, string(sidecar.InferErrorModelRefused), userPolicyAllowText)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -290,12 +344,12 @@ func (run *userModel5Qualification) report(t *testing.T) {
 
 // Creates distinct, enrolled people and promotes Ana through the team's
 // ordinary AdminSet before she writes the ACL document.
-func newUserModelPolicyTeam(t testing.TB, ctx context.Context, world *directComputeWorld) (*WorldTeam, *sidecart3.T3Device, *sidecart3.T3Device) {
+func newUserModelPolicyTeam(t testing.TB, ctx context.Context, world *directComputeWorld, tags ...string) (*WorldTeam, *sidecart3.T3Device, *sidecart3.T3Device) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "model-policy"
 	settings.OwnerDeviceCount = 1
-	settings.Tags = nil
+	settings.Tags = tags
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
@@ -389,16 +443,36 @@ func publishUserPolicyTeeListing(t testing.TB, ctx context.Context, world *direc
 	version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
 		Provider: "chutes", Model: "testmodel", ProviderModelId: provider.ProviderModelId("testmodel"),
 		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-		Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 8192, MaxOutput: 512, Modalities: []string{"text"},
+		ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp,
+		Efforts:               []string{"off"}, DefaultEffort: "off", ContextWindow: 8192, MaxOutput: 512, Modalities: []string{"text"},
 		InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000,
 	})
 	if err := store.Publish(ctx, version); err != nil {
 		t.Fatal(err)
 	}
+	// A broker answers a TEE row only by a policy it verified, and only while
+	// the row's provider passes its production gate.
+	verifier, err := world.fakePolicy.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verifier.Verify(world.policy.Document, world.policy.Signature, world.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.edits = append(world.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, _ *computeservice.ComputeEngineTestDeps) {
+		deps.Policy = func() *sidecar.ComputePolicy { return verified }
+	})
 	if err := world.Restart(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
 	world.awaitBroker(ctx)
+	world.engine.SetCatalogTeeEligibility(func(_ context.Context, policy *sidecar.ComputePolicy, pinned *sidecar.ComputePolicyProvider) time.Time {
+		if pinned.Id != provider.Id {
+			return time.Time{}
+		}
+		return policy.NotAfter()
+	})
 }
 
 func installUserModelPolicyRouter(t testing.TB, ctx context.Context, world *directComputeWorld, cleo *sidecart3.T3Device, local *computetest.ScriptedModel) *sidecar.EnrolledDirectInferTest {
@@ -432,6 +506,13 @@ func installUserModelPolicyRouter(t testing.TB, ctx context.Context, world *dire
 // Starts the regular model control methods on a private Unix socket, including
 // the signed labels and policy reasons from the enrolled device's catalog.
 func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, extra ...*sidecar.DaemonMethod) *userGatewayCli {
+	t.Helper()
+	cli, _ := newUserModelPolicyDaemon(t, ctx, executable, running, extra...)
+	return cli
+}
+
+// The terminal with the daemon it talks to, for a case that adds another of the person's networks.
+func newUserModelPolicyDaemon(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, extra ...*sidecar.DaemonMethod) (*userGatewayCli, *sidecar.Daemon) {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-model-policy-")
 	if err != nil {
@@ -469,10 +550,10 @@ func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string,
 			t.Fatal(err)
 		}
 	}
-	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+	return &userGatewayCli{daemon: daemon, executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
-	}}
+	}}, daemon
 }
 
 func saveUserModelPolicy(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, floor sidecar.ComputeLabel, providers ...string) {
@@ -492,7 +573,7 @@ func userPolicyAvailable(t testing.TB, ctx context.Context, cli *userGatewayCli,
 	output, err := cli.command(ctx, cli.executable, "models", "--json").CombinedOutput()
 	listing := &sidecar.InferModelsListing{}
 	if err != nil || json.Unmarshal(output, listing) != nil {
-		t.Fatalf("Cleo's model catalog: %q, %v", output, err)
+		t.Fatalf("the model catalog in a terminal: %q, %v", output, err)
 	}
 	available := []string{}
 	for _, model := range listing.Entries {
@@ -506,10 +587,10 @@ func userPolicyAvailable(t testing.TB, ctx context.Context, cli *userGatewayCli,
 	slices.Sort(available)
 	slices.Sort(want)
 	if !slices.Equal(available, want) {
-		t.Fatalf("available to Cleo: %v, want %v. Catalog: %s", available, want, output)
+		t.Fatalf("available in the terminal: %v, want %v. Catalog: %s", available, want, output)
 	}
 	if len(want) == 1 && listing.RemoteUnavailable == "" {
-		t.Fatalf("Cleo's catalog did not explain the empty remote list: %s", output)
+		t.Fatalf("the catalog did not explain the empty remote list: %s", output)
 	}
 	return listing
 }

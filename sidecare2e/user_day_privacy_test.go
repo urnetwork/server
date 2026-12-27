@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,26 +33,15 @@ import (
 
 // Sam's old phone reads the burner and the NAS file before losing its profile.
 // A fresh signed-in SDK phone recovers with the same words that open Sam's
-// encrypted export and verifies the old profile's signed retirement.
+// encrypted export and verifies the old profile's signed retirement. Sam's network is from before entry 23's move, so
+// the hosted store still holds what its free plan made there: TestE2eUserDay3 is the month of one made since, whose
+// store is Sam's own NAS. With chaos api refuses the entry that starts the recovery or the one that retires the old phone,
+// or its answer is lost.
 func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
-	runUserDay3Privacy(t, false)
-}
-
-// Runs the same private journey, with a month of locally reviewed mail.
-func TestE2eUserDay3(t *testing.T) {
-	runUserDay3Privacy(t, true)
-}
-
-func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
-	t.Helper()
+	run := newUserVariantRun(t, "DAY-3", "default")
 	requireUserSdkFixture(t)
-	var stock *userDay3StockQualification
-	if scheduledReviews {
-		stock = userDay3StockQualificationFor(t)
-	}
-	var verifiedExtraFaults int
+	closing := newCaseClose(t, "DAY-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		verifiedExtraFaults = 0
 		// The MX router uses wall time. The recovery clock below only moves
 		// the hosted config sequencer and the recovering device.
 		mxStartedAt := time.Now()
@@ -60,9 +50,9 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 			settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
-			if scheduledReviews {
-				settings.mailWakeDialReady = mxDialer
-			}
+			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+			settings.mailWakeDialReady = mxDialer
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -80,7 +70,7 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			capture.Forbid(name, []byte(value))
 			return value
 		}
-		network, err := world.AddNetwork(ctx, "sam-private-month", 3, nil)
+		network, err := world.AddNetworkBeforeMove(ctx, "sam-private-month", 3, nil)
 		if err != nil {
 			world.FailProgress(t, "enroll Sam's NAS and first phone", err, nil)
 		}
@@ -100,12 +90,8 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			smoke.Mail.AclGrants[0],
 			fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:smtp/25/mx","sock:%s"],"allow":["listen"]}`, nasId, userHomeStoreSocket),
 			fmt.Sprintf(`{"src":["sidecar:%s","sidecar:%s"],"dst":["sock:%s"],"allow":["dial"]}`, laptopId, lost.SidecarId, userHomeStoreSocket),
-		}
-		if scheduledReviews {
-			grants = append(grants,
-				fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["listen"]}`, lost.SidecarId),
-				fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["dial"]}`, laptopId),
-			)
+			fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["listen"]}`, lost.SidecarId),
+			fmt.Sprintf(`{"src":["sidecar:%s"],"dst":["sock:share/*"],"allow":["dial"]}`, laptopId),
 		}
 		if _, err := world.SaveAclPolicy(ctx, network, laptop, worldAclPolicy(grants...)); err != nil {
 			t.Fatal(err)
@@ -263,26 +249,23 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		}
 		spamRead := userDayPrivacyMailRead(t, spam)
 		t.Log("Sam's original phone verified a burner signup, kept a private reply and classified spam from the receiver's sealed evidence")
-		var schedule *userDay3MailSchedule
-		if scheduledReviews {
-			// The synthetic sender changes one exact line after signing this sample.
-			spamText := spamBody + "\n" + sender.settings.ChangedBodyLine
-			if spam.Read.RepoId != mailbox.MailboxId || spam.Read.Entry.GetAddress() != keeper.Address ||
-				spam.Read.Trust != sidecar.MailTrustUntrusted || strings.TrimSuffix(spam.Read.Text, "\n") != spamText {
-				t.Fatal("the original phone did not read the exact two-line spam sample at the live burner")
-			}
-			third, _ := burner("https://paper-shelf.example/" + private("third private signup name"))
-			requireUserDay3BurnerQuota(ctx, t, mailbox.Mail, retiring, keeper, third)
-			schedule = newUserDay3MailSchedule(ctx, t, world, network, mailbox.MailboxId, laptop, oldPhone, []*userDay3Review{
-				{day: 1, message: spamRead, body: spamText, spam: true,
-					decision: "The solicitation stays in Spam.", canary: private("first local review"), query: private("first review query")},
-				{day: 8, body: "The seed shelf will send the next mailing soon. " + private("resumed burner message"),
-					decision: "Flag the mailing update for follow-up.", canary: private("resumed local review"), query: private("resumed review query")},
-				{day: 30, message: userDayPrivacyMailRead(t, oldReceipt), body: oldReceiptBody,
-					decision: "Keep the receipt from the retired burner.", canary: private("last local review"), query: private("last review query")},
-			})
-			schedule.start(ctx, t)
+		// The synthetic sender changes one exact line after signing this sample.
+		spamText := spamBody + "\n" + sender.settings.ChangedBodyLine
+		if spam.Read.RepoId != mailbox.MailboxId || spam.Read.Entry.GetAddress() != keeper.Address ||
+			spam.Read.Trust != sidecar.MailTrustUntrusted || strings.TrimSuffix(spam.Read.Text, "\n") != spamText {
+			t.Fatal("the original phone did not read the exact two-line spam sample at the live burner")
 		}
+		third, _ := burner("https://paper-shelf.example/" + private("third private signup name"))
+		requireUserDay3BurnerQuota(ctx, t, mailbox.Mail, retiring, keeper, third)
+		schedule := newUserDay3MailSchedule(ctx, t, world, network, mailbox.MailboxId, laptop, oldPhone, []*userDay3Review{
+			{day: 1, message: spamRead, body: spamText, spam: true,
+				decision: "The solicitation stays in Spam.", canary: private("first local review"), query: private("first review query")},
+			{day: 8, body: "The seed shelf will send the next mailing soon. " + private("resumed burner message"),
+				decision: "Flag the mailing update for follow-up.", canary: private("resumed local review"), query: private("resumed review query")},
+			{day: 30, message: userDayPrivacyMailRead(t, oldReceipt), body: oldReceiptBody,
+				decision: "Keep the receipt from the retired burner.", canary: private("last local review"), query: private("last review query")},
+		})
+		schedule.start(ctx, t)
 
 		fileText := strings.Repeat("Sam's shared notebook "+private("file body")+"\n", 1400)
 		lateText := strings.Repeat("Sam's saved follow-up "+private("second file body")+"\n", 1400)
@@ -314,66 +297,40 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		capped.close(t)
 		requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
 		requireUserHomeStoreContent(t, data.phoneKey, first, cached, fileText)
-		var mailRetry *userDay3MailRetry
-		if schedule != nil {
-			subject := "The seed shelf's next mailing " + private("resumed burner subject")
-			mailRetry = deferUserDay3Mail(ctx, t, world, mailbox, nas, oldMail, nasMail, keeperRoute, mxDialer,
-				keeper.Address, subject, schedule.reviews[1].body, mailSettings)
-			schedule.away(ctx, t)
-			requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
-			mailRetry.restartReceiver(ctx, t, world, mailbox, nas, keeper.Info)
-			laptopSocket.CloseIdleConnections()
-			phoneSocket.CloseIdleConnections()
-		}
+		mailingSubject := "The seed shelf's next mailing " + private("resumed burner subject")
+		mailRetry := deferUserDay3Mail(ctx, t, world, mailbox, nas, oldMail, nasMail, keeperRoute, mxDialer,
+			keeper.Address, mailingSubject, schedule.reviews[1].body, mailSettings)
+		schedule.away(ctx, t, false)
+		requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
+		mailRetry.restartReceiver(ctx, t, world, mailbox, nas, keeper.Info)
+		laptopSocket.CloseIdleConnections()
+		phoneSocket.CloseIdleConnections()
 		reopened := startUserHomeStoreHolder(ctx, t, world, nas, laptop, oldPhone, tickets, data.repoId, nasRoot)
 		defer reopened.close(t)
 		requireUserHomeStorePut(ctx, t, laptopSocket, second, http.StatusCreated)
 		returned := requireUserHomeStoreGet(ctx, t, phoneSocket, second)
 		requireUserHomeStoreContent(t, data.phoneKey, second, returned, lateText)
 		requireUserHomeStoreDisk(ctx, t, reopened.store, first, second)
-		if schedule != nil {
-			schedule.reviews[1].message = mailRetry.deliver(ctx, t, world, oldPhone, oldMail)
-			schedule.resume(ctx, t, oldMail, mailbox.Mail)
-			selected, err := openUserHomeUpgradePayload(data.phoneKey, second, returned)
-			if err != nil {
-				t.Fatalf("materialize the notebook Sam selected from the NAS: %v", err)
-			}
-			defer clear(selected)
-			shareUserDay3File(ctx, t, world, oldPhone, laptop, private("shared notebook name")+".txt", selected)
-			schedule.finish(ctx, t)
+		schedule.reviews[1].message = mailRetry.deliver(ctx, t, world, oldPhone, oldMail)
+		schedule.resume(ctx, t, oldMail, mailbox.Mail)
+		selected, err := openUserHomeUpgradePayload(data.phoneKey, second, returned)
+		if err != nil {
+			t.Fatalf("materialize the notebook Sam selected from the NAS: %v", err)
 		}
-		var stockHolder *userHomeStoreHolder
-		defer func() {
-			if stockHolder != nil {
-				stockHolder.close(t)
-			}
-		}()
-		checkStockCut := func(afterExport bool) {
-			if stock == nil || !stock.Chaos || stock.afterExport != afterExport {
-				return
-			}
-			readers := [2]*sidecart3.T3Device{oldPhone, laptop}
-			keys := [2]*sidecar.EvsRepoKey{data.phoneKey, data.laptopKey}
-			objects := [2]*userHomeStoreObject{first, second}
-			contents := [2]string{fileText, lateText}
-			probe := userDay3StockFile{reader: readers[stock.reader].Sidecar(), key: keys[stock.reader],
-				object: objects[stock.object], content: contents[stock.object]}
-			stockHolder = checkUserDay3StockFileCut(ctx, t, nas, oldPhone, oldMail, mailRetry, reopened, func() *userHomeStoreHolder {
-				return startUserHomeStoreHolder(ctx, t, world, nas, laptop, oldPhone, tickets, data.repoId, nasRoot)
-			}, probe)
-			reopened = stockHolder
-			requireUserHomeStoreDisk(ctx, t, stockHolder.store, first, second)
-			verifiedExtraFaults++
-			t.Logf("DAY-3 extra file listener cut recovered seed %s, after export %t, reader %d, file %d. The same MX listener and signed mailbox file stayed readable.",
-				stock.Seed, afterExport, stock.reader, stock.object)
-		}
-		checkStockCut(false)
+		defer clear(selected)
+		shareUserDay3File(ctx, t, world, oldPhone, laptop, private("shared notebook name")+".txt", selected)
+		schedule.finish(ctx, t)
 		media := t.TempDir()
 		words := exportUserDayPrivacyMedia(ctx, t, network, laptop, phoneSocket, media, data.laptopKey, first, second)
 		defer clear(words)
 		capture.Forbid("recovery words", []byte(strings.Join(words, " ")))
-		checkStockCut(true)
-		reopened.close(t)
+		// the file listener alone goes away once more, and comes back with the same files beside the mail it never cut
+		restored := checkUserDay3FileCut(ctx, t, nas, oldPhone, oldMail, mailRetry, reopened, func() *userHomeStoreHolder {
+			return startUserHomeStoreHolder(ctx, t, world, nas, laptop, oldPhone, tickets, data.repoId, nasRoot)
+		}, userDay3CutFile{reader: laptop.Sidecar(), key: data.laptopKey, object: second, content: lateText})
+		defer restored.close(t)
+		requireUserHomeStoreDisk(ctx, t, restored.store, first, second)
+		restored.close(t)
 		t.Log("the same phone kept its cached file through the NAS socket outage and saved both sealed objects after the disk cap was lifted")
 
 		// The lost test profile remains separate until it demonstrates the
@@ -384,6 +341,11 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		claims, err := session.ParseByJwt(ctx, oldCredential)
 		if err != nil || claims.ClientId == nil || *claims.ClientId != server.Id(lost.ClientId) || claims.IssuedAt == nil {
 			t.Fatalf("the old profile lacks its own client credential: %v", err)
+		}
+		// a device enrolled after the move founds an island of its own, whose words are TestE2eUserDay3's: this one signs
+		// in as the network's others did, and api names it the store for as long as its app runs, which asks again
+		if err := worldNameHostedStore(ctx, network.NetworkId, true); err != nil {
+			t.Fatal(err)
 		}
 		replacement := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer replacement.close(t)
@@ -401,11 +363,22 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 			defer code.Erase()
 			return fresh.RecoverWithCode(ctx, code, sidecar.SidecarActConfirmed)
 		}
+		signs := sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(2), Count: 1,
+			Match: userAskedBy(fresh.Identity().ClientId)}
+		over := run.Disturb(t, world, 0, 2, signs)
 		pending, err := recoverWords()
+		if run.Picks(0, 2) && (err != nil || pending.ActivatesAfter.IsZero()) {
+			// the phone says that his admission is filed and not yet landed, so Sam gives his words again
+			userRecoveryWait(ctx, t, "Sam's entry in api's log", func() (bool, error) {
+				pending, err = recoverWords()
+				return err == nil && !pending.ActivatesAfter.IsZero(), err
+			})
+		}
 		if err != nil || pending == nil || pending.Phase != sidecar.SidecarRecoveryPending || pending.MemberId != network.MemberId() ||
 			!pending.Proposal || len(pending.StatementId) != sha256.Size || pending.ActivatesAfter.Before(clock.Now().Add(72*time.Hour-time.Minute)) {
 			t.Fatalf("the real recovery entry did not start Sam's signed consent window: %v", err)
 		}
+		over()
 		assertUserRecoveryHeld(t, fresh)
 		clock.advanceTo(pending.ActivatesAfter)
 		if activation := activateUserRecovery(ctx, t, network.NetworkId, pending.StatementId); activation.N == nil {
@@ -472,20 +445,29 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 				entry.GetPassword() == password && entry.GetTitle() == label &&
 				burned.GetState() == protocol.VaultEntryState_VAULT_ENTRY_BURNED, nil
 		})
-		if schedule != nil {
-			schedule.verifyRecovered(ctx, t, fresh, freshMail)
-			mailRetry.verifyRecovered(ctx, t, fresh, freshMail)
-		}
+		schedule.verifyRecovered(ctx, t, fresh, freshMail)
+		mailRetry.verifyRecovered(ctx, t, fresh, freshMail)
 
 		plan, err := fresh.PreviewDeviceRevoke(ctx, lost.SidecarId, "lost", time.Time{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
+		over = run.Disturb(t, world, 1, 2, signs)
 		revoked, err := fresh.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
-		if err != nil || revoked == nil || revoked.Entry == nil {
+		client, version := fresh.ConfigFollower().Client(), uint64(0)
+		if run.Picks(1, 2) && errors.Is(err, sidecar.ErrSidecarActPending) {
+			// the phone keeps what Sam signed, and sends the same statement again by itself
+			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the lost phone's kept revocation", func(ctx context.Context) (bool, error) {
+				return client.State().SidecarRow(lost.SidecarId).GetRevokedAt() != 0, client.CatchUp(ctx)
+			})
+			version = client.Pin().GetVersion()
+		} else if err != nil || revoked == nil || revoked.Entry == nil {
 			t.Fatalf("the replacement could not file the lost phone's signed revocation: %v", err)
+		} else {
+			version = revoked.Entry.GetVersion()
 		}
-		verified, err := fresh.ConfigFollower().Client().WaitFor(ctx, revoked.Entry.GetVersion())
+		over()
+		verified, err := client.WaitFor(ctx, version)
 		if err != nil || verified.Sidecar(lost.SidecarId) == nil || verified.Sidecar(lost.SidecarId).Row.GetRevokedAt() == 0 {
 			t.Fatalf("the new phone did not verify the signed revocation: %v", err)
 		}
@@ -515,27 +497,40 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 		oldPhone.Close()
 
 		fleetKeyNames := map[string]struct{}{}
-		fleetKeyMatches := 0
+		// the sockets service keeps the NAS listener's lease key in its lease, and nowhere else (D-SOCK-23)
+		if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+			t.Fatal(err)
+		}
 		findings := capture.Scan()
 		mxScannedAt := time.Now()
 		for _, finding := range findings {
 			if key := userDayPrivacyMxFleetKey(finding, mxStartedAt, mxScannedAt); key != "" {
 				fleetKeyNames[key] = struct{}{}
-				fleetKeyMatches++
 				continue
 			}
-			t.Error(userDayPrivacyFindingText(finding))
+			t.Error(life2PrivacyFindingText(finding))
 		}
 		objects, keys, rows := stores.Counts()
 		readErrors := len(stores.Errors())
 		if objects == 0 || keys == 0 || rows == 0 || readErrors != 0 {
 			t.Fatalf("the privacy check read %d objects, %d Redis keys and %d PostgreSQL rows with %d store errors", objects, keys, rows, readErrors)
 		}
-		if len(fleetKeyNames) == 0 {
-			t.Fatal("the privacy scan did not inspect the MX fleet's daily Redis key")
+		// the shared close lets the scan pass the fleet's key in its daily rows (expectCaseServiceKeys), so they are read by name
+		names, err := sidecart3.RedisKeyNames(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		// Inspect only expiry on the private Redis rows the scanner already
-		// identified. Do not fetch or report the key material here.
+		for _, name := range names {
+			if userDayPrivacyMxDay(name, mxStartedAt, mxScannedAt) {
+				fleetKeyNames[name] = struct{}{}
+			} else if strings.HasPrefix(name, userDayPrivacyMxDayPrefix) {
+				t.Errorf("the MX fleet keeps a key of another day than the case's: %s", name)
+			}
+		}
+		if len(fleetKeyNames) == 0 {
+			t.Fatal("the MX fleet kept no daily Redis key")
+		}
+		// Inspect only expiry on these private Redis rows. Do not fetch or report the key material here.
 		server.Redis(ctx, func(redis server.RedisClient) {
 			for key := range fleetKeyNames {
 				ttl, err := redis.PTTL(ctx, key).Result()
@@ -547,13 +542,74 @@ func runUserDay3Privacy(t *testing.T, scheduledReviews bool) {
 				}
 			}
 		})
-		t.Logf("the privacy scan found %d raw MX fleet-key matches in %d documented daily Redis rows with bounded expiry", fleetKeyMatches, len(fleetKeyNames))
+		t.Logf("the MX fleet keeps its key in %d documented daily Redis rows with bounded expiry", len(fleetKeyNames))
+		// the plan paid for what the phone's app received, and a balance with pending debits is kept for them
+		if err := worldFlushServiceDebits(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := worldNameHostedStore(ctx, network.NetworkId, false); err != nil {
+			t.Fatal(err)
+		}
 		if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
 			t.Fatalf("the completed journey used a paid tier: %s", tier)
 		}
 		t.Log("one free account recovered its original mailbox and private export, and its revoked phone could not read newly delivered mail")
+
+		// Sam's three devices, the lost phone among them, each warn of the phone that came in by his words
+		for kind, reason := range map[sidecar.SidecarEventKind]string{
+			sidecar.SidecarEventAdmissionAlarm: "each of Sam's devices warns of a device under his name that none of them signed (DESIGN.md 5.6)",
+			sidecar.SidecarEventRecoveryUnseen: "the 72 h window passes on api's log clock alone, so by its own clock each device sees it activate too soon (DESIGN.md 7.9)",
+		} {
+			if err := closing.Surprises().Expect(reason, sidecartest.CaseSurpriseAlarm, "^"+string(kind)+`\b`, 3, 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+		closing.Plant(capture, "signup mail", verificationBody)
+		closing.Plant(capture, "reply", replyText)
+		closing.Plant(capture, "mail after the old phone", lateBody)
+		closing.Plant(capture, "notebook", strings.TrimSpace(strings.SplitN(fileText, "\n", 2)[0]))
+		closing.Screens().Showed("old phone", "notebook", fileText)
+		closing.Screens().Says("old phone", "notebook", strings.TrimSpace(strings.SplitN(fileText, "\n", 2)[0]))
+		messages := map[string]string{verificationSubject: verificationBody, replySubject: replyText, lateSubject: lateBody}
+		for subject, read := range map[string]*sidecar.MailReadArgs{verificationSubject: originalRead, replySubject: replyRead, lateSubject: newRead} {
+			closing.Screens().Reads("new phone", subject, func(ctx context.Context) (string, error) {
+				message, err := freshMail.Read(ctx, read)
+				if err != nil {
+					return "", err
+				}
+				return message.Text, nil
+			})
+			closing.Screens().Says("new phone", subject, messages[subject])
+		}
+		for _, made := range []*sidecar.MailBurnerCreated{retiring, keeper, third} {
+			closing.Effects().Did("burner", made.Label)
+		}
+		closing.Effects().Read("burner", func(ctx context.Context) ([]string, error) {
+			burners, err := mailbox.Mail.Burners(ctx)
+			if err != nil {
+				return nil, err
+			}
+			labels := []string{}
+			for _, held := range burners {
+				labels = append(labels, held.Label)
+			}
+			return labels, nil
+		})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{laptopId: "laptop", lost.SidecarId: "old phone", nasId: "nas", fresh.Identity().SidecarId: "new phone"},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterMx: 1},
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop",
+				"repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				// the NAS's model, registered as an agent for the reviews
+				"repo_create(agents) by laptop", "repo_create(agent) by laptop",
+				"recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner, "sidecar_revoke by new phone",
+			},
+		})
+		closing.finish(ctx, t)
+		run.Complete()
 	})
-	stock.report(t, verifiedExtraFaults)
 }
 
 // DESIGN §2.8 mx-1 keeps the raw fleet HMAC key in a daily Redis row.
@@ -563,16 +619,25 @@ func userDayPrivacyMxFleetKey(finding *sidecartest.PrivacyFinding, startedAt, sc
 		finding.Form != "raw" || finding.View != "" {
 		return ""
 	}
-	dayText, ok := strings.CutPrefix(finding.Source, "redis {vhk}mx:")
-	if !ok {
+	name, ok := strings.CutPrefix(finding.Source, "redis ")
+	if !ok || !userDayPrivacyMxDay(name, startedAt, scannedAt) {
 		return ""
+	}
+	return name
+}
+
+// The Redis rows the MX fleet keeps its key in, each named by its UTC day.
+const userDayPrivacyMxDayPrefix = "{vhk}mx:"
+
+// Whether name is the fleet's row of a UTC day between the two times.
+func userDayPrivacyMxDay(name string, startedAt, scannedAt time.Time) bool {
+	dayText, ok := strings.CutPrefix(name, userDayPrivacyMxDayPrefix)
+	if !ok {
+		return false
 	}
 	day, err := time.Parse("20060102", dayText)
 	const utcDay = 24 * time.Hour
-	if err != nil || day.Before(startedAt.UTC().Truncate(utcDay)) || day.After(scannedAt.UTC().Truncate(utcDay)) {
-		return ""
-	}
-	return strings.TrimPrefix(finding.Source, "redis ")
+	return err == nil && !day.Before(startedAt.UTC().Truncate(utcDay)) && !day.After(scannedAt.UTC().Truncate(utcDay))
 }
 
 // A refused finding may include the storage name and arbitrary error text.

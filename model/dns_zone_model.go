@@ -24,12 +24,13 @@ package model
 // (dns_edge_grants_model.go). A network is Community here while it has no
 // network_acl_head row and it keeps its own storage, read at the source of
 // truth, as Community does and Pro without a compute plan
-// (dnsZoneVerificationWithQuery; networkKeepsOwnStorageOf). A downgrade's
-// grace, whose head row stands, stays grant-driven from the frozen projection,
-// and a hosted network whose log stays local until its upgrade's adoption
-// keeps a compute plan's and Team's reading, as the gates do (sidecar's
-// AclGateLocalStore takes the same fact too): its flags stand as they are
-// until the adoption's grants move them.
+// (dnsZoneVerificationWithQuery; networkKeepsOwnStorageOf). It is so beside a
+// head row too, once the network's own store took over the log api holds. A log
+// nobody moved, its head row standing, stays grant-driven from the projection,
+// in a downgrade's grace too, and a hosted network whose log stays local until
+// its upgrade's adoption keeps a compute plan's and Team's reading, as the
+// gates do (sidecar's AclGateLocalStore takes the same fact too): its flags
+// stand as they are until the adoption's grants move them.
 
 import (
 	"context"
@@ -41,6 +42,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -58,7 +60,7 @@ const dnsSettingsResourceName = "dns.yml"
 // dns.yml as this process reads it, for what the model writes and judges by: the
 // file's when the process has it and it loads, else DefaultDnsSettings, whose
 // TTLs, caps and windows are the values dns.yml is held to. Read once a process.
-var dnsZoneSettings = sync.OnceValue(func() *dnsservice.DnsSettings {
+var dnsZoneSettingsOnce = sync.OnceValue(func() *dnsservice.DnsSettings {
 	resource, err := server.Config.SimpleResource(dnsSettingsResourceName)
 	if err != nil {
 		return dnsservice.DefaultDnsSettings()
@@ -75,6 +77,26 @@ var dnsZoneSettings = sync.OnceValue(func() *dnsservice.DnsSettings {
 	}
 	return settings
 })
+
+// The settings a test serves in place of dns.yml's.
+var dnsZoneSettingsOverride atomic.Pointer[dnsservice.DnsSettings]
+
+// See dnsZoneSettingsOnce.
+var dnsZoneSettings = func() *dnsservice.DnsSettings {
+	if settings := dnsZoneSettingsOverride.Load(); settings != nil {
+		return settings
+	}
+	return dnsZoneSettingsOnce()
+}
+
+// Reads settings in place of dns.yml's, which a process reads once. Answers what
+// puts the previous ones back.
+func Testing_SetDnsZoneSettings(settings *dnsservice.DnsSettings) (restore func()) {
+	previous := dnsZoneSettingsOverride.Swap(settings)
+	return func() {
+		dnsZoneSettingsOverride.Store(previous)
+	}
+}
 
 // The TTLs a zone's system set is written with: dnsZoneSettings'.
 func dnsZoneTtl() *dnsservice.DnsTtlSettings {
@@ -657,10 +679,12 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 }
 
 // Reads network_verified and whether it controls the zone's edge addresses.
-// Community eligibility requires both no hosted head and that the network
-// keeps its own storage (networkKeepsOwnStorageOf). One statement and
-// timestamp keep the decision on a single snapshot when adoption, payment and
-// a change of plan happen concurrently.
+// Community eligibility requires that the network keeps its own storage
+// (networkKeepsOwnStorageOf) and that api holds no head of it, or one of a log
+// its own store took over (networkLogMovedSql): that head's projection is where
+// the log was when it left, and no grant moves it. One statement and timestamp
+// keep the decision on a single snapshot when adoption, payment, a move and a
+// change of plan happen concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
 	if !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
@@ -673,14 +697,15 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 				WHERE network.network_id = $1
 			), false),
 			EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1),
+			`+networkLogMovedSql(`$1`)+`,
 			`+networkOwnStorageFactsSql()+`
 	`, networkId, now.UTC())
-	var head bool
+	var head, moved bool
 	facts := &networkOwnStorageFacts{}
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(append([]any{&verified, &head}, facts.scanArgs()...)...))
-			community = !head && facts.keepsOwnStorage()
+			server.Raise(result.Scan(append([]any{&verified, &head, &moved}, facts.scanArgs()...)...))
+			community = (!head || moved) && facts.keepsOwnStorage()
 		}
 	})
 	return

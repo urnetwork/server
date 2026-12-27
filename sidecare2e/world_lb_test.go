@@ -2,14 +2,14 @@
 
 // The world's lb interfaces (world_test.go), as warp's lb hands a connection to a block's stream port: the router
 // interface, WorldSettings.LbAddress, whose tlsedge ports reach tlsedge's direct listeners and whose TCP 25 reaches
-// mxedge's router, and a second interface of IPv6 alone, WorldSettings.LbIpv6Address, off §19.5's router list, whose
-// tlsedge ports reach tlsedge too; each connection opens with the PROXY v1 header the lb writes, naming its source.
-// The dns API lists both as its lb inventory, so the dns edge's probes (§12.6, §13.4) reach the world's own tlsedge
-// through each family and mxedge through the router, the edge answers a published name's A and AAAA (§12.7's * edge
-// records) from the interfaces whose probes pass, and a visitor to a published name reaches tlsedge the same way
-// (world_sockets_test.go). mxedge-platform's own interface, WorldSettings.PlatformLbAddress, carries its TCP 25 alone
-// (W4), which reaches the platform listener's direct listener, and is in no inventory, as the report host's address is
-// dns.yml's.
+// mxedge's router, and a second interface of IPv6 alone, WorldSettings.LbIpv6Address, off §19.5's router list unless
+// WorldSettings.LbIpv6Router puts it there, whose tlsedge ports reach tlsedge too; each connection opens with the
+// PROXY v1 header the lb writes, naming its source. The dns API lists both as its lb inventory, so the dns edge's
+// probes (§12.6, §13.4) reach the world's own tlsedge through each family and mxedge through the router, the edge
+// answers a published name's A and AAAA (§12.7's * edge records) from the interfaces whose probes pass, and a visitor
+// to a published name reaches tlsedge the same way (world_sockets_test.go). mxedge-platform's own interface,
+// WorldSettings.PlatformLbAddress, carries its TCP 25 alone (W4), which reaches the platform listener's direct
+// listener, and is in no inventory, as the report host's address is dns.yml's.
 
 package sidecare2e
 
@@ -26,8 +26,8 @@ import (
 )
 
 // The block and port destination's connection reaches behind the lb: tlsedge's direct listener for one of its service
-// ports at either interface, mxedge's router's for 25 at the router interface alone, or the platform listener's for 25
-// at the platform's interface, which forwards nothing else.
+// ports at either interface, mxedge's router's for 25 at an interface on the router list alone, or the platform
+// listener's for 25 at the platform's interface, which forwards nothing else.
 func (self *World) lbTarget(destination netip.AddrPort) (string, error) {
 	router := destination.Addr() == self.settings.LbAddress
 	ipv6 := self.settings.LbIpv6Address.IsValid() && destination.Addr() == self.settings.LbIpv6Address
@@ -41,7 +41,7 @@ func (self *World) lbTarget(destination netip.AddrPort) (string, error) {
 		block = WorldBlockMxedgePlatform
 	case platform:
 		return "", fmt.Errorf("the lb forwards no port %d at %s", port, destination.Addr())
-	case port == worldSmtpPort && router:
+	case port == worldSmtpPort && (router || self.settings.LbIpv6Router):
 		block = WorldBlockMxedge
 	case slices.Contains(tlsedgehost.HostServicePorts, port):
 		block = WorldBlockTlsedge
@@ -91,11 +91,12 @@ func dialWorldLbTarget(ctx context.Context, source netip.AddrPort, destination n
 }
 
 // The dns API's lb inventory: the router interface, on §19.5's router list, so its tlsedge ports take the user names'
-// probes and its 25 the mx hosts' banner probe, and the IPv6 interface, whose tlsedge ports take the user names'.
+// probes and its 25 the mx hosts' banner probe, and the IPv6 interface, whose tlsedge ports take the user names' and,
+// where LbIpv6Router lists it, whose 25 the banner probe.
 func (self *World) lbInterfaces() []dnsservice.DnsLbInterface {
 	interfaces := []dnsservice.DnsLbInterface{{Name: self.settings.LbName, Ipv4: self.settings.LbAddress, Router: true}}
 	if self.settings.LbIpv6Address.IsValid() {
-		interfaces = append(interfaces, dnsservice.DnsLbInterface{Name: self.settings.LbIpv6Name, Ipv6: self.settings.LbIpv6Address})
+		interfaces = append(interfaces, dnsservice.DnsLbInterface{Name: self.settings.LbIpv6Name, Ipv6: self.settings.LbIpv6Address, Router: self.settings.LbIpv6Router})
 	}
 	return interfaces
 }

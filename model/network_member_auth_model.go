@@ -229,17 +229,29 @@ const teamSsoRequiredMessage = "This team signs in only through its IdP."
 // came through the network's own IdP (network_sso_controller.go); an
 // SSO-required team refuses every other with ErrNetworkSsoRequired (§7.6).
 func MintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.Id, kind string, viaIdp bool) (string, *NetworkSignIn, error) {
-	return mintNetworkSignIn(ctx, userId, networkId, kind, viaIdp, false)
+	return mintNetworkSignIn(ctx, userId, networkId, kind, viaIdp, false, nil)
 }
 
 // Mints a network credential for another network of the caller, in exchange for
 // the one it presents (POST /auth/network-switch): MintNetworkSignIn for the
-// caller's user, limited when the caller's sign-in is (session/limited_sign_in.go).
+// caller's user, limited when the caller's sign-in is (session/limited_sign_in.go), and ending when it does where it is a
+// terminal's (session/terminal_sign_in.go).
 func SwitchNetworkSignIn(clientSession *session.ClientSession, networkId server.Id, kind string) (string, *NetworkSignIn, error) {
-	return mintNetworkSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, networkId, kind, false, clientSession.LimitedSignIn())
+	var terminal *terminalSignInTimes
+	if end := clientSession.ByJwt.TerminalEnd(); end != nil {
+		terminal = &terminalSignInTimes{signIn: clientSession.ByJwt.CreateTime, end: *end}
+	}
+	return mintNetworkSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, networkId, kind, false, clientSession.LimitedSignIn(), terminal)
 }
 
-func mintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.Id, kind string, viaIdp bool, limited bool) (string, *NetworkSignIn, error) {
+// When the person signed in who allowed a terminal's sign-in, and when it ends.
+type terminalSignInTimes struct {
+	signIn time.Time
+	end    time.Time
+}
+
+// terminal makes it a terminal's sign-in, as old as the one that allowed it; nil is any other.
+func mintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.Id, kind string, viaIdp bool, limited bool, terminal *terminalSignInTimes) (string, *NetworkSignIn, error) {
 	signIn := ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
 	if signIn == nil {
 		return "", nil, nil
@@ -250,6 +262,16 @@ func mintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.I
 	credential := NewNetworkSignInByJwt(signIn, IsProFresh(ctx, &networkId))
 	credential.TeamSso = viaIdp && signIn.MemberId != nil
 	credential.Limited = limited
+	if terminal != nil {
+		// what changed the person's credentials since they signed in refuses it in the mint's own state check
+		if credential.CreateTime.Before(terminal.signIn) {
+			return "", nil, errors.New("a sign-in that is allowed before it was made")
+		}
+		credential.CreateTime = server.CodecTime(terminal.signIn)
+		if err := credential.EndTerminalSignIn(terminal.end); err != nil {
+			return "", nil, err
+		}
+	}
 	signed, err := session.MintNetworkSession(ctx, credential, kind)
 	if err != nil {
 		return "", nil, err

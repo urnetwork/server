@@ -235,7 +235,9 @@ func (self *testGraceWorld) network(label string, endBefore time.Duration, state
 func (self *testGraceWorld) hosted(label string, states ...protocol.EvsRepoState) *testGraceNetwork {
 	self.t.Helper()
 	networkId, ownerId := server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(self.ctx, networkId, label+networkId.String()[:8], ownerId)
+	// the whole id: an id begins with its time, so the first digits of two networks made together are the same, and a
+	// network's name is its own
+	model.Testing_CreateNetwork(self.ctx, networkId, label+networkId.String(), ownerId)
 	now := server.NowUtc()
 	model.AddTransferBalance(self.ctx, &model.TransferBalance{
 		NetworkId:             networkId,

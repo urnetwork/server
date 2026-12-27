@@ -126,7 +126,7 @@ func TestEvaluatorCoverageProtectedPolicyRequiresEveryTrustedHelper(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"evaluator-work-coverage.sh", "evaluator-subevaluation.sh"} {
+	for _, name := range []string{"evaluator-work-coverage.sh", "evaluator-work-coverage-sidecar.sh", "evaluator-subevaluation.sh"} {
 		function := g2ScriptFunction(t, filepath.Join("evaluator", "container", name), "authenticate_work_coverage_patch_policy")
 		for missing := -1; missing < len(paths); missing++ {
 			root := t.TempDir()
@@ -164,7 +164,7 @@ func TestEvaluatorCoverageProtectedPolicyRequiresEveryTrustedHelper(t *testing.T
 // Nil legacy requests never invoke the new validator command or synthesize
 // its arguments. No external identity helper is needed for that old path.
 func TestEvaluatorCoverageProtectedPolicyPreservesLegacyArguments(t *testing.T) {
-	for _, name := range []string{"evaluator-work-coverage.sh", "evaluator-subevaluation.sh"} {
+	for _, name := range []string{"evaluator-work-coverage.sh", "evaluator-work-coverage-sidecar.sh", "evaluator-subevaluation.sh"} {
 		function := g2ScriptFunction(t, filepath.Join("evaluator", "container", name), "authenticate_work_coverage_patch_policy")
 		requestPath := filepath.Join(t.TempDir(), "request.json")
 		if err := os.WriteFile(requestPath, []byte(`{"evaluation_policy":{}}`), 0600); err != nil {

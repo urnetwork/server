@@ -90,6 +90,9 @@ const (
 	// any hour, so no edge block's bearer can page the rota, and the route that answers the public mail key its report
 	// intake seals a network's reports to (smtpedgeservice.SmtpReportKeyGatePath; plan-SMTP-report-seal-key)
 	InternalGateCallerMxedgePlatform InternalGateCaller = "mxedge-platform"
+	// taskworker, whose compute_direct_settle has a usage lookup signed on the compute hosts (DESIGN-COMPUTE §10.5): it
+	// reaches only the compute block's own signing route (computesign.Path), whose verify file is the block's own
+	InternalGateCallerTaskworker InternalGateCaller = "taskworker"
 )
 
 // Every class this release knows, in the order declared: the one list a class joins, which known reads and
@@ -106,6 +109,7 @@ func InternalGateCallers() []InternalGateCaller {
 		InternalGateCallerConnect,
 		InternalGateCallerEdge,
 		InternalGateCallerMxedgePlatform,
+		InternalGateCallerTaskworker,
 	}
 }
 

@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "support": false,
+  "engines": [
+    {
+      "platform": "darwin/arm64",
+      "version": "v0.0.1",
+      "libraries": [
+        {
+          "name": "libengine-computetest-darwin-arm64.bin",
+          "url": "https://models.example/computetest/libengine-computetest-darwin-arm64.bin",
+          "sha256": "aeb928b63e0c88de8f43ca7678d3edf37698850f315bcb86142a06db37a1180a",
+          "byte_count": 1048576
+        }
+      ]
+    },
+    {
+      "platform": "linux/amd64",
+      "version": "v0.0.1",
+      "libraries": [
+        {
+          "name": "libengine-computetest-linux-amd64.bin",
+          "url": "https://models.example/computetest/libengine-computetest-linux-amd64.bin",
+          "sha256": "e987c862f4f95572b1fa4167e44280472c61007acf655bebc1b6461f33eb8a20",
+          "byte_count": 1048576
+        }
+      ]
+    },
+    {
+      "platform": "linux/arm64",
+      "version": "v0.0.1",
+      "libraries": [
+        {
+          "name": "libengine-computetest-linux-arm64.bin",
+          "url": "https://models.example/computetest/libengine-computetest-linux-arm64.bin",
+          "sha256": "6ad264bd3b38f3dfee17165ca617751b7df4c0eedb54191a79c1607745c9786b",
+          "byte_count": 1048576
+        }
+      ]
+    },
+    {
+      "platform": "windows/amd64",
+      "version": "v0.0.1",
+      "libraries": [
+        {
+          "name": "libengine-computetest-windows-amd64.bin",
+          "url": "https://models.example/computetest/libengine-computetest-windows-amd64.bin",
+          "sha256": "4e5a16316e3d175bc374210a3914016bf8a4ff1b19016bedec47f49ddf4b3816",
+          "byte_count": 1048576
+        }
+      ]
+    },
+    {
+      "platform": "ios/arm64",
+      "version": "v0.0.1",
+      "libraries": null
+    },
+    {
+      "platform": "android/arm64",
+      "version": "v0.0.1",
+      "libraries": null
+    }
+  ],
+  "models": [
+    {
+      "model": "scripted",
+      "efforts": [
+        "off"
+      ],
+      "default_effort": "off",
+      "context_window": 32768,
+      "max_output": 8192,
+      "tools": true,
+      "structured_output": true,
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "license": "Apache-2.0",
+      "min_memory_byte_count": 1073741824,
+      "accelerators": [
+        "cpu",
+        "gpu"
+      ],
+      "files": [
+        {
+          "name": "scripted.litertlm",
+          "url": "https://models.example/computetest/scripted.litertlm",
+          "sha256": "9da6576cd8cc0aa677bea821e0a305bdcf13817e1eadaadb5f2c10dd295e31d4",
+          "byte_count": 1048576,
+          "index_sha256": "1d0217b1726904f8aed9739e8cc48dea08df4eb9056701659658fd29dd2633cc"
+        }
+      ],
+      "decode_rates": []
+    }
+  ]
+}

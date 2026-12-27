@@ -58,6 +58,25 @@ func (self *World) AddProNetwork(ctx context.Context, name string, clientCount i
 	return self.addNetworkDevices(ctx, network, clientCount, settings)
 }
 
+// AddNetwork for a story told on Community or Pro, in a world of T3WorldStoreLocal. The network is one from before entry
+// 23, whose content is still in the hosted store (QD-1933): its devices, which hold no store of their own, join that
+// store while a compute plan names it. The plan then goes and gave the network nothing else: what is left of it is a
+// grant that ended years ago (worldEndPlanBalancesInTx).
+func (self *World) AddNetworkBeforeMove(ctx context.Context, name string, clientCount int, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*WorldNetwork, error) {
+	network, err := self.t3.AddNetwork(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := worldNameHostedStore(ctx, network.NetworkId, true); err != nil {
+		return nil, err
+	}
+	added, err := self.addNetworkDevices(ctx, network, clientCount, settings)
+	if err != nil {
+		return nil, err
+	}
+	return added, worldNameHostedStore(ctx, network.NetworkId, false)
+}
+
 // Enroll and admit devices after any required fixture entitlements are in place.
 func (self *World) addNetworkDevices(ctx context.Context, network *sidecart3.T3Network, clientCount int, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*WorldNetwork, error) {
 	if network == nil || clientCount < 1 {

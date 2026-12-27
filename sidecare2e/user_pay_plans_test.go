@@ -1,15 +1,18 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // PAY-6 follows the personal App Store plan and the shipped monthly Team
-// Stripe plan, whose seats are bought up front and bound who can join.
-// The standing-name grace and renewal exercise stays in
-// TestE2eQuotaDowngradeAndRenewal, which owns the DNS and TLS stack.
+// Stripe plan, whose seats are bought up front and bound who can join
+// (user_pay_seats_test.go).
+// Records, publishes and sends, and a downgrade's 14 days, are in
+// user_pay_limits_test.go, on the DNS, TLS and SMTP stacks they need.
 
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,19 +20,26 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
+	connectprotocol "github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -37,42 +47,89 @@ import (
 )
 
 const (
-	userPay6SeatsPrice    = "price_fixture_team_seats"
+	// the first three seats together, and one further seat
+	userPay6BasePrice     = "price_fixture_team_seats"
 	userPay6SeatPrice     = "price_fixture_team_seat"
 	userPay6StripeSession = "cs_fixture_team"
 	userPay6Subscription  = "sub_fixture_team"
 	userPay6FirstInvoice  = "in_fixture_team_first"
 	userPay6IncludedSeats = 3
-	userPay6BoughtSeats   = 5
 	userPay6MonthlyCents  = 1000
-	userPay6FreeStorage   = 1024 * 1024
-	userPay6ProStorage    = 2 * userPay6FreeStorage
-	// the plans' concurrent_clients: two for Community, one more for Sam's Pro, and enough for Ana's whole Team
+	// What the limits route reports: no hosted quota on Community and Pro, and no plan limit where the hosted store is
+	// the network's own.
+	userPay6NoHostedStorage = 0
+	userPay6HostedStorage   = -1
+	userPay6StoredBytes     = 1024 * 1024
+	// The plans' concurrent_clients: two for Community, and one more for Sam's Pro.
 	userPay6FreeDevices = 2
 	userPay6ProDevices  = 3
-	userPay6TeamDevices = 2000
-	userPay6SeatsStage  = "five bought seats, one person waits, a freed seat lets them in"
+	// Ana's two, and one of each other person on her team who has any.
+	userPay6TeamDevices = 7
 )
 
-// Sam crosses the live device and EVS limits after a signed purchase, then
-// loses the paid allowances on refund. Ana buys a Team of five seats, fills
-// them, has a sixth person wait and gives them the seat of one she removes.
+// Sam crosses the live device and transfer limits after a signed Pro purchase
+// and the hosted storage limit after a compute plan's, and loses each
+// allowance on its refund. A second market's Pro
+// outlives the first's refund. Ana buys the configured Team price, and her team
+// grows from three people to five, each past the third waiting until one more
+// seat is approved and paid. A sixth person waits for the seat of one who goes.
 func TestE2eUserPay6(t *testing.T) {
+	stock := readUserPay6StockRun(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runUserPay6Plans(ctx, world, nil)
+	closing := newTierClose(t, "PAY-6", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newUserPay6ClosedWorld(t, closing) }
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		runUserPay6Plans(ctx, world, stock)
+		closing.finish(ctx, world.t)
+		if stock != nil {
+			stock.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
+		}
 	})
+	stock.report(t, child, ranChild)
+	if stock != nil && ranChild {
+		faults := 0
+		if stock.chaos {
+			faults = 1
+		}
+		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"PAY-6","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
+			stock.seed, stock.chaos, faults)
+	}
+}
+
+// The compute world whose networks start on Community, with a free transfer
+// allowance a few contracts spend, heard by closing.
+func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
+	t.Helper()
+	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
+	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	configureComputeLedgerWorld(settings, "")
+	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+	settings.T3.NetworkBalanceByteCount = int64(userPay6FreeTransfer())
+	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		world.Close()
+		t.Fatalf("start compute: %v", err)
+	}
+	return world
+}
+
+// Community's transfer allowance, more than any one contract.
+func userPay6FreeTransfer() model.ByteCount {
+	return 2*controller.MaxContractTransferByteCount + controller.MaxContractTransferByteCount/2
 }
 
 func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{
-		"storage": userPay6FreeStorage, "config_bases_per_min": 6000,
+		"config_bases_per_min": 6000,
 	})()
 	defer model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
-		"storage": userPay6ProStorage, "config_bases_per_min": 6000,
+		"config_bases_per_min": 6000,
 	})()
 	defer model.Testing_SetEnforceConcurrentClients(true)()
 	defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6TeamDevices)()
+	// a contract takes at most an eighth of what is left (§20.6), so Pro's allowance holds the largest one twice over
+	defer worldInstallTeamData(int64(16 * controller.MaxContractTransferByteCount))()
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = "ana-plan"
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
@@ -80,38 +137,90 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats, SeatQuotas: []string{"data"},
 	})()
-	world.t.Log("PAY-6 Sam reaches the Community caps and buys Pro through the signed App Store route")
+	world.t.Log("PAY-6 Sam reaches each plan's limits and buys Pro, then a compute plan, through the signed App Store route")
 	func() {
 		// a Team has Pro's number of devices, so Sam's small one is Pro's only while Sam's part runs
 		defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6ProDevices)()
 		checkUserPay6PersonalTier(ctx, world, companion)
 	}()
+	world.t.Log("PAY-6 the App Store and Stripe both bill one person")
+	checkUserPay6TwoMarkets(ctx, world)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
-	companion.stage("stripe invoice replay")
-	world.t.Log("PAY-6 the bought seats bound who can join")
-	checkUserPay6TeamSeats(ctx, world.t, team)
-	companion.stage(userPay6SeatsStage)
+	if closing := world.World.settings.CaseClose; closing != nil {
+		closing.tierNote(ctx, world.t, team.WorldNetwork)
+	}
+	world.t.Log("PAY-6 a team of five buys its five seats in one checkout")
+	checkUserPay6FiveSeats(ctx, world)
+	companion.stage(userPay6TeamInvoice)
+	world.t.Log("PAY-6 Ana's team grows past its three seats and buys two more, up front")
+	checkUserPay6TeamSeats(ctx, world, team)
+	companion.stage(userPay6TeamGrowth)
+	world.t.Log("PAY-6 another Ana buys the three-seat team in the App Store, and adds seats on the web")
+	checkUserPay6StoreTeam(ctx, world)
+	companion.stage(userPay6StoreTeam)
 }
 
-// Sam's two existing devices share access. The next enrollment and EVS write
-// cross actual tier gates before the purchase, after it, and after the refund.
+// Community and Pro keep their content on Sam's own devices, so Pro lifts his
+// device and transfer limits and still refuses a hosted write, which a compute
+// plan then takes. Each refund brings the limits it lifted back.
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
-	const productId = "supporter_monthly_26"
-	defer handlers.Testing_InstallAppleComputeVerifier(signingStore.RootCertificate(), appSettings.BundleId,
-		appSettings.AppAppleId, appSettings.Environment, productId)()
-	sam, err := world.AddNetwork(ctx, "sam-plan", userPay6FreeDevices, nil)
+	const planId = "supporter_monthly_26"
+	computePlanId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
+	sam, err := world.AddNetworkBeforeMove(ctx, "sam-plan", userPay6FreeDevices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	laptop, phone := sam.Clients[0], sam.Clients[1]
-	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6FreeStorage)
+	root := "Bearer " + session.NewByJwt(sam.NetworkId, sam.OwnerUserId, "sam-plan", false, false).Testing_Sign()
+	subscribe := func(productId string, price int64) *computetest.FakeAppleTransaction {
+		t.Helper()
+		purchase, err := signingStore.Subscribe(&computetest.FakeApplePurchase{
+			ProductId: productId, SubscriptionGroupId: "fixture-pro", AppAccountToken: sam.NetworkId.String(),
+			Payer: "Sam fixture buyer", Price: price,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := signingStore.SignedTransaction(purchase.TransactionId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for attempt, want := range []string{controller.VerifyPurchaseStatusCredited, controller.VerifyPurchaseStatusAlreadyCredited} {
+			if companion != nil && attempt == 0 {
+				requireUserPay6SdkCredit(ctx, world, root, signed, want)
+				continue
+			}
+			status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/subscription/verify-apple-transaction", root,
+				&controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
+			report := &controller.VerifyStorePurchaseResult{}
+			if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != want {
+				t.Fatalf("report Sam's %s purchase (HTTP %d, status %q, want %q, %v)", productId, status, report.Status, want, err)
+			}
+		}
+		return purchase
+	}
+	refund := func(purchase *computetest.FakeAppleTransaction) {
+		t.Helper()
+		if err := signingStore.Refund(purchase.TransactionId); err != nil {
+			t.Fatal(err)
+		}
+		notice := signingStore.Notifications().Last("REFUND")
+		for range 2 {
+			postUserHomeDowngradeAppleEvent(ctx, t, world.World, notice)
+			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
+		}
+		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
+		requireUserPay6TransferEnd(ctx, t, world.World, laptop, phone)
+	}
+
+	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
 	repoId, err := sam.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -119,40 +228,31 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	writer := userHomeDowngradeRepo(t, laptop, repoId)
 	reader := userHomeDowngradeRepo(t, phone, repoId)
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices, true)
-	// Feed the real quota writer the exact hosted-byte watermark so the
-	// fixture can cross a tier without materializing a whole storage plan.
-	fullStorage := &sidecar.QuotaRefusal{LimitKey: "storage", Limit: userPay6FreeStorage, Used: userPay6FreeStorage, Upgrade: true}
-	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, fullStorage)
-	const path, contents = "paid-plan.txt", "Sam's shared synthetic plan notebook."
-	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, fullStorage)
-	t.Log("PAY-6 Community refused another device and an EVS write with upgrade terms")
-	companion.stage("community device and storage refusal")
+	provideUserPay6(ctx, t, world.World, phone)
+	// Each contract takes an eighth of what is left, down to the smallest contract, and the transfer is refused once less
+	// than that is left (§20.6). evs meters what it carried on the same allowance, a batch at a time.
+	metered := userPay6MeteredTransfer(ctx, t, sam)
+	spent := model.ByteCount(0)
+	for {
+		byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone)
+		if byteCount == 0 {
+			break
+		}
+		if spent += byteCount; userPay6FreeTransfer() < metered+spent {
+			t.Fatalf("Community's contracts hold %d bytes beside %d metered, of its %d", spent, metered, userPay6FreeTransfer())
+		}
+	}
+	if left := userPay6FreeTransfer() - userPay6MeteredTransfer(ctx, t, sam) - spent; controller.MinContractTransferByteCount <= left {
+		t.Fatalf("Community refused a transfer with %d bytes left, enough for a contract of %d", left, controller.MinContractTransferByteCount)
+	}
+	t.Log("PAY-6 Community refused another device and a transfer")
+	companion.stage(userPay6CommunityRefusal)
 
-	purchase, err := signingStore.Subscribe(&computetest.FakeApplePurchase{
-		ProductId: productId, SubscriptionGroupId: "fixture-pro", AppAccountToken: sam.NetworkId.String(),
-		Payer: "Sam fixture buyer", Price: 9990,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := signingStore.SignedTransaction(purchase.TransactionId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := "Bearer " + session.NewByJwt(sam.NetworkId, sam.OwnerUserId, "sam-plan", false, false).Testing_Sign()
-	for attempt, want := range []string{controller.VerifyPurchaseStatusCredited, controller.VerifyPurchaseStatusAlreadyCredited} {
-		if companion != nil && attempt == 0 {
-			requireUserPay6SdkCredit(ctx, world, root, signed, want)
-			continue
-		}
-		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/subscription/verify-apple-transaction", root,
-			&controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
-		report := &controller.VerifyStorePurchaseResult{}
-		if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != want {
-			t.Fatalf("report Sam's Pro purchase (HTTP %d, status %q, want %q, %v)", status, report.Status, want, err)
-		}
-	}
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6ProStorage)
+	restoreVerifier := handlers.Testing_InstallAppleComputeVerifier(signingStore.RootCertificate(), appSettings.BundleId,
+		appSettings.AppAppleId, appSettings.Environment, planId)
+	defer func() { restoreVerifier() }()
+	plan := subscribe(planId, 9990)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6NoHostedStorage)
 	devices, err := sam.AddSidecars(ctx, 1, nil)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
@@ -161,37 +261,249 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		t.Fatal(err)
 	}
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices, false)
+	if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != controller.MaxContractTransferByteCount {
+		t.Fatalf("Pro granted a contract of %d bytes, want %d", byteCount, controller.MaxContractTransferByteCount)
+	}
+	// Feed the real quota writer an exact hosted-byte count, so the fixture meets the limit without storing it.
+	const path, contents = "paid-plan.txt", "Sam's shared synthetic plan notebook."
+	noHosted := &sidecar.QuotaRefusal{LimitKey: "storage", Limit: userPay6NoHostedStorage, Used: userPay6StoredBytes, Upgrade: true}
+	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, noHosted)
+	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, noHosted)
+	refund(plan)
+	t.Log("PAY-6 Pro lifted Sam's device and transfer limits, kept hosted storage refused, and its refund took them back")
+	companion.stage(userPay6ProRefund)
+
+	restoreVerifier()
+	restoreVerifier = handlers.Testing_InstallAppleComputeVerifier(signingStore.RootCertificate(), appSettings.BundleId,
+		appSettings.AppAppleId, appSettings.Environment, computePlanId)
+	computePlan := subscribe(computePlanId, 14_990)
+	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6HostedStorage)
+	// Community's empty allowance marked the network spent, and evs takes no write from a spent network. taskworker's
+	// pass, every minute, takes the mark off once a balance has room (§20.6).
+	passed, err := work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, session.NewLocalClientSession(ctx, "", nil))
+	if err != nil || passed.ClearedCount != 1 {
+		t.Fatalf("the spent pass after the purchase: %+v, %v", passed, err)
+	}
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
-	t.Log("PAY-6 the signed Pro purchase lifted both Community limits")
+	t.Log("PAY-6 a compute plan lifted Sam's hosted storage")
 	companion.stage(userPay6PaidWrite)
 	companion.checkpointAt(ctx, world, userPay6PaidWrite, phone, laptop, reader, path, contents, written, model.NetworkTierPro)
 
-	if err := signingStore.Downgrade(purchase.OriginalTransactionId, "community-fixture"); err != nil {
+	if err := signingStore.Downgrade(computePlan.OriginalTransactionId, "community-fixture"); err != nil {
 		t.Fatal(err)
 	}
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("DID_CHANGE_RENEWAL_PREF/DOWNGRADE"))
 	requireUserHomeDowngradeTier(ctx, t, sam.NetworkId, model.NetworkTierPro)
 	companion.stage(userPay6PendingDowngrade)
 	companion.checkpointAt(ctx, world, userPay6PendingDowngrade, phone, laptop, reader, path, contents, written, model.NetworkTierPro)
-	if err := signingStore.Refund(purchase.TransactionId); err != nil {
-		t.Fatal(err)
-	}
-	refund := signingStore.Notifications().Last("REFUND")
-	for range 2 {
-		postUserHomeDowngradeAppleEvent(ctx, t, world.World, refund)
-		requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6FreeStorage)
-	}
-	requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
-	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, fullStorage)
-	requireUserPay6StorageRefusal(ctx, t, writer, reader, "after-refund.txt", fullStorage)
+	refund(computePlan)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
 	if model.NetworkHasOpenAbuseCase(ctx, sam.NetworkId) {
-		t.Fatal("normal quota exhaustion or the signed refund opened an abuse case")
+		t.Fatal("normal quota exhaustion or a signed refund opened an abuse case")
 	}
 	companion.stage(userPay6RefundRead)
 	companion.checkpointAt(ctx, world, userPay6RefundRead, phone, laptop, reader, path, contents, written, model.NetworkTierFree)
+}
+
+// Omar pays the App Store, and a Stripe subscription he had started bills too.
+// A new web checkout is refused. Each market's period is credited once with
+// one allowance of data between them, and the App Store's refund leaves him the
+// Pro that Stripe still bills.
+func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixture) {
+	t := world.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	const name, subscriptionId, invoiceId = "omar-two-markets", "sub_fixture_pro", "in_fixture_pro_first"
+	const cents = 999
+	omar, err := world.AddNetworkBeforeMove(ctx, name, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	networkId := omar.NetworkId
+	store := openUserPay6AppStore(t, world.World, omar, name)
+	purchase := store.subscribe(ctx)
+
+	started := server.NowUtc().Truncate(time.Second)
+	ends := started.AddDate(0, 1, 0)
+	stripeSubscription := map[string]any{
+		"id": subscriptionId, "object": "subscription", "status": "active", "customer": "cus_fixture_pro",
+		"metadata": map[string]string{"network_id": networkId.String()},
+	}
+	mux := http.NewServeMux()
+	answer := func(route string, value any) {
+		mux.HandleFunc(route, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(value)
+		})
+	}
+	answer("GET /v1/subscriptions/"+subscriptionId, stripeSubscription)
+	answer("GET /v1/invoices/"+invoiceId, map[string]any{
+		"id": invoiceId, "object": "invoice", "status": "paid", "billing_reason": "subscription_create", "paid": true, "currency": "usd",
+		"amount_paid": cents, "total": cents, "created": started.Unix(), "customer": map[string]any{"id": "cus_fixture_pro", "object": "customer"},
+		"subscription": stripeSubscription,
+		"lines": map[string]any{"object": "list", "data": []map[string]any{{
+			"id": "il_fixture_pro", "type": "subscription", "subscription": subscriptionId, "amount": cents, "currency": "usd",
+			"price": map[string]string{"id": "price_fixture_pro"}, "period": map[string]int64{"start": started.Unix(), "end": ends.Unix()},
+		}}},
+	})
+	opened := atomic.Int64{}
+	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		opened.Add(1)
+		http.Error(w, "the person already pays for Pro", http.StatusConflict)
+	})
+	private := httptest.NewServer(mux)
+	defer private.Close()
+	defer installUserPay6Stripe(t, private)()
+
+	requireCheckoutRefused := func() {
+		t.Helper()
+		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/stripe/create-checkout-session", store.root,
+			&controller.StripeCreateCheckoutSessionArgs{ItemId: controller.StripeItemProMonthly, StorefrontCountry: "US", UiMode: controller.StripeUiModeHosted})
+		result := &controller.StripeCreateCheckoutSessionResult{}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error == nil ||
+			result.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed || opened.Load() != 0 {
+			t.Fatalf("a second Pro checkout answered HTTP %d, %+v, with %d sessions opened (%v)", status, result.Error, opened.Load(), err)
+		}
+	}
+	requireCheckoutRefused()
+	for range 2 {
+		deliverUserPay6Invoice(ctx, world, "evt_fixture_pro_first", controller.StripeEventInvoiceObject{
+			Id: invoiceId, Total: cents, Customer: "cus_fixture_pro", Currency: "usd", BillingReason: "subscription_create",
+		}, started)
+		allowances := 0
+		for _, balance := range model.GetActiveTransferBalances(ctx, networkId) {
+			if balance.GrantKind == model.GrantKindPro && balance.StartBalanceByteCount == model.Pro().TierFor(model.NetworkTierPro).Data {
+				allowances++
+			}
+		}
+		apple := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketApple)
+		card := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
+		if allowances != 1 || apple == nil || card == nil || card.TransactionId != invoiceId || !card.StartTime.Equal(started) {
+			t.Fatalf("two markets billing one month left %d allowances, the App Store's period %+v and Stripe's %+v", allowances, apple, card)
+		}
+	}
+	if err := store.store.Refund(purchase.TransactionId); err != nil {
+		t.Fatal(err)
+	}
+	postUserHomeDowngradeAppleEvent(ctx, t, world.World, store.store.Notifications().Last("REFUND"))
+	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierPro)
+	if at, _, ended := model.NetworkDowngradeTime(ctx, networkId); ended {
+		t.Fatalf("the App Store's refund started a downgrade at %s while Stripe bills Pro", at)
+	}
+	requireCheckoutRefused()
+}
+
+// The phone offers its own network's devices a route, as its client does when
+// it connects, through the public control route.
+func provideUserPay6(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device) {
+	t.Helper()
+	secret := sha256.Sum256(device.Sidecar().Identity().SidecarId.Bytes())
+	callUserPay6Control(ctx, t, world, device, &connectprotocol.Provide{Keys: []*connectprotocol.ProvideKey{{
+		Mode: connectprotocol.ProvideMode_Network, ProvideSecretKey: secret[:],
+	}}})
+}
+
+// Asks for the largest contract from one of Sam's devices to another. Answers
+// its bytes, zero for a refusal, which must be the balance's.
+func requestUserPay6Contract(ctx context.Context, t testing.TB, world *World, from, to *sidecart3.T3Device) model.ByteCount {
+	t.Helper()
+	frames := callUserPay6Control(ctx, t, world, from, &connectprotocol.CreateContract{
+		DestinationId: to.Sidecar().Identity().ClientId.Bytes(), TransferByteCount: uint64(controller.MaxContractTransferByteCount),
+	})
+	if len(frames) != 1 {
+		t.Fatalf("the contract request was answered with %d frames", len(frames))
+	}
+	message, err := connect.FromFrame(frames[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := message.(*connectprotocol.CreateContractResult)
+	if !ok || (result.Contract == nil) == (result.Error == nil) {
+		t.Fatalf("the contract request was answered %T %v", message, message)
+	}
+	if result.Error != nil {
+		if *result.Error != connectprotocol.ContractError_InsufficientBalance {
+			t.Fatalf("the transfer was refused for %s, not its balance", *result.Error)
+		}
+		return 0
+	}
+	stored := &connectprotocol.StoredContract{}
+	if err := proto.Unmarshal(result.Contract.StoredContractBytes, stored); err != nil || stored.TransferByteCount == 0 {
+		t.Fatalf("read the granted contract: %+v, %v", stored, err)
+	}
+	return model.ByteCount(stored.TransferByteCount)
+}
+
+// Requires that a plan which has just ended grants from no contract asked for once api's cached balances have aged out
+// (§20.6), which is as long as one may still be granted from them.
+func requireUserPay6TransferEnd(ctx context.Context, t testing.TB, world *World, from, to *sidecart3.T3Device) {
+	t.Helper()
+	bound := time.Now().Add(model.DefaultRelayedReservationSettings().DrawOrderCacheTtl)
+	retry := time.NewTicker(250 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		late := bound.Before(time.Now())
+		byteCount := requestUserPay6Contract(ctx, t, world, from, to)
+		if byteCount == 0 {
+			return
+		}
+		if late {
+			t.Fatalf("the refunded plan still granted a contract of %d bytes past its cached balance", byteCount)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-retry.C:
+		}
+	}
+}
+
+// The bytes the services have debited network's transfer allowance.
+func userPay6MeteredTransfer(ctx context.Context, t testing.TB, network *WorldNetwork) model.ByteCount {
+	t.Helper()
+	state, err := caseTransferLedger(ctx, []*sidecart3.T3Network{network.T3Network})
+	if err != nil {
+		t.Fatalf("read the services' debits: %v", err)
+	}
+	metered := int64(0)
+	for _, line := range state.Lines {
+		if line.Account == network.Name {
+			metered -= line.Amount
+		}
+	}
+	return model.ByteCount(metered)
+}
+
+// Has a device send connect one control message, and returns the frames of the answer.
+func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, message proto.Message) []*connectprotocol.Frame {
+	t.Helper()
+	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := proto.Marshal(&connectprotocol.Pack{Frames: []*connectprotocol.Frame{frame}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/connect/control", device.Bearer(),
+		&controller.ConnectControlArgs{Pack: base64.StdEncoding.EncodeToString(pack)})
+	result := &controller.ConnectControlResult{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error != nil {
+		t.Fatalf("%s's control request (HTTP %d, %+v, %v)", device.Name, status, result.Error, err)
+	}
+	encoded, err := base64.StdEncoding.DecodeString(result.Pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := &connectprotocol.Pack{}
+	if err := proto.Unmarshal(encoded, answered); err != nil {
+		t.Fatal(err)
+	}
+	return answered.Frames
 }
 
 // Drains stored-byte deltas before setting the fixture count, then starts
@@ -201,7 +513,7 @@ func refreshUserPay6Storage(ctx context.Context, t testing.TB, world *World, net
 	if err := world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.SetNetworkStoredByteCount(ctx, networkId, userPay6FreeStorage); err != nil {
+	if err := model.SetNetworkStoredByteCount(ctx, networkId, userPay6StoredBytes); err != nil {
 		t.Fatal(err)
 	}
 	refusal, err := worldStorageOverLimit(ctx, networkId)
@@ -221,7 +533,7 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	refused, ok := sidecar.EvsErrorOf(err)
 	if written != nil || !ok || refused.Status != http.StatusPaymentRequired || refused.Code != protocol.EvsRefusalCode_EVS_REFUSAL_QUOTA_PAYMENT ||
 		refused.Quota == nil {
-		t.Fatalf("the Community write did not return a typed upgradeable storage refusal (acknowledged %t, %v)", written != nil, err)
+		t.Fatalf("the hosted write did not return a typed upgradeable storage refusal (acknowledged %t, %v)", written != nil, err)
 	}
 	quota := refused.Quota
 	details := sidecar.QuotaRefusal{
@@ -231,27 +543,44 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	if details != *want || refused.RetryAfter != 0 {
 		t.Fatalf("EVS storage quota was %+v with retry %s, want %+v", details, refused.RetryAfter, *want)
 	}
+	requireUserPay6Sentence(t, err, &details, "Your network can't add to its storage on URnetwork's servers.")
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
 // Reads the actual tier's enforced caps with the enrolled device credential, and that the network's connected devices
-// are counted.
+// are counted. The tier and its device cap change with the plan. Where the plan stores is in a snapshot that api keeps
+// for a few seconds (§20.7), so a read that starts after a whole snapshot's life must have it.
 func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices, storage int64) {
 	t.Helper()
-	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
-	limits := &sidecar.QuotaLimits{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-		limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || limits.Limits["storage"] != storage {
-		t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, %v)", tier, status, limits.Tier,
-			limits.Enforced, limits.Limits[sidecar.QuotaLimitKeyConcurrentClients], limits.Limits["storage"], err)
-	}
-	if limits.DevicesConnected == nil || *limits.DevicesConnected < 1 {
-		t.Fatalf("read %s plan limits with no connected device counted, though %s is", tier, device.Name)
+	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for begin := time.Now(); ; {
+		fresh := snapshotTtl <= time.Since(begin)
+		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
+		limits := &sidecar.QuotaLimits{}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
+			limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || fresh && limits.Limits["storage"] != storage {
+			t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, a snapshot's life after the plan %t, %v)", tier, status,
+				limits.Tier, limits.Enforced, limits.Limits[sidecar.QuotaLimitKeyConcurrentClients], limits.Limits["storage"], fresh, err)
+		}
+		if limits.DevicesConnected == nil || *limits.DevicesConnected < 1 {
+			t.Fatalf("read %s plan limits with no connected device counted, though %s is", tier, device.Name)
+		}
+		if limits.Limits["storage"] == storage {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("read %s plan limits: %v", tier, ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 
-// The refusal of one more device than the plan allows at once: 402 where Pro allows more, as from Community, and 429
-// where no plan does, as at Pro's own number, which a Team has too.
+// Requires that one more device of the network's owner is refused at the plan's limit of devices connected at once.
+// Pro lifts Community's, which upgrade says, and answers 402. None lifts Pro's own number, which a Team has too, and it
+// answers 429 (§20.7).
 func requireUserPay6DeviceRefusal(ctx context.Context, t testing.TB, network *WorldNetwork, limit int64, upgrade bool) {
 	t.Helper()
 	wantStatus := http.StatusTooManyRequests
@@ -261,11 +590,19 @@ func requireUserPay6DeviceRefusal(ctx context.Context, t testing.TB, network *Wo
 	added, err := network.AddSidecars(ctx, 1, nil)
 	var refusal *sidecar.SidecarApiError
 	if len(added) != 0 || !errors.As(err, &refusal) || refusal.Status != wantStatus || refusal.QuotaRefusal == nil {
-		t.Fatalf("enrollment at the %d-device cap did not return a quota refusal with HTTP %d (added %d, %v)", limit, wantStatus, len(added), err)
+		t.Fatalf("enrollment at the %d-device cap was not refused with HTTP %d and the quota (added %d, %v)", limit, wantStatus, len(added), err)
 	}
 	want := sidecar.QuotaRefusal{LimitKey: sidecar.QuotaLimitKeyConcurrentClients, Limit: limit, Used: limit, Upgrade: upgrade}
 	if *refusal.QuotaRefusal != want || refusal.RetryAfterMs != 0 {
 		t.Fatalf("enrollment quota was %+v with retry %d ms, want %+v", *refusal.QuotaRefusal, refusal.RetryAfterMs, want)
+	}
+	// api's refusal is the sentence that a person reads
+	words := fmt.Sprintf("Devices connected: %d of %d. Disconnect URnetwork on another device, then try again.", limit, limit)
+	if upgrade {
+		words = fmt.Sprintf("Devices connected: %d of %d. Disconnect URnetwork on another device, or change to a bigger plan.", limit, limit)
+	}
+	if refusal.Error() != words || !strings.Contains(err.Error(), words) {
+		t.Fatalf("the device limit reads %q in %v, want %q", refusal.Error(), err, words)
 	}
 }
 
@@ -307,26 +644,76 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 	if err := network.Bootstrap(ctx, clients[0]); err != nil {
 		t.Fatal(err)
 	}
+	owner.devices = clients[:1]
+	team := &WorldTeam{
+		WorldNetwork: &WorldNetwork{T3Network: network, Clients: clients[:1]}, settings: settings, world: world.World,
+		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
+	}
+	// her first device files the Team's directory and record by itself, before her other devices' admissions, so the log's
+	// order is the same in every run
+	if err := team.awaitTeamRepos(ctx, clients[0]); err != nil {
+		t.Fatal(err)
+	}
 	if err := network.Admit(ctx, clients[1:]); err != nil {
 		t.Fatal(err)
 	}
-	owner.devices = clients
-	team := &WorldTeam{
-		WorldNetwork: &WorldNetwork{T3Network: network, Clients: clients}, settings: settings, world: world.World,
-		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
-	}
+	owner.devices, team.Clients = clients, clients
 	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
-		userPay6TeamDevices, settings.SidecarLimits["storage"])
+		userPay6TeamDevices, userPay6HostedStorage)
 	return team
 }
 
-// The Owner, an Admin and a Member hold three of the five seats, an Auditor none, and a Member with no device one.
-// The two admins then invite two people at the same moment, for whom one seat is left.
-func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) {
+// A person makes their network a team and buys five seats in one checkout: the
+// first three together and two further ones, all paid at once, with the data of
+// five and room for four more people.
+func checkUserPay6FiveSeats(ctx context.Context, world *computeLedgerStripeFixture) {
+	t := world.t
+	t.Helper()
+	const seats = userPay6IncludedSeats + 2
+	owner, err := world.NewPerson(ctx, "ana-five")
+	if err != nil {
+		t.Fatal(err)
+	}
+	networkId, root := makeUserPay6Team(ctx, world, owner)
+	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierFree)
+	defer model.Testing_SetEscrowDrawOrder(true)()
+	payUserPay6TeamOrder(ctx, world, &userPay6TeamOrder{
+		networkId: networkId, seats: seats, subscriptionId: "sub_fixture_team_five", invoiceId: "in_fixture_team_five_first",
+	}, startUserPay6TeamCheckout(ctx, world, root, &controller.TeamCheckoutArgs{Seats: seats}))
+	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierTeam)
+	read := requireUserPay6SeatCounts(ctx, t, world.World, root, seats, seats, 1, 0)
+	if len(read.Subscriptions) != 1 || read.Subscriptions[0].Market != string(model.SubscriptionMarketStripe) || read.Seats.Least != userPay6IncludedSeats {
+		t.Fatalf("five seats bought at once read as %d subscriptions, of which %d seats stay", len(read.Subscriptions), read.Seats.Least)
+	}
+}
+
+// Makes the person's own network a team, and answers it with their credential
+// as its Owner.
+func makeUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, person *WorldPerson) (networkId server.Id, root string) {
+	t := world.t
+	t.Helper()
+	networkId = person.PersonalNetworkId
+	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-create", person.PersonalRoot, &model.CreateNetworkTeamArgs{})
+	created := &model.CreateNetworkTeamResult{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, created) != nil || created.Error != nil ||
+		created.NetworkId == nil || *created.NetworkId != networkId || created.MemberId == nil {
+		t.Fatalf("%s makes their network a team: HTTP %d %s (%v)", person.Name, status, body, err)
+	}
+	return networkId, worldTeamCredential(networkId, created.NetworkName, person.UserId, *created.MemberId)
+}
+
+// Ana, Ben and Cleo hold the first three seats; an Auditor and a Billing admin
+// hold none. The two admins invite one more person each at the same moment, and
+// both joins wait, reaching nothing, until a seat is bought and paid up front.
+// Ana and Fay, who may buy, buy the same seat at the same moment: it is bought
+// once and lets in who joined first. A seat that somebody leaves goes to the
+// person who waits, and one that nobody holds stays paid until it is removed.
+func checkUserPay6TeamSeats(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam) {
+	t := world.t
 	t.Helper()
 	defer worldRunConfigLogEffects(team.world.T3().Context())()
 	ana := team.Owner.Devices()[0]
-	requireUserPay6Seats(ctx, t, team, 1, 0)
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 1)
 	ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 	if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{ben}); err != nil {
 		t.Fatal(err)
@@ -335,26 +722,283 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 		t.Fatal(err)
 	}
 	cleo := addUserPay6Member(ctx, t, team, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	requireUserPay6Seats(ctx, t, team, 3, 0)
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), userPay6IncludedSeats)
+	// the seats are full: an Auditor and a Billing admin join all the same
 	auditor := addUserPay6Member(ctx, t, team, "auditor", bridge.MemberRole_MEMBER_ROLE_AUDITOR, 1)
-	inactive := addUserPay6Member(ctx, t, team, "inactive", bridge.MemberRole_MEMBER_ROLE_MEMBER, 0)
+	fay := addUserPay6Member(ctx, t, team, "fay", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0)
 	state := ana.Follower().VerifiedState()
 	if state == nil || state.Member(auditor.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR ||
-		state.Member(inactive.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
-		t.Fatal("the Owner's signed membership state did not carry the Auditor and inactive Member roles")
+		state.Member(fay.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN {
+		t.Fatal("the Owner's signed membership state did not carry the Auditor and Billing admin roles")
 	}
-	if err := team.AwaitServerRole(ctx, auditor, model.NetworkMemberRoleAuditor); err != nil {
-		t.Fatalf("mirror the signed Auditor role (%v)", err)
+	for member, role := range map[*WorldTeamMember]model.NetworkMemberRole{auditor: model.NetworkMemberRoleAuditor, fay: model.NetworkMemberRoleBillingAdmin} {
+		if err := team.AwaitServerRole(ctx, member, role); err != nil {
+			t.Fatalf("mirror %s's signed role (%v)", member.Name, err)
+		}
 	}
 	now := server.NowUtc()
 	requireUserPay6RecentClients(ctx, t, team.NetworkId, now, map[*WorldTeamMember]int64{
-		team.Owner: 2, ben: 1, cleo: 1, auditor: 1, inactive: 0,
+		team.Owner: 2, ben: 1, cleo: 1, auditor: 1, fay: 0,
 	})
-	requireUserPay6Seats(ctx, t, team, 4, 0)
-	t.Log("PAY-6 four seats are taken: the Auditor takes none, and a Member with no device does")
+	requireUserPay6Seats(ctx, t, team, now, userPay6IncludedSeats)
+	requireUserPay6SeatCounts(ctx, t, world.World, team.Owner.Root, userPay6IncludedSeats, userPay6IncludedSeats, userPay6IncludedSeats, 0)
+	t.Log("PAY-6 the first three seats hold the Owner, an Admin and a Member, the Auditor and the Billing admin none")
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	requireUserPay6NoSeatMeter(ctx, t, team.NetworkId, day)
+	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day, userPay6IncludedSeats)
 
+	store, closeStore := openUserPay6SeatStore(ctx, t, team.NetworkId)
+	defer closeStore()
+	people := make([]*WorldPerson, 2)
+	for i, name := range []string{"dee", "eli"} {
+		person, err := team.world.NewPerson(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		people[i] = person
+	}
+	type invitationAnswer struct {
+		person *WorldPerson
+		invite *WorldTeamInvite
+		err    error
+	}
+	start := make(chan struct{})
+	invited := make(chan invitationAnswer, len(people))
+	for i, admin := range []*WorldTeamMember{team.Owner, ben} {
+		go func() {
+			<-start
+			person := people[i]
+			invite, err := team.Invite(ctx, admin, admin.Devices()[0], person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+			invited <- invitationAnswer{person: person, invite: invite, err: err}
+		}()
+	}
+	close(start)
+	waiting, invites := []*WorldTeamMember{}, []*WorldTeamInvite{}
+	for range people {
+		select {
+		case answer := <-invited:
+			if answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			if !answer.invite.SeatsFull {
+				t.Fatalf("%s's invitation does not say that every seat is taken", answer.person.Name)
+			}
+			member, err := team.Accept(ctx, answer.person, answer.invite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !member.WaitingForSeat {
+				t.Fatalf("%s joined past the Team's paid seats", member.Name)
+			}
+			requireUserPay6Waiting(ctx, t, world.World, team, member)
+			waiting, invites = append(waiting, member), append(invites, answer.invite)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	t.Log("PAY-6 the fourth and the fifth person wait for a seat")
+	checkUserPay6SeatReaders(ctx, t, world.World, team, []*WorldTeamMember{ben, cleo, auditor}, fay, waiting)
+	checkUserPay6SeatApprovals(ctx, world, store, team, fay, waiting)
+	for i, member := range waiting {
+		admitUserPay6Member(ctx, t, team, member, invites[i], 1)
+	}
+	t.Log("PAY-6 each seat was bought once, charged for the rest of the period and gave one waiting person their place")
+
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 5)
+	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day.AddDate(0, 0, 1), 5)
+	// a phone and a laptop of one person are two of the plan's devices and one of its seats
+	requireUserPay6DeviceRefusal(ctx, t, team.WorldNetwork, userPay6TeamDevices, false)
+	last := waiting[1]
+	if _, err := team.RemoveMember(ctx, team.Owner, ana, last); err != nil {
+		t.Fatal(err)
+	}
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 4)
+	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day.AddDate(0, 0, 2), 4)
+	checkUserPay6FreedSeat(ctx, world, team, ben)
+	checkUserPay6SeatRemoval(ctx, t, world.World, store, team, ben)
+	// a seat is held by a person, not by their being at work
+	requireUserPay6Seats(ctx, t, team, server.NowUtc().Add(model.DefaultTeamUsageSettings().SeatActiveWindow+time.Hour), 4)
+}
+
+// Who may read and who may buy: the Owner and the Billing admin read the seats,
+// their price and who waits. An Admin's settings say how many wait, and not who.
+// No other role reads the billing, asks for a price, changes the seats or opens
+// a checkout. others are an Admin first, then people of the other roles.
+func checkUserPay6SeatReaders(ctx context.Context, t testing.TB, world *World, team *WorldTeam, others []*WorldTeamMember, fay *WorldTeamMember, waiting []*WorldTeamMember) {
+	t.Helper()
+	// the page shows the web's prices while its checkout sells
+	defer model.Testing_SetEscrowDrawOrder(true)()
+	const usd = userPay6MonthlyCents / 100
+	waitingCount := int64(len(waiting))
+	for _, reader := range []*WorldTeamMember{team.Owner, fay} {
+		read := requireUserPay6SeatCounts(ctx, t, world, reader.Root, userPay6IncludedSeats, userPay6IncludedSeats, userPay6IncludedSeats, waitingCount)
+		if offer := read.Offer; offer == nil || offer.FirstSeats != userPay6IncludedSeats || len(offer.Web) != 1 ||
+			offer.Web[0].Term != controller.TeamTermMonth || offer.Web[0].FirstSeatsUsd != usd || offer.Web[0].SeatUsd != usd {
+			t.Fatalf("%s reads that seats are sold as %+v, want the first %d and each further one at $%d a month", reader.Name, offer, userPay6IncludedSeats, usd)
+		}
+		if len(read.Seats.WaitingMembers) != len(waiting) {
+			t.Fatalf("%s reads %d people waiting, want %d", reader.Name, len(read.Seats.WaitingMembers), len(waiting))
+		}
+		for i, wait := range read.Seats.WaitingMembers {
+			if since, waits := userPay6WaitingRow(ctx, t, wait.MemberId); wait.MemberId != server.Id(waiting[i].MemberId) || wait.Email == nil ||
+				*wait.Email != waiting[i].Email || !waits || !wait.WaitTime.Equal(since) {
+				t.Fatalf("%s reads %+v waiting in place %d, want %s since %s", reader.Name, wait, i, waiting[i].Name, since)
+			}
+		}
+	}
+	if roles := model.TeamSeatApproverRoles(); !slices.Equal(roles, []model.NetworkMemberRole{model.NetworkMemberRoleOwner, model.NetworkMemberRoleBillingAdmin}) {
+		t.Fatalf("a join that waits is told that %v may add a seat", roles)
+	}
+
+	for i, member := range others {
+		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/network/team-settings", member.Root, nil)
+		settings := &model.GetNetworkTeamSettingsResult{}
+		switch {
+		case err != nil || i != 0 && status != http.StatusForbidden:
+			t.Fatalf("%s reads the Team's settings with HTTP %d (%v)", member.Name, status, err)
+		case i != 0:
+		case status != http.StatusOK || json.Unmarshal(body, settings) != nil || settings.Seats == nil ||
+			*settings.Seats != model.NetworkTeamSeats{Paid: userPay6IncludedSeats, Used: userPay6IncludedSeats, Waiting: waitingCount}:
+			t.Fatalf("the Admin %s reads the seats %+v with HTTP %d", member.Name, settings.Seats, status)
+		}
+		for _, wait := range waiting {
+			if bytes.Contains(body, []byte(wait.Email)) || bytes.Contains(body, []byte(wait.MemberId.String())) {
+				t.Fatalf("%s, who reads no billing, reads that %s waits", member.Name, wait.Name)
+			}
+		}
+		for _, refused := range []struct {
+			method string
+			path   string
+			args   any
+		}{
+			{http.MethodGet, "/network/team-billing", nil},
+			{http.MethodPost, "/network/team-seats-quote", &controller.TeamSeatsQuoteArgs{Seats: userPay6IncludedSeats + 1}},
+			{http.MethodPost, "/network/team-seats", &controller.TeamSeatsArgs{
+				Seats: userPay6IncludedSeats + 1, FromSeats: userPay6IncludedSeats, FromNextSeats: userPay6IncludedSeats, Currency: "usd",
+			}},
+			{http.MethodPost, "/network/team-checkout", &controller.TeamCheckoutArgs{Seats: userPay6IncludedSeats + 1}},
+		} {
+			if status, _, err := world.T3().Api().Call(ctx, refused.method, refused.path, member.Root, refused.args); err != nil || status != http.StatusForbidden {
+				t.Fatalf("%s asked %s %s and was answered HTTP %d (%v)", member.Name, refused.method, refused.path, status, err)
+			}
+		}
+	}
+}
+
+// Ana and Fay read the same price and buy at the same moment: the seat is
+// bought once, for the person who joined first, and the other is told that the
+// seats changed. The same purchase again charges nothing, and one more seat lets
+// the last person in.
+func checkUserPay6SeatApprovals(ctx context.Context, world *computeLedgerStripeFixture, store *userPay6SeatStore, team *WorldTeam, fay *WorldTeamMember, waiting []*WorldTeamMember) {
+	t := world.t
+	t.Helper()
+	period := store.subscription.AnchorTime
+	month := period.Sub(period.AddDate(0, -1, 0))
+	const firstSeats = userPay6IncludedSeats + 1
+	approvers := []*WorldTeamMember{team.Owner, fay}
+	quotes := make([]*controller.TeamSeatsQuote, len(approvers))
+	for i, approver := range approvers {
+		before := server.NowUtc().Unix()
+		quote := quoteUserPay6Seats(ctx, t, world.World, approver.Root, firstSeats)
+		cents := userPay6SeatCents(1, period.Sub(time.Unix(quote.ProrationTime, 0)), month)
+		if quote.AmountNow != cents || cents <= 0 || userPay6MonthlyCents < cents || quote.Currency != "usd" ||
+			quote.ProrationTime < before || server.NowUtc().Unix() < quote.ProrationTime {
+			t.Fatalf("%s's quote is %d %s now, from %d, want %d usd", approver.Name, quote.AmountNow, quote.Currency, quote.ProrationTime, cents)
+		}
+		if quote.FromSeats != userPay6IncludedSeats || quote.FromNextSeats != userPay6IncludedSeats || quote.Seats != firstSeats ||
+			quote.Term != controller.TeamTermMonth || !quote.RenewTime.Equal(period) {
+			t.Fatalf("%s's quote is %+v, want %d seats after %d, renewed monthly at %s", approver.Name, quote, firstSeats, userPay6IncludedSeats, period)
+		}
+		quotes[i] = quote
+	}
+	if charges := store.charged(); len(charges) != 0 {
+		t.Fatalf("a quote alone made %d charges", len(charges))
+	}
+
+	start := make(chan struct{})
+	answers := make([]*controller.TeamSeatsResult, len(approvers))
+	var approving sync.WaitGroup
+	for i, approver := range approvers {
+		approving.Go(func() {
+			<-start
+			status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-seats", approver.Root, userPay6SeatsArgs(quotes[i]))
+			answer := &controller.TeamSeatsResult{}
+			if err == nil && status == http.StatusOK && json.Unmarshal(body, answer) == nil {
+				answers[i] = answer
+			}
+		})
+	}
+	close(start)
+	approving.Wait()
+	buyer := -1
+	for i, answer := range answers {
+		switch {
+		case answer == nil:
+			t.Fatalf("%s's purchase was not answered", approvers[i].Name)
+		case answer.Error == nil:
+			if 0 <= buyer {
+				t.Fatal("two purchases of one need were both made")
+			}
+			buyer = i
+		case answer.Error.Code != controller.TeamSeatsErrorCodeChanged && answer.Error.Code != controller.TeamSeatsErrorCodeBusy:
+			t.Fatalf("%s's purchase answered %+v", approvers[i].Name, answer.Error)
+		}
+	}
+	if buyer < 0 || answers[buyer].Seats != firstSeats || answers[buyer].NextSeats != firstSeats {
+		t.Fatalf("no purchase left the Team %d seats: %+v", firstSeats, answers)
+	}
+	if answers[buyer].AdmittedCount != 1 {
+		t.Fatalf("the bought seat let in %d who waited, want 1", answers[buyer].AdmittedCount)
+	}
+	charges := store.charged()
+	if len(charges) != 1 || charges[0].cents != quotes[buyer].AmountNow || store.seats() != 1 {
+		t.Fatalf("two purchases left %d charges and %d further seats", len(charges), store.seats())
+	}
+	requireUserPay6SeatCounts(ctx, t, world.World, fay.Root, firstSeats, firstSeats, firstSeats, 1)
+	if _, waits := userPay6WaitingRow(ctx, t, server.Id(waiting[0].MemberId)); waits {
+		t.Fatalf("%s joined first and still waits", waiting[0].Name)
+	}
+	requireUserPay6Waiting(ctx, t, world.World, team, waiting[1])
+	// the same purchase again, as after an answer that was lost, and the other's old price
+	for i, approver := range approvers {
+		if again := changeUserPay6Seats(ctx, t, world.World, approver.Root, quotes[i]); again.Error == nil || again.Error.Code != controller.TeamSeatsErrorCodeChanged {
+			t.Fatalf("%s's price of seats that changed since answered %+v", approver.Name, again)
+		}
+	}
+	if charges := store.charged(); len(charges) != 1 || store.seats() != 1 {
+		t.Fatalf("the old prices left %d charges and %d further seats", len(charges), store.seats())
+	}
+	requireUserPay6SeatCounts(ctx, t, world.World, fay.Root, firstSeats, firstSeats, firstSeats, 1)
+
+	const seats = firstSeats + 1
+	other := approvers[1-buyer]
+	quote := quoteUserPay6Seats(ctx, t, world.World, other.Root, seats)
+	if bought := changeUserPay6Seats(ctx, t, world.World, other.Root, quote); bought.Error != nil || bought.Seats != seats || bought.NextSeats != seats || bought.AdmittedCount != 1 {
+		t.Fatalf("the second seat's purchase answered %+v", bought)
+	}
+	if _, waits := userPay6WaitingRow(ctx, t, server.Id(waiting[1].MemberId)); waits {
+		t.Fatalf("%s still waits after the second seat", waiting[1].Name)
+	}
+	charges = store.charged()
+	if len(charges) != 2 || charges[1].cents != quote.AmountNow || charges[1].from != 1 || charges[1].to != 2 {
+		t.Fatalf("the second seat left %d charges", len(charges))
+	}
+	for _, charge := range charges {
+		store.deliver(ctx, world, charge)
+	}
+	store.requireSeatGrants(ctx, t)
+	requireUserPay6SeatCounts(ctx, t, world.World, team.Owner.Root, seats, seats, seats, 0)
+}
+
+// The two admins invite two people at the same moment, for whom one of the five
+// seats is left: one has it, with no device, and the other waits and has no
+// access. The seat of the one who goes is theirs at once, and the seats' job
+// finds nobody left to seat. They go too, so the Team keeps a free seat.
+func checkUserPay6FreedSeat(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, ben *WorldTeamMember) {
+	t := world.t
+	t.Helper()
+	const paid = userPay6IncludedSeats + 2
+	// the device of the person who went last may count until the exchange lets it go
+	defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6TeamDevices+1)()
 	type joinAnswer struct {
 		member *WorldTeamMember
 		invite *WorldTeamInvite
@@ -362,7 +1006,7 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 	}
 	start := make(chan struct{})
 	joins := make(chan joinAnswer, 2)
-	for name, admin := range map[string]*WorldTeamMember{"dee": team.Owner, "eli": ben} {
+	for name, admin := range map[string]*WorldTeamMember{"gus": team.Owner, "hana": ben} {
 		person, err := team.world.NewPerson(ctx, name)
 		if err != nil {
 			t.Fatal(err)
@@ -386,8 +1030,12 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 			if join.err != nil {
 				t.Fatal(join.err)
 			}
+			pending := model.GetNetworkMember(ctx, server.Id(join.member.MemberId)).Pending
+			if pending != join.member.WaitingForSeat {
+				t.Fatalf("%s was told that they wait %t, and waits %t", join.member.Name, join.member.WaitingForSeat, pending)
+			}
 			held := &seated
-			if model.GetNetworkMember(ctx, server.Id(join.member.MemberId)).Pending {
+			if pending {
 				held = &waiting
 			}
 			if *held != nil {
@@ -398,23 +1046,72 @@ func checkUserPay6TeamSeats(ctx context.Context, t testing.TB, team *WorldTeam) 
 			t.Fatal(ctx.Err())
 		}
 	}
-	requireUserPay6Seats(ctx, t, team, userPay6BoughtSeats, 1)
-	admitUserPay6Member(ctx, t, team, seated.member, seated.invite, 1)
-	if devices, err := team.EnrollMemberDevices(ctx, waiting.member, 1, ""); err == nil || len(devices) != 0 {
-		t.Fatal("a person who waits for a seat enrolled a device")
-	}
-	t.Log("PAY-6 the sixth person waits and has no access")
+	admitUserPay6Member(ctx, t, team, seated.member, seated.invite, 0)
+	requireUserPay6RecentClients(ctx, t, team.NetworkId, server.NowUtc(), map[*WorldTeamMember]int64{seated.member: 0})
+	requireUserPay6SeatCounts(ctx, t, world.World, team.Owner.Root, paid, paid, paid, 1)
+	requireUserPay6Waiting(ctx, t, world.World, team, waiting.member)
+	t.Log("PAY-6 a Member with no device has the last seat, and the sixth person waits and has no access")
 
-	if _, err := team.RemoveMember(ctx, team.Owner, ana, inactive); err != nil {
+	ana := team.Owner.Devices()[0]
+	if _, err := team.RemoveMember(ctx, team.Owner, ana, seated.member); err != nil {
 		t.Fatal(err)
 	}
-	jobSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-	if result, err := controller.RefreshTeamSeats(&controller.RefreshTeamSeatsArgs{}, jobSession); err != nil || result.AdmittedCount != 1 {
-		t.Fatalf("the freed seat went to nobody (%+v, %v)", result, err)
+	if _, waits := userPay6WaitingRow(ctx, t, server.Id(waiting.member.MemberId)); waits {
+		t.Fatalf("%s still waits for the seat that %s left", waiting.member.Name, seated.member.Name)
 	}
-	requireUserPay6Seats(ctx, t, team, userPay6BoughtSeats, 0)
+	requireUserPay6SeatCounts(ctx, t, world.World, team.Owner.Root, paid, paid, paid, 0)
+	jobSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	if result, err := controller.RefreshTeamSeats(&controller.RefreshTeamSeatsArgs{}, jobSession); err != nil || result.AdmittedCount != 0 {
+		t.Fatalf("the freed seat was given twice (%+v, %v)", result, err)
+	}
+	requireUserPay6SeatCounts(ctx, t, world.World, team.Owner.Root, paid, paid, paid, 0)
 	admitUserPay6Member(ctx, t, team, waiting.member, waiting.invite, 1)
 	t.Log("PAY-6 the person who waited has the freed seat and a device")
+	if _, err := team.RemoveMember(ctx, team.Owner, ana, waiting.member); err != nil {
+		t.Fatal(err)
+	}
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), paid-1)
+}
+
+// The seat of a person who left stays paid. An Admin removes no seat, a seat
+// that someone holds is never removed, nor one of the first three, and a free
+// one stops at the period's end with nothing given back.
+func checkUserPay6SeatRemoval(ctx context.Context, t testing.TB, world *World, store *userPay6SeatStore, team *WorldTeam, ben *WorldTeamMember) {
+	t.Helper()
+	const paid, held = userPay6IncludedSeats + 2, userPay6IncludedSeats + 1
+	charges := len(store.charged())
+	requireUserPay6SeatCounts(ctx, t, world, team.Owner.Root, paid, paid, held, 0)
+	remove := func(root string, seats int64) (int, *controller.TeamSeatsResult) {
+		return callUserPay6Seats[controller.TeamSeatsResult](ctx, t, world, root, http.MethodPost, "/network/team-seats",
+			&controller.TeamSeatsArgs{Seats: seats, FromSeats: paid, FromNextSeats: paid, Currency: "usd"})
+	}
+	if status, _ := remove(ben.Root, held); status != http.StatusForbidden {
+		t.Fatalf("an Admin removed a seat with HTTP %d", status)
+	}
+	if status, refused := remove(team.Owner.Root, held-1); status != http.StatusOK || refused.Error == nil || refused.Error.Code != controller.TeamSeatsErrorCodeInUse ||
+		refused.Error.MinSeats != held || !strings.HasPrefix(refused.Error.Message, fmt.Sprintf("%d people hold a seat.", held)) {
+		t.Fatalf("removing a held seat answered HTTP %d, %+v", status, refused.Error)
+	}
+	if status, refused := remove(team.Owner.Root, userPay6IncludedSeats-1); status != http.StatusOK || refused.Error == nil ||
+		refused.Error.Code != controller.TeamCheckoutErrorCodeSeatsTooFew || refused.Error.MinSeats != userPay6IncludedSeats {
+		t.Fatalf("removing one of the first seats answered HTTP %d, %+v", status, refused.Error)
+	}
+	requireUserPay6SeatCounts(ctx, t, world, team.Owner.Root, paid, paid, held, 0)
+	quote := quoteUserPay6Seats(ctx, t, world, team.Owner.Root, held)
+	if quote.AmountNow != 0 || quote.FromSeats != paid || quote.FromNextSeats != paid || !quote.RenewTime.Equal(store.subscription.AnchorTime) {
+		t.Fatalf("the removal's quote is %+v, want nothing charged and the seats until %s", quote, store.subscription.AnchorTime)
+	}
+	if removed := changeUserPay6Seats(ctx, t, world, team.Owner.Root, quote); removed.Error != nil || removed.Seats != paid || removed.NextSeats != held {
+		t.Fatalf("removing the free seat answered %+v", removed)
+	}
+	// the same press again names seats that changed since
+	if again := changeUserPay6Seats(ctx, t, world, team.Owner.Root, quote); again.Error == nil || again.Error.Code != controller.TeamSeatsErrorCodeChanged {
+		t.Fatalf("the same removal again answered %+v", again)
+	}
+	requireUserPay6SeatCounts(ctx, t, world, team.Owner.Root, paid, held, held, 0)
+	if store.seats() != 1 || len(store.charged()) != charges {
+		t.Fatalf("after the removal the processor renews %d further seats and made %d charges, want 1 and %d", store.seats(), len(store.charged()), charges)
+	}
 }
 
 // Creates and accepts a signed role invitation from the Team Owner's device.
@@ -442,6 +1139,8 @@ func enrollUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, pe
 	return member
 }
 
+// Files the membership of a person whose join was accepted, and enrolls the
+// requested clients.
 func admitUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, member *WorldTeamMember, invite *WorldTeamInvite, deviceCount int) {
 	t.Helper()
 	if _, err := team.AdmitMember(ctx, team.Owner.Devices()[0], member); err != nil {
@@ -480,86 +1179,134 @@ func requireUserPay6RecentClients(ctx context.Context, t testing.TB, networkId s
 	}
 }
 
-// The Team's five paid seats, how many are taken, and how many people wait.
-func requireUserPay6Seats(ctx context.Context, t testing.TB, team *WorldTeam, used int64, waiting int64) {
+// The seats the Team's people hold at the supplied instant.
+func requireUserPay6Seats(ctx context.Context, t testing.TB, team *WorldTeam, at time.Time, want int64) {
 	t.Helper()
-	want := model.TeamSeats{Paid: userPay6BoughtSeats, Used: used, Waiting: waiting}
-	if got := model.GetTeamSeats(ctx, team.NetworkId, server.NowUtc()); *got != want {
+	if got := userPay6HeldSeats(ctx, team.NetworkId, at); got != want {
 		roles, err := worldNetworkMemberRoles(ctx, team.NetworkId)
 		if err != nil {
-			t.Fatalf("the Team's seats are %+v, want %+v (read mirrored roles: %v)", *got, want, err)
+			t.Fatalf("%d people hold a seat, want %d (read mirrored roles: %v)", got, want, err)
 		}
 		memberRoles := map[string]string{}
 		for _, member := range team.Members() {
 			memberRoles[member.Name] = roles[server.Id(member.MemberId)]
 		}
-		t.Fatalf("the Team's seats are %+v, want %+v (mirrored fixture roles %v)", *got, want, memberRoles)
+		t.Fatalf("%d people hold a seat, want %d (mirrored fixture roles %v)", got, want, memberRoles)
 	}
 }
 
-// Runs and retries the real daily usage rollup at that day's simulated close: seats bought up front are reported to
-// no meter.
-func requireUserPay6NoSeatMeter(ctx context.Context, t testing.TB, networkId server.Id, day time.Time) {
+// Runs and retries the real daily usage rollup at that day's simulated close:
+// the day keeps how many seats were held, and no meter bills one, since seats
+// are bought up front.
+func requireUserPay6SeatMeter(ctx context.Context, t testing.TB, networkId server.Id, day time.Time, want int64) {
 	t.Helper()
 	for range 2 {
 		if _, err := model.RollupTeamServiceUsage(ctx, day, nil, 100, day.AddDate(0, 0, 1).Add(time.Minute)); err != nil {
-			t.Fatalf("roll up the Team's usage for %s (%v)", day.Format(time.DateOnly), err)
+			t.Fatalf("roll up Team seats for %s (%v)", day.Format(time.DateOnly), err)
 		}
+	}
+	var rows, held int64
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT COUNT(*), COALESCE(SUM(quantity), 0)::bigint FROM network_service_usage
+			WHERE network_id = $1 AND usage_day = $2 AND meter = $3`, networkId, day, model.TeamMeterSeats).Scan(&rows, &held))
+	})
+	if rows != 1 || held != want {
+		t.Fatalf("%s keeps %d rows of %d held seats, want one of %d", day.Format(time.DateOnly), rows, held, want)
 	}
 	for _, report := range model.GetStripeMeterReports(ctx, networkId, day) {
 		if report.Meter == model.TeamMeterSeats {
-			t.Fatalf("the Stripe seat meter for %s has %d", day.Format(time.DateOnly), report.Value)
+			t.Fatalf("a meter bills %d seats of %s, which are bought up front", report.Value, day.Format(time.DateOnly))
 		}
 	}
+}
+
+// How many of a Team's seats are in use at a time.
+func userPay6HeldSeats(ctx context.Context, networkId server.Id, at time.Time) int64 {
+	return model.GetTeamSeats(ctx, networkId, at).Used
+}
+
+// One Team's purchase at the private Stripe: the seats its checkout is to sell,
+// and what Stripe names its subscription and first invoice.
+type userPay6TeamOrder struct {
+	networkId      server.Id
+	seats          int64
+	subscriptionId string
+	invoiceId      string
+}
+
+// The purchase of the first three seats alone.
+func newUserPay6TeamOrder(networkId server.Id) *userPay6TeamOrder {
+	return &userPay6TeamOrder{networkId: networkId, seats: userPay6IncludedSeats, subscriptionId: userPay6Subscription, invoiceId: userPay6FirstInvoice}
+}
+
+// The seats past the first three, each a price of its own.
+func (self *userPay6TeamOrder) furtherSeats() int64 {
+	return self.seats - userPay6IncludedSeats
 }
 
 // Extends the private store with the recurring price and invoice shapes that
 // FakeStripe's one-time Checkout does not serve. The webhook goes through
 // the public verifier and the API's normal Team subscription writer.
 func payUserPay6TeamInvoice(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id, root string) {
+	world.t.Helper()
+	payUserPay6TeamInvoiceFrom(ctx, world, networkId, startUserPay6TeamCheckout(ctx, world, root, &controller.TeamCheckoutArgs{}))
+}
+
+// Starts the Checkout that root's person asks the public route for.
+func startUserPay6TeamCheckout(ctx context.Context, world *computeLedgerStripeFixture, root string, args *controller.TeamCheckoutArgs) func() (*controller.TeamCheckoutResult, error) {
+	return func() (*controller.TeamCheckoutResult, error) {
+		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, args)
+		result := &controller.TeamCheckoutResult{}
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("the Checkout route answered HTTP %d", status)
+		}
+		return result, json.Unmarshal(body, result)
+	}
+}
+
+// The same first invoice, for the Checkout that checkout starts.
+func payUserPay6TeamInvoiceFrom(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id,
+	checkout func() (*controller.TeamCheckoutResult, error),
+) {
+	world.t.Helper()
+	payUserPay6TeamOrder(ctx, world, newUserPay6TeamOrder(networkId), checkout)
+}
+
+// Sells order by the Checkout that checkout starts, and delivers its first
+// invoice twice.
+func payUserPay6TeamOrder(ctx context.Context, world *computeLedgerStripeFixture, order *userPay6TeamOrder,
+	checkout func() (*controller.TeamCheckoutResult, error),
+) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	defer server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `compute:
-  product_id: prod_integration
-  success_url: https://billing.example/complete
-  cancel_url: https://billing.example/cancel
-checkout:
-  success_url: https://billing.example/complete
-  cancel_url: https://billing.example/cancel
-team_prices:
-  seats_month: %s
-  seat_month: %s
-`, userPay6SeatsPrice, userPay6SeatPrice))()
-	checkout := make(chan url.Values, 1)
+	networkId := order.networkId
+	forms := make(chan url.Values, 1)
 	invoices := make(chan map[string]any, 1)
-	private := startUserPay6TeamStripe(world, networkId, checkout, invoices)
+	private := startUserPay6TeamOrderStripe(world, order, forms, invoices)
 	defer private.Close()
-	previousBackend := stripe.GetBackend(stripe.APIBackend)
-	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
-		URL: stripe.String(private.URL), HTTPClient: private.Client(), MaxNetworkRetries: stripe.Int64(0),
-	}))
-	defer stripe.SetBackend(stripe.APIBackend, previousBackend)
-	restoreOrigin, err := controller.Testing_UseLoopbackStripeOrigin(private.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restoreOrigin()
+	defer installUserPay6Stripe(t, private)()
 	started := server.NowUtc().Truncate(time.Second)
-	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{Seats: userPay6BoughtSeats})
-	result := &controller.TeamCheckoutResult{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error != nil || result.UiMode != "hosted" ||
+	result, err := checkout()
+	if err != nil {
+		t.Fatalf("start the hosted Team Checkout: %v", err)
+	}
+	if result.Error != nil || result.UiMode != "hosted" ||
 		result.SessionId != userPay6StripeSession || result.CheckoutUrl != "https://checkout.stripe.example/c/"+userPay6StripeSession {
 		code := ""
 		if result.Error != nil {
 			code = result.Error.Code
 		}
-		t.Fatalf("start the hosted Team Checkout (HTTP %d, code %q, %v)", status, code, err)
+		t.Fatalf("start the hosted Team Checkout (code %q)", code)
 	}
 	var form url.Values
 	select {
-	case form = <-checkout:
+	case form = <-forms:
 	case <-ctx.Done():
 		t.Fatalf("read the Stripe Checkout request (%v)", ctx.Err())
 	}
@@ -568,43 +1315,26 @@ team_prices:
 	customerId := form.Get("customer")
 	if err != nil || !anchor.After(started) || anchor.Hour() != 0 || customerId == "" || form.Get("mode") != "subscription" ||
 		form.Get("client_reference_id") != networkId.String() || form.Get("subscription_data[metadata][team]") != "1" ||
-		form.Get("subscription_data[metadata][network_id]") != networkId.String() || form.Get("line_items[0][price]") != userPay6SeatsPrice ||
-		form.Get("line_items[0][quantity]") != "1" || form.Get("line_items[1][price]") != userPay6SeatPrice ||
-		form.Get("line_items[1][quantity]") != strconv.Itoa(userPay6BoughtSeats-userPay6IncludedSeats) || form.Has("line_items[2][price]") {
-		t.Fatal("Stripe Checkout did not buy the first three seats together, two more and the correct network identity")
+		form.Get("subscription_data[metadata][network_id]") != networkId.String() || form.Get("line_items[0][price]") != userPay6BasePrice ||
+		form.Get("line_items[0][quantity]") != "1" {
+		t.Fatal("Stripe Checkout did not buy the first three seats together, with the correct network identity")
 	}
-	// The external invoice bills the checkout's short initial period once:
-	// the first seats' price and one for each further seat.
-	const monthlyCents = userPay6MonthlyCents * (1 + userPay6BoughtSeats - userPay6IncludedSeats)
+	furtherSeats := order.furtherSeats()
+	if furtherSeats == 0 && form.Has("line_items[1][price]") || 0 < furtherSeats && (form.Get("line_items[1][price]") != userPay6SeatPrice ||
+		form.Get("line_items[1][quantity]") != strconv.FormatInt(furtherSeats, 10)) || form.Has("line_items[2][price]") {
+		t.Fatalf("Stripe Checkout sells %s of %q past the first three seats, want %d", form.Get("line_items[1][quantity]"), form.Get("line_items[1][price]"), furtherSeats)
+	}
+	// The external invoice bills the checkout's short initial period once: the
+	// first seats' price, and one for each further seat.
+	monthlyCents := userPay6MonthlyCents * time.Duration(1+furtherSeats)
 	firstCents := max(1, int(monthlyCents*anchor.Sub(started)/anchor.AddDate(0, 1, 0).Sub(anchor)))
-	invoices <- userPay6Invoice(networkId, customerId, started, anchor, firstCents)
-	event := map[string]any{
-		"id": "evt_fixture_team_first", "type": "invoice.paid", "created": started.Unix(),
-		"data": map[string]any{"object": controller.StripeEventInvoiceObject{
-			Id: userPay6FirstInvoice, Total: firstCents, Customer: customerId, Currency: "usd", BillingReason: "subscription_create",
-		}},
-	}
-	encoded, err := json.Marshal(event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	invoices <- userPay6Invoice(order, customerId, started, anchor, firstCents)
 	var firstGrantId server.Id
 	for attempt := range 2 {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, world.apiOrigin()+"/pay/stripe", bytes.NewReader(encoded))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Stripe-Signature", computetest.FakeStripeSignature(server.NowUtc(), encoded, world.stripe.WebhookSecret()))
-		response, err := world.apiClient().Do(request)
-		if err != nil {
-			t.Fatalf("deliver the signed Team invoice, attempt %d (%v)", attempt+1, err)
-		}
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("deliver the signed Team invoice, attempt %d (HTTP %d)", attempt+1, response.StatusCode)
-		}
-		grantId := requireUserPay6TeamInvoiceCredit(ctx, t, networkId, customerId, started, anchor, firstCents)
+		deliverUserPay6Invoice(ctx, world, "evt_"+order.invoiceId, controller.StripeEventInvoiceObject{
+			Id: order.invoiceId, Total: firstCents, Customer: customerId, Currency: "usd", BillingReason: "subscription_create",
+		}, started)
+		grantId := requireUserPay6TeamInvoiceCredit(ctx, t, order, customerId, started, anchor, firstCents)
 		if attempt == 0 {
 			firstGrantId = grantId
 		} else if grantId != firstGrantId {
@@ -614,19 +1344,87 @@ team_prices:
 	}
 }
 
+// Points the API's Stripe calls at one private server, with the prices and
+// return addresses its checkouts need. The answer restores them.
+func installUserPay6Stripe(t testing.TB, private *httptest.Server) func() {
+	t.Helper()
+	popConfig := server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `compute:
+  product_id: prod_integration
+  success_url: https://billing.example/complete
+  cancel_url: https://billing.example/cancel
+checkout:
+  success_url: https://billing.example/complete
+  cancel_url: https://billing.example/cancel
+team_prices:
+  seats_month: %s
+  seat_month: %s
+`, userPay6BasePrice, userPay6SeatPrice))
+	previousBackend := stripe.GetBackend(stripe.APIBackend)
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL: stripe.String(private.URL), HTTPClient: private.Client(), MaxNetworkRetries: stripe.Int64(0),
+	}))
+	restoreOrigin, err := controller.Testing_UseLoopbackStripeOrigin(private.URL)
+	if err != nil {
+		stripe.SetBackend(stripe.APIBackend, previousBackend)
+		popConfig()
+		t.Fatal(err)
+	}
+	return func() {
+		restoreOrigin()
+		stripe.SetBackend(stripe.APIBackend, previousBackend)
+		popConfig()
+	}
+}
+
+// Posts Stripe's signed invoice.paid to the public webhook route.
+func deliverUserPay6Invoice(ctx context.Context, world *computeLedgerStripeFixture, eventId string, invoice controller.StripeEventInvoiceObject, created time.Time) {
+	world.t.Helper()
+	deliverUserPay6Event(ctx, world, eventId, "invoice.paid", invoice, created)
+}
+
+// Posts one signed event of Stripe's to the public webhook route.
+func deliverUserPay6Event(ctx context.Context, world *computeLedgerStripeFixture, eventId string, eventType string, object any, created time.Time) {
+	t := world.t
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{
+		"id": eventId, "object": "event", "type": eventType, "created": created.Unix(), "data": map[string]any{"object": object},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, world.apiOrigin()+"/pay/stripe", bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Stripe-Signature", computetest.FakeStripeSignature(server.NowUtc(), encoded, world.stripe.WebhookSecret()))
+	response, err := world.apiClient().Do(request)
+	if err != nil {
+		t.Fatalf("deliver the signed event %s: %v", eventId, err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("deliver the signed event %s: HTTP %d", eventId, response.StatusCode)
+	}
+}
+
 // Checks the billed window, the active transfer allowance and the revenue
 // recorded for the first invoice after each signed delivery.
-func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, networkId server.Id, customerId string,
+func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, order *userPay6TeamOrder, customerId string,
 	start, anchor time.Time, grossCents int) server.Id {
 	t.Helper()
-	paidNetwork, ok := model.GetStripeInvoiceNetworkId(ctx, userPay6FirstInvoice)
+	networkId := order.networkId
+	paidNetwork, ok := model.GetStripeInvoiceNetworkId(ctx, order.invoiceId)
 	subscription := model.GetLiveTeamSubscription(ctx, networkId)
 	renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeTeam, model.SubscriptionMarketStripe)
-	if !ok || paidNetwork != networkId || subscription == nil || subscription.SubscriptionId != userPay6Subscription ||
+	if !ok || paidNetwork != networkId || subscription == nil || subscription.SubscriptionId != order.subscriptionId ||
 		subscription.CustomerId != customerId || !subscription.AnchorTime.Equal(anchor) || !subscription.StartTime.Equal(start) ||
-		renewal == nil || renewal.TransactionId != userPay6FirstInvoice || !renewal.StartTime.Equal(start) || !renewal.EndTime.Equal(anchor) ||
+		renewal == nil || renewal.TransactionId != order.invoiceId || !renewal.StartTime.Equal(start) || !renewal.EndTime.Equal(anchor) ||
 		len(model.GetTeamSubscriptions(ctx, networkId)) != 1 {
 		t.Fatal("the signed invoice did not leave one Team contract for the paid billing window")
+	}
+	if seats := model.GetTeamSeats(ctx, networkId, server.NowUtc()); seats.Paid != order.seats || seats.Waiting != 0 || seats.Fixed {
+		t.Fatalf("the signed invoice of %d seats left %+v", order.seats, *seats)
 	}
 	var grant *model.TransferBalance
 	for _, balance := range model.GetActiveTransferBalances(ctx, networkId) {
@@ -643,8 +1441,8 @@ func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, network
 	if grant == nil {
 		t.Fatal("the Team invoice left no active transfer grant")
 	}
-	// each bought seat adds Pro's month of data
-	data := model.Pro().Pro.Data * userPay6BoughtSeats
+	// each seat adds Pro's data for its part of the month
+	data := userPay6SeatData(order.seats, start, anchor)
 	grantEnd := anchor.Add(model.ProGrantGrace)
 	if !grant.Pro || grant.StartBalanceByteCount != data || grant.NetRevenue != 0 ||
 		!grant.StartTime.Equal(start) || !grant.EndTime.Equal(grantEnd) {
@@ -663,10 +1461,10 @@ func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, network
 		server.Raise(conn.QueryRow(ctx, `
 			SELECT COUNT(*), COALESCE(SUM(net_revenue_nano_cents), 0)::bigint FROM subscription_renewal
 			WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4`,
-			networkId, model.SubscriptionTypeTeam, model.SubscriptionMarketStripe, userPay6FirstInvoice).Scan(&renewalCount, &booked))
+			networkId, model.SubscriptionTypeTeam, model.SubscriptionMarketStripe, order.invoiceId).Scan(&renewalCount, &booked))
 	})
-	// A cent is 10 million of the ledger's units. Team keeps 70% of what
-	// the seats cost after the same fees used for a paid subscription.
+	// A cent is 10 million of the ledger's units. Team keeps 70% of what the
+	// seats cost after the same fees used for a paid subscription.
 	wantRevenue := model.NanoCents(grossCents) * 7_000_000
 	if renewalCount != 1 || booked != wantRevenue || subsidy != wantRevenue {
 		t.Fatalf("the Team invoice recorded %d renewal rows, billed net %d and grant subsidy %d, want one renewal and %d in each revenue field",
@@ -678,6 +1476,11 @@ func requireUserPay6TeamInvoiceCredit(ctx context.Context, t testing.TB, network
 // Uses FakeStripe for customer creation and script answers for only the new
 // recurring routes. Every request ends within two private HTTP listeners.
 func startUserPay6TeamStripe(world *computeLedgerStripeFixture, networkId server.Id, checkout chan<- url.Values, invoices chan map[string]any) *httptest.Server {
+	return startUserPay6TeamOrderStripe(world, newUserPay6TeamOrder(networkId), checkout, invoices)
+}
+
+// startUserPay6TeamStripe for the seats and the ids of order.
+func startUserPay6TeamOrderStripe(world *computeLedgerStripeFixture, order *userPay6TeamOrder, checkout chan<- url.Values, invoices chan map[string]any) *httptest.Server {
 	mux := http.NewServeMux()
 	proxy := httputil.NewSingleHostReverseProxy(world.route.fake)
 	proxy.Transport = world.route.local
@@ -691,16 +1494,7 @@ func startUserPay6TeamStripe(world *computeLedgerStripeFixture, networkId server
 			write(w, map[string]any{"object": "list", "data": []any{}, "has_more": false})
 		})
 	}
-	for _, priceId := range []string{userPay6SeatsPrice, userPay6SeatPrice} {
-		mux.HandleFunc("GET /v1/prices/"+priceId, func(w http.ResponseWriter, _ *http.Request) {
-			price := map[string]any{
-				"id": priceId, "object": "price", "active": true, "currency": "usd", "billing_scheme": "per_unit",
-				"unit_amount_decimal": strconv.Itoa(userPay6MonthlyCents),
-				"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
-			}
-			write(w, price)
-		})
-	}
+	serveUserPay6Prices(mux)
 	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "invalid fixture Checkout form", http.StatusBadRequest)
@@ -715,10 +1509,10 @@ func startUserPay6TeamStripe(world *computeLedgerStripeFixture, networkId server
 		write(w, map[string]any{
 			"id": userPay6StripeSession, "object": "checkout.session", "status": "open", "mode": "subscription", "ui_mode": "hosted",
 			"url": "https://checkout.stripe.example/c/" + userPay6StripeSession, "metadata": map[string]string{"team": "1"},
-			"client_reference_id": networkId.String(),
+			"client_reference_id": order.networkId.String(),
 		})
 	})
-	mux.HandleFunc("GET /v1/invoices/"+userPay6FirstInvoice, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/invoices/"+order.invoiceId, func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case invoice := <-invoices:
 			invoices <- invoice
@@ -726,42 +1520,48 @@ func startUserPay6TeamStripe(world *computeLedgerStripeFixture, networkId server
 		case <-r.Context().Done():
 		}
 	})
-	mux.HandleFunc("GET /v1/subscriptions/"+userPay6Subscription, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/subscriptions/"+order.subscriptionId, func(w http.ResponseWriter, _ *http.Request) {
+		item := func(itemId string, priceId string, quantity int64) map[string]any {
+			return map[string]any{"id": itemId, "object": "subscription_item", "quantity": quantity, "price": map[string]string{"id": priceId}}
+		}
+		items := []map[string]any{item(userPay6BaseItem, userPay6BasePrice, 1)}
+		if furtherSeats := order.furtherSeats(); 0 < furtherSeats {
+			items = append(items, item(userPay6SeatItem, userPay6SeatPrice, furtherSeats))
+		}
 		write(w, map[string]any{
-			"id": userPay6Subscription, "object": "subscription", "status": "active",
-			"metadata": map[string]string{"network_id": networkId.String(), "team": "1"},
-			"items": map[string]any{"object": "list", "data": []map[string]any{
-				{"id": "si_fixture_team_seats", "quantity": 1, "price": map[string]string{"id": userPay6SeatsPrice}},
-				{"id": "si_fixture_team_seat", "quantity": userPay6BoughtSeats - userPay6IncludedSeats, "price": map[string]string{"id": userPay6SeatPrice}},
-			}},
+			"id": order.subscriptionId, "object": "subscription", "status": "active",
+			"metadata": map[string]string{"network_id": order.networkId.String(), "team": "1"},
+			"items":    map[string]any{"object": "list", "data": items},
 		})
 	})
 	return httptest.NewServer(mux)
 }
 
 // Supplies the provider's expanded short initial invoice, with a line for the
-// first seats and one for the further. The event uses this fixture charge amount.
-func userPay6Invoice(networkId server.Id, customerId string, start, end time.Time, cents int) map[string]any {
-	const furtherSeats = userPay6BoughtSeats - userPay6IncludedSeats
-	furtherCents := cents * furtherSeats / (1 + furtherSeats)
+// first seats and one for the further. The event uses this fixture charge
+// amount.
+func userPay6Invoice(order *userPay6TeamOrder, customerId string, start, end time.Time, cents int) map[string]any {
 	line := func(id string, priceId string, quantity int, amount int) map[string]any {
 		return map[string]any{
-			"id": id, "type": "subscription", "subscription": userPay6Subscription, "amount": amount, "quantity": quantity,
+			"id": id, "type": "subscription", "subscription": order.subscriptionId, "amount": amount, "quantity": quantity,
 			"currency": "usd", "price": map[string]string{"id": priceId},
 			"period": map[string]int64{"start": start.Unix(), "end": end.Unix()},
 		}
 	}
+	furtherSeats := int(order.furtherSeats())
+	furtherCents := cents * furtherSeats / (1 + furtherSeats)
+	lines := []map[string]any{line("il_"+order.invoiceId+"_seats", userPay6BasePrice, 1, cents-furtherCents)}
+	if 0 < furtherSeats {
+		lines = append(lines, line("il_"+order.invoiceId+"_seat", userPay6SeatPrice, furtherSeats, furtherCents))
+	}
 	return map[string]any{
-		"id": userPay6FirstInvoice, "object": "invoice", "status": "paid", "billing_reason": "subscription_create",
+		"id": order.invoiceId, "object": "invoice", "status": "paid", "billing_reason": "subscription_create",
 		"paid": true, "currency": "usd", "amount_paid": cents, "total": cents, "created": start.Unix(),
 		"customer": map[string]any{"id": customerId, "object": "customer"},
 		"subscription": map[string]any{
-			"id": userPay6Subscription, "object": "subscription", "status": "active", "customer": customerId,
-			"metadata": map[string]string{"network_id": networkId.String(), "team": "1"},
+			"id": order.subscriptionId, "object": "subscription", "status": "active", "customer": customerId,
+			"metadata": map[string]string{"network_id": order.networkId.String(), "team": "1"},
 		},
-		"lines": map[string]any{"object": "list", "data": []map[string]any{
-			line("il_fixture_team_seats", userPay6SeatsPrice, 1, cents-furtherCents),
-			line("il_fixture_team_seat", userPay6SeatPrice, furtherSeats, furtherCents),
-		}},
+		"lines": map[string]any{"object": "list", "data": lines},
 	}
 }

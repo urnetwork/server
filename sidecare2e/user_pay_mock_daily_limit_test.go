@@ -18,9 +18,12 @@ import (
 // The fourth metered block exceeds the mandate. The same account can
 // still buy credit directly without enabling automatic card charges.
 func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-mock-daily-topup-limit")
+		note := closing.tierNote(ctx, t, buyer)
 		device := buyer.Owner()
 		identity := device.Sidecar().Identity()
 		client := world.client(device)
@@ -36,6 +39,7 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 		const maxBlocks = 3
 		requirePay3LegacyRefused(ctx, world, client, credits, threshold)
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		enablePay3Meter(ctx, world, buyer, client)
 		const attemptsRoute = "POST /v1/payment_intents"
 		const sessionsRoute = "POST /v1/checkout/sessions"
@@ -98,5 +102,10 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 			}
 		}
 		world.checkCharge(initialIntent, pack, 0)
+		// the first cycle spends the pack down to the low balance, and each later one the block before it
+		wallet := paySoloWallet(buyer, note, pack+maxBlocks*pay3Block, 0, map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindEnclaveHostEgress: pack - lowBalance + maxBlocks*pay3Block})
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
+	run.qualify(t, childOutput, ranChild)
 }

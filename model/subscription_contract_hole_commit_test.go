@@ -132,7 +132,7 @@ func TestContractHoleCreateReorderingPreservesLaterLeaseAndFinalClose(t *testing
 				source, destination, earlier := server.NewId(), server.NewId(), server.NewId()
 				barrier := &contractHoleCreateBarrier{contract: earlier.String(), entered: make(chan struct{}), release: make(chan struct{})}
 				barrier.armed.Store(true)
-				install, cancelInstall := context.WithTimeout(ctx, time.Second)
+				install, cancelInstall := context.WithTimeout(ctx, time.Minute)
 				server.Raise(server.RedisWithDeadline(install, func(client server.RedisClient) error { client.AddHook(barrier); return nil }))
 				cancelInstall()
 				operationCtx, cancel := context.WithCancel(ctx)

@@ -1,7 +1,7 @@
 //go:build sidecar_localstack
 
-// TestT3Rows: every FS row registered on T3, under §22.8's rules with the nightly seeds (sidecar-t3.sh's rows). One case
-// after another takes over a day, FS-1 alone losing each of its writes once over real stores, so the test hands the cases' runs
+// TestT3Rows: every FS row registered on T3 that this package runs (t3RowsElsewhere names the rest), under §22.8's rules
+// with the nightly seeds (sidecar-t3.sh's rows). One case after another takes over a day, FS-1 alone losing each of its writes once over real stores, so the test hands the cases' runs
 // (sidecartest/fault's RowRuns) one at a time to child processes of this binary, each holding one Net at a time in a test
 // environment of its own, a database and a Redis database, on the one private stack; every Net's buckets are its own
 // already. Every run still runs, once, under the seed, lost write or trace the rules give it, and nothing is rerun
@@ -20,6 +20,8 @@
 //	SIDECAR_T3_ROWS_SEEDS      "1-10" runs those seeds, with the fixed runs, the twins and the replays; a range that ends at
 //	                           the last nightly seed runs the lost writes too. Empty: every run
 //	SIDECAR_T3_ROWS_ONLY       cases to run, by their names, with ";" between them: "FS-1;FS-19's grant". Empty: every case
+//	SIDECAR_T3_ROWS_PART       i/n: every nth case from the ith, written down in a directory of the part's own; empty:
+//	                           every case (sidecar-t3.sh's ROWS_PARTS)
 //	SIDECAR_T3_ROWS_PROCESSES  how many child processes
 //	SIDECAR_T3_ROWS_RUN        one run of the one case SIDECAR_T3_ROWS_ONLY names, made in this process and written
 //	                           nowhere: what a failure's text says to repeat it with
@@ -78,16 +80,6 @@ func TestT3Rows(t *testing.T) {
 	rows := newT3Rows(t)
 	rows.work()
 	rows.report()
-}
-
-func t3Registrations() []*fault.Registration {
-	registrations := []*fault.Registration{}
-	for _, registration := range fault.Registered() {
-		if slices.Contains(registration.Tiers, fault.TierT3) {
-			registrations = append(registrations, registration)
-		}
-	}
-	return registrations
 }
 
 func newRowRuns(t testing.TB, registration *fault.Registration) *fault.RowRuns {
@@ -152,7 +144,7 @@ func makeRowRun(t testing.TB, runs *fault.RowRuns, run *fault.RowRun) *fault.Row
 
 // One run by its name, in this process.
 func repeatRow(t *testing.T, caseName string, name string) {
-	for _, registration := range t3Registrations() {
+	for _, registration := range t3RowRegistrations() {
 		runs := newRowRuns(t, registration)
 		if runs.Case().String() != caseName {
 			continue
@@ -205,7 +197,7 @@ func serveRows(t *testing.T) {
 	}()
 	testEnvWithSchema().Run(t, func(tb testing.TB) {
 		cases := map[string]*fault.RowRuns{}
-		for _, registration := range t3Registrations() {
+		for _, registration := range t3RowRegistrations() {
 			runs := newRowRuns(tb, registration)
 			cases[runs.Case().String()] = runs
 		}
@@ -259,6 +251,9 @@ func newT3Rows(t *testing.T) *t3Rows {
 	self.changed = sync.NewCond(&self.stateLock)
 	if self.directory == "" {
 		self.directory = t.TempDir()
+	} else if part := os.Getenv(t3RowsPartEnv); part != "" {
+		// each part is a process of its own, and may run beside the others
+		self.directory = filepath.Join(self.directory, "part-"+strings.ReplaceAll(part, "/", "-of-"))
 	}
 	if err := os.MkdirAll(filepath.Join(self.directory, "failed"), 0o755); err != nil {
 		t.Fatal(err)
@@ -279,15 +274,19 @@ func newT3Rows(t *testing.T) *t3Rows {
 	if text := os.Getenv("SIDECAR_T3_ROWS_ONLY"); text != "" {
 		only = strings.Split(text, ";")
 	}
-	registrations := t3Registrations()
+	registrations := t3RowRegistrations()
 	if len(registrations) == 0 {
 		t.Fatal("no FS row registered on T3")
+	}
+	part, err := t3RowsPart(registrations, os.Getenv(t3RowsPartEnv))
+	if err != nil {
+		t.Fatal(err)
 	}
 	byName := map[string]*fault.RowRuns{}
 	for _, registration := range registrations {
 		runs := newRowRuns(t, registration)
 		byName[runs.Case().String()] = runs
-		if len(only) == 0 || slices.Contains(only, runs.Case().String()) {
+		if slices.Contains(part, registration) && (len(only) == 0 || slices.Contains(only, runs.Case().String())) {
 			self.cases = append(self.cases, runs)
 		}
 	}

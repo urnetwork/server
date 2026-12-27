@@ -238,6 +238,48 @@ func TestAbuseLiftThroughTheCase(t *testing.T) {
 	})
 }
 
+// A machine's lift of an action a person took leaves that person's reason with it, for the second reviewer of an appeal,
+// and has its own words in its own row. One that no person reviewed takes the lift's.
+func TestAbuseMachineLiftKeepsThePersonsReason(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		reviewerId := server.NewId()
+		for _, c := range []struct {
+			reviewerId *server.Id
+			reason     string
+			want       string
+		}{
+			{reviewerId: &reviewerId, reason: "the page copies a bank's sign-in", want: "the page copies a bank's sign-in"},
+			{want: "the action's own end passed"},
+		} {
+			args, caseId := testHostKill(t, ctx, now)
+			args.ReviewerId = c.reviewerId
+			args.ReviewReason = c.reason
+			action, _, err := testRecordAbuseAction(t, ctx, args, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lift, _, _, err := testRecordAbuseLift(t, ctx, &AbuseLiftArgs{
+				ActionId:       server.NewId(),
+				CaseId:         caseId,
+				LiftedActionId: action.ActionId,
+				ReviewState:    AbuseReviewStateLifted,
+				ReviewReason:   "the action's own end passed",
+			}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lifted := GetAbuseAction(ctx, action.ActionId); lifted.ReviewState != AbuseReviewStateLifted || lifted.ReviewReason != c.want {
+				t.Errorf("the lifted action reads %s for %q, want %q", lifted.ReviewState, lifted.ReviewReason, c.want)
+			}
+			if lift.ReviewReason != "the action's own end passed" {
+				t.Errorf("the lift reads %q", lift.ReviewReason)
+			}
+		}
+	})
+}
+
 // A case with an action still pending stays open after another is lifted.
 func TestAbuseLiftLeavesAnUnsettledCaseOpen(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

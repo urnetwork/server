@@ -19,7 +19,7 @@ package model
 //	             signed, and one more who goes leaves too few to sign, or too few
 //	             are left already
 //	idp          a team gained an OIDC IdP, which signs members in
-//	             (TEAM-M6-05)
+//	             (TEAM-M6-05), and idp_removed when an Owner took one away
 //	domain       a team added a domain to verify, and domain_verified when it
 //	             proved one, from when the domain's sign-ins route to the
 //	             team's IdP (TEAM-M6-06)
@@ -63,6 +63,8 @@ const (
 	// what an Owner changes of the team's IdPs (network_idp_change_model.go)
 	SecurityNetworkAuthorityIdpSecret      = "idp_secret"
 	SecurityNetworkAuthorityIdpRemoved     = "idp_removed"
+	SecurityNetworkAuthorityIdpKeyMade     = "idp_key_made"
+	SecurityNetworkAuthorityIdpKeyUsed     = "idp_key_used"
 	SecurityNetworkAuthoritySsoRequired    = "sso_required"
 	SecurityNetworkAuthoritySsoNotRequired = "sso_not_required"
 	// members came in again whose access had ended with their IdP sign-in
@@ -88,6 +90,12 @@ const (
 	SecurityNetworkAuthorityOauthClient = "oauth_client"
 	// a team was issued a SCIM bearer, which replaced any earlier one (QD-828)
 	SecurityNetworkAuthorityScimToken = "scim_token"
+	// the record of the last domain that leads to the IdP a team requires was
+	// not found, for the first time in its failing run (§7.6)
+	SecurityNetworkAuthoritySsoDomainFailing = "sso_domain_failing"
+	// the operator cleared the reauth_deadline of Owners of a team whose IdP is
+	// gone and that did not require it (§7.6)
+	SecurityNetworkAuthorityOwnerReauth = "owner_reauth"
 )
 
 // One change of a network's authority.

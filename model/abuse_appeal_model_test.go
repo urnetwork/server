@@ -43,14 +43,6 @@ func testNoticedAbuseCase(t testing.TB, ctx context.Context, networkId server.Id
 	return
 }
 
-// Runs a statement of the test's own.
-func testAbuseExec(t testing.TB, ctx context.Context, sql string, args ...any) {
-	t.Helper()
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, sql, args...))
-	})
-}
-
 // The case's state, close time and review clock.
 func testAbuseCaseState(t testing.TB, ctx context.Context, caseId server.Id) (state string, closeTime *time.Time, reviewDueTime *time.Time) {
 	t.Helper()

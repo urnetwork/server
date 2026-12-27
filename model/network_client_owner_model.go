@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -287,6 +288,9 @@ const (
 	// QD-1421: an egress window is a sidecar's child with no no-egress claim,
 	// never a forwarding, ephemeral or proxy client
 	clientEgressWindowMessage = "An egress window is a child of a sidecar's own client, with no other mark."
+	// QD-1699: a new top-level client's no-egress claim lasts its life, which
+	// only a strict_exp client's tokens are held to
+	clientNoEgressStrictExpMessage = "Only a sidecar client that keeps strict_exp can declare no egress."
 	// an auth key that does not admit: unknown, expired or spent, said alike
 	networkEnrollAuthKeyInvalidMessage = "The auth key is not valid."
 	// D-TRUST-3: until stage 2 is live, a strict_exp client exists only in a
@@ -380,25 +384,33 @@ var ErrClientProofKeyNotBound = errors.New("Client has no bound key.")
 //
 // The binding's key is GetClientBindingKey's, which refuses an older
 // generation's. The owner row's column is MG1's, so a binary without MG1 reads
-// the binding alone, and a client with no binding has no key there.
+// the binding alone, and a client with no binding has no key there. A read that
+// fails is ErrClientKeyUnread, never ErrClientProofKeyNotBound: a proof is
+// refused either way, but only the second is the client's fault.
 func ClientProofPublicKey(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
 	clientPublicKey, err := GetClientBindingKey(ctx, clientId)
 	if err == nil && len(clientPublicKey) == ed25519.PublicKeySize {
 		return ed25519.PublicKey(clientPublicKey), nil
 	}
+	if errors.Is(err, ErrClientKeyUnread) {
+		return nil, err
+	}
 	if !server.SidecarMg1Linked() {
 		return nil, ErrClientProofKeyNotBound
 	}
-	enrolledKey, found := getEnrolledClientPublicKey(ctx, clientId)
+	enrolledKey, found, err := getEnrolledClientPublicKey(ctx, clientId)
+	if err != nil {
+		return nil, err
+	}
 	if !found || len(enrolledKey) != ed25519.PublicKeySize {
 		return nil, ErrClientProofKeyNotBound
 	}
 	return ed25519.PublicKey(enrolledKey), nil
 }
 
-// The client_public_key its enrollment stored, false for none or an error.
-func getEnrolledClientPublicKey(ctx context.Context, clientId server.Id) (clientPublicKey []byte, found bool) {
-	server.HandleError(func() {
+// The client_public_key its enrollment stored, false for none, ErrClientKeyUnread where it could not be read.
+func getEnrolledClientPublicKey(ctx context.Context, clientId server.Id) (clientPublicKey []byte, found bool, err error) {
+	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
 				ctx,
@@ -412,7 +424,9 @@ func getEnrolledClientPublicKey(ctx context.Context, clientId server.Id) (client
 				}
 			})
 		})
-	})
+	}); r != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrClientKeyUnread, r)
+	}
 	return
 }
 
@@ -535,12 +549,19 @@ type NetworkEnrollRequestSettings struct {
 	// mint rather than failing its insert. Non-positive takes no device_spec,
 	// so every enrollment is refused.
 	DeviceSpecMaxLength int
+	// How long after its mint an enrollment asked again, by the same key and for
+	// the same client_public_key, is answered with the client it made, which has
+	// not bound yet: 10 min, past any device's own tries of one enrollment. It
+	// also allows for the minting host's clock, whose time the client's id
+	// holds. Non-positive answers none again.
+	RepeatWindow time.Duration
 }
 
 // The defaults, a fresh value each call.
 func DefaultNetworkEnrollRequestSettings() *NetworkEnrollRequestSettings {
 	return &NetworkEnrollRequestSettings{
 		DeviceSpecMaxLength: 256,
+		RepeatWindow:        10 * time.Minute,
 	}
 }
 
@@ -653,9 +674,89 @@ type networkClientEnrollment struct {
 	// mint runs on: a team's tagged client is minted on the team's owner of
 	// record, with no member_id (QD-1194). nil for every other enrollment
 	credential *session.ByJwt
+	// the least id a client may have that an earlier try of this enrollment
+	// minted (NetworkEnrollRequestSettings.RepeatWindow), nil for an enrollment
+	// that is answered no client again
+	repeatMinClientId *server.Id
+	// the client an earlier try minted, whose answer the caller never had: the
+	// one this enrollment reissues, spending nothing. nil for a new client
+	mintedClientId *server.Id
 	// set in the mint's transaction: the key it spent, or why it spent none
 	authKey *NetworkAuthKey
 	refusal error
+}
+
+// consume's answer where an earlier try of this enrollment committed while this
+// one waited for the key: nothing is spent or written, and mintedClientId is
+// that try's client. Never the caller's to see.
+var errEnrollmentMinted = errors.New("an earlier try of the enrollment minted its client")
+
+// The client an earlier try of an enrollment by authKeyId for clientPublicKey
+// minted, no id below minClientId, while it is active and no binding names it;
+// nil for none. The mint spends one of the key's uses, often its only one, and
+// a device that never heard the answer has nothing else to enroll with: without
+// this one dropped connection left a single-use key spent and its device out.
+// It widens nothing. Its caller holds the whole bearer, the token is worth
+// nothing without a proof by the private half of clientPublicKey, which the
+// first try named, and a client that has bound is answered to no one again.
+func getUnboundEnrolledClient(ctx context.Context, conn server.PgCanQuery, networkId server.Id, authKeyId server.Id, clientPublicKey []byte, minClientId server.Id) (clientId *server.Id) {
+	// the id bound keeps the read to the network's newest clients, on
+	// network_client_network_id_active_client_id
+	result, err := conn.Query(
+		ctx,
+		`
+			SELECT network_client.client_id
+			FROM network_client
+			INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
+			WHERE
+				network_client.network_id = $1 AND
+				network_client.active = true AND
+				network_client.client_id >= $2 AND
+				network_client_owner.auth_key_id = $3 AND
+				network_client_owner.client_public_key = $4 AND
+				NOT EXISTS (
+					SELECT 1 FROM sidecar_identity_binding
+					WHERE sidecar_identity_binding.client_id = network_client.client_id
+				)
+			ORDER BY network_client.client_id DESC
+			LIMIT 1
+		`,
+		networkId,
+		minClientId,
+		authKeyId,
+		clientPublicKey,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var found server.Id
+			server.Raise(result.Scan(&found))
+			clientId = &found
+		}
+	})
+	return
+}
+
+// Checks an enrollment asked again in its reissue's transaction, spending
+// nothing: the creator and the key must stand as for a mint, the key's last use
+// aside, which the first try took, and the client must still be the one that
+// try made and unbound. The key's row stays locked, as the mint locks it.
+func (self *networkClientEnrollment) stand(ctx context.Context, tx server.PgTx, creator *session.ByJwt) error {
+	if err := self.requireCreatorInTx(ctx, tx, creator); err != nil {
+		return err
+	}
+	authKey, err := lockAuthKeyInTx(ctx, tx, self.bearer)
+	if err != nil {
+		return err
+	}
+	if self.repeatMinClientId == nil || self.mintedClientId == nil {
+		return ErrAuthKeySpent
+	}
+	minted := getUnboundEnrolledClient(ctx, tx, creator.NetworkId, authKey.AuthKeyId, self.declaresKey, *self.repeatMinClientId)
+	if minted == nil || *minted != *self.mintedClientId {
+		return ErrAuthKeySpent
+	}
+	self.authKey = authKey
+	return nil
 }
 
 // Spends the key, first ordering a team mint with a removal or
@@ -670,23 +771,21 @@ type networkClientEnrollment struct {
 // this one mint: its client is tagged, and admitted only under a tag owner's,
 // an admin's or a Delegation's signature, which the log judges (§7.9's scoped
 // row). creator is the creator's sign-in, never the owner of record a tagged
-// client's token names.
+// client's token names. errEnrollmentMinted, spending nothing, where an earlier
+// try of this enrollment holds its client already: the key's lock orders the
+// two, so tries in flight together make one client.
 func (self *networkClientEnrollment) consume(ctx context.Context, tx server.PgTx, creator *session.ByJwt) (*NetworkAuthKey, error) {
-	if self.memberId != nil {
-		rows, err := tx.Query(ctx, `SELECT role, rights FROM network_member
-			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
-				AND (reauth_deadline IS NULL OR reauth_deadline > $4) FOR SHARE`,
-			creator.NetworkId, creator.UserId, *self.memberId, server.NowUtc())
-		live := false
-		var access NetworkMemberAccess
-		server.WithPgResult(rows, err, func() {
-			if rows.Next() {
-				server.Raise(rows.Scan(&access.Role, &access.Rights))
-				live = true
-			}
-		})
-		if !live || !networkEnrollCreatorPermits(self.needsKeysPermission, self.tagsOwned, access) {
-			return nil, ErrAuthKeyRefused
+	if err := self.requireCreatorInTx(ctx, tx, creator); err != nil {
+		return nil, err
+	}
+	if self.repeatMinClientId != nil {
+		standing, err := lockAuthKeyInTx(ctx, tx, self.bearer)
+		if err != nil {
+			return nil, err
+		}
+		if minted := getUnboundEnrolledClient(ctx, tx, creator.NetworkId, standing.AuthKeyId, self.declaresKey, *self.repeatMinClientId); minted != nil {
+			self.mintedClientId = minted
+			return nil, errEnrollmentMinted
 		}
 	}
 	authKey, err := ConsumeAuthKeyInTx(ctx, tx, self.bearer)
@@ -703,6 +802,31 @@ func (self *networkClientEnrollment) consume(ctx context.Context, tx server.PgTx
 		return nil, errors.New("an auth key changed its tags")
 	}
 	return authKey, nil
+}
+
+// consume's check of a team key's creator, in the mint's transaction: the exact
+// membership the creator's credential carries is live and its role and rights
+// still hold the key, its row held until the mint commits. ErrAuthKeyRefused
+// otherwise, with nothing written. A personal network's key names no member.
+func (self *networkClientEnrollment) requireCreatorInTx(ctx context.Context, tx server.PgTx, creator *session.ByJwt) error {
+	if self.memberId != nil {
+		rows, err := tx.Query(ctx, `SELECT role, rights FROM network_member
+			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
+				AND (reauth_deadline IS NULL OR reauth_deadline > $4) FOR SHARE`,
+			creator.NetworkId, creator.UserId, *self.memberId, server.NowUtc())
+		live := false
+		var access NetworkMemberAccess
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				server.Raise(rows.Scan(&access.Role, &access.Rights))
+				live = true
+			}
+		})
+		if !live || !networkEnrollCreatorPermits(self.needsKeysPermission, self.tagsOwned, access) {
+			return ErrAuthKeyRefused
+		}
+	}
+	return nil
 }
 
 // Whether a team's key creator with access, as network_member mirrors it, still
@@ -780,7 +904,28 @@ func (self *networkEnrollKey) needsKeysPermission() bool {
 	return self.tagged || self.preApproved
 }
 
-func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) (key *networkEnrollKey) {
+// The key authKeyId as it stands with its network, nil for one that is revoked or was never made.
+func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) *networkEnrollKey {
+	return readNetworkEnrollKeyWhere(ctx, "network_auth_key.auth_key_id = $1", authKeyId)
+}
+
+// The key that minted clientId in networkId, as readNetworkEnrollKey reads one:
+// nil for a client no key of that network minted, and for a key that is revoked
+// or whose creator was removed, whose row is gone.
+func readNetworkEnrollKeyOfClient(ctx context.Context, networkId server.Id, clientId server.Id) *networkEnrollKey {
+	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() {
+		return nil
+	}
+	return readNetworkEnrollKeyWhere(ctx, `network_auth_key.network_id = $1 AND network_auth_key.auth_key_id = (
+		SELECT network_client_owner.auth_key_id
+		FROM network_client_owner
+		INNER JOIN network_client ON network_client.client_id = network_client_owner.client_id
+		WHERE network_client_owner.client_id = $2 AND network_client.network_id = $1 AND network_client.active
+	)`, networkId, clientId)
+}
+
+// The one key where picks, a condition of this file's own with args as its parameters, nil for none.
+func readNetworkEnrollKeyWhere(ctx context.Context, where string, args ...any) (key *networkEnrollKey) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -795,9 +940,8 @@ func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) (key *networ
 					network_auth_key.pre_approved
 				FROM network_auth_key
 				INNER JOIN network ON network.network_id = network_auth_key.network_id
-				WHERE network_auth_key.auth_key_id = $1
-			`,
-			authKeyId,
+				WHERE `+where,
+			args...,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -808,6 +952,33 @@ func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) (key *networ
 		})
 	})
 	return
+}
+
+// The key's creator as it holds the key now, nil for one that holds it no
+// longer: its sign-in in the key's network, for every key, tagged and ephemeral
+// ones included, in a team its live membership (the header's creator row), and
+// a team's tagged or pre-approved key only while that membership's role reaches
+// so far (its role row). tagsOwned is a tagged key whose creator's role holds
+// keys for owned tags and not the keys permission (§7.5's Network admin), whose
+// member owns each of its tags under the network's tagOwners at the log's
+// newest verified state, read here with no Postgres connection held; a log that
+// cannot be read is the error.
+func networkEnrollKeyCreator(ctx context.Context, key *networkEnrollKey) (signIn *NetworkSignIn, tagsOwned bool, returnErr error) {
+	signIn = ResolveNetworkSignIn(ctx, key.creatorUserId, key.networkId, server.NowUtc())
+	if signIn == nil {
+		return nil, false, nil
+	}
+	if signIn.MemberId != nil && key.tagged && !signIn.Access().Permits(RolePermissionKeys) && signIn.Access().Permits(RolePermissionOwnedTagKeys) {
+		owned, err := authKeyTagsOwnedBy(ctx, key.networkId, *signIn.MemberId, key.tagIds)
+		if err != nil {
+			return nil, false, err
+		}
+		tagsOwned = owned
+	}
+	if signIn.MemberId != nil && !networkEnrollCreatorPermits(key.needsKeysPermission(), tagsOwned, signIn.Access()) {
+		return nil, false, nil
+	}
+	return signIn, tagsOwned, nil
 }
 
 // Whether the network's authorization log holds base 1: what a tagged or
@@ -908,30 +1079,13 @@ func enrollNetworkClientWithSettings(
 	if room := NetworkDeviceRoom(ctx, key.networkId, nil); !room.Fits(1) {
 		return nil, NewQuotaRefusalError(room.Refusal())
 	}
-	// the creator's sign-in, for every key, tagged and ephemeral ones included:
-	// the mint runs on it, and in a team it is the creator's live membership
-	// (see the header)
-	signIn := ResolveNetworkSignIn(ctx, key.creatorUserId, key.networkId, server.NowUtc())
+	// asked here, before an admission posts anything, and again in the mint's
+	// transaction (consume)
+	signIn, tagsOwned, err := networkEnrollKeyCreator(ctx, key)
+	if err != nil {
+		return nil, newNetworkEnrollRefusal(http.StatusServiceUnavailable, NetworkEnrollCodeUnavailable, "The network's log is unavailable.")
+	}
 	if signIn == nil {
-		return nil, newNetworkEnrollRefusal(http.StatusUnauthorized, NetworkEnrollCodeAuthKeyInvalid, networkEnrollAuthKeyInvalidMessage)
-	}
-	// a tagged key whose creator's role holds keys for owned tags and not the
-	// keys permission (§7.5's Network admin) holds while the creator's member
-	// owns each of its tags under the network's tagOwners, at the log's newest
-	// verified state, read here with no Postgres connection held; a log that
-	// cannot be read refuses
-	tagsOwned := false
-	if signIn.MemberId != nil && key.tagged && !signIn.Access().Permits(RolePermissionKeys) && signIn.Access().Permits(RolePermissionOwnedTagKeys) {
-		owned, err := authKeyTagsOwnedBy(ctx, key.networkId, *signIn.MemberId, key.tagIds)
-		if err != nil {
-			return nil, newNetworkEnrollRefusal(http.StatusServiceUnavailable, NetworkEnrollCodeUnavailable, "The network's log is unavailable.")
-		}
-		tagsOwned = owned
-	}
-	// a team's tagged or pre-approved key reaches what its creator's role
-	// allows now (see the header): asked here, before an admission posts
-	// anything, and again in the mint's transaction (consume)
-	if signIn.MemberId != nil && !networkEnrollCreatorPermits(key.needsKeysPermission(), tagsOwned, signIn.Access()) {
 		return nil, newNetworkEnrollRefusal(http.StatusUnauthorized, NetworkEnrollCodeAuthKeyInvalid, networkEnrollAuthKeyInvalidMessage)
 	}
 	creator := NewNetworkSignInByJwt(signIn, false)
@@ -972,13 +1126,32 @@ func enrollNetworkClientWithSettings(
 	if tagsOwned {
 		enrollment.ownedTagIds = key.tagIds
 	}
-	result, err := authNetworkClientWithParentState(&AuthNetworkClientArgs{
-		DeviceSpec:       enroll.DeviceSpec,
-		AdminRefused:     true,
-		StrictExp:        true,
-		DeclaresNoEgress: enroll.DeclaresNoEgress,
-		enrollment:       enrollment,
-	}, creatorSession, nil, false)
+	// one whose first try's answer was lost is answered that try's client, ahead
+	// of the mint, whose client limits the first one already counts against. An
+	// admission goes into the log before its mint, and is not asked again
+	if admission == nil && 0 < settings.RepeatWindow {
+		minClientId := mintMillisClientId(server.NowUtc().Add(-settings.RepeatWindow).UnixMilli())
+		enrollment.repeatMinClientId = &minClientId
+		server.Db(ctx, func(conn server.PgConn) {
+			enrollment.mintedClientId = getUnboundEnrolledClient(ctx, conn, key.networkId, authKeyId, enroll.ClientPublicKey, minClientId)
+		})
+	}
+	mint := func() (*AuthNetworkClientResult, error) {
+		return authNetworkClientWithParentState(&AuthNetworkClientArgs{
+			ClientId:         enrollment.mintedClientId,
+			DeviceSpec:       enroll.DeviceSpec,
+			AdminRefused:     true,
+			StrictExp:        true,
+			DeclaresNoEgress: enroll.DeclaresNoEgress,
+			enrollment:       enrollment,
+		}, creatorSession, nil, false)
+	}
+	reissued := enrollment.mintedClientId != nil
+	result, err := mint()
+	if err == nil && result == nil && !reissued && enrollment.mintedClientId != nil {
+		// the first try committed while this one waited for the key
+		result, err = mint()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1012,10 +1185,11 @@ func enrollNetworkClientWithSettings(
 	}, nil
 }
 
-// Whether the client's owner row marks it tagged or ephemeral, neither of
-// which may sign its network's genesis (§7.9's who). False for a client with no
-// owner row and in a binary that does not link MG0; an error is the caller's to
-// refuse on.
+// Whether the client's owner row, or that of the client it is a child of, marks
+// it tagged or ephemeral, neither of which may sign its network's genesis (§7.9's
+// who): a child is as lasting as the client that minted it. False for clients
+// with no owner row and in a binary that does not link MG0; an error is the
+// caller's to refuse on.
 func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrEphemeral bool, returnErr error) {
 	if !server.SidecarMg0Linked() {
 		return false, nil
@@ -1024,7 +1198,11 @@ func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrE
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
 				ctx,
-				`SELECT tagged OR ephemeral FROM network_client_owner WHERE client_id = $1`,
+				`
+					SELECT COALESCE(bool_or(tagged OR ephemeral), false)
+					FROM network_client_owner
+					WHERE client_id = $1 OR client_id = (SELECT source_client_id FROM network_client WHERE client_id = $1)
+				`,
 				clientId,
 			)
 			server.WithPgResult(result, err, func() {
@@ -1181,7 +1359,7 @@ const (
 	clientForwardOnlyMinterMessage  = "A forwarding client is minted by its sidecar's own client, with its proof."
 	clientForwardOnlyKeyMessage     = "A forwarding client needs its 32-byte client_public_key."
 	clientForwardOnlyUnboundMessage = "A forwarding client's source must be a bound sidecar client."
-	clientPublicKeyMarkMessage      = "A client_public_key is taken only for a new forwarding client."
+	clientPublicKeyMarkMessage      = "A client_public_key is taken only for a new forwarding client or a sidecar's new child client."
 	clientPublicKeyMismatchMessage  = "The client_public_key is not the client's."
 )
 
@@ -1189,13 +1367,15 @@ const (
 // mark row), with no lock held: a message to refuse with, or, for a repeat
 // whose key an active forwarding child of the source already holds, that
 // client, which the mint then reissues. A child of a forwarding client inherits
-// the mark and names no key. A read that fails is the caller's error.
+// the mark and names no key. An app's enrollment names its sidecar's key the
+// same way, so a mint whose answer was lost does not leave a second client
+// (checkKeyedChildMint). A read that fails is the caller's error.
 func checkForwardOnlyMint(ctx context.Context, authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (reuseClientId *server.Id, message string, returnErr error) {
 	if !authClient.ForwardOnly {
-		if authClient.ClientPublicKey != nil {
-			return nil, clientPublicKeyMarkMessage, nil
+		if authClient.ClientPublicKey == nil {
+			return nil, "", nil
 		}
-		return nil, "", nil
+		return checkKeyedChildMint(ctx, authClient, clientSession)
 	}
 	if authClient.ClientId != nil {
 		// a reissue: its marks and key are checked against the client's own in
@@ -1225,7 +1405,7 @@ func checkForwardOnlyMint(ctx context.Context, authClient *AuthNetworkClientArgs
 	if _, err := GetClientBindingKey(ctx, *sourceClientId); err != nil {
 		return nil, clientForwardOnlyUnboundMessage, nil
 	}
-	existing, err := getForwardOnlyChildByKey(ctx, networkId, *sourceClientId, authClient.ClientPublicKey)
+	existing, err := getKeyedChild(ctx, networkId, *sourceClientId, authClient.ClientPublicKey, true)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1251,10 +1431,49 @@ func ephemeralMintAdmitted(authClient *AuthNetworkClientArgs, clientSession *ses
 		!authClient.ForwardOnly && !authClient.ProvideIntent && authClient.ProxyConfig == nil
 }
 
-// The key a new client's owner row stores: a new forwarding client's, nil for
-// every other client, a forwarding client's child included.
-func forwardOnlyMintKey(authClient *AuthNetworkClientArgs, parentMarks clientMarks) []byte {
-	if !authClient.ForwardOnly || parentMarks.forwardOnly {
+// A key on a mint without forward_only: the ClientKey of the sidecar an app
+// enrolls (§5.6's sdk host row), which a device client's own token mints as its
+// new child with both of a sidecar's marks. A repeat for the same key answers
+// the client the first one made. Any other request naming a key is refused.
+func checkKeyedChildMint(ctx context.Context, authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (reuseClientId *server.Id, message string, returnErr error) {
+	sourceClientId := authClient.SourceClientId
+	callerClientId := clientSession.ByJwt.ClientId
+	if authClient.ClientId != nil || sourceClientId == nil || callerClientId == nil || *sourceClientId != *callerClientId ||
+		!authClient.AdminRefused || !authClient.StrictExp || authClient.EgressWindow || authClient.ProvideIntent || authClient.ProxyConfig != nil ||
+		len(authClient.ClientPublicKey) != ed25519.PublicKeySize {
+		return nil, clientPublicKeyMarkMessage, nil
+	}
+	if !keyedChildrenLinked() {
+		// no row can hold the key: the client is minted without it, and its
+		// binding gives api the key
+		return nil, "", nil
+	}
+	networkId := clientSession.ByJwt.NetworkId
+	sourceForwardOnly, err := ClientForwardOnly(ctx, networkId, *sourceClientId)
+	if err != nil {
+		return nil, "", err
+	}
+	if sourceForwardOnly {
+		return nil, clientPublicKeyMarkMessage, nil
+	}
+	existing, err := getKeyedChild(ctx, networkId, *sourceClientId, authClient.ClientPublicKey, false)
+	if err != nil {
+		return nil, "", err
+	}
+	return existing, "", nil
+}
+
+// Whether this binary has the columns a child's key and forward_only are kept
+// in, MG1's and MG8's.
+func keyedChildrenLinked() bool {
+	return server.SidecarMg1Linked() && server.SidecarMg8Linked()
+}
+
+// The key a new client's owner row stores: the one its mint named, which
+// checkForwardOnlyMint admits only for a new forwarding client or a sidecar's
+// child. Nil for every other client, a forwarding client's child included.
+func childMintKey(authClient *AuthNetworkClientArgs, parentMarks clientMarks) []byte {
+	if parentMarks.forwardOnly || !keyedChildrenLinked() {
 		return nil
 	}
 	return bytes.Clone(authClient.ClientPublicKey)
@@ -1272,9 +1491,10 @@ func refuseReissuedClientPublicKeyInTx(ctx context.Context, tx server.PgTx, auth
 	return ""
 }
 
-// The newest active forwarding child of sourceClientId that holds key, nil for
-// none. The source's children share its device, so the read is the device's.
-func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceClientId server.Id, key []byte) (clientId *server.Id, returnErr error) {
+// The newest active child of sourceClientId that holds key, a forwarding client
+// or none as forwardOnly says, nil for none. The source's children share its
+// device, so the read is the device's.
+func getKeyedChild(ctx context.Context, networkId server.Id, sourceClientId server.Id, key []byte, forwardOnly bool) (clientId *server.Id, returnErr error) {
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -1290,7 +1510,7 @@ func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceCl
 						network_client.network_id = $1 AND
 						network_client.source_client_id = $2 AND
 						network_client.active = true AND
-						network_client_owner.forward_only = true AND
+						COALESCE(network_client_owner.forward_only, false) = $4 AND
 						network_client_owner.client_public_key = $3
 					ORDER BY network_client.create_time DESC, network_client.client_id DESC
 					LIMIT 1
@@ -1298,6 +1518,7 @@ func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceCl
 				networkId,
 				sourceClientId,
 				key,
+				forwardOnly,
 			)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
@@ -1308,7 +1529,7 @@ func getForwardOnlyChildByKey(ctx context.Context, networkId server.Id, sourceCl
 			})
 		})
 	}); r != nil {
-		return nil, fmt.Errorf("forwarding client by key: %v", r)
+		return nil, fmt.Errorf("child client by key: %v", r)
 	}
 	return
 }

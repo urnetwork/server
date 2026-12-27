@@ -502,3 +502,24 @@ func TestAssemblyOnThisTree(t *testing.T) {
 		t.Fatalf("the assembly on this tree reads %s", result.outcome)
 	}
 }
+
+// A linked reports directory cannot supply even a regular report beneath it.
+func TestAssemblyRefusesLinkedReportsDirectory(t *testing.T) {
+	settings := defaultAssemblySettings()
+	settings.ScratchParent = t.TempDir()
+	settings.LastGateRef = "no-such-ref"
+	root := writeAssemblyFixture(t)
+	outside := t.TempDir()
+	report := filepath.Join(outside, "Cathedral enclave integration.md")
+	if err := os.WriteFile(report, []byte("owner answer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reports := filepath.Join(root, "sidecar", "design", "reports")
+	if err := os.Symlink(outside, reports); err != nil {
+		t.Fatal(err)
+	}
+	result := runAssembly(context.Background(), root, settings)
+	if result.outcome != gateFail || !strings.Contains(strings.Join(result.details, "\n"), reports+" is not a directory") {
+		t.Fatalf("linked reports directory accepted or rejected for the wrong reason: %+v", result)
+	}
+}

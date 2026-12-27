@@ -27,7 +27,7 @@ import (
 
 // This hosted companion covers the two-device, same-port case in NET-6.
 // The fixture supplies listed entries, not a native listeners publisher.
-func TestE2eUserNet6HostedSamePort(t *testing.T) {
+func TestE2eNet6HostedSamePort(t *testing.T) {
 	requireUserSdkFixture(t)
 	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
 		t.Fatalf("unsupported NET-6 same-port variant %q", variant)

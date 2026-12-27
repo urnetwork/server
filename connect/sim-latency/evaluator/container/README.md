@@ -149,8 +149,12 @@ its own preparation program that pins that producer by SHA-256:
 | `minimum-work/1` | `evaluator-minimum-work.sh`, `prepare-round-baseline-minimum-work.sh` | `evaluator-minimum-work-sidecar.sh`, `prepare-round-baseline-minimum-work-sidecar.sh` |
 | `seeded-crawl-coverage/v1` | `evaluator-work-coverage.sh`, `prepare-round-baseline-work-coverage.sh` | `evaluator-work-coverage-sidecar.sh`, `prepare-round-baseline-work-coverage-sidecar.sh` |
 
-The six programs of the ten repositories are sealed: version-one controls are
-authenticated against their bytes, so they never change. A producer of the
+The six programs of the ten repositories are sealed: controls are
+authenticated against their bytes, so they never change. The
+`seeded-crawl-coverage/v1` pair here is the protected release's, which also
+authenticates the trusted coverage helpers; the pair before it, which a control
+that names no release kind was made with, is in the releases installed from it
+and pinned in the controller. A producer of the
 twelve is its sibling with the longer repository list and the selector in its
 request schema, and nothing else. It refuses a request that does not name
 `sidecar/1`, and a producer of the ten refuses one that does, because each

@@ -108,9 +108,10 @@ func TestAloneWorld(t *testing.T) {
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
-			parts = append(parts, edge)
+			parts = append(parts, edge, newAloneAssistants(edge))
 			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
+			serveAloneEngine(t, ctx, internet)
 			compute := newAloneCompute(t, ctx, world, internet)
 			search = compute.search
 			// what a person connects once (alone_world_service_test.go)
@@ -118,7 +119,7 @@ func TestAloneWorld(t *testing.T) {
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
-			parts = append(parts, money, &aloneAppStore{stores: money.stores})
+			parts = append(parts, money, &aloneAppStore{stores: money.stores, play: money.play, money: money})
 		} else {
 			parts = append(parts, newAloneAppStore(t))
 		}

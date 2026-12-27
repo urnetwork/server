@@ -1,7 +1,7 @@
 {{define "headline"}}{{.Subject}}{{end}}
 {{define "why"}}Sent to the billing contacts of a network that brought its storage home.{{end}}
 {{define "content"}}
-You brought your storage home. Your files are on your own device, and nothing changes there.
+You brought your storage home. Your files are on your own device, and nothing changes there.{{if .PaymentFailed}} Your {{.FromPlan}} plan ended because the payment didn't go through.{{end}}
 
 Our servers still have what is left of your old storage with us, such as the list of its devices, people and repositories. We delete it on {{.DeletionDay}}.
 

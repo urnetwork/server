@@ -54,8 +54,11 @@ func sidecarDirectoryLoadLocalStackRun(tb testing.TB, name string, rate float64,
 	ceilings := settings.Ceilings
 	// the schedule holds nothing itself, so each miss is judged here
 	settings.Ceilings = nil
+	t3Settings := sidecart3.DefaultSettings()
+	// the schedule's clock keeps up with real time (fault.Fs86CardsEvsSettings.ClockFollowInterval)
+	t3Settings.ClockFollowsRealTime = true
 	startLoad := sidecarDirectoryLoadMachineAverage()
-	state, err := fault.RunFs86CardsEvs(tb, sidecart3.NetSettings(tb, nil), settings)
+	state, err := fault.RunFs86CardsEvs(tb, sidecart3.NetSettings(tb, t3Settings), settings)
 	where := fmt.Sprintf("%s on the local stack (load average %s at the start, %s at the end)", name, startLoad, sidecarDirectoryLoadMachineAverage())
 	sidecarDirectoryLoadJudge(tb, where, state, ceilings, held)
 	if err != nil {

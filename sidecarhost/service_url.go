@@ -31,6 +31,8 @@ const (
 	SocketsUrlEnvName = "UR_SOCKETS_URL"
 	// gkm's base URL, which api reads for the report intake's seal key.
 	GkmUrlEnvName = "UR_GKM_URL"
+	// The compute service's base URL, which taskworker reads to have its usage lookups signed (DESIGN-COMPUTE §10.5).
+	ComputeUrlEnvName = "UR_COMPUTE_URL"
 )
 
 // A base URL flag whose default is an environment variable's value, read when the flag is read: a value given on the

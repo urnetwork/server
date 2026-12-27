@@ -24,6 +24,7 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
@@ -92,6 +93,8 @@ func (self computeLedgerStripeBuyer) RunsWithPlan(env operator.Env, ctx context.
 // Installs only test-generated resources for the production Stripe adapter.
 func (self *computeLedgerWorld) installStripe(stripe *computetest.FakeStripe) {
 	self.closes = append(self.closes,
+		// a money route answers no keyed request without the server's pepper
+		server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: synthetic-e2e-idempotency-pepper\n")),
 		server.Vault.PushSimpleResource("stripe.yml", fmt.Appendf(nil, "api:\n  token: %s\nwebhook:\n  signing_secret: %s\n", stripe.ApiKey(), stripe.WebhookSecret())),
 		server.Config.PushSimpleResource("stripe.yml", []byte(`compute:
   product_id: prod_integration
@@ -137,9 +140,26 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 	return runComputeLedgerStripeWithClock(t, prepareLogs, newWorld, sidecar.RealClock{}, run)
 }
 
+// Logs the receipt of the close that ran in the fixture's child.
+func reportCaseCloseChild(t *testing.T, childOutput []byte) {
+	t.Helper()
+	for line := range strings.Lines(string(childOutput)) {
+		if strings.HasPrefix(line, sidecartest.CaseReceiptMarker+" ") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+}
+
 // An invoice must bracket its ledger entries. A controllable processor clock
 // lets the invoice test close a period without sleeping or changing JWT time.
 func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
+	t.Helper()
+	return runComputeLedgerStripeWithStores(t, prepareLogs, newWorld, clock, computetest.DefaultFakeStoresSettings(), run)
+}
+
+// A case whose stock ur opens Checkout names Stripe's own Checkout page in the
+// stores' settings, the only page the released client accepts. Nothing dials it.
+func runComputeLedgerStripeWithStores(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, stripeSettings *computetest.FakeStoresSettings, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
 	t.Helper()
 	if os.Getenv(computeLedgerStripeChildEnv) != strconv.Itoa(os.Getppid()) {
 		timeout := defaultE2eHostsSettings().CaseTimeout
@@ -158,12 +178,12 @@ func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld 
 		if err != nil {
 			t.Fatalf("isolated Stripe test: %v\n%s", err, output)
 		}
+		reportCaseCloseChild(t, output)
 		return output, true
 	}
 	if prepareLogs != nil {
 		prepareLogs()
 	}
-	stripeSettings := computetest.DefaultFakeStoresSettings()
 	markets, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{
 		Settings: stripeSettings, Seed: t.Name(), Clock: clock, SignatureClock: sidecar.RealClock{},
 	})
@@ -245,9 +265,31 @@ func (self *computeLedgerStripeFixture) configureStripeBuyer(_ string, settings 
 // delivery. The fake processor must record exactly one captured payment.
 func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sidecar.ComputeClient, pack *sidecar.ComputeCheckoutArgs) (string, *sidecar.ComputeLotRow) {
 	self.t.Helper()
+	return self.purchaseOwing(ctx, buyer, pack, 0)
+}
+
+// A purchase by a network that owes owedNanoUsd, which its new lot pays first.
+func (self *computeLedgerStripeFixture) purchaseOwing(ctx context.Context, buyer *sidecar.ComputeClient, pack *sidecar.ComputeCheckoutArgs, owedNanoUsd int64) (string, *sidecar.ComputeLotRow) {
+	self.t.Helper()
+	return self.purchaseThroughOwing(ctx, buyer, pack.Credits, owedNanoUsd, func() (string, error) {
+		return self.pay(ctx, buyer, pack, "integration-card")
+	})
+}
+
+// Runs pay, which buys credits by card on any front door, and reads the lot it
+// credited as buyer.
+func (self *computeLedgerStripeFixture) purchaseThrough(ctx context.Context, buyer *sidecar.ComputeClient, credits int64, pay func() (string, error)) (string, *sidecar.ComputeLotRow) {
+	self.t.Helper()
+	return self.purchaseThroughOwing(ctx, buyer, credits, 0, pay)
+}
+
+// Checks as well that the credited lot has paid exactly the owedNanoUsd that
+// its network had run below zero.
+func (self *computeLedgerStripeFixture) purchaseThroughOwing(ctx context.Context, buyer *sidecar.ComputeClient, credits int64, owedNanoUsd int64, pay func() (string, error)) (string, *sidecar.ComputeLotRow) {
+	self.t.Helper()
 	const captureRoute = "POST /v1/payment_intents/{id}/capture"
 	before := self.stripe.RequestCount(captureRoute)
-	intentId, err := self.pay(ctx, buyer, pack, "integration-card")
+	intentId, err := pay()
 	if err != nil {
 		self.t.Fatalf("create Stripe checkout: %v", err)
 	}
@@ -268,8 +310,8 @@ func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sid
 			purchased = lot
 		}
 	}
-	if purchased == nil || purchased.AmountNanoUsd != pack.Credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
-		self.t.Fatalf("purchase statement: %+v, want the newly credited pack", statement)
+	if purchased == nil || purchased.AmountNanoUsd != credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd-owedNanoUsd {
+		self.t.Fatalf("purchase statement: %+v with the lot %+v, want the newly credited pack less %d owed", statement, purchased, owedNanoUsd)
 	}
 	return intentId, purchased
 }
@@ -284,18 +326,30 @@ func (self *computeLedgerStripeFixture) pay(ctx context.Context, buyer *sidecar.
 	if !checkout.ExpireTime.After(self.clock.Now()) {
 		return "", errors.New("checkout returned an expired session")
 	}
-	sessionId, ok := strings.CutPrefix(checkout.Url, self.checkoutUrlBase)
+	return self.payCheckoutUrl(ctx, checkout.Url, cardLabel)
+}
+
+// Pays the session a Checkout url opens, as its browser page does, and
+// delivers its signed events.
+func (self *computeLedgerStripeFixture) payCheckoutUrl(ctx context.Context, checkoutUrl, cardLabel string) (string, error) {
+	return payComputeStripeCheckout(ctx, self.stripe, self.checkoutUrlBase, checkoutUrl, cardLabel)
+}
+
+// Pays the session checkoutUrl opens on stripe, whose page's address starts with checkoutUrlBase, and delivers its
+// signed events.
+func payComputeStripeCheckout(ctx context.Context, stripe *computetest.FakeStripe, checkoutUrlBase, checkoutUrl, cardLabel string) (string, error) {
+	sessionId, ok := strings.CutPrefix(checkoutUrl, checkoutUrlBase)
 	if !ok || sessionId == "" {
 		return "", errors.New("checkout returned no session in the synthetic store")
 	}
-	intentId, err := self.stripe.CompleteCheckout(sessionId, &computetest.FakeStripeCard{Label: cardLabel})
+	intentId, err := stripe.CompleteCheckout(sessionId, &computetest.FakeStripeCard{Label: cardLabel})
 	if err != nil {
 		return "", err
 	}
 	for _, event := range []struct{ kind, objectId string }{
 		{"payment_intent.amount_capturable_updated", intentId}, {"payment_intent.succeeded", intentId}, {"checkout.session.completed", sessionId},
 	} {
-		if err := self.deliverStripeObject(ctx, event.kind, event.objectId); err != nil {
+		if err := deliverComputeStripeObject(ctx, stripe, event.kind, event.objectId); err != nil {
 			return "", err
 		}
 	}
@@ -303,8 +357,13 @@ func (self *computeLedgerStripeFixture) pay(ctx context.Context, buyer *sidecar.
 }
 
 func (self *computeLedgerStripeFixture) deliverStripeObject(ctx context.Context, kind, objectId string) error {
+	return deliverComputeStripeObject(ctx, self.stripe, kind, objectId)
+}
+
+// Delivers stripe's one event of kind about objectId, twice as the processor may.
+func deliverComputeStripeObject(ctx context.Context, stripe *computetest.FakeStripe, kind, objectId string) error {
 	eventId := ""
-	for _, event := range self.stripe.Events().All() {
+	for _, event := range stripe.Events().All() {
 		if event.Type != kind {
 			continue
 		}
@@ -326,7 +385,7 @@ func (self *computeLedgerStripeFixture) deliverStripeObject(ctx context.Context,
 		return fmt.Errorf("the Stripe fake did not emit %s for the requested object", kind)
 	}
 	for range 2 {
-		if status, err := self.stripe.Events().Deliver(ctx, eventId); err != nil || status != http.StatusOK {
+		if status, err := stripe.Events().Deliver(ctx, eventId); err != nil || status != http.StatusOK {
 			return fmt.Errorf("deliver Stripe %s: HTTP %d, %v", kind, status, err)
 		}
 	}

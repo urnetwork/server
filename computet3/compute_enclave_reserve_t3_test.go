@@ -160,6 +160,64 @@ func TestComputeEnclaveMonthIsDrawnByItsEnclaveAloneAndReturnedToTheSecond(t *te
 	})
 }
 
+// An enclave stopped and started within one interval has one month: the second start opens the ended month again,
+// takes back from the balance exactly what the stop returned, and its interval draws it (ENC-4).
+func TestComputeEnclaveMonthStartedAgainInItsInterval(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		ledger := newComputeT3Ledger(t3)
+		request := ledger.enclaveRequest(model.ComputeIntervalHoldRequested)
+		month := int64(36_000 * 720)
+		// the month and little more: a second whole month beside the first is not in the balance
+		credit := month + 10_000
+		ledger.credit(model.ComputeLotKindPurchase, credit, request.At.Add(-time.Hour), nil)
+		ledger.rebuildFromLedger()
+
+		made := ledger.enclaveMonth(&request)
+		if !made.Made || made.Reserve == nil {
+			t3.t.Fatalf("the month: %+v", made)
+		}
+		if hold := ledger.holdEnclaveInterval(&request); !hold.Admitted {
+			t3.t.Fatalf("the interval: %+v, %+v", hold, hold.ComputeHoldAnswer)
+		}
+		ledger.settleEnclaveInterval(&request, 515)
+		end, err := controller.ComputeEnclaveReserveEnd(t3.env, t3.ctx, ledger.settings, ledger.networkId, request.Source.EnclaveId)
+		if err != nil || end == nil || end.ReturnedNanoUsd != month-5_150 {
+			t3.t.Fatalf("the end: %+v, %v", end, err)
+		}
+
+		again := ledger.enclaveMonth(&request)
+		if !again.Made || again.Unfunded || again.NeedNanoUsd != month-5_150 || again.Reserve == nil || again.Reserve.ReserveId != made.Reserve.ReserveId {
+			t3.t.Fatalf("the month started again: %+v", again)
+		}
+		amount, drawn, returned, ended := ledger.enclaveMonthRow(made.Reserve.ReserveId)
+		if amount != month || drawn != 5_150 || returned != 0 || ended {
+			t3.t.Fatalf("the month open again: amount %d, drawn %d, returned %d, ended %v", amount, drawn, returned, ended)
+		}
+		if balance := ledger.balance(); balance.AvailableNanoUsd != credit-month {
+			t3.t.Fatalf("the balance with the month open again: %+v, want %d", balance, credit-month)
+		}
+		ledger.rebuildFromLedger()
+		ledger.checkEnclaveProjection(credit-month, 0, 0)
+
+		// the next incarnation's interval draws the same month, and its end returns the rest once
+		request.Source.Incarnation += 1
+		if hold := ledger.holdEnclaveInterval(&request); !hold.Admitted {
+			t3.t.Fatalf("the second incarnation's interval: %+v, %+v", hold, hold.ComputeHoldAnswer)
+		}
+		ledger.settleEnclaveInterval(&request, 100)
+		if _, drawn, _, _ := ledger.enclaveMonthRow(made.Reserve.ReserveId); drawn != 6_150 {
+			t3.t.Fatalf("the month after both incarnations' intervals: drawn %d", drawn)
+		}
+		end, err = controller.ComputeEnclaveReserveEnd(t3.env, t3.ctx, ledger.settings, ledger.networkId, request.Source.EnclaveId)
+		if err != nil || end == nil || end.ReturnedNanoUsd != month-6_150 {
+			t3.t.Fatalf("the second end: %+v, %v", end, err)
+		}
+		if balance := ledger.balance(); balance.AvailableNanoUsd != credit-6_150 {
+			t3.t.Fatalf("the balance after the second end: %+v, want %d", balance, credit-6_150)
+		}
+	})
+}
+
 // A reserved month keeps its enclave running when suspension blocks an uncovered interval.
 func TestComputeEnclaveMonthHoldsAtSuspensionAndAMonthlessEnclaveStops(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
@@ -180,6 +238,47 @@ func TestComputeEnclaveMonthHoldsAtSuspensionAndAMonthlessEnclaveStops(t *testin
 		held := ledger.holdEnclaveInterval(&withMonth)
 		if !held.Admitted || held.ReserveNanoUsd != 6_000 || held.BalanceLimited {
 			t3.t.Fatalf("the month did not hold its enclave at suspension: %+v, %+v", held, held.ComputeHoldAnswer)
+		}
+	})
+}
+
+// The last of the floor goes before a review suspends the account: in its hour of grace, or still low where the reviews
+// fell behind. A part of an interval cuts its enclave off, so only the enclave with neither a month nor the indexer's 72
+// hours takes the part.
+func TestComputeEnclaveGraceKeepsTheIndexerAndAReservedMonth(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		for _, state := range []model.ComputeAccountState{model.ComputeAccountStateLow, model.ComputeAccountStateGrace} {
+			ledger := newComputeT3Ledger(t3)
+			withMonth := ledger.enclaveRequest(model.ComputeIntervalHoldRunning)
+			without := ledger.enclaveRequest(model.ComputeIntervalHoldRunning)
+			indexer := ledger.enclaveRequest(model.ComputeIntervalHoldRunning)
+			indexer.Indexer = true
+			// $0.02592, one month of the price and nothing beside it
+			ledger.credit(model.ComputeLotKindPurchase, 25_920_000, withMonth.At.Add(-time.Hour), nil)
+			if made := ledger.enclaveMonth(&withMonth); !made.Made {
+				t3.t.Fatalf("%s: the month: %+v", state, made)
+			}
+			t3.mustExec(`UPDATE compute_account SET state = $2, negative_floor_nano_usd = 2000, version = version + 1 WHERE network_id = $1`,
+				ledger.networkId, int16(state))
+			ledger.rebuildFromLedger()
+
+			for _, whole := range []struct {
+				label   string
+				request *controller.ComputeIntervalHoldRequest
+			}{{label: "the reserved month", request: &withMonth}, {label: "the indexer's grace", request: &indexer}} {
+				held := ledger.holdEnclaveInterval(whole.request)
+				if !held.Admitted || held.ReserveNanoUsd != 6_000 || held.BalanceLimited {
+					t3.t.Fatalf("%s: %s did not hold its interval whole: %+v, %+v", state, whole.label, held, held.ComputeHoldAnswer)
+				}
+				// the next one meets the same floor
+				if _, err := controller.ComputeReleaseInterval(t3.env, t3.ctx, ledger.settings, whole.request.Source, whole.request.At); err != nil {
+					t3.t.Fatalf("%s: release %s's interval: %v", state, whole.label, err)
+				}
+			}
+			cut := ledger.holdEnclaveInterval(&without)
+			if !cut.Admitted || cut.ReserveNanoUsd != 2_000 || !cut.BalanceLimited || cut.AffordableSeconds != 200 {
+				t3.t.Fatalf("%s: an enclave with neither ran past the floor: %+v, %+v", state, cut, cut.ComputeHoldAnswer)
+			}
 		}
 	})
 }
@@ -295,10 +394,40 @@ func TestComputeEnclaveMonthOnTheSponsorRoutes(t *testing.T) {
 		if replay.ReturnedNanoUsd != 0 {
 			t3.t.Fatalf("replayed release: %+v", replay)
 		}
+		if t3.queryInt(`SELECT count(*) FROM compute_enclave WHERE enclave_id = $1 AND month_off`, enclaveId) != 1 {
+			t3.t.Fatal("the person's off is not kept with the enclave")
+		}
 		final := &handler.ComputeReserveListAnswer{}
 		call(http.MethodGet, nil, http.StatusOK, final)
 		if len(final.Reserves) != 1 || final.Reserves[0].Open || final.Reserves[0].ReturnedNanoUsd != off.ReturnedNanoUsd {
 			t3.t.Fatalf("released month: %+v", final)
+		}
+		// the statement lists the month reserved and what came back; a Member's lists neither
+		statementOf := func(role bridge.MemberRole) *handler.ComputeStatementAnswer {
+			t3.t.Helper()
+			reader := *caller
+			reader.Role = role
+			for _, route := range handler.ComputeApiRoutes(nil) {
+				if route.Method != http.MethodGet || route.Path != "/compute/statement" {
+					continue
+				}
+				month := time.UnixMilli(final.Reserves[0].PeriodStartMs).UTC().Format("2006-01")
+				served := route.Serve(t3.ctx, &reader, url.Values{"month": {month}}, nil)
+				statement := &handler.ComputeStatementAnswer{}
+				if err := json.Unmarshal(served.Body, statement); err != nil || served.Status != http.StatusOK {
+					t3.t.Fatalf("statement status %d, %v: %s", served.Status, err, served.Body)
+				}
+				return statement
+			}
+			t3.t.Fatal("missing GET /compute/statement")
+			return nil
+		}
+		statement := statementOf(bridge.MemberRole_MEMBER_ROLE_OWNER)
+		if len(statement.Reserves) != 1 || *statement.Reserves[0] != *final.Reserves[0] {
+			t3.t.Fatalf("the statement's reserved months: %+v, want %+v", statement.Reserves, final.Reserves[0])
+		}
+		if mine := statementOf(bridge.MemberRole_MEMBER_ROLE_MEMBER); len(mine.Reserves) != 0 {
+			t3.t.Fatalf("a Member's statement lists the network's reserved months: %+v", mine.Reserves)
 		}
 	})
 }
@@ -413,7 +542,7 @@ func testComputeEnclaveMonthTopUp(t *testing.T, cancel bool) {
 		}
 		notice := notices[0]
 		if notice.RetryTime == nil || !notice.RetryTime.Equal(*first.PeriodEnd) || notice.AmountNanoUsd != 3*month ||
-			notice.BalanceNanoUsd >= notice.AmountNanoUsd || len(notice.AtRiskEnclaveIds) != 1 || notice.AtRiskEnclaveIds[0] != enclaveId {
+			notice.BalanceNanoUsd >= notice.AmountNanoUsd || len(notice.AtRiskEnclaveIds) != 1 || notice.AtRiskEnclaveIds[0] != enclaveId || notice.Indexer {
 			t3.t.Fatalf("incorrect renewal details: %+v", notice)
 		}
 		clocked.clock.AdvanceTo(*first.PeriodEnd)

@@ -114,8 +114,8 @@ func TestComputePlanStoresMoveStripesBill(t *testing.T) {
 		}
 		updates := fake.updatesOf("sub_synthetic_plan")
 		if len(updates) != 1 || len(updates[0]) != 2 || updates[0]["trial_end"] != fmt.Sprint(to.Unix()) || updates[0]["proration_behavior"] != "none" ||
-			fake.updateKeys[0] != fmt.Sprintf("compute_plan_move_sub_synthetic_plan_%d_%d", end.Unix(), to.Unix()) {
-			tb.Fatalf("Stripe was asked %v under %v", updates, fake.updateKeys)
+			fake.updateKeyOrder[0] != fmt.Sprintf("compute_plan_move_sub_synthetic_plan_%d_%d", end.Unix(), to.Unix()) {
+			tb.Fatalf("Stripe was asked %v under %v", updates, fake.updateKeyOrder)
 		}
 		further := &sidecarcontroller.ComputePlanMove{Market: move.Market, MarketRef: move.MarketRef, From: to.Truncate(time.Second), To: to.Truncate(time.Second).AddDate(0, 1, 0)}
 		answer, err := stores.MoveNextBill(ctx, further)

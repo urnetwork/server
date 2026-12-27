@@ -24,10 +24,11 @@ package controller
 //	                   other's paid days (compute_plan_stores.go)
 //
 // A subscription is credited by each period's order id, never its purchase token, which renewals share: a key on the
-// token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates,
-// grants the new tier's grant less the old tier's for the part of its period Play gives back (computeStorePlanChange),
-// the old subscription read from subscriptionsv2 by the linked token; one replacing Pro's subscription, whose product is
-// none of compute's, grants the whole.
+// token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates to the
+// billing date it keeps, grants the two tiers' difference for the rest of that month (ComputeTierRestOfMonth); one that
+// begins a month of its own, the new tier's grant less the old tier's for the part of its period Play gives back
+// (computeStorePlanChange); the old subscription is read from subscriptionsv2 by the linked token; one replacing Pro's
+// subscription, whose product is none of compute's, grants the whole.
 //
 // The network is the one the obfuscated account id names, which the app sets at purchase, as a subscription payment id
 // or a plain network id, as Pro's purchases resolve it. A purchase naming none binds as Pro's do (play_purchase_binding,
@@ -61,12 +62,21 @@ type ComputePlayStoreSettings struct {
 	// Credit a license tester's purchase (purchaseType test, or a subscription's testPurchase): false, since no money
 	// moves; a staging env whose test app adds credit in the sandbox sets it (§19's M12a exit).
 	TestCredit bool
+	// How much short of a calendar month Play may end a month paid whole. A replacement that ends shorter than this
+	// after a month from its start keeps the billing date of the plan it replaced; one within it does too where that
+	// plan's billing date is the nearer one, as when two tiers are bought in one sitting.
+	MonthDriftMax time.Duration
+	// How many plans back a replaced plan's month is looked for: 8. Each replaced the one before it within one month,
+	// keeping its billing date; past them the month is taken for a calendar one.
+	ReplacedPlanMaxCount int
 }
 
 // The defaults, the only place one is set.
 func DefaultComputePlayStoreSettings() *ComputePlayStoreSettings {
 	return &ComputePlayStoreSettings{
-		TestCredit: false,
+		TestCredit:           false,
+		MonthDriftMax:        time.Minute,
+		ReplacedPlanMaxCount: 8,
 	}
 }
 
@@ -178,14 +188,19 @@ func computePlayGone(err error) bool {
 	return false
 }
 
-// A subscription as subscriptionsv2 holds it.
+// A subscription as subscriptionsv2 holds it, the plan in force its first item (compute_store_play_renewal.go).
 func (self *ComputePlayStore) subscription(ctx context.Context, purchaseToken string) (*computePlaySubscription, error) {
-	return server.HttpGetRequireStatusOk[*computePlaySubscription](
+	sub, err := server.HttpGetRequireStatusOk[*computePlaySubscription](
 		ctx,
 		self.url(fmt.Sprintf("purchases/subscriptionsv2/tokens/%s", url.PathEscape(purchaseToken))),
 		func(header http.Header) { self.api.AuthHeader(ctx, header) },
 		server.ResponseJsonObject[*computePlaySubscription],
 	)
+	if err != nil {
+		return nil, err
+	}
+	sub.inForceFirst()
+	return sub, nil
 }
 
 // A POST to path with no body, answered 2xx.
@@ -327,7 +342,7 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if err != nil {
 		return 0, err
 	}
-	if sub.LinkedPurchaseToken == "" || computePlayRenewalOrder(orderId) {
+	if sub.LinkedPurchaseToken == "" || computePlayRenewalOrder(orderId) || sub.replacedAtRenewal() {
 		return full, nil
 	}
 	start, err := time.Parse(time.RFC3339, sub.StartTime)
@@ -357,7 +372,120 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if err != nil {
 		return 0, err
 	}
-	return computeStorePlanChange(full, oldGrant, oldEnd.AddDate(0, -1, 0), oldEnd, start), nil
+	end, err := sub.LineItems[0].ParseExpiryTime()
+	if err != nil {
+		return 0, fmt.Errorf("compute play: the replacement's expiry: %w", err)
+	}
+	billedStart, err := self.billedStart(ctx, old, start, end)
+	if err != nil {
+		return 0, err
+	}
+	if monthStart, kept := computePlayKeptMonth(billedStart, start, end, self.settings.MonthDriftMax); kept {
+		// Play keeps the old plan's billing date and charges the prices' difference up to it (CHARGE_PRORATED_PRICE,
+		// the app's mode between two tiers): the credits are that part's too, whatever the old plan's expiry now says
+		return sidecarcontroller.ComputeTierRestOfMonth(full, oldGrant, int64(end.Sub(monthStart)), int64(end.Sub(start))), nil
+	}
+	billedStart, err = self.billedStart(ctx, old, start, oldEnd)
+	if err != nil {
+		return 0, err
+	}
+	monthStart, _ := computePlayBilledMonth(billedStart, oldEnd, self.settings.MonthDriftMax)
+	return computeStorePlanChange(full, oldGrant, monthStart, oldEnd, start), nil
+}
+
+// The start of the plan whose billing date end is: old's own, or, where old replaced another within a month and kept
+// that one's date, the start of the one it replaced, which Play is asked for. Two cases need it: a month that ends on a
+// short month's last day, which may have begun on a later day than its end's, and an end within MonthDriftMax of old's
+// own billing date but not on it, since old may have replaced another in the same sitting. Any other month begins a month
+// before its end. start, the replacement's, where Play does not say when old began.
+func (self *ComputePlayStore) billedStart(ctx context.Context, old *computePlaySubscription, start time.Time, end time.Time) (time.Time, error) {
+	oldStart, err := time.Parse(time.RFC3339, old.StartTime)
+	if err != nil {
+		// only the replacement's own dates tell
+		return start, nil
+	}
+	end = end.UTC()
+	_, billed := computePlayBilledMonth(oldStart, end, self.settings.MonthDriftMax)
+	if !billed && (31 <= end.Day() || end.AddDate(0, 0, 1).Day() != 1) {
+		return oldStart, nil
+	}
+	// the plan whose billing date is the nearest to end, the later of two as near
+	nearestStart, nearest, found := oldStart, time.Duration(0), false
+	plan, planStart := old, oldStart
+	for replacedCount := 0; ; replacedCount += 1 {
+		_, apart := computePlayNearestMonth(planStart, end)
+		if found && nearest <= apart {
+			return nearestStart, nil
+		}
+		if apart <= self.settings.MonthDriftMax {
+			nearestStart, nearest, found = planStart, apart, true
+		}
+		if found && nearest == 0 || plan.LinkedPurchaseToken == "" || self.settings.ReplacedPlanMaxCount <= replacedCount {
+			return nearestStart, nil
+		}
+		plan, err = self.subscription(ctx, plan.LinkedPurchaseToken)
+		if computePlayGone(err) {
+			return nearestStart, nil
+		}
+		if err != nil {
+			return time.Time{}, err
+		}
+		planStart, err = time.Parse(time.RFC3339, plan.StartTime)
+		if err != nil {
+			return nearestStart, nil
+		}
+	}
+}
+
+// anchor and whole months, the day kept inside the month it falls in, as a store bills: a month from January 31 ends on
+// February 28 or 29, never on a day of March, and begins there when read back from March 31.
+func computePlayMonths(anchor time.Time, months int) time.Time {
+	anchor = anchor.UTC()
+	year, month, day := anchor.Date()
+	first := time.Date(year, month+time.Month(months), 1, anchor.Hour(), anchor.Minute(), anchor.Second(), anchor.Nanosecond(), time.UTC)
+	return first.AddDate(0, 0, min(day, first.AddDate(0, 1, -1).Day())-1)
+}
+
+// Whether a replacement's first period, start to end, keeps the billing date of the plan it replaced, which began at
+// oldStart, and when the month it is the rest of began. One that ends a month from its start, short of it by driftMax at
+// most, is a month paid whole; unless a month counted from the replaced plan's start ends nearer, that plan's own billing
+// date, as when it was replaced within the minute it was bought.
+func computePlayKeptMonth(oldStart time.Time, start time.Time, end time.Time, driftMax time.Duration) (time.Time, bool) {
+	short := computePlayMonths(start, 1).Sub(end)
+	if short <= 0 {
+		return time.Time{}, false
+	}
+	monthStart, apart := computePlayNearestMonth(oldStart, end)
+	if short <= driftMax && short <= apart {
+		return time.Time{}, false
+	}
+	if driftMax < apart {
+		// the replaced plan had replaced another within a month itself, and kept the billing date of that one
+		monthStart = computePlayMonths(end, -1)
+	}
+	return monthStart, true
+}
+
+// The start of the month, of those counted from anchor, that ends nearest to end, and how far apart the two ends are.
+func computePlayNearestMonth(anchor time.Time, end time.Time) (monthStart time.Time, apart time.Duration) {
+	anchor, end = anchor.UTC(), end.UTC()
+	months := (end.Year()-anchor.Year())*12 + int(end.Month()) - int(anchor.Month())
+	for count := months - 1; count <= months+1; count += 1 {
+		if off := computePlayMonths(anchor, count).Sub(end).Abs(); monthStart.IsZero() || off < apart {
+			monthStart, apart = computePlayMonths(anchor, count-1), off
+		}
+	}
+	return
+}
+
+// The start of the month that ends at end, and whether end is a billing date of a plan that began at anchor, within
+// driftMax: the month is that plan's then, and a calendar one otherwise.
+func computePlayBilledMonth(anchor time.Time, end time.Time, driftMax time.Duration) (monthStart time.Time, billed bool) {
+	monthStart, apart := computePlayNearestMonth(anchor, end)
+	if driftMax < apart {
+		return computePlayMonths(end, -1), false
+	}
+	return monthStart, true
 }
 
 // The paid period of sub's current line item: from a month before its expiry, or the subscription's start where that
@@ -367,7 +495,7 @@ func computePlayPaidPeriod(sub *computePlaySubscription) (time.Time, time.Time, 
 	if err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("compute play: the period's expiry: %w", err)
 	}
-	start := paidEnd.AddDate(0, -1, 0)
+	start := computePlayMonths(paidEnd, -1)
 	if subscriptionStart, err := time.Parse(time.RFC3339, sub.StartTime); err == nil && start.Before(subscriptionStart) && subscriptionStart.Before(paidEnd) {
 		start = subscriptionStart
 	}
@@ -412,7 +540,11 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	if sub.TestPurchase != nil && !self.settings.TestCredit {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
-	orderId := computePlayPeriodOrderId(sub)
+	paid, err := self.paidBy(ctx, sub)
+	if err != nil {
+		return nil, err
+	}
+	orderId := computePlayPeriodOrderId(paid)
 	if orderId == "" {
 		return &computePlayOutcome{status: VerifyPurchaseStatusPending}, nil
 	}
@@ -443,7 +575,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		}
 		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork, held: held}, nil
 	}
-	amount, err := self.periodGrant(ctx, product, sub, orderId)
+	amount, err := self.periodGrant(ctx, product, paid, orderId)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +593,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return self.gone(ctx, orderId, networkId)
 	}
 	// the period's Pro, after its grant, once by its order id
-	periodStart, paidEnd, err := computePlayPaidPeriod(sub)
+	periodStart, paidEnd, err := computePlayPaidPeriod(paid)
 	if err != nil {
 		return nil, err
 	}
@@ -508,11 +640,15 @@ func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.I
 	renews := playSubscriptionRenews(&sub.PlaySubscription)
 	report := &sidecarcontroller.ComputeStoreSubscriptionReport{
 		NetworkId: networkId, Market: sidecarmodel.ComputeMarketGooglePlay, StoreRef: purchaseToken, ReplacesStoreRef: sub.LinkedPurchaseToken,
-		NextTier: product.Tier, Renews: renews, State: computePlayTierState(sub.SubscriptionState, renews),
+		NextTier: self.renewsAs(sub, product).Tier, Renews: renews, State: computePlayTierState(sub.SubscriptionState, renews),
 	}
 	if report.State != sidecarmodel.ComputeTierStateEnded && sub.SubscriptionState != computePlayStatePending {
 		// the period its line item paid for; a pending purchase has paid none
-		if start, paidEnd, err := computePlayPaidPeriod(sub); err == nil {
+		paid, err := self.paidBy(ctx, sub)
+		if err != nil {
+			return err
+		}
+		if start, paidEnd, err := computePlayPaidPeriod(paid); err == nil {
 			report.Tier, report.PeriodStart, report.PeriodEnd = product.Tier, start, paidEnd
 		}
 	}
@@ -602,7 +738,9 @@ func (self *ComputePlayStore) VerifyPurchase(args *VerifyPlayPurchaseArgs, clien
 	if outcome.status == VerifyPurchaseStatusWrongNetwork {
 		return verifyWrongNetworkResult(outcome.held), nil
 	}
-	return verifyStatusResult(outcome.status), nil
+	result := verifyStatusResult(outcome.status)
+	computeStoreReported(clientSession, &self.deps, result, sidecarmodel.ComputeMarketGooglePlay, args.PurchaseToken)
+	return result, nil
 }
 
 // A compute RTDN, PlayWebhook's: handled is false for a message of none of compute's products, which goes on to
@@ -662,7 +800,11 @@ func (self *ComputePlayStore) revoked(ctx context.Context, purchaseToken string)
 	if err != nil {
 		return err
 	}
-	orderId := computePlayPeriodOrderId(sub)
+	paid, err := self.paidBy(ctx, sub)
+	if err != nil {
+		return err
+	}
+	orderId := computePlayPeriodOrderId(paid)
 	if orderId == "" {
 		return nil
 	}

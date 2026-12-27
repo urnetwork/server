@@ -43,7 +43,8 @@
 //	          group forms at gkm, and a joining device takes the config repo's key by the late delivery gkm's hint by
 //	          sidecar id asks for. WorldSettings.FakeGkm runs the T3World's FakeGkm instead, its deliveries reaching each
 //	          device and the config heads in memory, for a scenario built on it (the it bridge case forms its config
-//	          group there)
+//	          group there). gkm's reconciler asks a repo's writers for a new key once a device or a member left, as the
+//	          taskworker runs it (world_gkm_reconciler_test.go)
 //
 // Every block verifies service tokens and rev/ under the T3World's svc- verifier and reads its authorization state from
 // a gate cache the world's syncs wait on (T3World.AddGate), so a statement's filer knows the block holds it before a
@@ -134,6 +135,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -142,10 +144,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/gkmservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -188,6 +195,8 @@ func WorldBlockNames() []string {
 
 // What a world runs with (QD-702): every count, bound and name it uses.
 type WorldSettings struct {
+	// The case's shared close (case_close_test.go), which listens to the world from its start: nil runs none.
+	CaseClose *caseClose
 	// The T3World the stores, api, oauth, exchange and clients are. nil: its defaults, with every service's gate
 	// opened on sidecar.yml (NewWorld sets SidecarYaml, FakeGkm and KeyResyncInterval whatever this holds).
 	T3 *sidecart3.T3WorldSettings
@@ -210,6 +219,9 @@ type WorldSettings struct {
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
 	// as production ships the switch.
 	AclContractGate bool
+	// Whether InstallApprovalGate gives a device its own classifier as the gate's automatic decision, as ur daemon does.
+	// false, so a tainted request waits for its person.
+	AutoApprovals bool
 	// The bytes of each internal gate caller's bearer: the format's (server.DefaultInternalGateSettings).
 	InternalGateBearerByteCount int
 	// How long a block may take to stop, its Run returning, when the world closes or chaos stops it.
@@ -230,8 +242,38 @@ type WorldSettings struct {
 	// production's block does (server.SidecarIdentityClientsResolver), so a hint by sidecar id reaches its sidecar's
 	// client: true. false gives the block no resolver, so it loses every hint by sidecar id.
 	GkmHintResolver bool
+	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
+	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
+	EvsUsage *sidecart3.EvsUsageRecorder
+	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
+	// case that reads the ledger after each of many writes. 0: production's.
+	EvsUsageWindow time.Duration
+	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout), for a
+	// case that reads nothing of what they leave. 0: production's, over a minute.
+	EvsPurgeDrainTimeout time.Duration
+	// What evs's block counts by how long it has taken a network's writes (evsservice.QuotaGateSettings.Clock), for a case
+	// that moves its devices' clock alone past a session claim's term. nil: production's.
+	EvsQuotaClock sidecar.Clock
+	// How far ahead of its own clock evs's block takes a device's statements (evsservice.EvsSettings.PushTimeBound and
+	// SealTimeBound), for a case that moves its devices' clock alone and has them write on. 0: production's.
+	EvsTimeBound time.Duration
+	// What the loops that allot every block its writes run with (World.AllotWrites): nil takes production's.
+	WriteBudget *evsservice.BudgetLoopSettings
+	// What gkm's reconciler runs with, which every world with gkm's block runs as the taskworker does
+	// (world_gkm_reconciler_test.go): nil takes production's.
+	GkmReconciler *gkmservice.GkmReconcilerSettings
+	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
+	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
+	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
+	// TCP to a Team's own direct MX as the internet reaches it, for a case that stands in for the internet: mxedge's
+	// router then runs its prober (mxedgehost.RouterDeps.DirectMxStore), paced by DirectMx where a case names one. nil
+	// runs none, since no device of a world has a public address.
+	DirectMxDial func(ctx context.Context, address netip.AddrPort) (net.Conn, error)
+	DirectMx     *mxedgeservice.MxDirectMxSettings
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
+	// A local mirror of the listing feeds that mxedge's router refuses senders by. Empty reads no feed.
+	MailListingDirectory string
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
 	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's
@@ -245,7 +287,9 @@ type WorldSettings struct {
 	KeyResyncInterval time.Duration
 	// pro.yml's pro: sidecar: block for the world's life, beside the T3World's tier (§20.4's Community column), so a
 	// network a scenario makes Pro runs under Pro's numbers: §20.4's Pro column. nil leaves the process's, where every
-	// Pro limit reads zero. sidecar_abuse:'s keys are every tier's and the T3World's.
+	// Pro limit reads zero. sidecar_abuse:'s keys are every tier's and the T3World's. The world's hosted networks run
+	// under them too, since a compute plan includes Pro; a number a scenario sets in T3.SidecarLimits alone holds for
+	// those networks as well (worldProLimits).
 	ProSidecarLimits map[string]int64
 	// The world's router lb interface (world_lb_test.go): its inventory name and its address, a documentation address,
 	// and the source the dns edge's probes come from as the lb's PROXY header names it.
@@ -258,6 +302,10 @@ type WorldSettings struct {
 	LbIpv6Name        string
 	LbIpv6Address     netip.Addr
 	LbIpv6ProbeSource netip.AddrPort
+	// Puts the IPv6 interface on §19.5's router list as well, since production's routers have both families: mx hosts
+	// answer its address as their AAAA, its TCP 25 reaches mxedge's router, and the mail records check of StartDnsHosts
+	// reads it as the routers' own, in place of a zero WorldDnsHostsSettings.RouterIpv6. Off, an mx host has no AAAA.
+	LbIpv6Router bool
 	// mxedge-platform's own lb interface, the report host's (W4: an lb stream port maps to one service), whose TCP 25 the
 	// lb hands the platform listener behind its PROXY header: a documentation address, none of the others, and off the
 	// dns API's inventory, as the report host's address is dns.yml's and no edge row's. A zero address leaves it out.
@@ -282,8 +330,22 @@ type WorldSettings struct {
 	SmtpFixtureMx *sidecartest.MxWorld
 	// Whether the world's private Internet MX also sends verified feedback-loop reports.
 	mailFeedbackLoop bool
+	// Whether the platform listener asks api of each role mail if it is a notice, as mxedge's does where its host holds the
+	// platform listener's bearer.
+	roleMailNotices bool
+	// Wraps each stream tlsedge opens to a listener, for a scenario that reads what the edge passes on. nil leaves it.
+	TlsEdgeStream worldTlsEdgeStream
+	// How long tlsedge's block, as it stops, lets open streams go on before it resets them
+	// (tlsedgeservice.TlsEdgeSettings.DrainTimeout), for a case that restarts it under a stream nobody closes. 0:
+	// production's 600 s, past what a Stop or a Restart waits for.
+	TlsEdgeDrainTimeout time.Duration
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
+	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
+	// sending addresses, a reverse zone. nil leaves the harness's.
+	AdjustDns func(settings *dnsservice.DnsSettings)
+	// What tlsedge binds paying visitors on. nil: a block with no charge keys mounted, which binds none.
+	TlsEdgeCharge *worldTlsEdgeCharge
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
 	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
@@ -326,6 +388,23 @@ func DefaultWorldProSidecarLimits() map[string]int64 {
 		"tls_endpoint_new_per_s":      200,
 		"tls_endpoint_mbit_per_s":     200,
 	}
+}
+
+// The Pro limits the world installs: ProSidecarLimits, with each number the scenario changed in T3.SidecarLimits and
+// left at its default here. A scenario that sets one admission rate for its networks gets it on either store.
+func worldProLimits(settings *WorldSettings) map[string]int64 {
+	limits := maps.Clone(settings.ProSidecarLimits)
+	if settings.T3 == nil || settings.T3.SidecarLimits == nil {
+		return limits
+	}
+	defaults, proDefaults := sidecart3.DefaultT3WorldSidecarLimits().LimitKeyValues, DefaultWorldProSidecarLimits()
+	for key, value := range settings.T3.SidecarLimits.LimitKeyValues {
+		current, ok := limits[key]
+		if ok && value != defaults[key] && current == proDefaults[key] {
+			limits[key] = value
+		}
+	}
+	return limits
 }
 
 // The defaults: every block, two networks of three sidecars.
@@ -421,6 +500,17 @@ type World struct {
 	dnssec       *worldDnssec
 	// what the platform listener's intakes answered across its runs (world_report_intake_test.go)
 	reportOutcomes *worldReportOutcomes
+	// what evs tells of its transfers and its batches; nil where nothing records it
+	evsUsage *sidecart3.EvsUsageRecorder
+	// what each device asked of evs (world_evs_requests_test.go)
+	evsRequests *worldEvsRequests
+
+	// the loops that allot the blocks their writes, and the drive that wears by them (world_write_budget_test.go)
+	writeBudgetLock sync.Mutex
+	stopWriteBudget func()
+	// nil in a world without gkm
+	gkmReconciler *worldGkmReconciler
+	drive         *worldDrive
 
 	blocks []*worldBlock
 
@@ -455,12 +545,18 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		t:              t,
 		settings:       settings,
 		urnetworkEdge:  server.NewId(),
-		caseDeadline:   time.Now().Add(hostsSettings.CaseTimeout),
+		caseDeadline:   hostsSettings.caseDeadline(t),
 		statusClient:   &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 		lbTransport:    &http.Transport{DisableCompression: true},
 		reportOutcomes: newWorldReportOutcomes(),
+		evsUsage:       settings.EvsUsage,
+		evsRequests:    newWorldEvsRequests(),
 	}
 	t.Cleanup(self.Close)
+	if self.evsUsage == nil && settings.CaseClose != nil {
+		// a case's close holds what each network drew to what evs says crossed it
+		self.evsUsage = sidecart3.NewEvsUsageRecorder(nil)
+	}
 
 	t3Settings := settings.T3
 	if t3Settings == nil {
@@ -491,12 +587,22 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		sidecarSettings = &copied
 	}
 	sidecarSettings.LogTee = self.keepSidecarLogLine
+	if settings.CaseClose != nil {
+		settings.CaseClose.listen(sidecarSettings)
+		exchangeSettings.WrapConnect = settings.CaseClose.wrapExchange
+	}
 	t3Settings.Sidecar = sidecarSettings
 	t3, err := sidecart3.NewT3World(t, t3Settings)
 	if err != nil {
 		t.Fatalf("the T3 world: %v", err)
 	}
 	self.t3 = t3
+	// before the blocks, which read their first allowance as they start
+	self.AllotWrites(t, settings.WriteBudget)
+	self.closes = append(self.closes, self.endWriteBudget)
+	if settings.CaseClose != nil {
+		settings.CaseClose.watch(t, self)
+	}
 	self.credentials = newE2eCredentials(t, hostsSettings, time.Now())
 
 	// what every block shares process-wide
@@ -508,13 +614,16 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 	// urnetwork-edge's row, which api's edge client route mints the edges' clients in
 	worldCreateEdgeNetwork(t.Context(), self.urnetworkEdge)
 	if settings.ProSidecarLimits != nil {
-		self.closes = append(self.closes, worldInstallProLimits(settings.ProSidecarLimits))
+		self.closes = append(self.closes, worldInstallProLimits(worldProLimits(settings)))
 	}
 	// api's root the dns API's, as one dns.yml gives both
 	self.closes = append(self.closes, worldSetDnsUserRoot(hostsSettings.DnsRoot))
 
 	if err := self.installInternalGate(); err != nil {
 		t.Fatalf("api's internal gate: %v", err)
+	}
+	if err := self.startGkmReconciler(); err != nil {
+		t.Fatalf("gkm's reconciler: %v", err)
 	}
 	// mxedge's LAN listener on a port of its own for the world's life, which smtpedge's router_lan names before mxedge
 	// starts; the reservation is let go here, and each run of mxedge binds the port again
@@ -547,7 +656,8 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 	return self
 }
 
-// Keeps line as name's newest, dropping its oldest past DumpLogLineCount. Never blocks on anything but its own lock.
+// Keeps line as name's newest. The oldest go once as many again as DumpLogLineCount stand, so a line costs no copy of
+// the kept ones. Never blocks on anything but its own lock.
 func (self *World) keepSidecarLogLine(name string, line string) {
 	self.logLock.Lock()
 	defer self.logLock.Unlock()
@@ -555,17 +665,18 @@ func (self *World) keepSidecarLogLine(name string, line string) {
 		self.sidecarLogLines = map[string][]string{}
 	}
 	lines := append(self.sidecarLogLines[name], line)
-	if excess := len(lines) - self.settings.DumpLogLineCount; 0 < excess {
-		lines = slices.Clone(lines[excess:])
+	if count := self.settings.DumpLogLineCount; 2*count < len(lines) {
+		lines = slices.Clone(lines[len(lines)-count:])
 	}
 	self.sidecarLogLines[name] = lines
 }
 
-// name's newest log lines, oldest first.
+// name's newest log lines, at most DumpLogLineCount, oldest first.
 func (self *World) SidecarLogLines(name string) []string {
 	self.logLock.Lock()
 	defer self.logLock.Unlock()
-	return slices.Clone(self.sidecarLogLines[name])
+	lines := self.sidecarLogLines[name]
+	return slices.Clone(lines[max(0, len(lines)-self.settings.DumpLogLineCount):])
 }
 
 // The T3World under the world: its api, exchange, networks and syncs.
@@ -762,6 +873,8 @@ type worldBlock struct {
 	current   *worldBlockRun
 	// how many runs have started
 	runCount int
+	// the requests its lb answered 503 because no run was there to serve them
+	refusalCount atomic.Int64
 }
 
 // The listeners one run of a block is given, each on a port the OS picked.
@@ -793,6 +906,11 @@ func (self *worldBlock) RunCount() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.runCount
+}
+
+// How many requests the lb answered 503 while the block was stopped.
+func (self *worldBlock) RefusalCount() int64 {
+	return self.refusalCount.Load()
 }
 
 // The current run, nil while the block is stopped.
@@ -1012,8 +1130,17 @@ type worldLb struct {
 }
 
 func (self *worldLb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if caseClose := self.block.world.settings.CaseClose; caseClose != nil {
+		caseClose.wrap(self.block.name, http.HandlerFunc(self.serve)).ServeHTTP(w, r)
+		return
+	}
+	self.serve(w, r)
+}
+
+func (self *worldLb) serve(w http.ResponseWriter, r *http.Request) {
 	run := self.block.currentRun()
 	if run == nil {
+		self.block.refusalCount.Add(1)
 		http.Error(w, "no upstream", http.StatusServiceUnavailable)
 		return
 	}

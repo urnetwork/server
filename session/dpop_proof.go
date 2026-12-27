@@ -247,7 +247,10 @@ func verifyDpopProof(dpopRequest *DpopRequest, now time.Time, settings *DpopProo
 		return "", dpopRefused("no iat")
 	}
 	if age := now.Sub(claims.IssuedAt.Time); age < -settings.IatWindow || settings.IatWindow < age {
-		return "", dpopRefused("iat is outside its window")
+		if age < 0 {
+			return "", dpopRefused(fmt.Sprintf("iat is outside its window, %s ahead of this clock", -age.Round(time.Second)))
+		}
+		return "", dpopRefused(fmt.Sprintf("iat is outside its window, %s behind this clock", age.Round(time.Second)))
 	}
 	hash := sha256.Sum256([]byte(dpopRequest.Token))
 	if subtle.ConstantTimeCompare([]byte(claims.Ath), []byte(base64.RawURLEncoding.EncodeToString(hash[:]))) != 1 {

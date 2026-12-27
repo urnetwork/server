@@ -29,9 +29,10 @@ package model
 // one command they agreed to on ur.io (requirePersonOrAdminCommand; `ur admin
 // idp`): any other role, a JIT pending member and a personal network's owner are
 // refused 403, as are a client token, an API key and a network OAuth client's
-// token. A network outside the team tier is refused with the Team routes'
-// QuotaRefusal, upgrade set (402), and a binary that does not link MG6 answers
-// 503.
+// token. A team reads them on every tier, since its Owners may stop its sign-in
+// rule and take its IdP away on every one; any other network outside the team
+// tier is refused with the Team routes' QuotaRefusal, upgrade set (402), and a
+// binary that does not link MG6 answers 503.
 //
 // The caller's membership and every row are read in one transaction, which
 // writes nothing but a command's use, whose replay answers the first read. The
@@ -108,6 +109,11 @@ type NetworkTeamIdpState struct {
 	// for how many days a sign-in through the IdP gives access, so for how long
 	// somebody whom it turned off may still have it
 	AccessDays int `json:"access_days"`
+	// the keys the team signs in to an IdP with (network_idp_key_model.go): the
+	// used one, the next one, then the past ones, the newest first
+	Keys []*NetworkTeamIdpKey `json:"keys,omitempty"`
+	// where an IdP reads their public halves
+	KeyUrl string `json:"key_url,omitempty"`
 }
 
 // The team's SCIM state.
@@ -176,7 +182,7 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	if err := requireTeamTierOf(self.tierOf(ctx, networkId)); err != nil {
+	if err := allowTeamOffTier(ctx, networkId, requireTeamTierOf(self.tierOf(ctx, networkId))); err != nil {
 		return nil, err
 	}
 
@@ -258,6 +264,36 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkTeamSettingsRefusedMessage)
 	}
 	return result, nil
+}
+
+// The team's first limit IdPs, oldest first, and whether more follow: never a
+// client_secret_ciphertext.
+func networkIdpProvidersWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, limit int) (providers []*NetworkTeamIdpProvider, more bool) {
+	providers = []*NetworkTeamIdpProvider{}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT idp_id, issuer, client_id, client_auth
+			FROM network_idp
+			WHERE network_id = $1
+			ORDER BY idp_id
+			LIMIT $2
+		`,
+		networkId,
+		limit+1,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			provider := &NetworkTeamIdpProvider{}
+			server.Raise(result.Scan(&provider.IdpId, &provider.Issuer, &provider.ClientId, &provider.ClientAuth))
+			if limit <= len(providers) {
+				more = true
+				continue
+			}
+			providers = append(providers, provider)
+		}
+	})
+	return
 }
 
 // GET /network/team-settings with the test's settings, clock, tier and included

@@ -29,8 +29,8 @@ package model
 //
 // UpdateNetworkVerified refreshes both tiers from Postgres after a writer commits. It runs wherever
 // UpdateProNetwork runs (updateNetworkEntitlementInConn), which every payment path calls after its commit and
-// IsProFresh calls at each sign-in, a verification's included, so a balance landing or a login verifying
-// reaches the cache at once in this process and within LocalCacheTtl in the others.
+// IsProFresh calls at each sign-in, and AuthVerify runs it once the code it took has committed, so a balance landing
+// or a login verifying reaches the cache at once in this process and within LocalCacheTtl in the others.
 //
 // Nothing here is read on an inline packet or frame path: a gate reads network_verified from NewAbuseGate's
 // memory (abuse_gate.go), which loads it off the path (I-12).
@@ -367,6 +367,17 @@ func UpdateNetworkVerifiedInConn(connOwner server.PgConn, ctx context.Context, n
 	verified := networkVerified.update(connOwner, ctx, networkId)
 	ReconcileNetworkZoneMailPolicyInConn(connOwner, ctx, networkId)
 	return verified
+}
+
+// UpdateNetworkVerified for a caller whose change has committed and is answered whatever the refresh does: it goes on
+// though the request behind ctx has ended, within server.TxPostCommitTimeout, and one that fails leaves the entry to
+// lapse by itself.
+func refreshCommittedNetworkVerified(ctx context.Context, networkId server.Id) {
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+	defer cancel()
+	server.HandleError(func() {
+		UpdateNetworkVerified(refreshCtx, networkId)
+	})
 }
 
 // Both tiers of the network's entry, without loading or filling either, for tests that pin when a writer refreshes

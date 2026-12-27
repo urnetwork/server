@@ -117,7 +117,9 @@ func (self *pay3EnclaveListenerFixture) checkObservations(t testing.TB, want ...
 // listener interface. VM assignment and lifecycle behavior belong to this test
 // fixture. The hosted enclave routes, metering and keeper are outside this case.
 func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-enclave-listener")
 		device := buyer.Owner()
@@ -230,6 +232,7 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		readWallet(sidecar.ComputeAccountStateActive, initialCredits*computeLedgerCredit)
 		world.settleInference(ctx, device, initialCredits*computeLedgerCredit)
 		world.book(ctx, networkId, 1)
@@ -308,5 +311,9 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 			t.Fatalf("recovery checkout made %d captures, want one", count)
 		}
 		world.checkCharge(intentId, recoveryBalance, 0)
+		closing.finishPayWallet(ctx, t, buyer, initialCredits*computeLedgerCredit+recoveryBalance, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: initialCredits * computeLedgerCredit,
+		})
 	})
+	run.qualify(t, childOutput, ranChild)
 }
