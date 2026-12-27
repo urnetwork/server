@@ -13,7 +13,7 @@ package sidecare2e
 //	*.trustedservices.intel.com, kdsintf.amd.com the chip makers' lists for its evidence
 //	cathedral.journeys.dev                       the seller of our cloud computers (alone_world_computers_test.go)
 //	inference.journeys.dev                       a company's service for a person's own key
-//	support.journeys.dev                         our own support service (alone_world_rest_test.go)
+//	feedback.store-five.example                  our own support service (alone_world_rest_test.go)
 //	api.stripe.com                               the card company (alone_world_money_test.go)
 //
 // What the apps themselves reach there, web search among it, is in alone_world_mail_test.go.

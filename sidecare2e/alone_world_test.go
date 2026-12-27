@@ -64,6 +64,11 @@ func TestAloneWorld(t *testing.T) {
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on
 		t.Cleanup(model.Testing_SetEscrowDrawOrder(true))
+		// A network that signs up gets the day's free data, as pro.yml's free.data gives it. The test's stack has no pro.yml,
+		// and without data no two devices of a network can reach each other
+		freeData := model.Pro().Free.Data
+		model.Pro().Free.Data = 30 * model.Gib
+		t.Cleanup(func() { model.Pro().Free.Data = freeData })
 		beta := newAloneBeta(t)
 		settings.world = func(settings *WorldSettings) {
 			if settings.T3.Exchange == nil {

@@ -43,8 +43,9 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// Where the signed policy says support is.
-const aloneSupportHost = "support.journeys.dev"
+// Where the signed policy says support is: a service of our own domain, as every one that a device's credential is exchanged
+// for (server/oauth/exchange.go).
+const aloneSupportHost = "feedback.store-five.example"
 
 // The policy's line about support: our own service, and no other company that reads it.
 func aloneSupportPolicy() json.RawMessage {
