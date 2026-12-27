@@ -230,7 +230,7 @@ func TestE2eUserModel7(t *testing.T) {
 		if err := chat.Script(
 			computetest.FakePlanTurn{Model: "judge", ToolCalls: []computetest.FakePlanToolCall{{Id: "call_cellar", Name: "read", Arguments: `{"path":"cellar.txt"}`}},
 				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}},
-			computetest.FakePlanTurn{Model: "judge", Status: 429, ResetAt: time.Now().Add(time.Hour)},
+			computetest.FakePlanTurn{Model: "judge", Status: 429},
 		); err != nil {
 			t.Fatal(err)
 		}

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -299,14 +298,13 @@ func TestE2eUserPick12(t *testing.T) {
 		// Step 4: the plan's limit meets a consult in the middle of the run. The worker reads on and gives its answer while
 		// Dana is still being asked. She picks the model on her desktop, which gives the worker's next consult its advice. The
 		// run had its mentor's one review of finished work in step 3 (D-HSTR-13).
-		reset := time.Now().Add(time.Hour).Truncate(time.Second)
 		held := computetest.NewScriptedStall(0)
 		defer held.Release()
 		again := userPick12Call("ask-again", "mentor_ask", `{"question":"By how many boxes is April short?"}`)
 		again.Stall = held
 		world.answerQwen(t, userPick12Call("ask-april", "mentor_ask", `{"question":"Is April short?"}`),
 			userPick12Call("read-again", "read", `{"path":"cellar.txt"}`), again, userPick12Says(april))
-		answerUserPickPlan(t, world.companies.chat, "gpt-6.2-sol", computetest.FakePlanTurn{Status: 429, ResetAt: reset})
+		answerUserPickPlan(t, world.companies.chat, "gpt-6.2-sol", computetest.FakePlanTurn{Status: 429})
 		desktop.answerLocal(t, userPickGemma26b, standIn)
 		asked = "And how short is April? " + world.T3().Net().Capture().CanaryText(userPickQuestion)
 		if err := chat.view.Prompt(chat.id, asked); err != nil {
@@ -332,9 +330,9 @@ func TestE2eUserPick12(t *testing.T) {
 			if event.Type != sidecar.HarnessEventPlanLimit {
 				return false
 			}
-			mentor, plan, at := false, "", int64(0)
-			if !event.Decode("mentor", &mentor) || !mentor || !event.Decode("plan", &plan) || plan != sidecar.PlanIdChatGpt || !event.Decode("resetAtMs", &at) || at != reset.UnixMilli() {
-				t.Errorf("the limit's event says mentor %t, plan %q, reset at %d, want %d", mentor, plan, at, reset.UnixMilli())
+			mentor, plan, at, again := false, "", int64(-1), int64(0)
+			if !event.Decode("mentor", &mentor) || !mentor || !event.Decode("plan", &plan) || plan != sidecar.PlanIdChatGpt || !event.Decode("resetAtMs", &at) || at != 0 || !event.Decode("retryAtMs", &again) || again == 0 {
+				t.Errorf("the limit's event says mentor %t, plan %q, reset at %d, asked again at %d", mentor, plan, at, again)
 			}
 			return true
 		})
@@ -345,7 +343,7 @@ func TestE2eUserPick12(t *testing.T) {
 			return question != nil
 		})
 		options := []string{sidecar.PlanLimitWait, sidecar.PlanLimitLocalMentor, sidecar.PlanLimitPaidMentor}
-		resets := "It resets at " + reset.UTC().Format(time.RFC3339) + "."
+		const resets = "The company gives no reset time."
 		if !slices.Equal(question.Options, options) || !strings.Contains(question.Message, resets) {
 			t.Errorf("Dana is asked %q with %q", question.Message, question.Options)
 		}

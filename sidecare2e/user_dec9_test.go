@@ -6,7 +6,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
