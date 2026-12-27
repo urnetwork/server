@@ -217,6 +217,7 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 		{"POST", "/network/idp-remove"},
 		{"POST", "/network/sso-required"},
 		{"GET", "/network/team-settings"},
+		{"GET", "/network/domains"},
 		{"POST", "/network/domain-add"},
 		{"POST", "/network/domain-verify"},
 		{"POST", "/network/domain-remove"},

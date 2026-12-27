@@ -4,9 +4,11 @@ package monitor
 // pages, the broker's and searchsigner's, each a minute from Mimir while monitor.yml's compute block enables the search
 // family (compute_signals.go), none naming a network (compute-10, compute-11):
 //
-//   - compute-search-lapses: lapsed search authorizations above 5% of at least 20 for 10 minutes;
+//   - compute-search-lapses: lapsed search authorizations above 5% of at least 20 for 10 minutes, or in an hour at least
+//     5 lapsed and none settled;
 //   - compute-search-float-low: the payer float under one day of searches, or under $25;
-//   - compute-search-failure-rate: one search engine's failure rate above 5% in an hour of at least 100 searches;
+//   - compute-search-failure-rate: one search engine's failure rate above 5% in an hour of at least 100 searches,
+//     or every one of at least 5 failed;
 //   - compute-search-payee-changed: a device's word that an engine asks to be paid at an address the signed policy
 //     doesn't name;
 //   - compute-search-engine-closed: the signer closed one engine, at its own daily cap or because a sanctions list
@@ -46,14 +48,22 @@ func computeSearchFamily() *computeFamily {
 					return map[string]string{
 						"authorized": computeIncrease(environment, computeMetricSearchAuthorizations, settings.SearchLapseWindow, "", `outcome="authorized"`),
 						"lapsed":     computeIncrease(environment, computeMetricSearchAuthorizations, settings.SearchLapseWindow, "", `outcome="lapsed"`),
+						// an authorization ends about half an hour after it was signed, so few of them are compared by their ends
+						"hour_lapsed":  computeIncrease(environment, computeMetricSearchAuthorizations, settings.SearchFailureWindow, "", `outcome="lapsed"`),
+						"hour_settled": computeIncrease(environment, computeMetricSearchAuthorizations, settings.SearchFailureWindow, "", `outcome="settled"`),
 					}
 				},
 				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
 					authorized := values["authorized"]
 					lapsed := values["lapsed"]
+					hourLapsed := values["hour_lapsed"]
+					hourSettled := values["hour_settled"]
+					if settings.SearchAllFailedMinCount <= hourLapsed && hourSettled == 0 {
+						return true, computeShareText("lapsed_in_an_hour", hourLapsed, hourLapsed), true
+					}
 					return settings.SearchLapseMinCount <= authorized && settings.SearchLapseShare < lapsed/authorized, computeShareText("lapsed", lapsed, authorized), true
 				},
-				symptom: "lapsed search authorizations pass 5% for 10 minutes",
+				symptom: "lapsed search authorizations pass 5% for 10 minutes, or all of an hour's lapsed",
 				action:  "which engine they are for: Brave takes its payment only once a search ran, so lapses beside its own failures are no fault of ours; else the search signer's Base sources and the facilitator's settlements; holds lapse on their own through compute_search_tickets",
 			},
 			{
@@ -86,10 +96,11 @@ func computeSearchFamily() *computeFamily {
 				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
 					all := values["all"]
 					failed := all - values["ok"]
-					fires := settings.SearchFailureMinCount <= all && settings.SearchFailureShare < failed/all
+					fires := settings.SearchFailureMinCount <= all && settings.SearchFailureShare < failed/all ||
+						settings.SearchAllFailedMinCount <= all && values["ok"] == 0
 					return fires, computeShareText("failed", failed, all), true
 				},
-				symptom: "a search engine's failure rate passes 5% in an hour of at least 100 searches",
+				symptom: "a search engine's failure rate passes 5% in an hour of at least 100 searches, or every search failed",
 				action:  "the engine's status; a device asks the other only where no payment left for the first; if it stays, close this one alone (sidecarctl compute provider gate, result fail); the month's rates go to the owner",
 			},
 			computeAlarmWarnRule("compute-search-payee-changed", []string{"search_payee_changed"},

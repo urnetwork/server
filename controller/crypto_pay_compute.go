@@ -53,14 +53,18 @@ const CryptoItemComputeCredits = "compute_credits"
 // The refusal codes of a compute credits invoice past the ledger's rules, as POST /compute/checkout answers them
 // (§14.3): identifiers.
 const (
-	CryptoComputeErrorCodeSalesClosed = "sales_closed"
-	CryptoComputeErrorCodeDailyLimit  = "daily_limit"
-	CryptoComputeErrorCodeBalanceCap  = "balance_cap"
+	CryptoComputeErrorCodeSalesClosed      = "sales_closed"
+	CryptoComputeErrorCodeAgentSalesClosed = "agent_sales_closed"
+	CryptoComputeErrorCodeDailyLimit       = "daily_limit"
+	CryptoComputeErrorCodeBalanceCap       = "balance_cap"
 )
 
 // What a buyer reads while nothing its network may use can spend compute credit (Q-BAL-13). It guesses no reason: the
 // compute block's log has it, by service (sidecar/computeservice's sales_answer.go).
 const computeSalesClosedMessage = "Compute credit is not on sale right now."
+
+// What an agent or a program reads while web search alone can spend compute credit.
+const computeAgentSalesClosedMessage = "Agents and other programs can't buy compute credit yet. For now it pays only for web search, whose terms a person has to accept. A person can buy credit in the app or with ur compute buy. Nothing was charged."
 
 // The ledger a compute invoice reads and credits: nil takes the process's own (computeStoreDepsOf). Replaceable only
 // by tests.
@@ -160,6 +164,12 @@ func cryptoComputeIntentRequest(
 	env := deps.Env()
 	if !sidecarcontroller.ComputeSalesOpen(env, ctx, networkId) {
 		return nil, cryptoIntentError(CryptoComputeErrorCodeSalesClosed, computeSalesClosedMessage)
+	}
+	if model.IsAgentOnlyNetwork(ctx, networkId) {
+		// nobody but its agent pays: sold what x402 would sell it
+		if refusal := x402ComputeSalesRefusal(env, ctx, networkId); refusal != nil {
+			return nil, cryptoIntentError(refusal.Reason, refusal.Message)
+		}
 	}
 	limits, err := sidecarcontroller.ComputePurchaseCheck(env, ctx, deps.Ledger, deps.Secrets(), &sidecarcontroller.ComputePurchaseRequest{
 		NetworkId:     networkId,
