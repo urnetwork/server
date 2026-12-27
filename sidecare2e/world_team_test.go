@@ -190,6 +190,8 @@ type WorldTeamMember struct {
 	Root string
 	// The join found every paid seat taken and waits, reaching nothing, until one is bought or freed (§20.9).
 	WaitingForSeat bool
+	// What signs for this person where they have no device of the world's: their app's core.
+	Signer *sidecar.Sidecar
 
 	stateLock sync.Mutex
 	devices   []*sidecart3.T3Device
@@ -951,10 +953,36 @@ func (self *WorldTeam) RemoveMember(ctx context.Context, remover *WorldTeamMembe
 	return self.RevokeMember(ctx, admin, member)
 }
 
+// What POST /network/member-remove takes of remover, an Owner or Admin, for member's removal: signed by one of remover's
+// devices, since a sign-in alone removes nobody.
+func (self *WorldTeam) RemovalArgs(ctx context.Context, remover *WorldTeamMember, member *WorldTeamMember) (*controller.RemoveNetworkMemberArgs, error) {
+	subject := &sidecar.MemberActSubject{Kind: protocol.MemberActKind_MEMBER_ACT_KIND_REMOVE, MemberId: member.MemberId}
+	refusal := fmt.Errorf("%s has no device to sign %s's removal with", remover.Name, member.Name)
+	signers := []*sidecar.Sidecar{}
+	if remover.Signer != nil {
+		signers = append(signers, remover.Signer)
+	}
+	for _, device := range remover.Devices() {
+		signers = append(signers, device.Sidecar())
+	}
+	for _, signer := range signers {
+		statement, err := signer.SignMemberAct(ctx, subject, sidecar.SidecarActConfirmed, nil)
+		if err == nil {
+			return &controller.RemoveNetworkMemberArgs{MemberId: server.Id(member.MemberId), Statement: statement}, nil
+		}
+		refusal = fmt.Errorf("%s could not sign %s's removal: %w", remover.Name, member.Name, err)
+	}
+	return nil, refusal
+}
+
 // remover, an Owner or Admin, removes member at api: POST /network/member-remove, which denies it at once (§7.10). A
 // refusal, a member api no longer holds among them, answers its status and message.
 func (self *WorldTeam) DenyMember(ctx context.Context, remover *WorldTeamMember, member *WorldTeamMember) error {
-	status, answer, err := self.world.t3.Api().Call(ctx, http.MethodPost, "/network/member-remove", remover.Root, &controller.RemoveNetworkMemberArgs{MemberId: server.Id(member.MemberId)})
+	args, err := self.RemovalArgs(ctx, remover, member)
+	if err != nil {
+		return err
+	}
+	status, answer, err := self.world.t3.Api().Call(ctx, http.MethodPost, "/network/member-remove", remover.Root, args)
 	if err != nil {
 		return err
 	}
