@@ -851,8 +851,17 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		glog.Errorf("[compute]stripe invoice %s names no tier of ours\n", invoice.Id)
 		return nil
 	}
-	product, _ := self.tierProduct(renewal.tier)
 	update := invoice.BillingReason == computeStripeBillingReasonUpdate
+	if !update {
+		// a month's tier is the one whose price it paid: Stripe charges a renewal's invoice about an hour after the
+		// month begins and copies the subscription's metadata then, so a tier moved to meanwhile is not what it paid
+		for _, sold := range sidecar.ComputeStoreProducts(sidecarcontroller.ComputeTierProductSettings(self.deps.Ledger)) {
+			if sold.PriceNanoUsd == periodPrice*computeStripeNanoUsdPerCent && sold.Tier.String() != "" {
+				renewal.tier = sold.Tier
+			}
+		}
+	}
+	product, _ := self.tierProduct(renewal.tier)
 	fromPro := update && invoice.Parent.SubscriptionDetails.Metadata[computeStripeMetadataTierFrom] == computeStripeFromPro
 	upgrade := update && !fromPro
 	priceCents := product.PriceNanoUsd / computeStripeNanoUsdPerCent
