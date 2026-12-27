@@ -17,7 +17,6 @@ var closedInTheServer = map[string]string{
 	"controller ComputePlayStoreSettings.TestCredit":        "a test purchase moves no money",
 	"controller TeamStoreSettings.TestCredit":               "a test purchase moves no money",
 	"model ConfigLogSettings.QueueTicksAtIssuer":            "the taskworker sets it for itself",
-	"model NetworkLogLocalSettings.MoveHome":                "the change that brings a network's log and files home turns it on",
 	"model TlsPublishedNamesSettings.IncludeProgramShares":  "the scan for abuse sets it for itself",
 	"model communityStorageLimited":                         "a test's: free networks keep their own storage",
 	"model mailDnsProviderSettings.Template":                "a fact about one DNS provider",

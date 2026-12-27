@@ -26,8 +26,6 @@ type testPageRelease struct {
 	MlDsa87Key []byte `json:"ml_dsa_87_key"`
 	Policy     []byte `json:"policy"`
 	Signature  []byte `json:"signature"`
-	// Whether a person signs in to the plans that policy names, which a release turns on (PlanSettings.SignInOn).
-	PlanSignIn bool `json:"plan_sign_in"`
 	// How often the page asks its own origin for a newer policy, in place of every 6 hours; none asks for no other.
 	FetchIntervalMs int64 `json:"fetch_interval_ms"`
 	// featured.json, and what its names are reserved for.
@@ -84,13 +82,5 @@ func (self *testPageRelease) configure(settings *sidecar.SidecarSettings) error 
 	}
 	attest.SetTestReleaseForTest(keys, false, self.Policy, self.Signature)
 	settings.Attest = &attest
-	if self.PlanSignIn {
-		plan := *sidecar.DefaultPlanSettings()
-		if settings.Plan != nil {
-			plan = *settings.Plan
-		}
-		plan.SignInOn = true
-		settings.Plan = &plan
-	}
 	return nil
 }

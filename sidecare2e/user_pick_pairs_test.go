@@ -162,7 +162,7 @@ func TestE2eUserPick12(t *testing.T) {
 			t.Fatalf("sign in to Grok on the desktop: %v", err)
 		}
 		for _, id := range []string{sidecar.PlanIdChatGpt, sidecar.PlanIdGrok} {
-			awaitUserPlan(t, ctx, id, sidecar.ConnectionStateActive, phone.device, desktop.device)
+			world.signInEach(t, ctx, id, phone.device, desktop.device)
 		}
 		for _, seat := range []*userPickSeat{phone, desktop} {
 			seat.awaitRows(t, ctx, userPickSol, userPickGrokBig)

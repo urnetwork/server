@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/mail"
 	"net/url"
 	"slices"
@@ -166,6 +167,8 @@ type NetworkNameCase struct {
 	ReviewTime         *time.Time
 	ReviewBy           *server.Id
 	CloseTime          *time.Time
+	// when the case's key was first used: whoever has the mail of ContactEmail sent the claim, or knows of it
+	KeyTime *time.Time
 }
 
 const networkNameCaseColumns = `
@@ -174,7 +177,7 @@ const networkNameCaseColumns = `
 	COALESCE(contact_email, ''), contact_locale, COALESCE(profile_token, ''), category, create_time, notice_time,
 	answer_time, extended, decide_time, decision, decision_reason, decision_by, decision_at, move_time, moved_time,
 	appeal_time, appeal_by, appeal_text, appeal_decision, appeal_reason, appeal_decision_by, appeal_decision_at,
-	review_time, review_by, close_time
+	review_time, review_by, close_time, key_time
 `
 
 func getNetworkNameCasesInTx(ctx context.Context, query server.PgCanQuery, where string, args ...any) []*NetworkNameCase {
@@ -193,6 +196,7 @@ func getNetworkNameCasesInTx(ctx context.Context, query server.PgCanQuery, where
 				&nameCase.DecisionReason, &nameCase.DecisionBy, &nameCase.DecisionTime, &nameCase.MoveTime, &nameCase.MovedTime,
 				&nameCase.AppealTime, &nameCase.AppealBy, &nameCase.AppealText, &nameCase.AppealDecision, &nameCase.AppealReason,
 				&nameCase.AppealDecisionBy, &nameCase.AppealDecisionTime, &nameCase.ReviewTime, &nameCase.ReviewBy, &nameCase.CloseTime,
+				&nameCase.KeyTime,
 			))
 			nameCase.Links = networkNameLinksOf(links)
 			cases = append(cases, nameCase)
@@ -465,24 +469,36 @@ func answerNetworkNameCaseInTx(ctx context.Context, tx server.PgTx, caseId serve
 
 // ----- the key of a case -----
 
-const networkNameCaseKeyPurpose = "network-name-case"
+const (
+	networkNameCaseKeyPurpose = "network-name-case"
+	networkNameTakeKeyPurpose = "network-name-take"
+)
 
-// The key that opens a case for the person whose address it was sent to.
+// The key that opens a case for the person whose address it was sent to. It is in every mail about the case.
 func NetworkNameCaseKey(caseId server.Id) string {
-	return networkNameCaseKeyWith(session.DerivedKeys(networkNameCaseKeyPurpose)[0], caseId)
+	return networkNameKeyWith(session.DerivedKeys(networkNameCaseKeyPurpose)[0], "case", caseId, 0)
 }
 
-func networkNameCaseKeyWith(key []byte, caseId server.Id) string {
+func NetworkNameCaseKeyOpens(caseId server.Id, caseKey string) bool {
+	return networkNameKeyOpens(networkNameCaseKeyPurpose, "case", caseId, 0, caseKey)
+}
+
+// The key with which a network that isn't the claimant's gets a name that waits. It is in the one mail that says so, and
+// is of no use once the name waits no longer.
+func NetworkNameTakeKey(caseId server.Id, holdMs int64) string {
+	return networkNameKeyWith(session.DerivedKeys(networkNameTakeKeyPurpose)[0], "take", caseId, holdMs)
+}
+
+func networkNameKeyWith(key []byte, what string, caseId server.Id, untilMs int64) string {
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("urnetwork network name case v1\n"))
-	mac.Write(caseId.Bytes())
+	fmt.Fprintf(mac, "urnetwork network name %s v1\n%s\n%d", what, caseId, untilMs)
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func networkNameCaseKeyOpens(caseId server.Id, caseKey string) bool {
+func networkNameKeyOpens(purpose string, what string, caseId server.Id, untilMs int64, sent string) bool {
 	opens := false
-	for _, key := range session.DerivedKeys(networkNameCaseKeyPurpose) {
-		opens = hmac.Equal([]byte(networkNameCaseKeyWith(key, caseId)), []byte(caseKey)) || opens
+	for _, key := range session.DerivedKeys(purpose) {
+		opens = hmac.Equal([]byte(networkNameKeyWith(key, what, caseId, untilMs)), []byte(sent)) || opens
 	}
 	return opens
 }
@@ -496,6 +512,8 @@ type NetworkNameCaseReader struct {
 	// the session may change its network's name (networkNameActs)
 	Acts    bool
 	CaseKey string
+	// from the mail that says the name waits
+	TakeKey string
 }
 
 // The reader of a session, which may be nil or a member's who decides nothing about the name.
@@ -513,17 +531,40 @@ func NetworkNameActs(clientSession *session.ClientSession) bool {
 	return clientSession != nil && networkNameActs(clientSession.Ctx, clientSession)
 }
 
-// The reader's side of the case, "" for none: the same answer as for a case that isn't there.
-func (self *NetworkNameCase) role(reader *NetworkNameCaseReader) string {
+// The reader's side of the case, "" for none: the same answer as for a case that isn't there. keyed: the case's key alone
+// let the reader in, and no sign-in of the claimant's network.
+func (self *NetworkNameCase) role(reader *NetworkNameCaseReader) (role string, keyed bool) {
 	switch {
 	case reader.Acts && self.HolderNetworkId != nil && *self.HolderNetworkId == *reader.NetworkId && self.NoticeTime != nil:
-		return NetworkNameCaseRoleHolder
+		return NetworkNameCaseRoleHolder, false
 	case reader.Acts && self.ClaimantNetworkId != nil && *self.ClaimantNetworkId == *reader.NetworkId:
-		return NetworkNameCaseRoleClaimant
-	case self.Kind == NetworkNameCaseRights && reader.CaseKey != "" && networkNameCaseKeyOpens(self.CaseId, reader.CaseKey):
-		return NetworkNameCaseRoleClaimant
+		return NetworkNameCaseRoleClaimant, false
+	case self.Kind == NetworkNameCaseRights && reader.CaseKey != "" && NetworkNameCaseKeyOpens(self.CaseId, reader.CaseKey):
+		return NetworkNameCaseRoleClaimant, true
 	}
-	return ""
+	return "", false
+}
+
+// Whether the case's key may do more than read: not while the claimant's network is there, which has a sign-in for it.
+func (self *NetworkNameCase) keyActsInTx(ctx context.Context, query server.PgCanQuery) bool {
+	return self.ClaimantNetworkId == nil ||
+		!networkNameExistsInTx(ctx, query, `SELECT EXISTS (SELECT 1 FROM network WHERE network_id = $1)`, *self.ClaimantNetworkId)
+}
+
+// Whether the reader's network can have the name that waits for the claimant: the claimant's own, or any that has the key
+// of the mail that says so.
+func (self *NetworkNameCase) canTake(reader *NetworkNameCaseReader, keyed bool, binding *NetworkNameBinding) bool {
+	if !reader.Acts || binding.HoldTime == nil {
+		return false
+	}
+	return !keyed || networkNameKeyOpens(networkNameTakeKeyPurpose, "take", self.CaseId, binding.HoldTime.UnixMilli(), reader.TakeKey)
+}
+
+// Keeps that whoever has the mail's key used it.
+func useNetworkNameCaseKeyInTx(ctx context.Context, tx server.PgTx, nameCase *NetworkNameCase, now time.Time) {
+	if nameCase.KeyTime == nil {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_name_case SET key_time = $2 WHERE case_id = $1 AND key_time IS NULL`, nameCase.CaseId, now.UTC()))
+	}
 }
 
 type NetworkNameCaseEntryView struct {
@@ -602,10 +643,11 @@ func (self *NetworkNameCase) canWithdraw(role string) bool {
 }
 
 func getNetworkNameCaseViewInTx(ctx context.Context, query server.PgCanQuery, nameCase *NetworkNameCase, reader *NetworkNameCaseReader, now time.Time) *NetworkNameCaseView {
-	role := nameCase.role(reader)
+	role, keyed := nameCase.role(reader)
 	if role == "" {
 		return nil
 	}
+	acts := !keyed || nameCase.keyActsInTx(ctx, query)
 	if role != NetworkNameCaseRoleClaimant {
 		// who claims is the holder's to know, where they are written to isn't
 		shown := *nameCase
@@ -614,8 +656,8 @@ func getNetworkNameCaseViewInTx(ctx context.Context, query server.PgCanQuery, na
 	}
 	view := &NetworkNameCaseView{
 		NetworkNameCase: nameCase, Role: role, Entries: []*NetworkNameCaseEntryView{},
-		CanAnswer: nameCase.canAnswer(role, now), CanExtend: nameCase.canExtend(role, now), CanAppeal: nameCase.canAppeal(role, now),
-		CanWithdraw: nameCase.canWithdraw(role),
+		CanAnswer: acts && nameCase.canAnswer(role, now), CanExtend: acts && nameCase.canExtend(role, now),
+		CanAppeal: acts && nameCase.canAppeal(role, now), CanWithdraw: acts && nameCase.canWithdraw(role),
 	}
 	if view.CanAppeal {
 		view.AppealUntil = nameCase.appealUntil()
@@ -623,7 +665,7 @@ func getNetworkNameCaseViewInTx(ctx context.Context, query server.PgCanQuery, na
 	if binding := getNetworkNameBindingInTx(ctx, query, nameCase.NetworkName, now); role == NetworkNameCaseRoleClaimant &&
 		binding != nil && binding.NetworkId == nil && binding.CaseId != nil && *binding.CaseId == nameCase.CaseId {
 		view.TakeUntil = binding.HoldTime
-		view.CanTake = reader.Acts
+		view.CanTake = nameCase.canTake(reader, keyed, binding)
 	}
 	result, err := query.Query(
 		ctx,
@@ -663,11 +705,19 @@ func GetNetworkNameCase(ctx context.Context, caseId server.Id, reader *NetworkNa
 	if !server.NetworkNamesLinked() {
 		return nil
 	}
+	firstUse := false
 	server.Db(ctx, func(conn server.PgConn) {
 		if nameCase := getNetworkNameCaseInTx(ctx, conn, caseId); nameCase != nil {
 			view = getNetworkNameCaseViewInTx(ctx, conn, nameCase, reader, now)
+			_, keyed := nameCase.role(reader)
+			firstUse = keyed && nameCase.KeyTime == nil
 		}
 	})
+	if firstUse {
+		server.Tx(ctx, func(tx server.PgTx) {
+			useNetworkNameCaseKeyInTx(ctx, tx, view.NetworkNameCase, now)
+		})
+	}
 	return
 }
 
@@ -681,7 +731,7 @@ func getNetworkNameCaseViewsInTx(ctx context.Context, query server.PgCanQuery, n
 		`WHERE holder_network_id = $1 OR claimant_network_id = $1 ORDER BY create_time DESC LIMIT 50`,
 		networkId,
 	) {
-		if role := nameCase.role(reader); role != "" {
+		if role, _ := nameCase.role(reader); role != "" {
 			views = append(views, &NetworkNameCaseView{NetworkNameCase: nameCase, Role: role, CanAnswer: nameCase.canAnswer(role, now)})
 		}
 	}
@@ -723,15 +773,25 @@ func ActInNetworkNameCase(clientSession *session.ClientSession, act *NetworkName
 		if nameCase == nil {
 			return networkNameRefusal(NetworkNameErrorNoCase)
 		}
-		role := nameCase.role(reader)
+		role, keyed := nameCase.role(reader)
 		if role == "" {
 			return networkNameRefusal(NetworkNameErrorNoCase)
 		}
+		if keyed {
+			if !nameCase.keyActsInTx(ctx, tx) {
+				return networkNameRefusal(NetworkNameErrorNotAllowed)
+			}
+			useNetworkNameCaseKeyInTx(ctx, tx, nameCase, now)
+		}
 		if !networkNameCaseActDoneInTx(ctx, tx, nameCase.CaseId, act.ActId) {
 			var err error
-			done, err = actInNetworkNameCaseInTx(ctx, tx, clientSession, nameCase, role, act, text, links, reader, now)
+			done, err = actInNetworkNameCaseInTx(ctx, tx, clientSession, nameCase, role, keyed, act, text, links, reader, now)
 			if err != nil {
 				return err
+			}
+			if keyed {
+				// whoever has the mail's link did it: the person whose address it is hears of each
+				oweNetworkNameCaseNoticeInTx(ctx, tx, nameCase, role, &NetworkNameNotice{Kind: NetworkNameNoticeActed, Reason: act.Act}, "acted:"+act.ActId)
 			}
 		}
 		view = getNetworkNameCaseViewInTx(ctx, tx, getNetworkNameCaseInTx(ctx, tx, nameCase.CaseId), reader, now)
@@ -753,6 +813,7 @@ func actInNetworkNameCaseInTx(
 	clientSession *session.ClientSession,
 	nameCase *NetworkNameCase,
 	role string,
+	keyed bool,
 	act *NetworkNameCaseAct,
 	text string,
 	links []string,
@@ -837,6 +898,9 @@ func actInNetworkNameCaseInTx(
 		binding := getNetworkNameBindingInTx(ctx, tx, nameCase.NetworkName, now)
 		if binding == nil || binding.NetworkId != nil || binding.CaseId == nil || *binding.CaseId != nameCase.CaseId {
 			return nil, settled
+		}
+		if !nameCase.canTake(reader, keyed, binding) {
+			return nil, networkNameRefusal(NetworkNameErrorNotAllowed)
 		}
 		if networkNameExistsInTx(
 			ctx, tx,
@@ -978,7 +1042,11 @@ func FileNetworkNameRights(ctx context.Context, args *NetworkNameRightsArgs, rea
 	nameCase.DecideTime = &noticeTime
 	returnErr = networkNamesTx(ctx, func(tx server.PgTx) error {
 		// a claimant's own lock, so that the count is right for two sends at once
-		server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('network_name_rights:' || lower($1::text), 0))`, email))
+		claimant := email
+		if reader.Acts {
+			claimant = reader.NetworkId.String()
+		}
+		server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('network_name_rights:' || lower($1::text), 0))`, claimant))
 		lockNetworkNamesInTx(ctx, tx, name)
 		if earlier := getNetworkNameCasesInTx(ctx, tx, `WHERE act_id = $1`, args.ActId); 0 < len(earlier) {
 			if !strings.EqualFold(earlier[0].ContactEmail, email) || earlier[0].NetworkName != name {
@@ -991,7 +1059,17 @@ func FileNetworkNameRights(ctx context.Context, args *NetworkNameRightsArgs, rea
 		if reader.NetworkId != nil && nameCase.HolderNetworkId != nil && *nameCase.HolderNetworkId == *reader.NetworkId {
 			return networkNameRefusal(NetworkNameErrorNameSame)
 		}
-		if retryAt := networkNameRightsLimitInTx(ctx, tx, email, reader.NetworkId, name, now); retryAt != nil {
+		open, retryAt := networkNameRightsBeforeInTx(ctx, tx, reader, email, name, now)
+		if open != nil {
+			if reader.Acts {
+				return networkNameRefusal(NetworkNameErrorClaimOpen)
+			}
+			// the answer says nothing of it, since anybody can send this address: the mail does
+			oweNetworkNameCaseNoticeInTx(ctx, tx, open, NetworkNameCaseRoleClaimant, &NetworkNameNotice{Kind: NetworkNameNoticeCaseAgain}, "again:"+args.ActId)
+			caseId = open.CaseId
+			return nil
+		}
+		if retryAt != nil {
 			return &NetworkNameError{Code: NetworkNameErrorLimit, RetryAt: retryAt}
 		}
 		addNetworkNameCaseInTx(ctx, tx, nameCase, args.ActId)
@@ -1008,66 +1086,53 @@ func FileNetworkNameRights(ctx context.Context, args *NetworkNameRightsArgs, rea
 	return
 }
 
-// When the address or the network may send another claim by right, or one for this name, nil for now.
-func networkNameRightsLimitInTx(ctx context.Context, query server.PgCanQuery, email string, networkId *server.Id, name string, now time.Time) *time.Time {
+// The claimant's earlier claims by right: the one on this name that is still open, or until when it can send no other. They
+// are its network's where it is signed in. Otherwise they are its address's, and only those where the mail's key was used:
+// anybody can send somebody else's address, and that must shut nobody out.
+func networkNameRightsBeforeInTx(
+	ctx context.Context,
+	query server.PgCanQuery,
+	reader *NetworkNameCaseReader,
+	email string,
+	name string,
+	now time.Time,
+) (open *NetworkNameCase, retryAt *time.Time) {
 	settings := DefaultNetworkNamesSettings()
-	day := now.Add(-24 * time.Hour)
-	dayCount, refusedCount, nameCount := 0, 0, 0
-	var firstToday, lastRefused *time.Time
-	result, err := query.Query(
-		ctx,
-		`
-			SELECT
-				create_time, decision = $5, network_name = $3 AND close_time IS NULL,
-				lower(contact_email) = lower($1) OR COALESCE(claimant_network_id = $2, false)
-			FROM network_name_case
-			WHERE kind = $4 AND $6 < create_time AND
-				(lower(contact_email) = lower($1) OR claimant_network_id = $2 OR network_name = $3)
-			ORDER BY create_time DESC
-		`,
-		email,
-		networkId,
-		name,
-		NetworkNameCaseRights,
-		NetworkNameDecisionRefused,
-		now.Add(-settings.RefusedWindow).UTC(),
-	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var createTime time.Time
-			var refused, sameName bool
-			var own *bool
-			server.Raise(result.Scan(&createTime, &refused, &sameName, &own))
-			if sameName {
-				nameCount += 1
-			}
-			if own == nil || !*own {
-				continue
-			}
-			if day.Before(createTime) {
-				dayCount += 1
-				firstToday = &createTime
-			}
-			if refused {
-				refusedCount += 1
-				if lastRefused == nil {
-					lastRefused = &createTime
-				}
-			}
+	where, claimant := `WHERE lower(contact_email) = lower($1) AND claimant_network_id IS NULL AND key_time IS NOT NULL`, any(email)
+	if reader.Acts {
+		where, claimant = `WHERE claimant_network_id = $1`, any(*reader.NetworkId)
+	}
+	dayStart, refusedStart := now.Add(-24*time.Hour), now.Add(-settings.RefusedWindow)
+	dayCount, refusedCount := 0, 0
+	var firstToday, lastRefused time.Time
+	for _, earlier := range getNetworkNameCasesInTx(
+		ctx, query,
+		where+` AND kind = $2 AND ($3 < create_time OR close_time IS NULL) ORDER BY create_time DESC`,
+		claimant, NetworkNameCaseRights, refusedStart.UTC(),
+	) {
+		if open == nil && earlier.NetworkName == name && earlier.CloseTime == nil {
+			open = earlier
 		}
-	})
+		if dayStart.Before(earlier.CreateTime) {
+			dayCount += 1
+			firstToday = earlier.CreateTime
+		}
+		if earlier.Decision == NetworkNameDecisionRefused && refusedStart.Before(earlier.CreateTime) {
+			if refusedCount == 0 {
+				lastRefused = earlier.CreateTime
+			}
+			refusedCount += 1
+		}
+	}
 	switch {
 	case settings.RefusedLimit <= refusedCount:
 		until := lastRefused.Add(settings.RefusedWindow)
-		return &until
-	case settings.RightsPerAddress <= dayCount:
+		retryAt = &until
+	case settings.RightsPerClaimant <= dayCount:
 		until := firstToday.Add(24 * time.Hour)
-		return &until
-	case settings.RightsPerName <= nameCount:
-		until := now.Add(24 * time.Hour)
-		return &until
+		retryAt = &until
 	}
-	return nil
+	return
 }
 
 func newNetworkNameProfileToken() string {

@@ -70,7 +70,7 @@ func TestE2eUserPick1(t *testing.T) {
 			t.Fatalf("sign in to Grok on the desktop: %v", err)
 		}
 		for _, plan := range []string{sidecar.PlanIdChatGpt, sidecar.PlanIdGrok} {
-			awaitUserPlan(t, ctx, plan, sidecar.ConnectionStateActive, phone.device, desktop.device)
+			world.signInEach(t, ctx, plan, phone.device, desktop.device)
 		}
 		claude := world.attach(t, ctx, phone, desktop, "dana-phone", desktopName).open(t, ctx, userFlClaude, userFlClaudeSession, "claude")
 		remote := []string{userPickQwen, userPickQwenBig, userPickLuna, userPickSol, userPickAstra, userPickGrok, userPickGrokBig, userPickEngy, directFixtureModel}
@@ -274,7 +274,7 @@ func TestE2eUserPick2(t *testing.T) {
 		if err := phone.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on the phone: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, phone.device, desktop.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, phone.device, desktop.device)
 		for _, seat := range []*userPickSeat{phone, desktop} {
 			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig, userPickLuna, userPickSol, userPickAstra, userPickEngy)
 		}
@@ -506,7 +506,7 @@ func TestE2eUserPick3(t *testing.T) {
 		if err := desktop.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, desktop.device, phone.device)
 		desktop.awaitRows(t, ctx, userPickGemma26b, userPickQwen, userPickQwenBig, userPickLuna, userPickSol, userPickAstra)
 		phone.awaitRows(t, ctx, userPickGemmaE2b, userPickLuna)
 		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
@@ -677,7 +677,7 @@ func TestE2eUserPick4(t *testing.T) {
 		if err := laptop.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on the laptop: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop.device, phone.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, laptop.device, phone.device)
 		laptop.awaitRows(t, ctx, userPickGemmaE4b, userPickQwen, userPickQwenBig, userPickLuna, userPickSol, userPickAstra, userPickEngy)
 		qualification.at(t, ctx, world.userPlanWorld, 0, laptop.device)
 
@@ -877,7 +877,7 @@ func TestE2eUserPick5(t *testing.T) {
 		if err := phone.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("connect ChatGPT from the greyed row: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, phone.device, laptop.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, phone.device, laptop.device)
 		phone.awaitRows(t, ctx, userPickLuna, userPickSol, userPickAstra)
 		qualification.at(t, ctx, world.userPlanWorld, 0, phone.device)
 		files = phone.picker(t, sidecar.PickerFiles, false)
@@ -921,8 +921,8 @@ func TestE2eUserPick5(t *testing.T) {
 		}
 		world.answerPlan(t, "gpt-6-luna", "Forty-two boxes.")
 		phone.exchange(t, ctx, phone.agent(t, ctx, "phone-files", sidecar.PickerFiles, ""), "the question Cleo types", "How many boxes does the cellar note name?", "Forty-two boxes.")
-		grants := world.companies.browser.Oauth().Grants()
-		if err := world.companies.browser.Oauth().EndGrant(grants[len(grants)-1].RefreshToken); err != nil {
+		// the phone's, which was the first: the laptop has one of its own
+		if err := world.companies.browser.Oauth().EndGrant(world.companies.browser.Oauth().Grants()[0].RefreshToken); err != nil {
 			t.Fatal(err)
 		}
 		world.lapsed(func() {
@@ -930,7 +930,7 @@ func TestE2eUserPick5(t *testing.T) {
 				t.Error("the phone used a login that ended")
 			}
 		})
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateRejected, phone.device, laptop.device)
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateRejected, phone.device)
 		files = phone.picker(t, sidecar.PickerFiles, false)
 		for _, row := range files.Rows {
 			if slices.ContainsFunc([]*sidecar.InferModelsEntry{row.Worker, row.Mentor}, func(member *sidecar.InferModelsEntry) bool {
@@ -1111,7 +1111,7 @@ func TestE2eUserPick6(t *testing.T) {
 		if err := desktop.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, desktop.device, phone.device)
 		hidden := []string{userPickLuna, userPickSol, userPickAstra, userPickEngy}
 		for _, seat := range []*userPickSeat{desktop, phone} {
 			seat.awaitRows(t, ctx, append([]string{userPickQwen, userPickQwenBig}, hidden...)...)
@@ -1201,7 +1201,7 @@ func TestE2eUserPick6(t *testing.T) {
 		if err := members[0].connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on Bo's phone: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, bo.devices...)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, bo.devices...)
 		for _, seat := range members {
 			seat.awaitRows(t, ctx, append([]string{userPickQwen, userPickQwenBig}, hidden...)...)
 		}
@@ -1332,7 +1332,7 @@ func TestE2eUserPick7(t *testing.T) {
 		if err := desktop.connectGrok(t, ctx); err != nil {
 			t.Fatalf("sign in to Grok on the desktop: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		world.signInEach(t, ctx, sidecar.PlanIdGrok, desktop.device, phone.device)
 		for _, seat := range []*userPickSeat{desktop, phone} {
 			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig, userPickGrok, userPickGrokBig)
 		}
@@ -1777,7 +1777,7 @@ func TestE2eUserPick9(t *testing.T) {
 		if err := desktop.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, desktop.device, phone.device)
 		for _, seat := range []*userPickSeat{desktop, phone} {
 			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig, userPickLuna, userPickSol)
 		}

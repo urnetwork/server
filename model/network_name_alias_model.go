@@ -150,12 +150,11 @@ func GetMovedNetworkNameAddresses(ctx context.Context, after string, limit int) 
 			ctx,
 			`
 				SELECT network_name, max(create_time) FROM network_name_history
-				WHERE cause = $1 AND $2 < network_name
+				WHERE cause = '`+NetworkNameCauseAddress+`' AND $1 < network_name
 				GROUP BY network_name
 				ORDER BY network_name
-				LIMIT $3
+				LIMIT $2
 			`,
-			NetworkNameCauseAddress,
 			after,
 			limit,
 		)

@@ -75,8 +75,7 @@ type NetworkNamesSettings struct {
 	// the reports and rights claims one address sends in a day, and about one name
 	ReportsPerAddress int
 	ReportsPerName    int
-	RightsPerAddress  int
-	RightsPerName     int
+	RightsPerClaimant int
 
 	// the most rows one step of a pass takes
 	PassBatchCount int
@@ -113,8 +112,7 @@ func DefaultNetworkNamesSettings() *NetworkNamesSettings {
 		CaseRetention:      395 * day,
 		ReportsPerAddress:  20,
 		ReportsPerName:     200,
-		RightsPerAddress:   5,
-		RightsPerName:      10,
+		RightsPerClaimant:  5,
 		PassBatchCount:     100,
 		NameDrawCount:      16,
 	}
@@ -199,6 +197,8 @@ const (
 	NetworkNameErrorLong        = "long"
 	NetworkNameErrorTooSoon     = "too_soon"
 	NetworkNameErrorUnavailable = "unavailable"
+	// the claimant's own claim on the name is still open
+	NetworkNameErrorClaimOpen = "claim_open"
 )
 
 func networkNameRefusal(code string) *NetworkNameError {
@@ -683,9 +683,10 @@ func getNetworkNameMovedInTx(ctx context.Context, query server.PgCanQuery, netwo
 	return moved
 }
 
-// Whether the session may change the network's name: the personal network's owner, or a Team's Owner or Admin.
+// Whether the session may change the network's name: the personal network's owner, or a Team's Owner or Admin, by their
+// own sign-in. A device's token is never one: a network gives those to devices, agents and an Embed app's users.
 func networkNameActs(ctx context.Context, clientSession *session.ClientSession) bool {
-	if clientSession == nil || clientSession.ByJwt == nil {
+	if clientSession == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil {
 		return false
 	}
 	owns := false

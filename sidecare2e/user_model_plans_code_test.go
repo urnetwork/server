@@ -28,9 +28,10 @@ const (
 	userModel8Ended      = "your grok login ended: sign in again"
 )
 
-// Sam reads the notice and the disclosure at his server, answers the code in a browser elsewhere and uses the plan on
-// both devices and ur.io. The company then refuses his tier, which asks for no new sign-in, and later ends his login,
-// which asks once. He signs in again on ur.io's page, for every device. A native device stands in for the page's Worker
+// Sam reads the notice and the disclosure at his server, answers the code in a browser elsewhere, signs in on his phone too
+// and uses the plan on both. The company then refuses his tier, which asks for no new sign-in, and later ends the server's
+// login, which asks once and leaves the phone's. He signs in on ur.io's page, whose login stays there, and again on the
+// server. A native device stands in for the page's Worker
 // (sidecar.PlanPageHostForTest).
 func TestE2eUserModel8(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -64,8 +65,30 @@ func TestE2eUserModel8(t *testing.T) {
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
 			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server, browser)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, server)
+		plans.requireNoLogin(t, ctx, phone, userPlanLogin(t, ctx, server, sidecar.PlanIdGrok))
 		qualification.at(t, ctx, plans, 0, server)
+
+		// Sam signs in on his phone, whose app too shows the notice before anything leaves.
+		app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
+			if page.UserCode == "" {
+				return "", errors.New("the app shows no code")
+			}
+			return "", plans.answerCode(ctx, page.Url, page.UserCode, plans.companies.name, "approve")
+		}})
+		requireUserPlanSilent(t, plans, "before Sam accepted the notice", func() {
+			if app.Plans().GrokNotice() != sidecar.PlanGrokNotice {
+				t.Fatalf("the app's notice: %s", app.Plans().GrokNotice())
+			}
+			if err := app.Plans().Connect(sidecar.PlanIdGrok); err == nil || !strings.Contains(err.Error(), sidecar.PlanGrokNotice) {
+				t.Fatalf("a sign-in with the notice unread: %v", err)
+			}
+		})
+		app.Plans().AcceptGrokNotice()
+		if err := app.Plans().Connect(sidecar.PlanIdGrok); err != nil {
+			t.Fatalf("sign in on the phone: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server)
 
 		// The server uses the plan's models, and an agent on the phone reads a file with one.
 		answer := func(text string) {
@@ -98,7 +121,7 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		requireUserPlanSources(t, grok, 0, server.leaf.device, phone.leaf.device)
 
-		// The company stops letting the tier in. The renewal says so once, and nothing asks Sam to sign in.
+		// The company stops letting the tier in. Each device's renewal says so once, and nothing asks Sam to sign in.
 		if err := issuer.SetTierAllowed(plans.companies.name, false); err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +138,14 @@ func TestE2eUserModel8(t *testing.T) {
 			if count := userPlanRenewals(issuer) - renewals; count != 1 {
 				t.Fatalf("the refused tier took %d renewals", count)
 			}
-			awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateOff, phone, server)
+			awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateOff, server)
+			if _, err := phone.ask(ctx, userPlanGrokModel, "Is the phone let in?"); err == nil {
+				t.Fatal("the phone's plan was let in")
+			}
+			if count := userPlanRenewals(issuer) - renewals; count != 2 {
+				t.Fatalf("the refused tier took %d renewals on two devices", count)
+			}
+			awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateOff, phone)
 			requireUserPlanSilent(t, plans, "with the plan off", func() {
 				if _, err := phone.ask(ctx, userPlanGrokModel, "Does the phone still work?"); err == nil {
 					t.Fatal("the phone used a plan the company does not let in")
@@ -133,27 +163,13 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		qualification.at(t, ctx, plans, 1, server)
 
-		// Sam moves to a tier that is let in and signs in on his phone. The app too shows the notice before anything leaves.
+		// Sam moves to a tier that is let in and signs in again on both.
 		if err := issuer.SetTierAllowed(plans.companies.name, true); err != nil {
 			t.Fatal(err)
 		}
-		app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
-			if page.UserCode == "" {
-				return "", errors.New("the app shows no code")
-			}
-			return "", plans.answerCode(ctx, page.Url, page.UserCode, plans.companies.name, "approve")
-		}})
-		requireUserPlanSilent(t, plans, "before Sam accepted the notice", func() {
-			if app.Plans().GrokNotice() != sidecar.PlanGrokNotice {
-				t.Fatalf("the app's notice: %s", app.Plans().GrokNotice())
-			}
-			if err := app.Plans().Connect(sidecar.PlanIdGrok, ""); err == nil || !strings.Contains(err.Error(), sidecar.PlanGrokNotice) {
-				t.Fatalf("a sign-in with the notice unread: %v", err)
-			}
-		})
-		app.Plans().AcceptGrokNotice()
-		if err := app.Plans().Connect(sidecar.PlanIdGrok, ""); err != nil {
-			t.Fatalf("sign in on the phone: %v", err)
+		plans.signInApp(t, ctx, app, sidecar.PlanIdGrok, plans.companies.name)
+		if output, err := connectUserPlanGrok(t, ctx, plans, terminal, approve); err != nil {
+			t.Fatalf("sign in again on the server: %v\n%s", err, output)
 		}
 		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server)
 		answer("Back again.")
@@ -161,7 +177,8 @@ func TestE2eUserModel8(t *testing.T) {
 			t.Fatalf("the server after the new sign-in: %v\n%s", err, output)
 		}
 
-		// The company ends the login. The next call asks Sam to sign in again, and no later one asks or sends anything.
+		// The company ends the server's login. The next call there asks Sam to sign in again, and no later one asks or sends
+		// anything. The phone's login has nothing to do with it.
 		grants := issuer.Oauth().Grants()
 		if err := issuer.Oauth().EndGrant(grants[len(grants)-1].RefreshToken); err != nil {
 			t.Fatal(err)
@@ -169,31 +186,36 @@ func TestE2eUserModel8(t *testing.T) {
 		if output, err := infer("Is the login still good?"); err == nil || !strings.Contains(output, userModel8Ended) {
 			t.Fatalf("the server once the login ended: %v\n%s", err, output)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateRejected, phone, server)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateRejected, server)
 		requireUserPlanSilent(t, plans, "after the login ended", func() {
 			if output, err := infer("Once more?"); err == nil || strings.Contains(output, "sign in again") {
 				t.Fatalf("the server asked twice: %v\n%s", err, output)
 			}
-			if _, err := phone.ask(ctx, userPlanGrokModel, "And from the phone?"); err == nil {
-				t.Fatal("the phone used a login that ended")
-			}
 		})
+		answer("Still signed in here.")
+		if err := chat.exchange(ctx, "And from the phone?", "Still signed in here."); err != nil {
+			t.Fatal(err)
+		}
 		qualification.at(t, ctx, plans, 2, phone)
 
-		// Sam signs in again on ur.io. The page starts nothing before he accepted the notice it shows, and his other devices
-		// go on with the login he makes there, each by its own address while ur.io's calls leave by URnetwork.
-		listedOnPage, _ := page.list(t, ctx)
-		if plan := listedOnPage[sidecar.PlanIdGrok]; len(listedOnPage) != 1 || plan == nil || plan["state"] != string(sidecar.ConnectionStateRejected) {
-			t.Fatalf("ur.io's plans once the login ended: %v", listedOnPage)
+		// Sam signs in on ur.io, which has no login of his other devices. The page starts nothing before he accepted the notice
+		// it shows. The login he makes there serves that page alone, by URnetwork's exits, and the server still waits for his
+		// own sign-in there.
+		if listedOnPage, _ := page.list(t, ctx); len(listedOnPage) != 0 {
+			t.Fatalf("ur.io's plans before he signed in there: %v", listedOnPage)
 		}
 		requireUserDec10Refused(t, ctx, plans, page)
 		signInUserDec10Grok(t, ctx, plans, page)
-		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, browser, phone, server)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, browser, phone)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateRejected, server)
 		requireUserDec10Answers(t, ctx, plans, "on ur.io", sidecar.PlanIdGrok, browser)
+		if output, err := connectUserPlanGrok(t, ctx, plans, terminal, approve); err != nil {
+			t.Fatalf("sign in again on the server: %v\n%s", err, output)
+		}
 		skip := len(userPlanCalls(t, grok))
-		answer("Signed in on the web.")
-		if output, err := infer("Does the web's login work here?"); err != nil || output != "Signed in on the web." {
-			t.Fatalf("the server after the sign-in on ur.io: %v\n%s", err, output)
+		answer("Signed in here too.")
+		if output, err := infer("Does the server's own login work?"); err != nil || output != "Signed in here too." {
+			t.Fatalf("the server after its own sign-in: %v\n%s", err, output)
 		}
 		answer("On the phone too.")
 		if err := chat.exchange(ctx, "And on the phone?", "On the phone too."); err != nil {
@@ -201,7 +223,7 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		requireUserPlanSources(t, grok, skip, server.leaf.device, phone.leaf.device)
 		if views := terminal.planList(t, ctx); len(views) != 1 || views[0].State != sidecar.ConnectionStateActive {
-			t.Fatalf("ur plan ls after the sign-in on ur.io: %s", userPlanText(views))
+			t.Fatalf("ur plan ls after the server's own sign-in: %s", userPlanText(views))
 		}
 
 		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
@@ -222,8 +244,8 @@ func TestE2eUserModel8(t *testing.T) {
 	}, closing.join)
 }
 
-// A code nobody answers keeps nothing. Two devices that sign in at once end with one login. Another account takes the
-// login's place only after Sam was shown both names.
+// A code nobody answers keeps nothing. Two devices that sign in at once end with a login each. Another account takes the
+// login's place on one device only after Sam was shown both names, and the other device keeps the first.
 func TestE2eUserModel8Accounts(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-8", 1, "default")
@@ -263,7 +285,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		app.Plans().AcceptGrokNotice()
 		connected := make(chan error, 1)
 		output, err = connectUserPlanGrok(t, ctx, plans, terminal, func(page, code string) {
-			go func() { connected <- app.Plans().Connect(sidecar.PlanIdGrok, "") }()
+			go func() { connected <- app.Plans().Connect(sidecar.PlanIdGrok) }()
 			var second shown
 			select {
 			case second = <-onPhone:
@@ -296,9 +318,8 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			t.Fatalf("the company holds %d logins", len(grants))
 		}
 		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server)
-		login := userPlanLogin(t, ctx, server, sidecar.PlanIdGrok)
-		if other := userPlanLogin(t, ctx, phone, sidecar.PlanIdGrok); other != login {
-			t.Fatalf("the devices hold two logins, %s and %s", login, other)
+		if login := userPlanLogin(t, ctx, server, sidecar.PlanIdGrok); login == userPlanLogin(t, ctx, phone, sidecar.PlanIdGrok) {
+			t.Fatalf("the devices hold one login, %s", login)
 		}
 		answerBoth := func(when string) {
 			t.Helper()
@@ -306,11 +327,11 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 				t.Fatalf("%s the phone lists %d logins", when, len(views))
 			}
 			for _, device := range sam.devices {
-				if err := grok.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"One login."},
+				if err := grok.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"A login each."},
 					Usage: computetest.FakeInferenceUsage{InputTokens: 9, OutputTokens: 3}}); err != nil {
 					t.Fatal(err)
 				}
-				if answer, err := device.ask(ctx, userPlanGrokModel, "Who am I?"); err != nil || answer != "One login." {
+				if answer, err := device.ask(ctx, userPlanGrokModel, "Who am I?"); err != nil || answer != "A login each." {
 					t.Fatalf("%s %s: %q, %v", device.Name, when, answer, err)
 				}
 			}
@@ -320,8 +341,8 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		plans.lapsed(func() {
 			renewals := userPlanRenewals(issuer)
 			answerBoth("once the token lapsed")
-			if count := userPlanRenewals(issuer) - renewals; count != 1 {
-				t.Fatalf("one login took %d renewals", count)
+			if count := userPlanRenewals(issuer) - renewals; count != 2 {
+				t.Fatalf("two logins took %d renewals", count)
 			}
 		})
 
@@ -334,7 +355,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 				if err := plans.answerCode(ctx, page, code, other, "approve"); err != nil {
 					t.Fatal(err)
 				}
-			}, userPlanStep{prompt: "on all devices? [y/N] ", answer: one.answer, act: func(shown string) {
+			}, userPlanStep{prompt: "on this device? [y/N] ", answer: one.answer, act: func(shown string) {
 				if _, question, found := strings.Cut(shown, "Replace "); !found || !strings.Contains(question, plans.companies.name) || !strings.Contains(question, other) {
 					t.Errorf("the question does not name both accounts:\n%s", shown)
 				}
@@ -342,13 +363,9 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			if (err == nil) != (one.answer == "y") {
 				t.Fatalf("answering %s: %v\n%s", one.answer, err, output)
 			}
-			userRecoveryWait(ctx, t, "the phone's login as "+one.want, func() (bool, error) {
-				views, err := phone.Sidecar().PlanViews(ctx)
-				if err != nil {
-					return false, err
-				}
-				return len(views) == 1 && views[0].State == sidecar.ConnectionStateActive && views[0].Waiting == "" && strings.Contains(views[0].Account, one.want), errors.New("another login")
-			})
+			if views := userPlanViews(t, app); len(views) != 1 || views[0].State != sidecar.ConnectionStateActive || !strings.Contains(views[0].Account, plans.companies.name) {
+				t.Fatalf("the phone's own login after answering %s: %s", one.answer, userPlanText(views))
+			}
 			if views := terminal.planList(t, ctx); len(views) != 1 || !strings.Contains(views[0].Account, one.want) {
 				t.Fatalf("ur plan ls after answering %s: %s", one.answer, userPlanText(views))
 			}
@@ -360,10 +377,11 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 		if newest.User != other || newest.Ended {
 			t.Fatalf("the company's newest login: %+v", newest)
 		}
-		for _, call := range calls[len(calls)-2:] {
-			person, _, honored := issuer.Oauth().CheckAccessToken(strings.TrimPrefix(call.Header.Get("Authorization"), "Bearer "))
-			if !honored || person != other {
-				t.Fatalf("a call after the change went out as %q", person)
+		// answerBoth asked on the phone first, then on the server
+		for index, want := range []string{plans.companies.name, other} {
+			person, _, honored := issuer.Oauth().CheckAccessToken(strings.TrimPrefix(calls[len(calls)-2+index].Header.Get("Authorization"), "Bearer "))
+			if !honored || person != want {
+				t.Fatalf("%s's call after the change went out as %q, want %q", sam.devices[index].Name, person, want)
 			}
 		}
 		if len(issuer.Oauth().RepeatedPresentations()) != 0 {
@@ -400,7 +418,7 @@ func connectUserPlanGrok(t testing.TB, ctx context.Context, plans *userPlanWorld
 			}
 			quiet("before Sam read what it receives")
 		}},
-		{prompt: "Connect your grok plan? [y/N] ", answer: "y", act: func(string) { quiet("before Sam said yes") }},
+		{prompt: "Connect your grok plan on this device? [y/N] ", answer: "y", act: func(string) { quiet("before Sam said yes") }},
 		{prompt: "Open this page in your browser.", act: func(shown string) {
 			answered(userPlanShown(t, userPlanPagePattern, shown), userPlanShown(t, userPlanCodePattern, shown))
 		}},
