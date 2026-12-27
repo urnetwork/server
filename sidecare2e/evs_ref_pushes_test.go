@@ -146,6 +146,33 @@ func readEvsRefPushes(ctx context.Context, world *World, repoId sidecar.Id, refI
 	return pushes, nil
 }
 
+// Holds the acknowledged write to be the newest write of a ref whose head was read at version head: the head stands at
+// it, or one version past it by the push that turns the repo's names. The device that turned the repo's key after a
+// removal commits that push beside its first write, as soon as evs has folded what stands before it, so a head read
+// after the write may name either (DESIGN 11.6, the map and commit rows). One removal turns the names once.
+func checkEvsNewestWrite(pushes []*evsRefPush, ack *sidecar.EvsWriteResult, head uint64) error {
+	if ack.Version == 0 || head < ack.Version || uint64(len(pushes)) < head || pushes[ack.Version-1].pushId != ack.PushId {
+		return fmt.Errorf("head %d does not descend from acknowledgement %d (%s): the ref holds %s", head, ack.Version, ack.PushId, evsRefPushList(pushes))
+	}
+	if past := pushes[ack.Version:head]; 1 < len(past) || 0 < len(past) && !past[0].turnsNames {
+		return fmt.Errorf("head %d is past acknowledgement %d (%s) by %s, want at most one push that turns the names", head, ack.Version, ack.PushId, evsRefPushList(past))
+	}
+	return nil
+}
+
+// The pushes for a failure's words: each one's version, push id and signer, and whether it turns the names.
+func evsRefPushList(pushes []*evsRefPush) string {
+	words := make([]string, 0, len(pushes))
+	for _, push := range pushes {
+		word := fmt.Sprintf("version %d (push %s of %s)", push.version, push.pushId, push.signerId)
+		if push.turnsNames {
+			word += " turning the names"
+		}
+		words = append(words, word)
+	}
+	return "[" + strings.Join(words, ", ") + "]"
+}
+
 // Whether the push turns the names and nothing else: PATH_EPOCH its one flag, and no path it writes, moves or removes.
 func evsPushTurnsNames(statement *sidecar.EvsStatement) bool {
 	return statement.Push.GetFlags() == uint32(protocol.EvsPushFlag_EVS_PUSH_PATH_EPOCH) && len(statement.Changes) == 0 &&

@@ -291,7 +291,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualifi
 			closing.Screens().Showed("ben's second laptop", "the Team's files", originalBody+nextBody)
 			closing.Screens().Says("ben's second laptop", "the Team's files", originalBody, nextBody)
 		}
-		userTeam9VerifyReturningWriter(ctx, t, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
+		userTeam9VerifyReturningWriter(ctx, t, world.World, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
 		requireUserLife4Identity(ctx, t, api, anaId, anaBearer, false)
 		requireUserLife4ReadRefused(ctx, t, api, anaDevice, repo, nextPath)
 		refuseUserTeam9Socket(ctx, t, anaDevice)
@@ -616,7 +616,7 @@ func userTeam9VerifyRecord(ctx context.Context, t testing.TB, world *World, team
 }
 
 // The returning device creates a new signed version of Ana's file and the online device verifies the whole lineage.
-func userTeam9VerifyReturningWriter(ctx context.Context, t testing.TB, onlineRepo, returningRepo *sidecar.EvsRepo, path, originalBody string,
+func userTeam9VerifyReturningWriter(ctx context.Context, t testing.TB, world *World, onlineRepo, returningRepo *sidecar.EvsRepo, path, originalBody string,
 	original *sidecar.EvsWriteResult, previousCommit uint64, anaId, returningId sidecar.Id,
 ) {
 	t.Helper()
@@ -633,8 +633,16 @@ func userTeam9VerifyReturningWriter(ctx context.Context, t testing.TB, onlineRep
 		t.Fatalf("Ben's online device did not verify Ana's retained signed version: %v", err)
 	}
 	history, err := onlineRepo.History(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
-	if err != nil || history == nil || !history.Whole || len(history.Versions) != 2 || history.HeadVersion != updated.Version {
+	if err != nil || history == nil || !history.Whole || len(history.Versions) != 2 {
 		t.Fatalf("the Team file did not retain its two-version signed lineage after succession: %v", err)
+	}
+	pushes, err := readEvsRefPushes(ctx, world, onlineRepo.RepoId(), history.RefId)
+	if err != nil {
+		t.Fatalf("read the Team ref's pushes from the store: %v", err)
+	}
+	// the Team's names turn once after Ana left, beside a first write under the new key
+	if err := checkEvsNewestWrite(pushes, updated, history.HeadVersion); err != nil {
+		t.Fatalf("the Team ref after the returning device's write: %v", err)
 	}
 	signers := []sidecar.Id{returningId, anaId}
 	for i, commit := range []*sidecar.EvsWriteResult{updated, original} {

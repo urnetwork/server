@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestE2eEvsFileModeCheckpointAfterReaderRemoval(t *testing.T) {
 		checkEvsRemovalReader(t, survivor, repoId, pin.GetVersion(), true)
 
 		// Write performs its own key selection and rotation after the signed change.
-		full := fixture.write(t, ctx, evsFileModePath, afterRemoval)
+		full := fixture.writeAfterRemoval(t, ctx, world, refId, evsFileModePath, afterRemoval)
 		newKey, err := worldKeysAwaitGeneration(ctx, survivor, repoId, oldKey.Generation()+1, keySettings)
 		if err != nil {
 			t.Fatalf("surviving reader's covering generation: %v", err)
@@ -162,6 +163,66 @@ func readEvsRemovalFile(t testing.TB, ctx context.Context, device *sidecart3.T3D
 	return info.RefId
 }
 
+// Writes path for the first time after a removal. The write turns the repo's key, and the device that turned it turns
+// the repo's names to the new generation at once, by a push of its own beside the write (DESIGN 11.6, the map row), so
+// the ref may hold one version that is no write, right before this write or right after it. Every other version of the
+// ref is one of the fixture's acknowledged writes, once, at the version and under the push id its writer was answered.
+func (self *evsFileModeRepo) writeAfterRemoval(t testing.TB, ctx context.Context, world *World, refId sidecar.Id, path, body string) *sidecar.EvsWriteResult {
+	t.Helper()
+	ack, err := self.repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(body), Size: int64(len(body))})
+	if err != nil || ack == nil || ack.PathVersion == 0 {
+		t.Fatalf("%s write %s after a removal: acknowledgement %+v, error %v", self.writer.Name, path, ack, err)
+	}
+	self.writes = append(self.writes, evsFileModeWrite{path: path, body: body, ack: ack})
+	pushes, err := readEvsRefPushes(ctx, world, self.repo.RepoId(), refId)
+	if err != nil {
+		t.Fatalf("the ref's versions after commit %d (%s): %v", ack.Version, ack.PushId, err)
+	}
+	written := slices.DeleteFunc(slices.Clone(pushes), func(push *evsRefPush) bool { return push.turnsNames })
+	if 1 < len(pushes)-len(written) || !slices.EqualFunc(written, self.writes, func(push *evsRefPush, write evsFileModeWrite) bool {
+		return push.version == write.ack.Version && push.pushId == write.ack.PushId
+	}) {
+		t.Fatalf("the ref holds %s after commit %d (%s), want its %d acknowledged writes and at most one turn of its names",
+			evsRefPushList(pushes), ack.Version, ack.PushId, len(self.writes))
+	}
+	return ack
+}
+
+// The entry of the acknowledged write in the window of the durable head, which has to be the ref's newest write
+// (checkEvsNewestWrite). The names turn only for a REMOVE generation, and to it: under any other key the head is the
+// acknowledged write itself. The statements of every version chain from the ref's start to the head.
+func evsRemovalWindowEntry(t testing.TB, ctx context.Context, world *World, repoId sidecar.Id, refId sidecar.Id, head *protocol.EvsHead, ack *sidecar.EvsWriteResult, key *sidecar.EvsRepoKey) *sidecar.EvsWindowEntry {
+	t.Helper()
+	headVersion := head.GetVersion()
+	headChain, err := sidecar.EvsChainFromBytes(head.GetChain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushes, err := readEvsRefPushes(ctx, world, repoId, refId)
+	if err != nil {
+		t.Fatalf("the ref's versions through the durable head %d, for acknowledgement %d (%s): %v", headVersion, ack.Version, ack.PushId, err)
+	}
+	if err := checkEvsNewestWrite(pushes, ack, headVersion); err != nil {
+		t.Fatalf("durable %v", err)
+	}
+	if pushes[headVersion-1].chain != headChain {
+		t.Fatalf("durable head %d (push %x) is not on the chain of the ref's versions %s", headVersion, head.GetPushId(), evsRefPushList(pushes))
+	}
+	if epoch := evsservice.EvsHeadCurrentEpoch(head); ack.Version < headVersion && (key.Cause() != sidecar.GkmCauseRemove || epoch != key.Generation()) {
+		t.Fatalf("durable head %s turned the names to generation %d after acknowledgement %d (%s) under generation %d of cause %v, want a turn to a REMOVE generation alone",
+			evsRefPushList(pushes[headVersion-1:headVersion]), epoch, ack.Version, ack.PushId, key.Generation(), key.Cause())
+	}
+	window, err := evsservice.EvsHeadWindow(head)
+	if err != nil {
+		t.Fatalf("durable head has no readable window: %v", err)
+	}
+	start := evsservice.EvsHeadWindowFirstVersion(head)
+	if ack.Version < start || uint64(len(window)) <= ack.Version-start {
+		t.Fatalf("the window of durable head %d holds %d versions from %d, not acknowledgement %d (%s)", headVersion, len(window), start, ack.Version, ack.PushId)
+	}
+	return window[ack.Version-start]
+}
+
 type evsRemovalRecord struct {
 	segmentId  [sha256.Size]byte
 	header     *sidecar.EvsRecordHeader
@@ -193,15 +254,8 @@ func storedEvsRemovalChain(t testing.TB, ctx context.Context, world *World, repo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Version() != ack.Version || !bytes.Equal(stored.Head.GetPushId(), ack.PushId.Bytes()) {
-		t.Fatalf("durable head does not name acknowledgement %d (%s)", ack.Version, ack.PushId)
-	}
-	window, err := evsservice.EvsHeadWindow(stored.Head)
-	if err != nil || len(window) == 0 {
-		t.Fatalf("durable head has no readable window: %v", err)
-	}
-	last := window[len(window)-1]
-	record, err := evsservice.ReadRecord(ctx, evsservice.NewRecordCache(settings), metadata, last.Place)
+	entry := evsRemovalWindowEntry(t, ctx, world, repoId, refId, stored.Head, ack, key)
+	record, err := evsservice.ReadRecord(ctx, evsservice.NewRecordCache(settings), metadata, entry.Place)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +267,7 @@ func storedEvsRemovalChain(t testing.TB, ctx context.Context, world *World, repo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !last.Names(ack.PushId, sidecar.EvsStatementSha256(statementBytes)) {
+	if !entry.Names(ack.PushId, sidecar.EvsStatementSha256(statementBytes)) {
 		t.Fatalf("the window does not bind commit %d's stored statement", ack.Version)
 	}
 	statement, err := sidecar.ParseEvsStatementFormat2(statementBytes)
@@ -239,15 +293,15 @@ func storedEvsRemovalChain(t testing.TB, ctx context.Context, world *World, repo
 		if !change.WritesEntry() {
 			continue
 		}
-		entry := &protocol.EvsEntryVersion{}
-		if err := proto.Unmarshal(change.EntryVersion, entry); err != nil {
+		version := &protocol.EvsEntryVersion{}
+		if err := proto.Unmarshal(change.EntryVersion, version); err != nil {
 			t.Fatal(err)
 		}
-		if protocol.EvsEntryKind(entry.GetKind()) == protocol.EvsEntryKind_EVS_ENTRY_FILE {
+		if protocol.EvsEntryKind(version.GetKind()) == protocol.EvsEntryKind_EVS_ENTRY_FILE {
 			if file != nil {
 				t.Fatalf("commit %d wrote more than one file", ack.Version)
 			}
-			file = entry
+			file = version
 		}
 	}
 	if file == nil || file.GetVersion() != ack.PathVersion || !bytes.Equal(file.GetPushId(), ack.PushId.Bytes()) ||
