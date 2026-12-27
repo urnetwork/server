@@ -638,7 +638,16 @@ func (self *ConfigLogSequencer) verifyMove(networkId server.Id, adoption *Config
 
 // Whether a move of the caller's device could be reserved beside what stands: before the person agreed, nothing of the
 // log is asked for (owner decision 1348). Nothing is written.
+//
+// A log that went home from here comes back by its hand-back and reserves nothing (Adopt), so its copy is in nobody's way.
 func NetworkLogMoveCheck(ctx context.Context, networkId server.Id, sidecarId server.Id) error {
+	released, err := NetworkLogReleased(ctx, networkId)
+	if err != nil {
+		return configLogHandbackUnavailable(nil, err)
+	}
+	if released {
+		return nil
+	}
 	return networkLogArrivalStep(ctx, networkId, func(tx server.PgTx, arrival *NetworkLogArrival, hosted bool) error {
 		return networkLogArrivalReservable(arrival, hosted, server.Id{}, sidecarId)
 	})

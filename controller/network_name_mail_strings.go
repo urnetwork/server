@@ -125,6 +125,16 @@ var networkNameMailStrings = map[string]map[string]string{
 		"en": "Make a network at URnetwork, or sign in to yours, and take the name in the case until {date}. After that, anybody can have it.",
 	},
 
+	"case_again.title": {"en": "You already claimed the name {name}"},
+	"case_again.what":  {"en": "Your claim on this name is still open, so what was just sent wasn't added. Add to it in the case. If you sent nothing, there's nothing to do."},
+
+	"acted.title":    {"en": "Something was done in your case about {name}"},
+	"acted.answer":   {"en": "An answer was sent with the link from our mail."},
+	"acted.appeal":   {"en": "The decision was appealed with the link from our mail. A case can be appealed once."},
+	"acted.withdraw": {"en": "The claim was taken back with the link from our mail, and the case is closed."},
+	"acted.take":     {"en": "A network at URnetwork took the name with the link from our mail."},
+	"acted.not_you":  {"en": "If this wasn't you, write to support@ur.io at once."},
+
 	"message.title": {"en": "A message about the name {name}"},
 
 	"upheld.title.holder":   {"en": "The name {name} goes to whoever claimed it"},

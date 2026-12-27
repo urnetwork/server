@@ -187,6 +187,8 @@ func (self *NetworkNameNoticeTemplate) Paragraphs() []string {
 		if self.Keyed {
 			say("case_opened.keep")
 		}
+	case model.NetworkNameNoticeActed:
+		say("acted."+self.Reason, "acted.not_you")
 	case model.NetworkNameNoticeAsk:
 		paragraphs = append(paragraphs, self.Text)
 		say("ask.until")
@@ -207,7 +209,7 @@ func (self *NetworkNameNoticeTemplate) Paragraphs() []string {
 		}
 		say("report.deleted")
 	default:
-		// claim_ended, moved_address, hidden, case_person, take, appealed
+		// claim_ended, moved_address, hidden, case_person, case_again, take, appealed
 		say(self.Kind + ".what")
 	}
 	if self.CaseId != "" {
@@ -230,6 +232,9 @@ func (self *NetworkNameNoticeTemplate) CaseUrl() string {
 			return ""
 		}
 		values.Set("key", model.NetworkNameCaseKey(caseId))
+		if self.Kind == model.NetworkNameNoticeTake {
+			values.Set("take", model.NetworkNameTakeKey(caseId, self.DateMs))
+		}
 	}
 	return networkNameCaseUrl + "#" + values.Encode()
 }

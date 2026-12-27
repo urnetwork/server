@@ -290,6 +290,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		}
 
 		oldIdentity := cleoCore.Identity()
+		ben.Signer = benPhone.app.Core()
 		removed, err := team.RemoveMember(ctx, ben, ana, cleo)
 		if err != nil {
 			t.Fatalf("remove Cleo through the Team API and signed log: %v", err)
