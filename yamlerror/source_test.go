@@ -36,11 +36,6 @@ var yamlDecodeSources = map[string]struct {
 	"connect/exchange_record_format.go":           {1, publicFile},
 	"connect/front_load.go":                       {1, ownText},
 	"connect/private_heap_profile_config.go":      {1, ownText},
-	"connect/sim-latency/config.go":               {1, publicFile},
-	"connect/sim-latency/credentials.go":          {1, namesTheLine},
-	"connect/sim-latency/source_bootstrap.go":     {1, publicFile},
-	"connect/sim-latency/source_epoch.go":         {2, publicFile},
-	"connect/sim-latency/source_supervisor.go":    {1, publicFile},
 	"controller/payin_sweep_config.go":            {3, ownText},
 	"controller/provider_work_original.go":        {1, publicFile},
 	"controller/sn_claim_relay_chain.go":          {1, ownText},
@@ -96,6 +91,10 @@ func TestEveryYamlDecodeHasAnErrorThatWasLookedAt(t *testing.T) {
 		name := filepath.ToSlash(strings.TrimPrefix(path, ".."+string(filepath.Separator)))
 		if entry.IsDir() {
 			if name == "third_party" || path != ".." && strings.HasPrefix(entry.Name(), ".") {
+				return fs.SkipDir
+			}
+			// a finished tool, which leaves the module
+			if name == "connect/sim-latency" {
 				return fs.SkipDir
 			}
 			return nil

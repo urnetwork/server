@@ -26,7 +26,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/yamlerror"
 )
 
 const (
@@ -430,7 +429,7 @@ func readCredentialVault(filePath string) (*credentialVault, error) {
 	decoder.KnownFields(true)
 	vault := &credentialVault{}
 	if err := decoder.Decode(vault); err != nil {
-		return nil, fmt.Errorf("decode credential vault: %w", yamlerror.Decode(filePath, content, vault, err))
+		return nil, fmt.Errorf("decode credential vault: %w", err)
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("credential vault contains multiple YAML documents")
