@@ -218,6 +218,17 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		return nil, nil, nil, nil, fmt.Errorf("a request without messages: %v", err)
 	}
 	newest := request.Messages[len(request.Messages)-1]
+	// what came since the model's last answer: the harness may put a word of its own after the results of the tools
+	fresh, results := []string{}, []string{}
+	for _, message := range slices.Backward(request.Messages) {
+		if message.Role == "assistant" {
+			break
+		}
+		fresh = append(fresh, aloneModelText(message.Content))
+		if message.Role == "tool" {
+			results = append(results, aloneModelText(message.Content))
+		}
+	}
 	ask := &aloneModelAsk{Model: request.Model, Key: key, Role: newest.Role, Text: aloneModelText(newest.Content), Tools: []string{}, Messages: len(request.Messages), Bytes: len(body)}
 	for _, tool := range request.Tools {
 		ask.Tools = append(ask.Tools, tool.Function.Name)
@@ -239,9 +250,23 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 	}
 	talk.newest = bytes.Clone(body)
 	own := aloneHarnessAsk(request)
+	fits := func(turn *aloneModelTurn) bool {
+		switch {
+		case own != nil && turn.Has == "":
+			return false
+		case turn.After == "result":
+			return len(results) != 0 && slices.ContainsFunc(fresh, func(text string) bool { return strings.Contains(text, turn.Has) })
+		case turn.After == "say" && newest.Role == "tool":
+			return false
+		}
+		return strings.Contains(ask.Text, turn.Has)
+	}
 	for i, turn := range talk.turns {
-		if own != nil && turn.Has == "" || (turn.After == "result") != (newest.Role == "tool") && turn.After != "" || !strings.Contains(ask.Text, turn.Has) {
+		if !fits(turn) {
 			continue
+		}
+		if turn.After == "result" {
+			ask.Role, ask.Text = "tool", results[0]
 		}
 		talk.turns = slices.Delete(talk.turns, i, i+1)
 		talk.asks = append(talk.asks, ask)
