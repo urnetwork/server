@@ -37,6 +37,7 @@ type stripeRefundTestEnv struct {
 	lineItems        map[string][]map[string]any
 	// the disputes GET /v1/disputes lists, of every charge
 	disputes         []map[string]any
+	cancellations    stripeTestCancellations
 	sentMessageCount int
 
 	testServer *httptest.Server
@@ -59,6 +60,9 @@ func newStripeRefundTestEnv(t testing.TB) *stripeRefundTestEnv {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
+		env.cancellations.handler(func() map[string]map[string]any { return env.fullInvoices }, writeJson)(w, r)
+	})
 	mux.HandleFunc("GET /v1/charges/{chargeId}", func(w http.ResponseWriter, r *http.Request) {
 		charge, ok := env.charges[r.PathValue("chargeId")]
 		if !ok {
@@ -908,12 +912,13 @@ func TestStripeDisputeWonOnARefundedChargeStaysCut(t *testing.T) {
 	})
 }
 
-// A subscription Stripe no longer bills would be cut again at the next hourly
-// reconcile, so nothing comes back, and the event tells support.
-func TestStripeDisputeWonOnACanceledSubscriptionStaysCut(t *testing.T) {
+// A subscription that is over renews nothing, so only the paid period counts:
+// once it has ended, a won dispute gives nothing back, not its grace either.
+func TestStripeDisputeWonOnACanceledSubscriptionAfterItsPeriodStaysCut(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newStripeDisputeWonFixture(t, "disputewoncanceled")
 		fixture.deliver(t, "charge.dispute.created", "needs_response")
+		fixture.periodEnd = server.NowUtc().Add(-time.Hour).Truncate(time.Second)
 		fixture.setSubscriptionStatus("canceled")
 		fixture.deliver(t, "charge.dispute.closed", stripeDisputeStatusWon)
 		fixture.assertCut(t)

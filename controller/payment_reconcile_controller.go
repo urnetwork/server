@@ -699,6 +699,9 @@ type PaymentReconcileRunResult struct {
 	// and the compute orders Google Play voided
 	// (payment_reconcile_play_voided.go)
 	playCompute []*playVoidedComputeOrder
+	// and the Stripe payments of compute credit that went back
+	// (team_stripe_refund.go)
+	stripeCompute []*stripeComputeReversal
 }
 
 type paymentReconcileRun struct {
@@ -753,6 +756,9 @@ type paymentReconcileRun struct {
 	// the compute orders Google Play voided whose lots stand
 	// (payment_reconcile_play_voided.go)
 	playCompute []*playVoidedComputeOrder
+	// the reversed Stripe payments of invoices that billed compute credit
+	// (team_stripe_refund.go)
+	stripeCompute []*stripeComputeReversal
 }
 
 func paymentReconcileStoreCanAdvanceWatermark(complete bool, dryRun bool, errorsBefore int, errorsAfter int) bool {
@@ -1327,13 +1333,15 @@ func RunPaymentReconciliationWithOptions(
 	// and so do x402 compute credits payments settled but not credited
 	// (x402_compute.go), the agents' compute credit still waiting
 	// (x402_compute_credit_ledger.go), the App Store's compute tiers whose
-	// notices were lost (payment_reconcile_apple_products.go), and the
-	// compute orders Google Play voided (payment_reconcile_play_voided.go)
+	// notices were lost (payment_reconcile_apple_products.go), the compute
+	// orders Google Play voided (payment_reconcile_play_voided.go), and the
+	// Stripe payments of compute credit that went back (team_stripe_refund.go)
 	CryptoComputeLotSweep(clientSession.Ctx)
 	X402ComputeLotSweep(clientSession.Ctx)
 	X402ComputeCreditDrain(clientSession.Ctx)
 	appleHistoryComputeSettle(clientSession.Ctx, result.RunId, result.appleCompute)
 	playVoidedComputeSettle(clientSession.Ctx, result.RunId, result.playCompute)
+	stripeComputeReversalSettle(clientSession, result.RunId, result.stripeCompute)
 	return result, nil
 }
 
@@ -1523,6 +1531,7 @@ func runPaymentReconciliation(
 		StoreResults:         run.storeResults,
 		appleCompute:         run.appleCompute,
 		playCompute:          run.playCompute,
+		stripeCompute:        run.stripeCompute,
 	}
 }
 
@@ -1551,6 +1560,9 @@ func runPaymentReconciliation(
 //	    refunded nor disputed                                                  -> nothing
 //	    until the paid period ends, then end (a cancel gives no money back,
 //	    and the manual-payment grace is for renewals that may yet be paid)
+//	over, inside the invoice's paid period, which a won dispute gave back      -> nothing
+//	    until the paid period ends, then end (the server cancels the
+//	    subscription with the chargeback, stripe_refund_cancel.go)
 //	unpaid, or canceled for payment_failed, exact paid window whose invoice
 //	    took payment                                                           -> nothing
 //	    through the manual-payment grace
@@ -2135,6 +2147,16 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 		}
 		if reason := fullInvoice.Subscription.CancellationDetails.Reason; reason != "" {
 			details["cancellation_reason"] = reason
+		}
+		// A won dispute gave the paid period back, and its charge stays marked
+		// disputed at Stripe, so our own record of it decides.
+		if paidWindow && self.now.Before(paidPeriodEnd) &&
+			model.StripePaymentWonBackInConn(self.connOwner, ctx, renewal.NetworkId, renewal.TransactionId) {
+			self.countCanceledPaidThrough(store)
+			details["paid_period_end"] = paidPeriodEnd.UTC().Format(time.RFC3339)
+			details["dispute_won"] = true
+			self.repairEntitlement(store, renewal, fullInvoice.Subscription.Id, details)
+			return true
 		}
 		// A cancel inside the paid period keeps the window this invoice
 		// paid for until the period ends, unless its charge gave money back.

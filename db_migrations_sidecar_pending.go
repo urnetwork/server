@@ -2269,8 +2269,9 @@ func sidecarMg6QuotaMigrations() []any {
 			CREATE UNIQUE INDEX team_subscription_live ON team_subscription (network_id) WHERE end_time IS NULL
 		`),
 		// §20.9's seats (owner decisions 911, 922, 930): what each subscription pays for, whoever
-		// bills it. seat_count is paid now, next_seat_count from the next period on, so a removed
-		// seat stays until then; a Team's seats are the sum of its rows in window. end_time is NULL
+		// bills it. seat_count is paid now, next_seat_count is what Stripe bills from the next period
+		// on if it renews, so a removed seat stays until then; a Team's seats are the sum of its rows
+		// in window. refunded_seat_count is those of this period whose payment went back. end_time is NULL
 		// while Stripe renews it, and the paid period's end with its grace for a store's, moved on
 		// by each renewal. A Team with no row was made before seats were sold and keeps its terms.
 		// subscription_ref is Stripe's subscription, the App Store's original transaction, the
@@ -2284,6 +2285,7 @@ func sidecarMg6QuotaMigrations() []any {
 				base_seat_count integer NOT NULL CHECK (base_seat_count >= 0),
 				seat_count integer NOT NULL CHECK (seat_count >= 1),
 				next_seat_count integer NOT NULL CHECK (next_seat_count >= 0),
+				refunded_seat_count integer NOT NULL DEFAULT 0 CHECK (refunded_seat_count >= 0),
 				year_term bool NOT NULL,
 				renews bool NOT NULL,
 				start_time timestamp NOT NULL,
