@@ -10,9 +10,11 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -106,30 +108,79 @@ func TestTlsEndpointsLimitTakesTheLowerOfTierAndStanding(t *testing.T) {
 	}
 }
 
-// The plan counts published names alone and the standing's cap counts own hosts too, and the one that leaves less room
-// is the limit a refusal names (owner decision 1509).
-func TestTlsEndpointsRoomCountsOwnHostsUnderTheStandingAlone(t *testing.T) {
+// Under the standing's cap a page and the own host of the same network that leads to it are one, published or not, and
+// a second page, a second host of one page and a host that leads elsewhere each take a unit (owner decision 1544).
+func TestTlsOwnHostsCountOneWithTheirPage(t *testing.T) {
+	const apex = ".net.example."
 	for _, c := range []struct {
-		name            string
-		tierLimit       int64
-		standing        int64
-		customHostCount int64
-		remaining       int64
-		room            tlsEndpointsRoom
+		name      string
+		owners    []string
+		published []string
+		count     int64
+		// what a grant that publishes tls/443/shop, or tls/443/blog, meets under a cap of one
+		shopRefused bool
+		blogRefused bool
 	}{
-		{name: "Free past its first days, five own hosts", tierLimit: 1, standing: -1, customHostCount: 5, remaining: 1, room: tlsEndpointsRoom{Limit: 1}},
-		{name: "Team past its first days, more own hosts than pages", tierLimit: 200, standing: -1, customHostCount: 900, remaining: 200, room: tlsEndpointsRoom{Limit: 200}},
-		{name: "first days", tierLimit: 20, standing: 1, remaining: 1, room: tlsEndpointsRoom{Limit: 1, StandingBinds: true}},
-		{name: "first days on Free", tierLimit: 1, standing: 1, remaining: 1, room: tlsEndpointsRoom{Limit: 1, StandingBinds: true}},
-		{name: "first days, the place taken by an own host", tierLimit: 20, standing: 1, customHostCount: 1, remaining: 0, room: tlsEndpointsRoom{Limit: 1, CustomHostCount: 1, StandingBinds: true}},
-		{name: "a plan lower than the cap", tierLimit: 1, standing: 5, customHostCount: 2, remaining: 1, room: tlsEndpointsRoom{Limit: 1}},
-		{name: "a cap that own hosts bring under the plan", tierLimit: 3, standing: 5, customHostCount: 4, remaining: 1, room: tlsEndpointsRoom{Limit: 5, CustomHostCount: 4, StandingBinds: true}},
-		{name: "no limit at all", tierLimit: -1, standing: -1, customHostCount: 7, remaining: -1, room: tlsEndpointsRoom{Limit: -1}},
-		{name: "no plan limit under a cap", tierLimit: -1, standing: 1, remaining: 1, room: tlsEndpointsRoom{Limit: 1, StandingBinds: true}},
+		{name: "nothing"},
+		{name: "a page", published: []string{"tls/443/shop"}, count: 1},
+		{name: "a page and its host", owners: []string{"shop"}, published: []string{"tls/443/shop"}, count: 1, blogRefused: true},
+		{name: "a host whose page isn't up", owners: []string{"shop"}, count: 1, blogRefused: true},
+		{name: "a page and another's host", owners: []string{"shop"}, published: []string{"tls/443/blog"}, count: 2, blogRefused: true},
+		{name: "a page on another port", owners: []string{"shop"}, published: []string{"tls/8443/shop"}, count: 2, blogRefused: true},
+		{name: "a page, its host and a second page", owners: []string{"shop"}, published: []string{"tls/443/shop", "tls/443/blog"}, count: 2, blogRefused: true},
+		{name: "two hosts of one page", owners: []string{"shop", "shop"}, published: []string{"tls/443/shop"}, count: 2, shopRefused: true, blogRefused: true},
+		{name: "two pages, each with its host", owners: []string{"shop", "blog"}, published: []string{"tls/443/shop", "tls/443/blog"}, count: 2, shopRefused: true, blogRefused: true},
 	} {
-		room := newTlsEndpointsRoom(c.tierLimit, c.standing, c.customHostCount)
-		if *room != c.room || room.Remaining() != c.remaining {
-			t.Errorf("%s: %+v with %d left, want %+v with %d", c.name, *room, room.Remaining(), c.room, c.remaining)
+		owners := []string{}
+		for _, owner := range c.owners {
+			owners = append(owners, owner+apex)
 		}
+		published := map[string]bool{}
+		for _, name := range c.published {
+			published[name] = true
+		}
+		hosts := newTlsOwnHosts(owners)
+		if count := hosts.unitCount(published); count != c.count {
+			t.Errorf("%s: %d units, want %d", c.name, count, c.count)
+		}
+		// a grant's own check reads the published names in the network's log, none of them here
+		for name, refused := range map[string]bool{"tls/443/shop": c.shopRefused, "tls/443/blog": c.blogRefused} {
+			ask := &sidecar.AclGrantAsk{Allow: []protocol.AclAction{protocol.AclAction_ACL_ACTION_PUBLISH}, Dst: []*protocol.AclTarget{{PublicName: name}}}
+			refusal := hosts.checkStanding(&sidecar.AclState{}, ask, 0, 1)
+			if (refusal != nil) != refused || refusal != nil && (refusal.Limit != 1 || refusal.Used != int64(len(c.owners)) || refusal.Upgrade) {
+				t.Errorf("%s, then a grant of %s: refusal %+v", c.name, name, refusal)
+			}
+		}
+	}
+}
+
+// What the socket service counts live names against: the plan's names alone (owner decision 1509), and under a cap the
+// own hosts' names too.
+func TestTlsListenEndpointsOfThePlanAndTheStanding(t *testing.T) {
+	one, two := newTlsOwnHosts([]string{"shop.net.example."}), newTlsOwnHosts([]string{"shop.net.example.", "shop.net.example."})
+	for _, c := range []struct {
+		name      string
+		tierLimit int64
+		standing  int64
+		hosts     *tlsOwnHosts
+		limit     int64
+		hostNames []string
+	}{
+		{name: "first days", tierLimit: 20, standing: 1, hosts: newTlsOwnHosts(nil), limit: 1},
+		{name: "first days, one own host", tierLimit: 20, standing: 1, hosts: one, limit: 1, hostNames: one.names},
+		{name: "first days, two hosts of one page", tierLimit: 20, standing: 1, hosts: two, limit: 0, hostNames: two.names},
+		{name: "no plan limit under a cap", tierLimit: -1, standing: 1, hosts: one, limit: 1, hostNames: one.names},
+		{name: "a plan lower than the cap", tierLimit: 1, standing: 5, hosts: two, limit: 1},
+		{name: "a cap that own hosts bring under the plan", tierLimit: 4, standing: 5, hosts: two, limit: 4, hostNames: two.names},
+	} {
+		limit, hostNames := tlsListenEndpoints(c.tierLimit, c.standing, c.hosts)
+		if limit != c.limit || !slices.Equal(hostNames, c.hostNames) {
+			t.Errorf("%s: %d with %q, want %d with %q", c.name, limit, hostNames, c.limit, c.hostNames)
+		}
+	}
+	defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
+	// past the first days no host is read at all
+	if limit, hostNames, err := networkTlsListenEndpoints(t.Context(), server.NewId(), 20); limit != 20 || hostNames != nil || err != nil {
+		t.Errorf("past the first days: %d with %q, %v", limit, hostNames, err)
 	}
 }
