@@ -33,6 +33,19 @@ type testMicrosoft struct {
 	refusal string
 }
 
+// The newest refresh token.
+func (self *testMicrosoft) newest() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.refresh
+}
+
+func (self *testMicrosoft) refuse(refusal string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.refusal = refusal
+}
+
 func (self *testMicrosoft) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -105,7 +118,7 @@ func TestOutlookSignIn(t *testing.T) {
 			t.Fatalf("the kept sign-in: %v, %v", info, err)
 		}
 		kept, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(kept), microsoft.refresh) || strings.Contains(string(kept), testToken) {
+		if err != nil || !strings.Contains(string(kept), microsoft.newest()) || strings.Contains(string(kept), testToken) {
 			t.Errorf("the kept sign-in isn't the newest alone: %v", err)
 		}
 	}
@@ -113,7 +126,7 @@ func TestOutlookSignIn(t *testing.T) {
 		t.Errorf("opened %q", opened)
 	}
 	for refusal, want := range map[string]error{"invalid_grant": errOutlookAgain, "unauthorized_client": errOutlookClient, "temporarily_unavailable": errOutlookAnswer} {
-		microsoft.refusal = refusal
+		microsoft.refuse(refusal)
 		if err := read(newOutlookSignIn(settings)); err != want {
 			t.Errorf("%s: %v", refusal, err)
 		}

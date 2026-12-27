@@ -55,7 +55,7 @@ func TestMailboxRefusals(t *testing.T) {
 		{&imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "private words"}, errMailboxConnect},
 		{&imap.Error{Type: imap.StatusResponseTypeNo, Text: "private words"}, errMailboxSignIn},
 	} {
-		mail.refusal = test.refusal
+		mail.refuse(test.refusal)
 		for _, provider := range Providers() {
 			if _, err := mailboxes.Read(t.Context(), provider, []string{testMessageId}); err != test.want {
 				t.Errorf("%s with %q: %v", provider, test.refusal.Code, err)
@@ -65,7 +65,7 @@ func TestMailboxRefusals(t *testing.T) {
 		}
 	}
 	// a server nobody trusts gets no password
-	mail.refusal = nil
+	mail.refuse(nil)
 	settings.Tls = nil
 	if _, err := mailboxes.Read(t.Context(), Gmail, []string{testMessageId}); err != errMailboxConnect {
 		t.Errorf("a server with a strange certificate: %v", err)

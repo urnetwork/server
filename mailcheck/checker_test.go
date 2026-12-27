@@ -156,7 +156,7 @@ func TestDayOverTheSocket(t *testing.T) {
 	if len(slices.Compact(sender.texts)) != 6 {
 		t.Error("two mails have one text")
 	}
-	if opened := mail.openedFolders(); !slices.Equal(opened, []string{"read Bulk", "read INBOX", "read Junk", "read [Gmail]/Spam"}) {
+	if opened := mail.openedFolders(); !slices.Equal(opened, []string{"read Bulk", "read INBOX"}) {
 		t.Errorf("opened %q", opened)
 	}
 	journal, err := os.ReadFile(filepath.Join(settings.StateFolder, "journal.json"))

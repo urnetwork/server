@@ -209,6 +209,13 @@ func (self *testMailServer) deliver(t *testing.T, provider string, folder string
 	}
 }
 
+// Answers each sign-in with refusal from now on, nil for the right password or token.
+func (self *testMailServer) refuse(refusal *imap.Error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.refusal = refusal
+}
+
 // How many messages folder of provider's mailbox holds.
 func (self *testMailServer) count(t *testing.T, provider string, folder string) int {
 	t.Helper()
