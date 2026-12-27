@@ -144,6 +144,8 @@ func TestAclContractGateStepAllocatesNothing(t *testing.T) {
 		if verdict := step.run(ctx); verdict.Outcome != want {
 			t.Fatalf("headed %t: %+v", headed, verdict)
 		}
+		// the first read of the settings starts the read of the beta's members beside it, which allocates: waited for
+		server.CurrentSidecarRollout()
 		if allocations := testing.AllocsPerRun(200, func() { step.run(ctx) }); 0 < allocations {
 			t.Errorf("headed %t: %v allocations", headed, allocations)
 		}

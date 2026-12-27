@@ -45,6 +45,14 @@ func RegisterSidecarAdmissions(load func(context.Context) map[Id]bool) {
 	sidecarAdmissions = &sidecarAdmissionReader{settings: DefaultSidecarConfigSettings(), load: load, now: time.Now}
 }
 
+// The read of file that still counts at now, nil for none. Every request of a gate asks, so it allocates nothing.
+func (self *sidecarAdmissionReader) fresh(file *SidecarConfig, now time.Time) *SidecarConfig {
+	if read := self.latest.Load(); read != nil && read.file == file && now.Before(read.expires) {
+		return read.config
+	}
+	return nil
+}
+
 // The gate snapshot. A hot path passes wait=false and never waits for a
 // connection. A failed or missing first file read opens nothing.
 func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *SidecarConfig {
@@ -52,13 +60,7 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 		return file
 	}
 	now := self.now()
-	fresh := func() *SidecarConfig {
-		if read := self.latest.Load(); read != nil && read.file == file && now.Before(read.expires) {
-			return read.config
-		}
-		return nil
-	}
-	if config := fresh(); config != nil {
+	if config := self.fresh(file, now); config != nil {
 		return config
 	}
 	refresh := self.refreshing.Load()
@@ -69,7 +71,7 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 			go func() {
 				defer close(refresh.done)
 				defer self.refreshing.Store(nil)
-				if fresh() != nil {
+				if self.fresh(file, now) != nil {
 					return
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), self.settings.AdmissionTimeout)
@@ -86,7 +88,7 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 	if wait && refresh != nil {
 		<-refresh.done
 	}
-	if config := fresh(); config != nil {
+	if config := self.fresh(file, now); config != nil {
 		return config
 	}
 	// A hot caller must not briefly revoke the entire beta on every
