@@ -412,8 +412,15 @@ type computeApiStorageBundleBody struct {
 var computeApiStorageBundle = model.ReadNetworkStorageBundle
 
 // The plans' sheet with its sales closed and why, as not_for_sale: an app starts no purchase from it, a store's
-// neither, where the money would be taken before our server is asked.
+// neither, where the money would be taken before our server is asked. While no plan is sold to anybody the reason stays
+// out, so that nobody moves their files for a plan they still couldn't buy. Credit keeps its own answer, credit_open.
 func computeApiPlansNotForSale(answer *handler.ComputeApiAnswer, code string) *handler.ComputeApiAnswer {
+	sheet := struct {
+		SalesOpen *bool `json:"sales_open"`
+	}{}
+	if json.Unmarshal(answer.Body, &sheet) == nil && sheet.SalesOpen != nil && !*sheet.SalesOpen {
+		return answer
+	}
 	return computeApiSheetWith(answer, map[string]any{"sales_open": false, "not_for_sale": code})
 }
 
