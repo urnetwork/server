@@ -40,7 +40,7 @@ import (
 )
 
 // The network whose strong-mode custom host maps to owner in root, and the host's zone apex, or a refusal
-// wrapping dnsservice.ErrDnsCaaCanaryRefused.
+// wrapping dnsservice.ErrDnsCaaCanaryRefused; any other error says nothing of the owner.
 func resolveDnsCaaCanaryOwnerInTx(ctx context.Context, tx server.PgTx, root string, owner string) (server.Id, string, error) {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", dnsservice.ErrDnsCaaCanaryRefused, fmt.Sprintf(format, args...))
@@ -65,7 +65,12 @@ func resolveDnsCaaCanaryOwnerInTx(ctx context.Context, tx server.PgTx, root stri
 	if err != nil {
 		return server.Id{}, "", refuse("%v", err)
 	}
-	if scopeLabels, _ := dnsNetworkScopeLabels(ctx, row.NetworkId); slices.Contains(scopeLabels, hostLabel) {
+	// labels not read yet are no refusal: certs asks again
+	scopeLabels, err := dnsJudgingScopeLabelsInTx(ctx, tx, row.NetworkId)
+	if err != nil {
+		return server.Id{}, "", err
+	}
+	if slices.Contains(scopeLabels, hostLabel) {
 		return server.Id{}, "", refuse("%s is a Team scope's apex", owner)
 	}
 	return row.NetworkId, apex, nil
