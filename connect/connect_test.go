@@ -644,6 +644,7 @@ func testConnect(
 		}
 	}
 	clientSettingsA.EncryptionSettings.NewPeerClientPublicKeyFetcher = peerKeyFetcherFor(&clientB)
+	requireTestConnectClientRests(t, clientSettingsA)
 	clientA = connect.NewClient(ctx, connect.Id(clientIdA), Testing_NewControllerOutOfBandControl(ctx, clientIdA, clientSettingsA.ContractManagerSettings), clientSettingsA)
 	// routeManagerA := connect.NewRouteManager(clientA)
 	// contractManagerA := connect.NewContractManagerWithDefaults(clientA)
@@ -683,6 +684,7 @@ func testConnect(
 		}
 	}
 	clientSettingsB.EncryptionSettings.NewPeerClientPublicKeyFetcher = peerKeyFetcherFor(&clientA)
+	requireTestConnectClientRests(t, clientSettingsB)
 	clientB = connect.NewClient(ctx, connect.Id(clientIdB), Testing_NewControllerOutOfBandControl(ctx, clientIdB, clientSettingsB.ContractManagerSettings), clientSettingsB)
 	// routeManagerB := connect.NewRouteManager(clientB)
 	// contractManagerB := connect.NewContractManagerWithDefaults(clientB)
