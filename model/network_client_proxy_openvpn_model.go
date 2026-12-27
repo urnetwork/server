@@ -77,8 +77,8 @@ func DefaultProxyOpenVpnSettings() *ProxyOpenVpnSettings {
 type OpenVpnProfile struct {
 	ProfileId  server.Id `json:"profile_id"`
 	ServerName string    `json:"server_name"`
-	// left out by the list when the proxy's host is no longer in proxy.yml
-	Port       int        `json:"port,omitempty"`
+	// 0 in the list when proxy.yml no longer has the proxy's host
+	Port       int        `json:"port"`
 	Transport  string     `json:"transport"`
 	CreateTime time.Time  `json:"create_time"`
 	ExpireTime *time.Time `json:"expire_time,omitempty"`
@@ -1033,7 +1033,7 @@ func addProxyOpenVpnProfilesToClientList(ctx context.Context, result *NetworkCli
 	now := proxyOpenVpnNow()
 	for proxyId, profiles := range proxyIdProfiles {
 		proxyClient := proxyClients[proxyId]
-		// no port for a host that proxy.yml no longer has: the list then shows none
+		// no ports for a host that proxy.yml no longer has
 		_, servicePorts, _ := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
 		port := servicePorts[ProxyOpenVpnService]
 		for _, profile := range profiles {

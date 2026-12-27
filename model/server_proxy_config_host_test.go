@@ -122,8 +122,7 @@ func TestServerProxyConfigReadAgainThatFailsKeepsTheHosts(t *testing.T) {
 
 // A WireGuard proxy on a host that joined after this process started: the list
 // shows its port, and a new config is made with the host's port. Once no
-// proxy.yml has the host, the list leaves the port out, and a new config is
-// refused.
+// proxy.yml has the host, the list's port is 0, and a new config is refused.
 func TestProxyWgConfigOnAHostThatJoinedLater(t *testing.T) {
 	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
@@ -153,8 +152,8 @@ func TestProxyWgConfigOnAHostThatJoinedLater(t *testing.T) {
 		}
 
 		setTestServerProxyConfigs(t, started, started)
-		_, listJson := testListedWgProxy(t, userSession, *proxyResult.ClientId)
-		if strings.Contains(listJson, `"wg_proxy_port"`) || !strings.Contains(listJson, `"client_public_key"`) {
+		listed, listJson := testListedWgProxy(t, userSession, *proxyResult.ClientId)
+		if listed.WgConfig == nil || !strings.Contains(listJson, `"wg_proxy_port":0,`) {
 			t.Errorf("the list of a proxy whose host is gone: %s", listJson)
 		}
 		result, err = CreateProxyWgConfig(&ProxyWgConfigArgs{ClientId: *proxyResult.ClientId}, userSession, DefaultProxyWgSettings())
@@ -189,7 +188,7 @@ func TestProxyOpenVpnProfileOnAHostThatJoinedLater(t *testing.T) {
 
 		setTestServerProxyConfigs(t, started, started)
 		listed, listJson := testListedWgProxy(t, userSession, *proxyResult.ClientId)
-		if len(listed.OpenVpnProfiles) == 0 || strings.Contains(listJson, `"port"`) {
+		if len(listed.OpenVpnProfiles) == 0 || strings.Contains(listJson, `"port":11194`) || !strings.Contains(listJson, `"port":0`) {
 			t.Errorf("the list of a proxy whose host is gone: %s", listJson)
 		}
 		made, err = CreateProxyOpenVpnProfile(&ProxyOpenVpnProfileArgs{ClientId: *proxyResult.ClientId}, userSession, settings)

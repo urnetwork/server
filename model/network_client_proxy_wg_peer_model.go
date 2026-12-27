@@ -1271,7 +1271,7 @@ func addProxyWgPeersToClientList(ctx context.Context, result *NetworkClientsResu
 	now := proxyWgConfigNow()
 	for proxyId, peers := range proxyIdPeers {
 		proxyClient := proxyClients[proxyId]
-		// no ports for a host that proxy.yml no longer has: the list then shows none
+		// no ports for a host that proxy.yml no longer has
 		_, servicePorts, _ := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
 		proxyClient.WgConfig = nil
 		var previousExpireTime *time.Time

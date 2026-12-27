@@ -823,10 +823,10 @@ func (self ProxyClient) GoString() string {
 // A WireGuard config. The answer that makes it has every field; a config
 // without a secret also keeps them in the proxy's json, which the proxies list
 // shows. Of a config with a secret the list shows the public fields only.
-// Printed, it names its peer and no key that opens it.
+// The list's port is 0 when proxy.yml no longer has the proxy's host. Printed,
+// it names its peer and no key that opens it.
 type WgConfig struct {
-	// left out by the list when the proxy's host is no longer in proxy.yml
-	WgProxyPort      int        `json:"wg_proxy_port,omitempty"`
+	WgProxyPort      int        `json:"wg_proxy_port"`
 	ClientPrivateKey string     `json:"client_private_key"`
 	ClientPublicKey  string     `json:"client_public_key"`
 	ProxyPublicKey   string     `json:"proxy_public_key"`
