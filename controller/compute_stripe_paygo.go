@@ -316,6 +316,25 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		return ErrComputeStripeConfig
 	}
 	threshold := billing.BillAtNanoUsd / block
+	var standing *stripe.Subscription
+	if subscriptionId != "" {
+		standing, err = client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+		if err != nil {
+			return err
+		}
+		if !team && stripeSubscriptionTerminal(string(standing.Status)) {
+			// an ended subscription never bills again: the setup starts another
+			// one, once the blocks of the ended one are paid
+			unpaid, err := sidecarcontroller.ComputePaygoUnpaid(env, ctx, networkId)
+			if err != nil {
+				return err
+			}
+			if 0 < unpaid {
+				return sidecarcontroller.ErrComputePaygoSuspended
+			}
+			subscriptionId = ""
+		}
+	}
 	var sub *stripe.Subscription
 	key := "compute_meter_" + session.ID
 	if subscriptionId == "" {
@@ -328,10 +347,6 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		params.SetIdempotencyKey(key)
 		sub, err = client.V1Subscriptions.Create(ctx, params)
 	} else {
-		standing, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
-		if err != nil {
-			return err
-		}
 		if standing.Customer == nil || standing.Customer.ID != billing.CustomerId || standing.Status != stripe.SubscriptionStatusActive ||
 			team && (!stripeTeamMarked(standing.Metadata) || standing.Metadata[stripeMetadataNetworkId] != networkId.String()) ||
 			!team && (standing.Metadata[computeStripePaygo] != "1" || standing.Metadata[computeStripeMetadataNetwork] != networkId.String()) {

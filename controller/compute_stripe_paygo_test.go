@@ -222,6 +222,44 @@ func TestComputePaygoSetupOfAnotherPlanIsAnswered(t *testing.T) {
 	})
 }
 
+// A person who ended the subscription on Stripe's own page can turn pay as you go on again: the ended one never bills
+// any more, so the next setup starts another.
+func TestComputePaygoAfterItsSubscriptionEnded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		stand := newTestComputePaygoStand(tb, false)
+		defer stand.close()
+		block := stand.instance.deps.Ledger.PaygoBlockNanoUsd
+		deliver := func(event *StripeWebhookArgs, want sidecarmodel.ComputePaygoState) {
+			tb.Helper()
+			for range 2 {
+				if handled, _, err := stand.instance.Webhook(stand.ctx, event); !handled || err != nil {
+					tb.Fatalf("handled=%t %v", handled, err)
+				}
+			}
+			if row := stand.read(); row.State != want || row.SetupRefused != sidecarmodel.ComputePaygoRefusalNone {
+				tb.Fatalf("want %v: %+v", want, row)
+			}
+		}
+		deliver(stand.finishSetup(3*block, time.Minute), sidecarmodel.ComputePaygoStateOn)
+		first, _, _, _ := stand.rail.PaygoUsage()
+		if err := stand.rail.EndPaygo(); err != nil {
+			tb.Fatal(err)
+		}
+		ended := &StripeWebhookArgs{}
+		if err := json.Unmarshal(stand.rail.Events().Last("customer.subscription.deleted").Body, ended); err != nil {
+			tb.Fatal(err)
+		}
+		deliver(ended, sidecarmodel.ComputePaygoStateOff)
+		stand.envClock.Advance(10 * time.Minute)
+		deliver(stand.finishSetup(3*block, time.Minute), sidecarmodel.ComputePaygoStateOn)
+		if second, _, _, _ := stand.rail.PaygoUsage(); first == "" || second == "" || second == first {
+			tb.Fatalf("subscriptions %q and %q", first, second)
+		}
+		// the ended one's late event ends nothing
+		deliver(ended, sidecarmodel.ComputePaygoStateOn)
+	})
+}
+
 // Setup, a metered event, invoice retries and a final failure through Stripe's
 // actual HTTP adapter. Team seat invoices keep going through the Team branch.
 func testComputePaygoSubscription(t *testing.T, team bool, first string, terminal string) {
