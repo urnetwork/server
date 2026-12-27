@@ -176,7 +176,7 @@ func newProviderQualityFilterForClients(ctx context.Context, clientIds []server.
 func newProviderQualityFilterForClientsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id, servingEpoch int64) providerCountFilter {
 	f := newProviderCountFilterForClientsIn(ctx, db, clientIds)
 	if servingEpoch != 0 && len(clientIds) != 0 {
-		applyArindbServingEpoch(&f, clientIds, loadArindbRollupSlots(ctx, db, clientIds), servingEpoch)
+		applyArindbServingEpoch(&f, clientIds, loadArindbRollupSlotsIn(ctx, db, clientIds), servingEpoch)
 	}
 	return f
 }

@@ -309,8 +309,13 @@ func (self arindbRollupSlots) servingNonQuality(servingEpoch int64) bool {
 	return !ok || nonQuality
 }
 
-// The rollup's two slots for clientIds, read on db by primary key in batches.
-func loadArindbRollupSlots(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]arindbRollupSlots {
+// The rollup's two slots for clientIds, read by primary key in batches.
+func loadArindbRollupSlots(ctx context.Context, clientIds []server.Id) map[server.Id]arindbRollupSlots {
+	return loadArindbRollupSlotsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func loadArindbRollupSlotsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]arindbRollupSlots {
 	slots := map[server.Id]arindbRollupSlots{}
 	if len(clientIds) == 0 {
 		return slots
