@@ -4,7 +4,7 @@ package controller
 // strict_exp allowlist (api/route_authz.go): POST /network/config/delta
 // appends a statement, POST /network/config/projection a base, and GET
 // /network/config/projection?after= reads entries, each verbatim, as JSON
-// with base64 bytes (connect/api/bringyour.yml), so TestSpecConformance
+// with base64 bytes (sidecar/api/sidecar.yml), so TestSpecConformance
 // covers them and signed bytes never pass through a re-marshal.
 //
 // The bearer's own client's sidecar must stand admitted at the tip to append,
