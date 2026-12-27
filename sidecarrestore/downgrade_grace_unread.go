@@ -29,7 +29,7 @@ type downgradeGraceUnreadKey struct {
 	clusterId   string
 	networkId   server.Id
 	downgradeMs int64
-	suspension  bool
+	planEnd     bool
 }
 
 type downgradeGraceUnreadLook struct {

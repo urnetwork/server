@@ -181,10 +181,10 @@ func TestStoragePlanComputePlanAndTeamKeepTheHostedStore(t *testing.T) {
 	})
 }
 
-// A fall from a compute plan to Community, a lapse and a chosen downgrade alike: no grace starts, by the pass or the
-// detector; the copies stay in the sample that charges and reserves them; and neither the over-limit list nor
-// QuotaLimits shows a grace. A grace such a network had is cleared by the next pass.
-func TestStoragePlanAFallFromAComputePlanStartsNoGrace(t *testing.T) {
+// A network that fell from a compute plan: while its own store has not proven that it holds everything, no grace starts
+// however long its log is home, and its copies stay charged on its credit (§48.11, Q-TIER-36). Once it has, no plan it
+// once had keeps what is left (owner decision 1585).
+func TestStoragePlanAFallFromAComputePlanKeepsItsCopyUntilItIsHome(t *testing.T) {
 	for _, reason := range []string{DowngradeGraceEndReasonUnknown, DowngradeGraceEndReasonCustomerCancel} {
 		server.DefaultTestEnv().Run(t, func(t testing.TB) {
 			ctx := t.Context()
@@ -192,6 +192,7 @@ func TestStoragePlanAFallFromAComputePlanStartsNoGrace(t *testing.T) {
 			testingNoStorageIncluded(t)
 			networkId, downgradeTime := testingFallenNetwork(t, ctx)
 			testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateEnded)
+			restore := testingStorageHome(time.Time{}, false, nil)
 			plan, storage, limit := testingStoragePlanRead(t, ctx, networkId)
 			connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierFree, OnCredits: true, PlanRules: true})
 			// local: its devices move the kept copies down with the wizard while the balance pays for them
@@ -226,8 +227,6 @@ func TestStoragePlanAFallFromAComputePlanStartsNoGrace(t *testing.T) {
 				StartNetworkDowngradeGraceInTx(ctx, tx, networkId, downgradeTime.Add(90*testGraceDay))
 			})
 			networkDowngradeGraceSnapshotLocal.forget(networkId)
-			_, listed = testingOverLimit(t, ctx).GraceNetworks[connect.Id(networkId)]
-			connect.AssertEqual(t, listed, false)
 			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
 			connect.AssertEqual(t, step.cleared, 1)
 			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
@@ -235,17 +234,22 @@ func TestStoragePlanAFallFromAComputePlanStartsNoGrace(t *testing.T) {
 			due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, downgradeTime, downgradeTime.Add(100*testGraceDay), nil)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, due == nil, true)
+
+			restore()
+			testingGraceToItsEnd(t, ctx, networkId, server.NowUtc(), deps)
 		})
 	}
 }
 
-// A Team that lapses to Community keeps its hosted copies charged and reserved, with no 90-day grace (Q-TIER-36).
-func TestStoragePlanAFallenTeamStartsNoGrace(t *testing.T) {
+// A Team that lapses to Community keeps its hosted copies charged and reserved, with no 90-day grace (Q-TIER-36), until
+// its own store has proven that it holds everything. Then what is left goes as every network's does (owner decision 1585).
+func TestStoragePlanAFallenTeamKeepsItsCopyUntilItIsHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingTeamGraceSetup(t, ctx)
 		testingNoStorageIncluded(t)
 		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
+		restore := testingStorageHome(time.Time{}, false, nil)
 		owner := newKeyNoticePerson(t, ctx, newKeyNoticeEmail("plan-rules-fallen-owner"))
 		team := newKeyNoticeTeam(t, ctx, owner)
 		downgradeTime := testingFallenTeam(t, ctx, team.networkId)
@@ -268,6 +272,9 @@ func TestStoragePlanAFallenTeamStartsNoGrace(t *testing.T) {
 		bytes, sampled := testingStoragePlanSampled(t, ctx, team.networkId)
 		connect.AssertEqual(t, sampled, true)
 		connect.AssertEqual(t, bytes, testTeamGraceHostedByteCount)
+
+		restore()
+		testingGraceToItsEnd(t, ctx, team.networkId, server.NowUtc(), deps)
 	})
 }
 
@@ -353,8 +360,9 @@ func TestStoragePlanProChangeUsesTheFirstPassForDeletion(t *testing.T) {
 	})
 }
 
-// Finishing the move or taking a compute plan clears the migration grace, and a queued deletion can no longer run.
-func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
+// Taking a compute plan clears the window, and a queued deletion can no longer run. A count of nothing neither keeps the
+// window from starting nor ends it: the files are home by then, and the log and what hangs on it are still here.
+func TestStoragePlanProChangeEndsOnAComputePlanAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
@@ -365,8 +373,9 @@ func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
 			networkId := testingSidecarLimitNetwork(t, ctx)
 			testingAddProSubscriptionBalance(ctx, networkId, start.Add(-time.Hour), start.Add(30*testGraceDay))
 			testingGraceHostedLog(t, ctx, networkId)
-			connect.AssertEqual(t, testingGraceStep(ctx, start, networkId, deps).started, 0)
-			connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, testStoragePlanHostedByteCount), nil)
+			if takesPlan {
+				connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, testStoragePlanHostedByteCount), nil)
+			}
 			connect.AssertEqual(t, testingGraceStep(ctx, start, networkId, deps).started, 1)
 			end := start.Add(90 * testGraceDay)
 			for _, lead := range []int{30, 7, 1} {
@@ -385,8 +394,13 @@ func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
 			}
 			due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, start, end, nil)
 			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, due == nil, true)
-			connect.AssertEqual(t, testingGraceStep(ctx, end, networkId, deps).cleared, 1)
+			connect.AssertEqual(t, due == nil, takesPlan)
+			step := testingGraceStep(ctx, end, networkId, deps)
+			if !takesPlan {
+				connect.AssertEqual(t, step.queued, 1)
+				continue
+			}
+			connect.AssertEqual(t, step.cleared, 1)
 			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
 		}
 	})

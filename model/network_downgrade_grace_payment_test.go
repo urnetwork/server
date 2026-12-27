@@ -340,13 +340,10 @@ func TestDowngradeGraceEndsWhenAWindowOpensWithNoWrite(t *testing.T) {
 			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
 			connect.AssertEqual(t, step.cleared, 1)
 			row = testingGraceRow(t, ctx, networkId)
-			if 0 < storedByteCount {
-				// what is still hosted gets the plan change's own window, none of the fall's warnings counting for it
-				if row.kind != NetworkDowngradeGraceKindChange || row.endTime == nil || row.warnedLeadDays != nil {
-					t.Fatalf("Pro with hosted bytes: %s", testingGraceRowText(row))
-				}
-			} else if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil {
-				t.Fatalf("Pro with nothing hosted keeps the fall's grace: %s", testingGraceRowText(row))
+			// what is left here, api's copy of its log with no hosted bytes beside it too, gets the plan change's own window,
+			// none of the fall's warnings counting for it
+			if row.kind != NetworkDowngradeGraceKindChange || row.endTime == nil || row.warnedLeadDays != nil {
+				t.Fatalf("Pro with %d hosted bytes: %s", storedByteCount, testingGraceRowText(row))
 			}
 			local, inGrace, err := NetworkLogLocal(ctx, networkId)
 			if err != nil || !local || !inGrace {

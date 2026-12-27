@@ -156,6 +156,12 @@ var accountMessageTemplates = map[string]func() Template{
 	(&StorageGraceWarningTemplate{}).Name(): func() Template {
 		return &StorageGraceWarningTemplate{}
 	},
+	// when a network's files with us go after its plan's end, written by the
+	// model's pass (model.RunNetworkPlanEndNotices), which reads from the
+	// outbox whether each was sent; email only
+	(&StoragePlanEndTemplate{}).Name(): func() Template {
+		return &StoragePlanEndTemplate{}
+	},
 	// §20.9's mails of a Team's seats and plan (model/team_notice_model.go);
 	// email only
 	(&TeamSeatWaitTemplate{}).Name(): func() Template {
