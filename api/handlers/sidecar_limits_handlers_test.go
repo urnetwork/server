@@ -27,10 +27,16 @@ import (
 // One GET /sidecar/limits with authorization: its status, its decoded body, and the body's raw fields.
 func testSidecarLimitsCall(t testing.TB, ctx context.Context, authorization string) (int, *sidecar.QuotaLimits, map[string]json.RawMessage) {
 	t.Helper()
+	return testSidecarLimitsCallAt(t, ctx, authorization, "/sidecar/limits")
+}
+
+// The same at url, the route with a query.
+func testSidecarLimitsCallAt(t testing.TB, ctx context.Context, authorization string, url string) (int, *sidecar.QuotaLimits, map[string]json.RawMessage) {
+	t.Helper()
 	apiRouter := router.NewRouter(ctx, []*router.Route{
 		router.NewRoute("GET", "/sidecar/limits", GetSidecarLimits),
 	})
-	request := httptest.NewRequest("GET", "/sidecar/limits", strings.NewReader(""))
+	request := httptest.NewRequest("GET", url, strings.NewReader(""))
 	request.RemoteAddr = "127.0.0.1:54321"
 	if authorization != "" {
 		request.Header.Set("Authorization", authorization)
