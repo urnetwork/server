@@ -161,9 +161,14 @@ func ConfigTickAdmissionCount(state *sidecar.ConfigState, tick *bridge.ApiTick) 
 
 // The sequencer's cap on a tick's activations (ConfigLogSettings.ActivationCap):
 // a tick whose activations admit at state, the tip api appends at, is refused
-// when they would stand past config_admissions, with a *QuotaRefusalError.
-// The proposal stays open, and its task looks again (config_log_tick.go).
+// when they would stand past config_admissions, with a *QuotaRefusalError, and
+// so is one whose activations need a paid seat the Team has not free
+// (team_seat_role_model.go). The proposal stays open, and its task looks again
+// (config_log_tick.go).
 func CheckConfigActivationCap(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error {
+	if err := CheckTeamSeatActivations(ctx, networkId, state, tick.GetActivatedProposalIds()); err != nil {
+		return err
+	}
 	if !Pro().EnforceSidecarLimits {
 		return nil
 	}

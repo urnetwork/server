@@ -66,7 +66,8 @@ type userFlHarnessCall struct {
 	// "shell" is the model running Text in the harness's own shell tool,
 	// "finish" ends the turn and "end" leaves the harness. "aside" has a
 	// subagent call a tool while the harness goes on, "asked" says whether that
-	// call still waits, and "answer" waits for its answer. BOT-6 adds its own
+	// call still waits, and "answer" waits for its answer. "mention" types a
+	// turn that attaches the resource Text of ur's server. BOT-6 adds its own
 	// (user_bot_harness_process_test.go), and so do ATTACH-8
 	// (user_attach_process_test.go) and OPEN-7 (user_open_attached_test.go).
 	Op   string         `json:"op"`
@@ -694,6 +695,8 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "tool":
 		return self.tool(ctx, call, reply)
+	case "mention":
+		return self.mention(ctx, call, reply)
 	case userFile3EditOp:
 		return self.editFile(ctx, call, reply)
 	case "aside":
@@ -872,6 +875,35 @@ func (self *userFlHarness) tool(ctx context.Context, call *userFlHarnessCall, re
 		if _, err := self.hook(ctx, "PostToolUse", fields); err != nil {
 			return err
 		}
+	}
+	return self.ask(ctx, reply)
+}
+
+// The person types a turn that names a resource of ur's server, as Claude Code's @ur:<uri> does. The harness reads the
+// resource itself and puts what the server answers before the model, a refusal too.
+func (self *userFlHarness) mention(ctx context.Context, call *userFlHarnessCall, reply *userFlHarnessReply) error {
+	self.stopActive = false
+	text := "@ur:" + call.Text
+	if err := self.keep(userFlHarnessBlock{role: "user", kind: "message", text: text}); err != nil {
+		return err
+	}
+	printed, err := self.hook(ctx, "UserPromptSubmit", map[string]any{"prompt": text})
+	if err != nil {
+		return err
+	}
+	reply.Context = printed
+	result, err := self.relay.ReadResource(ctx, &mcpclient.ReadResourceParams{URI: call.Text})
+	attached := ""
+	if err != nil {
+		reply.Refusal, attached = err.Error(), err.Error()
+	} else {
+		if reply.Result, err = json.Marshal(result); err != nil {
+			return err
+		}
+		attached = string(reply.Result)
+	}
+	if err := self.keep(userFlHarnessBlock{role: "user", kind: "message", text: attached}); err != nil {
+		return err
 	}
 	return self.ask(ctx, reply)
 }

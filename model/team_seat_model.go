@@ -14,9 +14,10 @@ package model
 //
 // A Team no market ever billed, or one granted by hand with market manual (§20.5's Invoicing), is held to no number; so
 // is one in a binary or an environment that sells no seats. A Team whose every subscription lapsed holds no paid
-// seat: it keeps its people and takes no join until one is paid again. A role the config repo signs is mirrored whatever
-// the seats: a signed role is never overruled here. A Team over its seats, by such a role or by an x402 seat that
-// ended, takes no join until it buys or frees them.
+// seat: it keeps its people and takes no join until one is paid again. A role that takes a seat where the member's took
+// none needs a free one, and api refuses the statement before it is sequenced (team_seat_role_model.go). What the config
+// repo holds is mirrored whatever the seats: a signed role is never overruled here. A Team over its seats, by an x402
+// seat that ended or one it stopped paying for, takes no join and no such role until it buys or frees them.
 //
 // What a Team's seats are and who waits change under one lock, the Team's network_team row, whose version every change
 // moves: two joins never take one seat, whatever isolation their transactions run at.
@@ -40,7 +41,7 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// The refusal key of a join, a purchase or a removal that the Team's seats do not allow (§20.7's Sentences).
+// The refusal key of a join, a member's role, a purchase or a removal that the Team's seats do not allow (§20.7's Sentences).
 const TeamSeatLimitKey = "team_seats"
 
 // Tunables of bought seats.

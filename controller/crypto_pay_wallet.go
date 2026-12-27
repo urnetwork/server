@@ -325,8 +325,10 @@ type cryptoRpcError struct {
 	Message string
 }
 
+// The call and the code. The message can quote what the call asked for, a
+// payer's address or transaction, so it is in no log (payment_refusal.go).
 func (self *cryptoRpcError) Error() string {
-	return fmt.Sprintf("%s: rpc error %d: %s", self.Method, self.Code, self.Message)
+	return fmt.Sprintf("%s: rpc error %d", self.Method, self.Code)
 }
 
 // cryptoRpcConnectionLostError is a request whose kept-alive connection was

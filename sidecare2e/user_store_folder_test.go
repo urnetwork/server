@@ -83,12 +83,14 @@ func runUserStore2FolderAt(t *testing.T, run *userVariantRun, lan netip.Addr) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	closing := newCaseClose(t, "STORE-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		disk := newUserStoreSmallDisk(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = true, true
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.NativeParents = map[string]string{userStore1Desktop: disk.dir}
 		// both computers' git fronts are up at once, on the container's one loopback
 		settings.FirstPorts = map[string]int{userStore1Desktop: 17100}
