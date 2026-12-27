@@ -93,7 +93,7 @@ func TestAloneWorld(t *testing.T) {
 		web := newAloneWeb(ctx, world)
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
-		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world)}
+		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
 		search := (*aloneSearch)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
