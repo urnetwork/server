@@ -389,6 +389,7 @@ func (self *aloneMoney) charged(networkId string) (count int, cents int, refunde
 // The control's part about payments.
 func (self *aloneMoney) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
 	self.controlPaygo(of)
+	self.controlChange(of)
 	// the person pays on the page, late=yes where the company's word comes later
 	of("/buy/page", func(_ context.Context, value func(name string) string) (string, error) {
 		return self.pay(value("page"), false, value("late") == "yes")
