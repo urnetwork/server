@@ -95,6 +95,10 @@ type FileClusterSuiteSettings struct {
 	WaitLimit time.Duration
 	// How often a wait asks the store again: 50 ms. Positive.
 	PollInterval time.Duration
+	// How long a case watches a key after its last request, for a write or DELETE its client had given up to land
+	// behind it: 7 s, past the 5 s the store waits at most between two tries of a key that was held, and a write's
+	// round trips. Such a request's own deadline has passed when the watch begins, or its connection has closed.
+	GivenUpWatch time.Duration
 	// The bound on one control-port call: 10 s, and a barrier's wait for its commits, WaitLimit. Positive.
 	HookTimeout time.Duration
 	// How many keys the LIST case writes, 16, and how many hosts it stops at most, 2: one host's drives are inside the
@@ -124,6 +128,7 @@ func DefaultFileClusterSuiteSettings() *FileClusterSuiteSettings {
 		ShortRequestDeadline:   1500 * time.Millisecond,
 		WaitLimit:              5 * time.Minute,
 		PollInterval:           50 * time.Millisecond,
+		GivenUpWatch:           7 * time.Second,
 		HookTimeout:            10 * time.Second,
 		ListKeyCount:           16,
 		ListStoppedHosts:       2,
@@ -717,6 +722,71 @@ func (self *fileClusterSuiteRun) expectAbsent(ctx context.Context, key string) e
 	return nil
 }
 
+// Asks check of one host after another for GivenUpWatch, failing at once when it does: a request the case's client
+// had given up lands within that or never.
+func (self *fileClusterSuiteRun) watch(ctx context.Context, check func(index int, cluster *FileCluster) error) error {
+	deadline := time.Now().Add(self.settings.GivenUpWatch)
+	for poll := 0; ; poll += 1 {
+		index := poll % len(self.hostClusters)
+		if err := check(index, self.hostClusters[index]); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(self.settings.PollInterval):
+		}
+	}
+}
+
+// Every host answers 404 for key and goes on answering it: no write its client gave up before the key's DELETE lands
+// behind that DELETE (§19.6's settle row).
+func (self *fileClusterSuiteRun) expectStaysAbsent(ctx context.Context, key string) error {
+	if err := self.expectAbsent(ctx, key); err != nil {
+		return err
+	}
+	if err := self.watch(ctx, func(index int, cluster *FileCluster) error {
+		_, err := cluster.Head(ctx, key)
+		if err == nil {
+			return fmt.Errorf("host %d: %s came back behind its DELETE", index, key)
+		}
+		if !errors.Is(err, sidecar.ErrBlobNotFound) {
+			return fmt.Errorf("host %d: %s watched after its DELETE: %w", index, key, err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return self.expectAbsent(ctx, key)
+}
+
+// Every host serves want for key and goes on serving that object: no write or DELETE its client gave up takes it.
+func (self *fileClusterSuiteRun) expectStays(ctx context.Context, key string, want []byte) error {
+	if err := self.expectBody(ctx, key, want); err != nil {
+		return err
+	}
+	etag, err := self.etagOf(ctx, 0, key)
+	if err != nil {
+		return err
+	}
+	if err := self.watch(ctx, func(index int, cluster *FileCluster) error {
+		info, err := cluster.Head(ctx, key)
+		if err != nil {
+			return fmt.Errorf("host %d: %s, which a request given up may not take: %w", index, key, err)
+		}
+		if info.Etag != etag {
+			return fmt.Errorf("host %d: %s holds another object than the one last written", index, key)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return self.expectBody(ctx, key, want)
+}
+
 // A write whose answer is still to come.
 type fileClusterSuiteHeld struct {
 	cancel context.CancelFunc
@@ -925,7 +995,8 @@ func fileClusterSuiteHeadTwoHostsHeld(ctx context.Context, run *fileClusterSuite
 	if _, err := run.hostClusters[1].PutIfMatch(ctx, key, oldEtag, []byte("newer head"), nil); err != nil {
 		return fmt.Errorf("a PUT after the settle: %w", err)
 	}
-	return run.expectBody(ctx, key, []byte("newer head"))
+	// the refused PUT, whose client gave it up at its deadline, never lands
+	return run.expectStays(ctx, key, []byte("newer head"))
 }
 
 // DESIGN-DETAILS 2.1's B1 on the cluster: two DELETEs of one key, each short of its quorum with its commits held on
@@ -990,7 +1061,8 @@ func fileClusterSuiteTwoDeletesHeld(ctx context.Context, run *fileClusterSuiteRu
 			return fmt.Errorf("round %d: after the failed DELETE: %w", round, err)
 		}
 	}
-	return nil
+	// neither DELETE, given up at its deadline, takes the object later
+	return run.expectStays(ctx, key, body)
 }
 
 // DESIGN-DETAILS 2.1's C on the cluster: a create acknowledged with its last host's commits held before their check,
@@ -1030,7 +1102,7 @@ func fileClusterSuiteCreateAcrossDelete(ctx context.Context, run *fileClusterSui
 		return err
 	}
 	// the held host's own drives answer too: a commit that landed there would be read through it
-	return run.expectAbsent(ctx, key)
+	return run.expectStaysAbsent(ctx, key)
 }
 
 // What a purge or a drop job DELETEs, as its cluster holds it: a kind-5 segment streamed to seg/ with its id as its
@@ -1133,7 +1205,7 @@ func (self *fileClusterSuiteRun) holdTwoHosts(ctx context.Context, key string) (
 // FS-114's purge case on two hosts: the purge DELETE short of its quorum, its commits held past its deadline. It
 // answers no outcome and its key is held, so a re-upload and a GET fail until the held commits are released and the
 // settle reverts them; then the object reads through every host, the DELETE never taken, and the sweep's DELETE of
-// the candidate it left takes it.
+// the candidate it left takes it for good: the re-upload its client gave up never lands behind that DELETE.
 func fileClusterSuitePurgeDeleteTwoHostsHeld(ctx context.Context, run *fileClusterSuiteRun, prefix string) error {
 	key := prefix + "candidate/_"
 	body := []byte("a replaced versionless version's content")
@@ -1185,7 +1257,9 @@ func fileClusterSuitePurgeDeleteTwoHostsHeld(ctx context.Context, run *fileClust
 	if err := run.hostClusters[0].Delete(ctx, key); err != nil {
 		return fmt.Errorf("the sweep's DELETE: %w", err)
 	}
-	return run.expectAbsent(ctx, key)
+	// nor does the re-upload that its client gave up on the held key come back behind the sweep. On a segment cluster
+	// it is a streamed PUT, which carries no deadline, so what ends it is its client's closed connection (§19.6)
+	return run.expectStaysAbsent(ctx, key)
 }
 
 // FS-114's drop case on one host: a drop job's DELETE, naming the LastModified its HEAD read and carrying the lease's
@@ -1303,7 +1377,8 @@ func fileClusterSuiteDropDeleteTwoHostsHeld(ctx context.Context, run *fileCluste
 	if err := run.quiesce(ctx); err != nil {
 		return err
 	}
-	if err := run.expectBody(ctx, key, body); err != nil {
+	// neither the drop DELETE nor the other instance's, given up at its deadline, takes the object later
+	if err := run.expectStays(ctx, key, body); err != nil {
 		return fmt.Errorf("after the settle reverted the drop DELETE: %w", err)
 	}
 	if err := run.hostClusters[0].Delete(sidecar.WithBlobUnmodified(ctx, info.LastModified), key); err != nil {

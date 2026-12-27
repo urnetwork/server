@@ -4,7 +4,8 @@ package server
 // refusal, a cluster with two pools failing the suite with nothing written; a cluster with no hooks or host control
 // not passing, its FS-114 and host cases not run; a cluster of one host refused before any request (QD-756); a
 // lifecycle rule and an unstamped build each failing; and a report naming settle_passed_build only for a run where
-// every case ran and passed. The cases themselves run on T3's real clusters in file_cluster_suite_t3_test.go.
+// every case ran and passed; and a case's last watch failing a write or DELETE that its client gave up and that lands
+// behind the case's last request. The cases themselves run on T3's real clusters in file_cluster_suite_t3_test.go.
 
 import (
 	"bytes"
@@ -13,8 +14,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The fake store's requests through a transport that answers a bucket's lifecycle as lifecycle says, as the fake
@@ -301,5 +305,98 @@ func TestFileClusterSuiteHostsFile(t *testing.T) {
 `))
 	if err != nil || len(configs) != 1 || !bytes.Equal([]byte(configs[0].Bucket), []byte("b")) {
 		t.Errorf("the clusters file: %+v %v", configs, err)
+	}
+}
+
+// The fake store's requests, with land run ahead of the HEAD of fileClusterSuiteLateKey numbered landHead: a request
+// that its client had given up reaching the store then.
+type fileClusterSuiteLateTransport struct {
+	base      http.RoundTripper
+	landHead  int64
+	land      func()
+	headCount atomic.Int64
+}
+
+func (self *fileClusterSuiteLateTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method == http.MethodHead && request.URL.Path == "/"+fileClusterSuiteLateKey && self.headCount.Add(1) == self.landHead {
+		self.land()
+	}
+	return self.base.RoundTrip(request)
+}
+
+// A run on store of the parts a case's last watch uses, land reaching the store ahead of the HEAD numbered landHead.
+func newFileClusterSuiteLateRun(t *testing.T, store *fakeS3, landHead int64, land func()) *fileClusterSuiteRun {
+	t.Helper()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	clusters, err := newFileClusters(t.Context(), fileClusterTestConfigs("host-a.example:9000"), fileClusterTestSettings(clock), func(tls bool) (http.RoundTripper, error) {
+		return &fileClusterSuiteLateTransport{base: store.transport("any"), landHead: landHead, land: land}, nil
+	}, func() *SidecarConfig { return &SidecarConfig{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clusters.Close)
+	awaitFirstCheck(t, clock)
+	settings := DefaultFileClusterSuiteSettings()
+	settings.PollInterval = time.Millisecond
+	cluster := clusters.clusterIdClusters["meta-1"]
+	return &fileClusterSuiteRun{settings: settings, clusters: clusters, cluster: cluster, hostClusters: []*FileCluster{cluster}}
+}
+
+const fileClusterSuiteLateKey = "meta-bucket/late/_"
+
+// Sets the object the store holds at fileClusterSuiteLateKey, nil for none.
+func (self *fakeS3) setLate(object *fakeS3Object) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if object == nil {
+		delete(self.objects, fileClusterSuiteLateKey)
+	} else {
+		self.objects[fileClusterSuiteLateKey] = object
+	}
+}
+
+// A write that lands behind the case's last DELETE, once every host has answered 404, fails the case.
+func TestFileClusterSuiteFailsAWriteThatComesBackBehindItsDelete(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	run := newFileClusterSuiteLateRun(t, store, 3, func() { store.setLate(&fakeS3Object{body: []byte("late"), etag: "late"}) })
+	err := run.expectStaysAbsent(t.Context(), "late/_")
+	if err == nil || !strings.Contains(err.Error(), "came back behind its DELETE") {
+		t.Fatalf("a write behind its DELETE: %v", err)
+	}
+}
+
+// A DELETE that takes the object a case ends with fails the case.
+func TestFileClusterSuiteFailsADeleteGivenUpThatTakesTheObject(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
+	run := newFileClusterSuiteLateRun(t, store, 3, func() { store.setLate(nil) })
+	err := run.expectStays(t.Context(), "late/_", []byte("kept"))
+	if err == nil || !strings.Contains(err.Error(), "may not take") {
+		t.Fatalf("a DELETE given up that took the object: %v", err)
+	}
+}
+
+// A write that replaces the object a case ends with fails the case, though it holds the same bytes.
+func TestFileClusterSuiteFailsAWriteGivenUpThatReplacesTheObject(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
+	run := newFileClusterSuiteLateRun(t, store, 3, func() { store.setLate(&fakeS3Object{body: []byte("kept"), etag: "late"}) })
+	err := run.expectStays(t.Context(), "late/_", []byte("kept"))
+	if err == nil || !strings.Contains(err.Error(), "another object") {
+		t.Fatalf("a write given up that replaced the object: %v", err)
+	}
+}
+
+// The twin: nothing lands, and both watches end well once their time is over.
+func TestFileClusterSuiteWatchEndsWhereNothingLands(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	run := newFileClusterSuiteLateRun(t, store, 0, nil)
+	run.settings.GivenUpWatch = 20 * time.Millisecond
+	if err := run.expectStaysAbsent(t.Context(), "late/_"); err != nil {
+		t.Fatal(err)
+	}
+	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
+	if err := run.expectStays(t.Context(), "late/_", []byte("kept")); err != nil {
+		t.Fatal(err)
 	}
 }
