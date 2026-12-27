@@ -99,7 +99,7 @@ func TestCatalogEmbedded(t *testing.T) {
 		}
 	}
 	slices.Sort(controlPlane)
-	want := []string{"buy", "compute_balance", "enclave_create", "enclave_status", "enclave_stop", "providerLocations", "proxy_create", "proxy_release", "usage"}
+	want := []string{"buy", "enclave_create", "enclave_status", "enclave_stop", "providerLocations", "proxy_create", "proxy_release", "usage"}
 	if !reflect.DeepEqual(controlPlane, want) {
 		t.Errorf("control-plane rows %v, want %v", controlPlane, want)
 	}

@@ -243,9 +243,9 @@ var controlPlaneHandlers struct {
 // Registers the handler of one of the catalog's control-plane rows, by the
 // catalog's name, for the next server Routes builds; the server lists it
 // with the catalog's definition, so its arguments are the catalog's input
-// schema. For the packages that build a control-plane tool (buy,
-// compute_balance and usage with the account's work; enclave_create,
-// enclave_status and enclave_stop with the MCP enclave). Call at init.
+// schema. For the packages that build a control-plane tool (buy and usage
+// with the account's work; enclave_create, enclave_status and enclave_stop
+// with the MCP enclave). Call at init.
 // Panics on a name that is no control-plane row, or one taken.
 func RegisterControlPlaneTool(name string, handler mcpsdk.ToolHandler) {
 	entry := Catalog().Entry(name)

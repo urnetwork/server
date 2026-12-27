@@ -33,6 +33,10 @@ func TestMcpToolTextsNameWhatTheServerLists(t *testing.T) {
 			"signed_proxy_id":  true,
 			"next_step":        true,
 			"payment_required": true,
+			// a private tool's answer (private_tools.go)
+			"own_address": true,
+			// disclosure_ack's result
+			"text_sha256": true,
 		}
 		texts := map[string]string{"instructions": mcpInstructionsFor(DefaultMcpServerSettings(), listingSafe)}
 		for _, tool := range tools.Tools {
@@ -40,11 +44,17 @@ func TestMcpToolTextsNameWhatTheServerLists(t *testing.T) {
 			texts[tool.Name] = tool.Description
 		}
 		for where, text := range texts {
+			// a row's text is sidecar's (mcp/catalog.json), which names its own tools' values
+			if entry := Catalog().Entry(where); entry != nil && entry.Description == text {
+				continue
+			}
 			for _, name := range toolTextName.FindAllString(text, -1) {
 				if !known[name] {
 					t.Errorf("%s names %q, which the server neither lists nor hands back", where, name)
 				}
 			}
+		}
+		for where, text := range texts {
 			if strings.Contains(text, "Team month") {
 				t.Errorf("%s offers a plan by payment: a fetch payment buys a data pack", where)
 			}
