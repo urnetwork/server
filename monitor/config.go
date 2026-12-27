@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/yamlerror"
 	"gopkg.in/yaml.v3"
 )
 
@@ -490,11 +490,7 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 func decodeMonitorYaml(data []byte) (monitorYaml, error) {
 	var y monitorYaml
 	if err := yaml.Unmarshal(data, &y); err != nil {
-		lines := regexp.MustCompile(`line \d+`).FindAllString(err.Error(), 8)
-		if len(lines) == 0 {
-			return monitorYaml{}, errors.New("monitor.yml: invalid YAML")
-		}
-		return monitorYaml{}, fmt.Errorf("monitor.yml: invalid YAML (%s)", strings.Join(lines, ", "))
+		return monitorYaml{}, yamlerror.Decode("monitor.yml", data, &y, err)
 	}
 	return y, nil
 }

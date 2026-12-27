@@ -89,6 +89,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 const (
@@ -240,11 +241,7 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 		} `yaml:"alerts"`
 	}
 	if err := yaml.Unmarshal(data, &document); err != nil {
-		lines := regexp.MustCompile(`line \d+`).FindAllString(err.Error(), 8)
-		if len(lines) == 0 {
-			return AlertRoutingSettings{}, errors.New("vault monitor.yml is not valid YAML")
-		}
-		return AlertRoutingSettings{}, fmt.Errorf("vault monitor.yml is not valid YAML (%s)", strings.Join(lines, ", "))
+		return AlertRoutingSettings{}, yamlerror.Decode("vault monitor.yml", data, &document, err)
 	}
 	return AlertRoutingSettings{
 		SlackWebhookUrl:      strings.TrimSpace(document.Alerts.SlackWebhookUrl),
