@@ -116,7 +116,11 @@ func newAloneDaysStore() http.Handler {
 					io.Reader
 					io.Closer
 				}{&aloneSignedChunks{from: bufio.NewReader(out.Body)}, out.Body}
-				out.ContentLength = size
+				out.ContentLength, out.TransferEncoding = size, nil
+				if size == 0 {
+					// with a body to read, no length is said
+					out.Body = http.NoBody
+				}
 				out.Header.Del("Content-Encoding")
 			}
 			aloneSignForStore(out, time.Now().Add(-passeddays.Passed()))
