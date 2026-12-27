@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/urnetwork/sidecar"
 
@@ -97,9 +98,29 @@ var configuredMailDnsHost = sync.OnceValue(func() *model.MailDnsConnectHost {
 	})
 })
 
+// The connect host a test stack serves in place of the configured one.
+var mailDnsHostOverride atomic.Pointer[model.MailDnsConnectHost]
+
+// See configuredMailDnsHost.
+func currentMailDnsHost() *model.MailDnsConnectHost {
+	if host := mailDnsHostOverride.Load(); host != nil {
+		return host
+	}
+	return configuredMailDnsHost()
+}
+
+// Serves host in place of the one this process read from its configuration.
+// Answers what puts the previous one back.
+func Testing_SetMailDnsConnectHost(host *model.MailDnsConnectHost) (restore func()) {
+	previous := mailDnsHostOverride.Swap(host)
+	return func() {
+		mailDnsHostOverride.Store(previous)
+	}
+}
+
 // Return the records for manual application until an approved provider is configured.
 func ConnectMailDns(w http.ResponseWriter, r *http.Request) {
-	connectMailDns(w, r, configuredMailDnsHost)
+	connectMailDns(w, r, currentMailDnsHost)
 }
 
 // Resolve the approved settings only inside the authenticated route. The

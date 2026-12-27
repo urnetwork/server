@@ -163,6 +163,19 @@ func TestComputeProviderGateRecordsWhatItWasGiven(t *testing.T) {
 		}
 	}
 
+	// a pass takes the provider's written commitment on its hosts' places, and one without it stays refused as the store has it
+	store = &fakeComputeProviderCommandStore{err: computeservice.ErrComputeProviderPlacesCommitment}
+	code, stdout, stderr = runComputeProviderTestCommand(store, now, &opened, "compute", "provider", "gate", "local", "chutes",
+		"--gate=G-PROV-any", "--result=pass", "--by=rota-a", "--places-commitment=letter-7")
+	if len(store.results) != 1 || *store.results[0] != (computeservice.ComputeProviderGateResult{
+		Gate: "G-PROV-any", Passed: true, By: "rota-a", PlacesCommitment: "letter-7",
+	}) {
+		t.Fatalf("the store took %+v", store.results)
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "was not recorded in local: no written commitment on its hosts' places") {
+		t.Fatalf("a pass without the commitment: %d %q %q", code, stdout, stderr)
+	}
+
 	// a store's refusal exits 1, printing nothing but the error
 	store = &fakeComputeProviderCommandStore{err: computeservice.ErrComputeProviderTransition}
 	code, stdout, stderr = runComputeProviderTestCommand(store, now, &opened, "compute", "provider", "suspend", "local", "engy",

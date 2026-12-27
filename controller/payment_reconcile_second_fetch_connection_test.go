@@ -32,6 +32,11 @@ func TestPaymentReconcilePlaySecondFetchKeepsRetainedConnection(t *testing.T) {
 		defer disableAllReconcileStores(t)()
 		playEnv := newPlayWebhookTestEnv(t, map[string]*Sku{})
 		playReconcileHasCredentials = func() bool { return true }
+		// the compute sweeps after a run take the ordinary pool, which stays occupied here until the run has returned
+		testX402ComputeActive(t, false)
+		previousCryptoDeps := cryptoComputeDeps
+		cryptoComputeDeps = &ComputeStoreDeps{Active: func() bool { return false }}
+		t.Cleanup(func() { cryptoComputeDeps = previousCryptoDeps })
 		ctx := t.Context()
 		now := server.NowUtc().Truncate(time.Second)
 		start := now.Add(-24 * time.Hour)

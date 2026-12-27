@@ -41,8 +41,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/urnetwork/connect"
 
@@ -77,7 +79,12 @@ type T3SidecarSettings struct {
 	// How long, in real time, closing a sidecar may take.
 	CloseTimeout time.Duration
 	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
+	// A device whose own SidecarSettings name a clock keeps that one.
 	DeviceClock sidecar.Clock
+	// Whether api dates its answers, as every http server does: real time, which it judges a DPoP proof's iat on. A
+	// device whose clock moved reads api's time from it and signs a refused proof once more (§7.4, QD-757). False sends
+	// no Date, for a world whose log runs on the device clock: its devices date statements by api's time once they know it.
+	DateAnswers bool
 	// Optional store medium for each device. A nil result keeps the memory backend.
 	StoreBackendForDevice func(name string) (sidecar.SidecarStoreBackend, error)
 	// How each sidecar's requests to the compute service travel, given the api that serves the service's origin. nil, or a
@@ -88,6 +95,14 @@ type T3SidecarSettings struct {
 	// Told each line a sidecar logs up to MaxLogLevel, with the sidecar's name, beside the capture: what a world keeps
 	// for a stalled phase's dump. nil tells nothing. Called on the logging goroutine, so it must not block.
 	LogTee func(name string, line string)
+	// Told each error a sidecar logs, as LogTee is told every line. nil tells nothing.
+	ErrorTee func(name string, line string)
+	// Told every event of every run of a sidecar, a restart's included, on the sidecar's own dispatch, so it must not
+	// block: what a world listens to for alarms. nil tells nothing.
+	EventTee func(name string, event sidecar.SidecarEvent)
+	// Told each request api served and its answer, head and body, as the caller sent it: what a case scans for its
+	// canaries. nil tells nothing. Called on the caller's goroutine once api has answered.
+	ApiTee func(request *http.Request, body []byte, status int, answer []byte)
 }
 
 func (self *T3SidecarSettings) authOrigin() string {
@@ -110,11 +125,26 @@ func DefaultT3SidecarSettings() *T3SidecarSettings {
 	}
 }
 
+// The clock a device runs on: the one its own settings name, else the scenario's, else real time.
+func (self *T3SidecarSettings) clockFor(device *sidecar.SidecarSettings) sidecar.Clock {
+	if device.Clock != nil {
+		return device.Clock
+	}
+	if self.DeviceClock != nil {
+		return self.DeviceClock
+	}
+	return sidecar.RealClock{}
+}
+
 // Server's api in process, for a scenario's T3 sidecars and its own calls. Safe for concurrent use.
 type T3Api struct {
+	// ends with its world
+	ctx      context.Context
 	settings *T3SidecarSettings
 	handler  http.Handler
 	capture  *sidecartest.PrivacyCapture
+	// what it and its services are serving, which its world waits for as it closes
+	calls t3Calls
 
 	stateLock sync.Mutex
 	// each credential handed to the capture, so each is added once
@@ -127,6 +157,8 @@ type T3Api struct {
 	internalGateHandler http.Handler
 	// what a test puts in front of api's own answer to each request to api (SetApiHook), nil for none
 	apiHook T3ApiHook
+	// what a test puts on chosen requests to api and to the services (AddFault)
+	faults []*T3ApiFaultRun
 }
 
 // What a test puts in front of api's handling of each request to api, never a service origin's: given the request and
@@ -134,12 +166,14 @@ type T3Api struct {
 // hold a request, lose it before api sees it, or lose api's answer after api acted, as a dying api host does.
 type T3ApiHook func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error)
 
-// Server's api over api's and oauth's routes, its credentials handed to net's capture. settings nil takes the defaults.
+// Server's api over api's and oauth's routes until ctx ends, its credentials handed to net's capture. settings nil takes
+// the defaults.
 func NewT3Api(ctx context.Context, net *sidecartest.Net, settings *T3SidecarSettings) *T3Api {
 	if settings == nil {
 		settings = DefaultT3SidecarSettings()
 	}
 	return &T3Api{
+		ctx:                 ctx,
 		settings:            settings,
 		handler:             router.NewRouter(ctx, api.Routes()),
 		capture:             net.Capture(),
@@ -311,12 +345,33 @@ type t3ApiTransport struct {
 }
 
 func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	host := ""
+	if self.api.serviceHandler(request) != nil {
+		host = strings.ToLower(request.URL.Host)
+	}
+	if fault := self.api.takeFault(request, host); fault != nil {
+		return fault.carry(request, func() (*http.Response, error) { return self.serve(request) })
+	}
+	return self.serve(request)
+}
+
+// Hands request to its service, or to api. Once the world closed it is refused, as a stopped api's port refuses it: a client
+// still ends its contracts then, for some seconds after its own close, and api would answer from the stores the next test
+// opens.
+func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error) {
+	if self.api.ctx.Err() != nil {
+		return nil, fmt.Errorf("%s %s: the api closed with its world", request.Method, request.URL.Path)
+	}
 	settings := self.api.settings
 	if handler := self.api.serviceHandler(request); handler != nil {
 		if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {
 			self.api.addSecret("a bearer sent to "+request.URL.Host, bearer)
 		}
-		return serveServiceRequest(handler, request, settings.RemoteAddr)
+		counted, err := self.api.serviceCall(handler, request)
+		if err != nil {
+			return nil, err
+		}
+		return serveServiceRequest(counted, request, settings.RemoteAddr)
 	}
 	if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {
 		self.api.addSecret("a bearer sent to api", bearer)
@@ -331,6 +386,12 @@ func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, er
 		}
 	}
 	serve := func() (*http.Response, error) {
+		// counted here rather than around the hook, which may hold a call that api never sees
+		end, err := self.api.calls.begin(t3ApiCallName(request))
+		if err != nil {
+			return nil, err
+		}
+		defer end()
 		served := httptest.NewRequestWithContext(request.Context(), request.Method, request.URL.RequestURI(), bytes.NewReader(body))
 		served.Header = request.Header.Clone()
 		served.RemoteAddr = settings.RemoteAddr
@@ -338,8 +399,15 @@ func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, er
 		self.api.apiHandler(request).ServeHTTP(recorder, served)
 		route := request.Method + " " + request.URL.Path
 		self.api.addAnswerSecrets(route, recorder.Body.Bytes())
+		if settings.ApiTee != nil {
+			settings.ApiTee(request, body, recorder.Code, bytes.Clone(recorder.Body.Bytes()))
+		}
 		response := recorder.Result()
 		response.Request = request
+		if settings.DateAnswers && response.Header.Get("Date") == "" {
+			// the recorder leaves out the one header net/http's own server adds
+			response.Header.Set("Date", server.NowUtc().Format(http.TimeFormat))
+		}
 		return response, nil
 	}
 	if hook := self.api.currentApiHook(); hook != nil {
@@ -384,6 +452,7 @@ func (self *T3Api) Call(ctx context.Context, method string, path string, authori
 type t3SidecarHost struct {
 	store    sidecar.SidecarStore
 	keyStore sidecar.SidecarKeyStore
+	owner    *T3Sidecar
 }
 
 func (self *t3SidecarHost) Store() sidecar.SidecarStore {
@@ -398,6 +467,16 @@ func (self *t3SidecarHost) TokenSource() sidecar.SidecarTokenSource {
 	return nil
 }
 
+// See sidecar.HumanInputProvider. None until SetHumanInputs gives it a queue.
+func (self *t3SidecarHost) HumanInputFor(owner *sidecar.Sidecar) *sidecar.HumanInput {
+	return self.owner.humanInputs.Load().HumanInputFor(owner)
+}
+
+// See sidecar.DaemonHumanInputHost.
+func (self *t3SidecarHost) DaemonHumanInputs() *sidecar.DaemonHumanInputs {
+	return self.owner.humanInputs.Load()
+}
+
 // None (sidecar.SidecarHostCredentialScanner), so the build machine's own app state never decides a run.
 func (self *t3SidecarHost) HostCredentialStores() []sidecar.SidecarHostCredentialStore {
 	return nil
@@ -407,6 +486,9 @@ func (self *t3SidecarHost) HostCredentialStores() []sidecar.SidecarHostCredentia
 type t3SidecarPlatform struct {
 	api      *T3Api
 	exchange *exchangePlatform
+	// what the device's client generations dial the exchange with, nil for the exchange's own; a device on a link of its
+	// own has one (T3DeviceLink)
+	clientStrategy *connect.ClientStrategy
 }
 
 func (self *t3SidecarPlatform) ApiTransport() http.RoundTripper {
@@ -421,25 +503,6 @@ func (self *t3SidecarPlatform) ComputeTransport() http.RoundTripper {
 	return nil
 }
 
-// Reads peerId's published key at api's /key route, as connect.NewOperatorClientSettings has a client of connect's own
-// platform read it: where a session learns the key of a peer whose contract was made before server held one.
-func (self *T3Api) peerClientPublicKeyFetcher(peerId connect.Id) func(ctx context.Context) ([]byte, error) {
-	return func(ctx context.Context) ([]byte, error) {
-		status, answer, err := self.Call(ctx, http.MethodGet, "/key/"+peerId.String(), "", nil)
-		if err != nil {
-			return nil, err
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("the key of a peer: status %d", status)
-		}
-		var result connect.GetClientKeyResult
-		if err := json.Unmarshal(answer, &result); err != nil {
-			return nil, err
-		}
-		return result.PublicKey, nil
-	}
-}
-
 // One generation's client on server's exchange: the generation's own client id, settings and token, loopback ICE
 // alone, server's controller as its control, readied as connect's platform readies one (args.ApplyProvide), and an h1
 // transport to server's handler, which checks the token. See sidecar.SidecarPlatform.
@@ -452,11 +515,9 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 		webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 		clientSettings.WebRtcSettings = &webRtcSettings
 	}
-	if clientSettings.EncryptionSettings != nil && clientSettings.EncryptionSettings.NewPeerClientPublicKeyFetcher == nil {
-		encryptionSettings := *clientSettings.EncryptionSettings
-		encryptionSettings.NewPeerClientPublicKeyFetcher = self.api.peerClientPublicKeyFetcher
-		clientSettings.EncryptionSettings = &encryptionSettings
-	}
+	// as connect.NewOperatorClientSettings gives a device's client, so a peer called while it joins, whose first
+	// contract carries no key, is verified once server holds its key
+	clientSettings.EncryptionSettings = self.exchange.readingPeerKeys(clientSettings.EncryptionSettings)
 	client := connect.NewClient(
 		ctx,
 		args.ClientId,
@@ -464,6 +525,7 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 			ctx:                     self.exchange.ctx,
 			clientId:                server.Id(args.ClientId),
 			contractManagerSettings: clientSettings.ContractManagerSettings,
+			calls:                   &self.exchange.calls,
 		},
 		&clientSettings,
 	)
@@ -472,9 +534,13 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 	transportSettings := *args.PlatformTransportSettings
 	// no dns carrier, as the exchange's own clients dial none
 	transportSettings.DnsPort = 0
+	clientStrategy := self.clientStrategy
+	if clientStrategy == nil {
+		clientStrategy = self.exchange.clientStrategy
+	}
 	transport := connect.NewPlatformTransportWithTargetMode(
 		ctx,
-		self.exchange.clientStrategy,
+		clientStrategy,
 		client.RouteManager(),
 		self.exchange.platformUrl,
 		args.Auth,
@@ -501,47 +567,59 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 	}, nil
 }
 
-// The capture's logger up to a verbosity, each line also told to tee where it is set.
+// The logger of the Net's capture up to a verbosity, each line also told to the api's LogTee and each error to its
+// ErrorTee, where they are set. It holds both weakly: who still reads a line holds the Net or the world the tees belong
+// to, and a sidecar's instance, which a cleanup of the runtime may hold as the instance leads to the cleanup's own
+// object through this logger, would keep every closed world for the life of the process.
 type t3SidecarLogger struct {
-	capture  sidecar.Logger
+	name     string
+	capture  weak.Pointer[sidecartest.PrivacyCapture]
+	api      weak.Pointer[T3Api]
 	maxLevel int32
-	tee      func(line string)
+}
+
+// The capture's logger, which takes nothing once nobody holds the capture.
+func (self *t3SidecarLogger) captured() sidecar.Logger {
+	if capture := self.capture.Value(); capture != nil {
+		return capture.Logger("sidecar " + self.name)
+	}
+	return sidecar.NewNoopLogger()
 }
 
 func (self *t3SidecarLogger) told(line string) {
-	if self.tee != nil {
-		self.tee(line)
+	if api := self.api.Value(); api != nil && api.settings.LogTee != nil {
+		api.settings.LogTee(self.name, line)
 	}
 }
 
 func (self *t3SidecarLogger) Info(args ...any) {
-	self.capture.Info(args...)
+	self.captured().Info(args...)
 	self.told(fmt.Sprint(args...))
 }
 
 func (self *t3SidecarLogger) Infof(format string, args ...any) {
-	self.capture.Infof(format, args...)
+	self.captured().Infof(format, args...)
 	self.told(fmt.Sprintf(format, args...))
 }
 
 func (self *t3SidecarLogger) Warningf(format string, args ...any) {
-	self.capture.Warningf(format, args...)
+	self.captured().Warningf(format, args...)
 	self.told(fmt.Sprintf(format, args...))
 }
 
 func (self *t3SidecarLogger) Errorf(format string, args ...any) {
-	self.capture.Errorf(format, args...)
+	self.captured().Errorf(format, args...)
 	self.told(fmt.Sprintf(format, args...))
+	if api := self.api.Value(); api != nil && api.settings.ErrorTee != nil {
+		api.settings.ErrorTee(self.name, fmt.Sprintf(format, args...))
+	}
 }
 
 func (self *t3SidecarLogger) V(level int32) sidecar.Verbose {
 	if self.maxLevel < level {
 		return sidecar.NewNoopLogger().V(level)
 	}
-	if self.tee == nil {
-		return self.capture.V(level)
-	}
-	return &t3SidecarVerbose{Verbose: self.capture.V(level), logger: self}
+	return &t3SidecarVerbose{Verbose: self.captured().V(level), logger: self}
 }
 
 // A verbosity of the capture's whose lines are told to the tee too.
@@ -610,6 +688,8 @@ type T3Sidecar struct {
 	backend   sidecar.SidecarStoreBackend
 	keyStore  sidecar.SidecarKeyStore
 	closeOnce sync.Once
+	// where its runs ask the person for private input, nil for a device with no dialog
+	humanInputs atomic.Pointer[sidecar.DaemonHumanInputs]
 
 	stateLock sync.Mutex
 	running   *sidecar.Sidecar
@@ -632,17 +712,16 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.GkmUrl = t3Api.ServiceOrigin("gkm")
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
-	settings.Clock = t3Settings.DeviceClock
-	if settings.Clock == nil {
-		settings.Clock = sidecar.RealClock{}
-	}
-	logger := &t3SidecarLogger{capture: net.Capture().Logger("sidecar " + name), maxLevel: t3Settings.MaxLogLevel}
-	if logTee := t3Settings.LogTee; logTee != nil {
-		logger.tee = func(line string) { logTee(name, line) }
-	}
+	settings.Clock = t3Settings.clockFor(settings)
+	logger := &t3SidecarLogger{name: name, capture: weak.Make(net.Capture()), api: weak.Make(t3Api), maxLevel: t3Settings.MaxLogLevel}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
-	settings.Connect.Platform = &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
+	platform := &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
+	if linked, ok := settings.Connect.Platform.(*t3LinkPlatform); ok {
+		settings.Connect.Platform = linked.over(platform)
+	} else {
+		settings.Connect.Platform = platform
+	}
 
 	var backend sidecar.SidecarStoreBackend
 	if t3Settings.StoreBackendForDevice != nil {
@@ -689,13 +768,24 @@ func (self *T3Sidecar) start(networkId *sidecar.Id) (*sidecar.Sidecar, *sidecar.
 		cancel()
 		return nil, nil, nil, err
 	}
-	running, err := sidecar.NewSidecar(runCtx, &t3SidecarHost{store: instance.Store(networkId), keyStore: self.keyStore}, nil, self.Settings)
+	running, err := sidecar.NewSidecar(runCtx, &t3SidecarHost{store: instance.Store(networkId), keyStore: self.keyStore, owner: self}, nil, self.Settings)
 	if err != nil {
 		instance.Close()
 		cancel()
 		return nil, nil, nil, err
 	}
+	if eventTee := self.t3Settings.EventTee; eventTee != nil {
+		// for the run's life: the callback ends with the sidecar it is on
+		running.AddEventCallback(func(event sidecar.SidecarEvent) { eventTee(self.Name, event) })
+	}
 	return running, instance, cancel, nil
+}
+
+// Has the sidecar's runs ask for private input through inputs from now on, as ur daemon's host does: a daemon that serves
+// sidecar.DaemonHumanInputMethods for it then shows the requests in ur harness. Without it no device of the tier has a
+// dialog, and a call with a stand-in is refused.
+func (self *T3Sidecar) SetHumanInputs(inputs *sidecar.DaemonHumanInputs) {
+	self.humanInputs.Store(inputs)
 }
 
 // The running Sidecar.

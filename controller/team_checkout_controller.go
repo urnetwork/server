@@ -551,6 +551,14 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 	if subs.Err() != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
+	// who was first given a checkout is in the network's admin log (§7.11), one whose answer was lost included
+	answer := func(checkoutSession *stripe.CheckoutSession) (*TeamCheckoutResult, error) {
+		result, err := teamCheckoutFromSession(stripeCtx, stripeApi, checkoutSession, uiMode, redirectNever)
+		if err == nil && result.Error == nil {
+			model.AddBillingCheckoutEvent(clientSession, checkoutSession.ID)
+		}
+		return result, err
+	}
 	current, previousId, err := stripeTeamCheckoutHistory(stripeCtx, stripeApi, customerId, networkId)
 	if err != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
@@ -564,7 +572,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		current, previousId = nil, current.ID
 	}
 	if current != nil {
-		return teamCheckoutFromSession(stripeCtx, stripeApi, current, uiMode, redirectNever)
+		return answer(current)
 	}
 	if previousId == "" {
 		// Early checkouts without an existing customer let Stripe assign one at
@@ -584,7 +592,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
 		}
 		if pending != nil {
-			return teamCheckoutFromSession(stripeCtx, stripeApi, pending, uiMode, redirectNever)
+			return answer(pending)
 		}
 		// An older completed checkout may also be missing its first paid webhook.
 		legacy, err := stripeSearchNetworkSubscriptions(stripeCtx, networkId)
@@ -650,7 +658,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 	if err != nil {
 		// A concurrent request can have the same predecessor but different parameters.
 		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, stripeApi, customerId, networkId); lookupErr == nil && pending != nil && !stripeTeamSessionOtherOffer(pending, offer) {
-			return teamCheckoutFromSession(stripeCtx, stripeApi, pending, uiMode, redirectNever)
+			return answer(pending)
 		}
 		glog.Errorf("[stripe][team]could not create a checkout session for network %s: %s\n", networkId, err)
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
@@ -660,7 +668,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		checkoutSession.ID, networkId, uiMode, offer.seats(), offer.term(),
 	)
 
-	return teamCheckoutFromSession(stripeCtx, stripeApi, checkoutSession, uiMode, redirectNever)
+	return answer(checkoutSession)
 }
 
 // What a checkout asked for sells the team, or why it can't: the first price and the seats past it,

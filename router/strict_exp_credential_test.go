@@ -116,10 +116,11 @@ func TestRequireStrictExpProofGate(t *testing.T) {
 	var seenToken string
 	var seenByJwt *session.ByJwt
 	refuse := true
-	route := RequireStrictExpProof(NewRoute("GET", "/auth/refresh", gateTestHandler), func(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
+	var unjudged error
+	route := RequireStrictExpProof(NewRoute("GET", "/auth/refresh", gateTestHandler), func(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
 		seenToken = bearerToken
 		seenByJwt = byJwt
-		return refuse
+		return refuse, unjudged
 	})
 	if !route.RequiresStrictExpProof() {
 		t.Fatal("the gate is not reported")
@@ -135,6 +136,15 @@ func TestRequireStrictExpProofGate(t *testing.T) {
 	if seenToken != fixture.strictToken || seenByJwt == nil || !seenByJwt.StrictExp {
 		t.Fatalf("the refusal saw token %q and %+v", seenToken, seenByJwt)
 	}
+
+	// a proof nobody could judge is no refusal, and still reaches no handler
+	unjudged = session.ErrAuthUnavailable
+	for _, refuse = range []bool{true, false} {
+		if w, reached := serveClientCredentialGate(t, route, "/auth/refresh", "Bearer "+fixture.strictToken); reached || w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unjudged proof: status = %d, handler ran = %t; want 503 before the handler", w.Code, reached)
+		}
+	}
+	unjudged = nil
 
 	refuse = false
 	if w, reached := serveClientCredentialGate(t, route, "/auth/refresh", "Bearer "+fixture.strictToken); !reached || w.Code != http.StatusOK {

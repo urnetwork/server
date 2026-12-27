@@ -334,6 +334,146 @@ func TestEnrollSingleUseRace(t *testing.T) {
 	})
 }
 
+// Binds clientId with the key it enrolled for.
+func (self *enrollFixture) bindEnrolled(clientId server.Id, clientPublicKey []byte) model.SidecarBindOutcome {
+	outcome, _ := model.BindSidecarIdentity(self.ctx, &model.SidecarBindingRecord{
+		NetworkId:         self.networkId,
+		SidecarId:         server.NewId(),
+		ClientId:          clientId,
+		Generation:        1,
+		ClientPublicKey:   clientPublicKey,
+		IdentityPublicKey: bridge.TestSigningKey(server.NewId().String()).PublicKey(),
+		SignedBinding:     []byte("synthetic binding of " + clientId.String()),
+	}, server.NowUtc())
+	return outcome
+}
+
+// A device whose enrollment's answer was lost asks again with the same key and the same client key, and gets the client
+// its first try made: the single-use key is spent once, and both answers' tokens hold. The same key with another client
+// key, and the same request once the client has bound or was removed, answers auth_key_invalid as a spent key does.
+func TestEnrollAnswersALostEnrollmentAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newEnrollFixture(t, true)
+		for _, after := range []string{"bound", "removed"} {
+			bearer, authKeyId := self.authKey(t, &model.CreateAuthKeyArgs{MaxUses: 1})
+			clientPublicKey := newEnrollClientKey(t)
+			args := &model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: clientPublicKey, DeviceSpec: "test", DeclaresNoEgress: true}
+			lost, err := self.enroll(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := self.enroll(args)
+			if err != nil {
+				t.Fatalf("the enrollment asked again: %v", err)
+			}
+			connect.AssertEqual(t, again.ClientId, lost.ClientId)
+			connect.AssertEqual(t, again.AdminRefused, true)
+			connect.AssertEqual(t, readAuthKeyUseCount(t, self.ctx, authKeyId), 1)
+			for _, byClientJwt := range []string{lost.ByClientJwt, again.ByClientJwt} {
+				byJwt, err := session.ParseByJwt(self.ctx, byClientJwt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				connect.AssertEqual(t, byJwt.StrictExp && byJwt.DeclaresNoEgress, true)
+				connect.AssertEqual(t, *byJwt.ClientId, lost.ClientId)
+				enrolledSession := session.NewLocalClientSession(self.ctx, "192.0.2.9:1", byJwt)
+				reissue, err := model.AuthNetworkClient(&model.AuthNetworkClientArgs{ClientId: &lost.ClientId, DeviceSpec: "test"}, enrolledSession)
+				enrolledSession.Cancel()
+				if err != nil || reissue.Error != nil {
+					t.Fatalf("a token of the two answers does not hold: %v %+v", err, reissue)
+				}
+			}
+
+			other := *args
+			other.ClientPublicKey = newEnrollClientKey(t)
+			_, err = self.enroll(&other)
+			requireEnrollRefusal(t, err, http.StatusUnauthorized, model.NetworkEnrollCodeAuthKeyInvalid)
+
+			switch after {
+			case "bound":
+				connect.AssertEqual(t, self.bindEnrolled(lost.ClientId, clientPublicKey), model.SidecarBindAppended)
+			case "removed":
+				removed, err := model.RemoveNetworkClient(&model.RemoveNetworkClientArgs{ClientId: lost.ClientId}, self.root)
+				if err != nil || removed.Error != nil {
+					t.Fatalf("remove: %v %+v", err, removed)
+				}
+			}
+			_, err = self.enroll(args)
+			requireEnrollRefusal(t, err, http.StatusUnauthorized, model.NetworkEnrollCodeAuthKeyInvalid)
+			connect.AssertEqual(t, readAuthKeyUseCount(t, self.ctx, authKeyId), 1)
+		}
+	})
+}
+
+// Two tries of one enrollment in flight together, the first given up on while api still worked on it, make one client
+// and spend one use, of a reusable key too.
+func TestEnrollTriesInFlightTogetherMakeOneClient(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newEnrollFixture(t, true)
+		for _, maxUses := range []int{1, 10} {
+			bearer, authKeyId := self.authKey(t, &model.CreateAuthKeyArgs{MaxUses: maxUses})
+			args := &model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: newEnrollClientKey(t), DeviceSpec: "test"}
+			arrived := make(chan struct{}, 2)
+			release := make(chan struct{})
+			model.Testing_EnrollBeforeConsume = func() {
+				arrived <- struct{}{}
+				<-release
+			}
+			t.Cleanup(func() { model.Testing_EnrollBeforeConsume = nil })
+			results := make([]*model.NetworkEnrollResult, 2)
+			errs := make([]error, 2)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					results[i], errs[i] = self.enroll(args)
+				}()
+			}
+			<-arrived
+			<-arrived
+			close(release)
+			wg.Wait()
+			if err := errors.Join(errs...); err != nil {
+				t.Fatalf("a try of a key of %d uses: %v", maxUses, err)
+			}
+			connect.AssertEqual(t, results[0].ClientId, results[1].ClientId)
+			connect.AssertEqual(t, readAuthKeyUseCount(t, self.ctx, authKeyId), 1)
+		}
+	})
+}
+
+// An ephemeral enrollment asked again returns a close capability of its own, since the lost answer held the first: the
+// device's closes its client, and the first closes nothing.
+func TestEnrollAnsweredAgainReturnsACloseCapabilityThatCloses(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newEnrollFixture(t, true)
+		t.Cleanup(model.Testing_SetNetworkEnrollHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return true, nil
+		}))
+		bearer, _ := self.authKey(t, &model.CreateAuthKeyArgs{Ephemeral: true, MaxUses: 1})
+		args := &model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: newEnrollClientKey(t), DeviceSpec: "page"}
+		lost, err := self.enroll(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := self.enroll(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, again.ClientId, lost.ClientId)
+		if again.Close == "" || again.Close == lost.Close {
+			t.Fatal("the enrollment asked again returned no close capability of its own")
+		}
+		if reaped, _ := model.CloseEphemeralClient(self.ctx, lost.Close); reaped {
+			t.Fatal("the capability of the lost answer still closes the client")
+		}
+		reaped, err := model.CloseEphemeralClient(self.ctx, again.Close)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, reaped, true)
+	})
+}
+
 // A network outside preview_networks refuses the enrollment with not_preview and spends nothing; an API
 // key, a malformed key, a missing client key and an admission are refused before anything is read.
 func TestEnrollRefusals(t *testing.T) {

@@ -58,6 +58,8 @@ func sourceGraphPolicyCases() []struct {
 // file and program moved; the owner corrected it to the tree's file (QD-875).
 // It moved once more with main's epoch 2 release, sealed at 5d2d9bef and
 // 82b77832 (EPOCH2-BASELINE-PRODUCER-PREPARATION-2026-11-10.json).
+// The explicit releases (roundBaselinePrivateProbeV2Release) name the same
+// producer, so no release still takes the bytes before it.
 func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 	for name, digest := range map[string]string{
 		"evaluator.sh":                            "0cccda1d1dcc227f30fda800ddb9bbb28e29dd48cc62885da637fcd4eb4eb00b",
@@ -108,15 +110,23 @@ func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 		if program != want[0] || selected[want[1]] != want[2] || len(selected) != len(sealed)+1 {
 			t.Errorf("%s: historical release is %s with %s=%s over %d files", c.name, program, want[1], selected[want[1]], len(selected))
 		}
-		if actual := sourceGraphContainerFileSha256(t, want[1]); selected[want[1]] != actual {
-			t.Errorf("%s: %s is %s in this tree, pinned %s", c.name, want[1], actual, selected[want[1]])
+		current := selected[want[1]]
+		if c.coverage != nil {
+			explicit, explicitProgram, err := roundBaselinePreparationConfiguredDependencies(roundBaselinePreparationConfig{
+				ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: c.policy, WorkCoveragePolicy: c.coverage})
+			if err != nil || explicitProgram != program || explicit[want[1]] != current {
+				t.Fatalf("%s: the explicit release names another producer: %v", c.name, err)
+			}
+		}
+		if actual := sourceGraphContainerFileSha256(t, want[1]); current != actual {
+			t.Errorf("%s: %s is %s in this tree, pinned %s", c.name, want[1], actual, current)
 		}
 		content, err := os.ReadFile(filepath.Join("..", "connect", "sim-latency", "evaluator", "container", program))
 		if err != nil {
 			t.Fatal(err)
 		}
 		matches := sourceGraphProducerPinPattern.FindAllSubmatch(content, -1)
-		if len(matches) != 1 || string(matches[0][1]) != selected[want[1]] {
+		if len(matches) != 1 || string(matches[0][1]) != current {
 			t.Errorf("%s: %s does not check the producer bytes the controller pins", c.name, program)
 		}
 		for name, digest := range sealed {
@@ -233,6 +243,32 @@ func TestSourceGraphSidecarReleaseIsCutFromThisTreeAndUnqualified(t *testing.T) 
 		if _, _, err := roundBaselinePreparationReleaseDependencies(graph, model.CompetitionG2VolumePolicyLegacy, nil); err == nil {
 			t.Fatalf("unknown source graph %q selected a release", graph)
 		}
+	}
+}
+
+// The worker's configuration selects a historical release by every seal of it,
+// and a replaced producer's seal selects nothing: neither that release, nor the
+// twelve's, which waits for its qualification.
+func TestSourceGraphReplacedProducerSealSelectsNoRelease(t *testing.T) {
+	config := roundBaselinePreparationConfig{Schema: 1, Kind: "sim-latency-round-baseline-preparation-config",
+		Program: roundBaselinePreparationPin{Path: "/opt/release.example/prepare-round-baseline.sh"}}
+	for name, digest := range roundBaselinePreparationDependencyDigests() {
+		config.Dependencies = append(config.Dependencies, roundBaselinePreparationPin{Path: "/opt/release.example/" + name, Sha256: digest})
+	}
+	if err := checkRoundBaselinePreparationRelease(config); err != nil {
+		t.Fatal("the historical release was refused", err)
+	}
+	for index := range config.Dependencies {
+		if filepath.Base(config.Dependencies[index].Path) == "evaluator.sh" {
+			config.Dependencies[index].Sha256 = strings.Repeat("cd", 32)
+		}
+	}
+	if err := checkRoundBaselinePreparationRelease(config); err == nil {
+		t.Fatal("a replaced producer's seal selected the historical release")
+	}
+	config.SourceGraphPolicy = model.CompetitionSourceGraphPolicySidecar
+	if err := checkRoundBaselinePreparationRelease(config); err == nil || !strings.Contains(err.Error(), "not qualified") {
+		t.Fatal("a replaced historical seal answered for the unqualified release", err)
 	}
 }
 

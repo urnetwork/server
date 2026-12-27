@@ -218,6 +218,8 @@ func newScimRouteWorld(t testing.TB) *scimRouteWorld {
 		NewApi: func(clock sidecar.Clock, cluster sidecar.BlobCluster) sidecartest.AdmissionApi {
 			settings := model.DefaultConfigLogSettings()
 			settings.Clock = clock
+			// api dates a create's deadline in real time, which this store, on the row's clock, would find past
+			settings.AppendPutTimeout = 0
 			self.api.sequencer = model.NewConfigLogSequencer(cluster, settings, nil)
 			model.SetConfigLogSequencer(self.api.sequencer)
 			return self.api

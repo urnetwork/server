@@ -104,7 +104,7 @@ func TestMigrationEgressIndexPublishedArtifactsAreRequired(t *testing.T) {
 // The query interrogates each column's relation, type, nullability and
 // default; a catalog label alone is not proof.
 func TestMigrationEgressIndexQueryPinsExactShapes(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -121,7 +121,7 @@ func TestMigrationEgressIndexQueryPinsExactShapes(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("complete egress index migration artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }

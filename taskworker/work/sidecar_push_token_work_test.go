@@ -82,7 +82,7 @@ func TestPushTokenPassCarriesItsState(t *testing.T) {
 
 		networkId := server.NewId()
 		clientId := server.NewId()
-		model.Testing_CreateNetwork(ctx, networkId, "pushtokenwork"+networkId.String()[:8], server.NewId())
+		model.Testing_CreateNetwork(ctx, networkId, "pushtokenwork"+networkId.String()[28:], server.NewId())
 		model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
 		if _, err := model.SetPushToken(ctx, clientId, sidecar.PushTokenPlatformApns, "work-token", nil); err != nil {
 			t.Fatal(err)

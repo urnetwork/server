@@ -41,7 +41,8 @@ func NetworkConfigProjection(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*controller.NetworkConfigProjectionResult, error) {
 		return controller.NetworkConfigProjection(args, clientSession)
 	}
-	router.WrapRequireClient(impl, w, r)
+	// a removed device's refusal names the signed entry that removed it, and nothing else of the log (§5.6)
+	router.WrapRequireClientOrRefuse(impl, controller.NetworkConfigRefusal, w, r)
 }
 
 // POST /network/config/reseed: a member device's upload of the log it keeps,
@@ -64,4 +65,10 @@ func NetworkStorageMoveReport(w http.ResponseWriter, r *http.Request) {
 // GET /network/storage/move: what each device of the network last told, and whether its files are taken.
 func NetworkStorageMoveGet(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(controller.NetworkStorageMoveGet, w, r)
+}
+
+// POST /network/config/release: the hosted log stops at its tip for the store of the network's own that takes it over
+// (§7.9's downgrade row).
+func NetworkConfigRelease(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(controller.NetworkConfigRelease, w, r)
 }

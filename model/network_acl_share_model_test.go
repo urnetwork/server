@@ -177,9 +177,126 @@ func TestNetworkAclInviteCountsItsUses(t *testing.T) {
 				t.Errorf("a repeat past the last use: %+v, %v", again, err)
 			}
 		}
+		// y3's refusal took nothing from the networks that hold shares of it
+		for name, repeat := range map[string]struct {
+			side  *bridgeShareTestSide
+			share server.Id
+		}{"y1": {side: y1, share: first.ShareId}, "y2": {side: y2, share: second.ShareId}} {
+			if again, err := aclShareTestClaim(repeat.side, codeHash); err != nil || again.ShareId != repeat.share {
+				t.Errorf("%s's repeat past the last use: %+v, %v", name, again, err)
+			}
+		}
+		if invite := GetNetworkAclInvite(ctx, codeHash); invite == nil || invite.UseCount != 0 {
+			t.Errorf("after the last use: %+v", invite)
+		}
 		// each share is its own network's: y1's is not y2's to read
 		if _, err := GetNetworkBridgeShareForSidecar(second.ShareId, y1.clientSession); bridgeShareTestStatus(err) != "404" {
 			t.Errorf("y1 reading y2's share: %v", err)
+		}
+	})
+}
+
+// A code for several networks ends with any share claimed with it, the first
+// claim's or a later one's, that the sharing network ends: the network whose share
+// ended binds itself to no new one with the uses left. Where the invited network
+// ends its share the code stands for the others it was given to (decision 1438).
+// The other networks' shares and the sharing network's other codes stand.
+func TestEndingAShareOfAnyClaimDecidesItsCode(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		for name, ending := range map[string]struct {
+			later     bool
+			byInvited bool
+		}{
+			"the first claim's, by the sharing network": {},
+			"the first claim's, by the invited network": {byInvited: true},
+			"a later claim's, by the sharing network":   {later: true},
+			"a later claim's, by the invited network":   {later: true, byInvited: true},
+		} {
+			x := newBridgeShareTestSide(t, ctx)
+			y, z := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+			_, codeHash, _, _ := aclShareTestInvite(t, x, 3, 0)
+			_, otherHash, _, _ := aclShareTestInvite(t, x, 1, 0)
+			first, err := aclShareTestClaim(y, codeHash)
+			if err != nil {
+				t.Fatalf("%s: the first claim: %v", name, err)
+			}
+			second, err := aclShareTestClaim(z, codeHash)
+			if err != nil || second.ShareId == first.ShareId {
+				t.Fatalf("%s: the second claim: %+v, %v", name, second, err)
+			}
+			ended, endedSide, kept, keptSide := first, y, second, z
+			if ending.later {
+				ended, endedSide, kept, keptSide = second, z, first, y
+			}
+			by := x
+			if ending.byInvited {
+				by = endedSide
+			}
+			if err := EndNetworkBridgeShare(ctx, ended.ShareId, by.networkId); err != nil {
+				t.Fatalf("%s: the end: %v", name, err)
+			}
+			invite := GetNetworkAclInvite(ctx, codeHash)
+			if ending.byInvited {
+				if invite == nil || invite.UseCount != 1 || invite.ShareId == ended.ShareId {
+					t.Errorf("%s: the sharing network's code: %+v", name, invite)
+				}
+			} else {
+				if again, err := aclShareTestClaim(endedSide, codeHash); bridgeShareTestStatus(err) != "404" {
+					t.Errorf("%s: the ended share's network claimed the code again: %+v, %v", name, again, err)
+				}
+				if invite != nil {
+					t.Errorf("%s: the ended share's code still admits a network: %+v", name, invite)
+				}
+			}
+			if share, err := GetNetworkBridgeShareForSidecar(kept.ShareId, keptSide.clientSession); err != nil || share.ShareId != kept.ShareId {
+				t.Errorf("%s: the other network's share: %+v, %v", name, share, err)
+			}
+			if invite := GetNetworkAclInvite(ctx, otherHash); invite == nil || invite.UseCount != 1 {
+				t.Errorf("%s: the sharing network's other code: %+v", name, invite)
+			}
+		}
+	})
+}
+
+// A code for one network, as an invite's is unless it says more: the claim whose
+// answer was lost, or whose accept a kill cut off, is repeated and answers the
+// share, before and after its completion, until the window closes; then the row
+// goes and nobody claims it.
+func TestNetworkAclInviteOfOneUseAnswersItsHolderAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bridgeShareTestAllowOutbound(t)
+		x := newBridgeShareTestSide(t, ctx)
+		y, other := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		_, codeHash, invited, targetTable := aclShareTestInvite(t, x, 1, 0)
+		now := server.NowUtc()
+
+		if first, err := aclShareTestClaim(y, codeHash); err != nil || first.ShareId != invited.ShareId {
+			t.Fatalf("the claim: %+v, %v", first, err)
+		}
+		again, err := aclShareTestClaim(y, codeHash)
+		if err != nil || again.ShareId != invited.ShareId || !bytes.Equal(again.TargetTable, targetTable) || again.AcceptStatus != "" {
+			t.Fatalf("the claim repeated: %+v, %v", again, err)
+		}
+		if _, err := aclShareTestClaim(other, codeHash); bridgeShareTestStatus(err) != "404" {
+			t.Errorf("another network's claim of a code that is used up: %v", err)
+		}
+		if _, err := AclAcceptInvite(&AclAcceptInviteArgs{
+			ShareId: &invited.ShareId, AliasTable: bridgeShareTestSeal(t, []byte("aliases")), AliasTableVersion: 1,
+			AcceptStatus: NetworkBridgeShareAcceptStatusActive,
+		}, y.clientSession); err != nil {
+			t.Fatal(err)
+		}
+		if again, err := aclShareTestClaim(y, codeHash); err != nil || again.AcceptStatus != NetworkBridgeShareAcceptStatusActive {
+			t.Errorf("the claim repeated once completed: %+v, %v", again, err)
+		}
+		if removed := RemoveExpiredNetworkAclInvites(ctx, now.Add(7*24*time.Hour+time.Minute)); removed != 1 || GetNetworkAclInvite(ctx, codeHash) != nil {
+			t.Errorf("the sweep past the window removed %d", removed)
+		}
+		if _, err := aclShareTestClaim(y, codeHash); bridgeShareTestStatus(err) != "404" {
+			t.Errorf("a claim past the window: %v", err)
 		}
 	})
 }
@@ -606,6 +723,32 @@ func TestNetworkAclClaimOfAnotherTableTakesNoUse(t *testing.T) {
 		}
 		if invite := GetNetworkAclInvite(ctx, codeHash); invite == nil || invite.UseCount != 1 {
 			t.Errorf("the uses left: %+v", invite)
+		}
+	})
+}
+
+// An invite and a claim that find x's standing still being read wait for it rather than refuse (NET-4).
+func TestNetworkAclInviteAndClaimWaitForTheStanding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		x := newBridgeShareTestSide(t, ctx)
+		y := newBridgeShareTestSide(t, ctx)
+		unknownCount := 0
+		defer Testing_SetNetworkBridgeShareOutboundCheck(func(context.Context, server.Id) (bool, error) {
+			if 0 < unknownCount {
+				unknownCount -= 1
+				return false, ErrAbuseStandingUnknown
+			}
+			return true, nil
+		})()
+		_, codeHash := aclShareTestCode(t)
+		unknownCount = 2
+		if _, err := CreateNetworkAclInvite(ctx, x.networkId, codeHash, 1, 0, bridgeShareTestSeal(t, []byte("targets of the invite")), 1, server.NowUtc()); err != nil || unknownCount != 0 {
+			t.Fatalf("an invite ahead of its standing, %d asks unanswered: %v", unknownCount, err)
+		}
+		unknownCount = 2
+		if share, err := ClaimNetworkAclInvite(ctx, y.networkId, codeHash, nil, server.NowUtc()); err != nil || share.NetworkId != x.networkId || unknownCount != 0 {
+			t.Fatalf("a claim ahead of the standing, %d asks unanswered: %+v, %v", unknownCount, share, err)
 		}
 	})
 }

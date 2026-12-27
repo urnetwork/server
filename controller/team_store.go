@@ -28,6 +28,12 @@ import (
 //	the notices        a renewal is credited as its report would be, a refund ends the period it paid
 //	                   for, a refund the store takes back gives it again, and a failed payment tells the
 //	                   Owners and Billing admins
+//	the reconciler     finds a sale, a refund or a refund's reversal whose notice was lost
+//	                   (payment_reconcile_apple_products.go, payment_reconcile_play_voided.go)
+//
+// A refund goes on file before it ends anything, credited or not, so a payment whose refund came first,
+// or whose claims a report still holds from before it, is never credited; the store's own reversal alone
+// credits it.
 //
 // Further seats are Stripe's alone (team_stripe_seats.go), which bills them beside the store's.
 
@@ -69,6 +75,8 @@ func teamStoreCreditStatus(ctx context.Context, period *model.TeamStorePeriod) (
 	case errors.Is(err, model.ErrPaymentNetworkNotFound):
 		computeStoreRecordUnowned(ctx, period.Market, period.TransactionId, "destination_deleted", &period.NetworkId)
 		return VerifyPurchaseStatusInvalid, false, nil
+	case errors.Is(err, model.ErrTeamStoreRefunded):
+		return VerifyPurchaseStatusInvalid, false, nil
 	case err != nil:
 		return "", false, fmt.Errorf("team store: %s: %w", period.Market, err)
 	}
@@ -80,17 +88,47 @@ func teamStoreCreditStatus(ctx context.Context, period *model.TeamStorePeriod) (
 	return VerifyPurchaseStatusAlreadyCredited, false, nil
 }
 
+// Puts the refund of a Team's payment on file, credited or not, and ends what the payment gave, on file
+// for support as a refund of Pro's is. networkId is whom the payment names, nil for none known. ended is
+// false where nothing of it stood.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func teamStoreRefundInConn(connOwner server.PgConn, ctx context.Context, market model.SubscriptionMarket, transactionId string, networkId *server.Id, reason string, now time.Time) (ended bool, returnErr error) {
+	// before anything is read of the payment: a report credits it only where no refund is on file, so the later of the
+	// two sees the other
+	model.AddTeamStoreRefundInConn(connOwner, ctx, market, transactionId, networkId, reason)
+	liveNetworkId := model.LiveTeamStorePaymentNetworkIdInConn(connOwner, ctx, market, transactionId, now)
+	if _, err := model.RefundTeamStoreTransactionInConn(connOwner, ctx, market, transactionId, now); err != nil || liveNetworkId == nil {
+		return false, err
+	}
+	return true, model.AddPaymentReconciliationEventInConn(connOwner, ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     market,
+		NetworkId: liveNetworkId,
+		Action:    model.PaymentReconcileActionRevoked,
+		Evidence:  transactionId,
+		Details:   map[string]any{"reason": reason, "leg": "team"},
+	})
+}
+
 // ----- the App Store -----
+
+// The product verified App Store claims name, "" for none.
+func appleClaimProductId(claims map[string]any) string {
+	productId, _ := appleControllerStringClaim(claims, "productId")
+	return productId
+}
 
 // One Team transaction as its verified claims name it.
 type teamAppleTransaction struct {
 	computeAppleTransaction
 	product sidecar.TeamStoreProduct
+	// The subscription went on as another transaction, which its money was prorated to.
+	upgraded bool
 }
 
 func teamAppleTransactionOf(claims map[string]any) (*teamAppleTransaction, error) {
 	transaction := &teamAppleTransaction{}
-	productId, _ := appleControllerStringClaim(claims, "productId")
+	productId := appleClaimProductId(claims)
 	product, ok := sidecar.TeamStoreProductOf(productId)
 	if !ok {
 		return nil, fmt.Errorf("team apple: %q is no team product sold", productId)
@@ -130,6 +168,7 @@ func teamAppleTransactionOf(claims map[string]any) (*teamAppleTransaction, error
 	if revocationMillis, ok := appleControllerInt64Claim(claims, "revocationDate"); ok && 0 < revocationMillis {
 		transaction.revoked = true
 	}
+	transaction.upgraded, _ = claims["isUpgraded"].(bool)
 	transaction.environment, _ = appleControllerStringClaim(claims, "environment")
 	transaction.sandbox = transaction.environment == appleEnvironmentSandbox
 	ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType")
@@ -177,9 +216,12 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	if transaction.revoked {
-		if _, err := model.RefundTeamStoreTransaction(ctx, model.SubscriptionMarketApple, transaction.transactionId, teamStoreNow()); err != nil {
+		if _, err := teamStoreRefundInConn(nil, ctx, model.SubscriptionMarketApple, transaction.transactionId, transaction.networkId, "report", teamStoreNow()); err != nil {
 			return nil, err
 		}
+		return NewVerifyStorePurchaseInvalid(), nil
+	}
+	if transaction.upgraded {
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	networkId := transaction.networkId
@@ -221,7 +263,7 @@ func teamAppleVerifyTransaction(ctx context.Context, claims map[string]any, sess
 
 // Whether a verified notification is of a Team product: its transaction's, else its renewal's.
 func teamAppleNotificationOf(notification AppleNotificationDecodedPayload) bool {
-	productId, _ := appleControllerStringClaim(notification.TransactionInfo, "productId")
+	productId := appleClaimProductId(notification.TransactionInfo)
 	if productId == "" {
 		productId, _ = appleControllerStringClaim(notification.RenewalInfo, "autoRenewProductId")
 	}
@@ -260,8 +302,12 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 		return false, err
 	}
 	now := teamStoreNow()
+	if transaction.shared {
+		// a family member's copy buys no Team, and its end does not end the buyer's
+		return false, nil
+	}
 	if notification.NotificationType == "REFUND" || notification.NotificationType == "REVOKE" {
-		_, err := model.RefundTeamStoreTransaction(ctx, model.SubscriptionMarketApple, transaction.transactionId, now)
+		_, err := teamStoreRefundInConn(nil, ctx, model.SubscriptionMarketApple, transaction.transactionId, transaction.networkId, notification.NotificationType, now)
 		return false, err
 	}
 	renews := notification.NotificationType != "EXPIRED"
@@ -281,7 +327,7 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 		model.SetTeamStoreStatus(ctx, status, now)
 		return false, nil
 	}
-	if transaction.shared || transaction.revoked {
+	if transaction.revoked || transaction.upgraded {
 		return false, nil
 	}
 	networkId := transaction.networkId
@@ -298,13 +344,22 @@ func teamAppleNotification(ctx context.Context, notification AppleNotificationDe
 	if transaction.refusedSandbox(*networkId) {
 		return false, nil
 	}
+	period := transaction.period(*networkId, renews)
 	if notification.NotificationType == "REFUND_REVERSED" {
-		if restored, err := model.RestoreTeamStoreTransaction(ctx, model.SubscriptionMarketApple, transaction.transactionId, renews, now); err != nil || restored {
-			return restored, err
+		// also a payment whose refund came before anything credited it
+		restored, err := model.RestoreTeamStorePeriodInConn(nil, ctx, period, now)
+		if errors.Is(err, model.ErrPaymentNetworkNotFound) {
+			transaction.recordUnowned(ctx, "destination_deleted", networkId)
+			return false, nil
 		}
+		if restored {
+			clearSubscriptionDetailsCached(ctx, *networkId)
+			teamAppleSetBilledRegion(ctx, *networkId, transaction)
+		}
+		return restored, err
 	}
 	// a network that is no Team yet is an error too, and Apple sends the notice again
-	_, credited, err := teamStoreCreditStatus(ctx, transaction.period(*networkId, renews))
+	_, credited, err := teamStoreCreditStatus(ctx, period)
 	if err == nil {
 		teamAppleSetBilledRegion(ctx, *networkId, transaction)
 	}
@@ -359,7 +414,8 @@ func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken 
 	switch sub.SubscriptionState {
 	case computePlayStateActive, computePlayStateCancelled:
 		// a cancelled subscription keeps the period it paid for
-	case computePlayStatePending, computePlayStateGrace:
+	case computePlayStatePending, computePlayStateGrace, computePlayStateOnHold, computePlayStatePaused:
+		// not paid now: an invalid answer would have the app finish it
 		return VerifyPurchaseStatusPending, false, nil
 	default:
 		return VerifyPurchaseStatusInvalid, false, nil
@@ -367,6 +423,10 @@ func teamPlayPeriod(ctx context.Context, store *ComputePlayStore, purchaseToken 
 	orderId := computePlayPeriodOrderId(sub)
 	if orderId == "" {
 		return VerifyPurchaseStatusPending, false, nil
+	}
+	if model.TeamStorePaymentRefundedInConn(nil, ctx, model.SubscriptionMarketGoogle, orderId) {
+		// its money went back already, though Play may still hold the subscription active
+		return VerifyPurchaseStatusInvalid, false, nil
 	}
 	networkId, err := store.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
 	if errors.Is(err, errComputePlayNoNetwork) {
@@ -454,7 +514,14 @@ func teamPlayRtdn(ctx context.Context, message *PlayRtdnMessage) (handled bool, 
 	now := teamStoreNow()
 	switch {
 	case message.VoidedPurchaseNotification != nil:
-		return model.RefundTeamStoreTransaction(ctx, model.SubscriptionMarketGoogle, message.VoidedPurchaseNotification.OrderId, now)
+		// an order no Team was credited goes on to Pro's paths, which put its void on file
+		orderId := message.VoidedPurchaseNotification.OrderId
+		networkId := model.LiveTeamStorePaymentNetworkIdInConn(nil, ctx, model.SubscriptionMarketGoogle, orderId, time.Time{})
+		if networkId == nil {
+			return false, nil
+		}
+		_, err := teamStoreRefundInConn(nil, ctx, model.SubscriptionMarketGoogle, orderId, networkId, "voided", now)
+		return true, err
 	case message.SubscriptionNotification == nil || !sidecar.TeamStoreProductFamilyOf(message.SubscriptionNotification.SubscriptionId):
 		return false, nil
 	}
@@ -473,7 +540,11 @@ func teamPlayRtdn(ctx context.Context, message *PlayRtdnMessage) (handled bool, 
 		return true, err
 	}
 	if notification.NotificationType == computePlaySubscriptionRevoked {
-		_, err := model.RefundTeamStoreTransaction(ctx, model.SubscriptionMarketGoogle, computePlayPeriodOrderId(sub), now)
+		if sub.SubscriptionState == computePlayStateActive {
+			glog.Warningf("[sub][team]play: a revoked notice of a subscription Google Play holds active, ignored\n")
+			return true, nil
+		}
+		_, err := teamStoreRefundInConn(nil, ctx, model.SubscriptionMarketGoogle, computePlayPeriodOrderId(sub), nil, "revoked", now)
 		return true, err
 	}
 	status := &model.TeamStoreStatus{

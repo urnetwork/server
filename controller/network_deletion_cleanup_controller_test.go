@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/task"
 )
 
@@ -138,5 +140,58 @@ func TestRefusedNetworkRemovalQueuesNoCleanup(t *testing.T) {
 			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name = $1`, functionName).Scan(&n))
 		})
 		connect.AssertEqual(t, n, 0)
+	})
+}
+
+// A deletion that commits has queued what takes the network's hosted store: one request for its repos, whose run queues
+// its log's, and one for its device's group objects.
+func TestNetworkRemovalQueuesItsHostedStoresDelete(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		if !server.SidecarMg1Linked() || !server.SidecarMg2Linked() {
+			t.Skip("a device's identity is MG1's, and the head of a hosted log MG2's")
+		}
+		ctx := t.Context()
+		fixture := model.Testing_CreateDeletedNetworkFixture(ctx, "synthetic-hosted-"+server.NewId().String()[24:])
+		sidecarId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, 'ed25519', 'active', $4)
+			`, sidecarId, fixture.NetworkId, make([]byte, 32), server.NowUtc()))
+		})
+		// a network whose log was never hosted here queues nothing
+		if _, err := model.AdvanceNetworkAclHead(ctx, fixture.NetworkId, 3, make([]byte, 32), false); err != nil {
+			t.Fatal(err)
+		}
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+		outcome := RemoveNetworkAndContacts(clientSession, fixture.NetworkId, &fixture.UserId, nil).Outcome
+		connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+		stages := map[string]int{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT args_json FROM pending_task WHERE function_name = $1`,
+				sidecarhost.NewTasks(nil).Target().TargetFunctionName())
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var argsJson string
+					server.Raise(result.Scan(&argsJson))
+					taskArgs := &sidecarhost.SidecarTaskArgs{}
+					server.Raise(json.Unmarshal([]byte(argsJson), taskArgs))
+					if taskArgs.Name != model.DeletedNetworkStorageJobName {
+						continue
+					}
+					args, err := model.ParseDeletedNetworkStorageArgs(taskArgs.Args)
+					server.Raise(err)
+					connect.AssertEqual(t, args.NetworkId, fixture.NetworkId)
+					if args.Stage == model.DeletedNetworkStorageStageSidecars {
+						connect.AssertEqual(t, args.SidecarIds, []server.Id{sidecarId})
+					}
+					stages[args.Stage] += 1
+				}
+			})
+		})
+		connect.AssertEqual(t, stages, map[string]int{model.DeletedNetworkStorageStageRepos: 1, model.DeletedNetworkStorageStageSidecars: 1})
 	})
 }

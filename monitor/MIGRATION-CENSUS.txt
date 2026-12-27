@@ -17,7 +17,11 @@ at most 16 columns and 512 KiB INCLUDING the full catalog WITH prefix and frame
 wrapper per physical statement. Total input/program/response, frame count/size,
 SQL nesting and complete identity history have separate finite bounds. An
 oversized individual predicate or history refuses the observation, never skips a
-column or converts partial work into health. Settings default values live only in
+column or converts partial work into health. The refusal is a
+migrationCensusBoundError: its alert has error_class=observation-bound-exceeded and
+migration_census_bound=<name>, and says that every run fails the same way until the
+monitor changes. It stands as one WARN until then (MONITOR.md 3.6 tells a transition
+once), so whoever takes it must not read it as an unreachable database. Settings default values live only in
 their constructor. PostgreSQLSettings owns the unchanged 30-second statement
 budget for BOTH ordinary SQL and census SQL; existing command lifetime is not
 extended to compensate for batching.
@@ -37,8 +41,15 @@ wrong scalar shape, truncation, child failure or ended caller refuse publication
 Neither an artifact row nor identity rows escape before the complete child has
 successfully joined and the owner remains live. No retry is added.
 
-SignalSource keeps its existing logical-query interface. Custom sources retain
-responsibility for their own execution/snapshot semantics. The native real-PG
+SignalSource keeps its existing logical-query interface. The marker that asks for
+parts is private to this package, so a source from another package cannot split the
+census: sourceRunner refuses to hand it a census over the statement bound, and the
+check is told as cannot-observe. A source of this package that reads in parts, or
+answers from canned rows, says so with readsMigrationCensusInParts. Before this, on
+2026-12-22 and 2026-12-24, sources of two server-package tests sent the whole census
+(over 4 MB) to a shared PostgreSQL: one backend held 11 GB for up to half an hour,
+answered no cancel or timeout while it planned, and every DROP DATABASE waited for
+it. Those sources retain responsibility for their own snapshot. The native real-PG
 test adapters detect the private observation marker and execute every production
 batch on their already-owned repeatable-read transaction, without reacquiring or
 nesting transactions. Fault transactions stay read-write only because the test

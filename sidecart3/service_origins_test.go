@@ -57,6 +57,36 @@ func readServiceAnswer(t *testing.T, response *http.Response) (int, string) {
 	return response.StatusCode, string(body)
 }
 
+// A client that still ends its contracts after its world closed reaches neither api nor a service.
+func TestT3ApiRefusesACallAfterItsWorldClosed(t *testing.T) {
+	net := sidecartest.NewNet(t.Context(), nil)
+	t.Cleanup(net.Close)
+	worldCtx, closeWorld := context.WithCancel(t.Context())
+	defer closeWorld()
+	t3Api := NewT3Api(worldCtx, net, nil)
+	served := 0
+	if err := t3Api.ServeService("evs", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served += 1 })); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := serviceOriginsTestContext(t)
+	defer cancel()
+	url := t3Api.ServiceOrigin("evs") + "/evs/v1/subscriptions"
+	response, err := roundTripServiceOrigin(t, ctx, t3Api, http.MethodDelete, url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readServiceAnswer(t, response)
+	closeWorld()
+	for _, late := range []string{url, t3Api.Settings().ApiOrigin + "/connect/control"} {
+		if response, err := roundTripServiceOrigin(t, ctx, t3Api, http.MethodPost, late, "{}"); err == nil {
+			t.Errorf("a call of %s after the world closed was answered %d", late, response.StatusCode)
+		}
+	}
+	if served != 1 {
+		t.Errorf("the service served %d calls, not the one before its world closed", served)
+	}
+}
+
 func TestT3ApiServesAServiceAtItsOrigin(t *testing.T) {
 	t3Api := newServiceOriginsTestApi(t)
 	type seen struct {
@@ -216,5 +246,31 @@ func TestT3ApiFailsAServiceThatPanicsBeforeItsAnswer(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "a broken handler") {
 		t.Fatalf("the panic's error does not name it: %v", err)
+	}
+}
+
+// A world that asks for it reads api's time off each answer, as a device does whose clock moved (QD-757), and one that
+// does not finds no Date to take for the clock its log runs on.
+func TestT3ApiDatesItsAnswersWhenAsked(t *testing.T) {
+	t3Api := newServiceOriginsTestApi(t)
+	for _, dated := range []bool{true, false} {
+		t3Api.Settings().DateAnswers = dated
+		before := time.Now().Truncate(time.Second)
+		response, err := roundTripServiceOrigin(t, t.Context(), t3Api, http.MethodGet, t3Api.Settings().ApiOrigin+"/no/such/route", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		readServiceAnswer(t, response)
+		date := response.Header.Get("Date")
+		if !dated {
+			if date != "" {
+				t.Fatalf("an answer nobody asked to date says %q", date)
+			}
+			continue
+		}
+		at, err := http.ParseTime(date)
+		if err != nil || at.Before(before) || time.Now().Before(at) {
+			t.Fatalf("the answer is dated %q, asked at %s: %v", date, before, err)
+		}
 	}
 }

@@ -102,6 +102,40 @@ func TestAdminEventChainAcrossConcurrentWriters(t *testing.T) {
 	})
 }
 
+// One change of many members appends an event for each, in one chain with what came before and after; a change of none
+// appends nothing.
+func TestAdminEventOfTargetsAppendsOneForEach(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId := server.NewId()
+		targetIds := []server.Id{server.NewId(), server.NewId(), server.NewId()}
+		event := testAdminEvent(networkId, AdminEventActionMemberReauthClear)
+		event.TargetKind, event.TargetId = AdminEventTargetMember, nil
+		rename := *event
+		rename.Action, rename.TargetKind, rename.TargetId = AdminEventActionNetworkRename, AdminEventTargetNetwork, &networkId
+		server.Tx(ctx, func(tx server.PgTx) {
+			AddAdminEventOfTargetsInTx(ctx, tx, event, targetIds[:1])
+			AddAdminEventInTx(ctx, tx, &rename)
+			AddAdminEventOfTargetsInTx(ctx, tx, event, nil)
+			AddAdminEventOfTargetsInTx(ctx, tx, event, targetIds[1:])
+			AddAdminEventInTx(ctx, tx, &rename)
+		})
+		events := GetNetworkAdminEvents(ctx, networkId, 0, 0)
+		wantTargetIds := []server.Id{targetIds[0], networkId, targetIds[1], targetIds[2], networkId}
+		if len(events) != len(wantTargetIds) {
+			t.Fatalf("%d events, want %d", len(events), len(wantTargetIds))
+		}
+		for i, stored := range events {
+			if stored.Seq != int64(i+1) || stored.TargetId == nil || *stored.TargetId != wantTargetIds[i] || stored.ActorId == nil || *stored.ActorId != *event.ActorId {
+				t.Errorf("event %d is %+v", i, stored)
+			}
+		}
+		if err := VerifyNetworkAdminEventChain(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // A changed field, a removed event or a swapped predecessor fails verification.
 func TestAdminEventChainRefusesATamperedLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

@@ -15,7 +15,7 @@ import (
 
 func TestMigrationsTransferContractUnresolvedStatisticsPublicationBoundary(t *testing.T) {
 	version := server.TransferContractUnresolvedPredicateStatisticsVersion()
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if version < 1 || head < version {
 		t.Fatalf("unresolved expression statistics migration is not published: version=%d head=%d", version, head)
 	}
@@ -45,13 +45,13 @@ func TestMigrationsTransferContractUnresolvedStatisticsPublicationBoundary(t *te
 		source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 			if strings.Contains(query, "FROM migration_catalog") {
 				if test.version > head {
-					return migrationFutureSchemaCatalogRows(), nil
+					return migrationFutureSchemaCatalogRowsAfter(server.RegisteredMigrationCount()), nil
 				}
 				return syntheticMigrationCatalogRows(test.version), nil
 			}
 			return []Row{row}, nil
 		}}
-		alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+		alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -305,11 +305,17 @@ func quoteTeamSeats(args *TeamSeatsQuoteArgs, clientSession *session.ClientSessi
 	amount, currency, err := stripeTeamSeatsPreview(stripeCtx, plan, quote.ProrationTime)
 	if err != nil {
 		glog.Errorf("[stripe][team]seats of network %s: no quote: %s\n", networkId, err)
+		if errors.Is(err, errTeamSeatPriceMismatch) {
+			return &TeamSeatsQuoteResult{Error: teamSeatsRefusal(PurchaseErrorCodePlanUnavailable, teamCheckoutNotConfiguredMessage)}, nil
+		}
 		return &TeamSeatsQuoteResult{Error: teamSeatsRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)}, nil
 	}
 	quote.AmountNow, quote.Currency = amount, currency
 	return &TeamSeatsQuoteResult{Quote: quote}, nil
 }
+
+// The configured price of a further seat is not what pro.yml sells it for.
+var errTeamSeatPriceMismatch = errors.New("the price of a further seat is not pro.yml's")
 
 // What Stripe would charge now for the plan's seats, from prorationTime to the period's end.
 func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationTime int64) (amount int64, currency string, err error) {
@@ -328,6 +334,15 @@ func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationT
 	if item != nil {
 		itemParams.ID = stripe.String(item.Id)
 	} else {
+		// the first further seat of the subscription: never sold at an amount pro.yml does not name. One it
+		// holds already keeps the price it was sold at
+		mismatch, err := stripeTeamVerifyPrices(ctx, stripeApiToken(), []*stripeTeamCheckoutItem{{item: stripeTeamItemSeat, priceId: priceId}}, &model.Pro().Team, plan.stripe.YearTerm)
+		if err != nil {
+			return 0, "", err
+		}
+		if mismatch != "" {
+			return 0, "", fmt.Errorf("%w: %s", errTeamSeatPriceMismatch, mismatch)
+		}
 		itemParams.Price = stripe.String(priceId)
 	}
 	params := &stripe.InvoiceCreatePreviewParams{
@@ -398,8 +413,9 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 	var plan *teamSeatsPlan
 	var refusal *TeamCheckoutError
 	var change *model.TeamSeatChange
+	var waited []*model.WaitingTeamMember
 	server.Tx(ctx, func(tx server.PgTx) {
-		plan, refusal, change = nil, nil, nil
+		plan, refusal, change, waited = nil, nil, nil, nil
 		if !model.LockTeamBillingInTx(ctx, tx, networkId) {
 			refusal = teamSeatsRefusal(TeamCheckoutErrorCodeNotTeam, "Create a team before buying a team plan.")
 			return
@@ -426,7 +442,9 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 		if !model.AddTeamSeatChangeInTx(ctx, tx, change) {
 			change = nil
 			refusal = teamSeatsRefusal(TeamSeatsErrorCodeBusy, "Another change of the seats is running. Try again in a minute.")
+			return
 		}
+		waited = model.ListWaitingTeamMembersInTx(ctx, tx, networkId)
 	}, server.TxReadCommitted)
 	if refusal != nil {
 		return refuse(refusal)
@@ -435,6 +453,9 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 		// the seats are as asked for already
 		return &TeamSeatsResult{Seats: plan.seats, NextSeats: plan.nextSeats}, nil
 	}
+	// from here on the change is the team's, not its request's: what Stripe did is written down whether or
+	// not the person still waits for the answer. StripeTimeout bounds each step
+	ctx = context.WithoutCancel(ctx)
 	// a change that Stripe refused, or was never asked for, is over at once; one whose answer was
 	// lost stays open for the next caller to finish
 	release := func() {
@@ -503,6 +524,8 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 				result.NextSeats += seat.SeatCount
 			}
 		}
+		// also those whom Stripe's webhook let in before this change was written down
+		result.AdmittedCount = model.CountSeatedTeamMembersInTx(ctx, tx, networkId, waited)
 	}, server.TxReadCommitted)
 	if setErr != nil && result.NextSeats != args.Seats && (args.Seats <= plan.seats || result.Seats < args.Seats) {
 		// Stripe didn't make the change; an added seat of a plan that ends is none of the next period's

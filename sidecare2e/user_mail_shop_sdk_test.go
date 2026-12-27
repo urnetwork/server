@@ -26,8 +26,9 @@ import (
 // The hosted shop checkout includes the native burner flow and the enrolled
 // SDK phone's vault and order search.
 func TestE2eUserMail2(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-2 %s fixture is pending", variant)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
+		runUserMail2Store(t)
+		return
 	}
 	stock := readUserMail2StockRun(t)
 	if stock != nil {
@@ -46,9 +47,11 @@ func TestE2eMailShopVerifiesWithBurnerCodeSdk(t *testing.T) {
 func runUserMailShopSdk(t *testing.T, stock *userMail2StockRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "MAIL-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+			joinUserMailWorld(closing, settings)
 		})
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -127,7 +130,46 @@ func runUserMailShopSdk(t *testing.T, stock *userMail2StockRun) {
 		if stock != nil {
 			stock.verify(t, ctx, world, mailbox, replica.Evs(), acl, checkout, hits[0])
 		}
+		if stock != nil && stock.pending != nil {
+			closing.Effects().Did(userMail1ListEffect, stock.pending.messageId)
+		}
+		closeUserMail2(closing, world, mailbox, checkout, vault.Entries)
+		closing.finish(ctx, t)
 	})
+}
+
+// What the sign-up did and showed: the shop's two messages once each, and what Sam saved on his phone's screen and in
+// no store, log or wire in the clear.
+func closeUserMail2(closing *caseClose, world *World, mailbox *worldSmokeMailbox, checkout *userMailShopResult, entries *sdk.SidecarVaultEntryList) {
+	const shop = "notebook-shop.example"
+	for _, name := range []string{"verify", "order"} {
+		closing.Effects().Did(userMail1ListEffect, name+"@"+shop)
+	}
+	closing.Effects().Read(userMail1ListEffect, userMailListed(mailbox.Mail, sidecar.MailFolderAll, checkout.order.Read.Entry.GetAddress()))
+
+	shown := []string{}
+	for index := range entries.Len() {
+		entry := entries.Get(index)
+		shown = append(shown, entry.Title, entry.Address, entry.Password, entry.Notes)
+	}
+	closing.Screens().Showed("Sam's phone", "the saved sites", strings.Join(shown, "\n"))
+	closing.Screens().Says("Sam's phone", "the saved sites", "https://"+shop+"/signup", "https://binder-shop.example/account")
+	order := strings.TrimSpace(checkout.order.Read.Text)
+	closing.Screens().Showed("Sam's laptop", "the order", order)
+	closing.Screens().Says("Sam's laptop", "the order", checkout.orderWord)
+
+	const replaced = "a password the shop no longer takes"
+	closing.settings.Privacy.UnshownKindReasons[replaced] = "the app shows a site's current password, and the earlier ones stay in its entry"
+	capture := world.T3().Net().Capture()
+	closing.Plant(capture, "the shop's order", order)
+	for _, entry := range checkout.entries {
+		closing.Plant(capture, "a saved password", entry.GetPassword())
+		closing.Plant(capture, "a site's note", entry.GetNotes())
+		for _, password := range entry.GetPasswordHistory() {
+			closing.Plant(capture, replaced, password)
+		}
+	}
+	leaveOutUserMailReads(closing)
 }
 
 const (
@@ -477,9 +519,19 @@ func requireUserMailShopSignedEntries(t testing.TB, ctx context.Context, evs *si
 		}
 		path := sidecar.MailVaultPath(entryId)
 		var content bytes.Buffer
-		info, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: int64(sidecar.DefaultMailVaultSettings().EntryMaxByteCount)}, &content)
-		if err != nil || info == nil || info.Path != path || !acl.ConsentedFor(info.SignerSidecarId, mailbox.Reader.MemberId) {
-			t.Fatalf("the phone could not open a verified site record signed by a consented device: %v", err)
+		var info *sidecar.EvsFileInfo
+		// a member's other device wraps the repo's key to the phone a moment after its admission
+		awaitPassiveVaultT3(t, ctx, "the mailbox's key on the phone", func(ctx context.Context) (bool, error) {
+			content.Reset()
+			var err error
+			info, err = repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: int64(sidecar.DefaultMailVaultSettings().EntryMaxByteCount)}, &content)
+			if errors.Is(err, sidecar.ErrGkmUnavailable) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+		if info == nil || info.Path != path || !acl.ConsentedFor(info.SignerSidecarId, mailbox.Reader.MemberId) {
+			t.Fatal("the phone could not open a verified site record signed by a consented device")
 		}
 		actual := &protocol.VaultEntry{}
 		if err := proto.Unmarshal(content.Bytes(), actual); err != nil {

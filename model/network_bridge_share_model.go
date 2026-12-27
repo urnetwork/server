@@ -29,9 +29,10 @@ import (
 //
 // POST /acl/invite and POST /acl/accept-invite are ACL-M6-03's, and their
 // handlers call CreateNetworkBridgeShareInTx and AcceptNetworkBridgeShareInTx in
-// their own transactions. A share's revocation removes its row
-// (RemoveNetworkBridgeShare), and a network's deletion every row naming it on
-// either side. The table belongs to MG6 (server.SidecarMg6Linked): with it
+// their own transactions. A share's end removes its row: either network's act,
+// DELETE /network/bridge/share/<share_id> (network_bridge_share_end.go), after which
+// nothing at api binds the two and neither takes the share up again. A
+// network's deletion removes every row naming it on either side. The table belongs to MG6 (server.SidecarMg6Linked): with it
 // unlinked, every function here refuses and touches nothing.
 //
 // An outbound share is X's: §21.7 gives a network on probation or restricted
@@ -72,14 +73,20 @@ type NetworkBridgeShareSettings struct {
 	// hosts of one sharing network in it.
 	ListMaxCount    int
 	GrantedMaxCount int
+	// How long an invite or an accept waits for X's standing while it is still
+	// being read, and how often it asks again.
+	StandingWaitTimeout  time.Duration
+	StandingPollInterval time.Duration
 }
 
 func DefaultNetworkBridgeShareSettings() *NetworkBridgeShareSettings {
 	return &NetworkBridgeShareSettings{
-		TableMaxByteCount: 256 * 1024,
-		StateLoadWait:     2 * time.Second,
-		ListMaxCount:      1000,
-		GrantedMaxCount:   1000,
+		TableMaxByteCount:    256 * 1024,
+		StateLoadWait:        2 * time.Second,
+		ListMaxCount:         1000,
+		GrantedMaxCount:      1000,
+		StandingWaitTimeout:  5 * time.Second,
+		StandingPollInterval: 50 * time.Millisecond,
 	}
 }
 
@@ -187,10 +194,33 @@ func networkBridgeShareOutboundError(ctx context.Context, check NetworkBridgeSha
 		return ErrNetworkBridgeShareOutboundRefused
 	}
 	allowed, err := check(ctx, networkId)
-	if err != nil || !allowed {
+	switch {
+	case errors.Is(err, ErrAbuseStandingUnknown):
+		return errors.Join(ErrNetworkBridgeShareOutboundRefused, err)
+	case err != nil || !allowed:
 		return ErrNetworkBridgeShareOutboundRefused
 	}
 	return nil
+}
+
+// checkNetworkBridgeShareOutbound ahead of a filing's transaction. The standing
+// is answered from memory, and a network's first filing at an api process finds
+// it still being read: that filing waits for it, so a network in good standing
+// is never told that it may not share. One still unknown at the end is refused.
+func awaitNetworkBridgeShareOutbound(ctx context.Context, networkId server.Id, settings *NetworkBridgeShareSettings) error {
+	waitCtx, cancel := context.WithTimeout(ctx, settings.StandingWaitTimeout)
+	defer cancel()
+	for {
+		err := checkNetworkBridgeShareOutbound(ctx, networkId)
+		if !errors.Is(err, ErrAbuseStandingUnknown) {
+			return err
+		}
+		select {
+		case <-waitCtx.Done():
+			return err
+		case <-time.After(settings.StandingPollInterval):
+		}
+	}
 }
 
 // One share's row.
@@ -446,6 +476,36 @@ func RemoveNetworkBridgeShareInTx(ctx context.Context, tx server.PgTx, shareId s
 	return tag.RowsAffected() == 1
 }
 
+// Whether an active share of sharingNetworkId's binds invitedNetworkId: what the
+// contract gate asks of a dial from the invited network where api holds no
+// policy of one of the two (§8.10's Community paragraph). A refused accept, an
+// invite and a share the other way bind nothing.
+func NetworkBridgeShareBinds(ctx context.Context, sharingNetworkId server.Id, invitedNetworkId server.Id) bool {
+	if !server.SidecarMg6Linked() {
+		return false
+	}
+	binds := false
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM network_bridge_share
+					WHERE
+						network_id = $1 AND
+						invited_network_id = $2 AND
+						accept_status = $3
+				)
+			`,
+			sharingNetworkId,
+			invitedNetworkId,
+			string(NetworkBridgeShareAcceptStatusActive),
+		).Scan(&binds))
+	})
+	return binds
+}
+
 // Removes every share naming networkId on either side, in the network's
 // deletion transaction.
 func removeNetworkBridgeSharesInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
@@ -494,7 +554,9 @@ func networkBridgeShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareInvalid), errors.Is(err, ErrNetworkBridgeShareTargetsFixed):
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused), errors.Is(err, ErrNetworkBridgeShareNotAdmin):
+	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused):
+		return fmt.Errorf("%d %s", http.StatusForbidden, ErrNetworkBridgeShareOutboundRefused.Error())
+	case errors.Is(err, ErrNetworkBridgeShareNotAdmin):
 		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
 	default:
 		return err

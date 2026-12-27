@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -21,12 +22,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
 )
 
 // The private SDK fixture maps api, auth, evs, gkm, sockets and dns under s12.localhost
@@ -36,33 +42,44 @@ func requireUserSdkFixture(t *testing.T) {
 	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
 		t.Skip("requires the private SDK loopback fixture")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatalf("enumerate the SDK fixture's network interfaces: %v", err)
-	}
-	if len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the SDK fixture requires a network namespace with only loopback")
-	}
+	requireLoopbackOnly(t, "the SDK fixture")
 }
 
 // The SDK reaches the world's real API and service handlers through the fixture's TLS ingress.
 func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
 	t.Helper()
+	return newUserSdkWorldAt(t, 0, configure...)
+}
+
+// newUserSdkWorld with its ingress at port, 0 for any free one. At 443 the world's domain names no port, as a service's
+// does: a policy's support line gives a host alone, which the token exchange has to find under the domain.
+func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
+	t.Helper()
 	const host = "s12.localhost"
 	allowed := map[string]bool{
 		"api." + host: true, "auth." + host: true, "evs." + host: true,
 		"gkm." + host: true, "sockets." + host: true, "dns." + host: true,
+		// A world that serves no compute answers here as its API does.
+		"compute." + host: true,
 	}
 
 	var api http.RoundTripper
 	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, _, err := net.SplitHostPort(r.Host)
-		if err != nil || !allowed[name] {
+		if err != nil {
+			// https's own port, which a request leaves out
+			name = r.Host
+		}
+		if !allowed[name] {
 			http.NotFound(w, r)
 			return
 		}
-		request := r.Clone(r.Context())
-		request.RequestURI = ""
+		request, err := caseIngressRequest(w, r)
+		if err != nil {
+			t.Errorf("answer while the request is read: %v", err)
+			http.Error(w, "fixture request failed", http.StatusInternalServerError)
+			return
+		}
 		request.URL.Scheme, request.URL.Host = "https", r.Host
 		reply, err := api.RoundTrip(request)
 		if err != nil {
@@ -80,7 +97,17 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 	}))
 	t.Cleanup(ingress.Close)
 	domain := fmt.Sprintf("%s:%d", host, ingress.Listener.Addr().(*net.TCPAddr).Port)
-	certificate, root := s12SdkCertificate(t, allowed)
+	if port != 0 {
+		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			t.Fatalf("serve the world at port %d: %v", port, err)
+		}
+		ingress.Listener.Close()
+		ingress.Listener = listener
+		domain = strings.TrimSuffix(net.JoinHostPort(host, strconv.Itoa(port)), ":443")
+	}
+	authority, authorityKey := userSdkWorldAuthority(t)
+	certificate, root := signS12SdkCertificate(t, allowed, authority, authorityKey)
 	t.Setenv(connect.ExtraRootCAFileEnv, root)
 
 	settings := DefaultWorldSettings()
@@ -89,6 +116,11 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	for _, adjust := range configure {
 		adjust(settings)
+	}
+	// a device asks the compute service for its catalog now and then, and for its network's policy before it fetches: where
+	// the world runs no block of it, what the device sends there is still that service's, not api's
+	if !slices.Contains(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger) {
+		settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
 	}
 	settings.T3.Domain = domain
 	settings.T3.Sidecar.ApiOrigin = "https://api." + domain
@@ -141,18 +173,36 @@ func s12SdkResult(ctx context.Context, t testing.TB, phase string, call func(sdk
 // On P-384, as the service's own chain: a sidecar refuses a service whose chain holds a P-256 key (service_tls.go).
 func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	root, rootKey, err := newS12SdkAuthority(pkix.Name{}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	return signS12SdkCertificate(t, hosts, root, rootKey)
+}
+
+// A certificate authority of the test's own, on P-384, good for lifetime from now.
+func newS12SdkAuthority(subject pkix.Name, lifetime time.Duration) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	now := time.Now()
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: subject, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(lifetime),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	rootDer, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if root, err = x509.ParseCertificate(der); err != nil {
+		return nil, nil, err
+	}
+	return root, key, nil
+}
+
+// A certificate of root's for hosts, and a file that holds root.
+func signS12SdkCertificate(t testing.TB, hosts map[string]bool, root *x509.Certificate, rootKey *ecdsa.PrivateKey) (tls.Certificate, string) {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,17 +216,64 @@ func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, st
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDer}), 0600); err != nil {
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return tls.Certificate{Certificate: [][]byte{leafDer, rootDer}, PrivateKey: leafKey}, path
+	return tls.Certificate{Certificate: [][]byte{leafDer, root.Raw}, PrivateKey: leafKey}, path
+}
+
+var userSdkWorldRoot struct {
+	once sync.Once
+	root *x509.Certificate
+	key  *ecdsa.PrivateKey
+	err  error
+}
+
+// The authority of every SDK world's ingress, one a process: a device's broker
+// client trusts the system's roots alone, and Go reads those once a process.
+func userSdkWorldAuthority(t testing.TB) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	userSdkWorldRoot.once.Do(func() {
+		userSdkWorldRoot.root, userSdkWorldRoot.key, userSdkWorldRoot.err = newS12SdkAuthority(
+			pkix.Name{CommonName: "user sdk world ingress root"}, 24*time.Hour)
+	})
+	if userSdkWorldRoot.err != nil {
+		t.Fatal(userSdkWorldRoot.err)
+	}
+	return userSdkWorldRoot.root, userSdkWorldRoot.key
 }
 
 func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	awaitPassiveVaultWithinT3(t, parent, 30*time.Second, what, check)
+}
+
+// Waits until follower's device reads the vault a member's phone makes by itself once it may decide their requests
+// (RecordApprovals.AskVault), so that what a case signs next stands after it in the network's log.
+func awaitWorldMemberVault(ctx context.Context, t testing.TB, follower *sidecar.SidecarConfigFollower, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	vaultId := sidecar.Id{}
+	awaitPassiveVaultT3(t, ctx, "the vault the member's phone makes", func(context.Context) (bool, error) {
+		var ok bool
+		vaultId, ok = sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId)
+		return ok, nil
+	})
+	return vaultId
+}
+
+// The same wait for work whose own size needs longer.
+func awaitPassiveVaultWithinT3(t testing.TB, parent context.Context, limit time.Duration, what string, check func(context.Context) (bool, error)) {
+	t.Helper()
+	awaitPassiveVaultEveryT3(t, parent, limit, 20*time.Millisecond, what, check)
+}
+
+// The same wait for work of many seconds, which a check that reads the store without a pause would slow, since every
+// process of a world shares the test's one: every passes between two looks, however long one takes.
+func awaitPassiveVaultEveryT3(t testing.TB, parent context.Context, limit, every time.Duration, what string, check func(context.Context) (bool, error)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
-	tick := time.NewTicker(20 * time.Millisecond)
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		ok, err := check(ctx)
@@ -186,6 +283,7 @@ func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, chec
 		if ok {
 			return
 		}
+		tick.Reset(every)
 		select {
 		case <-tick.C:
 		case <-ctx.Done():

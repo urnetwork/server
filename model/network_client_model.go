@@ -251,8 +251,10 @@ type AuthNetworkClientArgs struct {
 	// strict_exp and admin_refused too, kept for life and inherited by F's
 	// children (network_client_owner_model.go's checkForwardOnlyMint).
 	ForwardOnly bool `json:"forward_only,omitempty"`
-	// A new forwarding client's ClientKey, Ed25519, 32 bytes: with no binding,
-	// what its proofs are checked against. Taken only with forward_only.
+	// The ClientKey, Ed25519, 32 bytes, of a new forwarding client or of the
+	// sidecar an app enrolls as its device client's child: with no binding, what
+	// the client's proofs are checked against, and what a repeat of a mint whose
+	// answer was lost finds the client by.
 	ClientPublicKey []byte `json:"client_public_key,omitempty"`
 
 	// what POST /network/enroll adds to the mint (EnrollNetworkClient), which no
@@ -1049,6 +1051,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			if enrollment != nil {
 				enrollment.authKey = nil
 				enrollment.refusal = nil
+				enrollment.mintedClientId = nil
 			}
 
 			if !validateParent {
@@ -1135,6 +1138,18 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				marks = egressMarks
 			}
 			refuseLimitedSignInMarks(clientSession, marks)
+			// a new top-level client that declares no egress is exempt from the
+			// client caps for its life, so it is a strict_exp one (QD-1699). A
+			// child takes its parent's marks, and a client made before this rule
+			// keeps its own at a re-auth
+			if authClient.SourceClientId == nil && marks.declaresNoEgress && !marks.strictExp {
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: clientNoEgressStrictExpMessage,
+					},
+				}
+				return
+			}
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, authClient.ProxyConfig != nil); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
@@ -1245,6 +1260,11 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 						hook()
 					}
 					authKey, err := enrollment.consume(clientSession.Ctx, tx, clientSession.ByJwt)
+					if errors.Is(err, errEnrollmentMinted) {
+						// an earlier try of it made its client, which
+						// EnrollNetworkClient reissues; nothing is written here
+						return
+					}
 					if errors.Is(err, ErrAuthKeyRefused) {
 						enrollment.refusal = err
 						authClientResult = &AuthNetworkClientResult{
@@ -1458,7 +1478,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					ownerUserId:     &ownerUserId,
 					ephemeral:       authClient.Ephemeral,
 					marks:           marks,
-					clientPublicKey: forwardOnlyMintKey(authClient, parentMarks),
+					clientPublicKey: childMintKey(authClient, parentMarks),
 				}
 				// Keep the authenticated membership on marked, directly minted devices too. In a team a
 				// removed and rejoined member has a different member_id despite retaining the same user_id.
@@ -1612,8 +1632,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					authClientResult.Plan = hostedProxies.newProxyPlan()
 				}
 				if uniqueExitAssignment != nil {
-					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
+					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignmentInTx(
 						clientSession.Ctx,
+						tx,
 						uniqueExitAssignment,
 						uniqueExitPlan.replaceMode,
 						uniqueExitPlan.exitClass,
@@ -1679,9 +1700,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			}
 			return
 		}
-		// an enrollment always mints a new client
-		if enrollment != nil {
-			authClientError = errors.New("an enrollment reissues no client")
+		// an enrollment reissues only the client its own earlier try minted
+		if enrollment != nil && (enrollment.mintedClientId == nil || *enrollment.mintedClientId != *authClient.ClientId) {
+			authClientError = errors.New("an enrollment reissues no other client")
 			return
 		}
 
@@ -1694,10 +1715,39 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// important: must check `network_id = session network_id`
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 			server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
-			server.Raise(session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false))
+			if enrollment != nil {
+				// each try of the transaction decides again
+				enrollment.authKey = nil
+				enrollment.refusal = nil
+			}
+			refuseEnrollment := func(err error) {
+				enrollment.refusal = err
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: networkEnrollAuthKeyInvalidMessage,
+					},
+				}
+			}
+			if err := session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false); err != nil {
+				// as the mint's: an enrollment's credential is its key
+				// creator's sign-in, whose end refuses the key
+				if enrollment == nil || errors.Is(err, session.ErrAuthUnavailable) {
+					server.Raise(err)
+				}
+				refuseEnrollment(ErrAuthKeyRefused)
+				return
+			}
 			if err := lockProberShardClientAdmissionInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId); err != nil {
 				authClientError = err
 				return
+			}
+			if enrollment != nil {
+				err := enrollment.stand(clientSession.Ctx, tx, clientSession.ByJwt)
+				if errors.Is(err, ErrAuthKeyRefused) {
+					refuseEnrollment(err)
+					return
+				}
+				server.Raise(err)
 			}
 			// the client and its device are checked before either is written,
 			// so a refusal writes nothing. The client row is still locked
@@ -1917,14 +1967,21 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			byJwtWithClientId.AdminRefused = marks.adminRefused
 			byJwtWithClientId.DeclaresNoEgress = marks.declaresNoEgress
 			byJwtWithClientId.EgressWindow = authClient.EgressWindow
-			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || enrollment != nil {
 				// an API key reissuing its client keeps the client's own
-				// session rather than starting another (owner decision 1)
+				// session rather than starting another (owner decision 1), and
+				// so does an enrollment asked again: the answers of both its
+				// tries hold, whichever the device hears
 				server.Raise(session.ReuseClientSessionInTx(clientSession.Ctx, tx, byJwtWithClientId))
 			}
 			server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, byJwtWithClientId, clientSession.ByJwt.ClientId == nil))
 			byClientJwtSigned, mintErr := mint(clientSession.Ctx, tx, byJwtWithClientId)
 			server.Raise(mintErr)
+			closeCapability := ""
+			if enrollment != nil && enrollment.authKey.Ephemeral {
+				// the lost answer held the first
+				closeCapability = replaceClientLeaseCapabilityInTx(clientSession.Ctx, tx, *authClient.ClientId, server.NowUtc())
+			}
 			authClientResult = &AuthNetworkClientResult{
 				ByClientJwt:      &byClientJwtSigned,
 				ClientId:         authClient.ClientId,
@@ -1934,6 +1991,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				AclEnforcing:     marks.aclEnforcing,
 				EgressWindow:     authClient.EgressWindow,
 				ForwardOnly:      marks.forwardOnly,
+				Close:            closeCapability,
 			}
 		}, server.TxReadCommitted)
 	}
@@ -2433,6 +2491,8 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 		return 0, 0, err
 	}
 	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds, processChannels)
+	// a removed sidecar gives its place among the connected sidecars back
+	addSidecarClientsRemovedPostCommit(ctx, tx, networkId, deactivatedClientIds)
 	return lockedCount, deactivatedCount, nil
 }
 

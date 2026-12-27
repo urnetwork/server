@@ -639,3 +639,11 @@ func GetSmtpAggregateReports(ctx context.Context, networkId server.Id, since tim
 	})
 	return
 }
+
+// Whether complaint is a person's own report of a message URnetwork carried
+// (§21.8's Burner's reports; controller.AcceptAbuseMailReport): an abuse
+// complaint with no reporter, since who reported is kept nowhere. A feedback
+// loop's names its loop, and role mail has a type of its own.
+func SmtpPersonReportComplaint(complaint *smtpedgeservice.SmtpComplaint) bool {
+	return complaint != nil && complaint.Reporter == "" && complaint.Type == smtpedgeservice.SmtpComplaintTypeAbuse
+}

@@ -33,16 +33,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Ana shares a report with Cleo, who reads and edits it from a new phone. Ana
-// revokes the repo grant and removes Cleo from the team after writing again.
-func TestE2eUserTeam5HostedSdkRepo(t *testing.T) {
-	runUserTeam5HostedRepo(t, false, nil)
-}
-
 // Cleo's devices and tagged agent read shared history before losing repo
 // access. Ben edits the outline under the covering key and sponsors the agent.
 func TestE2eUserTeam5(t *testing.T) {
-	runUserTeam5HostedRepo(t, true, newUserTeam5Qualification(t))
+	runUserTeam5HostedRepo(t, newUserTeam5Qualification(t))
 }
 
 const (
@@ -50,6 +44,8 @@ const (
 	userTeam5BeforePhoneEdit  = "before Cleo's signed edit"
 	userTeam5AfterTabletJoin  = "after Cleo's tablet joined"
 	userTeam5AfterTeamRemoval = "after Cleo's signed team removal"
+	// the effect the close holds to one version for each write that landed
+	userTeam5VersionEffect = "file version"
 )
 
 type userTeam5Qualification struct {
@@ -97,10 +93,13 @@ func newUserTeam5Qualification(t *testing.T) *userTeam5Qualification {
 }
 
 // Shares the tested hosted setup and primary write across both TEAM-5 selectors.
-func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userTeam5Qualification) {
+func runUserTeam5HostedRepo(t *testing.T, qualification *userTeam5Qualification) {
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "TEAM-5", nil)
+	closing.leaveOut("the case moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case checks each signed statement as it lands", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if qualification != nil {
@@ -115,9 +114,7 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 		settings.Name = "shared-report"
 		settings.OwnerDeviceCount = 1
 		settings.Tags = nil
-		if collaborate {
-			settings.Tags = []string{userTeam5AgentTag}
-		}
+		settings.Tags = []string{userTeam5AgentTag}
 		// The team uses explicit repo grants for its general repos.
 		settings.Grants = []string{
 			`{"src":["autogroup:member"],"dst":["autogroup:self"],"via":["autogroup:self"],"allow":["dial","route"]}`,
@@ -140,7 +137,8 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 			t.Fatal(err)
 		}
 		const path = "reports/notes.txt"
-		initial := strings.Repeat("Initial notes for the team's fixture report.\n", 2048)
+		const notesLine = "Initial notes for the team's fixture report."
+		initial := strings.Repeat(notesLine+"\n", 2048)
 		second := initial[:1024] + "2" + initial[1025:]
 		cleoEdit := second[:2048] + "3" + second[2049:]
 		afterRevoke := cleoEdit[:4096] + "4" + cleoEdit[4097:]
@@ -199,18 +197,15 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 			t.Fatalf("Ana did not read Cleo's signed edit: %v", err)
 		}
 		previous := &sidecar.EvsWriteResult{PushId: before.PushId, Version: before.CommitVersion, PathVersion: before.Version}
-		var readers *userTeam5Collaboration
-		if collaborate {
-			secondPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(member.Root, "Bearer "), sdk.SidecarComponentEvs)
-			defer secondPhone.close(t)
-			approveUserTeam5Phone(ctx, t, laptop, secondPhone, member, repoId, grant)
-			history := []userTeam5Version{
-				{path: path, ack: first, content: initial, signer: anaId},
-				{path: path, ack: secondAck, content: second, signer: anaId},
-				{path: path, ack: previous, content: cleoEdit, signer: phoneIdentity.SidecarId},
-			}
-			readers = prepareUserTeam5Collaboration(ctx, t, world, team, member, ana, repo, laptop, phone, secondPhone, history, qualification)
+		secondPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(member.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer secondPhone.close(t)
+		approveUserTeam5Phone(ctx, t, laptop, secondPhone, member, repoId, grant)
+		history := []userTeam5Version{
+			{path: path, ack: first, content: initial, signer: anaId},
+			{path: path, ack: secondAck, content: second, signer: anaId},
+			{path: path, ack: previous, content: cleoEdit, signer: phoneIdentity.SidecarId},
 		}
+		readers := prepareUserTeam5Collaboration(ctx, t, world, team, member, ana, repo, laptop, phone, secondPhone, history, qualification)
 		oldKey, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
 		if err != nil || oldKey == nil {
 			t.Fatalf("read Ana's generation before removal: %v", err)
@@ -254,9 +249,7 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 			t.Fatalf("wait for the SDK's repo refusal: %v", ctx.Err())
 		}
 		latestVersion := userTeam5Version{path: path, ack: latest, content: afterRevoke, signer: anaId}
-		if readers != nil {
-			readers.checkRepoRemoval(ctx, t, world, repo, revoked, key, latestVersion)
-		}
+		readers.checkRepoRemoval(ctx, t, world, repo, revoked, key, latestVersion)
 
 		removed, err := team.RemoveMember(ctx, team.Owner, ana, member)
 		if err != nil {
@@ -266,12 +259,28 @@ func runUserTeam5HostedRepo(t *testing.T, collaborate bool, qualification *userT
 		if err != nil || ownerState.Member(member.MemberId) != nil {
 			t.Fatalf("the team's verified state still includes Cleo after removal: %v", err)
 		}
-		if readers != nil {
-			readers.checkTeamRemoval(ctx, t, world, repoId, member.MemberId, removed, ownerState)
-			readers.reassignAgentSponsor(ctx, t, world, team, ana, repoId, member.MemberId, removed)
-			qualification.checkEvsAvailability(ctx, t, world, userTeam5AfterTeamRemoval, "Ben's device",
-				readers.ben.Sidecar(), readers.benRepo, latestVersion)
+		readers.checkTeamRemoval(ctx, t, world, repoId, member.MemberId, removed, ownerState)
+		readers.reassignAgentSponsor(ctx, t, world, team, ana, repoId, member.MemberId, removed)
+		qualification.checkEvsAvailability(ctx, t, world, userTeam5AfterTeamRemoval, "Ben's device",
+			readers.ben.Sidecar(), readers.benRepo, latestVersion)
+		closing.Plant(world.T3().Net().Capture(), "a line of the report", notesLine)
+		closing.Screens().Showed("cleo's phone", "the report", second)
+		closing.Screens().Says("cleo's phone", "the report", notesLine)
+		for _, landed := range []*sidecar.EvsWriteResult{first, secondAck, previous, latest} {
+			closing.Effects().Did(userTeam5VersionEffect, landed.PushId.String())
 		}
+		closing.Effects().Read(userTeam5VersionEffect, func(readCtx context.Context) ([]string, error) {
+			history, err := repo.History(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
+			if err != nil {
+				return nil, err
+			}
+			pushIds := []string{}
+			for _, version := range history.Versions {
+				pushIds = append(pushIds, version.PushId.String())
+			}
+			return pushIds, nil
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.completed = true
 		}

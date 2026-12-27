@@ -137,7 +137,7 @@ func TestMigrationPingPublishedArtifactsAreRequired(t *testing.T) {
 // complete index definitions, the partition key and every partition's name
 // against its bounds; a catalog label alone is not proof.
 func TestMigrationPingQueryPinsExactShapes(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -188,7 +188,7 @@ func TestMigrationPingQueryPinsExactShapes(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	if alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
+	if alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source)); err != nil || len(alerts) != 0 {
 		t.Fatalf("complete ping migration artifact catalog is not coherent: %+v, %v", alerts, err)
 	}
 }
@@ -319,7 +319,7 @@ func migrationPingDatabaseCheck(t testing.TB, ctx context.Context) (Row, string)
 // their removal is no drift; a partition named against its bounds, or an old
 // table back, breaks the contract that owns it.
 func TestMigrationPingPartitionArtifactsOnAMigratedDatabase(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		row, drift := migrationPingDatabaseCheck(t, ctx)
 		for _, artifact := range migrationPingArtifacts {

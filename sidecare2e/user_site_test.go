@@ -158,6 +158,19 @@ type siteBrowser struct {
 // to the fixture, and Chromium's proxy refuses all other destinations.
 func newSiteBrowser(t *testing.T) *siteBrowser {
 	t.Helper()
+	routes := &siteBrowserRoutes{requestCounts: map[string]int{}}
+	server := httptest.NewTLSServer(routes)
+	t.Cleanup(server.Close)
+	routes.port = strings.TrimPrefix(server.URL, "https://127.0.0.1")
+	browser := startSiteBrowser(t, server, siteBrowserTimeout, sitePageHost+routes.port, siteKeyHost+routes.port, siteApiHost+routes.port)
+	browser.routes = routes
+	return browser
+}
+
+// Starts Chromium against one listener, which answers for each of the
+// authorities and nothing else does. The timeout bounds the browser's life.
+func startSiteBrowser(t testing.TB, server *httptest.Server, timeout time.Duration, authorities ...string) *siteBrowser {
+	t.Helper()
 	browserPath := os.Getenv("SIDECAR_CHROMIUM")
 	if browserPath == "" {
 		for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
@@ -170,21 +183,16 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 	if browserPath == "" {
 		t.Skip("headless Chromium is unavailable; set SIDECAR_CHROMIUM to its executable")
 	}
-	routes := &siteBrowserRoutes{requestCounts: map[string]int{}}
-	server := httptest.NewTLSServer(routes)
-	t.Cleanup(server.Close)
-	routes.port = strings.TrimPrefix(server.URL, "https://127.0.0.1")
-	hosts := []string{sitePageHost, siteKeyHost, siteApiHost}
-	allowedHosts := make(map[string]bool, len(hosts))
-	for _, host := range hosts {
-		allowedHosts[host+routes.port] = true
+	allowedHosts := make(map[string]bool, len(authorities))
+	for _, authority := range authorities {
+		allowedHosts[authority] = true
 	}
 	proxy := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodConnect || !allowedHosts[request.Host] {
 			http.Error(response, "outside the Chromium fixture", http.StatusForbidden)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), siteBrowserTimeout)
+		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), timeout)
 		if err != nil {
 			http.Error(response, "fixture listener unavailable", http.StatusBadGateway)
 			return
@@ -195,7 +203,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 			return
 		}
 		defer client.Close()
-		deadline := time.Now().Add(siteBrowserTimeout)
+		deadline := time.Now().Add(timeout)
 		_ = client.SetDeadline(deadline)
 		_ = upstream.SetDeadline(deadline)
 		if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
@@ -229,7 +237,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 	if os.Getenv("SIDECAR_CHROMIUM_NO_SANDBOX") == "1" {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), siteBrowserTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	t.Cleanup(cancel)
 	browserCommand, driverCommand, err := os.Pipe()
 	if err != nil {
@@ -261,7 +269,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	browser := &siteBrowser{command: driverCommand, response: bufio.NewReader(driverResponse), routes: routes}
+	browser := &siteBrowser{command: driverCommand, response: bufio.NewReader(driverResponse)}
 	t.Cleanup(func() {
 		// Let Chromium stop its renderers and flush its profile before
 		// removing the directory. The command context bounds a failed exit.
@@ -279,7 +287,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 }
 
 // Sends a DevTools command and ignores events while waiting for its answer.
-func (self *siteBrowser) call(t *testing.T, sessionId string, method string, params any, result any) {
+func (self *siteBrowser) call(t testing.TB, sessionId string, method string, params any, result any) {
 	t.Helper()
 	self.nextId++
 	command := struct {
@@ -375,25 +383,31 @@ type siteEngineStart struct {
 	Engine string
 }
 
-// The SITE-2 runner selects the Node or headless cases. Direct headless
-// invocations can select the storage and sharing cases individually.
+// What a model in the browser still needs of the product, for the reports of a run that cannot reach SITE-2's case.
+const site2Missing = "not run: ur.io's page runs no model of its own. The product has no engine Worker, no WebGPU probe and no ur-models bucket " +
+	"(DESIGN-COMPUTE.md 6.5, CO-47, CO-49): sidecar/infer_host_state_js.go gives the page no place for a model, sidecar.ur.io serves no /v1/engine/, " +
+	"and the release's infer_manifest.json names no browser model"
+
+// SITE-2's parts that the product has: a model's index, chunks, resume and check, by the native downloader that a page's
+// fixture asks. The headless parts drive a browser through pages of the test's own (testdata/pagecompute), which prove
+// what the browser does and nothing of ur.io's, so each has its own test and none counts for the case.
 func TestE2eUserSite2(t *testing.T) {
-	switch os.Getenv("SIDECAR_E2E_VARIANT") {
-	case "node":
-		checkSite2Node(t)
-	case "headless":
-		checkSiteEnginePolicy(t)
-		checkSiteEngineSharing(t)
-		checkSiteModelEviction(t)
-		checkSiteEngineRecovery(t)
-	default:
-		checkSiteEnginePolicy(t)
-	}
+	t.Skip(site2Missing)
 }
 
-// SITE-3 runs the page Harness under Node, with the page's fixture adapter
-// connecting it to the native Harness, approvals and continuation.
-func TestE2eUserSite3(t *testing.T) {
+// The parts of SITE-2 that the product has, by its native downloader under Node.
+func TestE2eUserSite2Download(t *testing.T) {
+	checkSite2Node(t)
+}
+
+// The policy the fixture's engine page is held to in a real browser.
+func TestE2eSite2EnginePolicy(t *testing.T) {
+	checkSiteEnginePolicy(t)
+}
+
+// The page Harness under Node beside SITE-3's journey (user_site_harness_test.go), with the page's fixture adapter
+// connecting it to a native Harness, its approvals and its continuation.
+func TestE2eSitePageHarnessCarrier(t *testing.T) {
 	runSiteNode(t, true, "TestPageHarnessUsesCarrierApprovalAndContinuesOnDesktop")
 }
 
@@ -485,7 +499,7 @@ func checkSiteEnginePolicy(t *testing.T) {
 
 // Two tabs on one network relay to one engine. A different network waits
 // until the owning frame has terminated its Worker and released the lock.
-func TestE2eUserSite2SharesEngineAcrossTabs(t *testing.T) {
+func TestE2eSite2SharesEngineAcrossTabs(t *testing.T) {
 	checkSiteEngineSharing(t)
 }
 
@@ -528,7 +542,7 @@ func checkSiteEngineSharing(t *testing.T) {
 
 // Deleting the model's actual OPFS bucket leaves a reload able to read the
 // page Worker's default-bucket state from IndexedDB.
-func TestE2eUserSite2ModelEvictionKeepsPageWorkerState(t *testing.T) {
+func TestE2eSite2ModelEvictionKeepsPageWorkerState(t *testing.T) {
 	checkSiteModelEviction(t)
 }
 
@@ -561,7 +575,7 @@ func checkSiteModelEviction(t *testing.T) {
 
 // A lost-device reply from the fake engine restarts the dedicated Worker.
 // The retried turn uses its replacement and leaves the page state readable.
-func TestE2eUserSite2RestartsEngineAfterGpuLoss(t *testing.T) {
+func TestE2eSite2RestartsEngineAfterGpuLoss(t *testing.T) {
 	checkSiteEngineRecovery(t)
 }
 

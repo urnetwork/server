@@ -3,11 +3,14 @@
 package controller
 
 // The Team bought in a store, against a fake Play and verified App Store claims, on Postgres with
-// MG6 (DESIGN.md 20.9; owner decisions 911, 922, 930; UI-109).
+// MG6 (DESIGN.md 20.9; owner decisions 911, 922, 929, 930; PAY-6; UI-109), and the further seats it
+// buys at ur.io.
 
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,6 +19,11 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+)
+
+const (
+	testTeamStoreMonth = "team.seats3.monthly"
+	testTeamStoreYear  = "team.seats3.yearly"
 )
 
 func testSetTeamStoreNow(now time.Time) func() {
@@ -407,5 +415,501 @@ func TestTeamFromGooglePlay(t *testing.T) {
 		handled, err = teamPlayRtdn(ctx, testPlaySubscriptionRtdn("supporter", "token_pro", computePlaySubscriptionRenewed))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, handled, false)
+	})
+}
+
+// A network that is no Team until convert, a clock the case moves, and the stores that sell a Team's
+// first seats: verified App Store claims and a fake Google Play.
+type testStoreTeam struct {
+	*testPaidSeats
+	env    *teamStripeTestEnv
+	play   *testComputePlayFake
+	now    time.Time
+	userId server.Id
+}
+
+func newTestStoreTeam(t testing.TB, ctx context.Context) *testStoreTeam {
+	t.Helper()
+	env := newTeamStripeTestEnv(t)
+	t.Cleanup(model.Testing_SetEscrowDrawOrder(true))
+	self := &testStoreTeam{testPaidSeats: &testPaidSeats{}, env: env, play: newTestComputePlayFake(t), now: server.NowUtc().Truncate(time.Second)}
+	self.networkId, self.userId = server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(ctx, self.networkId, "store-"+self.networkId.String(), self.userId)
+	self.clientSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.networkId, UserId: self.userId})
+
+	t.Cleanup(testKeepTeamClocks())
+	now := func() time.Time { return self.now }
+	teamStoreNow, teamSeatsNow, teamCheckoutNow, stripeDunningNow = now, now, now, now
+	play := NewComputePlayStore(nil, nil, &ComputePlayApi{
+		BaseUrl:     func() string { return self.play.server.URL },
+		PackageName: func() string { return testComputePlayPackage },
+		AuthHeader:  func(ctx context.Context, header http.Header) {},
+	})
+	previousProcess, previousPackage, previousRate := computePlayStoreProcess, playPackageNameFunc, playVerifyRateLimitFunc
+	previousAppleNow := appleVerifyNowFunc
+	computePlayStoreProcess = func() *ComputePlayStore { return play }
+	playPackageNameFunc = func() string { return testComputePlayPackage }
+	playVerifyRateLimitFunc = func(clientSession *session.ClientSession) error { return nil }
+	appleVerifyNowFunc = now
+	t.Cleanup(func() {
+		computePlayStoreProcess, playPackageNameFunc, playVerifyRateLimitFunc = previousProcess, previousPackage, previousRate
+		appleVerifyNowFunc = previousAppleNow
+	})
+	return self
+}
+
+// Makes the network a Team, as its owner's team-create does.
+func (self *testStoreTeam) convert(ctx context.Context) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, self.networkId))
+	})
+}
+
+// The verified claims of the App Store's transaction for a month of three seats from start.
+func (self *testStoreTeam) apple(transactionId string, start time.Time) map[string]any {
+	return testTeamAppleClaims(self.networkId, testTeamStoreMonth, transactionId, "team-original", start, start.AddDate(0, 1, 0))
+}
+
+// The same for a year from start.
+func (self *testStoreTeam) appleYear(transactionId string, start time.Time) map[string]any {
+	return testTeamAppleClaims(self.networkId, testTeamStoreYear, transactionId, "team-original", start, start.AddDate(1, 0, 0))
+}
+
+// The ends of the months' data the Team was granted, in order, and those of them that have not ended.
+func (self *testStoreTeam) months(t testing.TB, ctx context.Context) (endTimes []time.Time, liveEndTimes []time.Time) {
+	t.Helper()
+	for _, balance := range testTeamBalances(t, ctx, self.networkId) {
+		if balance.grantKind == string(model.GrantKindTeam) {
+			endTimes = append(endTimes, balance.endTime)
+			if self.now.Before(balance.endTime) {
+				liveEndTimes = append(liveEndTimes, balance.endTime)
+			}
+		}
+	}
+	slices.SortFunc(endTimes, time.Time.Compare)
+	slices.SortFunc(liveEndTimes, time.Time.Compare)
+	return
+}
+
+// The app's own report of a transaction, on networkId's person, and the status it is answered.
+func (self *testStoreTeam) verifyApple(t testing.TB, ctx context.Context, claims map[string]any, networkId server.Id) string {
+	t.Helper()
+	result, err := VerifyAppleTransactionClaims(claims, []string{"supporter_monthly"}, session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: self.userId}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Status
+}
+
+// The App Store's notice of a transaction, signed now; whether it was taken.
+func (self *testStoreTeam) notifyApple(t testing.TB, ctx context.Context, kind string, subtype string, claims map[string]any) bool {
+	t.Helper()
+	notification := testAppleNotification(kind, subtype, claims)
+	notification.SignedDate = self.now.UnixMilli()
+	processed, err := ProcessAppleNotification(ctx, notification, []string{"supporter_monthly"})
+	if err != nil {
+		t.Fatalf("%s: %v", kind, err)
+	}
+	return processed
+}
+
+// The app's own report of a Google Play purchase.
+func (self *testStoreTeam) verifyPlay(t testing.TB, productId string, token string) string {
+	t.Helper()
+	result, err := VerifyPlayPurchase(&VerifyPlayPurchaseArgs{ProductId: productId, PurchaseToken: token}, self.clientSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Status
+}
+
+// The seats the Team pays for now.
+func (self *testStoreTeam) paid(ctx context.Context) int64 {
+	return self.seats(ctx, self.now).Paid
+}
+
+// The network's tier, read past every cache.
+func (self *testStoreTeam) tier(ctx context.Context) model.NetworkTier {
+	return model.NetworkTierOfFresh(ctx, self.networkId)
+}
+
+// The month the App Store sells is credited once, and only to a network that is a Team; it holds its three seats and
+// the tier, keeps them while the store retries a renewal, ends with a refund and comes back with a reversed one.
+func TestTeamStoreAppleMonth(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.apple("team-1", start)
+
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusPending)
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeTeam)), 0)
+		self.convert(ctx)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, server.NewId()), VerifyPurchaseStatusWrongNetwork)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "SUBSCRIBED", "INITIAL_BUY", claims), false)
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeTeam)), 1)
+		// closing the account asks the App Store about it first
+		connect.AssertEqual(t, model.GetRemoveNetworkStoreSnapshot(ctx, self.networkId).AppleTransactionIds, []string{"team-1"})
+		// it bought no Pro
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeSupporter)), 0)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		connect.AssertEqual(t, self.tier(ctx), model.NetworkTierTeam)
+
+		// a shared family purchase and a sandbox one are no Team
+		for name, value := range map[string]string{"inAppOwnershipType": "FAMILY_SHARED", "environment": "Sandbox"} {
+			other := self.apple("team-"+value, start)
+			other[name] = value
+			connect.AssertEqual(t, self.verifyApple(t, ctx, other, self.networkId), VerifyPurchaseStatusInvalid)
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "DID_RENEW", "", other), false)
+		}
+		// nor does a family member's access going away end the buyer's Team, or put a refund on file
+		family := self.apple("team-1", start)
+		family["inAppOwnershipType"] = "FAMILY_SHARED"
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REVOKE", "", family), false)
+		connect.AssertEqual(t, model.TeamStorePaymentRefundedInConn(nil, ctx, model.SubscriptionMarketApple, "team-1"), false)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+
+		// the renewal fails and the store retries it for a while: the Team stays, with no more data
+		end := start.AddDate(0, 1, 0)
+		self.now = end.Add(time.Hour)
+		held := testAppleNotification("DID_FAIL_TO_RENEW", appleGracePeriodSubtype, claims)
+		held.SignedDate = self.now.UnixMilli()
+		held.RenewalInfo = map[string]any{"originalTransactionId": "team-original", "gracePeriodExpiresDate": float64(self.now.Add(72 * time.Hour).UnixMilli())}
+		for range 2 {
+			if processed, err := ProcessAppleNotification(ctx, held, []string{"supporter_monthly"}); err != nil || processed {
+				t.Fatalf("the grace period: %t %v", processed, err)
+			}
+		}
+		self.now = end.Add(49 * time.Hour)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeTeam)), 1)
+
+		renewed := self.apple("team-2", self.now)
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "DID_RENEW", "BILLING_RECOVERY", renewed), true)
+		self.now = self.now.Add(time.Hour * 24 * 10)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		self.notifyApple(t, ctx, "REFUND", "", renewed)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+		// neither a report nor a notice sent again credits a refunded month
+		connect.AssertEqual(t, self.verifyApple(t, ctx, renewed, self.networkId), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "DID_RENEW", "BILLING_RECOVERY", renewed), false)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", renewed), true)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+	})
+}
+
+// Google Play's month and year are read back from its API and credited once an order. A license tester's
+// purchase credits nobody, one that is not paid now stays with the app, and a voided order ends what it
+// gave; a notice that one was revoked ends nothing while Google Play holds it active.
+func TestTeamStorePlay(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(ctx)
+		start := self.now.Add(-time.Hour)
+		self.play.subscription("token-test", testTeamStoreMonth, "order-test", start, start.AddDate(0, 1, 0), self.networkId.String(), "")
+		self.play.subscriptions["token-test"]["testPurchase"] = map[string]any{}
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreMonth, "token-test"), VerifyPurchaseStatusInvalid)
+		otherNetworkId, _ := newTeamStripeTestNetwork(t, ctx)
+		self.play.subscription("token-other", testTeamStoreMonth, "order-other", start, start.AddDate(0, 1, 0), otherNetworkId.String(), "")
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreMonth, "token-other"), VerifyPurchaseStatusWrongNetwork)
+		// one whose own network is gone gets its money back
+		self.play.subscription("token-gone", testTeamStoreMonth, "order-gone", start, start.AddDate(0, 1, 0), server.NewId().String(), "")
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreMonth, "token-gone"), VerifyPurchaseStatusInvalid)
+		connect.AssertEqual(t, self.play.refunded(), []string{"order-gone"})
+		self.play.subscription("token-held", testTeamStoreMonth, "order-held", start, start.AddDate(0, 1, 0), self.networkId.String(), "")
+		for _, state := range []string{computePlayStateOnHold, computePlayStatePaused} {
+			self.play.renewal("token-held", state, true)
+			connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreMonth, "token-held"), VerifyPurchaseStatusPending)
+		}
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+
+		notice := func(productId string, token string, kind int) bool {
+			t.Helper()
+			handled, err := teamPlayRtdn(ctx, testPlaySubscriptionRtdn(productId, token, kind))
+			connect.AssertEqual(t, err, nil)
+			return handled
+		}
+		self.play.subscription("token-year", testTeamStoreYear, "order-year", start, start.AddDate(1, 0, 0), self.networkId.String(), "")
+		connect.AssertEqual(t, notice(testTeamStoreYear, "token-year", computePlaySubscriptionPurchased), true)
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreYear, "token-year"), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		// the year's data comes by the month
+		_, liveEndTimes := self.months(t, ctx)
+		connect.AssertEqual(t, len(liveEndTimes), 1)
+		connect.AssertEqual(t, len(self.play.acknowledges), 1)
+		connect.AssertEqual(t, notice(testTeamStoreYear, "token-year", computePlaySubscriptionRevoked), true)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+
+		// another product's notice and another order's void stay Pro's
+		connect.AssertEqual(t, notice("example.pro", "token-pro", computePlaySubscriptionPurchased), false)
+		voided := func(orderId string) bool {
+			t.Helper()
+			handled, err := teamPlayRtdn(ctx, &PlayRtdnMessage{VoidedPurchaseNotification: &PlayVoidedPurchaseNotification{OrderId: orderId}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return handled
+		}
+		connect.AssertEqual(t, voided("order-pro"), false)
+		connect.AssertEqual(t, voided("order-year"), true)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+		// Google Play may hold it active still
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreYear, "token-year"), VerifyPurchaseStatusInvalid)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+	})
+}
+
+// A payment whose money went back before it was credited gives nothing, whatever still names it: claims the App Store
+// signed before the refund, its notice sent again, or a Google Play subscription that a refund left active. Only the
+// store's own reversal credits it.
+func TestTeamStoreRefundComesFirst(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.apple("team-1", start)
+		// refunded while the network was no Team, and one that named no network
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND", "", claims), false)
+		unnamed := self.apple("team-9", start)
+		unnamed["originalTransactionId"] = "team-9"
+		delete(unnamed, "appAccountToken")
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND", "", unnamed), false)
+		self.convert(ctx)
+		for _, refunded := range []map[string]any{claims, unnamed} {
+			connect.AssertEqual(t, self.verifyApple(t, ctx, refunded, self.networkId), VerifyPurchaseStatusInvalid)
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "SUBSCRIBED", "INITIAL_BUY", refunded), false)
+		}
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		self.notifyApple(t, ctx, "REFUND", "", claims)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+
+		self.play.subscription("token-refunded", testTeamStoreMonth, "order-refunded", start, start.AddDate(0, 1, 0), self.networkId.String(), "")
+		_, err := playHandleVoidedPurchaseNotification(session.Testing_CreateClientSession(ctx, nil), testComputePlayPackage,
+			&PlayVoidedPurchaseNotification{PurchaseToken: "token-refunded", OrderId: "order-refunded"})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreMonth, "token-refunded"), VerifyPurchaseStatusInvalid)
+		connect.AssertEqual(t, len(self.play.acknowledges), 0)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
+	})
+}
+
+// A voided order whose notice was lost is found by the reconciler in the store's own list, and ends the Team it paid
+// for once. A dry run ends nothing.
+func TestTeamStorePlayVoidIsReconciled(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(ctx)
+		start := self.now.Add(-time.Hour)
+		self.play.subscription("token-1", testTeamStoreMonth, "order-1", start, start.AddDate(0, 1, 0), self.networkId.String(), "")
+		connect.AssertEqual(t, self.verifyPlay(t, testTeamStoreMonth, "token-1"), VerifyPurchaseStatusCredited)
+
+		defer disableAllReconcileStores(t)()
+		playEnv := newPlayWebhookTestEnv(t, playRevokeTestSupporterSkus())
+		previousHasCredentials := playReconcileHasCredentials
+		playReconcileHasCredentials = func() bool { return true }
+		defer func() { playReconcileHasCredentials = previousHasCredentials }()
+		playEnv.voidedPurchases = []map[string]any{{
+			"purchaseToken": "token-1", "orderId": "order-1", "voidedTimeMillis": strconv.FormatInt(self.now.UnixMilli(), 10),
+		}}
+		for _, run := range []struct {
+			dryRun bool
+			ended  int
+			paid   int64
+		}{{true, 1, 3}, {false, 1, 0}, {false, 0, 0}} {
+			reconciled, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketGoogle}, DryRun: run.dryRun})
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, []int{reconciled.Errors, reconciled.Ended}, []int{0, run.ended})
+			connect.AssertEqual(t, self.paid(ctx), run.paid)
+		}
+		connect.AssertEqual(t, model.PlayOrderVoidedInConn(nil, ctx, "order-1"), true)
+	})
+}
+
+// A database that does not answer says nothing of a purchase: the report fails and is sent again, where an invalid
+// answer would have the app finish a purchase that was paid.
+func TestTeamStorePlayLookupFailsAndIsAskedAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(ctx)
+		start := self.now.Add(-time.Hour)
+		rename := func(from string, to string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE `+from+` RENAME TO `+to))
+			})
+		}
+		for _, purchase := range []struct {
+			token   string
+			account string
+			table   string
+		}{
+			{"token-named", self.networkId.String(), "subscription_payment"},
+			{"token-unnamed", "", "play_purchase_binding"},
+		} {
+			self.play.subscription(purchase.token, testTeamStoreMonth, "order-"+purchase.token, start, start.AddDate(0, 1, 0), purchase.account, "")
+			rename(purchase.table, purchase.table+"_away")
+			args := &VerifyPlayPurchaseArgs{ProductId: testTeamStoreMonth, PurchaseToken: purchase.token}
+			result, err := teamPlayVerifyPurchase(args, self.clientSession)
+			rename(purchase.table+"_away", purchase.table)
+			if err == nil {
+				t.Fatalf("%s with no %s: %+v", purchase.token, purchase.table, result)
+			}
+			result, err = teamPlayVerifyPurchase(args, self.clientSession)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Status, VerifyPurchaseStatusCredited)
+		}
+	})
+}
+
+// A refunded year ends the running month's data at once, and the reversed refund gives it back to the end
+// it had, also once retention deleted the grant that the refund ended: whole where its grant is gone, once,
+// and with the tier. The month that ended before stays over.
+func TestTeamStoreAppleYearRefundReversed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(ctx)
+		today := self.now
+		// the year's second month runs today, and began at least eighteen days ago
+		start := today.AddDate(0, 0, -52)
+		claims := self.appleYear("team-year", start)
+		self.now = start.Add(time.Hour)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
+		_, liveEndTimes := self.months(t, ctx)
+		connect.AssertEqual(t, len(liveEndTimes), 1)
+
+		self.now = start.AddDate(0, 1, 2)
+		connect.AssertEqual(t, len(model.GrantDueTeamSeatMonths(ctx, self.now)), 1)
+		_, liveEndTimes = self.months(t, ctx)
+		connect.AssertEqual(t, len(liveEndTimes), 1)
+
+		// nothing deleted, all of the grants, then all but the last
+		for _, keptCount := range []int{2, 0, 1} {
+			self.now = self.now.Add(time.Hour)
+			self.notifyApple(t, ctx, "REFUND", "", claims)
+			connect.AssertEqual(t, self.paid(ctx), int64(0))
+			_, endedTimes := self.months(t, ctx)
+			connect.AssertEqual(t, len(endedTimes), 0)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					DELETE FROM transfer_balance
+					WHERE network_id = $1 AND end_time <= $2 AND balance_id NOT IN (
+						SELECT balance_id FROM transfer_balance WHERE network_id = $1 ORDER BY start_time DESC LIMIT $3
+					)
+				`, self.networkId, self.now, keptCount))
+			})
+
+			self.now = self.now.Add(5 * 24 * time.Hour)
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
+			_, restoredEndTimes := self.months(t, ctx)
+			connect.AssertEqual(t, restoredEndTimes, liveEndTimes)
+			connect.AssertEqual(t, self.paid(ctx), int64(3))
+			// the notice sent again gives nothing twice
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), false)
+			_, restoredEndTimes = self.months(t, ctx)
+			connect.AssertEqual(t, restoredEndTimes, liveEndTimes)
+			connect.AssertEqual(t, self.tier(ctx), model.NetworkTierTeam)
+		}
+		connect.AssertEqual(t, self.now.Before(today), true)
+	})
+}
+
+// A Team the App Store bills buys no second plan, and its first further seats by a checkout of their own,
+// once. From then on a seat is quoted and approved as any Team's is, the seats keep the Team where the
+// store's subscription ends, and Stripe's end of theirs ends it. Who may buy is the role gate's
+// (api's TestTeamCheckoutAtTheRoleGate).
+func TestTeamStoreFurtherSeats(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.apple("team-1", start)
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
+
+		checkout := func(seats int64) *TeamCheckoutResult {
+			t.Helper()
+			result, err := TeamCheckout(&TeamCheckoutArgs{Seats: seats}, self.clientSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		// the seats the store sold are sold no second time
+		connect.AssertEqual(t, checkout(3).Error.Code, TeamCheckoutErrorCodeSeatsTooFew)
+		connect.AssertEqual(t, self.quote(t, 4).Error.Code, TeamSeatsErrorCodeCheckoutRequired)
+		connect.AssertEqual(t, len(self.env.postedCheckoutForms()), 0)
+
+		first := checkout(4)
+		if first.Error != nil {
+			t.Fatalf("the checkout: %+v", first.Error)
+		}
+		connect.AssertEqual(t, checkout(4).SessionId, first.SessionId)
+		// another number ends the page that was open
+		second := checkout(5)
+		if second.Error != nil || second.SessionId == first.SessionId {
+			t.Fatalf("the checkout of another number: %+v", second)
+		}
+		connect.AssertEqual(t, self.env.checkouts[0]["status"], "expired")
+		forms := self.env.postedCheckoutForms()
+		connect.AssertEqual(t, len(forms), 2)
+		form := forms[1]
+		connect.AssertEqual(t, form.Get("line_items[0][price]"), testTeamPriceSeatMonth)
+		connect.AssertEqual(t, form.Get("line_items[0][quantity]"), "2")
+		for name, values := range form {
+			if slices.Contains(values, testTeamPriceSeatsMonth) {
+				t.Errorf("the checkout sells the first seats again in %s", name)
+			}
+		}
+		connect.AssertEqual(t, form.Get("subscription_data[metadata]["+stripeMetadataTeam+"]"), stripeTeamMark)
+		connect.AssertEqual(t, form.Get("subscription_data[metadata][network_id]"), self.networkId.String())
+		// opening it gave nothing
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+
+		// the page is paid
+		const subscriptionId, invoiceId = "sub_synthetic_further_seats", "in_synthetic_further_seats"
+		end := self.now.AddDate(0, 1, 0)
+		self.env.setSubscription(subscriptionId, self.networkId, true, "active")
+		self.env.setSubscriptionSeats(subscriptionId, false, false, 2, self.now, end)
+		setTestSeatsInvoice(self.env, invoiceId, subscriptionId, "paid", "subscription_create", false, false, 2, self.now, end)
+		for range 2 {
+			self.env.deliverInvoiceEvent(t, self.clientSession, "invoice.paid", invoiceId)
+		}
+		connect.AssertEqual(t, self.paid(ctx), int64(5))
+		connect.AssertEqual(t, self.env.confirmedCancellations()[subscriptionId], 0)
+		connect.AssertEqual(t, checkout(6).Error.Code, PurchaseErrorCodeAlreadySubscribed)
+
+		// the third further seat is quoted and approved
+		added := self.change(t, self.quote(t, 6).Quote)
+		if added.Error != nil {
+			t.Fatalf("the approval: %+v", added.Error)
+		}
+		connect.AssertEqual(t, self.paid(ctx), int64(6))
+		connect.AssertEqual(t, len(self.env.postedCheckoutForms()), 2)
+		removed := self.change(t, self.quote(t, 5).Quote)
+		if removed.Error != nil {
+			t.Fatalf("the removal: %+v", removed.Error)
+		}
+		connect.AssertEqual(t, []int64{removed.Seats, removed.NextSeats}, []int64{6, 5})
+
+		// the store's payment goes back: the seats keep the Team
+		self.notifyApple(t, ctx, "REFUND", "", claims)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		connect.AssertEqual(t, self.tier(ctx), model.NetworkTierTeam)
+
+		// Stripe ends them: what is paid stays to its end, and nothing renews
+		self.env.setSubscriptionStatus(subscriptionId, "canceled")
+		self.env.deliverSubscriptionDeleted(t, self.clientSession, subscriptionId)
+		connect.AssertEqual(t, self.paid(ctx), int64(3))
+		self.now = end.Add(25 * time.Hour)
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
 	})
 }

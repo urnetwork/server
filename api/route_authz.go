@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -480,6 +482,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /smtp/reports":                             routeAccessClient,   // the bearer's network's reports, to a sidecar with §8 read on the mail key's repo (§14.14)
 	"POST /smtp/appeal":                             routeAccessNetwork,  // an Owner's or Admin's recheck of the network's halts, never a client token (§14.8, AUTHZ1), the admin permission by the role gate
 	"POST /abuse/report":                            routeAccessPublic,   // §21.8's form: no credential, counted by the caller's keyed address hash (§21.16)
+	"POST /abuse/mail-report":                       routeAccessClient,   // the headers of mail its person reported as spam, whose reporter nothing keeps (§21.8), sidecar-classified
 	"GET /abuse/cases":                              routeAccessNetwork,  // the network's own cases (§21.16), the read permission by the role gate
 	"POST /abuse/appeal":                            routeAccessNetwork,  // an Owner's or Admin's appeal, never a client token (§21.16), the admin permission by the role gate
 	"GET /abuse/status":                             routeAccessClient,   // the bearer's own network's standing (§21.16), sidecar-classified
@@ -499,6 +502,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/config/adopt":                    routeAccessClient,   // a local store's log handed over at an upgrade or a renewal (§7.9)
 	"POST /network/storage/move":                    routeAccessClient,   // a bound device's own progress (owner decision 1322)
 	"GET /network/storage/move":                     routeAccessClient,   // a sign-in's or a bound device's: every device's progress
+	"POST /network/config/release":                  routeAccessClient,   // the hosted log stopped for the store that takes it over (§7.9)
 	"POST /account/payout-wallet":                   routeAccessAppAdmin, // redirects payouts
 	"GET /account/payout-wallet":                    routeAccessAppAdmin, // payout wallet read
 	"POST /account/circle-wallet":                   routeAccessPublic,
@@ -635,8 +639,11 @@ var routeAccessByRoute = map[string]routeAccess{
 // no client token, role or intended network gate either. A sidecar's token, a forwarding client's, a guest's and none
 // are answered alike, and the route's handler reads none of them. TestCredentialUnreadRoutesArePublic holds each to
 // the public class. DESIGN-COMPUTE §14.3's model routes (CO-49): "no token, so the api learns a file and an address
-// but never a member" (§6.5).
+// but never a member" (§6.5). GET /hello is the one connect's client strategy asks, with the bearer of the request it
+// goes beside, to learn that api answers: refused, each of a sidecar's requests was one more refusal on the count that
+// watches for a sidecar's token where it has no business (HOME-10).
 var credentialUnreadRoutes = map[string]bool{
+	"GET /hello":                                  true,
 	"GET /compute/models/([^/]+)/index":           true,
 	"HEAD /compute/models/([^/]+)/index":          true,
 	"GET /compute/models/([^/]+)/chunks/([^/]+)":  true,
@@ -659,7 +666,7 @@ var lagGuestRoutes = map[string]bool{
 // §5-§21 joins this list when it lands; §7.4 names those it knows
 // (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
-// GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
+// GET /abuse/status and POST /abuse/mail-report), and TestSidecarTokenRoutes fails a route under those paths
 // that is not here. The route's own class still applies, so /smtp/appeal,
 // /mail/disable, /mail/enable-again and /mail/direct-mx stay refused.
 //
@@ -727,9 +734,10 @@ var strictExpRoutes = map[string]bool{
 	"POST /smtp/dkim-keys": true,
 	"GET /smtp/status":     true,
 	"GET /smtp/reports":    true,
-	// §21.16's status, the one /abuse/ route a sidecar reaches (ABUSE-M5-11): the report, cases, appeal and staff
-	// routes refuse it here
-	"GET /abuse/status": true,
+	// §21.16's status (ABUSE-M5-11) and a person's mail report (§21.8), the two /abuse/ routes a sidecar reaches: the
+	// form's report, cases, appeal and staff routes refuse it here
+	"GET /abuse/status":       true,
+	"POST /abuse/mail-report": true,
 	// §16.6's cancel (MCP-M3-23)
 	"POST /approval/cancel": true,
 	// §13.15's certificate routes (TLS-M5-16); the two order routes take a service token, so a
@@ -762,6 +770,8 @@ var strictExpRoutes = map[string]bool{
 	// a device's storage on its way to our servers (owner decision 1322)
 	"POST /network/storage/move": true,
 	"GET /network/storage/move":  true,
+	// §7.9's downgrade: the hosted log stopped for the store that takes it over
+	"POST /network/config/release": true,
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04), each a sidecar's: §9.10's rights refuse what a device
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
 	"GET /compute/balance":         true,
@@ -869,6 +879,20 @@ var clientRefusesAdmin = model.ClientRefusesAdmin
 // The key a strict_exp bearer's proof must be signed by. Tests replace it.
 var clientProofPublicKey = model.ClientProofPublicKey
 
+// Whether a client was removed from its network, which no client comes back
+// from. Tests replace it.
+var clientRemoved = func(ctx context.Context, clientId server.Id) (removed bool) {
+	// a lookup that fails answers false: the proof gate's refusal stands
+	server.HandleError(func() {
+		_, err := model.FindActiveClientNetwork(ctx, clientId)
+		removed = errors.Is(err, model.ErrActiveClientNotFound)
+	})
+	return
+}
+
+// The route that renews a sidecar's token.
+const strictExpRefreshRouteKey = "GET /auth/refresh"
+
 // Whether a client is a forwarding client or a child of one. Tests replace it.
 var clientForwardOnly = model.ClientForwardOnly
 
@@ -939,8 +963,10 @@ func refuseForwardOnly(ctx context.Context, routeKey string, byJwt *session.ByJw
 // Whether the request's proof shows the strict_exp bearer holds its ClientKey:
 // its newest bound key, the proof naming the request's method and its path at
 // the api's public origin. A proof spends its jti here, whatever the gate then
-// decides.
-func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
+// decides. The error is session.ErrAuthUnavailable where the store that holds the
+// key, or the spent proofs, could not say: the proof may well be good, and a
+// device that is told so asks again instead of taking it as refused.
+func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
 	boundKey, err := clientProofPublicKey(r.Context(), *byJwt.ClientId)
 	if err == nil {
 		var dpopRequest *session.DpopRequest
@@ -953,9 +979,12 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 		if glog.V(1) {
 			glog.Infof("[auth][%s]proof of client %s refused: %s\n", byJwt.NetworkId, byJwt.ClientId, err)
 		}
-		return false
+		if errors.Is(err, model.ErrClientKeyUnread) || errors.Is(err, session.ErrAuthUnavailable) {
+			return false, session.ErrAuthUnavailable
+		}
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // applyRouteAccess marks the agent key routes as routes an agent key
@@ -983,8 +1012,18 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		access := routeAccessFor(route)
 		routeKey := routeAccessKey(route)
 		if strictExpProofRoutes[routeKey] {
-			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
-				return !strictExpProofHolds(r, bearerToken, byJwt) && refuseP0Call(routeKey, p0RefusalProof, byJwt)
+			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
+				holds, err := strictExpProofHolds(r, bearerToken, byJwt)
+				if err != nil || holds {
+					return false, err
+				}
+				if routeKey == strictExpRefreshRouteKey && clientRemoved(r.Context(), *byJwt.ClientId) {
+					// a signed revocation ends the client's proof key with the client (§7.10's Community paragraph), so it
+					// can prove nothing. The handler's authentication answers a removed client 401, on which its sidecar
+					// leaves the network (§5.6, §18.5); a 403 it would ask past until its token expires.
+					return false, nil
+				}
+				return refuseP0Call(routeKey, p0RefusalProof, byJwt), nil
 			})
 		}
 		if teamSignInRefused(routeKey) {

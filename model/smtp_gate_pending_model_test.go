@@ -25,7 +25,7 @@ func TestSmtpGateFactsReadTheZonesReportToken(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
-		Testing_CreateNetwork(ctx, networkId, "gate-"+server.NewId().String()[:8], server.NewId())
+		Testing_CreateNetwork(ctx, networkId, "gate-"+server.NewId().String()[28:], server.NewId())
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)
 		}

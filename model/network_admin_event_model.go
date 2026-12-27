@@ -84,6 +84,8 @@ const (
 	AdminEventTargetMember = "member"
 	// a sidecar of the network (§5), by sidecar_id
 	AdminEventTargetSidecar = "sidecar"
+	// a client of the network that no sidecar is bound to, by client_id
+	AdminEventTargetClient = "client"
 )
 
 // The actions. Each is a fixed word, never built from input.
@@ -228,6 +230,15 @@ func adminEventChain(prevSha256 []byte, event *NetworkAdminEvent) []byte {
 	return h.Sum(nil)
 }
 
+// Takes the network's chain lock, held to the end of the caller's transaction.
+func lockAdminEventChainInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('network_admin_event:' || $1::uuid::text, 0))`,
+		networkId,
+	))
+}
+
 // Appends the event to its network's chain in the caller's transaction and
 // returns it as stored. A binary that does not link MG1 records nothing and
 // returns nil. Safe under any isolation level (see the file header).
@@ -235,19 +246,83 @@ func AddAdminEventInTx(ctx context.Context, tx server.PgTx, event *AdminEvent) *
 	return addAdminEventInTxAt(ctx, tx, event, server.NowUtc())
 }
 
-// AddAdminEventInTx at a given now. The event time never falls below the
-// previous event's, so time order and seq order agree for the sweep.
-func addAdminEventInTxAt(ctx context.Context, tx server.PgTx, event *AdminEvent, now time.Time) *NetworkAdminEvent {
-	if !server.SidecarMg1Linked() {
-		return nil
+// Appends the event once for each target, in targetIds' order, in one statement
+// whatever their number: one change of many members. Its events are otherwise
+// AddAdminEventInTx's.
+func AddAdminEventOfTargetsInTx(ctx context.Context, tx server.PgTx, event *AdminEvent, targetIds []server.Id) {
+	if !server.SidecarMg1Linked() || len(targetIds) == 0 {
+		return
 	}
-	checkAdminEvent(event)
-	// the network's chain lock, held to the end of the caller's transaction
-	server.RaisePgResult(tx.Exec(
+	first := nextAdminEventInTx(ctx, tx, event, server.NowUtc())
+	seqs, prevSha256s, chainSha256s := []int64{}, [][]byte{}, [][]byte{}
+	prevSha256 := first.PrevSha256
+	for i, targetId := range targetIds {
+		targeted := *first
+		targeted.Seq, targeted.TargetId = first.Seq+int64(i), &targetId
+		chainSha256 := adminEventChain(prevSha256, &targeted)
+		seqs = append(seqs, targeted.Seq)
+		prevSha256s = append(prevSha256s, prevSha256)
+		chainSha256s = append(chainSha256s, chainSha256)
+		prevSha256 = chainSha256
+	}
+	// a conflict is what addAdminEventInTxAt says of one
+	tag := server.RaisePgResult(tx.Exec(
 		ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended('network_admin_event:' || $1::uuid::text, 0))`,
-		event.NetworkId,
+		`
+			INSERT INTO network_admin_event (
+				network_id,
+				seq,
+				event_time,
+				actor_kind,
+				actor_id,
+				action,
+				target_kind,
+				target_id,
+				result,
+				request_id,
+				prev_sha256,
+				chain_sha256
+			)
+			SELECT
+				$1::uuid,
+				targeted.seq,
+				$2::timestamp,
+				$3::text,
+				$4::uuid,
+				$5::text,
+				$6::text,
+				targeted.target_id,
+				$7::text,
+				$8::uuid,
+				targeted.prev_sha256,
+				targeted.chain_sha256
+			FROM unnest($9::bigint[], $10::uuid[], $11::bytea[], $12::bytea[]) AS targeted(seq, target_id, prev_sha256, chain_sha256)
+			ON CONFLICT (network_id, seq) DO NOTHING
+		`,
+		first.NetworkId,
+		first.EventTime,
+		first.ActorKind,
+		first.ActorId,
+		first.Action,
+		first.TargetKind,
+		first.Result,
+		first.RequestId,
+		seqs,
+		targetIds,
+		prevSha256s,
+		chainSha256s,
 	))
+	if tag.RowsAffected() != int64(len(targetIds)) {
+		panic(fmt.Errorf("admin events from %d of network %s are taken under the chain lock", first.Seq, first.NetworkId))
+	}
+}
+
+// The event at the end of its network's chain, still without its chain value, the
+// chain's lock held to tx's end. The event time never falls below the previous
+// event's, so time order and seq order agree for the sweep.
+func nextAdminEventInTx(ctx context.Context, tx server.PgTx, event *AdminEvent, now time.Time) *NetworkAdminEvent {
+	checkAdminEvent(event)
+	lockAdminEventChainInTx(ctx, tx, event.NetworkId)
 
 	stored := &NetworkAdminEvent{
 		AdminEvent: *event,
@@ -255,6 +330,7 @@ func addAdminEventInTxAt(ctx context.Context, tx server.PgTx, event *AdminEvent,
 		EventTime:  now.UTC().Truncate(time.Microsecond),
 		PrevSha256: adminEventGenesisSha256,
 	}
+	first := true
 	result, err := tx.Query(
 		ctx,
 		`
@@ -268,6 +344,7 @@ func addAdminEventInTxAt(ctx context.Context, tx server.PgTx, event *AdminEvent,
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
+			first = false
 			var seq int64
 			var eventTime time.Time
 			var chainSha256 []byte
@@ -279,6 +356,18 @@ func addAdminEventInTxAt(ctx context.Context, tx server.PgTx, event *AdminEvent,
 			}
 		}
 	})
+	if first {
+		restartNetworkAuditWebhooksInTx(ctx, tx, event.NetworkId)
+	}
+	return stored
+}
+
+// AddAdminEventInTx at a given now.
+func addAdminEventInTxAt(ctx context.Context, tx server.PgTx, event *AdminEvent, now time.Time) *NetworkAdminEvent {
+	if !server.SidecarMg1Linked() {
+		return nil
+	}
+	stored := nextAdminEventInTx(ctx, tx, event, now)
 	stored.ChainSha256 = adminEventChain(stored.PrevSha256, stored)
 
 	// A conflict here means this transaction's snapshot predates the head the

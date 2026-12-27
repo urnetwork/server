@@ -29,7 +29,8 @@ package model
 //	           which bounds access after the IdP disables the user where no
 //	           SCIM runs
 //
-// A new IdP owes Owners and Admins the network authority notice (§7.8).
+// A new IdP owes Owners and Admins the network authority notice (§7.8), and so
+// does one taken away (network_idp_remove_model.go).
 //
 // A sign-in's flow waits between its start and its callback in Redis, under
 // {sso_<state>} for FlowTtl, and is taken once (RedisNetworkSsoFlowStore;
@@ -227,17 +228,10 @@ func ValidNetworkIdpIssuer(issuer string) error {
 	return nil
 }
 
-// Whether api may dial address for an IdP: a public unicast address, never a
-// loopback, private, link-local, shared, multicast or unspecified one.
+// Whether api may dial address for an IdP or an audit webhook
+// (PublicInternetAddress).
 func NetworkIdpPublicAddress(address netip.Addr) bool {
-	address = address.Unmap()
-	if !address.IsValid() || address.IsLoopback() || address.IsPrivate() || address.IsLinkLocalUnicast() ||
-		address.IsLinkLocalMulticast() || address.IsInterfaceLocalMulticast() || address.IsMulticast() || address.IsUnspecified() {
-		return false
-	}
-	// 100.64.0.0/10, carrier-grade NAT, which reaches inside networks too
-	sharedPrefix := netip.MustParsePrefix("100.64.0.0/10")
-	return !sharedPrefix.Contains(address)
+	return PublicInternetAddress(address)
 }
 
 // A dialer's Control that refuses every non-public address, so a name that
@@ -622,7 +616,8 @@ type NetworkSsoLogin struct {
 // for an unlinked identity with no linking user, whatever email it asserts, and
 // ErrNetworkSsoOtherAddress for one whose address is not the team's, before
 // anybody is asked to link it. A linked identity is its sub alone, so a new
-// address changes nothing for it.
+// address changes nothing for it. ErrNetworkSsoProviderGone for an IdP the network no
+// longer has.
 func ResolveNetworkSsoLoginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -632,6 +627,9 @@ func ResolveNetworkSsoLoginInTx(
 	now time.Time,
 	settings *NetworkIdpSettings,
 ) (*NetworkSsoLogin, error) {
+	if !HoldNetworkIdpInTx(ctx, tx, idp.NetworkId, idp.IdpId) {
+		return nil, ErrNetworkSsoProviderGone
+	}
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
 	if !linked {
@@ -661,9 +659,16 @@ func ResolveNetworkSsoLoginInTx(
 			// recorded for that and never read as an identity
 			email = &identity.Email
 		}
+		var scimUserId *server.Id
+		if email != nil {
+			// the id the same IdP was answered when it provisioned the person,
+			// so that its active=false finds them
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), now)
+		}
 		var waiting bool
 		var err error
 		member, waiting, err = addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+			MemberId:  scimUserId,
 			NetworkId: idp.NetworkId,
 			UserId:    login.UserId,
 			Email:     email,

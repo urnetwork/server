@@ -16,8 +16,7 @@ import (
 )
 
 func TestCache(t *testing.T) {
-	// The loop below runs for about 50s of the 60s ttl, so pin the value ttl
-	// jitter, which could otherwise end the value up to 6s early.
+	// The stored lifetime is read below, so pin the jitter that shortens it.
 	prior := handlerCacheValueTtlJitter
 	defer func() { handlerCacheValueTtlJitter = prior }()
 	handlerCacheValueTtlJitter = func(time.Duration) time.Duration { return 0 }
@@ -36,30 +35,28 @@ func TestCache(t *testing.T) {
 				Message: "hello!",
 			}, nil
 		}
-		f := CacheNoAuth(impl, "cache_test", 60*time.Second)
+		const ttl = 6000 * time.Second
+		f := CacheNoAuth(impl, "cache_test", ttl)
 
 		clientSession := session.Testing_CreateClientSession(ctx, nil)
 		// warm
 		_, err := f(clientSession)
 		connect.AssertEqual(t, err, nil)
 
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(100 * time.Millisecond):
+		// the store ends the value, and it holds it for the ttl that was asked for
+		var remaining time.Duration
+		server.Redis(ctx, func(client server.RedisClient) {
+			remaining, err = client.PTTL(ctx, newHandlerCacheKeys("cache_test").value).Result()
+		})
+		connect.AssertEqual(t, err, nil)
+		if remaining <= ttl-ttl/handlerCacheValueTtlJitterDivisor || ttl < remaining {
+			t.Fatalf("the stored value has %v to live, want about %v", remaining, ttl)
 		}
 
 		for range 1024 {
 			r, err := f(clientSession)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, r.Message, "hello!")
-
-			timeout := time.Duration(16+mathrand.IntN(64)) * time.Millisecond
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(timeout):
-			}
 		}
 
 		connect.AssertEqual(t, int(callCount.Load()), 1)

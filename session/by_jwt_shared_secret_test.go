@@ -936,6 +936,33 @@ func TestByJwtSharedSecretFromJwtYmlSigns(t *testing.T) {
 	runByJwtRotationChild(t, t.Name(), vaultRoot)
 }
 
+// A test's own secret signs and verifies with no vault read, on a machine whose
+// vault holds no key; a token of the keyring before it does not verify, and
+// that keyring is back after it.
+func TestTestingUseByJwtSharedSecretReadsNoVault(t *testing.T) {
+	keyringBefore := defaultByJwtKeyring
+	restoreFirst := Testing_UseByJwtSharedSecret(byJwtTestSecret("the first test's"))
+	firstSigned := newByJwtTestClaims().Testing_Sign()
+	restore := Testing_UseByJwtSharedSecret(byJwtTestSecret("the second test's"))
+	claims := newByJwtTestClaims()
+	signed := claims.Testing_Sign()
+	parsed, err := ParseByJwtForAudience(t.Context(), signed, ByJwtAudienceApi)
+	if err != nil || parsed.NetworkId != claims.NetworkId {
+		t.Fatalf("the secret's own token: %v", err)
+	}
+	if _, err := ParseByJwtForAudience(t.Context(), firstSigned, ByJwtAudienceApi); err == nil {
+		t.Fatal("a token of another secret verified")
+	}
+	restore()
+	if _, err := ParseByJwtForAudience(t.Context(), firstSigned, ByJwtAudienceApi); err != nil {
+		t.Fatalf("the keyring before it is not back: %v", err)
+	}
+	restoreFirst()
+	if defaultByJwtKeyring != keyringBefore {
+		t.Fatal("the process keyring is not back")
+	}
+}
+
 // A verifier that read its keys before the vault delivery added the secret to
 // jwt.yml accepts the secret's tokens, as signers that start after the delivery
 // sign them. Until then it signed with the token key.

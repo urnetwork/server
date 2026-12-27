@@ -50,6 +50,13 @@ package model
 //	         and the marks that stop tlsedge from charging the network follow
 //	         the commit. A grant outlives the sign-in it was given at by 30
 //	         days, and tlsedge asks no membership
+//	invites  every invitation the person could still accept, those to the
+//	         membership's email or to an address they sign in with, ends
+//	         (EndNetworkInvitesOfUserInTx): one sent twice, or one they opened
+//	         as a member already, would let them in again after the team
+//	         removed them. An invitation made after the removal stands: it is
+//	         an Owner's or Admin's word. Those the member made end with it too
+//	         (network_invite_end.go)
 //	rev/     §7.10's chain on the member itself owes rev/<network>/member/
 //	         <member_id> (TEAM-M1-07), which voids its service tokens at evs and
 //	         gkm within their 15 minutes
@@ -86,8 +93,8 @@ package model
 // no longer lists (sidecar's ConfigState.UnsignedMemberRemovals), and SCIM's
 // queue names its own (network_scim_model.go). When the MemberRevoke lands,
 // config_log_effects.go ends the member again, which is idempotent, its keys
-// included (removeConfigMemberInTx), so a MemberRevoke an admin device signed
-// with no denial before it ends them too.
+// and invitations included (removeConfigMemberInTx), so a MemberRevoke an admin
+// device signed with no denial before it ends them too.
 //
 // Nothing here reads or writes network_member unless the binary links MG6, nor
 // network_auth_key unless it links MG1, nor account_api_key's creators and
@@ -146,6 +153,8 @@ type NetworkMemberDenied struct {
 	// the charges the member let the network pay for at sites it signed in
 	// to, which the denial ended
 	EndedChargeGrantCount int64
+	// the invitations the person could still accept, which the denial ended
+	EndedInvites []*NetworkScimUserInvite
 }
 
 // Whether a key the denial ended was pre-approved, so that a copy of its
@@ -164,7 +173,8 @@ var ErrNetworkMemberNotFound = errors.New("No such member of the team.")
 // its untagged clients deactivated, every auth key and API key its user made
 // in the network deleted, every application it approved and every charge it
 // accepted for the network ended, §7.10's chain on the member, its
-// network_member row deleted, and the removal's own admin event recorded. ErrNetworkMemberNotFound
+// network_member row and the invitations its person could still accept deleted,
+// and the removal's own admin event recorded. ErrNetworkMemberNotFound
 // when the network holds no such membership, which a removal racing this one
 // also answers, after its commit. A binary that does not link MG6 refuses.
 func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkMemberDenial) (*NetworkMemberDenied, error) {
@@ -241,6 +251,8 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 	denied.DeletedApiKeys = endNetworkMemberApiKeysInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Event, denial.Time)
 	denied.EndedApplicationCount = endNetworkMemberApplicationsInTx(ctx, tx, denial.NetworkId, member.UserId, denial.Time)
 	denied.EndedChargeGrantCount = endNetworkMemberChargeGrantsInTx(ctx, tx, denial.NetworkId, member.UserId, member.MemberId)
+	// before the removal's effects, which end them too: who sent them learns which
+	denied.EndedInvites = EndNetworkInvitesOfUserInTx(ctx, tx, denial.NetworkId, member.UserId, member.Email)
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{
 		Subjects: []*RemovalSubject{{NetworkId: denial.NetworkId, Kind: sidecar.RevocationKindMember, SubjectId: denial.MemberId}},
 		Reason:   sidecar.RevocationReasonRemoved,
@@ -258,6 +270,8 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 	if member.Role.SignsForAdmins() {
 		scheduleNoticeNetworkAdminsStandingInTx(ctx, tx, denial.NetworkId)
 	}
+	// the seat the member held is free for the join that waits longest
+	AdmitWaitingTeamMembersInTx(ctx, tx, denial.NetworkId, denial.Time)
 	AddAdminEventInTx(ctx, tx, denial.Event)
 	return denied, nil
 }
@@ -473,6 +487,56 @@ func CountNetworkOwnersInTx(ctx context.Context, tx server.PgTx, networkId serve
 		}
 	})
 	return
+}
+
+// What the team loses with its Owner memberId, read in tx, for a removal to
+// refuse: last, no other live Owner; lastThroughIdp, others hold the role, but
+// the team signs in only through its IdP (§7.6) and this Owner alone has signed
+// in through it, so whether any of the others can is not known and nobody might
+// be left to change the rule. An Owner who never signed in there is no such
+// loss. The live Owners' rows stay locked FOR UPDATE until tx ends, taken in
+// member_id order, the order an account deletion locks a team's Owners in
+// (account_last_owner_model.go), so a deletion, removal or role change of
+// another Owner waits for tx, or tx for it, and no two of them each leave the
+// other's Owner as the last. Under RepeatableRead a row the winner changed
+// fails tx with a serialization failure, which server.Tx reruns.
+func LastNetworkOwnerInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id) (last bool, lastThroughIdp bool) {
+	if !server.SidecarMg6Linked() {
+		return false, false
+	}
+	owner, ownerLinked, otherOwner, otherLinked := false, false, false, false
+	result, err := tx.Query(
+		ctx,
+		`
+			/* team-owner-count-lock */
+			SELECT member_id, `+networkMemberSsoLinkedSql+`
+			FROM network_member
+			WHERE network_id = $1 AND role = $2 AND NOT pending
+			ORDER BY member_id
+			FOR UPDATE
+		`,
+		networkId,
+		string(NetworkMemberRoleOwner),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var ownerMemberId server.Id
+			var linked bool
+			server.Raise(result.Scan(&ownerMemberId, &linked))
+			if ownerMemberId == memberId {
+				owner, ownerLinked = true, linked
+			} else {
+				otherOwner, otherLinked = true, otherLinked || linked
+			}
+		}
+	})
+	if !owner {
+		return false, false
+	}
+	if !otherOwner {
+		return true, false
+	}
+	return false, ownerLinked && !otherLinked && lockNetworkSsoRuleInTx(ctx, tx, networkId)
 }
 
 // Owes the network authority notice for a member the server denied who was in

@@ -1396,6 +1396,10 @@ func RemoveNetworkPeer(
 // list reads, and its hosted proxy, isolated and provider registrations go from
 // their zsets.
 //
+// The removal has committed, so the slot is freed whatever becomes of the
+// caller: a request that ended as its answer was on its way would otherwise
+// leave it taken until the registration expires.
+//
 // The slot is released first (networkPeerReleasedKey). Until the removal's
 // close reaches the client's connection, its announce or its resident's
 // heartbeat (hosted proxy, isolated, provider install, intent count) can still
@@ -1404,6 +1408,8 @@ func RemoveNetworkPeer(
 // lands after it adds nothing, and one that landed before goes with the
 // removals below.
 func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId server.Id) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+	defer cancel()
 	server.Redis(ctx, func(r server.RedisClient) {
 		server.Raise(r.Set(ctx, networkPeerReleasedKey(networkId, clientId), 1, networkPeerReleasedHold).Err())
 	})

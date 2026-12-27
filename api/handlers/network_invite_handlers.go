@@ -74,7 +74,7 @@ func NetworkMemberInviteJoin(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, model.DefaultNetworkInviteJoinSettings().MaxBodyByteCount)
 	}
-	router.WrapWithInputRequireAuth(model.NetworkMemberInviteJoin, w, r)
+	router.WrapWithInputRequireAuth(controller.NetworkMemberInviteJoin, w, r)
 }
 
 // GET /network/member-invite-joins?after=<sidecar_id>: the devices that ask to

@@ -63,10 +63,14 @@ type teamStripeTestEnv struct {
 	// the next change's charge is refused, or its answer is lost after it was made
 	declineNextCharge      bool
 	loseNextUpdateResponse bool
+	// called once, when the next change arrives
+	onNextUpdate func()
 	// the next change whose key ends with this step is refused for another reason than the card
 	refuseUpdateStep string
 	// each customer's balance: credits are negative
 	balances map[string][]map[string]any
+	// Stripe lists no checkout sessions: each listing is answered 503
+	refuseCheckoutLists bool
 
 	testServer *httptest.Server
 }
@@ -164,6 +168,11 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 	})
 	mux.HandleFunc("GET /v1/checkout/sessions", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
+		if env.refuseCheckoutLists {
+			env.stateLock.Unlock()
+			writeJson(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"type": "api_error", "message": "synthetic refused listing"}})
+			return
+		}
 		data := []any{}
 		minCreated, _ := strconv.ParseInt(r.URL.Query().Get("created[gte]"), 10, 64)
 		for i := len(env.checkouts) - 1; 0 <= i; i-- {
@@ -285,6 +294,10 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		if sub == nil {
 			notFound(w)
 			return
+		}
+		if onUpdate := env.onNextUpdate; onUpdate != nil {
+			env.onNextUpdate = nil
+			onUpdate()
 		}
 		key := r.Header.Get("Idempotency-Key")
 		if index, ok := env.updateKeys[key]; ok && key != "" {

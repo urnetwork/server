@@ -21,6 +21,7 @@ import (
 var (
 	_ dnsservice.DnsCanaryWriter       = (*Canaries)(nil)
 	_ dnsservice.DnsCanaryVerdictStore = (*Canaries)(nil)
+	_ dnsservice.DnsMailSharedStore    = (*Canaries)(nil)
 	_ dnsservice.DnsReadyStore         = (*Canaries)(nil)
 )
 
@@ -65,6 +66,11 @@ func (self *Canaries) PutCanary(ctx context.Context, root string, value string, 
 // The same stored verdicts drive the monitoring endpoint and the certs readiness check.
 func (self *Canaries) PutCanaryVerdict(ctx context.Context, root string, verdict dnsservice.DnsCanaryVerdict) error {
 	return storeCall(func() error { return model.PutDnsCanaryVerdict(ctx, root, verdict) })
+}
+
+// The same monitors' word on the shared mail names, which api's mail records read.
+func (self *Canaries) PutMailShared(ctx context.Context, root string, source string, fault bool) error {
+	return storeCall(func() error { return model.PutMailDnsShared(ctx, root, source, fault) })
 }
 
 func (self *Canaries) CanaryVerdicts(ctx context.Context, root string) (verdicts []dnsservice.DnsCanaryVerdict, returnErr error) {

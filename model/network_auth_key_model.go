@@ -277,12 +277,14 @@ const (
 )
 
 // The refusals of a caller's role, each a 403 as the route's role gate
-// answers, and the 503 of a log that cannot say who owns a tag.
+// answers, the 503 of a log that cannot say who owns a tag, and the 403 of an
+// admin token that asks for a pre-approved key.
 const (
-	authKeyRoleRefusedMessage          = "Your role in this network does not permit auth keys."
-	authKeyOwnDevicesRefusedMessage    = "Your role in this network makes auth keys for your own devices only: untagged and not pre-approved."
-	authKeyOwnedTagsRefusedMessage     = "Your role in this network makes auth keys for your own devices, untagged and not pre-approved, or tagged keys only for tags you own under the network's tagOwners."
-	authKeyTagOwnersUnavailableMessage = "The network's log cannot say who owns its tags now."
+	authKeyRoleRefusedMessage           = "Your role in this network does not permit auth keys."
+	authKeyOwnDevicesRefusedMessage     = "Your role in this network makes auth keys for your own devices only: untagged and not pre-approved."
+	authKeyOwnedTagsRefusedMessage      = "Your role in this network makes auth keys for your own devices, untagged and not pre-approved, or tagged keys only for tags you own under the network's tagOwners."
+	authKeyTagOwnersUnavailableMessage  = "The network's log cannot say who owns its tags now."
+	authKeyAdminTokenPreApprovedMessage = "An admin token cannot make a pre-approved auth key: make it on an admin device."
 )
 
 // What the session's credential may create (§7.5's roles): a personal
@@ -505,6 +507,11 @@ func createAuthKeyCheckedAt(
 	adminCommand := clientSession.AdminCommand
 	if adminCommand != nil && !slices.Contains(adminCommand.Scopes, authKeysAdminScope) {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "The admin token does not carry the auth_keys scope.")
+	}
+	if adminCommand != nil && createAuthKey.PreApproved {
+		// its Delegation is a device's act, which signs it and builds the key's
+		// bundle; a command's token signs nothing (QD-2030)
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, authKeyAdminTokenPreApprovedMessage)
 	}
 	reach := authKeyReachOf(clientSession)
 	switch reach {
@@ -976,9 +983,30 @@ func PeekAuthKey(ctx context.Context, bearer string) (authKey *NetworkAuthKey, r
 	return
 }
 
+// The bearer's key, its row locked in the caller's transaction, when its secret
+// matches and it is unexpired, whether or not it has a use left. It spends
+// nothing: what an enrollment asked again needs, whose first try spent the use
+// (networkClientEnrollment.stand). Every refusal wraps ErrAuthKeyRefused and
+// holds none of the bearer's text.
+func lockAuthKeyInTx(ctx context.Context, tx server.PgTx, bearer string) (*NetworkAuthKey, error) {
+	return readStandingAuthKeyBearer(ctx, tx, bearer, authKeyNow(), true)
+}
+
 // The bearer's key when its secret matches, it is unexpired at now and it has
 // a use left; with forUpdate, its row locked in the caller's transaction.
 func readAuthKeyBearer(ctx context.Context, conn server.PgCanQuery, bearer string, now time.Time, forUpdate bool) (*NetworkAuthKey, error) {
+	authKey, err := readStandingAuthKeyBearer(ctx, conn, bearer, now, forUpdate)
+	if err != nil {
+		return nil, err
+	}
+	if authKey.MaxUses <= authKey.UseCount {
+		return nil, ErrAuthKeySpent
+	}
+	return authKey, nil
+}
+
+// As readAuthKeyBearer, a key whose uses are spent included.
+func readStandingAuthKeyBearer(ctx context.Context, conn server.PgCanQuery, bearer string, now time.Time, forUpdate bool) (*NetworkAuthKey, error) {
 	authKeyId, secret, err := ParseAuthKeyBearer(bearer)
 	if err != nil {
 		return nil, err
@@ -1040,9 +1068,6 @@ func readAuthKeyBearer(ctx context.Context, conn server.PgCanQuery, bearer strin
 	}
 	if !now.Before(authKey.ExpireTime) {
 		return nil, ErrAuthKeyExpired
-	}
-	if authKey.MaxUses <= authKey.UseCount {
-		return nil, ErrAuthKeySpent
 	}
 	return authKey, nil
 }

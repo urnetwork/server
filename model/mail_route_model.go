@@ -7,9 +7,14 @@ package model
 //
 //   - <net> is the SNI's routable part (MailRouteName): a network's label or
 //     its alias, which mx.<net>.<root> names, or a Team scope's <scope>.<net>,
-//     which mx.<scope>.<net>.<root> names. A custom MX host's keys are named by
-//     the same function and written by nothing yet: they wait on §12.8's
-//     custom-host rows, so they route nothing.
+//     which mx.<scope>.<net>.<root> names. A strict-mode MX host at the
+//     customer's own domain (§12.8) is keyed by its full name.
+//   - A strict-mode MX host routes to the network's own receivers while its
+//     network_dns_custom_host row is active and the network's mx is not
+//     withheld. The customer's DNS points it at the routers whatever the
+//     network's own mx names, so a direct MX leaves it as it is. The mapping's
+//     route (AddDnsCustomHost) projects it at once; an unmapped host's key is
+//     renewed by nothing and expires.
 //   - A Team scope's names (MAIL-M8-09; owner decisions 40, 58) route to host
 //     mx.<scope>, its receivers smtp/25/mx.<scope>'s alone, for each scope the
 //     network's signed projection lists (DnsScopeLabelSource, the one source
@@ -111,6 +116,9 @@ type MailRouteSettings struct {
 	PageNetworkCount int
 	// One Redis call's bound.
 	CallTimeout time.Duration
+	// Bounds what follows a committed change (followMailChange), whose request
+	// may have ended.
+	ChangeTimeout time.Duration
 }
 
 // An hour's expiry over a pass that renews within minutes.
@@ -120,6 +128,7 @@ func DefaultMailRouteSettings() *MailRouteSettings {
 		ReceiverMaxCount: 64,
 		PageNetworkCount: 500,
 		CallTimeout:      5 * time.Second,
+		ChangeTimeout:    30 * time.Second,
 	}
 }
 
@@ -260,6 +269,16 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 		}
 		slices.Sort(scopes)
 
+		// the network's strict-mode MX hosts under the root
+		customHosts := []string{}
+		if dnsCustomHostLinked() {
+			for _, row := range getNetworkDnsCustomHostsInTx(ctx, tx, networkId) {
+				if row.Root == root && row.StrictMx() && row.State == sidecar.DnsCustomHostStateActive {
+					customHosts = append(customHosts, row.Host)
+				}
+			}
+		}
+
 		// what routes nothing: every name the network's labels and scopes name
 		for _, row := range labels {
 			change.removed = append(change.removed, row.label)
@@ -267,6 +286,7 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 				change.removed = append(change.removed, scope+"."+row.label)
 			}
 		}
+		change.removed = append(change.removed, customHosts...)
 		if getMailNetworkInQuerier(ctx, tx, networkId) == nil {
 			return
 		}
@@ -371,6 +391,21 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 				change.routes[name] = route
 			}
 		}
+		for _, host := range customHosts {
+			if networkLabel == "" || slices.ContainsFunc(withheld, func(owner string) bool {
+				return dnsOwnerAtOrBelow(mailRouteHost+"."+networkLabel+"."+root, owner)
+			}) {
+				change.removed = append(change.removed, host)
+				continue
+			}
+			change.routes[host] = &MailRoute{
+				NetworkId:          networkId,
+				Label:              networkLabel,
+				Host:               mailRouteHost,
+				Flags:              MailRouteFlagCustomHost,
+				ReceiverSidecarIds: receiverSidecarIds,
+			}
+		}
 	}, pgx.ReadOnly, pgx.RepeatableRead)
 	return change
 }
@@ -438,6 +473,27 @@ func projectMailRoutes(ctx context.Context, networkId server.Id, root string, se
 	}
 	slices.Sort(projection.Routed)
 	return projection, nil
+}
+
+// What follows a change of networkId's mail that has committed: its routes, and
+// with edgeRecords §12.7's edge records before them. The change stands whether
+// or not its caller still waits, so this ends with ChangeTimeout and not with
+// ctx, and a failure, a read's panic among them, is logged as waits and is
+// never the change's answer: the passes catch up.
+func followMailChange(ctx context.Context, networkId server.Id, root string, edgeRecords bool, waits string) {
+	settings := DefaultMailRouteSettings()
+	followCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settings.ChangeTimeout)
+	defer cancel()
+	if edgeRecords {
+		SyncDnsEdgeRecordsInProcess(followCtx, networkId, root)
+	}
+	var err error
+	if server.HandleError(func() { _, err = projectMailRoutes(followCtx, networkId, root, settings) }) != nil {
+		err = errors.New("their rows could not be read")
+	}
+	if err != nil {
+		glog.Warningf("[mail]%s: %v\n", waits, err)
+	}
 }
 
 // Where the pass stands between runs: carried in its task's arguments.
@@ -624,12 +680,9 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 	if err != nil {
 		return nil, err
 	}
-	// the system publish's * reads the row just committed; a sync that fails waits for the hourly pass
-	SyncDnsEdgeRecordsInProcess(ctx, networkId, root)
-	if _, err := ProjectMailRoutes(ctx, networkId, root); err != nil {
-		// the pass writes it within its round
-		glog.Warningf("[mail]routes of a network enabled just now wait for the pass: %v\n", err)
-	}
+	// the system publish's * reads the row just committed; a sync that fails waits for the hourly pass, and the routes
+	// for theirs
+	followMailChange(ctx, networkId, root, true, "routes of a network enabled just now wait for the pass")
 	return mailNetwork, nil
 }
 
@@ -750,12 +803,9 @@ func mailAdminAct[T any](clientSession *session.ClientSession, root string, act 
 		return none, err
 	}
 	if changed {
-		// the system publish's * reads the row this wrote or deleted; a sync that fails waits for the hourly pass
-		SyncDnsEdgeRecordsInProcess(ctx, networkId, root)
-		if _, err := ProjectMailRoutes(ctx, networkId, root); err != nil {
-			// the pass writes or deletes them within its round: the zone's write moved the network in the label map
-			glog.Warningf("[mail]routes of a network whose mail was turned on or off just now wait for the pass: %v\n", err)
-		}
+		// the system publish's * reads the row this wrote or deleted; a sync that fails waits for the hourly pass, and the
+		// routes for theirs, within its round: the zone's write moved the network in the label map
+		followMailChange(ctx, networkId, root, true, "routes of a network whose mail was turned on or off just now wait for the pass")
 	}
 	return answer, nil
 }

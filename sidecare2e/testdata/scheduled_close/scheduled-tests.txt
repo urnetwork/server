@@ -1,0 +1,26 @@
+# The rows of suite_test.go, as sidecare2e/scheduled-tests.txt writes them.
+nightly stack - sidecare2e TestE2eWorldSmoke
+user stack default sidecare2e TestE2eUserEnc1
+user stack default sidecare2e TestE2eUserEnc1Shared
+user stack default sidecare2e TestE2eUserEnc1Field
+user stack default sidecare2e TestE2eUserEnc1Told
+user stack default sidecare2e TestE2eUserEnc1Interface
+user stack default sidecare2e TestE2eUserEnc1Value
+user stack default sidecare2e TestE2eUserEnc1Variable
+user stack default sidecare2e TestE2eUserEnc1Child
+user stack default sidecare2e TestE2eUserEnc1Comment
+user stack default sidecare2e TestE2eUserEnc1Forgets
+user stack default sidecare2e TestE2eUserEnc1Method
+user stack default sidecare2e TestE2eUserEnc1Named
+user stack default sidecare2e TestE2eUserEnc1NoField
+user stack default sidecare2e TestE2eUserEnc1Nothing
+user stack default sidecare2e TestE2eUserEnc1Off
+user stack default sidecare2e TestE2eUserEnc1Skips
+user stack default sidecare2e TestE2eUserEnc2Stock
+user stack default sidecare2e TestE2eUserEnc2Closes
+user stack default sidecare2e TestE2eUserDue1
+user stack default sidecare2e TestE2eUserEnc1Reporter
+user stack default sidecare2e TestE2eUserDue1Owed
+user stack default sidecare2e TestE2eUserDue1Paid
+user stack default sidecare2e TestE2eUserEnc2World
+user stack default sidecare2e TestE2eUserEnc2Net

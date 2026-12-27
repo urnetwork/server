@@ -270,19 +270,20 @@ func newItBridgeWire(owner *itBridgeDevice) (returnWire *itBridgeWire, returnErr
 		}
 	}
 	self.component, err = sidecar.NewBridgeComponent(ctx, &sidecar.BridgeComponentArgs{
-		NetworkId:    identity.NetworkId,
-		Identity:     running.Identity,
-		Config:       follower.Client(),
-		Heads:        follower.Heads(),
-		Rows:         follower.Rows(),
-		RepoKeyAt:    follower.RepoKeyAt,
-		AclLocal:     follower.AclLocal,
-		ServedRoutes: installRoutes,
-		NameZones:    self.settings.NameZones,
-		OnAttach:     self.links.attach,
-		Emit:         owner.world.noteAlarm(owner),
-		Log:          owner.t3.Settings.Log,
-		Settings:     componentSettings,
+		NetworkId:       identity.NetworkId,
+		Identity:        running.Identity,
+		Config:          follower.Client(),
+		Heads:           follower.Heads(),
+		Rows:            follower.Rows(),
+		RepoKeyAt:       follower.RepoKeyAt,
+		AclLocal:        follower.AclLocal,
+		AclLocalChanged: follower.AclLocalChanged,
+		ServedRoutes:    installRoutes,
+		NameZones:       func() []string { return self.settings.NameZones },
+		OnAttach:        self.links.attach,
+		Emit:            owner.world.noteAlarm(owner),
+		Log:             owner.t3.Settings.Log,
+		Settings:        componentSettings,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s's bridge component: %w", owner.name, err)
@@ -675,6 +676,40 @@ func (self *itBridgeLinkHost) NewBridgeLink(ctx context.Context, target connect.
 		provideMode, multiClientSettings), nil
 }
 
+// The window clients' logger: each line among the newest under the device's own name with " links", so a link nothing
+// crosses shows both ends of its session.
+func (self *itBridgeLinkHost) linkLogger() connect.Logger {
+	return itBridgeLinkLogger{worldTeeLogger: &worldTeeLogger{world: self.wire.device.world.world, names: []string{self.logName()}, level: 2}}
+}
+
+func (self *itBridgeLinkHost) logName() string {
+	return self.wire.device.t3.Name + " links"
+}
+
+// The window clients' lines, and each window client's id.
+func (self *itBridgeLinkHost) linkLines() ([]string, []string) {
+	ids := []string{}
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		for _, windowClient := range self.windowClients {
+			ids = append(ids, windowClient.client.ClientId().String())
+		}
+	}()
+	return self.wire.device.world.world.SidecarLogLines(self.logName()), ids
+}
+
+// A worldTeeLogger as connect takes one.
+type itBridgeLinkLogger struct {
+	*worldTeeLogger
+}
+
+var _ connect.Logger = itBridgeLinkLogger{}
+
+func (self itBridgeLinkLogger) V(level int32) connect.Verbose {
+	return self.worldTeeLogger.V(level)
+}
+
 // How many share links the role asked this host for.
 func (self *itBridgeLinkHost) ShareLinkCount() int {
 	self.stateLock.Lock()
@@ -828,6 +863,7 @@ func (self *itBridgeLinkGenerator) RemoveClientWithArgs(client *connect.Client, 
 // signed identity.
 func (self *itBridgeLinkGenerator) NewClientSettings() *connect.ClientSettings {
 	settings := connect.DefaultClientSettings()
+	settings.Log = self.host.linkLogger()
 	settings.EncryptionSettings.Mode = connect.EncryptionModeRequired
 	settings.EncryptionSettings.ExposeVerifiedPeerClientKey = true
 	webRtcSettings := *settings.WebRtcSettings

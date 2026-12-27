@@ -39,7 +39,7 @@ func (self *migrationCensusPlan) completeQuery() string {
 func (self *migrationCensusPlan) script() (string, error) {
 	for _, statement := range []string{self.beginQuery(), self.catalogCountQuery(), self.catalogIdentityQuery(), self.completeQuery()} {
 		if len(statement) > self.settings.MaximumStatementBytes {
-			return "", errors.New("migration census metadata exceeds its statement byte bound")
+			return "", &migrationCensusBoundError{bound: "statement-bytes", over: "metadata exceeds its statement byte bound"}
 		}
 	}
 	var script strings.Builder
@@ -47,7 +47,7 @@ func (self *migrationCensusPlan) script() (string, error) {
 	script.WriteString(self.beginQuery() + "\n")
 	for _, batch := range self.batches {
 		if script.Len()+len(batch.query)+1 > self.settings.MaximumProgramBytes {
-			return "", errors.New("migration census program exceeds its owner bound")
+			return "", &migrationCensusBoundError{bound: "program-bytes", over: "program exceeds its owner bound"}
 		}
 		script.WriteString(batch.query)
 		script.WriteByte('\n')
@@ -60,7 +60,7 @@ func (self *migrationCensusPlan) script() (string, error) {
 	script.WriteString("\\else\nSELECT json_build_object('kind','catalog','present',false,'count',0)::text;\n\\endif\nCOMMIT;\n")
 	script.WriteString(self.completeQuery() + "\n")
 	if script.Len() > self.settings.MaximumProgramBytes {
-		return "", errors.New("migration census program exceeds its owner bound")
+		return "", &migrationCensusBoundError{bound: "program-bytes", over: "program exceeds its owner bound"}
 	}
 	return script.String(), nil
 }
@@ -178,16 +178,19 @@ func migrationCensusFrameValues(raw json.RawMessage, count int) (pgRow, error) {
 // bounded identity census and the post-commit trailer are one protocol.
 func (self *migrationCensusPlan) parse(out string) ([]pgRow, []pgRow, error) {
 	if len(out) > self.settings.MaximumResponseBytes {
-		return nil, nil, errors.New("migration census response exceeds its owner bound")
+		return nil, nil, &migrationCensusBoundError{bound: "response-bytes", over: "response exceeds its owner bound"}
 	}
 	rows, err := parsePgRows(out)
-	if err != nil || len(rows) < len(self.batches)+3 || len(rows) > len(self.batches)+self.settings.MaximumCatalogRows+3 {
+	if err != nil || len(rows) < len(self.batches)+3 || len(rows) > len(self.batches)+self.settings.MaximumCatalogRows+4 {
 		return nil, nil, errors.New("migration census response is incomplete")
 	}
 	frames := make([]map[string]json.RawMessage, 0, len(rows))
 	for _, row := range rows {
-		if len(row) != 1 || len(row[0]) > self.settings.MaximumFrameBytes {
+		if len(row) != 1 {
 			return nil, nil, errors.New("migration census frame exceeds its owner shape")
+		}
+		if len(row[0]) > self.settings.MaximumFrameBytes {
+			return nil, nil, &migrationCensusBoundError{bound: "frame-bytes", over: "frame exceeds its owner bound"}
 		}
 		frame, err := migrationCensusFrame(row[0])
 		if err != nil {
@@ -225,8 +228,12 @@ func (self *migrationCensusPlan) parse(out string) ([]pgRow, []pgRow, error) {
 	var present bool
 	count, countErr := migrationCensusFrameInt(catalog, "count")
 	boolean := string(catalog["present"])
+	// The one identity over the bound is the witness of an overflow.
+	if countErr == nil && count > self.settings.MaximumCatalogRows {
+		return nil, nil, &migrationCensusBoundError{bound: "catalog-rows", over: "migration history exceeds its owner bound"}
+	}
 	if !migrationCensusFrameShape(catalog, "catalog", "present", "count") || boolean != "true" && boolean != "false" || json.Unmarshal(catalog["present"], &present) != nil ||
-		countErr != nil || count > self.settings.MaximumCatalogRows || !present && count != 0 || len(frames) != catalogAt+count+2 {
+		countErr != nil || !present && count != 0 || len(frames) != catalogAt+count+2 {
 		return nil, nil, errors.New("migration census catalog frame is invalid")
 	}
 	catalogRows := make([]pgRow, 0, count)

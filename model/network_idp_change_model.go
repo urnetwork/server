@@ -7,11 +7,14 @@ package model
 //	                             An IdP's secrets expire, and with an old one
 //	                             nobody signs in
 //	POST /network/idp-remove     removes an IdP, and every identity linked to it
+//	                             (network_idp_remove_model.go). With plan it
+//	                             says what that would do, and removes nothing
 //	POST /network/sso-required   whether the team takes its IdP's sign-ins alone
 //	                             (§7.6). On only for an Owner who signed in
 //	                             through the IdP themselves within a
 //	                             ReauthWindow: that shows it works, and that this
-//	                             Owner gets in by it
+//	                             Owner gets in by it. The other conditions are
+//	                             network_team_sso_model.go's
 //	POST /network/member-readmit lets members in again whose access ended because
 //	                             they did not sign in through an IdP that is gone
 //
@@ -20,13 +23,14 @@ package model
 //           removed, to the next
 //
 // deadline  a member's reauth_deadline ends their access a window after their
-//           newest IdP sign-in. Whose identities were all the removed IdP's can
-//           renew it no more, so one that is still ahead goes with the IdP. One
-//           that has passed stays: nobody comes back because an IdP went. The
-//           removal answers who they are, and an Owner or Admin lets those they
-//           choose in again, each an admin event. The Owner who removes the IdP
-//           is asked nothing more, since a team whose Owners are all past their
-//           deadline would have nobody to do it
+//           newest IdP sign-in. While the team has another IdP it stands, and a
+//           sign-in there moves it. With the last IdP nobody can renew one any
+//           more, so one that is still ahead goes. One that has passed stays:
+//           nobody comes back because an IdP went. The removal answers who they
+//           are, and an Owner or Admin lets those they choose in again, each an
+//           admin event. The Owner whose repair removes the IdP is asked nothing
+//           more, since a team whose Owners are all past their deadline would
+//           have nobody to do it
 //
 // last      a team with no IdP cannot require one, so the last one's removal ends
 //           the requirement too, and says so
@@ -36,6 +40,9 @@ package model
 //           spent in the change's transaction, and a replay answers what the
 //           first use did. A new secret's command commits to the secret, which
 //           comes in the request's header, as an added IdP's does
+//
+// tier      a team off its plan still removes an IdP and ends the requirement, so
+//           it gets out of an IdP that no longer works. The rest asks for the plan
 //
 // Every change is an admin event, and owes the team's Owners and Admins the
 // network authority notice. The first three are the Owner's, and an Owner whom
@@ -66,8 +73,8 @@ func init() {
 	})
 	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/idp-remove", func(body []byte) error {
 		args := &NetworkIdpRemoveArgs{}
-		if !adminCommandBodyNames(body, args, "idp_id") || args.IdpId == (server.Id{}) {
-			return errors.New("A removal's command names idp_id alone.")
+		if !adminCommandBodyNames(body, args, "idp_id") && !(adminCommandBodyNames(body, args, "idp_id", "plan") && args.Plan) || args.IdpId == (server.Id{}) {
+			return errors.New("A removal's command names idp_id alone, or with plan, which is true.")
 		}
 		return nil
 	})
@@ -159,6 +166,9 @@ func (self *NetworkIdpSecretArgs) GoString() string {
 
 type NetworkIdpRemoveArgs struct {
 	IdpId server.Id `json:"idp_id"`
+	// answers what the IdP's removal would do, its refusal too, and removes
+	// nothing
+	Plan bool `json:"plan,omitempty"`
 }
 
 type NetworkSsoRequiredArgs struct {
@@ -185,8 +195,10 @@ type NetworkIdpChangeResult struct {
 	// renew it now
 	LateMembers []*NetworkIdpLateMember `json:"late_members,omitempty"`
 	// late members follow the last one listed
-	MoreLateMembers bool                   `json:"more_late_members,omitempty"`
-	Error           *NetworkIdpChangeError `json:"error,omitempty"`
+	MoreLateMembers bool `json:"more_late_members,omitempty"`
+	// a removal's and its plan's alone: whose access the IdP's end bears on
+	NetworkIdpRemoveAnswer
+	Error *NetworkIdpChangeError `json:"error,omitempty"`
 }
 
 // A member whose access ended with their newest IdP sign-in's window.
@@ -216,6 +228,11 @@ type networkIdpChange struct {
 	networkId server.Id
 	userId    server.Id
 	now       time.Time
+	// an Owner whom the team's IdP keeps out makes the change
+	// (network_team_repair_model.go)
+	repair bool
+	// the most members a removal names
+	memberReadLimit int
 	// the admin event of an action by the caller
 	event func(action string, targetKind string, targetId *server.Id) *AdminEvent
 }
@@ -226,6 +243,9 @@ func newNetworkIdpChange(clientSession *session.ClientSession) *networkIdpChange
 		networkId: clientSession.ByJwt.NetworkId,
 		userId:    clientSession.ByJwt.UserId,
 		now:       server.NowUtc(),
+
+		memberReadLimit: DefaultNetworkTeamSettings().IdpRemoveMemberReadLimit,
+
 		event: func(action string, targetKind string, targetId *server.Id) *AdminEvent {
 			return NewSessionAdminEvent(clientSession, action, targetKind, targetId)
 		},
@@ -290,69 +310,6 @@ func (self *networkIdpChange) secretInTx(tx server.PgTx, idpId server.Id, sealed
 		return networkIdpGoneMessage
 	}
 	self.record(tx, AdminEventActionIdpSecret, &idpId, SecurityNetworkAuthorityIdpSecret)
-	return ""
-}
-
-func (self *networkIdpChange) removeInTx(tx server.PgTx, idpId server.Id, ssoRequired bool) (refusal string) {
-	// first of all, as a sign-in through it holds it before a member's row
-	held := false
-	result, err := tx.Query(self.ctx, `SELECT 1 FROM network_idp WHERE network_id = $1 AND idp_id = $2 FOR UPDATE`, self.networkId, idpId)
-	server.WithPgResult(result, err, func() {
-		held = result.Next()
-	})
-	if !held {
-		return networkIdpGoneMessage
-	}
-	// whose identities are all this IdP's, read before they go
-	renewsNoMore := []server.Id{}
-	result, err = tx.Query(
-		self.ctx,
-		`
-			SELECT network_member.member_id
-			FROM network_member
-			WHERE
-				network_member.network_id = $1 AND
-				network_member.reauth_deadline IS NOT NULL AND
-				(network_member.user_id = $3 OR $4 < network_member.reauth_deadline) AND
-				NOT EXISTS (
-					SELECT 1
-					FROM network_idp_identity
-					INNER JOIN network_idp ON network_idp.idp_id = network_idp_identity.idp_id
-					WHERE
-						network_idp_identity.user_id = network_member.user_id AND
-						network_idp.network_id = $1 AND
-						network_idp.idp_id <> $2
-				)
-			ORDER BY network_member.member_id
-			FOR UPDATE OF network_member
-		`,
-		self.networkId,
-		idpId,
-		self.userId,
-		self.now,
-	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var memberId server.Id
-			server.Raise(result.Scan(&memberId))
-			renewsNoMore = append(renewsNoMore, memberId)
-		}
-	})
-	server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_idp WHERE network_id = $1 AND idp_id = $2`, self.networkId, idpId))
-	server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_idp_identity WHERE idp_id = $1`, idpId))
-	server.RaisePgResult(tx.Exec(
-		self.ctx,
-		`UPDATE network_member SET reauth_deadline = NULL WHERE network_id = $1 AND member_id = ANY($2)`,
-		self.networkId,
-		renewsNoMore,
-	))
-	self.record(tx, AdminEventActionIdpRemove, &idpId, SecurityNetworkAuthorityIdpRemoved)
-	if ssoRequired {
-		server.Raise(tx.QueryRow(self.ctx, `SELECT EXISTS (SELECT 1 FROM network_idp WHERE network_id = $1)`, self.networkId).Scan(&held))
-		if !held {
-			self.setSsoRequiredInTx(tx, false)
-		}
-	}
 	return ""
 }
 
@@ -547,9 +504,10 @@ func (self *networkIdpChange) otherOwnerInTx(tx server.PgTx, ssoRequired bool, s
 
 // Runs one change of a full sign-in, or of a command the Owner agreed to: the
 // team's tier, then in one transaction the caller's Owner membership, the team's
-// lock and the change, whose refusal changes nothing. A command's use is spent
-// on the answer, a refusal too, and a refused caller spends none.
-func changeNetworkIdp(clientSession *session.ClientSession, change func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) (refusal string)) (*NetworkIdpChangeResult, error) {
+// lock and the change, whose refusal changes nothing. With offTier a team on any
+// tier makes it (allowTeamOffTier). A command's use is spent on the answer, a
+// refusal too, and a refused caller spends none.
+func changeNetworkIdp(clientSession *session.ClientSession, offTier bool, change func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) (refusal string)) (*NetworkIdpChangeResult, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
@@ -557,8 +515,12 @@ func changeNetworkIdp(clientSession *session.ClientSession, change func(self *ne
 		return nil, err
 	}
 	ctx := clientSession.Ctx
-	if err := networkIdpRequireTeamTier(ctx, clientSession.ByJwt.NetworkId); err != nil {
-		return nil, err
+	tierErr := networkIdpRequireTeamTier(ctx, clientSession.ByJwt.NetworkId)
+	if offTier {
+		tierErr = allowTeamOffTier(ctx, clientSession.ByJwt.NetworkId, tierErr)
+	}
+	if tierErr != nil {
+		return nil, tierErr
 	}
 	self := newNetworkIdpChange(clientSession)
 	adminCommand := clientSession.AdminCommand
@@ -618,7 +580,7 @@ func SetNetworkIdpSecret(args *NetworkIdpSecretArgs, clientSession *session.Clie
 	if err != nil {
 		return nil, err
 	}
-	return changeNetworkIdp(clientSession, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
+	return changeNetworkIdp(clientSession, false, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
 		if refusal != "" {
 			return refusal
 		}
@@ -628,31 +590,21 @@ func SetNetworkIdpSecret(args *NetworkIdpSecretArgs, clientSession *session.Clie
 
 // POST /network/idp-remove (the file header).
 func RemoveNetworkIdp(args *NetworkIdpRemoveArgs, clientSession *session.ClientSession) (*NetworkIdpChangeResult, error) {
-	return changeNetworkIdp(clientSession, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
-		if refusal := self.removeInTx(tx, args.IdpId, ssoRequired); refusal != "" {
+	return changeNetworkIdp(clientSession, true, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
+		if refusal := self.removeInTx(tx, args, ssoRequired, &result.NetworkIdpRemoveAnswer); refusal != "" {
 			return refusal
 		}
-		result.LateMembers, result.MoreLateMembers = self.lateMembersInTx(tx, networkIdpMemberReadmitMaxCount)
+		if !args.Plan {
+			result.LateMembers, result.MoreLateMembers = self.lateMembersInTx(tx, networkIdpMemberReadmitMaxCount)
+		}
 		return ""
 	})
 }
 
 // POST /network/sso-required (the file header).
 func SetNetworkSsoRequired(args *NetworkSsoRequiredArgs, clientSession *session.ClientSession) (*NetworkIdpChangeResult, error) {
-	return changeNetworkIdp(clientSession, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
-		if args.Required == ssoRequired {
-			return ""
-		}
-		if args.Required {
-			if !networkTeamIdpStateInTx(self.ctx, tx, self.networkId, ssoRequired, 1).Connected {
-				return networkIdpNoneMessage
-			}
-			if !self.signedInThroughUsedIdpInTx(tx) {
-				return networkIdpOwnSignInMessage
-			}
-		}
-		self.setSsoRequiredInTx(tx, args.Required)
-		return ""
+	return changeNetworkIdp(clientSession, !args.Required, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
+		return self.changeSsoRequiredInTx(tx, args.Required, ssoRequired)
 	})
 }
 

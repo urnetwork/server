@@ -120,6 +120,9 @@ type RouterDeps struct {
 	DirectMxStore mxedgeservice.MxDirectMxStore
 	// TCP to a direct-MX receiver. nil: the host's dialer.
 	DirectMxDial func(ctx context.Context, address netip.AddrPort) (net.Conn, error)
+	// How the prober paces its probes and alerts. nil: §15.4's defaults. Its EhloName is the block's banner name either
+	// way.
+	DirectMx *mxedgeservice.MxDirectMxSettings
 	// Resolves a receiver's sidecar to its current client for the block's hints, with no Postgres
 	// (plan-KEYS-hint-addressing: server.SidecarIdentityClientsResolver, api's internal route behind a 5-minute
 	// map). nil: every hint by sidecar is lost and counted, and the router holds no session for a receiver.
@@ -364,6 +367,9 @@ func (self *RouterHost) startDirectMxProber(mxEdge *mxedgeservice.MxEdgeSettings
 		}
 	}
 	settings := mxedgeservice.DefaultMxDirectMxSettings()
+	if deps.DirectMx != nil {
+		*settings = *deps.DirectMx
+	}
 	settings.EhloName = mxEdge.BannerHostName
 	prober, err := mxedgeservice.NewMxDirectMxProber(&mxedgeservice.MxDirectMxProberArgs{
 		Store: deps.DirectMxStore,

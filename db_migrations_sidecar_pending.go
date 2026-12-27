@@ -57,6 +57,8 @@ func sidecarPendingMigrations() []any {
 		sidecarFeedbackTriageMigrations(),
 		sidecarMailPolicyMigrations(),
 		sidecarMailObservationMigrations(),
+		sidecarWalletDoubleKeyMigrations(),
+		sidecarInviteScimUserMigrations(),
 		sidecarTeamChargesMigrations(),
 		servicesInquiryMigrations(),
 		sidecarMemberSuspensionMigrations(),
@@ -650,6 +652,12 @@ func sidecarMg2GraceWarningMigrations() []any {
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL
+		`),
+		// Why a lapse's paid tier ended, kept only for a failed payment, so the apps can name it (§20.7's grace_reason).
+		// NULL is every other reason and one not known.
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_reason varchar(16) NULL
 		`),
 	}
 }
@@ -1925,8 +1933,8 @@ func sidecarMg6TeamMigrations() []any {
 // code, the inviting network, the share its invite filed (network_bridge_share,
 // whose rows hold the accepting networks), the uses left and the 7-day window.
 // A row goes once its window closes or its share is ended, and with its network;
-// at no uses it stands for the networks that claimed it alone. No dump holds it
-// (§19.6). Nothing reads it unless the binary links MG6
+// at no use left it answers only the networks that hold a share of it. No dump
+// holds it (§19.6). Nothing reads it unless the binary links MG6
 // (server.SidecarMg6Linked).
 func sidecarMg6AclMigrations() []any {
 	return []any{
@@ -2787,6 +2795,32 @@ func sidecarMailObservationMigrations() []any {
             CREATE INDEX mail_dns_observation_age ON mail_dns_observation (checked_at)
         `),
 		newCodeMigration(sidecarMailObservationMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The double key a wallet's network registered at its sign-up (DESIGN-MCP §51.5; CO-148, owner decision 821): 1,984
+// bytes, whose signature api asks for beside the wallet's own at every way in by that wallet. Null for a wallet that
+// registered none, as every row written before the column did.
+func sidecarWalletDoubleKeyMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_user_auth_wallet ADD COLUMN double_public_key bytea NULL
+		`),
+		newCodeMigration(sidecarWalletDoubleKeyMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The SCIM user id the team's IdP was answered for the person an invitation is to (§7.6): the join it admits takes it as
+// its member_id, so that what the IdP says of that id later is said of the member. The queue keeps a provisioning 7 days
+// and an invitation lives up to 30. Null for a person no IdP provisioned, and for every row written before the column.
+func sidecarInviteScimUserMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_invite ADD COLUMN scim_user_id uuid NULL
+		`),
+		newCodeMigration(sidecarInviteScimUserMigrationId, func(ctx context.Context) {}),
 	}
 }
 

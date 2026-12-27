@@ -3,6 +3,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -192,22 +193,37 @@ func clearDepartedPolicyInTx(ctx context.Context, tx server.PgTx, domain string)
 	}
 }
 
-func purgeMailPolicies(ctx context.Context, root string, now time.Time, limit int) {
+// Removes the policy hosts whose day after the departure is over, each in a transaction of its own: one whose removal
+// fails stands in no other's way, and the errors are answered together once every host of the page was tried.
+func purgeMailPolicies(ctx context.Context, root string, now time.Time, limit int) error {
 	if !server.SidecarMailPolicyLinked() {
-		return
+		return nil
 	}
 	cutoff := now.Add(-DefaultMailDnsSettings().CustomPolicyAge)
-	server.Tx(ctx, func(tx server.PgTx) {
-		rows := certsCaaRowsInTx(ctx, tx, `root=$1 AND mail_policy_departure <= $2`, limit, root, cutoff)
-		for _, row := range rows {
-			if !row.mailPolicy() {
-				continue
-			}
-			lockNetworkDomainInTx(ctx, tx, strings.TrimPrefix(row.Host, mailPolicyLabel+"."))
-			binding := getMailPolicyBinding(ctx, tx, row)
-			if binding != nil && binding.departed != nil && !binding.departed.After(cutoff) {
-				DnsRemoveCustomHostInTx(ctx, tx, row.NetworkId, row.Host)
-			}
+	var rows []*DnsCustomHostRow
+	server.Db(ctx, func(conn server.PgConn) {
+		rows = certsCaaRowsInTx(ctx, conn, `root=$1 AND mail_policy_departure <= $2`, limit, root, cutoff)
+	})
+	errs := []error{}
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
 		}
-	}, server.TxReadCommitted)
+		if !row.mailPolicy() {
+			continue
+		}
+		server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				lockNetworkDomainInTx(ctx, tx, strings.TrimPrefix(row.Host, mailPolicyLabel+"."))
+				binding := getMailPolicyBinding(ctx, tx, row)
+				if binding != nil && binding.departed != nil && !binding.departed.After(cutoff) {
+					DnsRemoveCustomHostInTx(ctx, tx, row.NetworkId, row.Host)
+				}
+			}, server.TxReadCommitted)
+		}, func(raised error) {
+			errs = append(errs, raised)
+		})
+	}
+	return errors.Join(errs...)
 }

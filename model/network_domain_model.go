@@ -26,6 +26,11 @@ package model
 //	          or waiting, each with its record, to exactly whom the three routes
 //	          above take. A team's Admins read them in its settings
 //	          (network_team_settings_model.go)
+//	rule      a team that signs in only through its IdP (network_team_sso_model.go)
+//	          reaches it through its verified domains: the last of them is not
+//	          removed while the rule stands, Owners and Admins are owed the
+//	          authority notice as soon as none is left that its newest check
+//	          found, and the drop of the last ends the rule
 //	pending   a domain added and never verified goes 7 days after it was added,
 //	          so no row outlasts §2.8 api-3's "while verified, dropped after 7
 //	          failed days"
@@ -811,6 +816,7 @@ func (self *networkDomains) verify(args *NetworkDomainArgs, clientSession *sessi
 				now,
 				acmeToken,
 			))
+			clearMovedDmarcInTx(ctx, tx, networkId, domain)
 			clearDepartedPolicyInTx(ctx, tx, domain)
 			verified := getNetworkDomainWithQuery(ctx, tx, networkId, domain, false)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainVerify, AdminEventTargetDomain, nil))
@@ -866,6 +872,14 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 			return
 		}
 		lockNetworkDomainInTx(ctx, tx, domain)
+		ssoRequired := lockNetworkSsoRuleInTx(ctx, tx, networkId)
+		lastRoute := lastVerifiedDomainInTx(ctx, tx, networkId, domain)
+		routeFailing := ssoRouteFailingInTx(ctx, tx, networkId)
+		if ssoRequired && lastRoute {
+			answer = &NetworkDomainResult{Error: &NetworkDomainError{Message: networkDomainSsoRequiredMessage}}
+			self.storeInTx(ctx, tx, clientSession, answer)
+			return
+		}
 		keep := retireMailPolicyInTx(ctx, tx, networkId, domain, now)
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
@@ -884,6 +898,13 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 			// nor its ACME account row (cert-1; QD-1621)
 			removeNetworkDomainTlsAccountInTx(ctx, tx, networkId, domain)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainRemove, AdminEventTargetDomain, nil))
+			if lastRoute {
+				endNetworkSsoRouteInTx(ctx, tx, networkId, ssoRequired, now)
+			}
+			if !routeFailing {
+				// the domains left may all be failing already, told of by none while this one was found
+				oweSsoRouteFailingInTx(ctx, tx, networkId, now)
+			}
 		}
 		self.storeInTx(ctx, tx, clientSession, answer)
 	}, server.TxReadCommitted)
@@ -905,6 +926,59 @@ func NetworkSsoDomainOfEmail(email string) string {
 		}
 	}
 	return ""
+}
+
+// The refusal of a removal that would leave a team that requires its IdP no way
+// to reach it.
+const networkDomainSsoRequiredMessage = "The team signs in only through its IdP, which people reach through this domain. Verify another domain, or stop requiring the IdP, before you remove it."
+
+// Whether the domain is verified and the only one of its network that is, so
+// that nothing would route to the team's IdP without it.
+func lastVerifiedDomainInTx(ctx context.Context, tx server.PgTx, networkId server.Id, domain string) (last bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT
+				COALESCE(bool_or(domain = $2), false) AND NOT COALESCE(bool_or(domain <> $2), false)
+			FROM network_domain
+			WHERE network_id = $1 AND verify_time IS NOT NULL
+		`,
+		networkId,
+		domain,
+	).Scan(&last))
+	return
+}
+
+// Whether a team that signs in only through its IdP has no verified domain left
+// whose newest check found its record.
+func ssoRouteFailingInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (failing bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT
+				EXISTS (SELECT 1 FROM network_team WHERE network_id = $1 AND sso_required) AND
+				NOT EXISTS (
+					SELECT 1 FROM network_domain
+					WHERE network_id = $1 AND verify_time IS NOT NULL AND fail_time IS NULL
+				)
+		`,
+		networkId,
+	).Scan(&failing))
+	return
+}
+
+// Owes Owners and Admins the notice that the rule rests on failing domains
+// alone, where it does: days before the drop of the last one ends the rule,
+// while a record can still be put back.
+func oweSsoRouteFailingInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	if !ssoRouteFailingInTx(ctx, tx, networkId) {
+		return
+	}
+	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
+		ChangeTime: now,
+		Action:     SecurityNetworkAuthoritySsoDomainFailing,
+		Via:        securityNoticeVia(ctx),
+	})
 }
 
 // The IdP that sign-ins of the address's domain route to (§7.6): the oldest
@@ -1055,6 +1129,8 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 			return
 		}
 		drop := func() {
+			ssoRequired := lockNetworkSsoRuleInTx(ctx, tx, current.NetworkId)
+			lastRoute := lastVerifiedDomainInTx(ctx, tx, current.NetworkId, current.Domain)
 			keep := retireMailPolicyInTx(ctx, tx, current.NetworkId, current.Domain, now)
 			server.RaisePgResult(tx.Exec(
 				ctx,
@@ -1079,6 +1155,9 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 				TargetKind: AdminEventTargetDomain,
 				Result:     AdminEventResultOk,
 			})
+			if lastRoute {
+				endNetworkSsoRouteInTx(ctx, tx, current.NetworkId, ssoRequired, now)
+			}
 			dropped = true
 		}
 		switch {
@@ -1109,6 +1188,12 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 				current.Domain,
 				now,
 			))
+			if current.FailTime == nil {
+				// the team's row orders this with the removal of the domain still found and with a rule being set:
+				// the later of the two reads what the earlier left, so one of them tells
+				lockNetworkSsoRuleInTx(ctx, tx, current.NetworkId)
+				oweSsoRouteFailingInTx(ctx, tx, current.NetworkId, now)
+			}
 		}
 	}, server.TxReadCommitted)
 	return

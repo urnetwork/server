@@ -118,7 +118,7 @@ func TestMigrationGeonameColumnExecutesExactGuard(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	server.Db(ctx, func(conn server.PgConn) {
 		for _, fault := range []string{"healthy", "missing", "wrong schema", "wrong table", "wrong column", "wrong type", "not nullable", "default"} {
 			schema, table, column := "public", "location", "geoname_id"
@@ -172,7 +172,7 @@ func TestMigrationGeonameColumnExecutesExactGuard(t *testing.T) {
 				}
 				return []Row{syntheticMigrationGeonameRow(head, admitted, true)}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 			if err != nil {
 				t.Fatalf("%s: actual column guard failed: %v", fault, err)
 			}

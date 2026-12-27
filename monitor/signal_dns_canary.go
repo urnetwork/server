@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -325,6 +326,10 @@ func (self dnsCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding,
 	findings := check.run(ctx, env.now())
 	if self.mail != nil {
 		findings = append(findings, self.mail.check(ctx, settings.Dns, env.now())...)
+		if err := self.mail.sendReports(ctx, api.reportMailShared); err != nil {
+			// the prompt waits a minute more; the page does not rest on it
+			log.Printf("monitor: the shared mail names' report was not taken: %v", err)
+		}
 	}
 	findings = append(findings, self.checkMailAuth(ctx, settings, env.now())...)
 	observations.Wait()
@@ -730,6 +735,12 @@ func (self *dnsCanaryHttpApi) writeCanary(ctx context.Context, root string, valu
 
 func (self *dnsCanaryHttpApi) report(ctx context.Context, report *dnsservice.DnsCanaryReport) error {
 	return self.call(ctx, http.MethodPost, dnsservice.DnsCanaryReportPath, report, nil)
+}
+
+// This copy's word on the mail names every network shares, for B21.
+func (self *dnsCanaryHttpApi) reportMailShared(ctx context.Context, root string, fault bool) error {
+	return self.call(ctx, http.MethodPost, dnsservice.DnsMailSharedReportPath,
+		&dnsservice.DnsMailSharedReport{Root: root, Source: self.settings.Source, Fault: &fault}, nil)
 }
 
 // Direct DNS reads over TCP: an NS's SOA and DNSKEY signatures, and a public resolver's recursive

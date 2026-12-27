@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -31,28 +30,23 @@ import (
 
 const userStoreRetentionFormat = "  format2: {enabled: true, percent: 100, purge: observe, drop: on}"
 
-// STORE-4's hosted administrator workflow over the actual EVS block and
-// stores. The isolated maintenance worker advances through the waiting window.
-func TestE2eUserStore4HostedRetention(t *testing.T) {
-	runUserStoreRetention(t, false, nil)
-}
-
 // Verifies the agent's read-only preview before the person signs the drop.
 func TestE2eUserStore4(t *testing.T) {
 	qualification := readUserStore4Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserStoreRetention(t, true, qualification)
+	runUserStoreRetention(t, qualification)
 }
 
 // Shares the administrator's retention and erasure workflow across the two selectors.
-func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *userStore4Qualification) {
+func runUserStoreRetention(t *testing.T, qualification *userStore4Qualification) {
+	closing := newCaseClose(t, "STORE-4", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
 				return strings.HasPrefix(line, "  format2:")
 			})
@@ -81,14 +75,11 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		}); err != nil {
 			t.Fatalf("authorize the second repo admin: %v", err)
 		}
-		var mcpPolicyPin *bridge.AuthPin
-		if withMcpPreview {
-			// The implicit policy lets every member administer general repos.
-			// Use the repo's signed admin assignments and writer grant here.
-			mcpPolicyPin, err = world.SaveAclPolicy(ctx, network, owner, `{"grants":[]}`)
-			if err != nil || mcpPolicyPin == nil {
-				t.Fatalf("confirm the fixture's explicit repo policy: %v", err)
-			}
+		// The implicit policy lets every member administer general repos.
+		// Use the repo's signed admin assignments and writer grant here.
+		mcpPolicyPin, err := world.SaveAclPolicy(ctx, network, owner, `{"grants":[]}`)
+		if err != nil || mcpPolicyPin == nil {
+			t.Fatalf("confirm the fixture's explicit repo policy: %v", err)
 		}
 		userStoreCatchUp(ctx, t, admin)
 		userStoreCatchUp(ctx, t, peer)
@@ -109,7 +100,7 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 			t.Fatal(err)
 		}
 		defer worker.close()
-		budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+		budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
 		defer stopBudget()
 		clusterId, err := worker.repoClusterId(ctx, repoId)
 		if err != nil {
@@ -134,12 +125,9 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 			userStoreRetentionRead(ctx, t, peerRepo, version, ownerIdentity)
 		}
 
-		var checkMcpPreview func(*sdk.SidecarDropPreview)
-		if withMcpPreview {
-			checkMcpPreview = func(appPreview *sdk.SidecarDropPreview) {
-				checkUserStoreRetentionMcpPreview(ctx, t, worker, clusterId, repoId, mcpPolicyPin,
-					owner, ownerClient, peer.app.Core(), peerClient, appPreview, slices.Concat(archived, retained))
-			}
+		checkMcpPreview := func(appPreview *sdk.SidecarDropPreview) {
+			checkUserStoreRetentionMcpPreview(ctx, t, worker, clusterId, repoId, mcpPolicyPin,
+				owner, ownerClient, peer.app.Core(), peerClient, appPreview, slices.Concat(archived, retained))
 		}
 		preview, cancelPreview := userStoreRetentionPreviews(ctx, t, worker, adminRepo, adminEvs, appId, repoId, retained[0].path, checkMcpPreview)
 		paths := make([]string, 0, len(preview.Lineages))
@@ -193,6 +181,11 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		if !time.Now().Add(time.Minute).Before(cutoff) || !time.Now().Add(time.Minute).Before(time.UnixMilli(cancelPending.NotBeforeMillis)) {
 			t.Fatal("the approved drops did not leave a cancellation window")
 		}
+		// evs serves a repo's drops from a table it caches for five seconds (DESIGN-DETAILS 10.2.9's step 0), and the
+		// preview above may have read it empty, so another device meets the week-long window up to that much late
+		userRecoveryWait(ctx, t, "the reader to meet the pending drop", func() (bool, error) {
+			return userStoreRetentionRead(ctx, t, peerRepo, archived[0], ownerIdentity).Drop != nil, nil
+		})
 		for _, version := range archived {
 			info := userStoreRetentionRead(ctx, t, peerRepo, version, ownerIdentity)
 			if info.Drop == nil || info.Drop.DropId != collectId || !info.Drop.NotBefore.Equal(cutoff) {
@@ -219,7 +212,7 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		qualification.read(ctx, t, world, store4AfterCancellation, peerRepo, retained[len(retained)-1], cancelledRead)
 		// A writer advances an unrelated path during the pending drop.
 		outside := userStoreRetentionWrite(ctx, t, ownerRepo, "live/update.bin", 40, 128*1024)
-		userStoreRetentionCollect(ctx, t, world, network, worker, budget, repoId, clusterId, collectId, cutoff, segments)
+		userStoreRetentionCollect(ctx, t, world, network, worker, budget, repoId, clusterId, collectId, cutoff, segments, nil)
 		if err := world.Restart(WorldBlockEvs); err != nil {
 			t.Fatalf("reopen EVS on the collected history: %v", err)
 		}
@@ -253,6 +246,44 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		qualification.read(ctx, t, world, store4AfterCollection, peerRepo, outside, outsideRead)
 		userStoreRetentionErase(ctx, t, world, network, ownerClient, peer, worker, qualification)
 		qualification.verifyRuns(t, world)
+
+		screens := closing.Screens()
+		for _, drop := range []*sdk.SidecarDrop{collected, userStoreRetentionDrop(ctx, t, peerEvs, appId, cancelId, "cancelled")} {
+			what := "drop " + drop.State
+			screens.Showed("peer", what, fmt.Sprintf("%s: %d bytes freed", drop.State, drop.FreedBytes))
+		}
+		screens.Says("peer", "drop done", "done", fmt.Sprint(segmentBytes))
+		screens.Says("peer", "drop cancelled", "cancelled: 0 bytes")
+		screens.Showed("admin", "drop preview", strings.Join(paths, "\n"))
+		screens.Says("admin", "drop preview", archivePaths...)
+		kept := retained[len(retained)-1]
+		screens.Reads("peer", "kept file", func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := peerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: kept.path, Fresh: true}, &content)
+			return content.String(), err
+		})
+		screens.Says("peer", "kept file", string(kept.body))
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "dropped file's path", archivePaths[0])
+		closing.Plant(capture, "kept file", string(kept.body[:64]))
+		written := &caseFileWrite{"first device", 128 * 1024}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				ownerIdentity: "first device", admin.app.Core().Identity().SidecarId: "admin", peer.app.Core().Identity().SidecarId: "peer",
+			},
+			files: []*caseRepoFile{
+				// an approved drop signs the kept head again (D-EVS-63), and its cancel leaves that version standing
+				{repo: peerRepo, path: retained[0].path, versions: []*caseFileWrite{written, written, {deviceName: "admin"}}},
+				{repo: peerRepo, path: outside.path, versions: []*caseFileWrite{written}},
+			},
+			// the last two are the repo whose keys the case erases
+			statements: []string{
+				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by admin", "repo_grant by first device",
+				"repo_admin by first device", "repo_create by first device", "repo_grant by first device",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -494,48 +525,18 @@ func (self userStoreRetentionClock) Now() time.Time {
 	return self.RealClock.Now().Add(self.offset)
 }
 
-type userStoreRetentionCounters struct{}
-
-func (userStoreRetentionCounters) ReadDriveCounters(context.Context, string) (*evsservice.DriveCounterReading, error) {
-	return &evsservice.DriveCounterReading{Drives: []*evsservice.DriveCounter{{DriveId: "private-fixture"}}}, nil
-}
-
-func userStoreRetentionBudget(parent context.Context, t testing.TB, host *sidecar.ServiceHost) (sidecar.WriteBudget, func()) {
+// The write budget of a worker's own jobs, whose funded writes wait an interval each. The world's loops and the worker
+// run half a second apart instead of five, so a job of many writes ends within the case.
+func userStoreRetentionBudget(parent context.Context, t testing.TB, worker *evsConcurrencyWorker) (sidecar.WriteBudget, func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(parent)
 	settings := evsservice.DefaultBudgetLoopSettings()
 	settings.Budget.Interval = 500 * time.Millisecond
-	budget, err := evsservice.NewWriteBudget(ctx, host, nil, settings.Budget)
+	budget, err := evsservice.NewWriteBudget(parent, worker.host, nil, settings.Budget)
 	if err != nil {
-		cancel()
 		t.Fatal(err)
 	}
-	var loops sync.WaitGroup
-	close := func() {
-		cancel()
-		budget.Close()
-		loops.Wait()
-	}
-	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, userStoreRetentionCounters{}, nil, settings)
-		if err != nil {
-			close()
-			t.Fatal(err)
-		}
-		loops.Go(func() { loop.Run(ctx) })
-	}
-	segmentCluster, err := host.Blobs.SegmentCluster()
-	if err != nil {
-		close()
-		t.Fatal(err)
-	}
-	hdd, err := evsservice.NewHddLoop(host, segmentCluster.ClusterId(), userStoreRetentionCounters{}, nil, nil)
-	if err != nil {
-		close()
-		t.Fatal(err)
-	}
-	loops.Go(func() { hdd.Run(ctx) })
-	return budget, close
+	worker.world.AllotWrites(t, settings)
+	return budget, budget.Close
 }
 
 // The private MinIO fixture has no hardware settle certification. Give the
@@ -588,7 +589,16 @@ func (userStoreRetentionVerifier) Verify(ctx context.Context, request *evsservic
 		LateMarks: lateMarks, Cancelled: result.Cancelled, Locked: result.Locked, ScanByteCount: result.ScanByteCount}, nil
 }
 
-func userStoreRetentionCollect(parent context.Context, t testing.TB, world *World, network *WorldNetwork, worker *evsConcurrencyWorker, budget sidecar.WriteBudget, repoId sidecar.Id, clusterId string, dropId sidecar.Id, cutoff time.Time, archived map[string]int64) {
+// The hold the retention job meets: how it is placed, what ends it, which may run twice, and what a case looks at while
+// the job defers to it, nil for nothing.
+type userStoreRetentionHold struct {
+	place func(ctx context.Context) (release func(ctx context.Context) error, err error)
+	held  func(ctx context.Context)
+}
+
+// Runs the repo's retention job over the drop's clock: it waits for the window, defers to a hold and collects the
+// drop's segments once the hold ended. Without a hold of the caller's it places one of the harness's own.
+func userStoreRetentionCollect(parent context.Context, t testing.TB, world *World, network *WorldNetwork, worker *evsConcurrencyWorker, budget sidecar.WriteBudget, repoId sidecar.Id, clusterId string, dropId sidecar.Id, cutoff time.Time, archived map[string]int64, hold *userStoreRetentionHold) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
@@ -612,26 +622,45 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatal("the private retention worker did not see the drop gate")
 	}
 	settings := evsservice.DefaultEvsSettings()
-	table, err := evsservice.NewDropTable(&host, evsservice.NewBudgetedBlobs(host.Blobs), nil, nil)
-	if err != nil {
-		t.Fatal(err)
+	evacuate := func(at time.Time) *evsservice.EvacuationResult {
+		t.Helper()
+		runHost := host
+		runHost.Clock = userStoreRetentionClock{offset: time.Until(at)}
+		table, err := evsservice.NewDropTable(&runHost, evsservice.NewBudgetedBlobs(host.Blobs), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evacuator, err := evsservice.NewEvacuator(&runHost, &evsservice.EvacuatorDeps{EvsSettings: settings, Format2: format2, Drops: table})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := evacuator.Run(ctx, clusterId)
+		if err != nil || result == nil {
+			t.Fatalf("evacuate the aged activity batches: %+v, %v", result, err)
+		}
+		return result
 	}
-	evacuator, err := evsservice.NewEvacuator(&host, &evsservice.EvacuatorDeps{EvsSettings: settings, Format2: format2, Drops: table})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result, err := evacuator.Run(ctx, clusterId); err != nil || result == nil || result.BatchDeletedCount == 0 {
-		t.Fatalf("evacuate the aged activity batches: %+v, %v", result, err)
+	if result := evacuate(host.Clock.Now()); result.BatchDeletedCount == 0 {
+		t.Fatalf("the evacuation moved no aged activity batch: %+v", result)
 	}
 	t.Log("evacuated the aged activity batches before the pending drop's cutoff")
-	hold, err := placeEvsConcurrencyHold(ctx, world, network.NetworkId, []sidecar.Id{repoId}, 14*24*time.Hour)
+	if hold == nil {
+		hold = &userStoreRetentionHold{place: func(ctx context.Context) (func(context.Context) error, error) {
+			placed, err := placeEvsConcurrencyHold(ctx, world, network.NetworkId, []sidecar.Id{repoId}, 14*24*time.Hour)
+			if err != nil {
+				return nil, err
+			}
+			return placed.release, nil
+		}}
+	}
+	release, err := hold.place(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer cancel()
-		if err := hold.release(cleanup); err != nil {
+		if err := release(cleanup); err != nil {
 			t.Errorf("release the fixture's hold: %v", err)
 		}
 	}()
@@ -664,13 +693,32 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		}
 		return result
 	}
+	// The job once its drop is due. A device of this network may push at any time, and the job rightly waits while the
+	// cluster's oldest batch is not past its fence (F4 of DESIGN-DETAILS 10.2.8). In a fleet the evacuator runs on, and
+	// the job comes back when it said: so does this, until the job has a horizon or the caller's time ends.
+	due := func(at time.Time) *evsservice.DropJobResult {
+		t.Helper()
+		for {
+			evacuated := evacuate(at)
+			result := run(at)
+			if result.Waiting != evsservice.DropWaitHorizon {
+				return result
+			}
+			if !result.Next.After(at) {
+				t.Fatalf("the collection job waits for its horizon and names no later time: %+v", result)
+			}
+			t.Logf("the collection job waited for the horizon until %s; the evacuation before it moved %d batches",
+				result.Next.UTC().Format(time.RFC3339), evacuated.BatchDeletedCount)
+			at = result.Next
+		}
+	}
 	if early := run(host.Clock.Now()); early.Waiting != evsservice.DropWaitStart || !early.Next.After(cutoff) {
 		t.Fatalf("the collection job did not wait until after the approved cutoff: %+v", early)
 	}
 	t.Log("the collection job waited while the approved drop was still inside its cancellation window")
 	// The real evacuation horizon must pass the approved drop's fence before
 	// the verifier can approve any deletion.
-	held := run(cutoff.Add(52 * time.Hour))
+	held := due(cutoff.Add(52 * time.Hour))
 	if held.Waiting != evsservice.DropWaitHold || held.Next.IsZero() || held.Moved[evsservice.DropStateHeld] != 1 {
 		t.Fatalf("the collection job did not defer to the hold: %+v", held)
 	}
@@ -680,10 +728,13 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 			t.Fatal("the collection job removed archived bytes while the hold stood")
 		}
 	}
-	if err := hold.release(ctx); err != nil {
+	if hold.held != nil {
+		hold.held(ctx)
+	}
+	if err := release(ctx); err != nil {
 		t.Fatal(err)
 	}
-	collected := run(held.Next.Add(time.Second))
+	collected := due(held.Next.Add(time.Second))
 	if !collected.Ended || collected.Moved[evsservice.DropStateDone] != 1 {
 		t.Fatalf("the collection job did not finish after the hold ended: %+v", collected)
 	}

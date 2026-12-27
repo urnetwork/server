@@ -109,16 +109,24 @@ func approveUserDayTeamShare(ctx context.Context, t testing.TB, sharing *ItBridg
 			awaitHead("Wednesday request")
 		}
 	}
-	if displayed.LogId != *logs.TeamRecordId ||
+	// Ana reads both her vault and the Team record, which repeats what her vault asks: the vault's request is listed
+	if displayed.LogId != vault ||
 		displayed.Refused != "" || displayed.Channel != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
 		displayed.Render == nil || displayed.Render.ApprovalId != pending.ApprovalId ||
 		displayed.Render.RequesterSidecarId != requesterId || displayed.Render.Kind != sidecar.SidecarActionForward ||
 		displayed.Render.Uses != 1 || !displayed.Render.Whole() || !slices.Contains(displayed.Decisions, sidecar.SidecarDecisionApprove) {
-		t.Fatal("Ana's confirming device did not show the exact approvable demo request")
+		t.Fatalf("Ana's confirming device did not show the exact approvable demo request of %s in her vault %s: %+v, %+v",
+			requesterId, vault, displayed, displayed.Render)
 	}
 	opened, ok := confirmerRecord.Reader().Entry(displayed.LogId, displayed.EntryId)
 	if !ok || opened.Kind() != sidecar.RecordKindApproval || opened.State != sidecar.RecordEntryLive ||
 		opened.BodyInvalid || !bytes.Equal(opened.Body, request.Bytes) {
+		t.Fatal("the confirming device did not open the original signed request in Ana's vault")
+	}
+	repeated, _ := confirmerRecord.Reader().EntriesOfKinds(*logs.TeamRecordId, 0, sidecar.RecordKindApproval)
+	if !slices.ContainsFunc(repeated, func(entry *sidecar.RecordReadEntry) bool {
+		return entry.State == sidecar.RecordEntryLive && !entry.BodyInvalid && bytes.Equal(entry.Body, request.Bytes)
+	}) {
 		t.Fatal("the confirming device did not open the original signed request in its Team stream")
 	}
 	if err := approver.Decide(approvalCtx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},

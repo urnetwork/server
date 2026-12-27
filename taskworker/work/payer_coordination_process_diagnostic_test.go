@@ -43,6 +43,9 @@ func privateLoadCreateWave(ctx context.Context, t testing.TB, f privateLoadFixtu
 	return privateLoadCreateWaveBarrier(ctx, t, f, nil, nil)
 }
 
+// A request's only bound is the caller's: a clock of its own ends healthy
+// requests on a loaded machine, and one that queues on a held row still never
+// returns before that bound. What a wave may take is its test's to say.
 func privateLoadCreateWaveBarrier(ctx context.Context, t testing.TB, f privateLoadFixture, ready chan<- struct{}, release <-chan struct{}) privateLoadProcessReport {
 	t.Helper()
 	before := privateLoadStats(t)
@@ -59,9 +62,7 @@ func privateLoadCreateWaveBarrier(ctx context.Context, t testing.TB, f privateLo
 			if len(f.peers) > 0 {
 				destination = f.peers[index%len(f.peers)]
 			}
-			requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			contracts[index], errs[index] = privateLoadCall(requestCtx, f, f.tokens[index], &protocol.CreateContract{
+			contracts[index], errs[index] = privateLoadCall(ctx, f, f.tokens[index], &protocol.CreateContract{
 				DestinationId: destination.Bytes(), TransferByteCount: uint64(connect.DefaultContractManagerSettings().StandardContractTransferByteCount),
 			})
 		}()
@@ -276,13 +277,11 @@ func TestPrivateProviderLoadedPeerProcess(t *testing.T) {
 				for index, stored := range previous {
 					go func() {
 						<-start
-						requestCtx, cancelRequest := context.WithTimeout(ctx, 10*time.Second)
-						defer cancelRequest()
 						if stored == nil {
 							results <- errors.New("prior contract absent")
 							return
 						}
-						if _, err := privateLoadCall(requestCtx, f, f.tokens[index], &protocol.CloseContract{ContractId: stored.ContractId}); err != nil {
+						if _, err := privateLoadCall(ctx, f, f.tokens[index], &protocol.CloseContract{ContractId: stored.ContractId}); err != nil {
 							results <- err
 							return
 						}
@@ -293,7 +292,7 @@ func TestPrivateProviderLoadedPeerProcess(t *testing.T) {
 							}
 							// The independent provider acknowledgment invokes the same
 							// current model authority as its API/Connect controller.
-							return privateProviderCloseAfterZeroFinal(requestCtx, id, f.peer)
+							return privateProviderCloseAfterZeroFinal(ctx, id, f.peer)
 						}, func(err error) error { return err })
 					}()
 				}

@@ -28,7 +28,7 @@ import (
 // The native settings gate stays on across a missing adapter, unavailable
 // evidence, recovery, and authoritative policy withdrawal. Only the recovered
 // scripted selection generates and files a signed call.
-func TestE2eUserModel4ScriptedTeeSelection(t *testing.T) {
+func TestE2eModel4ScriptedTeeSelection(t *testing.T) {
 	runUserModel4SelectionFixture(t, func(t testing.TB, ctx context.Context, fixture *userModel4SelectionFixture) {
 		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, "no tee path")
 		fixture.requireNoSpend(t, ctx)
@@ -51,8 +51,8 @@ func TestE2eUserModel4ScriptedTeeSelection(t *testing.T) {
 		}
 		fixture.checkRecord(t, entries[0], &runId)
 
-		withdrawUserModelTeePolicy(t, fixture.world, fixture.policy, fixture.clock)
-		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, "lists no TEE provider")
+		withdrawUserModelTeePolicy(t, fixture.world, fixture.policy, fixture.clock, 2, nil)
+		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, userModel4Unlisted)
 		checkUserModel4EvidenceTrace(t, path, 1, computeservice.ErrComputeNotOffered, nil)
 		after := fixture.readCalls(t, ctx)
 		if len(after) != 1 || after[0].Leaf != entries[0].Leaf || !bytes.Equal(after[0].SignedBytes, entries[0].SignedBytes) ||
@@ -332,15 +332,14 @@ func (self *userModel4SelectionFixture) checkRecord(t testing.TB, record *sideca
 		t.Fatalf("the peer's signed model call differs from the selected fixture call: %v", body)
 	}
 	checkUserModelTeeAttestation(t, "the independently opened selection record", body.GetAttestation(), self.expected)
-	if runId == nil {
-		if body.GetRequestId() == "" {
-			t.Fatal("the one-shot daemon did not bind its signed receipt to a request id")
-		}
-	} else {
-		// The Harness binds its receipt to signed context nodes, not a provider request id.
+	if body.GetRequestId() == "" {
+		t.Fatal("the signed receipt names no request, so nothing ties it to its charge")
+	}
+	if runId != nil {
+		// The Harness binds its receipt to signed context nodes too.
 		callContext := body.GetContext()
 		outputNodeIds := callContext.GetOutputNodeIds()
-		if !callContext.GetExact() || callContext.GetRenderer() != "harness-1" ||
+		if !callContext.GetExact() || callContext.GetRenderer() != sidecar.SessionRendererHarness3 ||
 			len(callContext.GetRequestSha256()) != sha256.Size || len(outputNodeIds) != 1 {
 			t.Fatal("the signed Harness receipt did not retain its exact request context")
 		}

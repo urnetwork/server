@@ -133,6 +133,17 @@ func residentRenewal(ttl time.Duration) time.Duration {
 	return max(time.Second, ttl.Truncate(time.Second))
 }
 
+// Whether Redis answered that the client has no resident record. False when it
+// has one, one that cannot be read included, and when Redis did not answer,
+// which GetResidentForClient reports as no resident too.
+func ResidentRecordAbsent(ctx context.Context, clientId server.Id) (absent bool) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		count, err := r.Exists(ctx, residentKey(clientId)).Result()
+		absent = err == nil && count == 0
+	})
+	return
+}
+
 func GetResidentForClientWithInstance(ctx context.Context, clientId server.Id, instanceId server.Id, ttl time.Duration) (resident *NetworkClientResident) {
 	resident_ := GetResidentForClient(ctx, clientId, ttl)
 	if resident_ != nil && resident_.InstanceId == instanceId {

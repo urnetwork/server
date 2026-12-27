@@ -33,8 +33,9 @@ var computeT3LedgerIndexes = []string{
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
-// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd, and entry 25's cache writes in
-// the rollups, DESIGN-SECOND-PASS.md §50.11).
+// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd, entry 25's cache writes in
+// the rollups, DESIGN-SECOND-PASS.md §50.11, a suspension's storage warnings and deletion, QD-1898, and
+// the device a store sold a tier on, DESIGN-COMPUTE §48.6).
 var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_credit_expire":    {"compute_account", "credit_expire_time"},
 	"compute_account_state_time":       {"compute_account", "state_time"},
@@ -50,6 +51,8 @@ var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_storage_warned_lead_days": {"compute_account", "storage_warned_lead_days"},
 	"compute_account_storage_warned_time":      {"compute_account", "storage_warned_time"},
 	"compute_account_storage_deleted_time":     {"compute_account", "storage_deleted_time"},
+	// the device a store sold a tier on (DESIGN-COMPUTE §48.6)
+	"compute_tier_store_sidecar": {"compute_tier", "store_sidecar_id"},
 }
 
 // Every table, index and partition is made; a second lot with one (market, market_ref) is refused; the day and total

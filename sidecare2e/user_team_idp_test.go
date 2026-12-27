@@ -47,16 +47,10 @@ const (
 	userTeamScimPatchSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 )
 
-// TEAM-2 pairs the public IdP and SCIM routes with the team's signed log.
-// Group updates queue for review, and Ana applies the corresponding role by signing it.
-func TestE2eUserTeam2HostedIdpLifecycle(t *testing.T) {
-	runUserTeam2HostedIdpLifecycle(t, false, nil)
-}
-
 // Riley enrolls from the renamed subject's real OIDC session. The reviewed
 // group move gives that same enrolled device a signed Auditor read.
 func TestE2eUserTeam2(t *testing.T) {
-	runUserTeam2HostedIdpLifecycle(t, true, newUserTeam2StockRun(t))
+	runUserTeam2HostedIdpLifecycle(t, newUserTeam2StockRun(t))
 }
 
 const (
@@ -106,10 +100,17 @@ func newUserTeam2StockRun(t *testing.T) *userTeam2StockRun {
 	return run
 }
 
-func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userTeam2StockRun) {
+// Ed's device, as TEAM-2's close names it.
+const userTeam2EdLaptop = "Ed's laptop"
+
+// Runs the Team's IdP through its people's stay: sign-in by subject and not by address, a move of group that gives the
+// Auditor's read, and a removal that ends every access. stock is nil where no scheduled row asked for the run.
+func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
+	closing := newCaseClose(t, "TEAM-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		settings.CaseClose = closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = userTeamIdpDomain
@@ -136,14 +137,13 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		ana := team.Owner.Devices()[0]
 		oidc := newUserTeamIdp(t, world)
 		oidc.connectProvider(ctx, t, team)
-		// The current API exposes the IdP but has no setter for the SSO-required
-		// preference. Set only this fixture team's preference before its sign-ins.
-		server.Tx(ctx, func(tx server.PgTx) {
-			result := server.RaisePgResult(tx.Exec(ctx, "UPDATE network_team SET sso_required=true WHERE network_id=$1", team.NetworkId))
-			if result.RowsAffected() != 1 {
-				t.Fatal("the fixture's SSO preference did not name exactly one team")
-			}
-		})
+		oidc.signInOwner(t, ctx, team)
+		var required model.NetworkIdpChangeResult
+		userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/sso-required", team.Owner.Root,
+			&model.NetworkSsoRequiredArgs{Required: true}, http.StatusOK, &required)
+		if required.Error != nil || required.Idp == nil || !required.Idp.SsoRequired {
+			t.Fatalf("Ana could not require her team's IdP: %v", required.Error)
+		}
 
 		dee, err := world.NewPerson(ctx, "dee")
 		if err != nil {
@@ -206,30 +206,23 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 			passwordSwitch.Error.Message != model.ErrNetworkSsoRequired.Error() {
 			t.Fatal("Riley's personal session switched into a team that requires its own IdP")
 		}
-		if auditorRead {
-			rileyMember.Root = "Bearer " + next.ByJwt
-			requireUserTeam2Account(t, ctx, world, rileyMember.Root, riley.UserId)
-		}
+		rileyMember.Root = "Bearer " + next.ByJwt
+		requireUserTeam2Account(t, ctx, world, rileyMember.Root, riley.UserId)
 		rileyDevice := userTeamIdpAdmitDevice(t, ctx, team, rileyMember, rileyInvite)
 		if row := rileyDevice.Follower().VerifiedState().Member(rileyMember.MemberId); row.GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 			t.Fatal("Riley's admitted device did not verify the original signed role")
 		}
-		var audit *userTeam2AuditFile
 		var auditorRepo *sidecar.EvsRepo
-		if auditorRead {
-			verifyUserTeam2Invitation(t, team, ana, rileyDevice, rileyMember, rileyInvite)
-			audit = newUserTeam2AuditFile(ctx, t, team, ana)
-		}
+		verifyUserTeam2Invitation(t, team, ana, rileyDevice, rileyMember, rileyInvite)
+		audit := newUserTeam2AuditFile(ctx, t, team, ana)
 		scim.moveToAudit(t, ctx, rileyMember.MemberId)
 		if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, riley.UserId); held == nil || held.Role != model.NetworkMemberRoleMember {
 			t.Fatal("a provider group update changed Riley's role without a signature")
 		}
-		if auditorRead {
-			audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_MEMBER, false)
-			t.Log("Riley's OIDC-enrolled device could deposit Team records while the provider's group move awaited a signature.")
-		}
+		audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_MEMBER, false)
+		t.Log("Riley's OIDC-enrolled device could deposit Team records while the provider's group move awaited a signature.")
 		rileyMember.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
-		rolePin, err := team.AdmitMember(ctx, ana, rileyMember)
+		rolePin, err := team.ChangeRole(ctx, ana, rileyMember, rileyMember.Role)
 		if err != nil {
 			t.Fatalf("Ana signs the role for Riley's reviewed group change: %v", err)
 		}
@@ -239,27 +232,25 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		if row := rileyDevice.Follower().VerifiedState().Member(rileyMember.MemberId); row.GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
 			t.Fatal("Riley's device did not verify the signed auditor role")
 		}
-		if auditorRead {
-			for _, verifier := range []*sidecart3.T3Device{ana, rileyDevice} {
-				state := verifier.Follower().VerifiedState()
-				if !state.OnChain(rolePin) || state.Member(rileyMember.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
-					t.Fatal("the owner and the enrolled device did not verify the same signed Auditor role")
-				}
+		for _, verifier := range []*sidecart3.T3Device{ana, rileyDevice} {
+			state := verifier.Follower().VerifiedState()
+			if !state.OnChain(rolePin) || state.Member(rileyMember.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
+				t.Fatal("the owner and the enrolled device did not verify the same signed Auditor role")
 			}
-			reauthStart = server.NowUtc()
-			renewed := oidc.signIn(t, ctx, "riley-renamed", "")
-			reauthEnd = server.NowUtc()
-			oidc.assertCredential(t, ctx, team, rileyMember, renewed)
-			if renewed.Linked {
-				t.Fatal("the reviewed Auditor signed in as a newly linked identity")
-			}
-			requireUserTeam2Account(t, ctx, world, "Bearer "+renewed.ByJwt, riley.UserId)
-			audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_AUDITOR, true)
-			auditorRepo = audit.reader(ctx, t, rileyDevice)
-			audit.read(ctx, t, auditorRepo)
-			t.Log("The same enrolled device acquired Auditor read scope and opened Ana's exact signed Team record sample.")
-			stock.checkEvs(ctx, t, world, userTeam2SignedRole, audit, auditorRepo)
 		}
+		reauthStart = server.NowUtc()
+		renewed := oidc.signIn(t, ctx, "riley-renamed", "")
+		reauthEnd = server.NowUtc()
+		oidc.assertCredential(t, ctx, team, rileyMember, renewed)
+		if renewed.Linked {
+			t.Fatal("the reviewed Auditor signed in as a newly linked identity")
+		}
+		requireUserTeam2Account(t, ctx, world, "Bearer "+renewed.ByJwt, riley.UserId)
+		audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_AUDITOR, true)
+		auditorRepo = audit.reader(ctx, t, rileyDevice)
+		audit.read(ctx, t, auditorRepo)
+		t.Log("The same enrolled device acquired Auditor read scope and opened Ana's exact signed Team record sample.")
+		stock.checkEvs(ctx, t, world, userTeam2SignedRole, audit, auditorRepo)
 
 		edMember, edInvite := oidc.admitInvite(t, ctx, team, ana, ed)
 		edDevice := userTeamIdpAdmitDevice(t, ctx, team, edMember, edInvite)
@@ -294,6 +285,9 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		if _, err := edRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &read); err != nil || read.String() != body {
 			t.Fatalf("Ed's authorized device could not read the team handbook: %v", err)
 		}
+		closing.Plant(world.T3().Net().Capture(), "a team's file", body)
+		closing.Screens().Showed(userTeam2EdLaptop, "an opened file", read.String())
+		closing.Screens().Says(userTeam2EdLaptop, "an opened file", body)
 
 		// Ana designates her device in the real signed config head. The normal
 		// SCIM signer then consumes the route's removal queue.
@@ -364,6 +358,24 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		}
 		t.Log("Verified the IdP subject, signed admission and role, SCIM denial and signed removal, bearer rotation, and reauthentication cutoff.")
 		stock.checkEvs(ctx, t, world, userTeam2ScimRotation, audit, auditorRepo)
+		oidc.goneForGood(t, ctx, team)
+		oidc.changeProvider(t, ctx, team, rileyMember)
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: log,
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: userTeam1Ana, rileyDevice.Sidecar().Identity().SidecarId: "Riley's laptop", edIdentity.SidecarId: userTeam2EdLaptop,
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: userTeam1Ana, byteCount: len(body)}}}},
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				// Riley and their device, the audited repo's grant, and the role their provider's group gives them
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_grant by Ana's laptop", "member_admit by Ana's laptop",
+				// Ed and their device, the repo they read, and their end at the provider
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"member_revoke by Ana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1+stock.cuts || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("the hosted block run counts do not match the verified EVS outage count")
@@ -371,6 +383,189 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 			stock.completed = true
 		}
 	})
+}
+
+// The provider closes for good. The team requires it, so Ana's own account doesn't let her in, and her last sign-in there
+// is good for 7 days. The company proves its domain to URnetwork's operator, whose calls are those of `sidecarctl team
+// idp-gone`, which this binary cannot link; then her own account takes her in again, past that day and as the Owner she
+// was, and the team's log says what was done.
+func (self *userTeamIdp) goneForGood(t testing.TB, ctx context.Context, team *WorldTeam) {
+	t.Helper()
+	self.issuer.Close()
+	ana := team.Owner
+	requireHeld := func(when string) {
+		t.Helper()
+		if root, refusal := self.signInByPassword(t, ctx, ana); root != "" || !strings.Contains(refusal, "team_sso_required") {
+			t.Fatalf("%s: Ana's own account was not refused for her team's provider: %s", when, refusal)
+		}
+	}
+	bound := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId)
+	if bound == nil || bound.ReauthDeadline == nil {
+		t.Fatal("Ana's last sign-in at her provider has no end")
+	}
+	requireHeld("the provider gone")
+	gone := model.NewNetworkIdpGone(model.DefaultNetworkIdpGoneSettings())
+	args := &model.NetworkIdpGoneArgs{NetworkId: team.NetworkId, Domain: userTeamIdpStaffDomain}
+	proof, err := gone.IssueProof(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.SetNetworkDomainResolver(nil)
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: "synthetic-unrelated-record"})
+	if change, err := gone.End(ctx, args); change != nil || !errors.Is(err, model.ErrNetworkIdpGoneNotFound) {
+		t.Fatalf("the operator let the team out with no proof of its domain: %v", err)
+	}
+	requireHeld("no record published")
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: proof.TxtName, value: proof.TxtValue})
+	change, err := gone.End(ctx, args)
+	if err != nil || !change.EndsSsoRequired || !slices.Equal(change.FreedMemberIds, []server.Id{bound.MemberId}) {
+		t.Fatalf("the proven domain did not let the team out: %+v %v", change, err)
+	}
+	root, refusal := self.signInByPassword(t, ctx, ana)
+	if root == "" || model.ResolveNetworkSignIn(ctx, ana.UserId, team.NetworkId, *bound.ReauthDeadline) == nil {
+		t.Fatalf("Ana's own account does not take her in to her team: %s", refusal)
+	}
+	requireUserTeam2Account(t, ctx, self.world, root, ana.UserId)
+	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, ana.UserId); held == nil || held.Role != bound.Role {
+		t.Fatal("Ana's role changed as she was let in")
+	}
+	var log model.GetNetworkAdminEventsResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", root, nil, http.StatusOK, &log)
+	for _, action := range []string{model.AdminEventActionMemberReauthClear, model.AdminEventActionSsoRequiredOff} {
+		if !slices.ContainsFunc(log.Events, func(event *model.NetworkAdminEventResult) bool {
+			return event.Action == action && event.ActorKind == model.AdminEventActorSystem
+		}) {
+			t.Fatalf("the team's log does not hold %s", action)
+		}
+	}
+	t.Log("The provider gone for good, Ana signed in with her own account once the company had proved its domain again.")
+}
+
+// The person's sign-in with her own account: her credential, or what the api refused it with.
+func (self *userTeamIdp) signInByPassword(t testing.TB, ctx context.Context, member *WorldTeamMember) (root string, refusal string) {
+	t.Helper()
+	status, raw, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/login-with-password", "",
+		&model.AuthLoginWithPasswordArgs{UserAuth: member.Email, Password: "password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result model.AuthLoginWithPasswordResult
+	if status != http.StatusOK {
+		return "", fmt.Sprintf("%d %s", status, raw)
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Network == nil || result.Network.ByJwt == nil {
+		return "", string(raw)
+	}
+	return "Bearer " + *result.Network.ByJwt, ""
+}
+
+// The company takes a new provider after the closed one. Added beside it, the new one is reached by nobody: the domain
+// leads to the closed one until Ana takes that away, which Riley can't. Riley keeps the access and the deadline her last
+// sign-in there gave her, and her first sign-in through the new one moves it. Ana signs in through it too and requires
+// it; then her own account doesn't let her in. The only provider's plan says whom its removal would free, and changes
+// nothing.
+func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team *WorldTeam, riley *WorldTeamMember) {
+	t.Helper()
+	ana := team.Owner
+	next := newUserTeamIdpForAddress(t, self.world, "next-idp."+userTeamIdpDomain, self.discoveryEmail)
+	next.registerProvider(ctx, t, team)
+	discover := &controller.NetworkSsoDiscoverArgs{Email: self.discoveryEmail}
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", discover, http.StatusBadGateway, nil)
+
+	read := func() *model.NetworkTeamIdpState {
+		t.Helper()
+		result := &model.GetNetworkTeamSettingsResult{}
+		userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/team-settings", ana.Root, nil, http.StatusOK, result)
+		if result.Idp == nil {
+			t.Fatal("Ana's team settings show no provider state")
+		}
+		return result.Idp
+	}
+	remove := func(args *model.NetworkIdpRemoveArgs) *model.NetworkIdpChangeResult {
+		t.Helper()
+		result := &model.NetworkIdpChangeResult{}
+		userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/idp-remove", ana.Root, args, http.StatusOK, result)
+		return result
+	}
+	listed := read()
+	if len(listed.Providers) != 2 || listed.Providers[0].Issuer != self.issuer.Issuer() || !listed.Providers[0].Used ||
+		listed.Providers[1].Issuer != next.issuer.Issuer() || listed.Providers[1].Used {
+		t.Fatalf("Ana's list of the team's providers: %+v", listed)
+	}
+	closed := &model.NetworkIdpRemoveArgs{IdpId: listed.Providers[0].IdpId}
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/idp-remove", riley.Root, closed, http.StatusForbidden, nil)
+	bound := model.GetNetworkMember(ctx, server.Id(riley.MemberId))
+	if bound == nil || bound.ReauthDeadline == nil {
+		t.Fatal("Riley's last sign-in at the closed provider has no end")
+	}
+	// before and after, Ana reads that Riley, by her address, has to sign in through the next one by the end she had
+	planned := remove(&model.NetworkIdpRemoveArgs{IdpId: closed.IdpId, Plan: true})
+	if planned.Idp == nil || len(planned.Idp.Providers) != 2 || model.GetNetworkIdp(ctx, closed.IdpId) == nil {
+		t.Fatalf("Ana's plan took the closed provider away: %+v", planned)
+	}
+	removed := remove(closed)
+	if removed.Idp == nil || len(removed.Idp.Providers) != 1 || removed.Idp.Providers[0].IdpId != listed.Providers[1].IdpId || !removed.Idp.Providers[0].Used {
+		t.Fatalf("Ana's removal of the closed provider: %+v %+v", removed, removed.Error)
+	}
+	for name, answer := range map[string]*model.NetworkIdpChangeResult{"plan": planned, "removal": removed} {
+		if answer.Error != nil || answer.UnlinkedMemberCount != 1 || answer.FreedMemberCount != 0 || answer.LapsedMemberCount != 0 || len(answer.Members) != 1 ||
+			answer.Members[0].MemberId != server.Id(riley.MemberId) || answer.Members[0].Email == nil || *answer.Members[0].Email != riley.Email ||
+			answer.Members[0].Access != model.NetworkIdpRemoveAccessBounded || !answer.Members[0].ReauthDeadline.Equal(*bound.ReauthDeadline) {
+			t.Fatalf("the %s of the closed provider's removal: %+v %+v", name, answer, answer.Error)
+		}
+	}
+	// a second try, as after a lost answer, says that it is gone and changes nothing
+	if again := remove(closed); again.Error == nil || again.Error.Code != model.NetworkIdpErrorProviderGone || len(read().Providers) != 1 {
+		t.Fatalf("Ana's second removal of the closed provider: %+v %+v", again, again.Error)
+	}
+	requireUserTeam2Account(t, ctx, self.world, riley.Root, riley.UserId)
+	if held := model.GetNetworkMember(ctx, server.Id(riley.MemberId)); held == nil || held.ReauthDeadline == nil || !held.ReauthDeadline.Equal(*bound.ReauthDeadline) {
+		t.Fatal("the removal moved the end of Riley's access")
+	}
+
+	if err := next.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "riley", Subject: "synthetic-riley-next-subject", Email: riley.Email}); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := next.signIn(t, ctx, "riley", riley.PersonalRoot)
+	if !signedIn.Linked {
+		t.Fatalf("Riley's first sign-in through the new provider did not link her: %v", signedIn.Error)
+	}
+	next.assertCredential(t, ctx, team, riley, signedIn)
+	if moved := model.GetNetworkMember(ctx, server.Id(riley.MemberId)); moved == nil || moved.ReauthDeadline == nil || !moved.ReauthDeadline.After(*bound.ReauthDeadline) {
+		t.Fatal("Riley's sign-in through the new provider did not move the end of her access")
+	}
+	next.signInOwner(t, ctx, team)
+	var required model.NetworkIdpChangeResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/sso-required", ana.Root, &model.NetworkSsoRequiredArgs{Required: true}, http.StatusOK, &required)
+	if required.Error != nil || required.Idp == nil || !required.Idp.SsoRequired {
+		t.Fatalf("Ana could not require the new provider: %v", required.Error)
+	}
+	if root, refusal := self.signInByPassword(t, ctx, ana); root != "" || !strings.Contains(refusal, "team_sso_required") {
+		t.Fatalf("Ana's own account was not refused for the new provider: %s", refusal)
+	}
+	// without one nobody's access would end any more, which the plan says of Ana and Riley by name
+	only := remove(&model.NetworkIdpRemoveArgs{IdpId: removed.Idp.Providers[0].IdpId, Plan: true})
+	if only.Error != nil || only.FreedMemberCount != 2 || only.UnlinkedMemberCount != 0 || only.LapsedMemberCount != 0 || len(only.Members) != 2 ||
+		!slices.ContainsFunc(only.Members, func(member *model.NetworkIdpRemoveMember) bool {
+			return member.MemberId == server.Id(riley.MemberId) && member.Access == model.NetworkIdpRemoveAccessOpen
+		}) {
+		t.Fatalf("the plan of the only provider's removal: %+v %+v", only, only.Error)
+	}
+	if kept := read(); len(kept.Providers) != 1 || !kept.SsoRequired {
+		t.Fatalf("the plan changed the team that requires its only provider: %+v", kept)
+	}
+	var log model.GetNetworkAdminEventsResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", ana.Root, nil, http.StatusOK, &log)
+	removals := slices.DeleteFunc(log.Events, func(event *model.NetworkAdminEventResult) bool {
+		return event.Action != model.AdminEventActionIdpRemove
+	})
+	if len(removals) != 1 || removals[0].ActorKind != model.AdminEventActorUser {
+		t.Fatalf("the team's log holds %d removals of a provider", len(removals))
+	}
+	t.Log("Ana took the closed provider away, and the team signs in through its new one.")
 }
 
 func requireUserTeam2Account(t testing.TB, ctx context.Context, world *World, credential string, userId server.Id) {
@@ -430,7 +625,7 @@ type userTeam2AuditFile struct {
 // gets an explicit repo grant. Riley gains read through the Auditor role.
 func newUserTeam2AuditFile(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device) *userTeam2AuditFile {
 	t.Helper()
-	repo, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	repo, err := team.RecordRepo(ana)
 	if err != nil {
 		t.Fatalf("create the Team audit repo: %v", err)
 	}
@@ -680,6 +875,12 @@ func (self *userTeamIdp) registerProvider(ctx context.Context, t testing.TB, tea
 func (self *userTeamIdp) connectProvider(ctx context.Context, t testing.TB, team *WorldTeam) {
 	t.Helper()
 	self.registerProvider(ctx, t, team)
+	self.verifyDomain(ctx, t, team)
+}
+
+// The domain whose people the sign-in page sends to the team's provider.
+func (self *userTeamIdp) verifyDomain(ctx context.Context, t testing.TB, team *WorldTeam) {
+	t.Helper()
 	var challenge model.NetworkDomainResult
 	input := &model.NetworkDomainArgs{Domain: userTeamIdpStaffDomain}
 	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/domain-add", team.Owner.Root, input, http.StatusOK, &challenge)
@@ -790,6 +991,45 @@ func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *
 	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, person.UserId); held == nil || !held.Pending || held.MemberId != row.MemberId {
 		t.Fatalf("%s's returning session changed the pending membership", person.Name)
 	}
+}
+
+// The Owner's own first sign-in through the provider, which links her subject to
+// the membership she has.
+func (self *userTeamIdp) signInOwner(t testing.TB, ctx context.Context, team *WorldTeam) {
+	t.Helper()
+	owner := team.Owner
+	if err := self.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "owner", Subject: "synthetic-owner-subject", Email: owner.Email}); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := self.signIn(t, ctx, "owner", owner.PersonalRoot)
+	if !signedIn.Linked {
+		t.Fatalf("the Owner's own sign-in did not link her IdP subject: %v", signedIn.Error)
+	}
+	self.assertCredential(t, ctx, team, owner, signedIn)
+}
+
+// The admission a pending person waits for (DESIGN.md 7.6): Ana's device invites the email the provider verified, the
+// person accepts it, Ana signs the membership, and the person's next sign-in reaches the team.
+func (self *userTeamIdp) admitPending(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, person *WorldPerson) (*WorldTeamMember, *WorldTeamInvite) {
+	t.Helper()
+	invite, err := team.Invite(ctx, team.Owner, ana, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := team.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatalf("%s, whom the provider signed in, accepts the invitation: %v", person.Name, err)
+	}
+	if _, err := team.AdmitMember(ctx, ana, member); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleMember); err != nil {
+		t.Fatal(err)
+	}
+	active := self.signIn(t, ctx, person.Name, "")
+	self.assertCredential(t, ctx, team, member, active)
+	member.Root = "Bearer " + active.ByJwt
+	return member, invite
 }
 
 // The JIT pending row is witnessed separately. An ordinary accepted invite

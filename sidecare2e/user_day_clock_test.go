@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"net"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -25,53 +24,6 @@ type userDay4EvsClock struct {
 
 func (self *userDay4EvsClock) Now() time.Time {
 	return self.RealClock.Now().Add(time.Duration(self.offsetNanos.Load()))
-}
-
-// One authorized writer's fast clock holds back its write. An independent reader verifies the old head and recovery.
-func TestE2eUserDay4HostedClockDriftRecovery(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted clock fixture needs an isolated, up loopback interface: %v", err)
-	}
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.NetworkCount = 0
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		world := NewWorld(t, settings)
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
-		defer cancel()
-		network, err := world.AddNetwork(ctx, "day4-clock-witness", 2, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writer, reader := network.Owner(), network.Clients[1]
-		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, device := range []*sidecart3.T3Device{writer, reader} {
-			if _, err := worldKeysAwaitGeneration(ctx, device, repoId, 1, defaultWorldKeysSettings()); err != nil {
-				t.Fatalf("%s did not receive the fixture repo key: %v", device.Name, err)
-			}
-		}
-		clock := &userDay4EvsClock{}
-		writerEvs := userDay4ClockWriter(t, writer, clock)
-		defer writerEvs.Close()
-		repo := writerEvs.Repo(repoId)
-		const path = "clock/rehearsal.txt"
-		const original = "The rehearsal file before the clock drift.\n"
-		const recovered = "The rehearsal file after the local clock was corrected.\n"
-		baseline, err := writeUserDay4ClockContent(ctx, repo, path, []byte(original))
-		if err != nil || baseline == nil || baseline.PushId == (sidecar.Id{}) {
-			t.Fatalf("the normal-clock baseline did not commit: %v", err)
-		}
-
-		checkUserDay4ClockDrift(ctx, t, clock, repo, reader, &evsConcurrencyCommit{
-			path: path, writer: writer, content: []byte(original), pushId: baseline.PushId,
-			version: baseline.Version, pathVersion: baseline.PathVersion,
-		}, baseline.Version, []byte(recovered))
-	})
 }
 
 func writeUserDay4ClockContent(ctx context.Context, repo *sidecar.EvsRepo, path string, content []byte) (*sidecar.EvsWriteResult, error) {

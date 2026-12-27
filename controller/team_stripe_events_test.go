@@ -19,6 +19,7 @@ func testSetStripeTeamPriceIds() func() {
 		return StripeTeamPrices{
 			Base:            "price_base",
 			Seats:           "price_seats",
+			SeatMonth:       "price_seat_month",
 			TransferOverage: "price_transfer",
 			StorageOverage:  "price_storage",
 		}
@@ -72,7 +73,7 @@ func TestStripeInvoiceTeamMark(t *testing.T) {
 }
 
 // The period a Team invoice buys is its base item's, though the first line is last period's
-// metered item; overage lines are summed apart; an invoice with no base line buys no period, and
+// metered item; its further seats are the newest seat line's; overage lines are summed apart; an invoice with no base line buys no period, and
 // one whose lines were not all read is an error rather than a guess.
 func TestStripeTeamInvoiceOf(t *testing.T) {
 	defer testSetStripeTeamPriceIds()()
@@ -88,10 +89,10 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 
 	cycle := &StripeInvoiceExpanded{Lines: &StripeLineItems{Data: []*StripeLineItem{
 		// arrears of the period before come first
-		line("price_seats", 4000, period(lastStart, start)),
 		line("price_transfer", 293, period(lastStart, start)),
 		line("price_storage", 66, period(lastStart, start)),
 		nil,
+		{Type: "subscription", Price: &StripeLineItemProduct{Id: "price_seat_month"}, Quantity: 2, Amount: 4000, Period: period(start, end)},
 		line("price_base", 10000, period(start, end)),
 	}}}
 	teamInvoice, err := stripeTeamInvoiceOf("in_cycle", cycle)
@@ -100,6 +101,8 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 	connect.AssertEqual(t, teamInvoice.periodStart, start)
 	connect.AssertEqual(t, teamInvoice.periodEnd, end)
 	connect.AssertEqual(t, teamInvoice.overageAmount, int64(359))
+	connect.AssertEqual(t, *teamInvoice.seats, stripeTeamInvoiceSeats{seatCount: 2})
+	connect.AssertEqual(t, teamInvoice.addedSeatsStart.IsZero() && teamInvoice.addedSeatsEnd.IsZero(), true)
 	// the renewal's revenue leaves the overage out: (14359 - 359) cents less fees
 	connect.AssertEqual(
 		t,
@@ -118,9 +121,22 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 	connect.AssertEqual(t, teamInvoice.periodStart, start)
 	connect.AssertEqual(t, teamInvoice.periodEnd, end)
 
+	// two seats became three: the invoice buys no period, and nothing bills the base
+	added := &StripeInvoiceExpanded{BillingReason: stripeBillingReasonSubscriptionUpdate, Lines: &StripeLineItems{Data: []*StripeLineItem{
+		{Type: "invoiceitem", Price: &StripeLineItemProduct{Id: "price_seat_month"}, Quantity: 3, Amount: 3000, Period: period(start.AddDate(0, 0, 15), end)},
+		{Type: "invoiceitem", Price: &StripeLineItemProduct{Id: "price_seat_month"}, Quantity: 2, Amount: -2000, Period: period(start.AddDate(0, 0, 15), end)},
+	}}}
+	teamInvoice, err = stripeTeamInvoiceOf("in_added", added)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, teamInvoice.hasBase, false)
+	// the checkout holds the count of the seats that were added, the invoice the rest of the period they are paid for
+	connect.AssertEqual(t, teamInvoice.seats == nil, true)
+	connect.AssertEqual(t, teamInvoice.addedSeatsStart, start.AddDate(0, 0, 15))
+	connect.AssertEqual(t, teamInvoice.addedSeatsEnd, end)
+	connect.AssertEqual(t, stripeTeamInvoiceNetRevenue(&StripeEventInvoiceObject{Id: "in_added", Total: 1000}, teamInvoice), model.UsdToNanoCents(0.7*10))
+
 	// the final invoice of metered usage: no period
 	final := &StripeInvoiceExpanded{Lines: &StripeLineItems{Data: []*StripeLineItem{
-		line("price_seats", 4000, period(lastStart, start)),
 		line("price_transfer", 293, period(lastStart, start)),
 	}}}
 	teamInvoice, err = stripeTeamInvoiceOf("in_final", final)

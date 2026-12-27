@@ -43,6 +43,8 @@ var migrationSuffixWaitingGroups = []migrationSuffixWaitingGroup{
 	{markerId: "sidecar_feedback_triage"},
 	{markerId: "sidecar_mail_dns_policy"},
 	{markerId: "sidecar_mail_dns_observation"},
+	{markerId: "sidecar_wallet_double_key"},
+	{markerId: "sidecar_invite_scim_user"},
 	{markerId: "sidecar_team_charges"},
 	{markerId: "services_inquiry"},
 	{markerId: "sidecar_member_suspension"},

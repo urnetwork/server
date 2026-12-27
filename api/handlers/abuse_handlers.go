@@ -1,9 +1,10 @@
 package handlers
 
-// §21.16's four customer routes on api (ABUSE-M5-11; D-ABUSE-5, R-ABUSE-6, I-6, I-13, D-TEAM-14), each in
+// §21.16's five customer routes on api (ABUSE-M5-11; D-ABUSE-5, R-ABUSE-6, I-6, I-13, D-TEAM-14), each in
 // api/route_authz.go's table:
 //
 //	POST /abuse/report   Public           URLs and header blocks and a category, through controller.AcceptAbuseReport
+//	POST /abuse/mail-report  Client       the headers of mail its person reported as spam (abuse_mail_report_handlers.go)
 //	GET  /abuse/cases    Network (read)   the caller's network's cases it was told of (model.ListNetworkAbuseCases)
 //	POST /abuse/appeal   Network (admin)  an Owner's or Admin's appeal, never a client token (model.CreateAbuseAppeal)
 //	GET  /abuse/status   Client           the caller's network's sidecar.AbuseStatus, on §7.4's strict_exp allowlist
@@ -137,6 +138,9 @@ type AbuseHandlersDeps struct {
 	RateLimitExcluded func(addr netip.Addr) bool
 	// Takes one report. nil: controller.AcceptAbuseReport.
 	AcceptReport func(ctx context.Context, report *model.AbuseReport) (*controller.AbuseIntakeResult, error)
+	// Takes the headers of one message a person reported. nil: controller.AcceptAbuseMailReport over smtpedge.yml's
+	// join and halt ladder.
+	AcceptMailReport func(ctx context.Context, headerBlock []byte) (*controller.AbuseIntakeResult, error)
 	// The trusted flaggers' keys (ABUSE-M8-01). nil: vault's abuse-flaggers.yml under abuse.yml's list.
 	Flaggers *model.AbuseFlaggerSource
 	// The flaggers' daily kill cap, each call. nil: the defaults with abuse.yml's flagger_kills_per_day.
@@ -153,6 +157,7 @@ type AbuseHandlers struct {
 	now               func() time.Time
 	rateLimitExcluded func(addr netip.Addr) bool
 	acceptReport      func(ctx context.Context, report *model.AbuseReport) (*controller.AbuseIntakeResult, error)
+	acceptMailReport  func(ctx context.Context, headerBlock []byte) (*controller.AbuseIntakeResult, error)
 	flaggers          *model.AbuseFlaggerSource
 	flaggerSettings   func() *model.AbuseFlaggerSettings
 	customerSettings  func() *model.AbuseCustomerSettings
@@ -168,6 +173,7 @@ func NewAbuseHandlers(deps *AbuseHandlersDeps) *AbuseHandlers {
 		now:               deps.Now,
 		rateLimitExcluded: deps.RateLimitExcluded,
 		acceptReport:      deps.AcceptReport,
+		acceptMailReport:  deps.AcceptMailReport,
 		flaggers:          deps.Flaggers,
 		flaggerSettings:   deps.FlaggerSettings,
 		customerSettings:  deps.CustomerSettings,
@@ -181,6 +187,9 @@ func NewAbuseHandlers(deps *AbuseHandlersDeps) *AbuseHandlers {
 	}
 	if self.acceptReport == nil {
 		self.acceptReport = controller.AcceptAbuseReport
+	}
+	if self.acceptMailReport == nil {
+		self.acceptMailReport = acceptSmtpEdgeMailReport
 	}
 	if self.flaggerSettings == nil {
 		self.flaggerSettings = func() *model.AbuseFlaggerSettings {

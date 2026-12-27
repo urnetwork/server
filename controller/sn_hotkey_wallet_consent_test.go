@@ -833,8 +833,10 @@ func TestSnHotkeyWalletMappingConsentRefusesBeforeAnyRead(t *testing.T) {
 
 // The submission bounds reach the client as their status and message, and
 // every other refusal keeps its own, through the answer the route gives its
-// error: the router sends the text of no undeclared failure. Pure: no database.
+// error, which leaves out a cause joined to it: the router sends the text of no
+// undeclared failure. Pure: no database.
 func TestSnHotkeyWalletMappingRefusalsAreCoded(t *testing.T) {
+	undeclared := errors.New("synthetic chain read failure")
 	for _, c := range []struct {
 		err    error
 		status int
@@ -843,8 +845,9 @@ func TestSnHotkeyWalletMappingRefusalsAreCoded(t *testing.T) {
 		{err: model.ErrHotkeyWalletMappingNetworkHotkeys, status: http.StatusForbidden, body: model.ErrHotkeyWalletMappingNetworkHotkeys.Error()},
 		{err: model.ErrHotkeyWalletMappingNewGenerations, status: http.StatusBadRequest, body: model.ErrHotkeyWalletMappingNewGenerations.Error()},
 		// one of the wallet routes' own refusals (2ff56f1dd): its words alone, on the 500 its clients pin
-		{err: protocol.ErrWalletMappingIntegrity, status: http.StatusInternalServerError, body: protocol.ErrWalletMappingIntegrity.Error()},
+		{err: errors.Join(protocol.ErrWalletMappingIntegrity, undeclared), status: http.StatusInternalServerError, body: protocol.ErrWalletMappingIntegrity.Error()},
 		// any other failure's cause stays out of the answer
+		{err: undeclared, status: http.StatusInternalServerError, body: router.UnexpectedErrorMessage},
 		{err: errors.New("dial https://rpc.example/synthetic-key"), status: http.StatusInternalServerError, body: router.UnexpectedErrorMessage},
 	} {
 		refusal := snWalletMappingAnswer(snHotkeyWalletMappingRefusal(c.err))

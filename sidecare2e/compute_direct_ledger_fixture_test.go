@@ -8,11 +8,9 @@ package sidecare2e
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -26,17 +24,23 @@ import (
 type directFixtureLedger struct {
 	// The broker uses the real SettleDirect, FlagMismatch and DirectAllowed.
 	computeservice.ComputeDirectSettleLedger
-	world *computeLedgerWorld
+	// The real ledger whole, whose Hold takes every call a case gives no lines of its own.
+	shipped computeservice.ComputeDirectLedger
+	world   *computeLedgerWorld
 
 	stateLock   sync.Mutex
 	networks    map[sidecar.Id]bool
 	budgetLines map[sidecar.Id][]*computemodel.ComputeBudgetLine
-	holds       map[sidecar.Id]computeservice.ComputeDirectHoldRequest
+	// Every network's lines by who a call is for, nil for the defaults.
+	resolveLines func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine
+	holds        map[sidecar.Id]computeservice.ComputeDirectHoldRequest
 }
 
 func newDirectFixtureLedger(world *computeLedgerWorld) *directFixtureLedger {
+	shipped := computeservice.NewComputeDirectLedger(world.env, world.settings)
 	return &directFixtureLedger{
-		ComputeDirectSettleLedger: computeservice.NewComputeDirectLedger(world.env, world.settings),
+		ComputeDirectSettleLedger: shipped,
+		shipped:                   shipped,
 		world:                     world,
 		networks:                  map[sidecar.Id]bool{},
 		budgetLines:               map[sidecar.Id][]*computemodel.ComputeBudgetLine{},
@@ -71,30 +75,49 @@ func (self *directFixtureLedger) setBudget(networkId sidecar.Id, line *computemo
 	self.budgetLines[networkId] = []*computemodel.ComputeBudgetLine{line}
 }
 
-func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
-	lines := func() []*computemodel.ComputeBudgetLine {
+// Gives each call the lines that bind its own agent, device and member.
+func (self *directFixtureLedger) setLines(resolve func(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.resolveLines = resolve
+}
+
+// The lines a case gave the call's subjects, nil for none.
+func (self *directFixtureLedger) caseLines(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
+	resolve, lines := func() (func(*computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine, []*computemodel.ComputeBudgetLine) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return self.budgetLines[subjects.NetworkId]
+		return self.resolveLines, self.budgetLines[subjects.NetworkId]
 	}()
-	if lines != nil {
+	if resolve != nil {
+		return resolve(subjects)
+	}
+	return lines
+}
+
+func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
+	if lines := self.caseLines(subjects); lines != nil {
 		return lines, nil
 	}
 	return self.world.inferenceBudgets(ctx, subjects)
 }
 
-// Hold the declared price and reserve against the costliest model, using
-// the fixture's budget lines. Settlement must use this same direct path.
+// The real ledger's hold, under the defaults and the network's signed policy. A case that gave a subject lines of its
+// own has the same hold taken against those.
 func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservice.ComputeDirectHoldRequest) (*computeservice.ComputeDirectHoldAnswer, error) {
 	if request.CostliestNanoUsd < request.HoldNanoUsd {
 		return nil, errors.New("direct fixture got a reservation below the declared hold")
 	}
-	lines, err := self.budgets(ctx, &computeledger.ComputeBudgetSubjects{
+	lines := self.caseLines(&computeledger.ComputeBudgetSubjects{
 		NetworkId: request.NetworkId, Kind: computemodel.ComputeChargeKindInference,
 		SidecarId: request.SidecarId, AgentId: request.AgentId, MemberId: request.MemberId,
 	})
-	if err != nil {
-		return nil, err
+	if lines == nil {
+		answer, err := self.shipped.Hold(ctx, request)
+		if err == nil && answer.Admitted {
+			self.noteHold(answer.OpKey, request)
+		}
+		return answer, err
 	}
 	answer, err := computeledger.ComputeHold(self.world.env, ctx, self.world.settings, &computeledger.ComputeHoldRequest{
 		NetworkId: request.NetworkId, SubjectRef: request.RequestId, SidecarId: request.SidecarId,
@@ -111,14 +134,20 @@ func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservi
 		refusal := computeledger.ComputeRefusalAnswer(answer.Refusal)
 		result.Refusal = &computeservice.ComputeRefusal{
 			Code: computeservice.ComputeRefusalCode(refusal.Code), Reason: refusal.Reason, RetryAfter: refusal.RetryAfter,
+			Budget: refusal.Budget, Period: refusal.Period,
 		}
 	}
 	if answer.Admitted {
-		self.stateLock.Lock()
-		self.holds[answer.OpKey] = *request
-		self.stateLock.Unlock()
+		self.noteHold(answer.OpKey, request)
 	}
 	return result, nil
+}
+
+// Keeps what an admitted call was held under, for a case to read back.
+func (self *directFixtureLedger) noteHold(opKey sidecar.Id, request *computeservice.ComputeDirectHoldRequest) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.holds[opKey] = *request
 }
 
 // Releases an operation as the real retry path does after an unknown lookup.
@@ -145,17 +174,37 @@ func (self *directFixtureLedger) mismatchCount(networkId sidecar.Id) int {
 
 // Captures each attempt the device hands to settlement and mismatch reporting.
 type directFixtureEvents struct {
+	// The device's own settlement keeper, for a case that settles as the app does. Nil only records.
+	settlement sidecar.InferDirectSettlement
+
 	stateLock sync.Mutex
 	calls     []*sidecar.InferDirectCall
 	reports   []*sidecar.InferDirectReceiptReport
+	handOff   func(ctx context.Context, call *sidecar.InferDirectCall)
 }
 
-// The test delivers the captured call later, so there is no synchronous charge.
-func (self *directFixtureEvents) Keep(_ context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+// Without the device's keeper the test delivers the captured call later, so there is no synchronous charge.
+func (self *directFixtureEvents) Keep(ctx context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+	settlement, handOff := func() (sidecar.InferDirectSettlement, func(context.Context, *sidecar.InferDirectCall)) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.calls = append(self.calls, call)
+		return self.settlement, self.handOff
+	}()
+	if handOff != nil {
+		handOff(ctx, call)
+	}
+	if settlement == nil {
+		return nil
+	}
+	return settlement.Keep(ctx, call)
+}
+
+// Runs handOff on each later call before the answer's end reaches its caller.
+func (self *directFixtureEvents) onKeep(handOff func(ctx context.Context, call *sidecar.InferDirectCall)) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.calls = append(self.calls, call)
-	return nil
+	self.handOff = handOff
 }
 
 func (self *directFixtureEvents) ReportReceipt(_ context.Context, report *sidecar.InferDirectReceiptReport) {
@@ -248,19 +297,4 @@ func (self *directComputeWorld) settleDirectUsage(ctx context.Context, call *sid
 		self.t.Fatal(err)
 	}
 	return settlement
-}
-
-// Releases the real operation at the pending fixture's 24-hour boundary.
-func (self *directComputeWorld) retireUnanswered(ctx context.Context, call *sidecar.InferDirectCall, asOf time.Time) error {
-	if asOf.Before(time.Unix(0, call.Nonce).Add(24 * time.Hour)) {
-		return nil
-	}
-	hold, ok := self.ledger.hold(call.OpKey)
-	if !ok {
-		return fmt.Errorf("no held operation for pending provider usage")
-	}
-	if _, err := self.ledger.Release(ctx, hold.NetworkId, call.OpKey); err != nil {
-		return err
-	}
-	return self.dropFlightHash(ctx, call.Nonce)
 }

@@ -145,16 +145,40 @@ func TestMailEnableRoutesTheNetworkWithinOneProjection(t *testing.T) {
 }
 
 // POST /mail/enable's MTA-STS step (MAIL-M8-08; §15.5, §12.7): the enable's
-// own transaction writes _mta-sts with the time of the zone's last change of
-// policy as its id, while a receiver's sidecar.MailMtaStsHandler serves the
-// policy for the label's mta-sts host.
-func TestMailEnablePublishesTheReceiversMtaStsPolicyId(t *testing.T) {
+// own transaction writes _mta-sts with the policy's UTC change time as its id,
+// for the label whose policy a receiver's sidecar.MailMtaStsHandler serves.
+// Enabling again changes no policy, so a sender keeps the one it holds.
+func TestMailEnablePublishesTheMtaStsPolicysChangeTime(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, apex := testDnsNetwork(t, ctx, root)
-		if _, err := EnableMail(ctx, networkId, root); err != nil {
-			t.Fatal(err)
+		publishedByEnable := func() string {
+			if _, err := EnableMail(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			published := []string{}
+			server.Db(ctx, func(conn server.PgConn) {
+				for _, row := range getDnsZoneRowsInTx(ctx, conn, root, networkId) {
+					if row.set.Owner == "_mta-sts."+dns.CanonicalName(apex) && row.set.Type == dns.TypeTXT {
+						published = append(published, row.set.Rdata...)
+					}
+				}
+			})
+			if len(published) != 1 {
+				t.Fatalf("_mta-sts holds %v, want one record", published)
+			}
+			return published[0]
+		}
+		before := server.NowUtc().Truncate(time.Second)
+		published := publishedByEnable()
+		after := server.NowUtc()
+		change, err := time.Parse(`"v=STSv1; id=20060102150405"`, published)
+		if err != nil || change.Before(before) || after.Before(change) {
+			t.Errorf("_mta-sts holds %s, want the time of a change from %s to %s: %v", published, before, after, err)
+		}
+		if again := publishedByEnable(); again != published {
+			t.Errorf("enabling again moved _mta-sts from %s to %s", published, again)
 		}
 		zone := strings.TrimSuffix(apex, ".")
 		handler := sidecar.NewMailMtaStsHandler(func() []string { return []string{zone} }, nil)
@@ -165,17 +189,8 @@ func TestMailEnablePublishesTheReceiversMtaStsPolicyId(t *testing.T) {
 			t.Fatalf("the receivers' handler answered %d", recorder.Code)
 		}
 		// the id is the time of the zone's last change of policy (mailPolicyZone reads it so), never one of the text
-		want := `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`
-		published := []string{}
-		server.Db(ctx, func(conn server.PgConn) {
-			for _, row := range getDnsZoneRowsInTx(ctx, conn, root, networkId) {
-				if row.set.Owner == "_mta-sts."+dns.CanonicalName(apex) && row.set.Type == dns.TypeTXT {
-					published = append(published, row.set.Rdata...)
-				}
-			}
-		})
-		if len(published) != 1 || published[0] != want {
-			t.Errorf("_mta-sts holds %v, want %s", published, want)
+		if want := `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`; published != want {
+			t.Errorf("_mta-sts holds %s, want %s", published, want)
 		}
 	})
 }
@@ -755,5 +770,96 @@ func TestMailStatusAndTheGateNameOneStrictSet(t *testing.T) {
 			world.domain: networkEnvelope,
 			subdomain:    networkEnvelope,
 		})
+	})
+}
+
+// A strict-mode MX host at the customer's own domain routes to the network's receivers from its mapping on, by its full
+// name: an active direct MX, which moves the network's own mx alone, leaves it, a suspended zone takes it, and a host no
+// longer mapped is written again by nothing.
+func TestMailRouteOfAStrictCustomMxHost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		label := strings.TrimSuffix(world.apex, "."+world.root)
+		if _, err := EnableMail(ctx, world.networkId, world.root); err != nil {
+			t.Fatal(err)
+		}
+		receiver := server.NewId()
+		spkiSha256 := sha256.Sum256([]byte("a receiver's key"))
+		server.Tx(ctx, func(tx server.PgTx) {
+			if _, err := UpsertMailHostKeyInTx(ctx, tx, &MailHostKey{
+				NetworkId: world.networkId, Host: "mx", ReceiverSidecarId: receiver, SpkiSha256: spkiSha256[:],
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		host := "mx1." + world.domain
+		if testMailRoute(t, ctx, host) != nil {
+			t.Fatal("an unmapped host routes")
+		}
+		if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: "mx." + world.apex}); err != nil {
+			t.Fatal(err)
+		}
+		check := func(name string) {
+			t.Helper()
+			route := testMailRoute(t, ctx, MailRouteName(world.root, host))
+			if route == nil || route.NetworkId != world.networkId || route.Label != label || route.Host != "mx" ||
+				route.Flags != MailRouteFlagCustomHost || !slices.Equal(route.ReceiverSidecarIds, []server.Id{receiver}) {
+				t.Fatalf("%s: route %+v", name, route)
+			}
+		}
+		check("mapped")
+
+		project := func() {
+			t.Helper()
+			if _, err := ProjectMailRoutes(ctx, world.networkId, world.root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, suspended := range []struct {
+			host    string
+			suspend func() error
+		}{
+			{host: "", suspend: func() error { return SuspendZone(ctx, world.networkId, "review", nil) }},
+			{host: "mx", suspend: func() error { return SuspendHost(ctx, world.networkId, "mx") }},
+		} {
+			if err := suspended.suspend(); err != nil {
+				t.Fatal(err)
+			}
+			project()
+			if testMailRoute(t, ctx, host) != nil {
+				t.Fatalf("with %q suspended the host still routes", suspended.host)
+			}
+			if err := Restore(ctx, world.networkId, suspended.host); err != nil {
+				t.Fatal(err)
+			}
+			project()
+			check("restored")
+		}
+
+		address := netip.MustParseAddr("192.0.2.25")
+		server.Tx(ctx, func(tx server.PgTx) {
+			if err := PutMailDirectMxInTx(ctx, tx, world.networkId, receiver, address); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetMailDirectMxProbeInTx(ctx, tx, world.networkId, receiver, address, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+		projection, err := ProjectMailRoutes(ctx, world.networkId, world.root)
+		if err != nil || !slices.Equal(projection.Routed, []string{host}) || testMailRoute(t, ctx, label) != nil {
+			t.Fatalf("beside a direct MX: %+v %v", projection, err)
+		}
+		check("beside a direct MX")
+
+		if _, err := RemoveDnsCustomHost(ctx, &DnsCustomHostRequest{
+			Root: world.root, NetworkId: world.networkId, Remove: &sidecar.DnsCustomHostRemoveRequest{Host: host}, ActorKind: AdminEventActorSystem,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		projection, err = ProjectMailRoutes(ctx, world.networkId, world.root)
+		if err != nil || slices.Contains(projection.Routed, host) {
+			t.Fatalf("unmapped: %+v %v", projection, err)
+		}
 	})
 }

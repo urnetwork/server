@@ -6,10 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,43 +17,16 @@ import (
 // TestE2eUserPay2MockCampaignSdkCli exercises a single-use private promotion
 // through the desktop SDK and stock CLI on an independently admitted Team device.
 func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
-	binary := os.Getenv(nativePublicTlsBinaryEnv)
-	if binary == "" {
-		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's stock ur binary")
-	}
-	if !filepath.IsAbs(binary) {
-		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
-	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatal("the native payment fixture requires a namespace with only loopback up")
-	}
-	hosts, err := sidecar.SidecarHostListV1()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, host := range hosts.Hosts {
-		if !strings.HasSuffix(host.Host, ".example") {
-			t.Fatal("build the test and stock ur with the same synthetic .example host table")
-		}
-	}
-	clientSettings := sidecar.DefaultSidecarSettings()
-	if err := hosts.ApplyServiceUrls(clientSettings); err != nil {
-		t.Fatal(err)
-	}
-	// ur takes the broker's address from the table by itself too
-	clientSettings.Infer.ComputeServiceUrl = hosts.ComputeUrl()
-	api, err := url.Parse(clientSettings.ApiUrl)
-	// the table may name an unprivileged port, which the world's origins then carry
-	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Hostname(), ".example") {
-		t.Fatal("the native payment fixture requires a synthetic API origin")
-	}
+	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newCaseClose(t, "PAY-2", nil)
+	binary, clientSettings, domain := userPayNativeHosts(t, "the native payment fixture")
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		configureComputeLedgerWorld(settings, strings.TrimPrefix(api.Host, "api."))
+		closing.join(settings)
+		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
@@ -74,6 +43,7 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll the campaign team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		owner := team.Owner.Devices()[0]
 		profile := newUserStartSelectionProfile(t, binary, world.World, clientSettings, t.TempDir())
 		native := startUserStartSelectionDaemon(ctx, t, profile)
@@ -135,6 +105,7 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 			t.Fatalf("the campaign lot expires at %s, want 30 days", redemption.ExpireTime)
 		}
 		world.checkPromoCredit(ctx, witness, redemption, amount)
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 
 		// This code is generated on the isolated ledger for this test alone.
 		callCtx, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -161,5 +132,16 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 		}
 		t.Logf("the admitted Owner redeemed in the SDK, replayed the same code at the stock CLI prompt, and retained one campaign lot %s with %s through %s",
 			lot.LotId, sidecar.ComputeMoneyText(lot.RemainingNanoUsd), lot.ExpireTime.UTC().Format(time.RFC3339))
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: amount, files: []*caseRepoFile{note},
+			statements: []string{"repo_create(directory)", "repo_create", "repo_grant", "sidecar_admit"},
+			others:     map[sidecar.Id]string{binding.SidecarId: "terminal"},
+			status: func(ctx context.Context) (string, error) {
+				said, err := native.command(ctx, "compute", "status").Output()
+				return string(said), err
+			},
+		})
+		closing.finish(ctx, t)
 	})
+	run.qualify(t, nil, false)
 }

@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -28,12 +29,13 @@ import (
 
 // Two enrolled companies share one private TCP service. The two partner
 // devices carry traffic through the production contract gate and host policy.
-func TestE2eUserNet4(t *testing.T) {
+func TestE2eUserNet4Traffic(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserNet4Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "NET-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		lan := netip.MustParsePrefix("192.0.2.0/28")
 		companySettings := func(name string, clients int) *ItBridgeSettings {
@@ -65,6 +67,7 @@ func TestE2eUserNet4(t *testing.T) {
 		acmeSettings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		acmeSettings.World.ProSidecarLimits["config_bases_per_min"] = 6000
 
+		closing.join(acmeSettings.World)
 		acme := NewItBridgeWorld(t, acmeSettings)
 		defer acme.world.Close()
 		defer acme.Close()
@@ -74,8 +77,11 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatal(err)
 		}
 		acme.world.T3().OnClose(itBridgeInstallAbuseStanding(acme.world.T3().Context()))
-		if err := acme.JoinAll(ctx); err != nil {
-			acme.FailProgress(t, "file Acme's private LAN and build forward", err, nil)
+		// one after the other, so that its log's order is the case's
+		for _, target := range slices.Concat(acme.forwards, acme.routes()) {
+			if err := acme.Join(ctx, target); err != nil {
+				acme.FailProgress(t, "file Acme's private LAN and build forward", err, nil)
+			}
 		}
 		zone, err := worldDeviceZone(ctx, acme.owner.t3)
 		if err != nil {
@@ -89,6 +95,13 @@ func TestE2eUserNet4(t *testing.T) {
 		if err := globex.JoinAll(ctx); err != nil {
 			globex.FailProgress(t, "file Globex's private LAN", err, nil)
 		}
+		hear := func() {
+			t.Helper()
+			for _, company := range []*ItBridgeWorld{acme, globex} {
+				hearUserNetLog(ctx, t, closing, company.owner.t3.Follower().Client())
+			}
+		}
+		hear()
 		if qualification != nil {
 			if acme.world.Settings().FakeGkm {
 				t.Fatal("NET-4 hosted requires the original configuration repos on real EVS and GKM")
@@ -98,9 +111,11 @@ func TestE2eUserNet4(t *testing.T) {
 		build := acme.forwards[0]
 		share := acme.NewShare(globex, []*itBridgeTarget{build}, globex.clients)
 		saveUserNet4AcceptingPolicy(t, ctx, share, zone.Label)
+		hear()
 		if err := share.Open(ctx); err != nil {
 			globex.FailProgress(t, "invite, accept, preview and approve the build share", err, nil)
 		}
+		hear()
 		alias := share.addressOf(share.targets[0])
 		if share.ShareId() == (sidecar.Id{}) || !globex.block.Contains(alias.Addr()) || alias.Port() != 443 || !share.targets[0].alias.IsSingleIP() {
 			t.Fatalf("Globex received an unexpected alias: %s", alias)
@@ -140,6 +155,7 @@ func TestE2eUserNet4(t *testing.T) {
 		defer stopReach()
 		first := openUserNet4PartnerStreams(t, ctx, share, alias)
 		assertUserNet4Reach(t, ctx, share, build, reaches)
+		assertUserNet4OwnSubject(t, share, build, globex.clients[0], globex.clients[1])
 		if qualification != nil {
 			t.Log("NET-4 verified both original partner streams and their approved peer identities")
 		}
@@ -150,7 +166,9 @@ func TestE2eUserNet4(t *testing.T) {
 			_ = flow.conn.Close()
 		}
 
+		hear()
 		newSigner := rotateUserNet4Signer(t, ctx, globex, share.ShareId(), old.Generation)
+		hear()
 		newCert, err := bridge.VerifyShareCert(newSigner.CertSigned, &bridge.ShareCertCheck{
 			ShareId: share.ShareId().Bytes(), ShareKeySha256: shareKeySha256, NowMs: time.Now().UnixMilli(),
 			Generation: newSigner.Generation,
@@ -184,7 +202,9 @@ func TestE2eUserNet4(t *testing.T) {
 			return userNet4CertificateBytes(t, head, share.ShareId(), shareKeySha256, newSigner)
 		}, held, build)
 
+		hear()
 		withdrawUserNet4Share(t, ctx, share, build, held)
+		hear()
 		assertUserNet4AliasesGone(t, share, alias)
 		if qualification != nil {
 			t.Log("NET-4 verified the original stream resets and removed alias after withdrawal")
@@ -202,6 +222,38 @@ func TestE2eUserNet4(t *testing.T) {
 		assertUserNet4GenerationFloor(t, build.device, share.ShareId(), shareKeySha256, old, newSigner)
 		acme.Check(t)
 		globex.Check(t)
+		// the case's end but for the ledgers, which are settled once every device is closed
+		closing.expect(&caseNetwork{
+			network: acme.network.T3Network, client: acme.owner.t3.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				acme.owner.SidecarId(): "Acme's admin", acme.subnets[0].device.SidecarId(): "Acme's router",
+				build.device.SidecarId(): "Acme's build host", acme.clients[0].SidecarId(): "Acme's laptop",
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: []string{
+				"sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin",
+				// the build host it shares, and the way there
+				"bridge_address by Acme's build host", "bridge_map by Acme's build host", "bridge_route by Acme's router",
+				// the share, and its end
+				"grant_activate by Acme's admin", "grant_revoke by Acme's admin",
+			},
+		}, &caseNetwork{
+			network: globex.network.T3Network, client: globex.owner.t3.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{
+				globex.owner.SidecarId(): "Globex's admin", globex.subnets[0].device.SidecarId(): "Globex's router",
+				globex.clients[0].SidecarId(): "Globex's first laptop", globex.clients[1].SidecarId(): "Globex's second laptop",
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// what its laptops opened over the share, whose contracts its balance pays alone
+			carried: true,
+			statements: []string{
+				"sidecar_admit by Globex's admin", "sidecar_admit by Globex's admin", "sidecar_admit by Globex's admin",
+				"bridge_route by Globex's router",
+				// the share's alias, set and then taken away
+				"bridge_alias by Globex's admin", "bridge_alias by Globex's admin",
+			},
+		})
+		closing.finish(ctx, t)
 		acme.Reconcile(ctx, t)
 		assertUserNet4Payer(t, ctx, acme, globex)
 		if qualification != nil {
@@ -716,6 +768,35 @@ func assertUserNet4GenerationFloor(t testing.TB, host *itBridgeDevice, shareId s
 	}
 	if _, err := bridge.VerifyShareCert(old.CertSigned, check); !errors.Is(err, bridge.ErrShareCertGeneration) {
 		t.Fatalf("the earlier genuine certificate returned %v at generation %d", err, floor)
+	}
+}
+
+// Acme's hook decides by who is behind a flow, so no laptop of Globex's can speak for another: its Sidecar signs a share
+// link for itself alone, whoever its device role says is asking.
+func assertUserNet4OwnSubject(t testing.TB, share *itBridgeShare, build *itBridgeTarget, laptop, other *itBridgeDevice) {
+	t.Helper()
+	windowClientPublicKey, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &sidecar.BridgeDelegationRequest{
+		NetworkId: laptop.t3.Sidecar().Identity().NetworkId, SubjectSidecarId: other.SidecarId(), WindowClientId: sidecar.Id(connect.NewId()),
+		WindowClientPublicKey: windowClientPublicKey, TargetSidecarId: build.device.SidecarId(), NotAfter: time.Now().Add(time.Hour), ShareId: share.ShareId(),
+	}
+	if forged, err := laptop.t3.Sidecar().SignWindowDelegation(request); !errors.Is(err, sidecar.ErrBridgeDelegationRefused) || forged != nil {
+		t.Errorf("%s signed a share link for %s: %v", laptop.name, other.name, err)
+	}
+	request.SubjectSidecarId = laptop.SidecarId()
+	encoded, err := laptop.t3.Sidecar().SignWindowDelegation(request)
+	if err != nil {
+		t.Fatalf("%s signs a share link of its own: %v", laptop.name, err)
+	}
+	signed, delegation := &bridge.Signed{}, &bridge.WindowDelegation{}
+	if err := errors.Join(proto.Unmarshal(encoded, signed), proto.Unmarshal(signed.GetBody(), delegation)); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(delegation.GetSubjectSidecarId(), laptop.SidecarId().Bytes()) || !bytes.Equal(delegation.GetShareId(), share.ShareId().Bytes()) {
+		t.Errorf("%s's share link names another subject or share", laptop.name)
 	}
 }
 

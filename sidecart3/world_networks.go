@@ -91,6 +91,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -124,7 +125,8 @@ type T3WorldSettings struct {
 	// FakeServiceGates): evs and gkm.
 	GatedServices []string
 	// sidecar.yml as the world puts it for the process while it runs, given each network's id as preview_networks
-	// lists it, quoted: T3WorldPreviewSidecarYaml, preview_networks alone. A world of hosts adds each service's gate.
+	// lists it, quoted: T3WorldPreviewSidecarYaml, preview_networks and the auth features of this build. A world of
+	// hosts adds each service's gate.
 	SidecarYaml func(previewNetworkIds []string) string
 	// pro.yml's sidecar limits the world's api and hosts run under for its life (§20.4), which the test stack's
 	// pro.yml does not carry. nil leaves the process's pro.yml as it is, where every sidecar limit reads zero.
@@ -133,6 +135,10 @@ type T3WorldSettings struct {
 	// append limits and §20.4's admission caps run on SidecarLimits' numbers. A test that needs them off clears the
 	// limiter and both caps here.
 	AdjustConfigLog func(settings *model.ConfigLogSettings)
+	// Where each network AddNetwork makes keeps its content (DESIGN-SECOND-PASS.md §48.11's "Who stores where"): the
+	// hosted store, as a compute plan's network does, by default. T3WorldStoreLocal makes a Community network, whose
+	// devices store on their own islands. A network AddNetworkOf registers keeps the plan its maker gave it.
+	NetworkStore T3WorldStore
 	// What each network holds in the Net's quota, and in a transfer balance of server's that api's quota surface reads:
 	// 1 TiB, past what any test writes.
 	NetworkBalanceByteCount int64
@@ -180,7 +186,9 @@ type T3WorldSettings struct {
 	// install none, so each refuses every GrantActivate as unbuilt while api, whose sequencer installs the check,
 	// takes it. Unread on real keys.
 	FollowerSpendCheck bool
-	// Whether each device's fixture follower verifies sealed bridge exposures with its own config repo keys.
+	// Whether each device's follower under FakeGkm verifies sealed bridge exposures with the config repo's keys FakeGkm
+	// gives it, and folds and checks the bridge ledger. Unread on real keys, whose followers do so with the keys in
+	// their keychain, as ur daemon's does.
 	FollowerBridgeBodyJudge bool
 }
 
@@ -198,6 +206,7 @@ func DefaultT3WorldSettings() *T3WorldSettings {
 		GatedServices:           []string{"evs", "gkm"},
 		SidecarYaml:             T3WorldPreviewSidecarYaml,
 		SidecarLimits:           DefaultT3WorldSidecarLimits(),
+		NetworkStore:            T3WorldStoreHosted,
 		NetworkBalanceByteCount: 1024 * 1024 * 1024 * 1024,
 		NetworkBalanceDuration:  24 * time.Hour,
 		AuthKeyDuration:         10 * time.Minute,
@@ -210,10 +219,27 @@ func DefaultT3WorldSettings() *T3WorldSettings {
 	}
 }
 
-// sidecar.yml with preview_networks alone: the networks a world admits to enrollment (D-TRUST-3).
+// sidecar.yml with the networks a world admits to enrollment (D-TRUST-3) and what its log-reading services implement.
 func T3WorldPreviewSidecarYaml(previewNetworkIds []string) string {
-	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n", strings.Join(previewNetworkIds, ", "))
+	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n%s\n", strings.Join(previewNetworkIds, ", "), T3WorldAuthFeaturesYaml())
 }
+
+// sidecar.yml's auth_features line for a world whose services are the same build as its devices: every log-reading
+// service names every feature the build implements, or api refuses the base a new device signs (DESIGN-COMPUTE §16.6).
+func T3WorldAuthFeaturesYaml() string {
+	features := "[" + strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ") + "]"
+	return fmt.Sprintf("  auth_features: {api: %s, evs: %s, gkm: %s, mxedge: %s, compute: %s}", features, features, features, features, features)
+}
+
+// Where the networks a world makes keep their content.
+type T3WorldStore string
+
+const (
+	// A compute plan's network, whose current store is the hosted one, with the Pro its plan includes.
+	T3WorldStoreHosted T3WorldStore = "hosted"
+	// A Community network, whose current store is its own devices'.
+	T3WorldStoreLocal T3WorldStore = "local"
+)
 
 // pro.yml's sidecar limits a world runs under (§20.4), which model.Testing_SetEnforceSidecarLimits and
 // Testing_SetSidecarLimits put on the process's parsed pro.yml for the world's life, and the plans' limit of devices,
@@ -318,6 +344,11 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 // Puts limits on the process's parsed pro.yml until the returned pop.
 func installT3WorldSidecarLimits(limits *T3WorldSidecarLimits) func() {
 	popEnforce := model.Testing_SetEnforceSidecarLimits(limits.Enforce)
+	popPro := func() {}
+	if limits.Tier == model.NetworkTierFree {
+		// a hosted network's plan includes Pro, so the world's networks meet the same numbers on either store
+		popPro = model.Testing_SetSidecarLimits(model.NetworkTierPro, limits.LimitKeyValues)
+	}
 	popLimits := model.Testing_SetSidecarLimits(limits.Tier, limits.LimitKeyValues)
 	popEnforceDevices := model.Testing_SetEnforceConcurrentClients(0 < limits.FreeDevices || 0 < limits.ProDevices)
 	popDevices := model.Testing_SetConcurrentClientsLimit(limits.FreeDevices, limits.ProDevices)
@@ -325,6 +356,7 @@ func installT3WorldSidecarLimits(limits *T3WorldSidecarLimits) func() {
 		popDevices()
 		popEnforceDevices()
 		popLimits()
+		popPro()
 		popEnforce()
 	}
 }
@@ -360,6 +392,8 @@ type t3WorldGate struct {
 
 // See the file's header.
 type T3World struct {
+	// the test that made it, which its Close reports to
+	t        testing.TB
 	ctx      context.Context
 	cancel   context.CancelFunc
 	settings *T3WorldSettings
@@ -433,7 +467,7 @@ func newT3World(t testing.TB, settings *T3WorldSettings, net *sidecartest.Net) (
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	self := &T3World{ctx: ctx, cancel: cancel, settings: settings}
+	self := &T3World{t: t, ctx: ctx, cancel: cancel, settings: settings}
 	t.Cleanup(self.Close)
 	defer func() {
 		if returnErr != nil {
@@ -452,6 +486,8 @@ func newT3World(t testing.TB, settings *T3WorldSettings, net *sidecartest.Net) (
 			os.Unsetenv("WARP_DOMAIN")
 		}
 	})
+	// api refuses every keyed request while its vault holds no pepper (router's idempotency.yml), a sign-up among them
+	self.closes = append(self.closes, server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: "+rand.Text()+"\n")))
 
 	if net != nil {
 		self.net = net
@@ -763,8 +799,8 @@ func (self *T3World) Networks() []*T3Network {
 	return slices.Clone(self.networks)
 }
 
-// Ends the world: its networks' sidecars, then the services, gates and installs it made, newest first. Safe to call
-// again.
+// Ends the world: its networks' sidecars, then the services, gates and installs it made, newest first, and last its api,
+// once the calls it was serving have ended. Safe to call again.
 func (self *T3World) Close() {
 	var networks []*T3Network
 	var closes []func()
@@ -789,6 +825,11 @@ func (self *T3World) Close() {
 		closes[index]()
 	}
 	self.cancel()
+	if self.api != nil {
+		if err := self.api.close(); err != nil {
+			self.t.Errorf("close the world: %v", err)
+		}
+	}
 }
 
 // Closes every network's sidecars now, each network's newest first, as Close does before it ends the services: what a
@@ -841,14 +882,16 @@ func (self *T3World) gateNetworksWithLock() {
 		networkIds = append(networkIds, strconv.Quote(network.NetworkId.String()))
 		connectIds = append(connectIds, connect.Id(network.NetworkId))
 	}
-	if self.popConfig != nil {
-		self.popConfig()
-	}
 	sidecarYaml := self.settings.SidecarYaml
 	if sidecarYaml == nil {
 		sidecarYaml = T3WorldPreviewSidecarYaml
 	}
+	// the new file stands before the old one goes, so no service reads a world with no networks between them
+	popConfig := self.popConfig
 	self.popConfig = server.Testing_PushSidecarConfig(sidecarYaml(networkIds))
+	if popConfig != nil {
+		popConfig()
+	}
 	for _, service := range self.settings.GatedServices {
 		self.net.Fakes().Gates.OpenService(service, connectIds...)
 	}
@@ -885,6 +928,11 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 	}
 	networkName := fmt.Sprintf("t3%s%s", strings.ReplaceAll(network.NetworkId.String(), "-", "")[:12], strings.ToLower(name))
 	model.Testing_CreateNetwork(ctx, network.NetworkId, networkName, network.OwnerUserId)
+	if self.settings.NetworkStore != T3WorldStoreLocal {
+		if err := GrantComputePlan(ctx, network.NetworkId, self.settings.NetworkBalanceDuration); err != nil {
+			return nil, fmt.Errorf("%s's compute plan: %w", name, err)
+		}
+	}
 	network.root = "Bearer " + (*sign)(session.NewByJwt(network.NetworkId, network.OwnerUserId, networkName, false, false))
 	network.heads = sidecartest.NewFakeConfigHeads(network.configRepoId)
 	self.net.Fakes().Quota.SetBalance(connect.Id(network.NetworkId), self.settings.NetworkBalanceByteCount)
@@ -901,6 +949,82 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 	self.networks = append(self.networks, network)
 	self.gateNetworksWithLock()
 	return network, nil
+}
+
+// How long before its grant a fixture's compute plan began, as a store's period begins before its notice arrives. A
+// plan begun at the grant's own reading of the clock had not begun yet for a read after the clock stepped back a few
+// milliseconds, which a container's does (TestFs124CliOnT3's seed 32).
+const computePlanNoticeDelay = time.Minute
+
+// When a plan granted at now begins: computePlanNoticeDelay earlier, or right after the network's newest device where
+// one enrolled at home since. api tells a device that enrolled on its own store from one that enrolled on the hosted
+// one by these dates alone (model.NetworkHasCommunityEnrolledSidecar), so a plan dated before the first would have api wait
+// for a hosted log that its first migration has yet to bring, and refuse the devices' tokens until then.
+func computePlanStart(ctx context.Context, networkId server.Id, now time.Time) (startTime time.Time, returnErr error) {
+	startTime = now.Add(-computePlanNoticeDelay)
+	if enrolled, err := model.NetworkHasCommunityEnrolledSidecar(ctx, networkId); err != nil || !enrolled {
+		return startTime, err
+	}
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			var newest time.Time
+			server.Raise(conn.QueryRow(ctx, `
+				SELECT max(create_time) FROM sidecar_identity WHERE network_id = $1 AND revoke_time IS NULL
+			`, networkId).Scan(&newest))
+			if first := newest.UTC().Add(time.Millisecond); startTime.Before(first) {
+				startTime = first
+			}
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return
+}
+
+// Puts networkId on a compute plan now for period, as a store's first paid period does: the Pro it includes,
+// through the product's own grant, and its compute_tier row, which makes the hosted store the network's current one
+// (§48.11). A binary that does not link the compute ledger has no compute_tier, and there Pro alone is hosted.
+func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Duration) (returnErr error) {
+	now := server.NowUtc()
+	startTime, err := computePlanStart(ctx, networkId, now)
+	if err != nil {
+		return err
+	}
+	reference := "fixture-plan-" + networkId.String()
+	if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
+		NetworkId:     networkId,
+		Tier:          sidecar.ComputeTierPro,
+		StartTime:     startTime,
+		PaidEndTime:   now.Add(period),
+		TransactionId: reference,
+		PurchaseToken: reference,
+	}); err != nil {
+		return err
+	} else if !granted {
+		return errors.New("the plan's period granted no Pro")
+	}
+	if !model.GetNetworkStoragePlan(ctx, networkId).PlanRules {
+		return nil
+	}
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), reference, startTime, now.Add(period),
+				int16(sidecarmodel.ComputeTierStateActive), now))
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	if returnErr != nil {
+		return returnErr
+	}
+	model.Testing_ExpireNetworkTierCache(ctx, networkId)
+	if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.Hosted || plan.Tier != model.NetworkTierPro {
+		return fmt.Errorf("a compute plan's network is hosted %t on tier %q", plan.Hosted, plan.Tier)
+	}
+	return nil
 }
 
 // One network of a world: its owner, its sidecars, its log's config heads and genesis.
@@ -1452,8 +1576,23 @@ func (self *T3Network) Sync(ctx context.Context, version uint64) error {
 // Files one of §7.9's or §8.8's statements as device: body, whose header is set here at device's verified pin with a
 // fresh nonce and a not_after StatementLife from now, signed by device's identity key and posted to POST
 // /network/config/delta with its token, as its act runner posts one (CORE-M2-02); then synced (Sync) at the entry's
-// pin, which it answers. A refusal answers api's status and message.
+// pin, which it answers. A refusal answers api's status and message, and
+// is the *SidecarApiError a device's own act runner answers.
 func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, signedType bridge.SignedType, body proto.Message) (*bridge.AuthPin, error) {
+	signedBytes, err := self.SignStatement(device, signedType, body)
+	if err != nil {
+		return nil, err
+	}
+	pin, err := self.PostStatement(ctx, device, signedBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s's %s: %w", device.Name, signedType, err)
+	}
+	return pin, self.Sync(ctx, pin.GetVersion())
+}
+
+// The statement FileStatement posts, its Signed as posted: for a caller that shows it to a reader of its own, or posts
+// it more than once.
+func (self *T3Network) SignStatement(device *T3Device, signedType bridge.SignedType, body proto.Message) ([]byte, error) {
 	follower := device.Follower()
 	if follower == nil || follower.Client() == nil {
 		return nil, fmt.Errorf("%s files by a follower that stands", device.Name)
@@ -1484,23 +1623,31 @@ func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, sign
 	if err != nil {
 		return nil, err
 	}
-	signedBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
-	if err != nil {
-		return nil, err
-	}
+	return proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+}
+
+// Posts a signed statement with device's token and answers its entry's pin, which nothing has synced to.
+func (self *T3Network) PostStatement(ctx context.Context, device *T3Device, signedBytes []byte) (*bridge.AuthPin, error) {
 	status, answer, err := self.world.api.Call(ctx, http.MethodPost, "/network/config/delta", device.Bearer(), &controller.NetworkConfigDeltaArgs{Signed: signedBytes})
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("%s's %s: POST /network/config/delta: %d %s", device.Name, signedType, status, strings.TrimSpace(string(answer)))
+		// the class a device's own act runner answers, which the acts that take a refusal read
+		refusal := &sidecar.SidecarApiError{Route: "POST /network/config/delta", Status: status}
+		var body struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(answer, &body) == nil {
+			refusal.Code = body.Code
+		}
+		return nil, fmt.Errorf("POST /network/config/delta: %d %s: %w", status, strings.TrimSpace(string(answer)), refusal)
 	}
 	result := &controller.NetworkConfigPinResult{}
 	if err := json.Unmarshal(answer, result); err != nil || result.N == 0 {
-		return nil, fmt.Errorf("%s's %s: POST /network/config/delta answered no pin", device.Name, signedType)
+		return nil, errors.New("POST /network/config/delta answered no pin")
 	}
-	pin := &bridge.AuthPin{Version: result.N, Chain: result.Chain}
-	return pin, self.Sync(ctx, pin.GetVersion())
+	return &bridge.AuthPin{Version: result.N, Chain: result.Chain}, nil
 }
 
 // Sets a statement's StatementHeader, its field named header, which every statement of the log carries.
@@ -1623,13 +1770,14 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 	case self.Network.world.settings.FollowerSpendCheck:
 		followerSettings = t3WorldSpendFollowerSettings()
 	}
-	if self.Network.world.settings.FollowerBridgeBodyJudge {
+	if self.keys == nil && self.Network.world.settings.FollowerBridgeBodyJudge {
+		// FakeGkm's keys are in no keychain, where the follower's own judge reads them
 		if followerSettings == nil {
 			followerSettings = t3WorldSpendFollowerSettings()
 		}
 		gkm := self.Gkm
 		configRepoId := self.Network.configRepoId
-		keyTimeout := followerSettings.RepoKeyTimeout
+		keyTimeout, headTimeout := followerSettings.RepoKeyTimeout, followerSettings.ConfigClient.FollowTimeout
 		followerSettings.ConfigClient.LogSettings.BridgeBodyJudge = &sidecar.BridgeBodyJudge{
 			RepoKeyAt: func(generation uint64) *sidecar.EvsRepoKey {
 				ctx, cancel := context.WithTimeout(self.Network.world.Context(), keyTimeout)
@@ -1639,6 +1787,12 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 					return nil
 				}
 				return key
+			},
+			// each head's bridge ledger is checked and a writer's folded, as the follower's own judge does
+			ReadHead: func(configVersion uint64, configHeadSha256 []byte) (*sidecar.ConfigHead, error) {
+				ctx, cancel := context.WithTimeout(self.Network.world.Context(), headTimeout)
+				defer cancel()
+				return heads.ReadConfigHead(ctx, configVersion, configHeadSha256)
 			},
 		}
 	}

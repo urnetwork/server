@@ -4,7 +4,7 @@ package model
 // (TEAM-M2-12), on T2's fake Blobs here and on the local stack's MinIO in
 // config_log_model_localstack_test.go; network_acl_head following each append; a refusal's body; the
 // writes spending the write budget as P0; the gate path, a rows-only verifier reading the log from
-// the store, under the Postgres tripwire (I-12); and a RepoPrefixRules judged as every reader judges it
+// the store, under the Postgres tripwire (I-12); an ApprovalDelivery and a RepoPrefixRules judged as every reader judges it
 // (ACL-M2-18): refused at launch, where the client-checked prefix rules are dark (QD-1032), and with the
 // rules on the id-level table they keep for Later.
 
@@ -390,6 +390,88 @@ func TestConfigLogRefusesRepoPrefixRulesAtLaunch(t *testing.T) {
 	}
 	if sets := acl.Repo(general).GetPrefixRules(); len(sets) != 0 {
 		t.Errorf("the gate holds %d sets", len(sets))
+	}
+}
+
+// api sequences an ApprovalDelivery it cannot open (owner decision 447): the owner's device to a member's device, and it
+// moves no row. It refuses the member's own device, which nobody consented to and so answers no request, a requester the
+// network does not admit, and a sealed answer that is no whole number of blocks.
+func TestConfigLogSequencesApprovalDeliveryAsReadersJudgeIt(t *testing.T) {
+	ctx := context.Background()
+	cluster := testConfigLogFakeCluster(t)
+	world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)
+	settings := DefaultConfigLogSettings()
+	settings.Clock = world.Clock()
+	sequencer := NewConfigLogSequencer(cluster, settings, nil)
+	networkId := server.Id(world.NetworkId())
+	signedHeader, rows, genesis, configPushes := world.BaseOne()
+	tip, err := sequencer.AppendBase(ctx, networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.SetTip(tip)
+	post := func(name string, signed []byte) {
+		t.Helper()
+		pin, err := sequencer.AppendStatement(ctx, networkId, signed)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		world.SetTip(pin)
+	}
+	memberId, deviceId := sidecar.Id(server.NewId()), sidecar.Id(server.NewId())
+	privateKey := bridge.TestSigningKey(deviceId.String())
+	post("a MemberAdmit", world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
+		Header: world.Header(), MemberId: memberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+	}))
+	post("the device's SidecarAdmit", world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+		Header: world.Header(), NetworkId: world.NetworkId().Bytes(), SidecarId: deviceId.Bytes(), IdentityPublicKey: privateKey.PublicKey(),
+		IdentityAlg: "mldsa65-ed25519", MemberId: memberId.Bytes(),
+	}))
+	signedType := bridge.SignedType_SIGNED_APPROVAL_DELIVERY
+	sealedByteCount := sidecar.DefaultAclApprovalDeliverySettings().SealedByteCount(4)
+	delivery := func(requesterId sidecar.Id, byteCount int) *protocol.ApprovalDelivery {
+		return &protocol.ApprovalDelivery{Header: world.Header(), RequesterSidecarId: requesterId.Bytes(), Sealed: make([]byte, byteCount)}
+	}
+	before, err := sequencer.CaughtUpState(ctx, networkId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("the owner's answer to the device", world.SignAsOwner(signedType, delivery(deviceId, sealedByteCount)))
+	after, err := sequencer.CaughtUpState(ctx, networkId)
+	if err != nil || after.Pin().GetVersion() != before.Pin().GetVersion()+1 {
+		t.Fatalf("the state after it: %v", err)
+	}
+	aclBefore, err := before.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aclAfter, err := after.Acl(); err != nil || !proto.Equal(aclAfter.Rows(), aclBefore.Rows()) {
+		t.Errorf("the answer moved a row: %v", err)
+	}
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(delivery(sidecar.Id(server.NewId()), sealedByteCount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asDevice, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
+		Body: body, SignerId: deviceId.Bytes(), Type: uint32(signedType), Signature: privateKey.Sign(bridge.SignedPurposeAcl, signedType, body),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		signed []byte
+		class  error
+	}{
+		{name: "a device that answers no request", signed: asDevice, class: sidecar.ErrConfigAuthority},
+		{name: "a requester the network does not admit", signed: world.SignAsOwner(signedType, delivery(sidecar.Id(server.NewId()), sealedByteCount)), class: sidecar.ErrConfigRule},
+		{name: "part of a block", signed: world.SignAsOwner(signedType, delivery(deviceId, sealedByteCount-1)), class: sidecar.ErrConfigRule},
+	} {
+		_, err := sequencer.AppendStatement(ctx, networkId, c.signed)
+		configLogError := &ConfigLogError{}
+		if !errors.As(err, &configLogError) || configLogError.Status != http.StatusForbidden || !errors.Is(err, c.class) {
+			t.Errorf("%s: %v, want a 403 of %v", c.name, err, c.class)
+		}
 	}
 }
 

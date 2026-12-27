@@ -14,7 +14,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -27,28 +26,20 @@ import (
 	"github.com/urnetwork/sidecar/socketsservice"
 )
 
-// A returning publisher reads the editor's signed history and serves the exact newest revision over HTTPS.
+// An edit ends every publisher's warm copy of the article. A draining publisher finishes its open HTTPS stream while
+// new visitors reach the others, an article nobody edited is read from evs again once evs restarted, and the edge comes
+// back to the same publishers. A publisher that returns reads the editor's signed history and serves the newest revision.
 func TestE2eUserWeb3(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted blog fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the hosted blog fixture")
 	qualification := readUserWeb3Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserWeb3Hosted(t, true, qualification)
+	runUserWeb3Hosted(t, qualification)
 }
 
-// An edit invalidates every publisher's warm cache. A draining publisher finishes the existing HTTPS stream
-// while new streams of the same article reach the remaining publishers. An untouched article remains
-// readable from EVS after it restarts, and new visitors still reach publishers after the edge restarts.
-func TestE2eUserWeb3HostedEditAndDrain(t *testing.T) {
-	runUserWeb3Hosted(t, false, nil)
-}
-
-// Runs the hosted edit and drain control, with a signed rejoin witness for the exact case.
-func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Qualification) {
+// Runs the whole case on hosted publishers. A nil qualification adds no recoveries of its own.
+func runUserWeb3Hosted(t *testing.T, qualification *userWeb3Qualification) {
 	t.Helper()
 	const publisherCount = 3
 	const visitorCount = 20
@@ -56,6 +47,8 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 	settings.ArticlesPerWriter = 2
 	worldSettings := DefaultWorldSettings()
 	worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge, WorldBlockTlsedge}
+	closing := newCaseClose(t, "WEB-3", defaultPebbleCaseCloseSettings("WEB-3"))
+	worldSettings.CaseClose = closing
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -194,9 +187,7 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 		}
 		visitWeb3Publishers(ctx, t, blog, clientTls, coldArticle.id, coldBody.Bytes(), bloggerSourceCache, publisherCount-1)
 		t.Log("Fresh sessions reached both publishers through the restarted edge and read the complete article.")
-		if !verifyRejoin {
-			return
-		}
+		carriedByteCount := int64(visitorCount * len(editedBody))
 
 		// The editor writes while the drained app is stopped and the returning device verifies both versions.
 		publisher := held.publisher
@@ -317,6 +308,8 @@ func runUserWeb3Hosted(t *testing.T, verifyRejoin bool, qualification *userWeb3Q
 		peer.Close()
 		t.Logf("%s rejoined under a fresh lease and served signed revision %d. All %d visitors and the held peer stream read that revision.", publisher.device.Name, write.Version, len(blog.readers))
 		qualification.recoverAt(ctx, t, 1, "signed_publisher_return", publishers, clientTls, article, latestBody.Bytes())
+		// the write while the server was away went past the editor's own count
+		finishUserWeb3Blog(ctx, t, closing, blog, firstBody.Bytes(), map[*bloggerArticle]int{article: 1}, carriedByteCount)
 		if qualification != nil {
 			qualification.completed = true
 		}

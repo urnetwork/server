@@ -29,7 +29,12 @@ func computeApiBindInvoice(client *session.ClientSession, caller *handler.Comput
 	if !device && !person {
 		return
 	}
-	caller.CryptoInvoice = func(asset string, quantity int64) (*sidecar.ComputeInvoice, error) {
+	caller.CryptoInvoice = computeApiCryptoInvoice(client)
+}
+
+// Opens an invoice of compute credits for client's network.
+func computeApiCryptoInvoice(client *session.ClientSession) func(asset string, quantity int64) (*sidecar.ComputeInvoice, error) {
+	return func(asset string, quantity int64) (*sidecar.ComputeInvoice, error) {
 		result, err := computeApiInvoice(&controller.CreateCryptoPaymentIntentArgs{
 			Asset: asset, ItemId: controller.CryptoItemComputeCredits, Quantity: quantity,
 		}, client)

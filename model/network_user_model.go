@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -54,6 +55,10 @@ type NetworkUserWalletAuth struct {
 	UserId        *server.Id `json:"user_id,omitempty"`
 	WalletAddress *string    `json:"wallet_address,omitempty"`
 	Blockchain    string     `json:"blockchain"`
+	// the double key the wallet's network registered, nil for none
+	// (wallet_auth_double_key.go). Only getWalletAuthsByAddress reads it;
+	// never answered.
+	DoublePublicKey []byte `json:"-"`
 }
 
 type NetworkUserSeedphraseAuth struct {
@@ -863,12 +868,14 @@ func useAddWalletAuthChallenge(
 	// captured signature can be added to this account.
 	walletAuth := addWalletAuth.WalletAuth
 	useResult, useErr := UseWalletAuthChallenge(&UseWalletAuthChallengeArgs{
-		Blockchain: walletAuth.Blockchain,
-		PublicKey:  walletAuth.PublicKey,
-		Message:    walletAuth.Message,
-		Signature:  walletAuth.Signature,
-		Purpose:    WalletAuthChallengePurposeAddSignIn,
-		NetworkId:  &addWalletAuth.NetworkId,
+		Blockchain:      walletAuth.Blockchain,
+		PublicKey:       walletAuth.PublicKey,
+		Message:         walletAuth.Message,
+		Signature:       walletAuth.Signature,
+		DoublePublicKey: walletAuth.DoublePublicKey,
+		DoubleSignature: walletAuth.DoubleSignature,
+		Purpose:         WalletAuthChallengePurposeAddSignIn,
+		NetworkId:       &addWalletAuth.NetworkId,
 	}, ctx)
 	if useErr != nil {
 		return useErr
@@ -978,7 +985,15 @@ func validateWalletAuth(walletAuth *WalletAuthArgs) error {
 		// decoded cleanly but not this address over this message
 		return errWalletSignatureMismatch
 	}
-	return nil
+	// a double key is kept with the wallet's row only once its signature
+	// verified here (addWalletAuthInTxAdded)
+	_, err = verifyWalletDoubleSignature(
+		walletAuth.PublicKey,
+		walletAuth.Message,
+		walletAuth.DoublePublicKey,
+		walletAuth.DoubleSignature,
+	)
+	return err
 }
 
 func walletAuthType(blockchain string) AuthType {
@@ -1127,6 +1142,11 @@ func addWalletAuthInTxAdded(
 			walletAuth.PublicKey,
 			walletAuth.Blockchain,
 		))
+		if walletAuth.DoublePublicKey != "" {
+			doublePublicKey, decodeErr := base64.StdEncoding.DecodeString(walletAuth.DoublePublicKey)
+			server.Raise(decodeErr)
+			setWalletDoubleKeyInTx(ctx, tx, addWalletAuth.UserId, walletAuth.PublicKey, doublePublicKey)
+		}
 		added = true
 	}
 
@@ -1260,6 +1280,11 @@ func getWalletAuthsByAddress(
 
 	var walletAuths []NetworkUserWalletAuth
 
+	doublePublicKeyColumn := "NULL::bytea"
+	if server.SidecarWalletDoubleKeyLinked() {
+		doublePublicKeyColumn = "double_public_key"
+	}
+
 	server.Tx(ctx, func(tx server.PgTx) {
 
 		result, err := tx.Query(
@@ -1268,7 +1293,8 @@ func getWalletAuthsByAddress(
 				SELECT
 					user_id,
 					wallet_address,
-					blockchain
+					blockchain,
+					`+doublePublicKeyColumn+`
 				FROM network_user_auth_wallet
 				WHERE wallet_address = $1
 				ORDER BY create_time, user_id
@@ -1286,6 +1312,7 @@ func getWalletAuthsByAddress(
 					&walletAuth.UserId,
 					&walletAuth.WalletAddress,
 					&walletAuth.Blockchain,
+					&walletAuth.DoublePublicKey,
 				))
 				walletAuths = append(walletAuths, walletAuth)
 			}

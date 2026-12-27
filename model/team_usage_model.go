@@ -18,7 +18,9 @@ import (
 //	team_seats              network_member rows active within 30 days of d's close: a member any of whose
 //	                        clients (network_client_owner.member_id) signed in (network_client.auth_time) in
 //	                        that window, an always-on device or a member's agent keeping the seat billed;
-//	                        Auditor and Billing admin never count, and an agent is no member
+//	                        Auditor and Billing admin never count, and an agent is no member. Written only for
+//	                        a Team made before seats were sold: a sold seat is paid up front and is no meter
+//	                        (team_seat_model.go; owner decision 929)
 //	team_credit_window      W(d), hidden: the sum of used = start_balance_byte_count - balance_byte_count over
 //	                        S(d), the network's team_credit balances that start before d's close and end
 //	                        after it less 7 days
@@ -388,6 +390,8 @@ func rollupTeamServiceUsage(ctx context.Context, day time.Time, after *server.Id
 		server.HandleError(func() {
 			server.Tx(ctx, func(tx server.PgTx) {
 				written = rollupTeamUsageDayInTx(ctx, tx, networkId, day, now)
+				// a join left waiting where a seat was freed and nothing let it in
+				AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
 				if written && hooks != nil && hooks.beforeCommit != nil {
 					server.Raise(hooks.beforeCommit(networkId))
 				}

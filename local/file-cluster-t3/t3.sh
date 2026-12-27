@@ -9,8 +9,8 @@
 #        local/file-cluster-t3/t3.sh status
 #
 # MINIO_DIR names the fork's checkout (the sibling minio by default), GO the go to build with, and
-# FILECLUSTER_T3_DRIVE_TIMEOUT the drive timeout the hosts run with (5s; 30s is production's, which the nightly and
-# Gn-out runs set). Everything binds to 127.0.0.1 above port 50000 and is named sidecar-test-fc-*. Nothing is
+# FILECLUSTER_T3_DRIVE_TIMEOUT the drive timeout the hosts run with (5s; 30s is production's, which a Gn-out run of
+# the suite sets). Everything binds to 127.0.0.1 above port 50000 and is named sidecar-test-fc-*. Nothing is
 # fetched: the image is FROM scratch with the two binaries built here.
 set -euo pipefail
 

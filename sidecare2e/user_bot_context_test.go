@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -50,11 +51,15 @@ const (
 	bot4ManualPrompt   = "Answer with the remaining rehearsal decision."
 	bot4LongTail       = "What decision follows from the long log?"
 	bot4LongTailReply  = "Keep the stage booking."
-	bot4CrashPrompt    = "Keep the rehearsal time in this conversation."
-	bot4CrashAnswer    = "The room opens before lunch."
-	bot4ReopenPrompt   = "Remind me when the room opens."
-	bot4CrashChildEnv  = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
-	bot4CrashExitCode  = 86
+	bot4LongNext       = "Does the lighting plan change with it?"
+	bot4LongNextReply  = "The lighting plan stays as it was."
+	// the most prompts Dana sends before the prepared summary takes the older turns' place
+	bot4LongNextCount = 8
+	bot4CrashPrompt   = "Keep the rehearsal time in this conversation."
+	bot4CrashAnswer   = "The room opens before lunch."
+	bot4ReopenPrompt  = "Remind me when the room opens."
+	bot4CrashChildEnv = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
+	bot4CrashExitCode = 86
 )
 
 // Uses two actual Harnesses and three independent signing identities. The
@@ -65,10 +70,15 @@ func TestE2eUserBot4(t *testing.T) {
 		runUserBot4CrashChild(t)
 		return
 	}
+	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant == userVariantStore || variant == userVariantIsland {
+		runUserBot4Variant(t, newUserVariantRun(t, "BOT-4", userVariantStore, userVariantIsland))
+		return
+	}
 	qualification := userBot4QualificationFor(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "BOT-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		longPrompt := strings.Repeat("Rehearsal participants checked the stage plan. ", 2200)
 		desktopModel := newUserBot4Model(t, false,
@@ -80,7 +90,7 @@ func TestE2eUserBot4(t *testing.T) {
 			userBot4Turn(bot4DeskModel, bot4LongTail, bot4LongTailReply),
 		)
 		sidecar.UseInferReleaseManifestForTest(t, desktopModel.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -124,6 +134,7 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer source.Close()
+		showUserBotAgent(t, closing, "desktop", "the conversation", source, bot4FirstPrompt, bot4SecondAnswer)
 		if err := source.Run().Mark(ctx, sidecar.HarnessMarkPrivate); err != nil {
 			t.Fatal(err)
 		}
@@ -172,6 +183,7 @@ func TestE2eUserBot4(t *testing.T) {
 		}
 		phoneHarness := userBot4Harness(t, phoneCore, mobileModel)
 		phoneView := userBot4PhoneView(t, phone.app)
+		showUserBotView(t, closing, "phone", "the bot's run", phoneView, bot4ContinueReply, bot4ManualSummary, "The room remains reserved.")
 		otherAgentText, err := phoneView.NewAgent(userBot4Json(t, map[string]string{"name": "dana-train-notes", "model": bot4PhoneModel}))
 		if err != nil {
 			t.Fatal(err)
@@ -187,8 +199,15 @@ func TestE2eUserBot4(t *testing.T) {
 
 		qualification.checkVaultAt(ctx, t, world, bot4BeforeContinue, phoneView, phoneRecord, sourceView, sourceCalls, bot4SecondAnswer)
 		spec := sidecar.SessionContinueSpec{RunId: sourceRunId, Name: "dana-train-rehearsal", Model: bot4PhoneModel}
-		preview := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) {
-			return phoneView.ContinuePlan(userBot4Json(t, &spec))
+		userBot4HeldByDesktop(ctx, t, phoneView, &spec, desktopId)
+		// Dana closes the conversation at her desk, and the phone sees it free
+		source.Close()
+		var preview *sidecar.SessionContinuePlan
+		awaitPassiveVaultT3(t, ctx, "the desktop's release of its conversation", func(context.Context) (bool, error) {
+			preview = userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) {
+				return phoneView.ContinuePlan(userBot4Json(t, &spec))
+			})
+			return !preview.Live, nil
 		})
 		if preview.RunId != sourceRunId || preview.NodeId != tipId || preview.WriterSidecarId != desktopId ||
 			preview.Model != bot4PhoneModel || preview.PreviousModel != bot4DeskModel || preview.PreviousModelHere ||
@@ -284,6 +303,7 @@ func TestE2eUserBot4(t *testing.T) {
 		}
 		forkAgent := userBot4Agent(t, desktopHarness, fork.AgentId.String())
 		defer forkAgent.Close()
+		showUserBotAgent(t, closing, "desktop", "the fork", forkAgent, bot4ForkPrompt, bot4ForkReply)
 		userBot4Inherited(t, desktopCore, forkAgent)
 		userBot4Prompt(ctx, t, forkAgent, bot4ForkPrompt)
 		userBot4ModelCalls(t, "desktop fork", desktopModel, 3)
@@ -293,23 +313,7 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4CallContains(t, forkCalls[0], []string{bot4FirstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 		qualification.checkVaultAt(ctx, t, world, bot4AfterFork, phoneView, phoneRecord, forkRun, forkCalls, bot4ForkReply)
 
-		// The run view lists signed sessions. Its current SDK has no full-text session search.
-		sizes = userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return secondView.Runs("{}") })
-		var phraseRunIds []sidecar.Id
-		for _, run := range sizes.Runs {
-			view, err := phoneRecord.SessionReader().Open(ctx, vaultId, run.RunId)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
-				return node.Invalid == nil && bytes.Contains(node.Body.GetItem(), []byte(bot4Phrase))
-			}) {
-				phraseRunIds = append(phraseRunIds, run.RunId)
-			}
-		}
-		if !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) {
-			t.Fatal("the phrase did not identify the original signed conversation")
-		}
+		userBot4Search(ctx, t, secondView, phoneRecord, phoneCore.Identity().NetworkId, desktop.MemberId, vaultId, sourceRunId, bot4Phrase)
 
 		if err := secondView.Compact(continuedAgentText, "Keep Dana's rehearsal decision."); err != nil {
 			t.Fatalf("compact the phone run from the SDK: %v", err)
@@ -321,8 +325,10 @@ func TestE2eUserBot4(t *testing.T) {
 		mobileCalls := userBot4ModelCalls(t, "manual compaction", mobileModel, 4)
 		userBot4Flush(ctx, t, phoneRecord)
 		manualRun, manualCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, continuedRunId, phoneId, bot4PhoneModel, 2)
-		userBot4Compaction(t, manualRun, bot4ManualSummary)
-		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ManualPrompt}, []string{bot4FirstPrompt, bot4ContinuePrompt})
+		userBot4Compaction(t, manualRun, false, bot4ManualSummary)
+		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
+		userBot4CallContains(t, manualCalls[len(manualCalls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
+			[]string{bot4FirstAnswer, bot4SecondAnswer, bot4ContinueReply})
 		if mobileModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(mobileCalls[2]).Text(), "Keep Dana's rehearsal decision.") {
 			t.Fatal("manual compaction did not take its own local model call with the person's instruction")
 		}
@@ -332,7 +338,7 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer longRun.Close()
-		userBot4Prompt(ctx, t, longRun, longPrompt)
+		showUserBotAgent(t, closing, "desktop", "the long conversation", longRun, bot4AutoSummary)
 		compacted := make(chan *sidecar.HarnessEvent, 1)
 		remove := longRun.Subscribe(func(event *sidecar.HarnessEvent) {
 			if event.Type == sidecar.HarnessEventCompactionEnd {
@@ -343,38 +349,121 @@ func TestE2eUserBot4(t *testing.T) {
 			}
 		})
 		defer remove()
+		userBot4Prompt(ctx, t, longRun, longPrompt)
 		userBot4Prompt(ctx, t, longRun, bot4LongTail)
-		desktopCalls := userBot4ModelCalls(t, "threshold compaction", desktopModel, 6)
-		compactionWait, stopCompactionWait := context.WithTimeout(ctx, 20*time.Second)
-		defer stopCompactionWait()
-		select {
-		case event := <-compacted:
-			var reason string
-			if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold {
-				t.Fatalf("the long run compacted for %q, wanted the context window threshold", reason)
+		// The summary is prepared beside a turn and takes the older turns' place at the first turn that starts once it is
+		// ready (DESIGN-COMPUTE §34.10). A turn that starts before then keeps its whole context, so Dana goes on asking.
+		var event *sidecar.HarnessEvent
+		nextCount := 0
+		for event == nil && nextCount < bot4LongNextCount {
+			nextCount += 1
+			if err := desktopModel.Script(userBot4Turn(bot4DeskModel, bot4LongNext, bot4LongNextReply)); err != nil {
+				t.Fatal(err)
 			}
-		case <-compactionWait.Done():
-			t.Fatalf("wait for native threshold compaction: %v", compactionWait.Err())
+			userBot4Prompt(ctx, t, longRun, bot4LongNext)
+			select {
+			case event = <-compacted:
+			default:
+			}
 		}
-		stopCompactionWait()
+		if event == nil {
+			t.Fatalf("the long run did not compact by itself in %d prompts past its window's threshold", nextCount)
+		}
+		var reason string
+		if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold || event.Field("result") == nil {
+			t.Fatalf("the long run compacted for %q with %s, wanted the context window threshold and a summary: %s", reason,
+				event.Field("result"), event.Field("errorMessage"))
+		}
 		userBot4Flush(ctx, t, desktopRecord)
 		longRunId := longRun.Run().Id()
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
-		userBot4Compaction(t, longView, bot4AutoSummary)
+		userBot4Compaction(t, longView, true, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
-		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail}, []string{longPrompt[:200]})
-		if desktopModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(desktopCalls[4]).Text(), bot4Summarize) {
-			t.Fatal("threshold compaction did not take its own local model call")
+		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail, bot4LongNext},
+			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
+		// the long log, the tail beside its summary in either order, and what Dana asked until the summary took its place
+		summaryCount, desktopCalls := 0, desktopModel.Calls()
+		for i, call := range desktopCalls {
+			last := userBot4LastModelMessage(call)
+			if call.Err != nil || last == nil {
+				t.Fatalf("the desktop's model attempt %d failed: %v", i+1, call.Err)
+			}
+			if strings.Contains(last.Text(), bot4Summarize) {
+				summaryCount += 1
+			}
 		}
-		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongTailReply)
+		if desktopModel.Remaining() != 0 || summaryCount != 1 || len(desktopCalls) != 6+nextCount {
+			t.Fatalf("threshold compaction did not take its own local model call: %d summaries in %d calls, %d prompts after the tail, %d turns left",
+				summaryCount, len(desktopCalls), nextCount, desktopModel.Remaining())
+		}
+		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongNextReply)
 		userBot4Export(ctx, t, witnessRecord, desktopRecord.Reader(), desktopId, witnessId, longView, longPrompt)
 		t.Log("an independent device verified the old and compacted request hashes and exported the full history")
 
 		phoneAgent.Close()
 		other.Close()
 		userBot4Crash(ctx, t, phone, phoneId, witnessRecord, vaultId)
+		showUserBotOutput(closing, "phone", "the sessions", userBot4Json(t, sizes), sourceRunId.String(), continuedRunId.String())
+		plantUserBotWords(closing, map[string][]string{
+			"a prompt": {bot4FirstPrompt, bot4ContinuePrompt, bot4ForkPrompt}, "an answer": {bot4SecondAnswer, bot4ContinueReply, bot4ForkReply},
+			"a summary": {bot4ManualSummary, bot4AutoSummary},
+		})
+		const written = "answer in the signed runs"
+		effects := closing.Effects()
+		// two turns, two and the summary Dana asked for between them, and one
+		for run, count := range map[sidecar.Id]int{sourceRunId: 2, continuedRunId: 3, fork.NewRunId: 1} {
+			for index := range count {
+				effects.Did(written, fmt.Sprintf("%s %d", run, index+1))
+			}
+		}
+		effects.Read(written, func(ctx context.Context) ([]string, error) {
+			runs := []string{}
+			for _, run := range []sidecar.Id{sourceRunId, continuedRunId, fork.NewRunId} {
+				view, err := witnessRecord.SessionReader().Open(ctx, vaultId, run)
+				if err != nil {
+					return nil, err
+				}
+				for index := range view.Calls {
+					runs = append(runs, fmt.Sprintf("%s %d", run, index+1))
+				}
+			}
+			return runs, nil
+		})
+		// an inbox for each conversation's agent: the desk's, the phone's two, the fork's, the long one's and the interrupted one's
+		expectUserBotNetwork(closing, network, []string{longPrompt, bot4ContinuePrompt, bot4ForkPrompt, bot4ManualSummary, bot4AutoSummary},
+			map[sidecar.Id]string{desktopId: "desktop", witnessId: "witness", phoneId: "phone"},
+			"sidecar_admit by desktop", "repo_create(vault) by desktop", "repo_create(agents) by desktop", "repo_create(agent) by desktop",
+			"sidecar_admit by desktop", "repo_create(agent) by phone", "repo_create(agent) by phone", "repo_create(agent) by desktop",
+			"repo_create(agent) by desktop", "repo_create(agent) by phone")
+		closing.finish(ctx, t)
 		qualification.finish(t, world)
 	})
+}
+
+// While the desktop has the conversation open, the phone's list names it as the one using it, the preview reads live and
+// a continue is refused, so two harnesses never write one run.
+func userBot4HeldByDesktop(ctx context.Context, t testing.TB, phone *sdk.SidecarHarness, spec *sidecar.SessionContinueSpec, desktopId sidecar.Id) {
+	t.Helper()
+	want := []string{"device:" + desktopId.String()}
+	awaitPassiveVaultT3(t, ctx, "the desktop's claim in the phone's session list", func(context.Context) (bool, error) {
+		sizes := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return phone.Runs("{}") })
+		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == spec.RunId })
+		if at < 0 {
+			return false, errors.New("the phone's list lost the desktop's conversation")
+		}
+		run := sizes.Runs[at]
+		if run.Open {
+			return false, errors.New("the phone shows the desktop's conversation as its own open one")
+		}
+		return run.ClaimKnown && slices.Equal(run.ClaimedBy, want), nil
+	})
+	held := userBot4Decode[sidecar.SessionContinuePlan](t, func() (string, error) { return phone.ContinuePlan(userBot4Json(t, spec)) })
+	if !held.Live {
+		t.Fatalf("the phone's preview does not show the desktop's open conversation as live: %+v", held)
+	}
+	if runId, err := phone.Continue(userBot4Json(t, spec)); runId != "" || !errors.Is(err, sidecar.ErrSessionContinueLive) {
+		t.Fatalf("the phone continued a conversation the desktop has open: %q, %v", runId, err)
+	}
 }
 
 const (
@@ -383,6 +472,7 @@ const (
 	bot4BeforeExport   = "compacted desktop run before export"
 )
 
+// A scheduled hosted run of BOT-4: its mode, and the checkpoint its seed chose.
 type userBot4Qualification struct {
 	seed       string
 	checkpoint string
@@ -392,6 +482,7 @@ type userBot4Qualification struct {
 	completed  bool
 }
 
+// The schedule the environment names, nil where it names none.
 func userBot4QualificationFor(t testing.TB) *userBot4Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -482,6 +573,7 @@ func (qualification *userBot4Qualification) checkVaultAt(ctx context.Context, t 
 	qualification.read = true
 }
 
+// Ends the journey: the chosen read happened, and only its outage started evs again.
 func (qualification *userBot4Qualification) finish(t testing.TB, world *World) {
 	t.Helper()
 	if qualification == nil {
@@ -500,6 +592,7 @@ func (qualification *userBot4Qualification) finish(t testing.TB, world *World) {
 	qualification.completed = true
 }
 
+// Prints the line the runner takes as proof, after the fixture is cleaned up.
 func (qualification *userBot4Qualification) report(t testing.TB) {
 	t.Helper()
 	if t.Failed() || t.Skipped() {
@@ -553,9 +646,18 @@ func userBot4AwaitVaultGeneration(ctx context.Context, t testing.TB, phone *side
 // Supplies an available desktop model and a smaller model which also fits the phone.
 func newUserBot4Model(t testing.TB, mobile bool, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
 	t.Helper()
-	desktop := computetest.ScriptedManifestModel(bot4DeskPart)
+	return newUserBot4WindowModel(t, mobile, 0, turns...)
+}
+
+// The same with the phone's model holding window tokens; 0 keeps the scripted model's own.
+func newUserBot4WindowModel(t testing.TB, mobile bool, window int64, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
+	t.Helper()
+	desktop, phone := computetest.ScriptedManifestModel(bot4DeskPart), computetest.ScriptedManifestModel(bot4PhonePart)
 	desktop.MinMemoryByteCount = 8 * 1024 * 1024 * 1024
-	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, computetest.ScriptedManifestModel(bot4PhonePart)}, Turns: turns}
+	if 0 < window {
+		phone.ContextWindow = window
+	}
+	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, phone}, Turns: turns}
 	if mobile {
 		args.Device = &sidecar.InferDeviceCapabilities{
 			Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone, MemoryByteCount: 4 * 1024 * 1024 * 1024,
@@ -577,18 +679,30 @@ func userBot4Turn(model, prompt, reply string) *computetest.ScriptedTurn {
 // Checks each local attempt so a retry cannot hide a failed or mismatched scripted turn.
 func userBot4ModelCalls(t testing.TB, phase string, model *computetest.ScriptedModel, want int) []*computetest.ScriptedCall {
 	t.Helper()
+	return userBot4ModelCallsEnding(t, phase, model, make([]error, want)...)
+}
+
+// The same where the script itself ends some of the attempts: each ends as its place in ends says, nil for one that was
+// answered whole.
+func userBot4ModelCallsEnding(t testing.TB, phase string, model *computetest.ScriptedModel, ends ...error) []*computetest.ScriptedCall {
+	t.Helper()
 	calls := model.Calls()
-	if len(calls) != want {
-		t.Errorf("%s made %d model attempts, wanted %d, with %d scripted turns remaining", phase, len(calls), want, model.Remaining())
+	if len(calls) != len(ends) {
+		t.Errorf("%s made %d model attempts, wanted %d, with %d scripted turns remaining", phase, len(calls), len(ends), model.Remaining())
 	}
 	for i, call := range calls {
+		var end error
+		if i < len(ends) {
+			end = ends[i]
+		}
 		last := userBot4LastModelMessage(call)
-		if call.Err != nil || i != call.Turn || last == nil {
+		if !errors.Is(call.Err, end) || i != call.Turn || last == nil {
 			var role sidecar.InferRole
+			text := ""
 			if last != nil {
-				role = last.Role
+				role, text = last.Role, last.Text()
 			}
-			t.Errorf("%s model attempt %d matched turn %d, last role %q, error %v", phase, i+1, call.Turn, role, call.Err)
+			t.Errorf("%s model attempt %d matched turn %d, last role %q, error %v, wanted %v, last message: %.2000s", phase, i+1, call.Turn, role, call.Err, end, text)
 		}
 	}
 	if t.Failed() {
@@ -628,7 +742,13 @@ func userBot4Harness(t testing.TB, core *sidecar.Sidecar, model *computetest.Scr
 // Opens the app's normal mobile view of its native Harness.
 func userBot4PhoneView(t testing.TB, app *sdk.Sidecar) *sdk.SidecarHarness {
 	t.Helper()
-	view, err := app.NewHarness(userBot4Json(t, map[string]any{"workspace_directory": t.TempDir(), "mobile": true}))
+	return userBot4PhoneViewIn(t, app, t.TempDir())
+}
+
+// The same view of an app that keeps its agents' files in directory, as a phone's does in its cache.
+func userBot4PhoneViewIn(t testing.TB, app *sdk.Sidecar, directory string) *sdk.SidecarHarness {
+	t.Helper()
+	view, err := app.NewHarness(userBot4Json(t, map[string]any{"workspace_directory": directory, "mobile": true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +799,7 @@ func userBot4Prompt(ctx context.Context, t testing.TB, agent sidecar.HarnessAgen
 // Makes the final signed writes visible to the independent replica.
 func userBot4Flush(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
 	t.Helper()
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish the session evidence to EVS: %v", err)
 	}
 }
@@ -815,7 +935,14 @@ func userBot4Rebuild(ctx context.Context, t testing.TB, record *sidecar.SidecarR
 		}
 		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil ||
 			!bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
-			t.Fatalf("call %d rebuilt as %s, exact=%t, fault=%q", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault)
+			why := []string{rebuilt.Why}
+			for _, node := range rebuilt.Path {
+				if node.Check != sidecar.SessionCheckVerified {
+					why = append(why, node.NodeId.String()+": "+node.Why)
+				}
+			}
+			t.Fatalf("call %d by %s rebuilt as %s, exact=%t, fault=%q, over %d nodes: %q", i+1, rebuilt.Renderer, rebuilt.Check, rebuilt.Exact,
+				rebuilt.Fault, len(rebuilt.Path), why)
 		}
 		rebuiltCalls = append(rebuiltCalls, rebuilt)
 	}
@@ -832,12 +959,58 @@ func userBot4CallContains(t testing.TB, call *sidecar.SessionRebuilt, wanted, om
 	}
 	for _, message := range wanted {
 		if !strings.Contains(text.String(), message) {
-			t.Fatal("the signed request lost expected conversation content")
+			t.Fatalf("the signed request lost %.200q", message)
 		}
 	}
 	for _, message := range omitted {
 		if strings.Contains(text.String(), message) {
-			t.Fatal("the signed request included content outside the selected conversation context")
+			t.Fatalf("the signed request included %.200q, which is outside the selected conversation context", message)
+		}
+	}
+}
+
+// The app's session search finds the one conversation phrase was said in, and names each run whose text this device has
+// not read. Once it reads them the search covers them too.
+func userBot4Search(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, record *sidecar.SidecarRecord,
+	networkId, memberId, vaultId, wantId sidecar.Id, phrase string) {
+	t.Helper()
+	search := func() *sidecar.SessionSearchIncomplete {
+		t.Helper()
+		var found *sidecar.SessionSearchResult
+		// a search during a sync answers at once that the history is unavailable, and the phone may still be taking in what
+		// the desktop just wrote
+		awaitPassiveVaultT3(t, ctx, "the phone to finish reading the vault", func(context.Context) (bool, error) {
+			found = userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+				return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+			})
+			return found.Incomplete == nil || !found.Incomplete.HistoryUnavailable || found.Incomplete.StoppedEarly, nil
+		})
+		runIds := []sidecar.Id{}
+		for _, run := range found.Runs {
+			runIds = append(runIds, run.RunId)
+		}
+		missed := found.Incomplete
+		if missed == nil {
+			missed = &sidecar.SessionSearchIncomplete{}
+		}
+		if !slices.Equal(runIds, []sidecar.Id{wantId}) || missed.StoppedEarly || missed.HistoryUnavailable ||
+			slices.Contains(missed.NotSearched, wantId) {
+			t.Fatalf("the phrase found runs %v, wanted the one conversation %s: %+v", runIds, wantId, missed)
+		}
+		return missed
+	}
+	// opening a run syncs the vault too, so it can bring in a run another device just wrote, whose text the phone has yet to
+	// read: the next search names that one instead. A run once opened is held whole, and no search may leave it out again
+	openedIds := map[sidecar.Id]bool{}
+	for missed := search(); len(missed.NotSearched) != 0; missed = search() {
+		for _, unreadId := range missed.NotSearched {
+			if openedIds[unreadId] {
+				t.Fatalf("the search still leaves out the run %s, which the device has read: %+v", unreadId, missed)
+			}
+			if _, err := record.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
+				t.Fatalf("read the run %s the search named: %v", unreadId, err)
+			}
+			openedIds[unreadId] = true
 		}
 	}
 }
@@ -881,15 +1054,30 @@ func userBot4Parent(t testing.TB, view *sidecar.SessionRunView, parentRunId, par
 	}
 }
 
-// A signed compaction node retains the summary while the older nodes remain readable.
-func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, summary string) {
+// The signed node that keeps a compaction's summary, the older nodes staying readable. A run's own compaction appends
+// it as a message on a branch of the record, and one on a context taken over from another run writes Pi's compaction
+// entry, since no branch hangs from another run's nodes.
+func userBot4Compaction(t testing.TB, view *sidecar.SessionRunView, branched bool, summary string) {
 	t.Helper()
-	if !slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
-		return node.Invalid == nil && node.State == sidecar.RecordEntryLive && node.Body.GetType() == uint32(sidecar.SessionNodeCompaction) &&
-			bytes.Contains(node.Body.GetItem(), []byte(summary))
-	}) {
-		t.Fatal("the verified record has no signed compaction node with the model's summary")
+	nodeType, mark := sidecar.SessionNodeCompaction, `"type":"compaction"`
+	if branched {
+		nodeType, mark = sidecar.SessionNodeCustomMessage, `"customType":"ur-harness-compaction-summary"`
 	}
+	kept := []string{}
+	for _, node := range view.Nodes {
+		if node.Invalid != nil || node.State != sidecar.RecordEntryLive {
+			continue
+		}
+		item := node.Body.GetItem()
+		if !bytes.Contains(item, []byte(summary)) {
+			continue
+		}
+		if node.Body.GetType() == uint32(nodeType) && bytes.Contains(item, []byte(mark)) {
+			return
+		}
+		kept = append(kept, fmt.Sprintf("type %d: %.300s", node.Body.GetType(), item))
+	}
+	t.Fatalf("the verified record has no signed %s node with the model's summary, which these hold: %q", mark, kept)
 }
 
 // Translates an ordinary SDK request to its JSON form.
@@ -924,8 +1112,10 @@ type userBot4CrashInput struct {
 	StateDir    string
 	KeyValues   map[string]string
 	ReceiptPath string
-	VaultId     sidecar.Id
-	PhoneId     sidecar.Id
+	// where the app keeps its agents' files
+	WorkspaceDir string
+	VaultId      sidecar.Id
+	PhoneId      sidecar.Id
 }
 
 // The abrupt exit receipt names the committed run and preserves platform keys
@@ -947,7 +1137,7 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	input := userBot4CrashInput{
 		ApiUrl: phone.space.GetConfiguredApiUrl(), PlatformUrl: phone.space.GetConfiguredPlatformUrl(),
 		StateDir: phone.settings.StateDir, KeyValues: userBot4PlatformKeys(phone.keyStore),
-		ReceiptPath: filepath.Join(t.TempDir(), "restart-receipt.json"), VaultId: vaultId, PhoneId: phoneId,
+		ReceiptPath: filepath.Join(t.TempDir(), "restart-receipt.json"), WorkspaceDir: t.TempDir(), VaultId: vaultId, PhoneId: phoneId,
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -976,6 +1166,14 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	}
 	_, before := userBot4Rebuild(ctx, t, witness, vaultId, receipt.RunId, phoneId, bot4PhoneModel, 1)
 	userBot4CallContains(t, before[0], []string{bot4CrashPrompt}, nil)
+	// the killed app could not remove its agent's folder, which holds nothing of Dana's
+	left, err := filepath.Glob(filepath.Join(input.WorkspaceDir, "*"))
+	if err != nil || len(left) != 1 {
+		t.Fatalf("the killed app left the folders %q: %v", left, err)
+	}
+	if entries, err := os.ReadDir(left[0]); err != nil || len(entries) != 0 {
+		t.Fatalf("the killed app's agent left %v in its folder: %v", entries, err)
+	}
 
 	phone.keyStore = &s12SdkKeyStore{values: receipt.KeyValues}
 	phone.app = openUserSdkApp(t, phone)
@@ -987,8 +1185,10 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	}
 	engine := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ReopenPrompt, "It opens before lunch."))
 	harness := userBot4Harness(t, reopenedCore, engine)
-	view := userBot4PhoneView(t, phone.app)
-	wait, stop := context.WithTimeout(ctx, 35*time.Second)
+	view := userBot4PhoneViewIn(t, phone.app, input.WorkspaceDir)
+	// the killed app could not release its session, so its claim stands for the rest of its term before the app that
+	// follows takes the run up
+	wait, stop := context.WithTimeout(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+35*time.Second)
 	defer stop()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()
@@ -1065,7 +1265,7 @@ func runUserBot4CrashChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	harness := userBot4Harness(t, core, model)
-	view := userBot4PhoneView(t, app)
+	view := userBot4PhoneViewIn(t, app, input.WorkspaceDir)
 	agentId, err := view.NewAgent(userBot4Json(t, map[string]string{"name": "dana-interrupted", "model": bot4PhoneModel}))
 	if err != nil {
 		t.Fatal(err)
@@ -1099,8 +1299,15 @@ func runUserBot4CrashChild(t *testing.T) {
 // The app must be online with its existing identity before using its native Harness.
 func userBot4AwaitReopened(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id) {
 	t.Helper()
+	userBot4AwaitReopenedAs(ctx, t, app, phoneId, sidecar.SidecarStateOnline)
+}
+
+// The app is up with its existing identity and signed authority, in the state
+// its network lets it reach.
+func userBot4AwaitReopenedAs(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id, state sidecar.SidecarState) {
+	t.Helper()
 	s12SdkResult(ctx, t, "unlock the reopened phone", func(callback sdk.SidecarResultCallback) { app.Unlock("", callback) })
-	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
+	awaitUserSdkState(ctx, t, app, state, "")
 	core := app.Core()
 	if identity := core.Identity(); identity == nil || identity.SidecarId != phoneId {
 		t.Fatal("the restarted app did not retain the enrolled phone identity")

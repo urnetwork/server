@@ -277,9 +277,76 @@ func TestMailPolicyDepartureKeepsOnlyIssuedReceiver(t *testing.T) {
 				}
 			})
 		}
-		purgeMailPolicies(ctx, world.root, cutoff, 1)
+		if err := purgeMailPolicies(ctx, world.root, cutoff, 1); err != nil {
+			t.Fatal(err)
+		}
 		if world.testDnsCustomHostWorld.row(ctx, add.Host) != nil || world.row(t, certId).state == sidecar.TlsCertStateCustomIssued {
 			t.Fatal("expiry cleanup incomplete")
+		}
+	})
+}
+
+// A policy host whose removal the database fails holds back neither another's removal nor the check of any network: the
+// pass goes on, and the next one takes the host up again.
+func TestMailPolicyPurgeGoesPastAFailingHost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		now := server.NowUtc().Truncate(time.Microsecond)
+		departed := now.Add(-DefaultMailDnsSettings().CustomPolicyAge - time.Hour)
+		sql := func(statement string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, statement, args...)) })
+		}
+		networkIds := []server.Id{}
+		hosts := []string{}
+		// a page is in host order, so the failing one comes first
+		for _, name := range []string{"a", "b"} {
+			networkId, apex := testDnsNetwork(t, ctx, root)
+			host := mailPolicyLabel + "." + name + "-" + networkId.String() + ".example"
+			sql(`INSERT INTO network_dns_custom_host
+				(host, root, network_id, owner, state, caa_mode, create_time, mail_policy_mx, mail_policy_departure)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', $8)`,
+				host, root, networkId, mailPolicyLabel+"."+apex, sidecar.DnsCustomHostStateActive, sidecar.DnsCustomHostModeWeak, departed.Add(-time.Hour), departed)
+			networkIds = append(networkIds, networkId)
+			hosts = append(hosts, host)
+		}
+		sql(`CREATE FUNCTION test_refuse_policy_host() RETURNS trigger LANGUAGE plpgsql AS
+			$refuse$ BEGIN IF OLD.host = '` + hosts[0] + `' THEN RAISE EXCEPTION 'synthetic removal failure'; END IF; RETURN OLD; END $refuse$`)
+		sql(`CREATE TRIGGER test_refuse_policy_host BEFORE DELETE ON network_dns_custom_host FOR EACH ROW EXECUTE FUNCTION test_refuse_policy_host()`)
+		job := NewMailDnsJob(&fakeMailDnsHost{values: map[string]string{}})
+		// begins a pass; answers the hosts that are left and how many networks it reached
+		begin := func() (left []string, reachedCount int) {
+			t.Helper()
+			var pass *MailDnsPass
+			var err error
+			server.HandleError(func() {
+				pass, err = job.Run(ctx, root, nil, now)
+			}, func(raised error) {
+				err = raised
+			})
+			if err != nil || pass == nil {
+				t.Fatalf("the pass ended at its start: %+v %v", pass, err)
+			}
+			server.Db(ctx, func(conn server.PgConn) {
+				for _, row := range getDnsCustomHostRowsInTx(ctx, conn, `root=$1`, root) {
+					left = append(left, row.Host)
+				}
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT count(*) FROM network_dns_zone WHERE network_id = ANY($1) AND mail_records_backfilled IS NOT NULL
+				`, networkIds).Scan(&reachedCount))
+			})
+			return left, reachedCount
+		}
+		if left, reachedCount := begin(); !slices.Equal(left, hosts[:1]) || reachedCount != len(networkIds) {
+			t.Fatalf("of %v the pass left %v and reached %d networks", hosts, left, reachedCount)
+		}
+		if err := purgeMailPolicies(ctx, root, now, job.Settings.BatchSize); err == nil || !strings.Contains(err.Error(), "synthetic removal failure") {
+			t.Fatalf("a removal the database failed answered %v", err)
+		}
+		sql(`DROP TRIGGER test_refuse_policy_host ON network_dns_custom_host`)
+		if left, _ := begin(); len(left) != 0 {
+			t.Fatalf("after the fault the pass left %v", left)
 		}
 	})
 }

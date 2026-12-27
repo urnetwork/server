@@ -2,8 +2,10 @@
 // repositories through new producer releases (QD-769, re-cut for operator-core
 // by QD-1393). Each new producer is its historical sibling with the longer
 // repository list and the frozen selector that names it, and nothing else; the
-// three historical producers and their preparation programs stay at the bytes
-// version-one controls were made with.
+// three producers of the ten and their preparation programs stay at the bytes
+// they were sealed at. The work-coverage pair is the protected release's, which
+// also authenticates the trusted coverage helpers (coverage-private-probe/2);
+// the bytes before it live only in the releases installed from them.
 package main
 
 import (

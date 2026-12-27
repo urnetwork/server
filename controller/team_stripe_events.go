@@ -33,6 +33,9 @@ import (
 //	                               ended. A paid period the job never granted, because a failure
 //	                               stood open at its anchor, is granted here, or the job, which
 //	                               writes only the period after the newest renewal, never would.
+//	                               The invoice of seats added inside a paid period buys no period:
+//	                               its revenue is a team_seat renewal over what was left of the
+//	                               period, which gives no tier and no data.
 //	                               A paid invoice of a Team subscription that credits a Pro
 //	                               subscription ends that Pro subscription first, Stripe crediting
 //	                               its unused time to the customer's balance (§20.5's Becoming
@@ -60,11 +63,15 @@ import (
 // What a Team invoice bills.
 type stripeTeamInvoice struct {
 	// The invoice has a line of the base item: it buys a period. One without, the final
-	// invoice of a subscription's metered usage, buys none.
+	// invoice of a subscription's metered usage or that of seats added inside a period, buys none.
 	hasBase bool
 	// The base item's period, the period the invoice buys.
 	periodStart time.Time
 	periodEnd   time.Time
+	// What was left of the paid period when the invoice's seats were added to it, zero for every
+	// other invoice.
+	addedSeatsStart time.Time
+	addedSeatsEnd   time.Time
 	// What the invoice's lines bill for transfer and storage overage, in cents. The credit line
 	// already carries the transfer overage's revenue, at the overage rate, so the renewal's
 	// revenue leaves these out.
@@ -124,6 +131,13 @@ func stripeTeamInvoiceOf(invoiceId string, fullInvoice *StripeInvoiceExpanded) (
 	}
 	if fullInvoice.BillingReason == stripeBillingReasonSubscriptionUpdate {
 		// what a seat added inside a paid period costs for the rest of it: no period of its own
+		if seatPeriod == nil && fullInvoice.Lines.HasMore {
+			return nil, fmt.Errorf("team invoice %s: the seat line is not among the lines read", invoiceId)
+		}
+		if seatPeriod != nil {
+			teamInvoice.addedSeatsStart = time.Unix(seatPeriod.Start, 0).UTC()
+			teamInvoice.addedSeatsEnd = time.Unix(seatPeriod.End, 0).UTC()
+		}
 		return teamInvoice, nil
 	}
 	if basePeriod == nil {
@@ -388,13 +402,29 @@ func stripeCreditTeamInvoicePaidInTx(
 	}
 
 	teamInvoice := credit.team
+	netRevenue := stripeTeamInvoiceNetRevenue(invoice, teamInvoice)
 	if !teamInvoice.hasBase {
+		if !teamInvoice.addedSeatsEnd.IsZero() && 0 < netRevenue {
+			// the seats themselves come with the subscription's change (team_stripe_seats.go)
+			if err := model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
+				NetworkId:          networkId,
+				SubscriptionType:   model.SubscriptionTypeTeamSeat,
+				StartTime:          model.TeamSeatRenewalStartInTx(ctx, tx, networkId, model.SubscriptionMarketStripe, teamInvoice.addedSeatsStart),
+				EndTime:            teamInvoice.addedSeatsEnd,
+				NetRevenue:         netRevenue,
+				SubscriptionMarket: model.SubscriptionMarketStripe,
+				TransactionId:      invoice.Id,
+			}); err != nil {
+				server.Raise(err)
+			}
+			glog.Infof("[sub][team]invoice %s of network %s bills seats added inside a period\n", invoice.Id, networkId)
+			return true, nil
+		}
 		// the final invoice of a subscription's metered usage: revenue, and no period
 		glog.Infof("[sub][team]invoice %s of network %s bills no period\n", invoice.Id, networkId)
 		return true, nil
 	}
 
-	netRevenue := stripeTeamInvoiceNetRevenue(invoice, teamInvoice)
 	if err := model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
 		NetworkId:          networkId,
 		SubscriptionType:   model.SubscriptionTypeTeam,

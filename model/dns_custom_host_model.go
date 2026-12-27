@@ -326,6 +326,10 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	if err != nil {
 		return nil, dnsRecordsApiError(err)
 	}
+	if (&DnsCustomHostRow{Owner: owner}).StrictMx() && mailRouteLinked() {
+		// the routers take mail for the host from here on
+		followMailChange(ctx, request.NetworkId, root, false, "the route of a custom MX host mapped just now waits for the pass")
+	}
 	return answer, nil
 }
 

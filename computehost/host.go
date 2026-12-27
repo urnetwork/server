@@ -14,13 +14,17 @@
 //     AclGateCache over it, following {acl_}v on the host's Redis as tlsedge's does, and the RevocationChecker under
 //     the svc- verifier, together the engine's ComputeAuthState;
 //   - Community's broker (D-CACL-9; owner decision 816): the gate cache's source answers a network local, with no
-//     proj/ read, where model's Community switch is on and the network's tier is free (hostLocalStore), and a caller
-//     there counts to the network's owner, network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in
-//     memory over the block's Postgres (hostNetworkOwner). The tier must agree with the cached state before it is
-//     used. For Community the same database snapshot confirms the cached personal owner;
+//     proj/ read, where the network keeps its own storage, its log with it, on Community or on Pro with no compute plan
+//     (hostLocalStore), and a caller there counts to the network's owner,
+//     network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in memory over the block's Postgres
+//     (hostNetworkOwner). The plan must agree with the cached state before it is used. For a local network the same
+//     database snapshot confirms the cached personal owner;
 //   - the block's own vault files for the areas that read their credentials there (HostDeps.SecretFile): the
-//     providers' adapters (PROV), K_P's signer (GAMMA) and the mTLS client to searchsigner (SRCH), each by its name
-//     alone, none read until its area asks;
+//     providers' adapters (PROV), the broker's settlement key (INFER) and the mTLS client to searchsigner (SRCH), each
+//     by its name alone, none read until its area asks;
+//   - K_P's signer (GAMMA, §10.5) from the key file only this block mounts, once at start (gamma_signer.go), and the
+//     route taskworker has its usage lookups signed by (computesign). With no key file there is neither, and every
+//     direct call is refused capacity;
 //   - the engine's drain started at the block's SIGTERM, so a stream ends under the engine's own bound and not at the
 //     status server's close;
 //   - §17.2's abuse controls (CARCH-M12-01): ServiceHost.Abuse, §21.7's standing in memory over the block's Postgres
@@ -54,6 +58,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/computesign"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
@@ -80,7 +85,8 @@ const (
 )
 
 // The files an area may read through HostDeps.SecretFile: the areas' own, never the block's other credentials.
-var hostAreaSecretFileNames = []string{HostProvidersFileName, HostGammaSignerFileName, HostSearchSignerClientFileName}
+var hostAreaSecretFileNames = []string{HostProvidersFileName, HostGammaSignerFileName, HostSearchSignerClientFileName,
+	computeservice.ComputeSettlementKeySecretFileName, computesign.VerifyFileName}
 
 // The block's tunables beyond the engine's.
 type HostSettings struct {
@@ -92,14 +98,17 @@ type HostSettings struct {
 	// Community networks' owners in memory (D-CACL-9): their reads' refresh, backoff, bound and count. nil:
 	// computeservice.DefaultComputeOwnerSettings.
 	Owners *computeservice.ComputeOwnerSettings
+	// K_P's signer: its file's size and what each key may sign. nil: DefaultGammaSignerSettings.
+	GammaSigner *GammaSignerSettings
 }
 
 // The defaults.
 func DefaultHostSettings() *HostSettings {
 	return &HostSettings{
-		Compute: computeservice.DefaultComputeEngineSettings(),
-		Run:     sidecarhost.DefaultRunSettings(),
-		Owners:  computeservice.DefaultComputeOwnerSettings(),
+		Compute:     computeservice.DefaultComputeEngineSettings(),
+		Run:         sidecarhost.DefaultRunSettings(),
+		Owners:      computeservice.DefaultComputeOwnerSettings(),
+		GammaSigner: DefaultGammaSignerSettings(),
 	}
 }
 
@@ -113,7 +122,8 @@ type HostClusters interface {
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
 	// What the enclave routes are authorized and charged by, installed only where the engine's settings enable the
-	// provider. nil: RunHost gives the engine's own authority over the newest policy; NewHost alone gives none.
+	// provider. nil: RunHost's from the environment's compute_enclaves.yml (NewEnclaveInstallation), else the engine's own
+	// authority over the newest policy; NewHost alone gives none.
 	Enclaves *computeservice.ComputeEnclaveInstallation
 	// The newest verified policy (nil: RunHost's own holder over the host's Redis), the deployment's provider transport
 	// and the selected account bindings. Without them the TEE routes cannot reserve or dispatch.
@@ -121,6 +131,9 @@ type HostDeps struct {
 	ProviderHttpClient *http.Client
 	// K_P's signer. nil: RunHost's own over the block's key file (gamma_signer.go).
 	HotkeySigner computeservice.ComputeHotkeySigner
+	// Signs taskworker's usage lookups. nil: RunHost's where the vault gave it a signer and a caller, and none from
+	// NewHost, which serves no such route.
+	GammaSignRoute *computesign.Handler
 	// Chutes' account and who settles its calls. nil: RunHost's own where compute_gamma.yml opens it (chutes_gamma.go).
 	Tee *computeservice.ComputeTeeInstallation
 	// How this env pays each provider, compute_gamma.yml, read once as the block starts; nil where the env has none.
@@ -151,7 +164,7 @@ type HostDeps struct {
 	// The first metadata cluster: vault's file-clusters-compute.yml.
 	Clusters HostClusters
 	// Whether a network keeps its log in a local store, Community's, so the gate cache reads no proj/ of it and the
-	// broker's callers there are Community's (D-CACL-9): hostLocalStore, model's switch and the network's tier.
+	// broker's callers there are Community's (D-CACL-9): hostLocalStore, where the network's storage is.
 	LocalStore sidecar.AclGateLocalStoreFunc
 	// A Community network's owner, whom its charges count to (D-CACL-9): hostNetworkOwner, over the block's Postgres.
 	NetworkOwner computeservice.ComputeNetworkOwnerLoad
@@ -230,6 +243,8 @@ type Host struct {
 	engine *computeservice.ComputeEngine
 	// A request and the broker's own settlement loop both consult the host at admission.
 	recoveryHeld func(context.Context) bool
+	// nil where taskworker has nothing signed here
+	gammaSignRoute *computesign.Handler
 	// what the engine honors no request without and the block was not given, each said once
 	missing []string
 	// what RunHost built for the engine, ended after it, in this order
@@ -252,7 +267,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	if deps == nil {
 		deps = &HostDeps{}
 	}
-	self := &Host{recoveryHeld: func(ctx context.Context) bool {
+	self := &Host{gammaSignRoute: deps.GammaSignRoute, recoveryHeld: func(ctx context.Context) bool {
 		return server.SidecarRecoveryHeld(ctx, hostService)
 	}}
 	if deps.AuthState == nil {
@@ -380,6 +395,11 @@ func (self *Host) Handler() http.Handler {
 			http.Error(w, router.RestoreHoldMessage, http.StatusServiceUnavailable)
 			return
 		}
+		if self.gammaSignRoute != nil && request.URL.Path == computesign.Path {
+			// taskworker's alone, by a bearer of its own: no route of the engine's, whose callers are sidecars
+			self.gammaSignRoute.ServeHTTP(w, request)
+			return
+		}
 		next.ServeHTTP(w, request)
 	})
 }
@@ -483,7 +503,7 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	abuse := deps.Abuse
 	if abuse == nil {
 		// §21.7's standing, loaded from the block's Postgres off every admission's path, which reads it from memory
-		// (CARCH-M12-01); a network not loaded yet answers 503 while the gate loads it
+		// (CARCH-M12-01); an admission waits a moment for a network that is not loaded yet (ComputeAbuseSettings.StandingWait)
 		abuseGate := model.NewAbuseGate(hostCtx, nil, nil)
 		closers = append(closers, abuseGate.Close)
 		abuse = abuseGate
@@ -497,7 +517,7 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	})
 	hostDeps := *deps
 	if hostDeps.AuthState == nil {
-		authState, closeAuthState, err := newHostAuthState(hostCtx, host, computeSettings, settings.Owners, deps)
+		authState, closeAuthState, err := NewHostAuthState(hostCtx, host, computeSettings, settings.Owners, deps)
 		if err != nil {
 			return notReady(err)
 		}
@@ -518,8 +538,16 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		hostDeps.Policy = policies.Policy
 	}
 	if hostDeps.Enclaves == nil {
-		// the engine's own authority over that policy, which opens nothing before the provider's gate, credentials and pins
-		hostDeps.Enclaves = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
+		// the enclaves this environment's compute_enclaves.yml sells (enclave_installation.go), else the engine's own
+		// authority over that policy, which opens nothing before the provider's gate, credentials and pins. A file that
+		// does not check sells no enclave and closes no other route
+		installation, err := NewEnclaveInstallation(&EnclaveInstallationArgs{Policy: hostDeps.Policy, Env: hostDeps.Env, Clock: hostDeps.Clock})
+		if err != nil {
+			glog.Errorf("[compute]no enclave is offered: %v\n", err)
+		} else if installation == nil {
+			installation = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
+		}
+		hostDeps.Enclaves = installation
 	}
 	readTreasury := deps.Treasury
 	if readTreasury == nil {
@@ -544,7 +572,22 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		if secretFile == nil {
 			secretFile = vaultSecretFile
 		}
-		hostDeps.HotkeySigner = newBlockGammaSigner(treasury, secretFile, env, host.ClockOrReal().Now)
+		// K_P's signer from the key file this block alone mounts, within compute_gamma.yml's limits, none by default. A key
+		// that does not check leaves its provider refused and closes nothing else
+		brokerSettings := computeSettings.Broker
+		if brokerSettings == nil {
+			brokerSettings = computeservice.DefaultComputeBrokerSettings()
+		}
+		signer := newBlockGammaSigner(treasury, &GammaSignerArgs{
+			Policy: hostDeps.Policy, NonceMaxSkew: brokerSettings.DirectNonceMaxSkew, Clock: hostDeps.Clock,
+			SecretFile: secretFile, Settings: settings.GammaSigner,
+		}, env, host.ClockOrReal().Now)
+		if signer != nil {
+			hostDeps.HotkeySigner = signer
+			if hostDeps.GammaSignRoute == nil {
+				hostDeps.GammaSignRoute = newGammaSignRoute(signer, secretFile)
+			}
+		}
 	}
 	if hostDeps.AdmissionsRedis == nil {
 		if admissions := openHostAdmissions(); admissions != nil {
@@ -567,7 +610,7 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 // a Community network local by deps' LocalStore (hostLocalStore), the rev/ reader under the svc- verifier, and
 // Community's owners over deps' NetworkOwner (hostNetworkOwner) under ownerSettings (nil: the defaults). Ended after
 // the engine, the owners' reads first, then the cache.
-func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSettings *computeservice.ComputeEngineSettings, ownerSettings *computeservice.ComputeOwnerSettings, deps *HostDeps) (computeservice.ComputeAuthState, func(), error) {
+func NewHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSettings *computeservice.ComputeEngineSettings, ownerSettings *computeservice.ComputeOwnerSettings, deps *HostDeps) (computeservice.ComputeAuthState, func(), error) {
 	localStore := deps.LocalStore
 	if localStore == nil {
 		localStore = hostLocalStore
@@ -641,7 +684,7 @@ func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOw
 	return computeservice.ComputeAuthAllowed
 }
 
-// A Community network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a
+// A local network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a
 // personal network's owner's user, its member as a personal network's credentials name none (session.ByJwt.MemberId).
 // A team's admin_user_id is a synthetic owner of record with no sign-in (D-TEAM-2), and the design names no member a
 // lapsed Team's charges count to on Community, so a team names none here and its callers are refused (fails closed),

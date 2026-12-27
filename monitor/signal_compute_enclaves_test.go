@@ -1,16 +1,18 @@
 package monitor
 
-// SIGNALS.md §33.5 (CSRV-M12-06): the enclaves' family reports only whether its series is current.
+// SIGNALS.md §33.5 (CSRV-M12-06): the enclaves' family reports whether its series is current and a room nobody owns.
 
 import (
 	"testing"
 )
 
-// Live, the family reports nothing, §14.7 naming no enclave page; with no current series it reads blind.
-func TestComputeEnclavesReportOnlyTheirLiveness(t *testing.T) {
+// Live and with no alarm, the family finds nothing wrong; with no current series it reads blind.
+func TestComputeEnclavesReportTheirLiveness(t *testing.T) {
 	settings := computeTestSettings("enclaves")
-	if findings := computeFamilyJudge(computeEnclavesFamily(), settings, []*sidecarStorageSample{computeTestLive()}); len(findings) != 0 {
-		t.Errorf("a live family reports %+v", findings)
+	for _, finding := range computeFamilyJudge(computeEnclavesFamily(), settings, []*sidecarStorageSample{computeTestLive()}) {
+		if !finding.healthy {
+			t.Errorf("a live family reports %+v", finding)
+		}
 	}
 	findings := computeFamilyJudge(computeEnclavesFamily(), settings, nil)
 	if len(findings) != 1 || findings[0].class != "compute-enclaves-unobservable" || !findings[0].isUnobservable() {

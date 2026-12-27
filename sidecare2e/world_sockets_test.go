@@ -135,23 +135,33 @@ func (self *World) AwaitSockets(ctx context.Context, device *sidecart3.T3Device,
 }
 
 // Installs §16.6's approval gate behind device's Authorize, as ur daemon does over its follower (cli's
-// bridge_filing_config.go): its standing grants the follower's ACL engine, its states the follower's verified state
-// and local policy, reconciled once, its inbox polled until the world closes.
+// bridge_filing_config.go): its standing grants the follower's ACL engine, the approvals it cannot read in a record those
+// of the grants the network's log activated, its states the follower's verified state and local policy, reconciled once,
+// its inbox polled until the world closes.
 func (self *World) InstallApprovalGate(ctx context.Context, device *sidecart3.T3Device) (*sidecar.ApprovalGate, error) {
 	follower := device.Follower()
 	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
 		return nil, fmt.Errorf("%s gates its actions by a follower that stands", device.Name)
 	}
 	client := follower.Client()
-	gate, remove, err := device.Sidecar().InstallApprovalGate(&sidecar.ApprovalGateSources{
-		Grants: follower.AclEngine(),
+	sources := &sidecar.ApprovalGateSources{
+		Grants:      follower.AclEngine(),
+		Activations: sidecar.NewAclGrantActivations(follower.AclEngine(), client),
 		States: func() (sidecar.ApprovalStates, error) {
 			if follower.Client() != client || client.Fork() != nil {
 				return nil, sidecar.ErrApprovalNoState
 			}
 			return sidecar.NewConfigApprovalStates(client.State(), false, follower.AclLocal())
 		},
-	})
+	}
+	if self.settings.AutoApprovals {
+		approver, err := device.Sidecar().SafetyAutoApprover()
+		if err != nil {
+			return nil, fmt.Errorf("%s's classifier: %w", device.Name, err)
+		}
+		sources.Auto = approver
+	}
+	gate, remove, err := device.Sidecar().InstallApprovalGate(sources)
 	if err != nil {
 		return nil, fmt.Errorf("%s's approval gate: %w", device.Name, err)
 	}
