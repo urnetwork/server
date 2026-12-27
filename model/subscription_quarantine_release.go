@@ -4,6 +4,10 @@
 // contract that releases the reservation, retrying with backoff until Redis
 // acknowledges it. The release after the commit stays the fast path; both are
 // idempotent. Quarantines are rare, so this adds at most one pending row each.
+//
+// The sweep closes a contract that holds a reservation as at its deadline and
+// quarantines only one without, which has nothing to release. The task stays
+// for the rows earlier builds queued.
 package model
 
 import (

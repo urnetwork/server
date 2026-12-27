@@ -87,6 +87,101 @@ func TestAuthCodeSessionLostResponseReplayIsIndependent(t *testing.T) {
 	})
 }
 
+// Two copies of a last use, under one request id: the second looks for the id's
+// redemption before the first commits, and for the code after it. It is
+// answered with the session the first minted, not refused as a used code. The
+// order is made certain by a lock on the code's table, which the second meets
+// between its two reads; the first copy's redemption appears under the id while
+// the second waits there.
+func TestAuthCodeSessionCopyBetweenTheReadsGetsTheSession(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		restore := session.Testing_SetSessionCreationEnabled(true)
+		defer restore()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		creator := authCodeSessionCreator(t)
+		code := authCodeSessionCode(t, creator)
+		requestId := server.NewId()
+		args := &AuthCodeLoginArgs{AuthCode: code, RequestId: &requestId}
+		login := session.NewLocalClientSession(ctx, "192.0.2.2:1", nil)
+		defer login.Cancel()
+		first, err := AuthCodeLogin(args, login)
+		if err != nil || first == nil || first.Error != nil || first.ByJwt == "" {
+			t.Fatal("redemption failed", first, err)
+		}
+
+		// not committed yet, as far as the second copy can read
+		const renameSql = `UPDATE auth_code_redemption SET request_id = $2 WHERE request_id = $1`
+		uncommittedId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, renameSql, requestId, uncommittedId))
+		})
+		conn, err := server.AcquireMaintenanceDbConn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		holdTx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelCleanup()
+			_ = holdTx.Rollback(cleanupCtx)
+		}()
+		server.RaisePgResult(holdTx.Exec(ctx, `LOCK TABLE auth_code IN ACCESS EXCLUSIVE MODE`))
+
+		type answer struct {
+			result *AuthCodeLoginResult
+			err    error
+		}
+		copied := make(chan answer, 1)
+		go func() {
+			result, err := AuthCodeLogin(args, login)
+			copied <- answer{result: result, err: err}
+		}()
+		for {
+			var waiting bool
+			server.Raise(holdTx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1
+					FROM pg_locks
+					WHERE
+						NOT granted AND
+						relation = 'auth_code'::regclass AND
+						pg_backend_pid() = ANY(pg_blocking_pids(pid))
+				)
+			`).Scan(&waiting))
+			if waiting {
+				break
+			}
+			select {
+			case second := <-copied:
+				t.Fatal("the copy was answered before it looked for the code", second.result, second.err)
+			case <-ctx.Done():
+				t.Fatal("the copy never looked for the code")
+			case <-time.After(time.Millisecond):
+			}
+		}
+		server.RaisePgResult(holdTx.Exec(ctx, renameSql, uncommittedId, requestId))
+		server.Raise(holdTx.Commit(ctx))
+
+		second := <-copied
+		if second.err != nil || second.result == nil {
+			t.Fatal("the copy was not answered", second.result, second.err)
+		}
+		if second.result.Error != nil {
+			t.Fatalf("the copy was refused: %s", second.result.Error.Message)
+		}
+		if second.result.ByJwt != first.ByJwt {
+			t.Fatal("the copy was answered with a session of its own")
+		}
+	})
+}
+
 func TestAuthCodeSessionRevokedCreatorCannotRedeemPendingCode(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0

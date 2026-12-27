@@ -147,8 +147,10 @@ Usage:
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
     bringyourctl payins status
+    bringyourctl payins events (shadow | live) [--limit=<n>]
     bringyourctl payins approve-config
     bringyourctl payins release --week=<week> --coin=<coin>
+    bringyourctl payins (pause | resume)
     bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
     bringyourctl payins settle-swap --transfer=<transfer> --btc-tx=<txid> --btc-amount=<amount>
 		bringyourctl wallets sync-circle
@@ -176,7 +178,7 @@ Usage:
     bringyourctl reliability set-multipliers
     bringyourctl product-updates sync
     bringyourctl query location <query>
-    bringyourctl upgrade-plan --network_id=<network_id> [--days=<days>] [(--commit --expect=<digest>)]
+    bringyourctl upgrade-plan --network_id=<network_id> (--given-back | --free-gift) [--days=<days>] [(--commit --expect=<digest>)]
     bringyourctl proxy parse-id <signed_proxy_id>
     bringyourctl proxy keygen
     bringyourctl proxy openvpn-keygen
@@ -184,6 +186,8 @@ Usage:
     bringyourctl proxy inspect <proxy_id>
     bringyourctl provider inspect --client_id=<client_id>
     bringyourctl provider subnet-latency-split [--ratio=<ratio>]
+    bringyourctl provider failed-exempt [--connect_groups=<connect_groups> --share=<percent> | --off]
+    bringyourctl provider slot-keep [--connect_groups=<connect_groups> --share=<percent> | --off]
     bringyourctl model migrate provide-mode
     bringyourctl model migrate proxy-device-config
     bringyourctl model migrate client-reliability-partition [--dry-run] [--finalize] [--parallel=<n>] [--oneshot]
@@ -234,6 +238,13 @@ Options:
     --ratio=<ratio>  provider subnet-latency-split: list the providers at or
                    over this multiple of their subnet's lowest latency
                    [default: 2].
+    --connect_groups=<connect_groups>  provider failed-exempt: the connect
+                   groups whose failed providers may be exempt from the client
+                   limit in their address group, comma separated, or all.
+                   provider slot-keep: those whose failed providers' slots are
+                   kept after their connections end.
+    --share=<percent>  provider failed-exempt, provider slot-keep: the share
+                   of the address groups, a whole percent from 1 to 100.
     --version     Show version.
     -r --realm=<realm>  Search realm.
     -t --type=<type>    Search type.
@@ -921,6 +932,10 @@ func main() {
 			providerInspect(opts)
 		} else if subnetLatencySplit, _ := opts.Bool("subnet-latency-split"); subnetLatencySplit {
 			providerSubnetLatencySplit(opts)
+		} else if failedExempt, _ := opts.Bool("failed-exempt"); failedExempt {
+			providerFailedExempt(opts)
+		} else if slotKeep, _ := opts.Bool("slot-keep"); slotKeep {
+			providerSlotKeep(opts)
 		}
 	} else if model_, _ := opts.Bool("model"); model_ {
 		if migrate, _ := opts.Bool("migrate"); migrate {

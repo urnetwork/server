@@ -5,10 +5,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,12 +194,252 @@ func TestTransportTlsErrorsHoldNoServerName(t *testing.T) {
 	_, err := NewTransportTls(map[string]bool{}, DefaultTransportTlsSettings()).GetTlsConfig(hostName)
 	requireNoServerName(err, "not allowed")
 
-	// allowed, with no key: the first miss, then the remembered one
+	// allowed, with no key: the first miss, and one answered from memory
 	transportTls := NewTransportTls(map[string]bool{hostName: true}, DefaultTransportTlsSettings())
-	_, err = transportTls.GetTlsConfig(hostName)
-	requireNoServerName(err, "Missing lookup key")
-	_, err = transportTls.GetTlsConfig(hostName)
-	requireNoServerName(err, "Missing key")
+	for range 2 {
+		_, err = transportTls.GetTlsConfig(hostName)
+		requireNoServerName(err, "Missing lookup key")
+	}
+}
+
+// How many entries transportTls and the vault's resolver hold for lookups.
+func testTransportTlsEntryCount(transportTls *TransportTls) int {
+	entryCount := func() int {
+		Vault.stateLock.Lock()
+		defer Vault.stateLock.Unlock()
+		return len(Vault.keyResolutions)
+	}()
+	transportTls.stateLock.Lock()
+	defer transportTls.stateLock.Unlock()
+	fields := reflect.ValueOf(transportTls).Elem()
+	for i := range fields.NumField() {
+		if field := fields.Field(i); field.Kind() == reflect.Map {
+			entryCount += field.Len()
+		}
+	}
+	return entryCount
+}
+
+// What is kept for lookups depends on the certificates, not on how many server
+// names were asked for: names of one wildcard share its certificate, and a
+// name without a certificate leaves nothing.
+func TestTransportTlsEntriesAreByCertificate(t *testing.T) {
+	vaultRoot := t.TempDir()
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", vaultRoot)
+	writeTestTlsPairLocation(
+		t,
+		filepath.Join(vaultRoot, "all", "tls", "1.0.0", "star.wildcard.example"),
+		"star.wildcard.example",
+		newTestTlsPair(t, "*.wildcard.example"),
+		true,
+		true,
+	)
+	transportTls := NewTransportTls(
+		map[string]bool{"**.example": true},
+		DefaultTransportTlsSettings(),
+	)
+
+	// the first byte of the certificate a name is served, nil for none
+	servedCertificate := func(hostName string) *byte {
+		tlsConfig, err := transportTls.GetTlsConfig(hostName)
+		if err != nil {
+			return nil
+		}
+		return &tlsConfig.Certificates[0].Certificate[0][0]
+	}
+	wildcardCertificate := servedCertificate("first.wildcard.example")
+	if wildcardCertificate == nil {
+		t.Fatal("a name of the wildcard has no certificate")
+	}
+	if servedCertificate("name.first.example") != nil {
+		t.Fatal("a name without a pair has a certificate")
+	}
+	entryCount := testTransportTlsEntryCount(transportTls)
+
+	for i := range 64 {
+		if servedCertificate(fmt.Sprintf("name%d.wildcard.example", i)) != wildcardCertificate {
+			t.Fatalf("name %d of the wildcard doesn't share its certificate", i)
+		}
+		if servedCertificate(fmt.Sprintf("name.other%d.example", i)) != nil {
+			t.Fatalf("name %d without a pair has a certificate", i)
+		}
+	}
+	if count := testTransportTlsEntryCount(transportTls); count != entryCount {
+		t.Fatalf("%d entries after 128 more names, %d before", count, entryCount)
+	}
+}
+
+// Every form of a server name is served its own pair or else its wildcard's,
+// whichever name was asked for before it. Host names of the config and the
+// vault are compared as they are written, so another case is another name.
+func TestTransportTlsServesEachNameFormItsCertificate(t *testing.T) {
+	vaultRoot := t.TempDir()
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", vaultRoot)
+	resourceNamePairs := map[string]testTlsPair{}
+	for resourceName, directory := range map[string]string{
+		// in each of the places a lookup finds
+		"exact.example":       "tls",
+		"192.0.2.1":           filepath.Join("tls", "1.0.0"),
+		"own.one.example":     filepath.Join("1.0.0", "tls"),
+		"star.one.example":    filepath.Join("local", "tls"),
+		"star.any.example":    filepath.Join("local", "2.0.0", "tls", "1.0.0"),
+		"star.a.any.example":  filepath.Join("all", "tls", "1.0.0"),
+		"own.b.any.example":   filepath.Join("all", "tls"),
+		"unlisted.example":    "tls",
+		"star.listed.example": "tls",
+	} {
+		pair := newTestTlsPair(t, strings.Replace(resourceName, "star.", "*.", 1))
+		resourceNamePairs[resourceName] = pair
+		writeTestTlsPairLocation(t, filepath.Join(vaultRoot, directory, resourceName), resourceName, pair, true, true)
+	}
+	allowedHosts := map[string]bool{
+		"exact.example":       true,
+		"192.0.2.1":           true,
+		"name.listed.example": true,
+		"*.one.example":       true,
+		"**.any.example":      true,
+	}
+	longestHostName := strings.Repeat("a", 253-len(".one.example")) + ".one.example"
+	connect.AssertEqual(t, len(longestHostName), 253)
+	nameForms := []struct {
+		hostName string
+		// empty for an error
+		resourceName string
+	}{
+		{hostName: "exact.example", resourceName: "exact.example"},
+		{hostName: "EXACT.example"},
+		{hostName: "exact.example."},
+		{hostName: "name.exact.example"},
+		{hostName: "unlisted.example"},
+		{hostName: "name.listed.example", resourceName: "star.listed.example"},
+		{hostName: "other.listed.example"},
+		{hostName: "name.one.example", resourceName: "star.one.example"},
+		{hostName: "NAME.one.example", resourceName: "star.one.example"},
+		{hostName: "own.one.example", resourceName: "own.one.example"},
+		{hostName: "OWN.one.example", resourceName: "star.one.example"},
+		{hostName: longestHostName, resourceName: "star.one.example"},
+		{hostName: "name.ONE.example"},
+		{hostName: "name.one.example."},
+		{hostName: "one.example"},
+		{hostName: ".one.example", resourceName: "star.one.example"},
+		{hostName: "*.one.example", resourceName: "star.one.example"},
+		{hostName: "deep.name.one.example"},
+		{hostName: "name.any.example", resourceName: "star.any.example"},
+		{hostName: "name.a.any.example", resourceName: "star.a.any.example"},
+		{hostName: "name.A.any.example"},
+		{hostName: "own.b.any.example", resourceName: "own.b.any.example"},
+		{hostName: "name.b.any.example"},
+		{hostName: "any.example"},
+		{hostName: "192.0.2.1", resourceName: "192.0.2.1"},
+		{hostName: "192.0.2.2"},
+		{hostName: "2001:db8::1"},
+		{hostName: "example"},
+		{hostName: "."},
+		{hostName: ""},
+	}
+	requireCertificate := func(transportTls *TransportTls, hostName string, resourceName string) {
+		t.Helper()
+		if resourceName != "" {
+			requireTestTlsLeaf(t, transportTls, hostName, resourceNamePairs[resourceName].certificateDerBytes)
+		} else if tlsConfig, err := transportTls.GetTlsConfig(hostName); err == nil || tlsConfig != nil {
+			t.Fatalf("%q has a certificate", hostName)
+		}
+	}
+	// each as the first name asked for, and then twice in each order
+	for _, nameForm := range nameForms {
+		requireCertificate(NewTransportTls(allowedHosts, DefaultTransportTlsSettings()), nameForm.hostName, nameForm.resourceName)
+	}
+	transportTls := NewTransportTls(allowedHosts, DefaultTransportTlsSettings())
+	for range 2 {
+		for _, nameForm := range nameForms {
+			requireCertificate(transportTls, nameForm.hostName, nameForm.resourceName)
+		}
+		slices.Reverse(nameForms)
+	}
+
+	// a hello without a name gets the default host's
+	settings := DefaultTransportTlsSettings()
+	settings.DefaultHostName = "192.0.2.1"
+	tlsConfig, err := NewTransportTls(allowedHosts, settings).GetTlsConfigForClient(&tls.ClientHelloInfo{})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, tlsConfig.Certificates[0].Certificate[0], resourceNamePairs["192.0.2.1"].certificateDerBytes)
+}
+
+// Handshakes that run at once, from the first one on, are served the same
+// certificate for every name of a wildcard, and each may change its config.
+func TestTransportTlsServesHandshakesAtOnce(t *testing.T) {
+	vaultRoot := t.TempDir()
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", vaultRoot)
+	wildcardPair := newTestTlsPair(t, "*.wildcard.example")
+	writeTestTlsPairLocation(
+		t,
+		filepath.Join(vaultRoot, "tls", "star.wildcard.example"),
+		"star.wildcard.example",
+		wildcardPair,
+		true,
+		true,
+	)
+	transportTls := NewTransportTls(
+		map[string]bool{"**.example": true},
+		DefaultTransportTlsSettings(),
+	)
+
+	start := make(chan struct{})
+	var handshakes sync.WaitGroup
+	for i := range 8 {
+		handshakes.Go(func() {
+			<-start
+			for j := range 32 {
+				tlsConfig, err := transportTls.GetTlsConfig(fmt.Sprintf("name%d-%d.wildcard.example", i, j))
+				if err != nil || !bytes.Equal(tlsConfig.Certificates[0].Certificate[0], wildcardPair.certificateDerBytes) {
+					t.Errorf("name %d-%d of the wildcard: err = %v, or another certificate", i, j, err)
+					return
+				}
+				tlsConfig.NextProtos = []string{fmt.Sprint(i)}
+				if _, err := transportTls.GetTlsConfig(fmt.Sprintf("name%d.other%d.example", i, j)); err == nil {
+					t.Errorf("name %d-%d without a pair has a certificate", i, j)
+				}
+			}
+		})
+	}
+	close(start)
+	handshakes.Wait()
+}
+
+// A server name of the longest dns name's length is served, and a longer one
+// is not allowed, whatever the config's wildcards.
+func TestTransportTlsServerNameIsNoLongerThanADnsName(t *testing.T) {
+	vaultRoot := t.TempDir()
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", vaultRoot)
+	baseName := strings.Repeat(strings.Repeat("b", 60)+".", 3) + "example"
+	resourceName := "star." + baseName
+	wildcardPair := newTestTlsPair(t, "*."+baseName)
+	writeTestTlsPairLocation(
+		t,
+		filepath.Join(vaultRoot, "tls", resourceName),
+		resourceName,
+		wildcardPair,
+		true,
+		true,
+	)
+	transportTls := NewTransportTls(
+		map[string]bool{"**.example": true},
+		DefaultTransportTlsSettings(),
+	)
+
+	longestHostName := strings.Repeat("a", 253-1-len(baseName)) + "." + baseName
+	connect.AssertEqual(t, len(longestHostName), 253)
+	requireTestTlsLeaf(t, transportTls, longestHostName, wildcardPair.certificateDerBytes)
+
+	tlsConfig, err := transportTls.GetTlsConfig("a" + longestHostName)
+	if err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("err = %v; want not allowed", err)
+	}
+	connect.AssertEqual(t, tlsConfig, nil)
 }
 
 // Wildcard lookup shares the same pair selection and falls back past partial

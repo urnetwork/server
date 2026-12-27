@@ -12564,6 +12564,13 @@ var migrations = []any{
 	// taskworker that read the table.
 	newSqlMigration(playPurchaseMoveSchemaSql),
 
+	// The ids of the merged location rows, each with the row it was merged into
+	// (location_merge_schema.go): one new empty table, created only when absent,
+	// under a five-second lock bound. Nothing existing is locked or rewritten. The
+	// running taskworker merges no locations until it is replaced. Apply before
+	// deploying the api and the taskworker that read and write it.
+	newSqlMigration(locationMergeSchemaSql),
+
 	// The provider work session journal, written only for its signer
 	// (db_provider_work_session_opt_in.go): the journal's trigger appends only in
 	// a transaction that opts in. It replaces one function's body under a

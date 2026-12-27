@@ -1971,7 +1971,8 @@ func x402SettleTransactionUseInTx(
 // grant cycles (model.GrantProCycleInTx leaves the x402 market out), and a second
 // purchase in the same month gets its data at once.
 //
-// Each purchase gets its own window starting at ITS purchase time, so a second
+// Each purchase gets its own window starting at ITS purchase time, in a second no
+// other x402 month has (model.X402MonthStartInTx), so a second
 // purchase lands a second renewal row (the renewal key includes market and the
 // windows are distinct) and EXTENDS the entitlement rather than collapsing onto
 // the first. The grant is idempotent on the settle transaction: a retry after a
@@ -2042,6 +2043,10 @@ func x402GrantProMonthInTx(
 	// the paid month, without the manual-payment grace the caller added to
 	// endTime (x402GrantProMonthInConn)
 	paidEndTime := endTime.Add(-manualPaymentGracePeriod)
+	month := paidEndTime.Sub(startTime)
+	startTime = model.X402MonthStartInTx(tx, ctx, networkId, startTime, month)
+	paidEndTime = startTime.Add(month)
+	endTime = paidEndTime.Add(manualPaymentGracePeriod)
 	err := model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
 		NetworkId:          networkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
@@ -2068,6 +2073,9 @@ func x402GrantProMonthInTx(
 	if returnErr != nil {
 		return false, returnErr
 	}
+	// the month starts now also while the network has paid for these days in another
+	// way: those are added at the end
+	model.GiveBackStoreOverlapInTx(tx, ctx, networkId, model.SubscriptionMarketX402, startTime, paidEndTime, startTime)
 	// the purchase by its settle transaction, with the key it was made with
 	x402RecordPurchaseInTx(ctx, tx, networkId, sku, settleResponse, startTime)
 	addX402ReceiptInTx(ctx, tx, networkId, receipt, sku, settleResponse)
@@ -2386,7 +2394,7 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 		terms, err := X402TermsFor(
 			resource,
 			purchase.SkuId,
-			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", purchase.SkuId), X402SkuById(purchase.SkuId)),
+			x402NetworkQuoteText(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase.SkuId, server.NowUtc()),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

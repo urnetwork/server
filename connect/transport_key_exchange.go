@@ -3,19 +3,28 @@
 // connection the front serves the api on, at its first request.
 //
 // A connection of a new enough app without a post-quantum key exchange is
-// refused, once an operator says so: the field `keyExchangeMinVersion` of the
-// Redis move control (model/connect_move_control.go), absent by default, names
-// the first app release it applies to. A connection is refused only when all of
-// these hold:
+// refused. DefaultKeyExchangeMinVersion is the first app release it applies to;
+// the field `keyExchangeMinVersion` of the Redis move control
+// (model/connect_move_control.go), absent by default, moves it to a later
+// release or turns it off. A connection is refused only when all of these hold:
 //   - the app's release is known, and at or after the minimum;
 //   - the tls ended in this process, and its group has no ML-KEM part. Behind a
 //     front that ends the tls itself, such as nginx, the group is unknown and
 //     nothing is refused;
 //   - one of our apps made it (server.KeyExchangeConnection.App). A browser
-//     chooses its key exchange itself, so it is never refused.
+//     chooses its key exchange itself, so it is never refused;
+//   - under the code's own minimum, this process has ended a post-quantum key
+//     exchange of an app on the same carrier. A front that ends the clients'
+//     tls and opens its own to this process, in an operator's deployment, may
+//     offer no post-quantum group; every connection behind it then looks plain,
+//     whatever the app offered, and refusing them would lock every new app out.
+//     The sign counts for the carrier, not for each front: where apps also reach
+//     this process directly on the carrier of such a front, the deployment sets
+//     the field to off. A minimum the control sets is an operator's word, and
+//     needs no such sign.
 //
-// While the field sets none, what a minimum of keyExchangeDryRunMinVersion would
-// refuse is counted instead.
+// An admitted connection that DefaultKeyExchangeMinVersion would refuse, because
+// the control loosened it or nothing post-quantum was seen yet, is counted.
 //
 // The app offers the hybrid on every dial and drops a plain answer itself
 // (connect net_key_exchange.go), so a refusal here is for a dial where that
@@ -31,8 +40,8 @@
 //
 // Each handler reads the control at start and every
 // KeyExchangeControlRefreshInterval on its own goroutine, and keeps what it read.
-// A read that fails keeps the last value, and before the first read nothing is
-// refused. A connection is judged once, when it is made.
+// A read that fails keeps the last value, and before the first good read the
+// code's minimum holds. A connection is judged once, when it is made.
 //
 // The api's connections are counted and never refused: an app that has to update
 // learns that from the api.
@@ -48,6 +57,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -69,8 +79,10 @@ const keyExchangeCloseCode = connect.KeyExchangeCloseCode
 
 const keyExchangeCloseText = "key exchange not post-quantum"
 
-// The minimum release whose refusals are counted while the control sets none.
-const keyExchangeDryRunMinVersion = "2026.12.1"
+// The first app release refused without a post-quantum key exchange, while the
+// control sets none (ConnectHandlerSettings.KeyExchangeMinVersion). Every app
+// from it on offers one on each dial.
+const DefaultKeyExchangeMinVersion = "2026.12.1"
 
 var errConnectKeyExchange = errors.New(keyExchangeCloseText)
 
@@ -79,7 +91,7 @@ var keyExchangeRefusalEnabledGauge = prometheus.NewGauge(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "key_exchange_refusal_enabled",
-		Help:      "Whether this process's connect handler refuses connections of new app releases without a post-quantum key exchange: the Redis control's keyExchangeMinVersion as last read, 1 set, 0 not",
+		Help:      "Whether this process's connect handler has a minimum app release for connections without a post-quantum key exchange: the code's, or the Redis control's keyExchangeMinVersion as last read, 1 a release, 0 none",
 	},
 )
 
@@ -98,7 +110,7 @@ var keyExchangeWouldRefuseCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "key_exchange_would_refuse_total",
-		Help:      "Client connections admitted that a keyExchangeMinVersion of " + keyExchangeDryRunMinVersion + " would refuse, while none is set, with the labels of key_exchange_connections_total",
+		Help:      "Client connections admitted that a minimum release of " + DefaultKeyExchangeMinVersion + " would refuse, with the labels of key_exchange_connections_total",
 	},
 	[]string{"transport", "group", "version", "platform"},
 )
@@ -117,12 +129,14 @@ func newKeyExchangeConnection(
 	clientIp netip.Addr,
 	clientInfo session.ClientInfo,
 ) *server.KeyExchangeConnection {
+	carrier := transport
 	if model.ActiveExtenderAddressPublished(clientIp) {
 		transport = server.KeyExchangeTransportExtender
 	}
 	connection := &server.KeyExchangeConnection{
 		Target:     target,
 		Transport:  transport,
+		Carrier:    carrier,
 		AppVersion: clientInfo.AppVersion,
 		DeviceType: clientInfo.DeviceType,
 	}
@@ -165,7 +179,8 @@ func keyExchangeRefused(connection *server.KeyExchangeConnection, minVersion str
 // Whether to refuse the connection, counting it. The caller tells the client
 // why and closes it.
 func (self *ConnectHandler) refuseKeyExchange(connection *server.KeyExchangeConnection) bool {
-	if !keyExchangeRefused(connection, self.keyExchangeControl.minVersion()) {
+	self.keyExchangeControl.observe(connection)
+	if !keyExchangeRefused(connection, self.keyExchangeControl.minVersionFor(connection)) {
 		return false
 	}
 	group, version, platform := connection.Labels(time.Now())
@@ -176,7 +191,7 @@ func (self *ConnectHandler) refuseKeyExchange(connection *server.KeyExchangeConn
 // Counts an admitted transport, once.
 func (self *ConnectHandler) countKeyExchange(connection *server.KeyExchangeConnection) {
 	server.CountKeyExchangeConnection(connection)
-	if self.keyExchangeControl.minVersion() == "" && keyExchangeRefused(connection, keyExchangeDryRunMinVersion) {
+	if keyExchangeRefused(connection, DefaultKeyExchangeMinVersion) {
 		group, version, platform := connection.Labels(time.Now())
 		keyExchangeWouldRefuseCounter.WithLabelValues(connection.Transport, group, version, platform).Inc()
 	}
@@ -221,14 +236,26 @@ func closeConnectQuicKeyExchange(conn *quic.Conn) error {
 	return conn.CloseWithError(quic.ApplicationErrorCode(keyExchangeCloseCode), keyExchangeCloseText)
 }
 
-// The control's minimum for one handler. See the file header.
+// A minimum release: empty refuses none.
+type connectKeyExchangeMinVersion struct {
+	version string
+	// the control set it, rather than the code
+	set bool
+}
+
+// The minimum of one handler, as the control last chose it. See the file
+// header.
 type connectKeyExchangeControl struct {
 	ctx      context.Context
 	settings *ConnectHandlerSettings
 	read     func(ctx context.Context, ceiling model.ConnectMoveControlCeiling) (*model.ConnectMoveControl, error)
 
-	// the minimum of the last good read; nil and empty refuse nothing
-	value atomic.Pointer[string]
+	// the minimum of the last good read; nil before it, when the code's holds
+	value atomic.Pointer[connectKeyExchangeMinVersion]
+
+	// the carriers (server.KeyExchangeConnection.Carrier) this process ended a
+	// post-quantum key exchange of an app on. At most one entry a carrier.
+	hybridCarriers sync.Map
 
 	// owned by the loop: the last read failed. A failure is logged once until
 	// a read succeeds.
@@ -238,6 +265,7 @@ type connectKeyExchangeControl struct {
 // The handler's minimum, which reads the control until ctx ends.
 func newConnectKeyExchangeControl(ctx context.Context, settings *ConnectHandlerSettings) *connectKeyExchangeControl {
 	control := newConnectKeyExchangeControlWithStore(ctx, settings, model.GetConnectMoveControl)
+	setKeyExchangeRefusalEnabledGauge(settings.KeyExchangeMinVersion != "")
 	go server.HandleError(control.run)
 	return control
 }
@@ -256,16 +284,41 @@ func newConnectKeyExchangeControlWithStore(
 	}
 }
 
-// The minimum release as of the last good read, empty to refuse nothing. A
-// handler without a control refuses nothing.
-func (self *connectKeyExchangeControl) minVersion() string {
+// The minimum as of the last good read, and the code's before it. A handler
+// without a control refuses nothing.
+func (self *connectKeyExchangeControl) minimum() connectKeyExchangeMinVersion {
 	if self == nil {
-		return ""
+		return connectKeyExchangeMinVersion{}
 	}
 	if value := self.value.Load(); value != nil {
 		return *value
 	}
-	return ""
+	return connectKeyExchangeMinVersion{version: self.settings.KeyExchangeMinVersion}
+}
+
+// The minimum release the connection is held to, empty to admit it: the code's
+// own holds on a carrier only once observe saw a post-quantum key exchange
+// there.
+func (self *connectKeyExchangeControl) minVersionFor(connection *server.KeyExchangeConnection) string {
+	minimum := self.minimum()
+	if minimum.version == "" || minimum.set {
+		return minimum.version
+	}
+	if _, ok := self.hybridCarriers.Load(connection.Carrier); !ok {
+		return ""
+	}
+	return minimum.version
+}
+
+// Notes that the connection's carrier reaches this process with the key
+// exchange its app chose.
+func (self *connectKeyExchangeControl) observe(connection *server.KeyExchangeConnection) {
+	if self == nil || !connection.GroupKnown || connection.Plain() || !connection.App() {
+		return
+	}
+	if _, ok := self.hybridCarriers.Load(connection.Carrier); !ok {
+		self.hybridCarriers.Store(connection.Carrier, true)
+	}
 }
 
 // Reads the control now, then every KeyExchangeControlRefreshInterval until ctx
@@ -292,7 +345,9 @@ func (self *connectKeyExchangeControl) refresh() {
 	server.HandleError(func() {
 		readCtx, readCancel := context.WithTimeout(self.ctx, self.settings.KeyExchangeControlReadTimeout)
 		defer readCancel()
-		control, err = self.read(readCtx, model.ConnectMoveControlCeiling{})
+		control, err = self.read(readCtx, model.ConnectMoveControlCeiling{
+			KeyExchangeMinVersion: self.settings.KeyExchangeMinVersion,
+		})
 	}, func(readErr error) {
 		err = readErr
 	})
@@ -303,21 +358,29 @@ func (self *connectKeyExchangeControl) refresh() {
 		}
 		if !self.failing {
 			self.failing = true
-			glog.Infof("[c]key exchange control unavailable, keeping min version=%q (%s)\n", self.minVersion(), err)
+			glog.Infof("[c]key exchange control unavailable, keeping min version=%q (%s)\n", self.minimum().version, err)
 		} else if glog.V(1) {
 			glog.Infof("[c]key exchange control unavailable (%s)\n", err)
 		}
 		return
 	}
 	self.failing = false
-	minVersion := control.KeyExchangeMinVersion
-	if self.minVersion() != minVersion {
-		glog.Infof("[c]key exchange control: min version=%q\n", minVersion)
+	minimum := connectKeyExchangeMinVersion{
+		version: control.KeyExchangeMinVersion,
+		set:     control.KeyExchangeMinVersionSet,
 	}
-	self.value.Store(&minVersion)
-	if minVersion == "" {
-		keyExchangeRefusalEnabledGauge.Set(0)
-	} else {
+	if self.minimum() != minimum {
+		glog.Infof("[c]key exchange control: min version=%q set=%t\n", minimum.version, minimum.set)
+	}
+	self.value.Store(&minimum)
+	setKeyExchangeRefusalEnabledGauge(minimum.version != "")
+}
+
+// Exports whether the process's handler has a minimum release.
+func setKeyExchangeRefusalEnabledGauge(enabled bool) {
+	if enabled {
 		keyExchangeRefusalEnabledGauge.Set(1)
+	} else {
+		keyExchangeRefusalEnabledGauge.Set(0)
 	}
 }

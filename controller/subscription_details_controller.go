@@ -594,6 +594,9 @@ func (self *stripeCustomerSubscription) cadence() string {
 // Stripe's status for a subscription whose renewal failed and is being retried.
 const stripeSubscriptionStatusPastDue = "past_due"
 
+// Stripe's status for a subscription that is over.
+const stripeSubscriptionStatusCanceled = "canceled"
+
 // stripeSubscriptionBilling reports whether Stripe still bills this
 // subscription: the statuses with a live period. past_due is still a
 // subscription being collected (the reconciler's cancelled ≠ expired rule).
@@ -626,8 +629,22 @@ func stripeAuthHeader(header http.Header) {
 	header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
 }
 
-// Returns every customer subscription across validated Stripe list pages, the
-// ones Stripe still bills first (latest period end first), then the rest
+// stripeSubscriptionRank orders the card plans of a network by which one goes on: one
+// that renews, then one that ends with its period or whose payment fails, which gives
+// way to a plan bought since (stripeNewSubscriptionRefusal), then one that Stripe no
+// longer bills.
+func stripeSubscriptionRank(sub *stripeCustomerSubscription) int {
+	switch {
+	case !stripeSubscriptionBilling(sub.Status):
+		return 2
+	case sub.Status == stripeSubscriptionStatusPastDue, !stripeSubscriptionRenews(sub):
+		return 1
+	}
+	return 0
+}
+
+// Returns every customer subscription across validated Stripe list pages, by
+// stripeSubscriptionRank, those of one rank by the latest period end, then
 // newest first.
 func stripeListCustomerSubscriptions(ctx context.Context, customerId string) ([]*stripeCustomerSubscription, error) {
 	const maxPages = 1000
@@ -682,9 +699,8 @@ func stripeListCustomerSubscriptions(ctx context.Context, customerId string) ([]
 	}
 	sort.SliceStable(subs, func(i int, j int) bool {
 		a, b := subs[i], subs[j]
-		aBilling, bBilling := stripeSubscriptionBilling(a.Status), stripeSubscriptionBilling(b.Status)
-		if aBilling != bBilling {
-			return aBilling
+		if aRank, bRank := stripeSubscriptionRank(a), stripeSubscriptionRank(b); aRank != bRank {
+			return aRank < bRank
 		}
 		aEnd, bEnd := a.CurrentPeriodEnd, b.CurrentPeriodEnd
 		if end := a.periodEnd(); end != nil {
@@ -737,11 +753,6 @@ func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stri
 	return invoice.Subscription, nil
 }
 
-func stripeSubscriptionEndsBefore(a *stripeCustomerSubscription, b *stripeCustomerSubscription) bool {
-	aEnd, bEnd := a.periodEnd(), b.periodEnd()
-	return aEnd != nil && bEnd != nil && aEnd.Before(*bEnd)
-}
-
 // stripeFindSubscription's error when nothing leads to a subscription.
 var errStripeNoSubscription = errors.New("no stripe subscription to look up")
 
@@ -759,8 +770,9 @@ var errStripeNoSubscription = errors.New("no stripe subscription to look up")
 // and its trial bills another customer. Taking the recorded customer's first
 // subscription whatever its status showed that network "Auto-renew off" and
 // refused its cancel, though its trial renewed. For the same reason a billing one
-// of the recorded customer that no longer renews gives way to the renewal's when
-// that ends later: a card plan bought since, for which it was turned off.
+// of the recorded customer that ends with its period, or whose payment fails, gives
+// way to the renewal's: a card plan bought since. Until the charge of that one has
+// moved behind the days already paid for, the old one can end later at Stripe.
 func stripeFindSubscription(ctx context.Context, customerId string, invoiceId string) (*stripeCustomerSubscription, error) {
 	var customerSubs []*stripeCustomerSubscription
 	if customerId != "" {
@@ -770,9 +782,9 @@ func stripeFindSubscription(ctx context.Context, customerId string, invoiceId st
 		}
 		// the billing ones are listed first
 		if 0 < len(subs) && stripeSubscriptionBilling(subs[0].Status) {
-			if !stripeSubscriptionRenews(subs[0]) && invoiceId != "" {
+			if rank := stripeSubscriptionRank(subs[0]); 0 < rank && invoiceId != "" {
 				sub, err := stripeSubscriptionFromInvoice(ctx, invoiceId)
-				if err == nil && stripeSubscriptionBilling(sub.Status) && stripeSubscriptionEndsBefore(subs[0], sub) {
+				if err == nil && stripeSubscriptionRank(sub) <= rank {
 					return sub, nil
 				}
 			}

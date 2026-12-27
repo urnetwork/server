@@ -36,6 +36,12 @@ func SubscriptionCancel(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.SubscriptionCancel, w, r)
 }
 
+// StripeTrialAnswer takes the answer to the question after a refused free trial: a
+// yes charges the amount the customer saw, a no charges nothing.
+func StripeTrialAnswer(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.StripeTrialAnswer, w, r)
+}
+
 // StripePlanChangePreview answers what a change of the monthly card plan to
 // yearly costs now. It changes nothing.
 func StripePlanChangePreview(w http.ResponseWriter, r *http.Request) {

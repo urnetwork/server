@@ -156,7 +156,9 @@ type ProxyDeviceManagerSettings struct {
 	// expired credentials. Nonpositive disables new cache entries.
 	ProxyLockCacheMaxEntries int
 	// Holds failed construction back so repeated opens do not repeat durable
-	// setup. Nonpositive disables the cooldown; waiters still share each result.
+	// setup. A construction that found the proxy gone is held for
+	// ProxyLockCacheTtl if that is longer. Nonpositive disables the cooldown;
+	// waiters still share each result.
 	DeviceCreationRetryTimeout time.Duration
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
@@ -831,10 +833,22 @@ func (self *ProxyDeviceManager) creationCooldown(proxyId server.Id) error {
 	return nil
 }
 
-// Holds the proxy id's next device creation back for the cooldown.
+// Whether the proxy id's last device creation, moments ago, found the proxy
+// gone (proxy_gone.go).
+func (self *ProxyDeviceManager) proxyFoundGone(proxyId server.Id) bool {
+	return proxyDeviceGone(self.creationCooldown(proxyId))
+}
+
+// Holds the proxy id's next device creation back for the cooldown. A proxy
+// that is gone stays gone, so that verdict is held for as long as the caller
+// check remembers an id without a configuration.
 func (self *ProxyDeviceManager) holdCreation(proxyId server.Id, err error) {
 	if self.settings.DeviceCreationRetryTimeout <= 0 {
 		return
+	}
+	retryTimeout := self.settings.DeviceCreationRetryTimeout
+	if proxyDeviceGone(err) {
+		retryTimeout = max(retryTimeout, self.settings.ProxyLockCacheTtl)
 	}
 	self.creationFailureLock.Lock()
 	defer self.creationFailureLock.Unlock()
@@ -849,7 +863,7 @@ func (self *ProxyDeviceManager) holdCreation(proxyId server.Id, err error) {
 	}
 	self.creationFailures[proxyId] = deviceCreationFailure{
 		err:        err,
-		retryAfter: now.Add(self.settings.DeviceCreationRetryTimeout),
+		retryAfter: now.Add(retryTimeout),
 	}
 }
 
@@ -976,8 +990,8 @@ func (self *ProxyDeviceManager) ValidCaller(proxyId server.Id, addr netip.Addr) 
 var errCallerNotAuthorized = errors.New("Not authorized")
 
 // checkCaller is ValidCaller with the refusal's reason: errProxyDeviceNotFound
-// for a proxy id with no config, errCallerNotAuthorized for a caller outside
-// the ip lock.
+// for a proxy id with no config, or whose device's construction has just found
+// the proxy gone, errCallerNotAuthorized for a caller outside the ip lock.
 func (self *ProxyDeviceManager) checkCaller(proxyId server.Id, addr netip.Addr) error {
 	return self.checkCallerWithContext(self.ctx, proxyId, addr)
 }
@@ -988,6 +1002,14 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 	return server.HandleRequestError1(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		// a removed proxy's configuration can outlive its client. The verdict
+		// is the construction's own read of the client, never a removal
+		// notice, and a proxy created again has a new id. A client that keeps
+		// signing in is refused again and again, so only the admission
+		// outcome counts each refusal
+		if self.proxyFoundGone(proxyId) {
+			return errProxyDeviceNotFound
 		}
 		entry := self.proxyLock(ctx, proxyId)
 		if err := ctx.Err(); err != nil {
@@ -1684,6 +1706,8 @@ func NewProxyDevice(
 
 	var dnsResolverSettings *connect.DnsResolverSettings
 	if initialDeviceState := proxyDeviceConfig.InitialDeviceState; initialDeviceState != nil {
+		// as stored, before the plan bounds it
+		model.CountProxyP2pOnlyMinimumOpened(initialDeviceState)
 		performanceProfile := initialDeviceState.PerformanceProfile
 		if freePlan {
 			// a fixed window carries every flow alone, so it holds at most

@@ -247,6 +247,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /admin/onboarding/experiments":             routeAccessPublic,
 	"GET /admin/reengagement/results":               routeAccessPublic,
 	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
+	"POST /subscription/stripe/trial-answer":        routeAccessAppAdmin, // charges the card of the payment sheet or checkout
 	"GET /subscription/stripe/prices":               routeAccessClient,
 	"POST /subscription/stripe/plan-change/preview": routeAccessNetwork, // subscription and billing details
 	"POST /subscription/stripe/plan-change":         routeAccessNetwork, // charges the subscription's card
