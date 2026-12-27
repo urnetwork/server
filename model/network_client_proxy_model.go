@@ -825,7 +825,8 @@ func (self ProxyClient) GoString() string {
 // shows. Of a config with a secret the list shows the public fields only.
 // Printed, it names its peer and no key that opens it.
 type WgConfig struct {
-	WgProxyPort      int        `json:"wg_proxy_port"`
+	// left out by the list when the proxy's host is no longer in proxy.yml
+	WgProxyPort      int        `json:"wg_proxy_port,omitempty"`
 	ClientPrivateKey string     `json:"client_private_key"`
 	ClientPublicKey  string     `json:"client_public_key"`
 	ProxyPublicKey   string     `json:"proxy_public_key"`

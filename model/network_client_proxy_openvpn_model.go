@@ -75,9 +75,10 @@ func DefaultProxyOpenVpnSettings() *ProxyOpenVpnSettings {
 // fields; the answer that makes a profile shows every field, the only time
 // the file and its keys are shown.
 type OpenVpnProfile struct {
-	ProfileId  server.Id  `json:"profile_id"`
-	ServerName string     `json:"server_name"`
-	Port       int        `json:"port"`
+	ProfileId  server.Id `json:"profile_id"`
+	ServerName string    `json:"server_name"`
+	// left out by the list when the proxy's host is no longer in proxy.yml
+	Port       int        `json:"port,omitempty"`
 	Transport  string     `json:"transport"`
 	CreateTime time.Time  `json:"create_time"`
 	ExpireTime *time.Time `json:"expire_time,omitempty"`
@@ -595,7 +596,7 @@ func CreateProxyOpenVpnProfileWithRecord(
 		glog.Errorf("[ovpn]no issuer: %s\n", err)
 		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultUnavailable, unavailable), nil
 	}
-	servicePorts, hostKnown := LoadServerProxyConfig().Hosts[proxyHost][block]
+	_, servicePorts, hostKnown := serverProxyConfigOfHost(proxyHost, block)
 	if !hostKnown {
 		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultUnavailable, unavailable), nil
 	}
@@ -1030,10 +1031,11 @@ func addProxyOpenVpnProfilesToClientList(ctx context.Context, result *NetworkCli
 		proxyIdProfiles = loadProxyOpenVpnProfilesInConn(ctx, conn, slices.Collect(maps.Keys(proxyClients)))
 	})
 	now := proxyOpenVpnNow()
-	hosts := LoadServerProxyConfig().Hosts
 	for proxyId, profiles := range proxyIdProfiles {
 		proxyClient := proxyClients[proxyId]
-		port := hosts[proxyClient.ProxyHost][proxyClient.Block][ProxyOpenVpnService]
+		// no port for a host that proxy.yml no longer has: the list then shows none
+		_, servicePorts, _ := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
+		port := servicePorts[ProxyOpenVpnService]
 		for _, profile := range profiles {
 			if !profile.live(now) {
 				continue
