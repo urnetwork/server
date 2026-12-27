@@ -77,14 +77,22 @@ type ServerProxyConfigWg struct {
 }
 
 var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
-	proxyConfigBytes := server.Vault.RequireBytes("proxy.yml")
-	var proxyConfig ServerProxyConfig
-	err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig)
+	proxyConfig, err := decodeServerProxyConfig(server.Vault.RequireBytes("proxy.yml"))
 	if err != nil {
 		panic(err)
 	}
 	return proxyConfig
 })
+
+// The error says only that the file does not decode: the decoder's own can quote
+// a value of proxy.yml, which holds secrets.
+func decodeServerProxyConfig(proxyConfigBytes []byte) (ServerProxyConfig, error) {
+	var proxyConfig ServerProxyConfig
+	if err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig); err != nil {
+		return ServerProxyConfig{}, errors.New("proxy.yml does not decode")
+	}
+	return proxyConfig, nil
+}
 
 // the signed proxy id is intended to use in the proxy hostname,
 // to make it hard to guess a proxy id (160 bits of entropy),
@@ -823,7 +831,8 @@ func (self ProxyClient) GoString() string {
 // A WireGuard config. The answer that makes it has every field; a config
 // without a secret also keeps them in the proxy's json, which the proxies list
 // shows. Of a config with a secret the list shows the public fields only.
-// Printed, it names its peer and no key that opens it.
+// The list's port is 0 when proxy.yml no longer has the proxy's host. Printed,
+// it names its peer and no key that opens it.
 type WgConfig struct {
 	WgProxyPort      int        `json:"wg_proxy_port"`
 	ClientPrivateKey string     `json:"client_private_key"`

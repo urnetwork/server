@@ -865,8 +865,7 @@ func CreateProxyWgConfig(
 			Message:     "New WireGuard configs are turned off right now. The config you have keeps working.",
 		}), nil
 	}
-	serverProxyConfig := LoadServerProxyConfig()
-	servicePorts, hostKnown := serverProxyConfig.Hosts[proxyHost][block]
+	serverProxyConfig, servicePorts, hostKnown := serverProxyConfigOfHost(proxyHost, block)
 	capable := false
 	if hostKnown {
 		capableHosts := proxyWgSecretCapableHosts(ctx, map[string]map[string]map[string]int{
@@ -1270,15 +1269,16 @@ func addProxyWgPeersToClientList(ctx context.Context, result *NetworkClientsResu
 		return
 	}
 	now := proxyWgConfigNow()
-	serverProxyConfig := LoadServerProxyConfig()
 	for proxyId, peers := range proxyIdPeers {
 		proxyClient := proxyClients[proxyId]
+		// no ports for a host that proxy.yml no longer has
+		_, servicePorts, _ := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
 		proxyClient.WgConfig = nil
 		var previousExpireTime *time.Time
 		for _, peer := range peers {
 			if peer.ExpireTime == nil {
 				proxyClient.WgConfig = &WgConfig{
-					WgProxyPort:     serverProxyConfig.Hosts[proxyClient.ProxyHost][proxyClient.Block]["wg"],
+					WgProxyPort:     servicePorts["wg"],
 					ClientPublicKey: peer.ClientPublicKey,
 					ProxyPublicKey:  peer.ProxyPublicKey,
 					ClientIpv4:      peer.ClientIpv4,
