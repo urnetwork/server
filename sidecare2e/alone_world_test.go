@@ -77,6 +77,8 @@ func TestAloneWorld(t *testing.T) {
 			}
 			// connect admits our one browser page, by the origin that a release's connect.yml names
 			settings.T3.Exchange.Handler.SessionAdmissionOrigin.BrowserOrigins = []string{"https://sidecar.ur.io"}
+			// the plans' own numbers of devices connected at once (owner decision 1511), enforced as at the release
+			settings.T3.SidecarLimits.FreeDevices, settings.T3.SidecarLimits.ProDevices = 4, 2000
 			if internet != nil {
 				aloneComputeSettings(settings)
 				settings.Blocks = withoutDnsBlocks(settings.Blocks)
