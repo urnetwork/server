@@ -87,8 +87,9 @@ func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *s
 }
 
 // The location a key's proxy is opened at: the one the request names, or when
-// it names none the key's only location. A country code that names no country
-// is not replaced: it stays without a location, which is refused.
+// it names none the key's only location. A country code or a location whose
+// place is not found is not replaced: it stays without a location, which is
+// refused.
 func agentKeyProxyLocation(ctx context.Context, policy *AgentKeyPolicy, proxyConfig *ProxyConfig) *sdk.ConnectLocation {
 	if proxyConfig == nil {
 		return nil
@@ -96,8 +97,11 @@ func agentKeyProxyLocation(ctx context.Context, policy *AgentKeyPolicy, proxyCon
 	if location := proxyConfigLocation(ctx, proxyConfig); location != nil {
 		return location
 	}
-	if proxyConfig.InitialDeviceState != nil && proxyConfig.InitialDeviceState.CountryCode != "" {
-		return nil
+	if initialDeviceState := proxyConfig.InitialDeviceState; initialDeviceState != nil {
+		_, named := proxyLocationPlace(ctx, initialDeviceState.Location)
+		if named || initialDeviceState.CountryCode != "" {
+			return nil
+		}
 	}
 	return agentKeyOnlyLocation(ctx, policy)
 }

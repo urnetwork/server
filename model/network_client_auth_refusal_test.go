@@ -67,6 +67,29 @@ func TestAuthNetworkClientRefusesInvalidProxyConfigBeforeCreate(t *testing.T) {
 				message: "Invalid location",
 			},
 			{
+				name:          "a location whose country code is not a country",
+				clientSession: userSession,
+				proxyConfig: &ProxyConfig{
+					InitialDeviceState: &ExtendedProxyDeviceState{
+						ProxyDeviceState: ProxyDeviceState{Location: &sdk.ConnectLocation{CountryCode: "uk"}},
+					},
+				},
+				message: "Invalid location",
+			},
+			{
+				name:          "a location that names no place",
+				clientSession: userSession,
+				proxyConfig: &ProxyConfig{
+					InitialDeviceState: &ExtendedProxyDeviceState{
+						ProxyDeviceState: ProxyDeviceState{Location: &sdk.ConnectLocation{
+							ConnectLocationId: &sdk.ConnectLocationId{},
+							Stable:            true,
+						}},
+					},
+				},
+				message: "Invalid location",
+			},
+			{
 				name:          "no initial device state",
 				clientSession: userSession,
 				proxyConfig:   &ProxyConfig{EnableWg: true},
