@@ -710,9 +710,9 @@ type ProviderEgressHealthCounts struct {
 	FailedInARow int
 	// What that count starts from, on the whole tally of the process that read
 	// the window: whether the newest general run carried nothing, and the
-	// newest that did carry, nil for none in the window.
+	// newest that did carry, zero for none in the window.
 	stoppedCarrying bool
-	carriedAt       *time.Time
+	carriedAt       time.Time
 }
 
 // Whether the newest post-quantum outcome in the window is positive
@@ -884,6 +884,7 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 				var counts ProviderEgressHealthCounts
 				var generalMeasuredAt, generalFirstMeasuredAt *time.Time
 				var generalOkCount, generalTotal int
+				var generalCarriedAt *time.Time
 				general := &ProviderEgressHealthCounts{}
 				server.Raise(result.Scan(
 					&clientId,
@@ -908,9 +909,12 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 					&general.NegativeUdp,
 					&counts.PostQuantumPositiveAt,
 					&counts.PostQuantumNegativeAt,
-					&counts.carriedAt,
+					&generalCarriedAt,
 				))
-				counts.stoppedCarrying = generalMeasuredAt != nil && (counts.carriedAt == nil || counts.carriedAt.Before(*generalMeasuredAt))
+				if generalCarriedAt != nil {
+					counts.carriedAt = *generalCarriedAt
+				}
+				counts.stoppedCarrying = generalMeasuredAt != nil && counts.carriedAt.Before(*generalMeasuredAt)
 				if generalTotal != counts.Total {
 					general.OKCount, general.Total = generalOkCount, generalTotal
 					if generalMeasuredAt != nil && generalFirstMeasuredAt != nil {

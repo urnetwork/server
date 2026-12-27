@@ -66,8 +66,8 @@ func addProviderEgressFailedInARow(ctx context.Context, query server.PgCanQuery,
 			continue
 		}
 		carriedAt := windowEnd.Add(-ProviderEgressHealthMaxAge)
-		if counts.carriedAt != nil {
-			carriedAt = *counts.carriedAt
+		if !counts.carriedAt.IsZero() {
+			carriedAt = counts.carriedAt
 		}
 		clientIds = append(clientIds, clientId)
 		carriedAts = append(carriedAts, carriedAt.UTC())
