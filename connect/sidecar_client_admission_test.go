@@ -34,7 +34,7 @@ func testingSidecarAdmissionExchange(t testing.TB, ctx context.Context) *Exchang
 		map[string]string{"host0": "127.0.0.1"},
 		exchangeSettings,
 	)
-	t.Cleanup(exchange.Close)
+	endExchangeBeforeTeardown(t, exchange)
 	return exchange
 }
 
