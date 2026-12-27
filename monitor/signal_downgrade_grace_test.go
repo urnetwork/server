@@ -581,6 +581,8 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 		ctx := context.Background()
 		day := 24 * time.Hour
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
+		// each network's own store has proven that it holds everything, without which no grace starts (owner decision 1585)
+		defer model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) { return time.Time{}, true, nil })()
 		addProBalance := func(networkId server.Id, start time.Time, end time.Time) {
 			model.AddTransferBalance(ctx, &model.TransferBalance{
 				NetworkId:             networkId,
@@ -683,7 +685,7 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 		check(end.Add(day), downgradeGraceClassDeletionLate)
 		// the network pays: the payment's own transaction ends the grace (every writer of a Pro balance clears it at its
 		// commit, owner decision of 2026-12-08), so the network is out of every row at once and the pass then finds no
-		// grace to look at or clear. It pays for a compute plan, whose storage is here: on Pro alone the copy left here
+		// grace to look at or clear. It pays for a compute plan, whose storage is here: on Pro alone what is left here
 		// would get a window of its own (QD-1933), which the pass starts
 		model.Testing_SetNetworkComputePlan(ctx, lapseId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, server.NowUtc().Add(-time.Minute))
 		addProBalance(lapseId, server.NowUtc().Add(-time.Minute), end.Add(400*day))

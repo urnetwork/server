@@ -367,6 +367,8 @@ func TestHostedLogOfALocalProNetworkStaysUntilItsPersonWasWarned(t *testing.T) {
 			}
 		})
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
+		// and their own stores have proven that they hold everything
+		defer model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) { return time.Time{}, true, nil })()
 
 		queued := map[server.Id]int{}
 		deps := &model.DowngradeGraceDeps{

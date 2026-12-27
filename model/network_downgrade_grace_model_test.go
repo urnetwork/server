@@ -31,6 +31,15 @@ func testingGraceSettings(t testing.TB) {
 	logSettings := *GetNetworkLogLocalSettings()
 	logSettings.MoveHome = true
 	t.Cleanup(Testing_SetNetworkLogLocalSettings(&logSettings))
+	// and only once its own store has proven that it holds everything (network_storage_home.go), here since before the move
+	t.Cleanup(testingStorageHome(time.Time{}, true, nil))
+}
+
+// Has every network's storage read as home since homeTime, as not home, or not read, until the restore.
+func testingStorageHome(homeTime time.Time, home bool, err error) func() {
+	return Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
+		return homeTime, home, err
+	})
 }
 
 // Has the network's hosted log moved home a year ago, before every fall of these tests.

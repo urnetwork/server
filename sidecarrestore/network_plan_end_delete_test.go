@@ -29,9 +29,12 @@ const planEndTestDay = 24 * time.Hour
 // A world whose job takes the networks whose plan ended too.
 func newPlanEndWorld(t testing.TB) *testGraceWorld {
 	t.Helper()
-	world := newTestGraceWorld(t, t.Context(), true)
-	world.planEnd = &PlanEndDeleteDeps{Host: world.host.ServiceHost(), Evs: evsservice.DefaultEvsSettings()}
-	return world
+	return newTestGraceWorld(t, t.Context(), true).takingPlanEnds()
+}
+
+func (self *testGraceWorld) takingPlanEnds() *testGraceWorld {
+	self.planEnd = &PlanEndDeleteDeps{Host: self.host.ServiceHost(), Evs: evsservice.DefaultEvsSettings()}
+	return self
 }
 
 func (self *testGraceWorld) exec(statement string, args ...any) {
@@ -41,7 +44,8 @@ func (self *testGraceWorld) exec(statement string, args ...any) {
 	})
 }
 
-// A hosted network whose day came dayBefore ago, every mail of it sent, the last a day before.
+// A hosted network whose day came dayBefore ago, every mail of it sent, the last a day before. The chain takes those of one
+// cluster by their ids, so in the order they were made here, whatever their days.
 func (self *testGraceWorld) planEnded(label string, dayBefore time.Duration, states ...protocol.EvsRepoState) *testGraceNetwork {
 	self.t.Helper()
 	network := self.hosted(label, states...)
@@ -83,6 +87,12 @@ func (self *testGraceNetwork) planEndRow() (startTime *time.Time, deletedTime *t
 		`, self.networkId).Scan(&startTime, &deletedTime, &storedByteCount))
 	})
 	return
+}
+
+// Whether the deletion after its plan's end has ended.
+func (self *testGraceNetwork) planEndDeleted() bool {
+	_, deletedTime, _ := self.planEndRow()
+	return deletedTime != nil
 }
 
 func (self *testGraceNetwork) configRepoId() sidecar.Id {
@@ -141,11 +151,19 @@ func (self *testGraceWorld) putPack(repoId sidecar.Id, body []byte) string {
 	return key
 }
 
-// Puts a repo of the first cluster into state, active or one of a move's, as evs would leave it.
+// Puts a repo into state now, active or one of a move's, as evs would leave it, on the cluster place/ names.
 func (self *testGraceWorld) setRepoState(repoId sidecar.Id, state protocol.EvsRepoState) {
 	self.t.Helper()
+	place, err := sidecar.ReadEvsRepoPlace(self.ctx, self.first, repoId)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	cluster, err := self.host.Blobs.Cluster(place.ClusterId)
+	if err != nil {
+		self.t.Fatal(err)
+	}
 	object, etag := self.repoObject(repoId)
-	object.State, object.MigrationId, object.MigrationSourceGenesis = state, nil, nil
+	object.State, object.StateMs, object.MigrationId, object.MigrationSourceGenesis = state, self.clock.Now().UnixMilli(), nil, nil
 	if state != protocol.EvsRepoState_EVS_REPO_ACTIVE {
 		object.MigrationId = sidecar.NewId().Bytes()
 	}
@@ -156,7 +174,7 @@ func (self *testGraceWorld) setRepoState(repoId sidecar.Id, state protocol.EvsRe
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	if _, err := self.first.PutIfMatch(self.ctx, sidecar.EvsRepoObjectKey(repoId), etag, objectBytes, nil); err != nil {
+	if _, err := cluster.PutIfMatch(self.ctx, sidecar.EvsRepoObjectKey(repoId), etag, objectBytes, nil); err != nil {
 		self.t.Fatal(err)
 	}
 }
@@ -684,13 +702,19 @@ func TestPlanEndDeleteSharesTheGraceSlot(t *testing.T) {
 			world.planEnded("first", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE),
 			world.planEnded("second", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE),
 		}
-		other := world.network("grace", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		other := world.network("grace", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_SHREDDING)
 		world.start()
 		world.runDue()
-		other.assertMovedUnderItsDeletion(other.repoIds[0])
+		// its people deleted the second repo, whose own shred runs only now
+		object, _ := world.repoObject(other.repoIds[1])
+		if err := QueueRepoShred(world.ctx, world.host.Tasks, other.repoIds[1], sidecar.Id(object.GetDeletionId()), world.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, other.head() != nil, true)
 		connect.AssertEqual(t, networks[0].takenCount()+networks[1].takenCount(), 0)
 		world.settle()
 		connect.AssertEqual(t, other.head() == nil, true)
+		connect.AssertEqual(t, other.states()[1], protocol.EvsRepoState_EVS_REPO_SHREDDED)
 		connect.AssertEqual(t, networks[0].takenCount()+networks[1].takenCount(), 1)
 		world.settle()
 		world.settle()

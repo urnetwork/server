@@ -11,12 +11,14 @@ package taskworker
 // process that does not link this package nothing is set, and the pass counts the network overdue. In a binary that
 // does not link MG2 every run ends at once, so no chain goes on. Where the rows of a plan's end are linked, the same
 // chain takes the networks whose files go after it, which keep their config repo and their log (owner decision 1504).
-// The mails before that day count what a network has with us through this file too, since only this process has an evs
-// host (model.SetNetworkPlanEndContent).
+// The mails before that day count what a network has with us through this file too, and the grace pass asks here whether a
+// network's storage is home, since only this process has an evs host (model.SetNetworkPlanEndContent,
+// model.SetNetworkStorageHome).
 
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/urnetwork/glog"
 
@@ -34,6 +36,18 @@ func init() {
 	evsJobs = append(evsJobs, &evsJob{name: sidecarrestore.DowngradeGraceDeleteJobName, run: runDowngradeGraceDelete, first: firstDowngradeGraceDelete})
 	model.SetDowngradeGraceDeleteQueue(queueDowngradeGraceDeleteInTx)
 	model.SetNetworkPlanEndContent(networkPlanEndContentBytes)
+	model.SetNetworkStorageHome(networkStorageHome)
+}
+
+// Whether everything of the network left for its own store. An error while the process has no evs host, and while a reseed
+// or restore hold is on, since the stores may then lack a repo that is still here.
+func networkStorageHome(ctx context.Context, networkId server.Id) (time.Time, bool, error) {
+	host := evsJobHost.Load()
+	config := server.CurrentSidecarConfig()
+	if host == nil || config.Reseed() || config.RestoreHold() {
+		return time.Time{}, false, model.ErrNetworkStorageHomeUnavailable
+	}
+	return sidecarrestore.NetworkStorageHome(ctx, host.Blobs, nil, networkId)
 }
 
 // What the network has with us beside its settings, counted on the process's evs host. An error while it has none.

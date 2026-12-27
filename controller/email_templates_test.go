@@ -483,8 +483,8 @@ func TestStarAndRatingAskFooter(t *testing.T) {
 }
 
 // A grace stands only for a network that brought its storage home, so its warning never says that the files themselves or
-// a subscription end, whatever its kind.
-func TestStorageGraceWarningSaysThatOldCopiesGo(t *testing.T) {
+// a subscription end, whatever its kind, nor how much is left here.
+func TestStorageGraceWarningSaysThatTheRestGoes(t *testing.T) {
 	for _, kind := range []string{model.NetworkDowngradeGraceKindLapse, model.NetworkDowngradeGraceKindChosen, model.NetworkDowngradeGraceKindChange} {
 		warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
 			Kind: kind, LeadDays: 7, HostedByteCount: 128,
@@ -494,14 +494,14 @@ func TestStorageGraceWarningSaysThatOldCopiesGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		connect.AssertEqual(t, strings.TrimSpace(subject), "Old copies of your storage are deleted in 7 days")
+		connect.AssertEqual(t, strings.TrimSpace(subject), "The rest of your old storage is deleted in 7 days")
 		for _, body := range []string{html, text} {
-			for _, phrase := range []string{"You brought your storage home", "old copies", "February 3, 2027"} {
+			for _, phrase := range []string{"You brought your storage home", "what is left of your old storage", "February 3, 2027"} {
 				if !strings.Contains(body, phrase) {
 					t.Errorf("%s: missing %q in the warning", kind, phrase)
 				}
 			}
-			for _, phrase := range []string{"plan ended", "canceled", "migration wizard", "Renew"} {
+			for _, phrase := range []string{"plan ended", "canceled", "migration wizard", "Renew", "128"} {
 				if strings.Contains(body, phrase) {
 					t.Errorf("%s: the warning says %q", kind, phrase)
 				}

@@ -29,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -276,14 +275,7 @@ func networkPlanEndCountsSql(now string) string {
 // Whether the storage of the row fallen's network moves in either direction, as SQL. heardAfter is a statement's argument,
 // the time after which a device's word of its move still counts.
 func networkPlanEndMovingSql(heardAfter string) string {
-	return `(EXISTS (
-		SELECT 1
-		FROM network_log_arrival arrival
-		WHERE arrival.network_id = fallen.network_id AND (
-			arrival.state IN (` + strconv.Itoa(int(NetworkLogArrivalReserved)) + `, ` + strconv.Itoa(int(NetworkLogArrivalWriting)) + `) OR
-			(arrival.state = ` + strconv.Itoa(int(NetworkLogArrivalEnded)) + ` AND arrival.version IS NOT NULL)
-		)
-	) OR EXISTS (
+	return `(` + networkLogArrivingSql(`fallen.network_id`) + ` OR EXISTS (
 		SELECT 1
 		FROM network_storage_move move
 		WHERE move.network_id = fallen.network_id AND move.state IN ('moving', 'paused', 'failed') AND ` + heardAfter + ` < move.heard_time
@@ -350,8 +342,23 @@ func scanNetworkPlanEnds(result server.PgResult, err error) (plans []*networkPla
 // The network as it stands at now, nil where no days count. With lock its network_plan_end row is locked until tx ends,
 // which every writer of either table here does first.
 func loadNetworkPlanEndIn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time, settings *NetworkPlanEndNoticeSettings, lock bool) *networkPlanEnd {
+	return loadNetworkPlanEndWhere(ctx, query, networkId, now, settings, networkPlanEndCountsSql(`$2`), lock)
+}
+
+// The network as it stands at now where nothing pays and its log moved home, but no grace started, so its own store has not
+// proven that it holds everything (network_storage_home.go). No days count for it. nil for every other network.
+func loadNetworkPlanEndUnproven(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time, settings *NetworkPlanEndNoticeSettings) *networkPlanEnd {
+	return loadNetworkPlanEndWhere(ctx, query, networkId, now, settings, `(fallen.unpaid_time IS NOT NULL AND `+
+		networkStorageUnpaidSql(`fallen.network_id`, `$2`)+` AND `+networkLogMovedSql(`fallen.network_id`)+` AND NOT EXISTS (
+			SELECT 1
+			FROM network_quota_state grace
+			WHERE grace.network_id = fallen.network_id AND grace.grace_end_time IS NOT NULL
+		))`, false)
+}
+
+func loadNetworkPlanEndWhere(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time, settings *NetworkPlanEndNoticeSettings, where string, lock bool) *networkPlanEnd {
 	statement := `SELECT ` + networkPlanEndColumns + `, ` + networkPlanEndMovingSql(`$3`) + networkPlanEndFrom + `
-		WHERE fallen.network_id = $1 AND ` + networkPlanEndCountsSql(`$2`)
+		WHERE fallen.network_id = $1 AND ` + where
 	if lock {
 		statement += ` FOR UPDATE OF fallen`
 	}

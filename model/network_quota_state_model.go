@@ -655,8 +655,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 
 // The over-limit list's grace map (§20.7; owner decision 816): every row with a grace end, whatever
 // enforce_sidecar_limits says, through the grace's partial index, kept only while NetworkTierOf reads the network
-// Community, so paying lifts it within the tier cache, and while its hosted bytes are on no credits (§48.11,
-// Q-TIER-36): a store charged on credits takes no grace, so one the pass has not yet cleared is left out. A lapse's
+// Community, or in a window with no fall, so paying lifts it within the tier cache, and while no plan keeps its store with
+// us: such a store takes no grace, so one the pass has not yet cleared is left out. A lapse's
 // mail room reads the paid limit from the snapshot. A network whose hosted log is not moved home is in no grace
 // (network_log_hosted.go), so nothing makes its store read-only.
 func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGrace {
@@ -714,7 +714,7 @@ func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGr
 	for _, row := range rows {
 		tier := NetworkTierOf(ctx, row.networkId)
 		change := tier == NetworkTierPro && row.kind != nil && *row.kind == NetworkDowngradeGraceKindChange
-		if (!change && tier != NetworkTierFree) || networkStorageOnCreditsOf(tier, networkStorageHostingOf(ctx, row.networkId)) {
+		if (!change && tier != NetworkTierFree) || networkStoragePlanHostsOf(tier, networkStorageHostingOf(ctx, row.networkId)) {
 			continue
 		}
 		grace := &NetworkDowngradeGrace{NetworkId: row.networkId, EndTime: row.endTime.UTC(), StoredByteCount: row.storedByteCount}

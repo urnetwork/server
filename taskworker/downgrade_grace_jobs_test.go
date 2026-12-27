@@ -94,3 +94,11 @@ func TestNetworkPlanEndContentNeedsTheEvsHost(t *testing.T) {
 	byteCount, err := model.NetworkPlanEndContentBytes(t.Context(), server.NewId())
 	connect.AssertEqual(t, errors.Is(err, model.ErrNetworkPlanEndContentUnavailable) && byteCount == 0, true)
 }
+
+// Without the evs host nothing says that a network's storage is home, so no day of what is left of it here counts.
+func TestNetworkStorageHomeNeedsTheEvsHost(t *testing.T) {
+	before := evsJobHost.Swap(nil)
+	defer evsJobHost.Store(before)
+	homeTime, home, err := networkStorageHome(t.Context(), server.NewId())
+	connect.AssertEqual(t, errors.Is(err, model.ErrNetworkStorageHomeUnavailable) && !home && homeTime.IsZero(), true)
+}

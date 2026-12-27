@@ -3,7 +3,7 @@
 {{define "content"}}
 You brought your storage home. Your files are on your own device, and nothing changes there.
 
-Our servers still have old copies of them ({{.HostedSize}}). We delete those copies on {{.DeletionDay}}.
+Our servers still have what is left of your old storage with us, such as the list of its devices, people and repositories. We delete it on {{.DeletionDay}}.
 
 You don't need to do anything. To store with us again, choose a plan at https://ur.io/app/subscription
 {{end}}

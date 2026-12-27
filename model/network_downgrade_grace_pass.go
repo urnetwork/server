@@ -18,15 +18,17 @@ import (
 
 // Taskworker's hourly downgrade grace pass (storage-grace-pass; DESIGN.md §19.4's downgrade grace, §20.7, §20.14,
 // D-OPS-23; owner decision 816's answers 7, 13 and 18; D-QUOTA-18 as QD-1680 adopted it). Over the networks that keep
-// a hosted log, a network_acl_head row, and hold an ended pro balance and none in window, read from the balances and
-// never the tier cache, the networks already in a grace and Pro's remaining hosted stores, each in its own transaction:
-//
-//   - Pro with uncharged hosted bytes and a log gets a plan change window at the first pass (QD-1933). Renewing Pro
-//     keeps that start, independent of the end which can move for a late warning. A move or hosted plan clears it.
+// a hosted log, a network_acl_head row, moved home, and those already in a grace, each in its own transaction:
 //
 //   - Only a network whose hosted log the person moved home, while the move is on, takes any of what follows, since a
-//     grace ends in deletion (owner decision 1188; network_log_hosted.go). Every other network's grace is cleared. Below,
-//     a grace's days count from the later of the fall and the move
+//     grace ends in deletion (owner decision 1188; network_log_hosted.go), and only once every repo of it left for the
+//     network's own store, which evs lets go no sooner than that store has proven that it holds it whole (owner decision
+//     1585; network_storage_home.go). Every other network's grace is cleared. Below, a grace's days count from the latest
+//     of the fall, the move and that proof
+//
+//   - A network that fell from nothing gets a plan change window at the first pass (QD-1933): Pro, whose storage is its
+//     own devices', and one that never had a plan. Renewing Pro keeps that start, independent of the end which can move
+//     for a late warning. A plan that keeps its store with us clears it.
 //
 //   - For a market fall, re-reads the tier and fall (NetworkDowngradeTime). A network that is no longer on
 //     Community, or that left no tier, has its grace cleared, both columns NULL and its warning rows gone. A payment
@@ -50,11 +52,11 @@ import (
 // observe mode logs each send and deletion it would make and still writes the kind and end, which the read-only list
 // needs; warn sends and deletes nothing; on does both (server.SidecarDowngradeGraceMode).
 //
-// A network whose hosted bytes are on credits (DESIGN-SECOND-PASS.md §48.11, Q-TIER-36; network_storage_plan_model.go)
-// takes no grace: a compute plan's or a Team's store, and the copies a Community or Pro network keeps after a fall from
-// either, stay charged on the balance and reserved, and only a plan's end deletes them, once no credit pays either
-// (network_plan_end_delete.go). The pass clears a grace such a network has, the detector and the pass
-// start none, read again in the transaction that would start it, and the deletion is never due for it.
+// A network whose plan keeps its store with us now, a compute plan's or a Team's, takes no grace, and the pass clears one
+// it has. The plan it once had doesn't matter (owner decision 1585): what a fall from either leaves here stays, charged
+// and reserved (DESIGN-SECOND-PASS.md §48.11, Q-TIER-36), while it is here and not home, and only the plan's end deletes
+// it (network_plan_end_delete.go); once it is home, what the move left goes like every other network's. All of it is read
+// again in the transaction that would start a grace, and before the deletion.
 
 // Errors.
 var (
@@ -185,6 +187,10 @@ const (
 	downgradeGraceStateLapse   = "lapse"
 	downgradeGraceStateChosen  = "chosen"
 	downgradeGraceStateQueued  = "queued"
+	// moved home, with a repo here that the network's own store has not proven yet: no grace
+	downgradeGraceStateUnproven = "unproven"
+	// moved home, and what proves it did not read: nothing is done until it does
+	downgradeGraceStateUnread = "unread"
 
 	downgradeGraceOverdueWarnings = "warnings"
 	downgradeGraceOverdueMode     = "mode"
@@ -233,7 +239,7 @@ func RunDowngradeGracePass(
 			overdue[step.overdue] += 1
 		}
 	}
-	for _, state := range []string{downgradeGraceStateUnknown, downgradeGraceStateLapse, downgradeGraceStateChosen, NetworkDowngradeGraceKindChange, downgradeGraceStateQueued} {
+	for _, state := range []string{downgradeGraceStateUnknown, downgradeGraceStateLapse, downgradeGraceStateChosen, NetworkDowngradeGraceKindChange, downgradeGraceStateQueued, downgradeGraceStateUnproven, downgradeGraceStateUnread} {
 		downgradeGraceNetworksGauge.WithLabelValues(state).Set(float64(states[state]))
 	}
 	for _, reason := range []string{downgradeGraceOverdueWarnings, downgradeGraceOverdueMode, downgradeGraceOverdueQueue} {
@@ -246,37 +252,15 @@ func RunDowngradeGracePass(
 	return result, nil
 }
 
-// The networks the pass looks at, from after: those that keep a hosted log, a network_acl_head row, and hold an ended
-// pro balance and none in window at now, or are now Pro with local storage and previously hosted bytes. Include
-// those already in a grace even when the head or balance is gone (§19.4:
-// the pass "takes each network that keeps a hosted log"). Each side walks its own rows in network order from after, so
-// a network that never had a hosted log, however many balances it ended, costs the pass nothing.
+// The networks the pass looks at, from after: those that keep a hosted log, a network_acl_head row, moved home, whose plan
+// at now doesn't keep the store with us, whatever plan they had. Include those already in a grace even when the head is
+// gone (§19.4: the pass "takes each network that keeps a hosted log"). Each side walks its own rows in network order from
+// after, so a network that never had a hosted log costs the pass nothing.
 func downgradeGraceCandidates(ctx context.Context, now time.Time, after *server.Id, pageSize int) (networkIds []server.Id) {
 	// a network whose log is not moved home starts no grace, and is looked at only to clear one
 	moved := networkLogMovedSql(`head.network_id`)
-	// Only local Pro stores with hosted bytes and no credit funding need a change window (QD-1933).
-	change := "false"
-	if networkStoragePlanRulesLinked() {
-		change = "NOT " + networkStorageOnCreditsSql(1)
-	}
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT network_id FROM (
-					(
-						SELECT head.network_id
-						FROM network_acl_head head
-						WHERE
-							($2::uuid IS NULL OR $2 < head.network_id) AND
-							`+moved+` AND
-							((EXISTS (
-								SELECT 1 FROM network_quota_state state
-								WHERE state.network_id = head.network_id AND state.stored_byte_count > 0 AND `+change+`
-							) AND EXISTS (
-								SELECT 1 FROM transfer_balance paid
-								WHERE paid.network_id = head.network_id AND paid.pro = true AND paid.start_time <= $1 AND $1 < paid.end_time
-							)) OR (EXISTS (
+	// before entry 23's rules, Pro and Team keep theirs with us
+	takes := `EXISTS (
 								SELECT 1
 								FROM transfer_balance ended
 								WHERE
@@ -292,7 +276,22 @@ func downgradeGraceCandidates(ctx context.Context, now time.Time, after *server.
 									current.pro = true AND
 									current.start_time <= $1 AND
 									$1 < current.end_time
-							)))
+							)`
+	if networkStoragePlanRulesLinked() {
+		takes = `NOT ` + networkStoragePlanHostsSql(`head.network_id`, `$1::timestamp`)
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT network_id FROM (
+					(
+						SELECT head.network_id
+						FROM network_acl_head head
+						WHERE
+							($2::uuid IS NULL OR $2 < head.network_id) AND
+							`+moved+` AND
+							`+takes+`
 						ORDER BY head.network_id
 						LIMIT $3
 					)
@@ -441,7 +440,7 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 		networkId,
 	).Scan(&inGrace, &graceEnd, &kind))
 	// Renewing Pro keeps the same migration window. Only taking hosted storage or finishing the move ends it.
-	if kind != nil && *kind == NetworkDowngradeGraceKindChange && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
+	if kind != nil && *kind == NetworkDowngradeGraceKindChange && !networkStoragePlanHostsOf(tierEntitlement.tier, hosting) {
 		return true, false
 	}
 	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && hosted &&
@@ -503,17 +502,17 @@ func runDowngradeGraceStep(
 	// the tier and the fall from the source of truth
 	_, tierEntitlement := loadNetworkTierInConn(nil, ctx, networkId)
 	downgradeTime, fromTier, fell := NetworkDowngradeTime(ctx, networkId)
-	// a store on credits takes no grace (§48.11, Q-TIER-36): one it has is cleared, read again in the transaction
-	if networkStorageOnCreditsOf(tierEntitlement.tier, loadNetworkStorageHosting(ctx, networkId)) {
+	// a plan that keeps its store with us takes no grace: one it has is cleared, read again in the transaction
+	if networkStoragePlanHostsOf(tierEntitlement.tier, loadNetworkStorageHosting(ctx, networkId)) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			step = downgradeGraceStepResult{}
-			if !networkStorageOnCreditsInTx(ctx, tx, networkId) {
+			if !networkStoragePlanHostsInTx(ctx, tx, networkId) {
 				return
 			}
 			paid, ended := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 			if ended || (!paid && clearDowngradeGraceInTx(ctx, tx, networkId)) {
 				step.cleared = 1
-				glog.Infof("[quota][grace]%s left its grace: its hosted bytes are on credits\n", networkId)
+				glog.Infof("[quota][grace]%s left its grace: its plan keeps its store here\n", networkId)
 			}
 		})
 		return
@@ -535,7 +534,8 @@ func runDowngradeGraceStep(
 	if movedTime == nil {
 		return
 	}
-	change := networkStoragePlanRulesLinked() && tierEntitlement.tier == NetworkTierPro
+	// no fall to count from: Pro, or a network that never had a plan
+	change := networkStoragePlanRulesLinked() && (tierEntitlement.tier == NetworkTierPro || tierEntitlement.tier == NetworkTierFree && !fell)
 	if !change && (tierEntitlement.tier != NetworkTierFree || !fell) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			step = downgradeGraceStepResult{}
@@ -552,13 +552,36 @@ func runDowngradeGraceStep(
 	var readReason string
 	readReasonOk := false
 	graceTime := laterTime(downgradeTime, *movedTime)
-	kindDeadline := graceTime.Add(settings.KindReadMax)
 	var peek downgradeGraceRow
 	peekHostedLog := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		peek = loadDowngradeGraceRowInTx(ctx, tx, networkId)
 		peekHostedLog = networkKeepsHostedLogInTx(ctx, tx, networkId)
 	})
+
+	// whether the network's own store holds everything, asked outside any transaction wherever the answer decides
+	// something now: a grace's start and kind, a warning and the end
+	askHome := peek.decides(change, now, settings)
+	if askHome && (peek.endTime != nil || peekHostedLog) {
+		homeTime, home, err := readNetworkStorageHome(ctx, networkId)
+		if err != nil {
+			glog.Infof("[quota][grace]%s: whether its storage is home did not read, so nothing is done: %s\n", networkId, err)
+			step.state = downgradeGraceStateUnread
+			return
+		}
+		if !home {
+			server.Tx(ctx, func(tx server.PgTx) {
+				step = downgradeGraceStepResult{state: downgradeGraceStateUnproven}
+				if clearDowngradeGraceInTx(ctx, tx, networkId) {
+					step.cleared = 1
+					glog.Infof("[quota][grace]%s left its grace: a repo of it is still here, unproven\n", networkId)
+				}
+			})
+			return
+		}
+		graceTime = laterTime(graceTime, homeTime)
+	}
+	kindDeadline := graceTime.Add(settings.KindReadMax)
 	if !change && peek.kind == "" && now.Before(kindDeadline) && deps.ReadEndReason != nil && (peek.endTime != nil || peekHostedLog) {
 		reason, err := deps.ReadEndReason(ctx, networkId)
 		if err != nil {
@@ -584,26 +607,32 @@ func runDowngradeGraceStep(
 			return
 		}
 		row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
+		if !askHome && row.decides(change, now, settings) {
+			// changed since the read above, which did not ask: the next pass does
+			return
+		}
 		if change {
 			_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
-			if tier.tier != NetworkTierPro || networkStorageOnCreditsInTx(ctx, tx, networkId) {
+			if tier.tier != tierEntitlement.tier || networkStoragePlanHostsInTx(ctx, tx, networkId) {
 				return
 			}
-			if row.storedByteCount <= 0 || !networkKeepsHostedLogInTx(ctx, tx, networkId) {
+			if !networkKeepsHostedLogInTx(ctx, tx, networkId) {
 				if row.kind == NetworkDowngradeGraceKindChange && clearDowngradeGraceInTx(ctx, tx, networkId) {
 					step.cleared = 1
 				}
 				return
 			}
 			if row.kind != NetworkDowngradeGraceKindChange {
-				// This is the first pass with Pro's hosted bytes, never a market cancellation. The new start
+				// This is the first pass once its storage is home, never a market cancellation. The new start
 				// owns both the warnings and deletion, even when the first warning moves the end.
 				end := now.Add(graceSettings.LapseGrace)
 				server.RaisePgResult(tx.Exec(ctx, `
-					UPDATE network_quota_state
-					SET grace_kind = $2, grace_end_time = $3, grace_change_time = $4,
+					INSERT INTO network_quota_state (network_id, grace_kind, grace_end_time, grace_change_time)
+					VALUES ($1, $2, $3, $4)
+					ON CONFLICT (network_id) DO UPDATE
+					SET grace_kind = EXCLUDED.grace_kind, grace_end_time = EXCLUDED.grace_end_time,
+					    grace_change_time = EXCLUDED.grace_change_time,
 					    grace_warned_lead_days = NULL, grace_warned_time = NULL
-					WHERE network_id = $1
 				`, networkId, NetworkDowngradeGraceKindChange, end, now))
 				networkDowngradeGraceSnapshotLocal.forget(networkId)
 				step.started, step.kind = 1, 1
@@ -612,7 +641,7 @@ func runDowngradeGraceStep(
 			if row.changeTime == nil || row.endTime == nil {
 				return
 			}
-			downgradeTime, fromTier = row.changeTime.UTC(), NetworkTierPro
+			downgradeTime, fromTier = row.changeTime.UTC(), networkDowngradeGraceChangeTier(tier.tier)
 		} else if row.kind == NetworkDowngradeGraceKindChange {
 			// A subsequent fall to Community gets its own full window and warnings.
 			clearDowngradeGraceInTx(ctx, tx, networkId)
@@ -623,8 +652,8 @@ func runDowngradeGraceStep(
 				// keeps no hosted log, no network_acl_head row: nothing to hold or delete
 				return
 			}
-			if networkStorageOnCreditsInTx(ctx, tx, networkId) {
-				// on credits since the read above: no grace starts (§48.11, Q-TIER-36)
+			if networkStoragePlanHostsInTx(ctx, tx, networkId) {
+				// a plan keeps its store here since the read above: no grace starts
 				return
 			}
 			endTime, started := startDowngradeGraceInTx(ctx, tx, networkId, graceTime)
@@ -800,8 +829,23 @@ func laterTime(a time.Time, b time.Time) time.Time {
 	return a
 }
 
+// Whether a step at now does something of the row that only a network whose storage is home may have done to it: a grace
+// started, for one with a fall or with none (change), its kind set, a warning sent, or its end reached.
+func (self downgradeGraceRow) decides(change bool, now time.Time, settings *DowngradeGraceSettings) bool {
+	if self.endTime == nil || self.kind == "" || change != (self.kind == NetworkDowngradeGraceKindChange) || !now.Before(*self.endTime) {
+		return true
+	}
+	leads := settings.LapseLeadDays
+	if self.kind == NetworkDowngradeGraceKindChosen {
+		leads = settings.ChosenLeadDays
+	}
+	return slices.ContainsFunc(leads, func(lead int) bool {
+		return (self.warnedLeadDays == nil || lead < *self.warnedLeadDays) && !now.Before(self.endTime.Add(-time.Duration(lead)*24*time.Hour))
+	})
+}
+
 // Starts the network's grace in tx with a lapse's end, graceTime plus LapseGrace, and the kind unknown. graceTime is the
-// later of NetworkDowngradeTime and when the person moved the hosted log home:
+// latest of NetworkDowngradeTime, when the person moved the hosted log home and when the last repo left:
 // written only while the end is NULL, so a rerun, or whichever of the pass and the detector comes second, keeps the
 // first end. Answers the end and whether this call wrote it.
 func startDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id, graceTime time.Time) (endTime time.Time, started bool) {
@@ -822,8 +866,9 @@ type DowngradeGraceDetectResult struct {
 // QD-1549's detector (question storage-plan-grace-detection, the owner's answer of 2026-12-01; §20.7's downgrade row,
 // where the over-limit list names a fallen network in its grace "within NetworkTierOf's cache"). Run inside the 60 s
 // spent pass, it starts the grace of each network whose pro balance ended within DetectWindow before now, that holds
-// none in window, keeps a hosted log that is moved home and has no grace yet, as the hourly pass starts one: the end
-// the later of NetworkDowngradeTime and that move plus LapseGrace, the kind unknown and read as a lapse until the hourly
+// none in window, keeps a hosted log that is moved home with everything else and has no grace yet, as the hourly pass
+// starts one: the end the latest of NetworkDowngradeTime, that move and its proof plus LapseGrace, the kind unknown and
+// read as a lapse until the hourly
 // pass reads the market within KindReadMax. It writes nothing else, so it sends no warning and queues no deletion,
 // whatever the mode; observe too writes the start, which the read-only list needs. It reads the balances through their
 // end_time index, never the tier cache, and each network's fall, tier, row and head row again in its own transaction. A
@@ -889,11 +934,16 @@ func StartFallenNetworkDowngradeGraces(
 }
 
 // The detector's start of one network's grace, its fall, tier, row and head row read again at the source of truth:
-// nothing for a network that left no tier, pays again, keeps no hosted log, has not moved it home, or has a grace.
+// nothing for a network that left no tier, pays again, keeps no hosted log, has not moved everything home, or has a grace.
 // Answers whether it started one.
 func startFallenNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (started bool) {
 	downgradeTime, _, fell := NetworkDowngradeTime(ctx, networkId)
 	if !fell {
+		return false
+	}
+	homeTime, home, err := readNetworkStorageHome(ctx, networkId)
+	if err != nil || !home {
+		// the hourly pass says which of the two
 		return false
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -906,11 +956,10 @@ func startFallenNetworkDowngradeGrace(ctx context.Context, networkId server.Id) 
 		if movedTime == nil || row.endTime != nil || !networkKeepsHostedLogInTx(ctx, tx, networkId) {
 			return
 		}
-		if networkStorageOnCreditsInTx(ctx, tx, networkId) {
-			// its hosted bytes stay charged and reserved: no grace (§48.11, Q-TIER-36)
+		if networkStoragePlanHostsInTx(ctx, tx, networkId) {
 			return
 		}
-		_, started = startDowngradeGraceInTx(ctx, tx, networkId, laterTime(downgradeTime, *movedTime))
+		_, started = startDowngradeGraceInTx(ctx, tx, networkId, laterTime(laterTime(downgradeTime, *movedTime), homeTime))
 	})
 	return
 }
