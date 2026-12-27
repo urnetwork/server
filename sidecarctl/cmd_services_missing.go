@@ -85,6 +85,8 @@ var servicesMissingHows = []struct {
 	{regexp.MustCompile(`^pg-(tlsedge|mxedge|smtpedge)\.yml$`), "psql \"<admin connection>\" -f server/db/roles/$1.sql makes the role; the file's shape and PgBouncer's line are in that script's header"},
 	{regexp.MustCompile(`^pg-searchsigner\.yml$`), "by hand, in pg.yml's shape: a database and a role of the signer's own; then sidecarctl searchsigner migrate <env>"},
 	{regexp.MustCompile(`^redis-(searchsigner|compute-admissions)\.yml$`), "by hand, in redis.yml's shape: a Redis of its own that keeps nothing on disk (xops main/ansible/COMPUTE-OPERATIONS.md)"},
+	{regexp.MustCompile(`^searchsigner-keys\.yml$`), "sidecarctl searchsigner keygen --out=<file>; its payer and signer_key go into the signed policy's search line"},
+	{regexp.MustCompile(`^(searchsigner-server|compute-searchsigner-client)\.yml$`), "sidecarctl searchsigner certs, which makes both files at once"},
 	{regexp.MustCompile(`^evs-receipt-keys\.json$`), "by hand: {\"keys\": [{\"key_id\": 1, \"key\": \"<openssl rand -base64 32>\", \"issue_from_ms\": <now>}]} (sidecar evsservice/upload_keys.go)"},
 	{regexp.MustCompile(`^socket-ticket-keys\.yml$`), "sidecarctl sockets ticket-keygen -out socket-ticket-keys.yml"},
 	{regexp.MustCompile(`^dns-key-windows-`), "the key ceremony with two people: sidecarctl dns ceremony prepare, sign on the offline module, then assemble"},
@@ -94,8 +96,8 @@ var servicesMissingHows = []struct {
 	{regexp.MustCompile(`^smtpedge-x-ur-ref\.yml$`), "by hand: issue_key_id, and keys with an id from 1 to 255 and a base64 key each (server model/smtp_x_ur_ref_key_file.go)"},
 	{regexp.MustCompile(`^(wake-vendors|abuse-postmaster-tools|abuse-snds)\.yml$`), "`{}` until the account exists, then its credentials (warp services/sidecar-blocks/README.md, Applying them)"},
 	{regexp.MustCompile(`^support_model\.yml$`), "`{}` until our own model runs, then its address and model (server feedbackhost names the shape)"},
-	{regexp.MustCompile(`^compute-(providers|gamma-signer|searchsigner-client)\.yml$`), "by hand, from the seller's account (xops main/ansible/COMPUTE-OPERATIONS.md; server computehost/host.go names the shape)"},
-	{regexp.MustCompile(`^searchsigner-(keys|server|base|refill)\.yml$`), "by hand, on the signer's own hosts (server searchsignerhost/host.go names the shape)"},
+	{regexp.MustCompile(`^compute-(providers|gamma-signer)\.yml$`), "by hand, from the seller's account (xops main/ansible/COMPUTE-OPERATIONS.md; server computehost/host.go names the shape)"},
+	{regexp.MustCompile(`^searchsigner-(base|refill)\.yml$`), "by hand (server searchsignerhost/host.go names the shape); the refill's is `{}` while a person fills the payer"},
 	{regexp.MustCompile(`^(pg|redis|services|monitor)\.yml$`), "in the vault since long before; look why it is gone"},
 }
 
@@ -126,7 +128,7 @@ var servicesMissingConfigFiles = []servicesMissingFile{
 	{name: "certs.yml", reader: "taskworker, api", how: "in the config repo", without: "no certificates for people's names"},
 	{name: "smtpedge.yml", reader: "smtpedge, and the platform's mail listener", how: "by hand: sending_addresses with HELO name and mark (warp services/sidecar-blocks/README.md, smtpedge.yml)", without: "no mail goes out, and reports about our mail are dropped"},
 	{name: "abuse.yml", reader: "api, taskworker", how: "by hand (server abuse_config.go)", without: "holds refuse and no case is passed on"},
-	{name: "searchsigner.yml", reader: "searchsigner", how: "by hand: signing_enabled", without: "paid web searches are not signed"},
+	{name: "searchsigner.yml", reader: "searchsigner", how: "by hand: signing_enabled, and each search engine with its most for a day", without: "paid web searches are not signed"},
 	{name: "mail-dns-connect.yml", reader: "api", how: "by hand (server api/handlers/mail_records_handlers.go)", without: "no one-click DNS for people's own mail domains"},
 }
 

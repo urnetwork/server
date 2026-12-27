@@ -41,6 +41,8 @@ var (
 	// What production's cluster answers a call whose keys share no hash tag, given before Redis is
 	// asked. The text starts as the cluster's does, so a caller reads either alike.
 	errRedisCrossSlot = errors.New("CROSSSLOT keys of one call share no hash tag (§22.4)")
+	// A key-event callback on an adapter that watches none (NewInstanceRedis).
+	errRedisNoKeyEvents = errors.New("sidecarhost redis: this instance's key events are not watched")
 	// A second script under one name with another source.
 	errRedisScriptName = errors.New("sidecarhost redis: a script name with two sources")
 )
@@ -143,7 +145,7 @@ func recoveredError(recovered any) error {
 type Redis struct {
 	settings *RedisSettings
 	boundary *redisBoundary
-	// the process's one shared subscription (redis_key_events.go)
+	// the process's one shared subscription (redis_key_events.go), nil for an instance of a service's own
 	keyEvents *redisKeyEvents
 	// *redisNamedScript by sidecar.RedisScript.Name
 	scripts sync.Map
@@ -153,6 +155,12 @@ type Redis struct {
 // the defaults.
 func NewRedis(settings *RedisSettings) *Redis {
 	return newRedis(settings, &redisBoundary{retrying: redisRetrying, once: redisOnce}, processRedisKeyEvents())
+}
+
+// An adapter on an instance of a service's own (server.OpenRedisInstance), with settings, nil being the defaults. It
+// watches no key events: the process's one subscription is on the process's own Redis.
+func NewInstanceRedis(settings *RedisSettings, instance *server.RedisInstance) *Redis {
+	return newRedis(settings, &redisBoundary{retrying: instance.Do, once: instance.DoOnce}, nil)
 }
 
 func newRedis(settings *RedisSettings, boundary *redisBoundary, keyEvents *redisKeyEvents) *Redis {
@@ -531,5 +539,8 @@ func (self *Redis) RunScript(ctx context.Context, script *sidecar.RedisScript, k
 
 // See sidecar.Redis: on the process's one shared subscription, never one per client.
 func (self *Redis) AddKeyEventCallback(keyPattern string, callback sidecar.RedisKeyEventFunction) (remove func(), err error) {
+	if self.keyEvents == nil {
+		return nil, errRedisNoKeyEvents
+	}
 	return self.keyEvents.AddCallback(keyPattern, callback)
 }
