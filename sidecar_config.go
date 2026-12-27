@@ -145,6 +145,17 @@ var sidecarConfigOwnStorageSaid atomic.Bool
 // The move of a network's log and storage from its own devices to our servers.
 const SidecarSwitchStorageMove = "storage_move"
 
+// The limits of the plans, for a day on which a count is wrong and stops people who are within their plan.
+const SidecarSwitchPlanLimits = "plan_limits"
+
+// Whether the plans' limits hold where pro.yml enforces them (owner decision 1496). Unlike every other switch it is
+// on where the file does not name it, or cannot be read: only a plan_limits that is there and off, or closed live,
+// lifts them. The guards against abuse are no plan's and never ask it.
+func (self *SidecarConfig) PlanLimits() bool {
+	open, named := self.switches[SidecarSwitchPlanLimits]
+	return !named || open
+}
+
 // Whether api takes a device's log over: off, absent or unreadable on a first
 // read taking none.
 func (self *SidecarConfig) StorageMove() bool {
@@ -222,6 +233,7 @@ type sidecarConfigYaml struct {
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
 		OwnStorage        yaml.Node          `yaml:"own_storage"` // ignored, whatever it holds
 		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
+		PlanLimits        *sidecarSwitchYaml `yaml:"plan_limits"`
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
@@ -413,6 +425,9 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchStorageMove:     y.Sidecar.StorageMove,
 	} {
 		config.switches[name] = value != nil && value.Enabled
+	}
+	if y.Sidecar.PlanLimits != nil {
+		config.switches[SidecarSwitchPlanLimits] = y.Sidecar.PlanLimits.Enabled
 	}
 	config.escrowDrawOrderNamed = y.Sidecar.EscrowDrawOrder != nil
 	if !y.Sidecar.OwnStorage.IsZero() && !sidecarConfigOwnStorageSaid.Swap(true) {

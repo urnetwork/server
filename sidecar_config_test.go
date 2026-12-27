@@ -612,6 +612,32 @@ func TestSidecarConfigIgnoresTheOwnStorageKey(t *testing.T) {
 	}
 }
 
+// plan_limits is the one switch that is on where nothing names it (owner decision 1496): no file, a file without it
+// and one that cannot be read leave the plans' limits as pro.yml has them, and only one that is there and off lifts
+// them.
+func TestSidecarConfigReadsThePlanLimitsSwitch(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		yaml string
+		want bool
+	}{
+		{name: "not named", yaml: "sidecar: {}", want: true},
+		{name: "another switch off", yaml: "sidecar: {push: {enabled: false}}", want: true},
+		{name: "a file that does not parse", yaml: "sidecar: [", want: true},
+		{name: "on", yaml: "sidecar: {plan_limits: {enabled: true}}", want: true},
+		{name: "off", yaml: "sidecar: {plan_limits: {enabled: false}}", want: false},
+	} {
+		pop := Testing_PushSidecarConfig(c.yaml)
+		if got := CurrentSidecarConfig().PlanLimits(); got != c.want {
+			t.Errorf("%s: the plans' limits hold = %t", c.name, got)
+		}
+		pop()
+	}
+	if !(&SidecarConfig{}).PlanLimits() {
+		t.Error("a process with no file lifts the plans' limits")
+	}
+}
+
 // storage_move is on only where the file says enabled: true, and never listed to a client.
 func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
 	networkId := NewId()
