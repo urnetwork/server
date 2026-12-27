@@ -1299,7 +1299,9 @@ user stack default sidecare2e TestE2eUserOvr4
 user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
 user stack default sidecare2e TestE2eUserOvr6
-# Not scheduled: TestE2eUserOvr7, for its step 3 needs promtool 3.5.0, which the test image has not. The test below holds the rest.
+# Its step 3 needs URNETWORK_PROMTOOL, promtool 3.5.0 for the worker, which make-inputs.py --promtool hands over.
+user stack default sidecare2e TestE2eUserOvr7
+# It holds all but step 3, and needs no input.
 user stack default sidecare2e TestE2eUserOvr7Counters
 user stack default sidecare2e TestE2eUserOvr8
 user stack default sidecare2e TestE2eUserOvr9

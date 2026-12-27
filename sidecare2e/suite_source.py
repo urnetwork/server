@@ -5,6 +5,10 @@ from pathlib import Path
 import re
 
 
+# The inputs that a package of the server reads for the suite, each with the constant by which a test names it.
+READ_ELSEWHERE = {"URNETWORK_PROMTOOL": "T3PromtoolVariable"}
+
+
 class SuiteSource:
     """The package's top-level declarations by name, and its methods by name with the type each belongs to."""
 
@@ -50,8 +54,8 @@ class SuiteSource:
         return "".join(blocks)
 
     def variables(self):
-        """The UR_ variables that the suite reads from its environment and never sets for a process of its own, each with
-        the names its source has for it: what a test is handed by whatever runs it."""
+        """The UR_ variables that the suite reads from its environment and never sets for a process of its own, and those
+        READ_ELSEWHERE, each with the names its source has for it: what a test is handed by whatever runs it."""
         if self.inputs is None:
             code = [re.sub(r"//.*", "", block) for blocks in self.declarations.values() for block in blocks]
             code += [re.sub(r"//.*", "", block) for blocks in self.methods.values() for _, block in blocks]
@@ -69,6 +73,7 @@ class SuiteSource:
             read, put = ({constants.get(word, word.strip('"')) for word in words} for words in (read, put))
             self.inputs = {name: {f'"{name}"', *(word for word, value in constants.items() if value == name)}
                            for name in sorted(read - put) if name.startswith("UR_")}
+            self.inputs |= {name: {word} for name, word in READ_ELSEWHERE.items() if re.search(rf"\b{word}\b", whole)}
         return self.inputs
 
     def asks(self, test):
