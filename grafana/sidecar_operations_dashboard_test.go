@@ -48,6 +48,7 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 		}},
 		{"abuse", []sidecarDashboardSignal{
 			{"abuse_review_overdue", "taskworker", "", "snapshot"},
+			{"abuse_legal_requests_overdue", "taskworker", "", "snapshot"},
 			{"abuse_holds", "taskworker", "kind state", "snapshot"},
 			{"abuse_intake_reports_total", "", "service result", "hour"},
 			{"abuse_report_joins_total", "", "result", "hour"},

@@ -45,15 +45,6 @@ type Entry struct {
 	SecretBody bool
 }
 
-// A retry spends no second attempt and receives the first answer.
-func earlyAccessPolicy() *router.IdempotencyPolicy {
-	return &router.IdempotencyPolicy{
-		Store:    router.RedisIdempotencyStore(),
-		Scope:    router.IdempotencyScopeCaller,
-		Settings: router.DefaultIdempotencySettings(),
-	}
-}
-
 // Both deletions can cancel renewals and close a compute account. Keep the
 // answer durably per person and membership. A fresh operation or an unkeyed
 // request rechecks the live authority and remaining store obligations. After
@@ -84,12 +75,8 @@ func deletionPolicy() *router.IdempotencyPolicy {
 // a credential (SecretBody) folds the body into its record key and keeps its
 // answers briefly.
 var byRoute = map[string]Entry{
-	// A new operation spends one network attempt. Repeating request keeps
-	// the original place, repeating leave after leaving changes nothing.
-	"POST /early-access/request": {Policy: earlyAccessPolicy},
-	"POST /early-access/leave":   {Policy: earlyAccessPolicy},
-	"POST /auth/network-delete":  {Policy: deletionPolicy},
-	"POST /network/team-delete":  {Policy: deletionPolicy},
+	"POST /auth/network-delete": {Policy: deletionPolicy},
+	"POST /network/team-delete": {Policy: deletionPolicy},
 
 	// mails or texts a verification code: the address's live code again, or a
 	// new one that voids the code sent before it (model auth_code_resend.go).
