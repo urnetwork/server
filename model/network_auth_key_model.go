@@ -490,13 +490,14 @@ func createAuthKeyAt(
 	return createAuthKeyCheckedAt(createAuthKey, clientSession, settings, now, nil)
 }
 
-// The same key, security notice and event in one transaction. An invite additionally requires a live device.
+// The same key, security notice and event in one transaction. An invite additionally requires a live device: allow judges
+// it in that transaction, before the key it is told of is written.
 func createAuthKeyCheckedAt(
 	createAuthKey *CreateAuthKeyArgs,
 	clientSession *session.ClientSession,
 	settings *NetworkAuthKeySettings,
 	now time.Time,
-	allow func(context.Context, server.PgTx, *session.ClientSession) bool,
+	allow func(ctx context.Context, tx server.PgTx, authKeyId server.Id) bool,
 ) (*CreateAuthKeyResult, error) {
 	if !server.SidecarMg1Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
@@ -600,7 +601,7 @@ func createAuthKeyCheckedAt(
 			refusal = fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
 			return
 		}
-		if allow != nil && !allow(clientSession.Ctx, tx, clientSession) {
+		if allow != nil && !allow(clientSession.Ctx, tx, authKey.AuthKeyId) {
 			refusal = fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
 			return
 		}
@@ -838,6 +839,62 @@ type RevokeAuthKeyResult struct {
 // What a revoke of a pre-approved key answers (D-TEAM-31).
 const revokeAuthKeyBundleNote = "Revoking stops this key's bearer only. A copy of its bundle still admits devices until its Delegation ends: run `ur admin delegations revoke` on an admin device to end it."
 
+// Deletes the session's network's keys that where names, and owes one notice of them all and an event of each.
+func endNetworkAuthKeysInTx(tx server.PgTx, clientSession *session.ClientSession, where string, args ...any) (ended []*NetworkAuthKey) {
+	now := server.NowUtc()
+	result, err := tx.Query(
+		clientSession.Ctx,
+		`
+			DELETE FROM network_auth_key
+			WHERE `+where+`
+			RETURNING
+				auth_key_id,
+				network_id,
+				creator_user_id,
+				tag_ids,
+				create_time,
+				expire_time,
+				max_uses,
+				use_count,
+				ephemeral,
+				pre_approved
+		`,
+		args...,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			authKey := &NetworkAuthKey{}
+			server.Raise(result.Scan(
+				&authKey.AuthKeyId,
+				&authKey.NetworkId,
+				&authKey.CreatorUserId,
+				&authKey.TagIds,
+				&authKey.CreateTime,
+				&authKey.ExpireTime,
+				&authKey.MaxUses,
+				&authKey.UseCount,
+				&authKey.Ephemeral,
+				&authKey.PreApproved,
+			))
+			ended = append(ended, authKey)
+		}
+	})
+	changes := []*SecurityAuthKeyChange{}
+	for _, authKey := range ended {
+		changes = append(changes, newSecurityAuthKeyChange(clientSession.Ctx, SecurityAuthKeyRevoked, authKey, now))
+	}
+	oweSecurityAuthKeyNoticeInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, changes...)
+	for _, authKey := range ended {
+		addAdminEventInTxAt(
+			clientSession.Ctx,
+			tx,
+			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyRevoke, AdminEventTargetAuthKey, &authKey.AuthKeyId),
+			now,
+		)
+	}
+	return
+}
+
 // Revokes one of the session's network's keys: its row goes, so its bearer
 // enrolls nothing more. Owes the notice and the admin event in the same
 // transaction. A credential whose reach is any key revokes any of the
@@ -862,58 +919,9 @@ func RevokeAuthKey(revokeAuthKey *RevokeAuthKeyArgs, clientSession *session.Clie
 	var revoked *NetworkAuthKey
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		revoked = nil
-		now := server.NowUtc()
-		result, err := tx.Query(
-			clientSession.Ctx,
-			`
-				DELETE FROM network_auth_key
-				WHERE auth_key_id = $1 AND network_id = $2 `+creatorClause+`
-				RETURNING
-					auth_key_id,
-					network_id,
-					creator_user_id,
-					tag_ids,
-					create_time,
-					expire_time,
-					max_uses,
-					use_count,
-					ephemeral,
-					pre_approved
-			`,
-			queryArgs...,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				revoked = &NetworkAuthKey{}
-				server.Raise(result.Scan(
-					&revoked.AuthKeyId,
-					&revoked.NetworkId,
-					&revoked.CreatorUserId,
-					&revoked.TagIds,
-					&revoked.CreateTime,
-					&revoked.ExpireTime,
-					&revoked.MaxUses,
-					&revoked.UseCount,
-					&revoked.Ephemeral,
-					&revoked.PreApproved,
-				))
-			}
-		})
-		if revoked == nil {
-			return
+		for _, authKey := range endNetworkAuthKeysInTx(tx, clientSession, "auth_key_id = $1 AND network_id = $2 "+creatorClause, queryArgs...) {
+			revoked = authKey
 		}
-		oweSecurityAuthKeyNoticeInTx(
-			clientSession.Ctx,
-			tx,
-			revoked.NetworkId,
-			newSecurityAuthKeyChange(clientSession.Ctx, SecurityAuthKeyRevoked, revoked, now),
-		)
-		addAdminEventInTxAt(
-			clientSession.Ctx,
-			tx,
-			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyRevoke, AdminEventTargetAuthKey, &revoked.AuthKeyId),
-			now,
-		)
 	})
 	if revoked == nil {
 		return &RevokeAuthKeyResult{
