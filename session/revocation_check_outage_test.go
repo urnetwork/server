@@ -151,8 +151,14 @@ func TestRedisDialOutageOnEveryMasterKeepsAuthenticationAccepting(t *testing.T) 
 	for _, lease := range leases {
 		lease.Recheck()
 	}
+	// a recheck counts its unchecked acceptance, writes that acceptance's
+	// sample, and only then counts itself as unanswered: wait for both counts
+	rechecked := func() bool {
+		now := counted()
+		return networks <= now["lease client"]-before["lease client"] && networks <= now["lease unanswered"]-before["lease unanswered"]
+	}
 	deadline := time.Now().Add(5 * time.Second)
-	for counted()["lease client"]-before["lease client"] < networks && time.Now().Before(deadline) {
+	for !rechecked() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
