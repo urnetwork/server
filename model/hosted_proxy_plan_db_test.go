@@ -18,11 +18,23 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// Moves the network to createTime, with the confirmed email it was created with:
+// a sign-up writes both at once, and the address counts from its own time.
 func hostedProxyTestSetNetworkCreateTime(ctx context.Context, networkId server.Id, createTime time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`UPDATE network SET create_time = $2 WHERE network_id = $1`,
+			networkId,
+			createTime,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_user_auth_password
+				SET create_time = $2
+				WHERE user_id = (SELECT admin_user_id FROM network WHERE network_id = $1)
+			`,
 			networkId,
 			createTime,
 		))

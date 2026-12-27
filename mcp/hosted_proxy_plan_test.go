@@ -222,6 +222,13 @@ func TestFetchRefusesANetworkThatNeedsProBeforeItPays(t *testing.T) {
 				networkId,
 				now.Add(-100*day),
 			))
+			// its address is as old: a sign-up writes both at once
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_user_auth_password SET create_time = $2 WHERE user_id = $1`,
+				userId,
+				now.Add(-100*day),
+			))
 		})
 		connect.AssertEqual(t, model.GetActiveTransferBalanceByteCount(ctx, networkId), model.ByteCount(0))
 

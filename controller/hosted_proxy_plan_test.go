@@ -178,8 +178,8 @@ func TestTrialEndedMailSaysWhatHostedProxiesDo(t *testing.T) {
 		says          string
 	}{
 		{"before the launch", model.HostedProxies{}, keepWorking},
-		{"in the grace", model.HostedProxies{State: model.HostedProxiesGrace, EndTime: graceEnd}, "Feb 19, 2027"},
-		{"after the grace", model.HostedProxies{State: model.HostedProxiesProRequired}, "part of Pro"},
+		{"in the grace", model.HostedProxies{State: model.HostedProxiesGrace, EndTime: graceEnd}, "The hosted proxies you have work until Feb 19, 2027. Keep them with UR Pro."},
+		{"after the grace", model.HostedProxies{State: model.HostedProxiesProRequired}, "Hosted proxies come with UR Pro. Get UR Pro to keep using them."},
 	} {
 		// the template as the outbox stores it
 		stored, err := json.Marshal(&TrialEndedTemplate{
@@ -209,7 +209,7 @@ func TestTrialEndedMailSaysWhatHostedProxiesDo(t *testing.T) {
 }
 
 // Each of the three lines is there in every language of the mail, with its date
-// filled.
+// filled. The two since the launch offer UR Pro by its name.
 func TestTrialEndedMailProxiesLineInEveryLanguage(t *testing.T) {
 	placeholder := regexp.MustCompile(`\{[a-z_]+\}`)
 	graceEnd := time.Date(2027, 2, 19, 17, 0, 0, 0, time.UTC)
@@ -225,6 +225,11 @@ func TestTrialEndedMailProxiesLineInEveryLanguage(t *testing.T) {
 				t.Errorf("%s: %q and %q say the same", locale, state, other)
 			}
 			lines[line] = state
+		}
+		for line, state := range lines {
+			if offers := strings.Contains(line, "UR Pro"); offers != (state != "") {
+				t.Errorf("%s %q: the line names UR Pro = %t: %q", locale, state, offers, line)
+			}
 		}
 		if locale == "en" {
 			continue
@@ -374,10 +379,12 @@ func TestX402NetworkQuoteFollowsTheNetworksOwnHostedProxies(t *testing.T) {
 		now := server.NowUtc()
 		newNetworksTime := now.Add(-time.Hour)
 		network := func(name string, createTime time.Time) server.Id {
-			networkId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+			networkId, userId := server.NewId(), server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, name, userId)
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, createTime))
+				// its address is as old: a sign-up writes both at once
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user_auth_password SET create_time = $2 WHERE user_id = $1`, userId, createTime))
 			})
 			return networkId
 		}

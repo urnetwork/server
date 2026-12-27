@@ -128,7 +128,7 @@ func TestHostedProxyProRequiredRefusalNeverCostsAnExtensionItsProxy(t *testing.T
 		"client_limit_exceeded": false,
 		"upgrade_required":      true,
 		"reason":                "proxy_pro_required",
-		"message":               "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed",
+		"message":               "Hosted proxies and the browser extension come with UR Pro, together with 10 TiB a month. Get UR Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed",
 	})
 
 	// every other refusal's json is as it was
