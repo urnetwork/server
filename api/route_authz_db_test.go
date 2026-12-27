@@ -395,6 +395,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/scim-token":     {path: "/network/scim-token", body: map[string]any{}},
 		"POST /network/idp":            {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},
 		"POST /network/idp-secret":     {path: "/network/idp-secret", body: map[string]any{"idp_id": server.NewId(), "client_secret": "attacker"}},
+		"POST /network/idp-key":        {path: "/network/idp-key", body: map[string]any{"next": false}},
+		"POST /network/idp-key-use":    {path: "/network/idp-key-use", body: map[string]any{"key_id": server.NewId()}},
 		"POST /network/idp-remove":     {path: "/network/idp-remove", body: map[string]any{"idp_id": server.NewId()}},
 		"POST /network/sso-required":   {path: "/network/sso-required", body: map[string]any{"required": false}},
 		"POST /network/member-readmit": {path: "/network/member-readmit", body: map[string]any{"member_ids": []server.Id{server.NewId()}}},

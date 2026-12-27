@@ -767,6 +767,16 @@ tables:
       idp_id: api-3
       issuer: api-3
       network_id: api-3
+  network_idp_key:
+    group: MG6
+    columns:
+      create_time: api-3
+      end_time: api-3
+      key_id: api-3
+      network_id: api-3
+      private_key_ciphertext: api-3
+      public_key: api-3
+      use_time: api-3
   network_idp_identity:
     group: MG6
     columns:

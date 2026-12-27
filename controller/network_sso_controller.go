@@ -573,10 +573,15 @@ func (self *httpNetworkOidcClient) Exchange(ctx context.Context, idp *model.Netw
 			return nil, err
 		}
 		form.Set("client_secret", secret)
+	case model.NetworkIdpClientAuthPrivateKeyJwt:
+		assertion, err := networkIdpClientAssertion(ctx, idp, discovery.TokenEndpoint, server.NowUtc(), DefaultNetworkIdpKeyControllerSettings())
+		if err != nil {
+			return nil, err
+		}
+		form.Set("client_assertion_type", networkIdpClientAssertionType)
+		form.Set("client_assertion", assertion)
 	default:
-		// private_key_jwt's assertion key is not built: no assertion, no
-		// exchange
-		return nil, errors.New("private_key_jwt is not available yet")
+		return nil, errors.New("an IdP's client auth is unknown")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, discovery.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {

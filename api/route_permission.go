@@ -93,6 +93,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-delete":  model.RolePermissionOwner,
 	"POST /network/idp":          model.RolePermissionOwner,
 	"POST /network/idp-secret":   model.RolePermissionOwner,
+	"POST /network/idp-key":      model.RolePermissionOwner,
+	"POST /network/idp-key-use":  model.RolePermissionOwner,
 	"POST /network/idp-remove":   model.RolePermissionOwner,
 	"POST /network/sso-required": model.RolePermissionOwner,
 	// whom the caller may not invite stays out (ReadmitNetworkMembers)

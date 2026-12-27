@@ -63,6 +63,8 @@ const (
 	// what an Owner changes of the team's IdPs (network_idp_change_model.go)
 	SecurityNetworkAuthorityIdpSecret      = "idp_secret"
 	SecurityNetworkAuthorityIdpRemoved     = "idp_removed"
+	SecurityNetworkAuthorityIdpKeyMade     = "idp_key_made"
+	SecurityNetworkAuthorityIdpKeyUsed     = "idp_key_used"
 	SecurityNetworkAuthoritySsoRequired    = "sso_required"
 	SecurityNetworkAuthoritySsoNotRequired = "sso_not_required"
 	// members came in again whose access had ended with their IdP sign-in
