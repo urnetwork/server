@@ -138,11 +138,10 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 	facts.TlsEndpoints = -1
 	if Pro().EnforceSidecarLimits && NetworkKeepsOwnStorage(ctx, networkId) {
 		_, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-		room, err := networkTlsEndpointsRoom(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
+		facts.TlsEndpoints, facts.TlsEndpointHostNames, err = networkTlsListenEndpoints(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
 		if err != nil {
 			return nil, fmt.Errorf("the network's standing: %w", err)
 		}
-		facts.TlsEndpoints = room.Remaining()
 	}
 	if downgradeTime, _, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		if endTime := downgradeTime.Add(settings.DowngradeGrace); now.Before(endTime) {
