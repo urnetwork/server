@@ -884,6 +884,7 @@ user stack default sidecare2e TestE2eUserFl8 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFl9
 user stack node sidecare2e TestE2eUserFl10
 user stack headless sidecare2e TestE2eUserFl10
+user stack default sidecare2e TestE2eUserFl10Plans
 user stack default sidecare2e TestE2eUserCache16
 user stack default sidecare2e TestE2eUserCache17
 user stack default sidecare2e TestE2eUserCache18
@@ -1187,6 +1188,7 @@ user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub12Tmux tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub13 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks

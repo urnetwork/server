@@ -57,14 +57,41 @@ type userFlToolCall struct {
 // session none of what it asked for.
 func (self *userFlSession) toolRefused(t testing.TB, call *userFlToolCall, why, remedy string, secrets ...string) {
 	t.Helper()
-	reply := self.tool(t, call.name, call.args)
+	self.wasRefused(t, call.name, self.tool(t, call.name, call.args), why, remedy, secrets...)
+}
+
+// The same for a resource that the person attaches to a turn.
+func (self *userFlSession) resourceRefused(t testing.TB, uri, why, remedy string, secrets ...string) {
+	t.Helper()
+	self.wasRefused(t, uri, self.mention(t, uri), why, remedy, secrets...)
+}
+
+// Holds a reply to a refusal that names why and the way out, and the session to none of the secrets.
+func (self *userFlSession) wasRefused(t testing.TB, asked string, reply *userFlHarnessReply, why, remedy string, secrets ...string) {
+	t.Helper()
 	if len(reply.Result) != 0 || !strings.Contains(reply.Refusal, "model_refused") || !strings.Contains(reply.Refusal, why) || !strings.Contains(reply.Refusal, remedy) {
-		t.Fatalf("%s's %s was not refused naming %q and %q: %q %s", self.binary, call.name, why, remedy, reply.Refusal, reply.Result)
+		t.Fatalf("%s's %s was not refused naming %q and %q: %q %s", self.binary, asked, why, remedy, reply.Refusal, reply.Result)
 	}
 	for _, secret := range secrets {
 		if strings.Contains(reply.Refusal, secret) || strings.Contains(self.transcript(t), secret) {
-			t.Fatalf("%s was refused %s and still holds what it asked for", self.binary, call.name)
+			t.Fatalf("%s was refused %s and still holds what it asked for", self.binary, asked)
 		}
+	}
+}
+
+// Checks that the resource the person attached came with what it holds, under its own URI.
+func (self *userFlSession) resourceHolds(t testing.TB, uri, text string) {
+	t.Helper()
+	reply := self.mention(t, uri)
+	var result struct {
+		Contents []struct {
+			Uri  string `json:"uri"`
+			Text string `json:"text"`
+		} `json:"contents"`
+	}
+	if reply.Refusal != "" || len(reply.Result) == 0 || json.Unmarshal(reply.Result, &result) != nil || len(result.Contents) != 1 ||
+		result.Contents[0].Uri != uri || !strings.Contains(result.Contents[0].Text, text) {
+		t.Fatalf("%s's %s did not bring what it holds: %q %s", self.binary, uri, reply.Refusal, reply.Result)
 	}
 }
 
@@ -89,6 +116,8 @@ type userFlMail struct {
 	repoId sidecar.Id
 	id     string
 	read   *userFlToolCall
+	// The same message as a resource.
+	resource string
 	// Whose words ur says they are: a sender's outside the network come fenced.
 	trust mcp.McpTrust
 }
@@ -100,8 +129,10 @@ func newUserFlMail(t testing.TB, repoId sidecar.Id, entry *protocol.IndexEntry, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := sidecar.MailYearMonthOf(entry.GetTime()).String() + "/" + messageId.String()
-	return &userFlMail{repoId: repoId, id: id, trust: trust, read: &userFlToolCall{name: "mail_read", args: map[string]any{"id": id}}}
+	month := sidecar.MailYearMonthOf(entry.GetTime())
+	id := month.String() + "/" + messageId.String()
+	return &userFlMail{repoId: repoId, id: id, trust: trust, read: &userFlToolCall{name: "mail_read", args: map[string]any{"id": id}},
+		resource: mcp.McpMailMessageUri(repoId, month, messageId)}
 }
 
 // Checks that the session read this message, an outside sender's words inside

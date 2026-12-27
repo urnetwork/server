@@ -546,6 +546,13 @@ func (self *userFlSession) shell(t testing.TB, command string) *userFlHarnessRep
 	return self.call(t, &userFlHarnessCall{Op: "shell", Text: command})
 }
 
+// The person types a turn that attaches one of ur's resources.
+func (self *userFlSession) mention(t testing.TB, uri string) *userFlHarnessReply {
+	t.Helper()
+	self.asks++
+	return self.call(t, &userFlHarnessCall{Op: "mention", Text: uri})
+}
+
 // The turn ends. A task ur hands over opens the session's next turn.
 func (self *userFlSession) finish(t testing.TB) string {
 	t.Helper()

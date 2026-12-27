@@ -24,6 +24,8 @@ type userFlDocument struct {
 	write     *sidecar.EvsWriteResult
 	read      *userFlToolCall
 	search    *userFlToolCall
+	// The same file as a resource.
+	resource string
 	// What a hit says found it, and how the search covered the file's repo.
 	source string
 	state  string
@@ -84,7 +86,8 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 	return &userFlDocument{
 		source: source, state: state,
 		networkId: self.networkId, repoId: repoId, signerId: signerId, text: text, write: write,
-		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
+		resource: mcp.McpEvsUri(repoId, path),
+		read:     &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
 		search: &userFlToolCall{name: "search", args: map[string]any{
 			"query": query, "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
 		}},
