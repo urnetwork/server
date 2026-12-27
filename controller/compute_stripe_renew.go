@@ -83,6 +83,15 @@ const (
 	// upgrade's prorated invoice reads.
 	computeStripeMetadataTierFrom   = "compute_tier_from"
 	computeStripeMetadataTierChange = "compute_tier_change_ms"
+	// On a tier's subscription moved in place: the highest tier its running period was paid at and that period's start
+	// and end, in Unix seconds as Stripe writes them. Of a period that has ended it says nothing. The server alone writes
+	// a subscription's metadata: with none, the period was paid at the price the subscription has.
+	computeStripeMetadataTierPaid      = "compute_tier_paid"
+	computeStripeMetadataTierPaidStart = "compute_tier_paid_start"
+	computeStripeMetadataTierPaidEnd   = "compute_tier_paid_end"
+	// On a tier's subscription between the two updates of a move past what its period was paid at: when the first was
+	// made, in Unix milliseconds. Its price is compute_tier_paid's then, and compute_tier still what it renews as.
+	computeStripeMetadataTierStep = "compute_tier_step"
 	// The tier renewal's word.
 	computeStripeRenewTier = "tier"
 	// Pro itself, distinct from the compute tier named pro.

@@ -178,14 +178,19 @@ func computePlayGone(err error) bool {
 	return false
 }
 
-// A subscription as subscriptionsv2 holds it.
+// A subscription as subscriptionsv2 holds it, the plan in force its first item (compute_store_play_renewal.go).
 func (self *ComputePlayStore) subscription(ctx context.Context, purchaseToken string) (*computePlaySubscription, error) {
-	return server.HttpGetRequireStatusOk[*computePlaySubscription](
+	sub, err := server.HttpGetRequireStatusOk[*computePlaySubscription](
 		ctx,
 		self.url(fmt.Sprintf("purchases/subscriptionsv2/tokens/%s", url.PathEscape(purchaseToken))),
 		func(header http.Header) { self.api.AuthHeader(ctx, header) },
 		server.ResponseJsonObject[*computePlaySubscription],
 	)
+	if err != nil {
+		return nil, err
+	}
+	sub.inForceFirst()
+	return sub, nil
 }
 
 // A POST to path with no body, answered 2xx.
@@ -327,7 +332,7 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if err != nil {
 		return 0, err
 	}
-	if sub.LinkedPurchaseToken == "" || computePlayRenewalOrder(orderId) {
+	if sub.LinkedPurchaseToken == "" || computePlayRenewalOrder(orderId) || sub.replacedAtRenewal() {
 		return full, nil
 	}
 	start, err := time.Parse(time.RFC3339, sub.StartTime)
@@ -412,7 +417,11 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	if sub.TestPurchase != nil && !self.settings.TestCredit {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
-	orderId := computePlayPeriodOrderId(sub)
+	paid, err := self.paidBy(ctx, sub)
+	if err != nil {
+		return nil, err
+	}
+	orderId := computePlayPeriodOrderId(paid)
 	if orderId == "" {
 		return &computePlayOutcome{status: VerifyPurchaseStatusPending}, nil
 	}
@@ -443,7 +452,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		}
 		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork, held: held}, nil
 	}
-	amount, err := self.periodGrant(ctx, product, sub, orderId)
+	amount, err := self.periodGrant(ctx, product, paid, orderId)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +470,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return self.gone(ctx, orderId, networkId)
 	}
 	// the period's Pro, after its grant, once by its order id
-	periodStart, paidEnd, err := computePlayPaidPeriod(sub)
+	periodStart, paidEnd, err := computePlayPaidPeriod(paid)
 	if err != nil {
 		return nil, err
 	}
@@ -508,11 +517,15 @@ func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.I
 	renews := playSubscriptionRenews(&sub.PlaySubscription)
 	report := &sidecarcontroller.ComputeStoreSubscriptionReport{
 		NetworkId: networkId, Market: sidecarmodel.ComputeMarketGooglePlay, StoreRef: purchaseToken, ReplacesStoreRef: sub.LinkedPurchaseToken,
-		NextTier: product.Tier, Renews: renews, State: computePlayTierState(sub.SubscriptionState, renews),
+		NextTier: self.renewsAs(sub, product).Tier, Renews: renews, State: computePlayTierState(sub.SubscriptionState, renews),
 	}
 	if report.State != sidecarmodel.ComputeTierStateEnded && sub.SubscriptionState != computePlayStatePending {
 		// the period its line item paid for; a pending purchase has paid none
-		if start, paidEnd, err := computePlayPaidPeriod(sub); err == nil {
+		paid, err := self.paidBy(ctx, sub)
+		if err != nil {
+			return err
+		}
+		if start, paidEnd, err := computePlayPaidPeriod(paid); err == nil {
 			report.Tier, report.PeriodStart, report.PeriodEnd = product.Tier, start, paidEnd
 		}
 	}
@@ -662,7 +675,11 @@ func (self *ComputePlayStore) revoked(ctx context.Context, purchaseToken string)
 	if err != nil {
 		return err
 	}
-	orderId := computePlayPeriodOrderId(sub)
+	paid, err := self.paidBy(ctx, sub)
+	if err != nil {
+		return err
+	}
+	orderId := computePlayPeriodOrderId(paid)
 	if orderId == "" {
 		return nil
 	}

@@ -1368,6 +1368,8 @@ tables:
       mode: compute-6
       month_limit_nano_usd: compute-6
       monthly_credits: compute-6
+      # when the plan that the next renewal is for begins, where another one was chosen for it: an auto-renew setting
+      monthly_start_time: compute-6
       network_id: compute-6
       next_retry_time: compute-6
       off_reason: compute-6
