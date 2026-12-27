@@ -163,6 +163,9 @@ func abuseActionErrorAnswer(err error) (int, string) {
 		return http.StatusBadRequest, "Unknown kind."
 	case errors.Is(err, controller.ErrAbuseStaffRoleRefused):
 		return http.StatusForbidden, "Your role does not take this kind."
+	case errors.Is(err, model.ErrNetworkNameStaff):
+		// says which rule of a name's case refused, and no value
+		return http.StatusConflict, err.Error()
 	case errors.Is(err, controller.ErrAbuseStaffRequestInvalid),
 		errors.Is(err, model.ErrAbuseLookupInvalid),
 		errors.Is(err, model.ErrAbuseReviewInvalid),

@@ -418,6 +418,15 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/dns/alias-release":      {path: "/network/dns/alias-release", body: map[string]any{"name": self.networkName}},
 		"POST /network/dns/custom-host-add":    {path: "/network/dns/custom-host-add", body: map[string]any{"host": "www.attacker.example", "owner": "www"}},
 		"POST /network/dns/custom-host-remove": {path: "/network/dns/custom-host-remove", body: map[string]any{"host": "www.attacker.example"}},
+		// the network's name (DESIGN-NAMES.md): each act would move it, or speak for the network about it
+		"GET /network/name":               {path: "/network/name"},
+		"POST /network/name/x-start":      {path: "/network/name/x-start", body: map[string]any{"platform": "web", "secret_sha256": strings.Repeat("ab", 32), "consent": true, "disclosure_version": 1}},
+		"POST /network/name/x-finish":     {path: "/network/name/x-finish", body: map[string]any{"flow_id": server.NewId(), "secret": "attacker", "code": "attacker"}},
+		"POST /network/name/claim":        {path: "/network/name/claim", body: map[string]any{"proof_id": server.NewId(), "name": "attacker", "outcome": "free"}},
+		"POST /network/name/claim-cancel": {path: "/network/name/claim-cancel", body: map[string]any{"claim_id": server.NewId()}},
+		"POST /network/name/hand-over":    {path: "/network/name/hand-over", body: map[string]any{"claim_id": server.NewId(), "name": self.networkName, "new_name": "attackerpick"}},
+		"POST /network/name/object":       {path: "/network/name/object", body: map[string]any{"claim_id": server.NewId(), "text": "attacker", "disclosure_version": 1}},
+		"POST /network/name/show-handle":  {path: "/network/name/show-handle", body: map[string]any{"show": true}},
 		// the network's direct MX (§15.15) and a recheck of its send halts (§14.8)
 		"POST /mail/direct-mx":            {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
 		"DELETE /mail/direct-mx":          {path: "/mail/direct-mx"},
