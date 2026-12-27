@@ -1400,19 +1400,29 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 				ORDER BY create_time
 				LIMIT $3 FOR UPDATE SKIP LOCKED
 			)
-			RETURNING blob_key, removed_time IS NULL
+			RETURNING blob_key, removed_time IS NULL, entry_id, seq
 		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore, heldIds)
+		bundleEntryIds, bundleSequences := []int64{}, []int32{}
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var blobKey string
 				var remove bool
-				server.Raise(result.Scan(&blobKey, &remove))
+				var entryId int64
+				var seq int32
+				server.Raise(result.Scan(&blobKey, &remove, &entryId, &seq))
 				if remove {
 					sweep.BlobKeys = append(sweep.BlobKeys, blobKey)
 					sweep.BundleCount++
+					bundleEntryIds, bundleSequences = append(bundleEntryIds, entryId), append(bundleSequences, seq)
 				}
 			}
 		})
+		// a log that is gone has nothing left to read, so it leaves the duty's list
+		server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE feedback_event e SET duty_time = $3
+			FROM unnest($1::bigint[], $2::integer[]) AS k(entry_id, seq)
+			WHERE e.entry_id = k.entry_id AND e.seq = k.seq AND e.duty_time IS NULL
+		`, bundleEntryIds, bundleSequences, now.UTC()))
 
 		feedbackQueueRemovalInTx(ctx, tx, sweep.BlobKeys, now)
 		sweep.BlobKeys = append(sweep.BlobKeys, pending...)

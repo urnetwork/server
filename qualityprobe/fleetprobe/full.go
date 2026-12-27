@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -235,7 +234,8 @@ func NewFullProber(options FullOptions) *prober.Prober {
 				return nil, nil, egresshealth.ErrNoDestinations
 			}
 			destinations := append([]egresshealth.Destination(nil), pool.Destinations...)
-			destinations = append(destinations, pool.Countries[strings.ToLower(provider.Place.Country)]...)
+			countryDestinations, _ := pool.CountryList(provider.Place.Country)
+			destinations = append(destinations, countryDestinations...)
 			destinations = append(destinations, provider.SecurityDestinations...)
 			hosts := egresshealth.HostsOf(destinations)
 			tunnelConfig := options.TunnelConfig
@@ -331,7 +331,7 @@ func fullHealthOptions(options FullOptions, state *probeState, place egresshealt
 	}
 	opts.Destinations = pool.Destinations
 	opts.UrlProbePolicy = pool.UrlProbePolicy
-	opts.CountryDestinations = pool.Countries[strings.ToLower(place.Country)]
+	opts.CountryDestinations, opts.CountryTurnShare = pool.CountryList(place.Country)
 	// a country whose national firewall drops QUIC runs no UDP leg
 	// (qualityprobe.yml country_settings udp_probes: false)
 	opts.UdpProbesDisabled = pool.UdpProbesDisabled(place.Country)

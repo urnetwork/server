@@ -2482,7 +2482,7 @@ func x402SignedInPurchase(w http.ResponseWriter, r *http.Request, clientSession 
 			X402(),
 			resource,
 			sku,
-			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", purchase.SkuId), sku),
+			x402NetworkQuoteText(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase.SkuId, server.NowUtc()),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

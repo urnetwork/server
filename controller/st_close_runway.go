@@ -16,20 +16,29 @@ package controller
 //     bridge send from it, and none starts below conversion.min_sol. A
 //     conversion is at most one an epoch.
 //   - root_signer_tao and deposit_signer_tao: the native TAO each signer holds
-//     against the gas its own transactions charged over the trailing
-//     stCloseRunwayBurnEpochs epochs. A signer that cannot pay gas signs
-//     nothing: no close, commit or finalize, or no deposit.
+//     against the gas its own transactions cost over the trailing
+//     stCloseRunwayBurnEpochs epochs: the fee recorded for each, else the fee
+//     its receipt shows, else the highest it may charge.
+//
+// A signer's transaction costs far less than the highest fee it is signed for,
+// but it is sent only while the balance covers that highest fee. So each signer
+// also has the epochs its TAO covers at the highest fees alone. Below one it may
+// be unable to send an epoch's transactions, however long it could pay for them:
+// no close, commit or finalize, or no deposit.
 //
 // Wallet names only in labels: no address or amount.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/urnetwork/server/model"
 )
@@ -55,6 +64,11 @@ const (
 	// A conversion's SOL is the mean of this many newest bridge sends' spend,
 	// plus a swap.
 	stCloseRunwayBridgeSamples = 8
+
+	// How long one report may read receipts in all, and how long one endpoint
+	// may hold one of them.
+	stCloseRunwayReceiptsTimeout       = 30 * time.Second
+	stCloseRunwayReceiptAttemptTimeout = 5 * time.Second
 )
 
 // The funder's two wallets as a runway reads them.
@@ -88,8 +102,10 @@ type stCloseRunwaySources struct {
 	signers []stCloseRunwaySigner
 	// a signer's native balance, in wei
 	balanceWei func(common.Address) (*big.Int, error)
-	// the gas a signer's transactions charged since a time, in wei
-	chargedSinceWei func(common.Address, time.Time) (*big.Int, error)
+	// the gas of a signer's transactions since a time
+	transactionsSince func(common.Address, time.Time) ([]model.StSignerTransactionGas, error)
+	// the fee a final transaction paid, in wei
+	paidFeeWei func(txHash string) (*big.Int, error)
 	// how long an epoch runs
 	epochDuration time.Duration
 }
@@ -97,7 +113,7 @@ type stCloseRunwaySources struct {
 // Reads every wallet's runway into report. epochCapRao is the coordinator's
 // epoch deposit cap in force, nil when it could not be read. A wallet that
 // cannot be read, or whose reader panics, is left out and its error returned
-// with the others.
+// with the others. A signer with unread receipts is served, with their error.
 func stCloseRunwayRead(report *stCloseHorizonReport, now time.Time, sources *stCloseRunwaySources, epochCapRao *big.Int) error {
 	if sources == nil {
 		return nil
@@ -206,23 +222,60 @@ func stCloseRunwaySolEpochs(funder *stCloseRunwayFunder, bridgeSpends []uint64) 
 }
 
 func stCloseRunwayReadSigner(report *stCloseHorizonReport, now time.Time, sources *stCloseRunwaySources, signer stCloseRunwaySigner) error {
-	if sources.balanceWei == nil || sources.chargedSinceWei == nil || sources.epochDuration <= 0 {
+	if sources.balanceWei == nil || sources.transactionsSince == nil || sources.paidFeeWei == nil || sources.epochDuration <= 0 {
 		return errors.New("no balance or gas reader")
 	}
 	balance, err := sources.balanceWei(signer.address)
 	if err != nil {
 		return fmt.Errorf("balance: %w", err)
 	}
-	charged, err := sources.chargedSinceWei(signer.address, now.Add(-stCloseRunwayBurnEpochs*sources.epochDuration))
+	transactions, err := sources.transactionsSince(signer.address, now.Add(-stCloseRunwayBurnEpochs*sources.epochDuration))
 	if err != nil {
-		return fmt.Errorf("gas charged: %w", err)
+		return fmt.Errorf("transactions: %w", err)
 	}
-	epochs, err := stCloseRunwaySignerEpochs(balance, charged)
+	cost, highest, unreadErr := stCloseRunwaySignerGas(transactions, sources.paidFeeWei)
+	epochs, err := stCloseRunwaySignerEpochs(balance, cost)
+	if err != nil {
+		return err
+	}
+	highestFeeEpochs, err := stCloseRunwaySignerEpochs(balance, highest)
 	if err != nil {
 		return err
 	}
 	report.runway[signer.wallet] = epochs
-	return nil
+	report.highestFeeRunway[signer.wallet] = highestFeeEpochs
+	return unreadErr
+}
+
+// What a signer's transactions cost together, and the highest they could charge
+// together. One with no recorded fee whose receipt cannot be read, or that is
+// not final, costs its highest fee; the error counts the unread receipts.
+func stCloseRunwaySignerGas(transactions []model.StSignerTransactionGas, paidFeeWei func(txHash string) (*big.Int, error)) (cost *big.Int, highest *big.Int, unreadErr error) {
+	cost, highest = new(big.Int), new(big.Int)
+	unreadCount := 0
+	var firstErr error
+	for _, transaction := range transactions {
+		highest.Add(highest, transaction.HighestFeeWei)
+		feeWei := transaction.HighestFeeWei
+		if transaction.RecordedFeeWei != nil {
+			feeWei = transaction.RecordedFeeWei
+		} else if transaction.TxHash != "" {
+			paidWei, err := paidFeeWei(transaction.TxHash)
+			if err == nil {
+				feeWei = paidWei
+			} else {
+				unreadCount += 1
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		cost.Add(cost, feeWei)
+	}
+	if 0 < unreadCount {
+		unreadErr = fmt.Errorf("%d of %d transactions count at their highest fee, their receipts are unread, the first: %w", unreadCount, len(transactions), firstErr)
+	}
+	return
 }
 
 // The epochs a signer's balance pays for at the gas its transactions charged
@@ -237,4 +290,70 @@ func stCloseRunwaySignerEpochs(balanceWei *big.Int, chargedWei *big.Int) (float6
 	}
 	epochs, _ := new(big.Rat).SetFrac(new(big.Int).Mul(balanceWei, big.NewInt(stCloseRunwayBurnEpochs)), chargedWei).Float64()
 	return epochs, nil
+}
+
+// The fees this process has read from the receipts of final transactions. Such a
+// fee never changes, so each receipt is read once. The signers add a few
+// transactions an epoch, so none is dropped.
+type stCloseRunwayPaidFees struct {
+	stateLock     sync.Mutex
+	txHashFeeWeis map[string]*big.Int
+}
+
+var stCloseRunwayPaid = &stCloseRunwayPaidFees{txHashFeeWeis: map[string]*big.Int{}}
+
+// The paid fees for one report: kept ones at once, the others through read,
+// which has stCloseRunwayReceiptsTimeout in all from the first of them on. The
+// report calls it from one goroutine.
+func (self *stCloseRunwayPaidFees) reader(ctx context.Context, read func(ctx context.Context, txHash string) (*big.Int, error)) func(txHash string) (*big.Int, error) {
+	var deadline time.Time
+	return func(txHash string) (*big.Int, error) {
+		if feeWei := self.get(txHash); feeWei != nil {
+			return feeWei, nil
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(stCloseRunwayReceiptsTimeout)
+		}
+		readCtx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		if err := readCtx.Err(); err != nil {
+			return nil, err
+		}
+		feeWei, err := read(readCtx, txHash)
+		if err != nil {
+			return nil, err
+		}
+		self.set(txHash, feeWei)
+		return feeWei, nil
+	}
+}
+
+func (self *stCloseRunwayPaidFees) get(txHash string) *big.Int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.txHashFeeWeis[txHash]
+}
+
+func (self *stCloseRunwayPaidFees) set(txHash string, feeWei *big.Int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.txHashFeeWeis[txHash] = feeWei
+}
+
+// The fee a final transaction paid, from its receipt: the gas it used at the
+// price it paid. Each endpoint is asked in order, because one may keep no
+// receipts that old.
+func (self *CoreStClient) readTransactionPaidFeeWei(ctx context.Context, txHash string) (feeWei *big.Int, resultErr error) {
+	resultErr = self.eachRpcUrlsWithin(ctx, self.cfg.RpcUrls, stCloseRunwayReceiptAttemptTimeout, func(ctx context.Context, client *ethclient.Client) error {
+		observation, err := self.readTransactionReceipt(ctx, client, common.HexToHash(txHash))
+		if err != nil {
+			return err
+		}
+		if observation.receipt == nil || observation.finalized == nil || observation.orphaned || observation.receipt.EffectiveGasPrice == nil {
+			return errors.New("no final receipt with a price")
+		}
+		feeWei = new(big.Int).Mul(new(big.Int).SetUint64(observation.receipt.GasUsed), observation.receipt.EffectiveGasPrice)
+		return nil
+	})
+	return
 }
