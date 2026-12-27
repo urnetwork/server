@@ -7,6 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/proxy"
 )
 
 // Each reason for leaving a WireGuard client out has its own series, and a plan
@@ -14,7 +15,19 @@ import (
 func TestWgClientsLeftOutByReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	wg := newTestAliasWgServer(t, ctx, nil)
+	serverPrivateKey, _, err := proxy.WgGenKeyPairStrings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := proxy.DefaultWgProxySettings()
+	settings.PrivateKey = serverPrivateKey
+	settings.Log = connect.NewNoopLogger()
+	settings.PeersOnDemand = false
+	wgProxy := proxy.NewWgProxy(ctx, settings)
+	t.Cleanup(func() {
+		_ = wgProxy.Close()
+	})
+	wg := &wgServer{ctx: ctx, wgProxy: wgProxy}
 
 	reasons := []string{"no_config", "wrong_server_key", "credential", "not_in_plan", "secret_unreadable", "address_taken"}
 	read := func() (counts [6]float64) {
