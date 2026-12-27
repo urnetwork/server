@@ -3082,11 +3082,13 @@ extends it, and is not tried when less than that is left. A later leg's failure
   or refusing site shows in its own metrics. Without a list, no download is
   made. An unusable entry is refused alone (`download_invalid`).
 - A site rests, which leaves it out of the served pool: for a day once it
-  refused a quarter of at least 20 answered downloads in an hour, or failed half
-  of at least 20 while the other sites failed less than a quarter of theirs, and
-  until the next UTC day once 6 GB of its files were read in one. The counts are
-  in Redis under `{provider_download_sites}` (model/provider_download_sites.go).
-  Without Redis no site rests.
+  refused a quarter of at least 20 networks it answered within four hours, or
+  failed half of at least 20 while the other sites failed less than a quarter of
+  theirs, and until the next UTC day once 6 GB of its files were read in one. A
+  network counts once at a site in the four hours, with the first of its
+  providers' downloads, so no network can put a site to rest with many of them.
+  The counts are in Redis under `{provider_download_sites}`
+  (model/provider_download_sites.go). Without Redis no site rests.
 
 **The app's speed test** (qualityprobe/speedtest), last:
 - One `/ping` at a random address of 198.18.0.0/15, port 8080, which the
