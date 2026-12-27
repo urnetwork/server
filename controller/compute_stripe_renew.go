@@ -549,6 +549,8 @@ type computeStripeInvoiceObject struct {
 	AmountPaid    *int64          `json:"amount_paid"`
 	Currency      string          `json:"currency"`
 	BillingReason string          `json:"billing_reason"`
+	// Stripe's page of it, where the payer confirms or pays it
+	HostedInvoiceUrl string `json:"hosted_invoice_url"`
 	// Its lines' periods: a renewal's line spans the month it pays for.
 	Lines *struct {
 		Data []*struct {
@@ -616,7 +618,7 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 		case "invoice.paid":
 			return true, self.monthlyPaid(ctx, invoice, subscriptionId)
 		case "invoice.payment_failed":
-			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
+			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id, stripeHostedInvoiceUrlAllowed(invoice.HostedInvoiceUrl))
 		case "invoice.payment_action_required":
 			return true, self.monthlyUnconfirmed(ctx, invoice, subscriptionId)
 		}
@@ -824,7 +826,7 @@ func (self *ComputeServerStripe) monthlyUnconfirmed(ctx context.Context, invoice
 	if current.Status != stripe.InvoiceStatusOpen {
 		return nil
 	}
-	return sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
+	return sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id, stripeHostedInvoiceUrlAllowed(invoice.HostedInvoiceUrl))
 }
 
 // invoice.paid of a tier (see the file header).

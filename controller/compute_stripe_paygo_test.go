@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -177,6 +178,104 @@ func TestComputePaygoSecondSetupIsAnsweredAndTold(t *testing.T) {
 	})
 }
 
+// Two setups are being applied at once, and each has made a subscription. The one that loses would count the same
+// usage a second time, so its subscription is ended before the setup is answered for good. While Stripe doesn't end
+// it, the setup's event stays unanswered, and Stripe delivers it again.
+func TestComputePaygoLostSetupLeavesNoSubscription(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		stand := newTestComputePaygoStand(tb, false)
+		defer stand.close()
+		block := stand.instance.deps.Ledger.PaygoBlockNanoUsd
+		first := stand.finishSetup(3*block, time.Minute)
+		lost := stand.finishSetup(4*block, 2*time.Minute)
+		firstErr := errors.New("the first setup wasn't delivered")
+		stand.rail.OnPaygoSubscribed(func() {
+			_, _, firstErr = stand.instance.Webhook(stand.ctx, first)
+		})
+		stand.rail.FailPaygoCancels(1)
+		if handled, _, err := stand.instance.Webhook(stand.ctx, lost); !handled || err == nil || firstErr != nil {
+			tb.Fatalf("handled=%t %v, the first %v", handled, err, firstErr)
+		}
+		row, err := sidecarcontroller.ComputePaygoRead(stand.env, stand.ctx, stand.networkId)
+		if err != nil || row == nil || row.CapNanoUsd != 3*block {
+			tb.Fatalf("applied %+v %v", row, err)
+		}
+		if billed := stand.rail.PaygoBilled(); len(billed) != 2 || !slices.Contains(billed, row.StripeSub) {
+			tb.Fatalf("before Stripe ends it: %v, applied %s", billed, row.StripeSub)
+		}
+		for _, event := range []*StripeWebhookArgs{lost, first, lost} {
+			if handled, _, err := stand.instance.Webhook(stand.ctx, event); !handled || err != nil {
+				tb.Fatalf("handled=%t %v", handled, err)
+			}
+			if billed := stand.rail.PaygoBilled(); !slices.Equal(billed, []string{row.StripeSub}) {
+				tb.Fatalf("billed %v, applied %s", billed, row.StripeSub)
+			}
+		}
+		if state := stand.read(); state.State != sidecarmodel.ComputePaygoStateOn || state.CapNanoUsd != 3*block || state.SetupRefused != sidecarmodel.ComputePaygoRefusalChanged {
+			tb.Fatalf("%+v", state)
+		}
+	})
+}
+
+// The process ends when Stripe has made a setup's subscription and before the setup is applied. Its event comes again,
+// a day later too: the same subscription is used. Where the person finished another setup meanwhile, that one's
+// subscription alone is left, whether or not the first one's event ever comes again.
+func TestComputePaygoSetupCutShortLeavesNoSubscription(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		cutShort := func(stand *testComputePaygoStand) (event *StripeWebhookArgs, made string) {
+			tb.Helper()
+			event = stand.finishSetup(3*stand.instance.deps.Ledger.PaygoBlockNanoUsd, time.Minute)
+			ctx, cancel := context.WithCancel(stand.ctx)
+			defer cancel()
+			stand.rail.OnPaygoSubscribed(cancel)
+			err := errors.New("cut short")
+			server.HandleError(func() {
+				_, _, err = stand.instance.Webhook(ctx, event)
+			})
+			billed := stand.rail.PaygoBilled()
+			if err == nil || len(billed) != 1 || stand.read().State != sidecarmodel.ComputePaygoStateOff {
+				tb.Fatalf("%v, billed %v, %+v", err, billed, stand.read())
+			}
+			return event, billed[0]
+		}
+		deliver := func(stand *testComputePaygoStand, event *StripeWebhookArgs) {
+			tb.Helper()
+			if handled, _, err := stand.instance.Webhook(stand.ctx, event); !handled || err != nil {
+				tb.Fatalf("handled=%t %v", handled, err)
+			}
+		}
+		func() {
+			stand := newTestComputePaygoStand(tb, false)
+			defer stand.close()
+			event, made := cutShort(stand)
+			stand.rail.ForgetIdempotencyKeys()
+			deliver(stand, event)
+			if billed := stand.rail.PaygoBilled(); !slices.Equal(billed, []string{made}) || stand.read().State != sidecarmodel.ComputePaygoStateOn {
+				tb.Fatalf("again: made %s, billed %v, %+v", made, billed, stand.read())
+			}
+		}()
+		for _, later := range []time.Duration{0, time.Hour} {
+			func() {
+				stand := newTestComputePaygoStand(tb, false)
+				defer stand.close()
+				event, made := cutShort(stand)
+				stand.clock.Advance(later)
+				stand.envClock.Advance(10 * time.Minute)
+				deliver(stand, stand.finishSetup(4*stand.instance.deps.Ledger.PaygoBlockNanoUsd, time.Minute))
+				used, _, _, _ := stand.rail.PaygoUsage()
+				billed := stand.rail.PaygoBilled()
+				if used == made || !slices.Contains(billed, used) || slices.Contains(billed, made) != (later == 0) {
+					tb.Fatalf("%s later: made %s, used %s, billed %v", later, made, used, billed)
+				}
+				deliver(stand, event)
+				if billed := stand.rail.PaygoBilled(); !slices.Equal(billed, []string{used}) {
+					tb.Fatalf("%s later, the first again: used %s, billed %v", later, used, billed)
+				}
+			}()
+		}
+	})
+}
+
 // The network became a Team while the page was open, or the page isn't one of ours: answered, and nothing is set up.
 func TestComputePaygoSetupOfAnotherPlanIsAnswered(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
@@ -257,6 +356,25 @@ func TestComputePaygoAfterItsSubscriptionEnded(t *testing.T) {
 		}
 		// the ended one's late event ends nothing
 		deliver(ended, sidecarmodel.ComputePaygoStateOn)
+
+		// a subscription that ends with a block no invoice paid for: no page opens for a setup that couldn't be used
+		if _, err := sidecarcontroller.ComputePaygoStep(stand.env, stand.ctx, stand.instance.deps.Ledger, stand.networkId, stand.instance); err != nil {
+			tb.Fatal(err)
+		}
+		if unpaid, err := sidecarcontroller.ComputePaygoUnpaid(stand.env, stand.ctx, stand.networkId); err != nil || unpaid != 1 {
+			tb.Fatalf("unpaid %d %v", unpaid, err)
+		}
+		if err := stand.rail.EndPaygo(); err != nil {
+			tb.Fatal(err)
+		}
+		if err := json.Unmarshal(stand.rail.Events().Last("customer.subscription.deleted").Body, ended); err != nil {
+			tb.Fatal(err)
+		}
+		deliver(ended, sidecarmodel.ComputePaygoStateOff)
+		change := &sidecarcontroller.ComputePaygoChange{NetworkId: stand.networkId, MemberId: stand.payer, On: true, CapNanoUsd: 3 * block}
+		if url, err := sidecarcontroller.ComputePaygoSet(stand.env, stand.ctx, stand.instance.deps.Ledger, change, stand.instance); url != "" || !errors.Is(err, sidecarcontroller.ErrComputePaygoSuspended) {
+			tb.Fatalf("a page %q %v", url, err)
+		}
 	})
 }
 

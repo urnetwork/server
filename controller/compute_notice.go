@@ -128,6 +128,7 @@ func computeNoticeTemplateOf(notice *sidecarcontroller.ComputeNotice, renewUrl s
 		ForfeitedNanoUsd:   notice.ForfeitedNanoUsd,
 		LeadDays:           notice.LeadDays,
 		StoredByteCount:    notice.StoredByteCount,
+		HostedInvoiceUrl:   notice.PayUrl,
 		RenewUrl:           renewUrl,
 	}
 	if notice.RetryTime != nil {
@@ -372,6 +373,8 @@ type ComputeNoticeTemplate struct {
 	AmountNanoUsd int64
 	FailureCount  int
 	RetryTime     *time.Time
+	// A monthly plan's: Stripe's page of the unpaid invoice, "" for none.
+	HostedInvoiceUrl string
 	// A state's: the balance it read, holds left out, how many enclaves a suspension would stop, and the network's
 	// indexer enclave's days left, nil where it has none.
 	BalanceNanoUsd     int64
