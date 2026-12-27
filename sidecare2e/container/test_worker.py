@@ -282,7 +282,7 @@ class MakeInputsTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def make(self, *parts):
-        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None))
+        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None, powershell=None))
 
     def test_each_test_gets_a_row_for_what_its_source_asks_for(self):
         (self.root / "server/.git").mkdir()
@@ -301,6 +301,21 @@ class MakeInputsTest(unittest.TestCase):
         rows = worker.read_inputs(self.output / "inputs.tsv")
         self.assertEqual({"TestE2eA", "TestE2eB"}, set(rows))
         self.assertEqual((["one"], "abc1"), (self.built, rows["TestE2eA"]["UR_DIGEST"]))
+
+    def test_powershell_is_unpacked_from_the_archive_that_is_named(self):
+        self.output.mkdir()
+        with self.assertRaisesRegex(make_inputs.LeftOut, "no --powershell names"):
+            make_inputs.powershell(make_inputs.Host("go", self.output), "powershell")
+        archive = self.root / "powershell-7.0.0-linux-arm64.tar.gz"
+        with tarfile.open(archive, "w:gz") as packed:
+            for name, data in (("./pwsh", b"program"), ("./Modules/one.psd1", b"module")):
+                entry = tarfile.TarInfo(name)
+                entry.size, entry.mode = len(data), 0o644
+                packed.addfile(entry, io.BytesIO(data))
+        host = make_inputs.Host("go", self.output, powershell=archive)
+        self.assertEqual({"UR_E2E_PWSH": f"{self.output}/powershell/./pwsh"}, make_inputs.powershell(host, "powershell"))
+        self.assertTrue(os.access(self.output / "powershell/pwsh", os.X_OK))
+        self.assertEqual(b"module", (self.output / "powershell/Modules/one.psd1").read_bytes())
 
     def test_a_folder_that_holds_something_else_is_not_touched(self):
         self.output.mkdir()
