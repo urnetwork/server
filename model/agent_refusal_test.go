@@ -30,10 +30,15 @@ func TestRefusalsOfferAnAgentNoUrPro(t *testing.T) {
 		message      string
 		agentMessage string
 	}{
-		"the concurrent client limit": {
-			refusal:      concurrentClientLimitRefusal(false, false, 0, 1),
-			message:      "Your plan's concurrent client limit is reached. Upgrade to UR Pro to connect more clients.",
-			agentMessage: "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one. For more, a person can add a plan at https://ur.io.",
+		"the limit of devices": {
+			refusal:      concurrentClientLimitRefusal(false, false, 4, 2000, 4),
+			message:      "Your plan allows 4 devices at once, and 4 are connected. Disconnect another device, or upgrade to UR Pro to connect more.",
+			agentMessage: "Your plan allows 4 devices at once, and 4 are connected. Disconnect or remove another device to connect this one. For more, a person can add a plan at https://ur.io.",
+		},
+		"the limit of one device": {
+			refusal:      concurrentClientLimitRefusal(false, false, 1, 0, 1),
+			message:      "Your plan allows one device at once, and one is connected. Disconnect another device, or upgrade to UR Pro to connect more.",
+			agentMessage: "Your plan allows one device at once, and one is connected. Disconnect or remove another device to connect this one. For more, a person can add a plan at https://ur.io.",
 		},
 		"the proxy cap": {
 			refusal:      proxyClientLimitRefusal(1, false),
@@ -60,12 +65,18 @@ func TestRefusalsOfferAnAgentNoUrPro(t *testing.T) {
 		connect.AssertEqual(t, forAgent.Message, c.agentMessage)
 		connect.AssertEqual(t, forAgent.UpgradeRequired, true)
 		connect.AssertEqual(t, forAgent.ClientLimitExceeded, c.refusal.ClientLimitExceeded)
+		connect.AssertEqual(t, forAgent.LimitKey, c.refusal.LimitKey)
+		connect.AssertEqual(t, forAgent.Limit, c.refusal.Limit)
+		connect.AssertEqual(t, forAgent.Used, c.refusal.Used)
 		connect.AssertEqual(t, forAgent.Reason, c.refusal.Reason)
 		// the refusal itself is the person's still
 		connect.AssertEqual(t, c.refusal.Message, c.message)
 	}
 
 	// Pro's own limits are one text for both, and so is any other refusal
+	full := concurrentClientLimitRefusal(false, true, 2000, 2000, 2000)
+	connect.AssertEqual(t, full.Message, "Your plan allows 2000 devices at once, and 2000 are connected. Disconnect or remove another device to connect this one.")
+	connect.AssertEqual(t, full.AgentMessage(), full.Message)
 	connect.AssertEqual(t, proxyClientLimitRefusal(20, true).AgentMessage(), proxyClientLimitMessage(20, true))
 	connect.AssertEqual(t, (&AuthNetworkClientError{Message: "Not a network."}).AgentMessage(), "Not a network.")
 	// one a plan lifts, with no agent text of its own

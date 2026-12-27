@@ -76,6 +76,10 @@ func TestAloneWorld(t *testing.T) {
 				settings.Blocks = withoutDnsBlocks(settings.Blocks)
 			}
 		}
+		if internet != nil {
+			// before the API is mounted, and until it is gone
+			t.Cleanup(publishAloneSearchTerms())
+		}
 		// with the real check of mail proofs where its program was built
 		aloneWebAddresses(t)
 		world, client, listener := newUserTerminalWorld(t, settings)
@@ -84,13 +88,15 @@ func TestAloneWorld(t *testing.T) {
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
+		search := (*aloneSearch)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
 			parts = append(parts, edge)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t))
+			search = compute.search
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
 			parts = append(parts, money, &aloneAppStore{stores: money.stores})
@@ -98,7 +104,7 @@ func TestAloneWorld(t *testing.T) {
 			parts = append(parts, newAloneAppStore(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
-		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web), web)
+		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web, search), web)
 		trustPath := ""
 		if internet != nil {
 			internet.trust(t, caPath)

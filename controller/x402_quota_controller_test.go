@@ -48,7 +48,7 @@ func TestQuotaRefusalAnswers429WithRetryAfter(t *testing.T) {
 
 // A purchase lifts it: 402 with the refusal, and no Retry-After.
 func TestQuotaRefusalAnswers402(t *testing.T) {
-	refusal := &sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20, Upgrade: true}
+	refusal := &sidecar.QuotaRefusal{LimitKey: sidecar.QuotaLimitKeyConcurrentClients, Limit: 4, Used: 4, Upgrade: true}
 	w := testingQuotaRefusalAnswer(t, refusal)
 	if w.Code != http.StatusPaymentRequired || w.Header().Get("Retry-After") != "" {
 		t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
@@ -78,11 +78,11 @@ func TestWriteX402QuotaRefusalQuotesATeamMonth(t *testing.T) {
 	x402CdpTestPrices(t)
 	x402AgentTestTeamPrices(t)
 	t.Setenv("WARP_DOMAIN", "x402.example")
-	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierTeam, map[string]int64{"sidecar_clients": 200}))
+	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierTeam, map[string]int64{"config_admissions": 5000}))
 	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth))
 	t.Cleanup(func() { SetX402Config(nil) })
 
-	refusal := &sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20, Upgrade: true}
+	refusal := &sidecar.QuotaRefusal{LimitKey: "config_admissions", Limit: 50, Used: 50, Upgrade: true}
 	w := httptest.NewRecorder()
 	if !WriteX402QuotaRefusal(w, "/network/enroll", model.NetworkTierFree, refusal) {
 		t.Fatal("no terms were written")
@@ -113,10 +113,10 @@ func TestWriteX402QuotaRefusalQuotesATeamMonth(t *testing.T) {
 // upgrade; and a window that resets.
 func TestWriteX402QuotaRefusalFallsBack(t *testing.T) {
 	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierTeam, map[string]int64{
-		"sidecar_clients":   200,
+		"config_admissions": 5000,
 		"acl_approvers_two": 0,
 	}))
-	lifted := &sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20, Upgrade: true}
+	lifted := &sidecar.QuotaRefusal{LimitKey: "config_admissions", Limit: 50, Used: 50, Upgrade: true}
 
 	// x402 off
 	SetX402Config(nil)
@@ -159,8 +159,8 @@ func TestWriteX402QuotaRefusalFallsBack(t *testing.T) {
 	}{
 		{tier: model.NetworkTierPro, refusal: lifted},
 		{tier: model.NetworkTierFree, refusal: &sidecar.QuotaRefusal{LimitKey: "acl_approvers_two", Limit: 0, Used: 0, Upgrade: true}},
-		{tier: model.NetworkTierFree, refusal: &sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20}},
-		{tier: model.NetworkTierFree, refusal: &sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20, RetryAfterMs: 1000, Upgrade: true}},
+		{tier: model.NetworkTierFree, refusal: &sidecar.QuotaRefusal{LimitKey: "config_admissions", Limit: 50, Used: 50}},
+		{tier: model.NetworkTierFree, refusal: &sidecar.QuotaRefusal{LimitKey: "config_admissions", Limit: 50, Used: 50, RetryAfterMs: 1000, Upgrade: true}},
 		{tier: model.NetworkTierFree, refusal: &sidecar.QuotaRefusal{LimitKey: "directory_target_pending", Limit: 100, Used: 100, Upgrade: true}},
 	} {
 		w := httptest.NewRecorder()

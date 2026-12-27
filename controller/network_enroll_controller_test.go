@@ -448,6 +448,49 @@ func TestEnrollIsLimitedPerKey(t *testing.T) {
 	})
 }
 
+// A computer with `ur` alone past its network's limit of devices is refused at the route with the quota
+// refusal's own body, which says the limit, how many are connected and that a plan lifts it, as 402, or
+// that none does, as 429 (owner decision 1515). Once a device leaves, it enrolls.
+func TestEnrollPastTheDeviceLimitAnswersTheQuotaRefusal(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newEnrollFixture(t, true)
+		bearer, _ := self.authKey(t, &model.CreateAuthKeyArgs{})
+		enroll := func() (*model.NetworkEnrollResult, error) {
+			return self.enroll(&model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: newEnrollClientKey(t), DeviceSpec: "test", DeclaresNoEgress: true})
+		}
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(1, 2)()
+		connected, err := enroll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		model.AddNetworkSidecarPeer(self.ctx, self.networkId, connected.ClientId, time.Hour)
+
+		requireRefused := func(status int, body string) {
+			t.Helper()
+			result, err := enroll()
+			refusal := &model.QuotaRefusalError{}
+			if result != nil || !errors.As(err, &refusal) {
+				t.Fatalf("enroll = %+v, %v, want a quota refusal", result, err)
+			}
+			w := httptest.NewRecorder()
+			if !router.RaiseHttpError(err, w) || w.Code != status || w.Header().Get("Retry-After") != "" || strings.TrimSpace(w.Body.String()) != body {
+				t.Fatalf("status %d, body %q, want %d %q", w.Code, w.Body.String(), status, body)
+			}
+		}
+		requireRefused(http.StatusPaymentRequired, `{"limit_key":"concurrent_clients","limit":1,"used":1,"retry_after_ms":0,"upgrade":true}`)
+		func() {
+			defer model.Testing_SetConcurrentClientsLimit(1, 1)()
+			requireRefused(http.StatusTooManyRequests, `{"limit_key":"concurrent_clients","limit":1,"used":1,"retry_after_ms":0,"upgrade":false}`)
+		}()
+
+		model.RemoveNetworkSidecarPeer(self.ctx, self.networkId, connected.ClientId)
+		if _, err := enroll(); err != nil {
+			t.Fatalf("with a device gone: %v", err)
+		}
+	})
+}
+
 // plan-TEAM-enroll-client-key: an enrolled client binds only its enrolled key, so a copied token cannot
 // bind a key of its own and renew under it.
 func TestEnrolledClientBindsOnlyItsKey(t *testing.T) {
