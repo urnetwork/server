@@ -478,6 +478,11 @@ func GiveBackStoreOverlapAgainInTx(tx server.PgTx, ctx context.Context, networkI
 // paidEndTime is the period's paid end for a row from before paid_end_time; the row gets
 // it, so that a later refund finds the days. 0 while the period runs, when its window
 // wasn't cut before the paid end, or for a network that was removed.
+//
+// A period that runs, or waits, is given back this way too when the customer bought the
+// store's plan again since its window ended: the server cancels a card plan whose payment
+// went back (controller/stripe_refund_cancel.go). A window beside the new plan's would
+// lose the days that both pay for.
 func GiveBackEndedStorePeriodInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -491,8 +496,9 @@ func GiveBackEndedStorePeriodInTx(
 		// the network was removed
 		return 0
 	}
+	rows := readProRenewalRowsInTx(tx, ctx, networkId, time.Time{})
 	var period *proRenewalRow
-	for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, time.Time{}) {
+	for _, row := range rows {
 		if row.market == market && row.transactionId == transactionId && row.paidFor() && (period == nil || period.endTime.Before(row.endTime)) {
 			period = &row
 		}
@@ -503,12 +509,30 @@ func GiveBackEndedStorePeriodInTx(
 	if period.paidEndTime != nil {
 		paidEndTime = *period.paidEndTime
 	}
-	shut := newStoreShut(period.startTime, paidEndTime, period.endTime, now)
-	if shut == nil || now.Before(paidEndTime) {
+	backTime := now
+	if storePlanBoughtAgain(rows, period, paidEndTime) {
+		backTime = server.MaxTime(now, paidEndTime)
+	}
+	shut := newStoreShut(period.startTime, paidEndTime, period.endTime, backTime)
+	if shut == nil || backTime.Before(paidEndTime) {
 		return 0
 	}
 	setStorePeriodPaidEndInTx(tx, ctx, networkId, market, transactionId, period.startTime, paidEndTime)
 	return giveBackStorePeriodInTx(tx, ctx, networkId, market, period.startTime, paidEndTime, shut, 0, now)
+}
+
+// Whether another payment to the period's store, for a plan bought after the period's
+// window ended, pays for days before the period's paid end.
+func storePlanBoughtAgain(rows []proRenewalRow, period *proRenewalRow, paidEndTime time.Time) bool {
+	return slices.ContainsFunc(rows, func(row proRenewalRow) bool {
+		_, paid := row.paidEnd()
+		return paid &&
+			row.paidFor() &&
+			row.market == period.market &&
+			row.transactionId != period.transactionId &&
+			!row.startTime.Before(period.endTime) &&
+			row.startTime.Before(paidEndTime)
+	})
 }
 
 // setStorePeriodPaidEndInTx gives a period from before paid_end_time its paid end: the

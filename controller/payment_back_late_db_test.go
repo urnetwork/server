@@ -140,6 +140,7 @@ func TestDisputeWonAfterTheMonthAddsItsRest(t *testing.T) {
 			back         bool
 		}{
 			{5, "active", false, stripeDisputeStatusWon, true},
+			{5, "canceled", false, stripeDisputeStatusWon, true},
 			{45, "active", false, stripeDisputeStatusWon, true},
 			{45, "canceled", false, stripeDisputeStatusWon, true},
 			{70, "active", false, stripeDisputeStatusWon, true},
@@ -204,6 +205,7 @@ func TestDisputeWonGivesAMonthPaidLateBesideAGiftYearBack(t *testing.T) {
 			subscription string
 		}{
 			{180, "active"},
+			{180, "canceled"},
 			{230, "active"},
 			{230, "canceled"},
 		} {
@@ -235,6 +237,54 @@ func TestDisputeWonGivesAMonthPaidLateBesideAGiftYearBack(t *testing.T) {
 			}
 			fixture.refund(t)
 			requirePaidDaysLeft(t, ctx, name+" refunded", fixture.networkId, 0)
+		}
+	})
+}
+
+// A dispute ends a card month, and the customer buys the plan again, which starts at
+// once, or behind other paid days as the first month did. Won before the first month is
+// over, the dispute gives all that was left of it back after the new one, once, and a
+// refund after all takes that again. A window beside the new month's would have lost it.
+func TestDisputeWonBesideACardPlanBoughtAgainAddsItsRest(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		setProCycleTestData(t, 10*model.Tib)
+		ctx := context.Background()
+		env := newStripeRefundTestEnv(t)
+
+		for _, entry := range []struct{ otherDays, again, won int }{
+			// disputed on its tenth day
+			{0, 30, 50},
+			// disputed ten days into the other ones, of which 85 are left
+			{100, 115, 145},
+		} {
+			name := fmt.Sprintf("boughtagain%d", entry.otherDays)
+			start := server.NowUtc().Truncate(time.Second).AddDate(0, 0, -10)
+			fixture := stripeDisputeTestFixture(t, ctx, env, name, stripeInvoiceBillingReasonSubscriptionCreate,
+				start, start.AddDate(0, 0, 30), func(networkId server.Id) {
+					if 0 < entry.otherDays {
+						daysGivenBackTestAdd(t, ctx, networkId, start, start.AddDate(0, 0, entry.otherDays))
+					}
+				})
+			fixture.deliver(t, "charge.dispute.created", "needs_response")
+			fixture.pass(5, "canceled")
+
+			now := server.NowUtc().Truncate(time.Second)
+			credited, err := secondSubscriptionTestCredit(ctx, fixture.networkId, "in_again_"+name, stripeInvoiceBillingReasonSubscriptionCreate,
+				now, now.AddDate(0, 0, 30), model.UsdToNanoCents(5))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, credited, true)
+			model.UpdateProNetwork(ctx, fixture.networkId)
+			requirePaidDaysLeft(t, ctx, name+" bought again", fixture.networkId, entry.again)
+
+			for range 2 {
+				fixture.deliver(t, "charge.dispute.closed", stripeDisputeStatusWon)
+				requirePaidDaysLeft(t, ctx, name+" won", fixture.networkId, entry.won)
+			}
+			connect.AssertEqual(t, fixture.wonEvents(t), 1)
+			for range 2 {
+				fixture.refund(t)
+				requirePaidDaysLeft(t, ctx, name+" refunded", fixture.networkId, entry.again)
+			}
 		}
 	})
 }

@@ -232,9 +232,8 @@ func TestCardRenewalRefundTakesItsAddedDaysBack(t *testing.T) {
 }
 
 // A dispute takes a renewal's added days, and a won one gives them again, once, for
-// a period that is over too, also when the customer cancelled since. A lost one gives
-// nothing, and neither does a won one whose period runs without its subscription: that
-// period doesn't come back.
+// a period that is over too, also when the subscription is over. A lost one gives
+// nothing.
 func TestCardRenewalDisputeMovesItsAddedDays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -245,10 +244,6 @@ func TestCardRenewalDisputeMovesItsAddedDays(t *testing.T) {
 			start := now.Add(time.Duration(period.start) * runningPlanTestDay)
 			givenEnd := start.Add(90 * runningPlanTestDay)
 			added := givenEnd.Add(30 * runningPlanTestDay)
-			addedAfterCancel := added
-			if period.name == "running" {
-				addedAfterCancel = givenEnd
-			}
 			for _, outcome := range []struct {
 				status       string
 				subscription string
@@ -257,7 +252,7 @@ func TestCardRenewalDisputeMovesItsAddedDays(t *testing.T) {
 			}{
 				{"lost", "active", givenEnd, 0},
 				{stripeDisputeStatusWon, "active", added, 1},
-				{stripeDisputeStatusWon, "canceled", addedAfterCancel, 1},
+				{stripeDisputeStatusWon, "canceled", added, 1},
 			} {
 				name := "cardoverlapdispute" + period.name + outcome.status + outcome.subscription
 				fixture := cardRenewalOverlapTestFixture(t, ctx, env, name, start, start.Add(30*runningPlanTestDay))

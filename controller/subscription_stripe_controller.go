@@ -1972,7 +1972,8 @@ func stripeHandleDisputeFunds(
 //
 // A period that was cut before its paid end and is over by now gets no window back. The
 // time from the cut to its paid end is added after everything the network has paid
-// for instead (model.GiveBackEndedStorePeriodInTx).
+// for instead (model.GiveBackEndedStorePeriodInTx). So is that of one whose customer
+// bought a card plan again since.
 //
 // The subscription can be over: the server cancels it with a chargeback that
 // ends the plan (stripe_refund_cancel.go), and a won one doesn't renew it. The
