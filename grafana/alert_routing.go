@@ -92,14 +92,9 @@ import (
 )
 
 const (
-	// The ended competition's historical identities. Reconciliation never
-	// writes them; it only recognizes the competition's old route to drop it.
-	// The competition developer's launch preflight
-	// (connect/sim-latency/launch_tools.go) still names them, and now fails
-	// closed because the route is gone.
-	CompetitionAlertContactUid  = "sim-latency-support-email"
-	CompetitionAlertContactName = "sim-latency-support"
-	CompetitionIncidentContact  = "support@ur.xyz"
+	// The ended competition's old receiver. Reconciliation never writes it; it
+	// only recognizes the competition's old route to drop it.
+	competitionAlertContactName = "sim-latency-support"
 	// The contact point for every alert that no child route matches. The uid
 	// names its single Slack integration; the name is the receiver.
 	DefaultAlertContactUid  = "urnetwork-default-slack"
@@ -566,25 +561,6 @@ func (self *grafanaProvisioningClient) readContactPoints(ctx context.Context) ([
 	return contacts, nil
 }
 
-// Stored secure-field markers and nonempty redacted URLs prove configuration
-// without loading a webhook or assigning an operator-owned integration.
-func configuredDefaultAlertContact(contacts []grafanaContactPoint) bool {
-	found := false
-	configured := false
-	for _, contact := range contacts {
-		if contact.Uid != DefaultAlertContactUid {
-			continue
-		}
-		if found || contact.Name != DefaultAlertContactName || contact.Type != "slack" {
-			return false
-		}
-		found = true
-		storedUrl, _ := contact.Settings["url"].(string)
-		configured = strings.TrimSpace(storedUrl) != "" || contact.SecureFields["url"]
-	}
-	return found && configured
-}
-
 // Upserts the Slack integration of the default contact point. Resolve messages
 // stay on, so a cleared alert is announced as well as a firing one. Only this
 // uid is managed: another integration an operator adds under the same name is
@@ -923,7 +899,7 @@ func managedCompetitionRoute(value any) bool {
 		return false
 	}
 	receiver, _ := route["receiver"].(string)
-	if receiver != CompetitionAlertContactName && receiver != DefaultAlertContactName {
+	if receiver != competitionAlertContactName && receiver != DefaultAlertContactName {
 		return false
 	}
 	matchers, ok := route["object_matchers"].([]any)

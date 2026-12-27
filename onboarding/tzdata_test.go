@@ -21,7 +21,6 @@ func TestServiceBinariesEmbedTimeZoneDatabase(t *testing.T) {
 	mains := []string{
 		"github.com/urnetwork/server/cli/all",
 		"github.com/urnetwork/server/cli/api",
-		"github.com/urnetwork/server/cli/competitionworker",
 		"github.com/urnetwork/server/cli/connect",
 		"github.com/urnetwork/server/cli/gossip",
 		"github.com/urnetwork/server/cli/mcp",

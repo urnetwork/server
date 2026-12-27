@@ -32558,7 +32558,7 @@ Probe: `provenance`
 
 A desired version, a healthy route, and a source checkout do not prove which
 executable a running process contains. Query Mimir once per minute for the
-newest actual-scrape-fresh `api`, `connect`, `competitionworker`, `proxy`, and
+newest actual-scrape-fresh `api`, `connect`, `proxy`, and
 `taskworker` identity in each `(job, host, block)`. Join these four families on
 exact `env`, `job`, `host`, `block`, and `instance` labels:
 
@@ -46821,7 +46821,7 @@ both five-minute edges within 30 seconds with no interior gap above 45 seconds;
 these are explicit observation-policy bounds, not new application caps.
 
 Desired JWT-producer slots are active `services.yml` placements for Server API,
-Connect, Alt, Proxy, Taskworker and Competitionworker roles, when deployed.
+Connect, Alt, Proxy and Taskworker roles, when deployed.
 This is an explicit source-family scope, not a dynamically inferred denominator.
 An absent Alt or an explicit empty Alt placement creates no requirement; missing
 placement metadata for a declared required service stays unknown. Inventory

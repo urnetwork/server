@@ -356,7 +356,6 @@ func TestLocalTestDirectoryDiscoveryPreservesPackageBoundaries(t *testing.T) {
 	for _, requiredDirectory := range []string{
 		".",
 		"./connect/perfvar",
-		"./connect/sim-latency/evaluator/container/testdata/resource-bomb",
 		"./grafana",
 		"./proxy",
 	} {
@@ -595,7 +594,6 @@ func TestLocalTestRunnersUseBash(t *testing.T) {
 		"connect/test.sh",
 		"proxy/test.sh",
 		"task/test.sh",
-		"connect/sim-latency/tests.sh",
 	}
 	for _, scriptPath := range scriptPaths {
 		content, err := os.ReadFile(scriptPath)
@@ -665,17 +663,15 @@ printf 'synthetic package completed\n'
 }
 
 // Connect runs each canonical source package once, including testdata packages,
-// while excluding immutable evidence and similarly named sibling subtrees.
+// while excluding build products and similarly named sibling subtrees.
 func TestConnectTestScriptUsesCanonicalPackageBoundaries(t *testing.T) {
 	keptDirectories := []string{
 		"connect",
 		"connect/perfvar",
-		"connect/sim-latency",
-		"connect/sim-latency/evaluator/container/testdata/resource-bomb",
+		"connect/perfvar/testdata/fixture",
+		"connect/perfvardevice",
 	}
 	ignoredDirectories := []string{
-		"connect/sim-latency/baseline/v1/independent-references/validation",
-		"connect/sim-latency/eval-fixture/snapshot",
 		"connect/build/copied-tests",
 		"connect/profile/copied-tests",
 		"connect/acceptance",
@@ -704,7 +700,7 @@ func TestConnectTestScriptUsesCanonicalPackageBoundaries(t *testing.T) {
 // Packages without glog receive only Go test and caller arguments; an argument
 // containing spaces remains a single argument across the wrapper boundary.
 func TestConnectTestScriptPreservesPortableGoArguments(t *testing.T) {
-	directory := "connect/sim-latency/evaluator/container/testdata/resource-bomb"
+	directory := "connect/perfvar/testdata/fixture"
 	cmd, _, recordPath := writeTestConnectRunnerFixture(t, []string{directory})
 	buildArgs := []string{"--tags", "synthetic probe", "-modfile", "relative module.mod", "-overlay=relative overlay.json", "-race=false"}
 	testArgs := append(slices.Clone(buildArgs), "--args", "-tags", "test-only")
