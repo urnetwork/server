@@ -322,7 +322,8 @@ type networkSidecarLimitSnapshot struct {
 	// the sequence of the installed load, and the last one handed out
 	installedSequence uint64
 	lastSequence      uint64
-	// when the last background reload began, whether or not it succeeded
+	// what the ttl counts from: when the last background reload began, whether or not it
+	// succeeded, or the load that installed the snapshot, whichever is later
 	attemptTime time.Time
 	// a background reload is running
 	reloading bool
@@ -389,6 +390,7 @@ func (self *networkSidecarLimitSnapshot) keyValues(ctx context.Context, tx serve
 // Reads the whole table and installs it, unless a load that began later has installed
 // already. Raises on a read failure, installing nothing.
 func (self *networkSidecarLimitSnapshot) reload(ctx context.Context) {
+	startTime := time.Now()
 	sequence := func() uint64 {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -434,6 +436,11 @@ func (self *networkSidecarLimitSnapshot) reload(ctx context.Context) {
 	if self.installedSequence < sequence {
 		self.networkIdKeyValues = networkIdKeyValues
 		self.installedSequence = sequence
+		// a writer's own load serves the ttl as a read's does, so the read after a write
+		// does not start a second load of the table it has just read
+		if self.attemptTime.Before(startTime) {
+			self.attemptTime = startTime
+		}
 	}
 }
 
