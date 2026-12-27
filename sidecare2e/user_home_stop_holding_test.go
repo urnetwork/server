@@ -419,6 +419,10 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 		}
 		allUse(nas)
 		notes.write(ctx, t, "Go on after a restart")
+		// a NAS that has just started listens for its devices once it has read the network's log again, and a push made before
+		// that waits at the laptop, answered ok (DESIGN 11.11's queue row). Once nothing waits there, a new clone has it at once
+		store := &home3Store{world: world, run: run, laptop: laptop, repoId: notes.journey.repoId}
+		store.delivered(ctx, t)
 		for _, native := range []*userVariantNative{nas, laptop} {
 			photos.awaitExport(ctx, t, native, photosFiles)
 			fresh := notes.journey.clone(ctx, t, native)
@@ -428,7 +432,6 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 		}
 
 		// her phone, which nobody touched, went with the storage each time and holds nothing back
-		store := &home3Store{world: world, run: run, laptop: laptop, repoId: notes.journey.repoId}
 		store.shows(ctx, t, closing, "phone", phone, "notes.txt", notes.text)
 		if status := homeStorageStatus(ctx, t, phone); status.Mode != string(sidecar.StorageModeNetwork) || status.HolderId == nil ||
 			status.HolderId.String() != nas.Binding.SidecarId.String() || status.LeftCount != 0 {
