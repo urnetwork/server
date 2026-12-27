@@ -1220,7 +1220,7 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 
 	verifyResponse, err := x402Verify(ctx, prepared)
 	if err != nil {
-		// the facilitator's error quotes its answer, which stays in the log
+		// the facilitator's error names the codes of its answer, which stay in the log
 		glog.Errorf("[x402]verify failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
 		x402CountPayment(prepared.version, "facilitator_error")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 verify failed"}

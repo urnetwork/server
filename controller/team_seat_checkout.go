@@ -96,7 +96,7 @@ func CheckoutTeamSeats(args *CheckoutTeamSeatsArgs, clientSession *session.Clien
 		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured.")
 	}
 	failed := func(what string, err error) (*TeamCheckoutResult, error) {
-		glog.Errorf("[stripe][team]seat checkout of network %s: %s: %v\n", networkId, what, computeStripeError(err))
+		glog.Errorf("[stripe][team]seat checkout of network %s: %s: %v\n", networkId, what, paymentStripeError(err))
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, teamSeatStripeMessage)
 	}
 	// a purchase another person of the Team paid, whose invoice has not come yet
