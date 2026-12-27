@@ -16,12 +16,15 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
@@ -139,12 +142,15 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 	defer output.Close()
 	command := self.ur.command(ctx, args...)
 	command.Stdout, command.Stderr = output, output
-	if err := command.Start(); err != nil {
+	screen, err := pty.Start(command)
+	if err != nil {
 		t.Fatal(err)
 	}
+	go sayYesToAnInvitation(screen)
 	signIn := &userTerminalSignIn{output: output.Name(), kill: func() { command.Process.Kill() }, done: make(chan struct{})}
 	go func() {
 		signIn.ended = command.Wait()
+		screen.Close()
 		close(signIn.done)
 	}()
 	if signIn.prompt, err = awaitSite1LoginPrompt(ctx, signIn.output, signIn.done); err != nil {
@@ -152,6 +158,22 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 		t.Fatalf("ur %s showed no code: %v", strings.Join(args[:2], " "), err)
 	}
 	return signIn
+}
+
+// The person at the terminal joins the team that the invitation is for. Any other question stays without an answer.
+func sayYesToAnInvitation(screen *os.File) {
+	shown, buffer := "", make([]byte, 1024)
+	for {
+		n, err := screen.Read(buffer)
+		shown += string(buffer[:n])
+		if _, rest, asked := strings.Cut(shown, "Join this team with your URnetwork sign-in? [y/N] "); asked {
+			io.WriteString(screen, "y\n")
+			shown = rest
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // What the command printed beside its code, and how it ended, once it has.
@@ -261,7 +283,7 @@ func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
 		number := ""
 		if !person.step(t, ctx, "join by the link", func(t testing.TB, ctx context.Context) {
 			printed, body, err := person.signIn(t, ctx, invited.PersonalRoot, userTerminalAcceptPath, "login", "--device", "--invite="+link)
-			if err != nil || !strings.Contains(printed, "The person who invited you lets this device in") {
+			if err != nil || !strings.Contains(printed, "an invitation to the team ") || !strings.Contains(printed, "The person who invited you lets this device in") {
 				t.Fatalf("ur login --invite: %v: %q", err, printed)
 			}
 			bearer, fragment, _ := strings.Cut(link, "#")
@@ -377,8 +399,9 @@ func TestE2eUserTerminalInviteEndsWithItsInviter(t *testing.T) {
 		ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil)
 		t.Cleanup(ur.close)
 		person := newUserTerminalOn(t, ctx, world, team.WorldNetwork, ur, password)
-		printed, _, ended := person.signIn(t, ctx, people[1].PersonalRoot, userTerminalAcceptPath, "login", "--device", "--invite="+link.Link)
-		if ended == nil || !strings.Contains(printed, "the invite wasn't accepted: ") {
+		// before the person's sign-in is asked for
+		printed, ended := ur.run(ctx, "login", "--device", "--invite="+link.Link)
+		if ended == nil || !strings.Contains(printed, "this invitation ") && !strings.Contains(printed, "the person who invited you has to sign in again") || site1LoginPrompt.MatchString(printed) {
 			t.Fatalf("ur login --invite with a removed person's link: %v: %q", ended, printed)
 		}
 		t.Logf("ur says: %q", printed)
