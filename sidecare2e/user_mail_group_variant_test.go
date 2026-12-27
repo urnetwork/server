@@ -1058,8 +1058,6 @@ type userMail5Held struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Plan    struct {
-		Role    string `json:"role"`
-		NewRole string `json:"new_role"`
 		Inboxes []struct {
 			RepoId sidecar.Id `json:"repo_id"`
 			Inbox  string     `json:"inbox"`

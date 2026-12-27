@@ -211,8 +211,9 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	self.settings.Enabled = true
 	base.Fund(computetest.FakeEvmAddress(self.address), big.NewInt(1_000_000_000))
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
-		AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion, CeilingAmount: 15_000,
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: 15_000}},
+		Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
+		AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
 		Payer: self.address, SignerKey: signerKey.PublicKey(),
 	})
 	if err != nil {

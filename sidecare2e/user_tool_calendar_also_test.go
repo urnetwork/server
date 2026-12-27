@@ -308,7 +308,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 			selected := sdk.NewInt64List()
 			selected.Add(index)
 			answered := make(chan error, 1)
-			app.GetApprovals().DecideEvents(item.ApprovalId, selected, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+			app.GetApprovals().DecideRequest(item.ApprovalId, item.RequestSha256, sdk.SidecarDecisionApprove, selected, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 				if err == nil && (result == nil || !result.Ok) {
 					err = fmt.Errorf("the phone's answer was refused: %+v", result)
 				}
