@@ -18,9 +18,12 @@ import (
 //	ends     at its exp, some minutes after the consent, with no grace: neither
 //	         reject_expired nor AcceptUntil nor the clock leeway extends it. `ur`
 //	         ends its session earlier, with the command
-//	refused  whatever would outlive that end as a sign-in, or approve another
-//	         one: its renewal, a sign-in code, a client, and the consent page's
-//	         approvals (api/route_terminal_sign_in.go)
+//	since    its create_time is that of the sign-in that allowed it, so what
+//	         changed the person's credentials since then refuses it
+//	refused  every route but the ones that `ur`'s own commands ask for
+//	         (api/route_terminal_sign_in.go), so whatever would outlive that end
+//	         as a sign-in, or approve another one: its renewal, a sign-in code, a
+//	         client, a way to sign in and the consent page's approvals
 //
 // A client credential is never made from one, so none carries the claim.
 

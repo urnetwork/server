@@ -89,7 +89,7 @@ const aloneServicesAddress = "11.22.33.45"
 
 // Every outside name of the container's /etc/hosts.
 func aloneServiceNames() []string {
-	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneDirectHost, aloneSupportHost, aloneComputersHost, aloneCardHost, aloneAppStoreHost, aloneAppStoreSandboxHost, aloneAuthorityHost,
+	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneDirectHost, aloneSupportHost, aloneComputersHost, aloneCardHost, aloneAppStoreHost, aloneAppStoreSandboxHost, aloneAuthorityHost, aloneXHost,
 		aloneReleasesHost, aloneReleaseAssetsHost},
 		aloneChipHosts...)
 }

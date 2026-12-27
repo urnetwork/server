@@ -393,7 +393,6 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		laptopText := privacy.Capture.CanaryText("the laptop's file") + "\n"
 		clone.commit(ctx, t, "notes.txt", laptopText, "Start the notes")
 		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
-		laptop.TurnOnFormat2(ctx, t)
 		take := strings.Repeat(privacy.Capture.CanaryText("the laptop's recording")+"\n", 8*1024)
 		clone.run(ctx, t, "lfs", "install", "--local")
 		clone.run(ctx, t, "lfs", "track", "*.raw")

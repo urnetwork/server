@@ -65,7 +65,7 @@ sidecar:
   evs: {enabled: true, percent: 50}
   gkm: {enabled: true, networks: ["%s"]}
   tlsedge: {enabled: false}
-  format2: {enabled: true, percent: 100, purge: on}
+  format2: {purge: on}
   push: {enabled: true}
   escrow_draw_order: {enabled: true}
 `
@@ -88,7 +88,7 @@ func TestLiveSwitchesReachTheNextRead(t *testing.T) {
 	if closed.Service(SidecarGateEvs).Enabled() || closed.Service(SidecarGateGkm).Admits(networkId) || closed.Switch(SidecarSwitchPush) {
 		t.Fatal("a closed switch still reads open")
 	}
-	if !closed.Format2().Gate().Enabled() || closed.Format2().Purge() != first.Format2().Purge() || !closed.EscrowDrawOrder() {
+	if closed.Format2().Purge() != first.Format2().Purge() || !closed.EscrowDrawOrder() {
 		t.Fatal("a switch that was not sent changed")
 	}
 	if live.next() != closed {

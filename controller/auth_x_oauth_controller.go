@@ -195,6 +195,11 @@ func XOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	params := r.URL.Query()
 	providerState := strings.TrimSpace(params.Get("state"))
+	if strings.HasPrefix(providerState, networkNameXStatePrefix) {
+		// a claim on a network name comes back here too: X knows one callback
+		networkNameXCallback(w, r, providerState)
+		return
+	}
 	state, nonce, ok := xOAuthSplitProviderState(providerState)
 	if !ok {
 		http.Error(w, "Missing or malformed state.", http.StatusBadRequest)

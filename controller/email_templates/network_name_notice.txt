@@ -1,0 +1,17 @@
+{{define "headline"}}{{.TextHeadline}}{{end}}
+{{define "why"}}{{.Reader}}{{end}}
+{{define "footer_support"}}{{T "layout.support"}}{{end}}
+{{define "footer_privacy"}}{{T "layout.privacy"}}{{end}}
+{{define "footer_operator"}}{{T "layout.operator"}}{{end}}
+{{define "content"}}
+{{- range $index, $paragraph := .Paragraphs}}
+{{- if $index}}
+
+{{end}}
+{{- $paragraph}}
+{{- end}}
+{{- with .CaseUrl}}
+
+{{$.CaseButton}}: {{.}}
+{{- end}}
+{{- end}}

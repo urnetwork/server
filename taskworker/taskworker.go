@@ -406,6 +406,9 @@ func initTaskSchedule(ctx context.Context) {
 		// started, its kind read, its warnings sent and its deletion queued as
 		// sidecar.yml's downgrade_grace mode allows; not scheduled without MG2
 		work.ScheduleDowngradeGracePass(clientSession, tx)
+		// the network names' claims and cases, every minute; not scheduled
+		// without their tables
+		work.ScheduleNetworkNamePass(clientSession, tx)
 		work.ScheduleRemoveOldAuditEvents(clientSession, tx)
 		work.ScheduleSweepProviderAuditEvents(clientSession, tx)
 		work.ScheduleRollupTransferAuditEvents(clientSession, tx)
@@ -1259,6 +1262,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.DowngradeGracePass,
 			work.DowngradeGracePassPost,
+		),
+		// the network names' pass (controller.RunNetworkNamePass)
+		task.NewTaskTargetWithPost(
+			work.NetworkNamePass,
+			work.NetworkNamePassPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveOldAuditEvents,

@@ -59,9 +59,18 @@ var limitedSignInRefusedAdminRoutes = []string{
 	"POST /network/idp-key",
 	"POST /network/idp-key-use",
 	"POST /network/member-invite",
+	"POST /network/name/x-start",
+	"POST /network/name/x-finish",
+	"POST /network/name/claim",
+	"POST /network/name/claim-cancel",
+	"POST /network/name/hand-over",
+	"POST /network/name/object",
+	"POST /network/name/show-handle",
 	"POST /network/member-restore", // gives somebody's access back
 	"POST /network/member-leave",   // ends the person's own place, which only an invite brings back
 	"POST /network/member-readmit",
+	"POST /network/member-remove",  // asks a statement of a device, which a sign-in alone has not
+	"POST /network/member-suspend", // as the removal
 	"POST /network/oauth-clients",
 	"POST /network/scim-token",
 	"POST /network/sso-required",

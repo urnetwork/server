@@ -36,7 +36,7 @@ import (
 
 var (
 	// The caller is no device of an Owner or Admin.
-	ErrNetworkBridgeShareNotAdmin = errors.New("Only a device of an Owner or Admin can end a network share.")
+	ErrNetworkBridgeShareNotAdmin = errors.New("Only a device of an Owner or Admin does this to a network share.")
 	// The network's verified state did not load in time.
 	ErrNetworkBridgeShareStateUnavailable = errors.New("The network's verified state is not loaded. Try again.")
 )
@@ -51,7 +51,7 @@ type NetworkBridgeShareStates interface {
 var networkBridgeShareStates atomic.Pointer[NetworkBridgeShareStates]
 
 // Installs the states and answers what puts the ones before back. With none, no
-// network whose log api holds ends a share, and the list names no granted host.
+// network whose log api holds ends a share or says anything of one.
 func SetNetworkBridgeShareStates(states NetworkBridgeShareStates) (restore func()) {
 	previous := networkBridgeShareStates.Load()
 	if states == nil {
@@ -120,18 +120,28 @@ func loadNetworkBridgeShareStates(ctx context.Context, networkIds []server.Id, t
 	return networkIdStates
 }
 
-// nil for the device of an Owner or Admin of networkId that clientId is (the file
-// header), else ErrNetworkBridgeShareNotAdmin, or what kept the question open.
-func checkNetworkBridgeShareAdmin(ctx context.Context, networkId server.Id, clientId server.Id) error {
+// The device of an Owner or Admin of networkId that clientId is by api's rows
+// alone, nil when it is none.
+func networkBridgeShareAdminCaller(ctx context.Context, networkId server.Id, clientId server.Id) *removeClientSignedCaller {
 	var caller *removeClientSignedCaller
 	server.Db(ctx, func(conn server.PgConn) {
 		caller = readRemoveClientSignedCaller(ctx, conn, networkId, clientId, false)
 	})
 	if caller == nil || caller.ownerUserId == (server.Id{}) {
-		return ErrNetworkBridgeShareNotAdmin
+		return nil
 	}
 	signIn := ResolveNetworkSignIn(ctx, caller.ownerUserId, networkId, server.NowUtc())
 	if signIn == nil || (signIn.Role != NetworkMemberRoleOwner && signIn.Role != NetworkMemberRoleAdmin) {
+		return nil
+	}
+	return caller
+}
+
+// nil for the device of an Owner or Admin of networkId that clientId is (the file
+// header), else ErrNetworkBridgeShareNotAdmin, or what kept the question open.
+func checkNetworkBridgeShareAdmin(ctx context.Context, networkId server.Id, clientId server.Id) error {
+	caller := networkBridgeShareAdminCaller(ctx, networkId, clientId)
+	if caller == nil {
 		return ErrNetworkBridgeShareNotAdmin
 	}
 	local, _, err := NetworkLogLocal(ctx, networkId)

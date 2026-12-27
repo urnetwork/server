@@ -119,9 +119,6 @@ func TestE2eUserStore3(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		awaitPassiveVaultT3(t, ctx, "format 2 for the independent reader", func(context.Context) (bool, error) {
-			return reader.evs.Format2Admitted(), nil
-		})
 		archived := reader.evs.Repo(repoId)
 		branch := sidecar.EvsOwnedRefName(binding.SidecarId, "migration")
 		refId, err := archived.RefIdOf(ctx, branch)

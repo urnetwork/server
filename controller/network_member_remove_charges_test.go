@@ -68,7 +68,7 @@ func TestMemberRemoveEndsWhatTheTeamPaysForTheMember(t *testing.T) {
 			"another member's grant": testAddChargeGrant(self.ctx, other.UserId, self.teamNetworkId, "shop.example.user.example"),
 		}
 
-		result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: member.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err := self.removals.remove(signedRemoval(t, member.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the removal: %+v", result.Error)

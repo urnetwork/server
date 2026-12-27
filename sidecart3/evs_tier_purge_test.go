@@ -34,7 +34,7 @@ func TestEvsTierPurgesAsTheInstancesWork(t *testing.T) {
 	settings := fault.DefaultEvsWorldSettings()
 	settings.Instances = []string{"evs1"}
 	settings.Devices = []*fault.EvsWorldDeviceSettings{
-		{Name: "admin", Instances: []string{"evs1"}, Writer: true, Admin: true, Format2: true},
+		{Name: "admin", Instances: []string{"evs1"}, Writer: true, Admin: true},
 	}
 	settings.Format2 = &fault.EvsWorldFormat2Settings{Purge: "on", Drop: "observe"}
 	settings.InstanceFormats = map[string]uint32{"evs1": sidecar.EvsRepoFormat2}

@@ -105,9 +105,6 @@ func openUserFileWriter(ctx context.Context, t testing.TB, device *sidecart3.T3D
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitPassiveVaultT3(t, ctx, device.Name+"'s format-2 admission", func(context.Context) (bool, error) {
-		return writer.Format2Admitted(), nil
-	})
 	if err := device.Sidecar().BindSearchWrites(writer); err != nil {
 		t.Fatal(err)
 	}

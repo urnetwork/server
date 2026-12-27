@@ -53,7 +53,7 @@ const (
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy sitting",
-		usage:   "<new dir> [--policy=<version.json>] [--projections=<file.json>] [--results=<file.json>] [--tickets=<version>] [--revocation|--nightly] [--expires=<rfc3339>] [--staging]",
+		usage:   "<new dir> [--policy=<version.json>] [--projections=<file.json>] [--results=<file.json>] [--tickets=<version>] [--revocation|--nightly] [--expires=<rfc3339>] " + computePolicyCloudEndorsementUsage + " [--staging]",
 		summary: "Write what is to be signed for a compute policy, the picker's two public files and a batch of daily tickets, for factury/release's compute-policy to sign (§5.4).",
 		run:     runComputePolicySitting,
 	})
@@ -115,8 +115,12 @@ func runComputePolicySittingWithSettings(args []string, settings *computePolicyC
 	nightly := flags.Bool("nightly", false, "the build machine's batch: one ticket, from the sitting for 72 hours")
 	expiresText := flags.String("expires", "", "the batch's expiry, RFC 3339; 35 days after the sitting by default, and at most")
 	staging := flags.Bool("staging", false, "the staging policy and its tickets")
+	endorsements := computePolicyCloudEndorsementFlag(flags)
 	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
+		return err
+	}
+	if settings, err = endorsements.read(settings); err != nil {
 		return err
 	}
 	directory, err := computePolicyOnePath(positionals, "the sitting's new directory")

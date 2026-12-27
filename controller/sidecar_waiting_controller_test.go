@@ -192,7 +192,7 @@ func TestSidecarWaitingListsTheMembersOwnWaitingDevices(t *testing.T) {
 			t.Errorf("after the approval: %q", names)
 		}
 		// and a removed member's device reads nothing, whatever the state still holds
-		if result, err := team.removals.remove(&RemoveNetworkMemberArgs{MemberId: member.MemberId}, team.sessions[model.NetworkMemberRoleOwner]); err != nil || result.Error != nil {
+		if result, err := team.removals.remove(signedRemoval(t, member.MemberId, team.sessions[model.NetworkMemberRoleOwner]), team.sessions[model.NetworkMemberRoleOwner]); err != nil || result.Error != nil {
 			t.Fatalf("the removal: %v %+v", err, result)
 		}
 		refused("a removed member", memberComputer)

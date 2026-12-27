@@ -44,16 +44,16 @@ func AddBillingCheckoutEvent(clientSession *session.ClientSession, checkoutSessi
 	ctx, networkId := clientSession.Ctx, clientSession.ByJwt.NetworkId
 	checkoutId := billingCheckoutId(checkoutSessionId)
 	server.Tx(ctx, func(tx server.PgTx) {
-		if !billingEventRecordedInTx(ctx, tx, networkId, AdminEventActionBillingCheckout, checkoutId) {
+		if !billingEventRecordedInTx(ctx, tx, networkId, AdminEventTargetCheckout, checkoutId) {
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionBillingCheckout, AdminEventTargetCheckout, &checkoutId))
 		}
 	}, server.TxReadCommitted)
 }
 
 // Records a change of the Team's seats that the processor made, as the act of the person who asked for it. One change
-// has one event, however often it is finished.
+// has one event, however often it is finished, and one that left the seats as they were has none.
 func AddBillingSeatsEvent(ctx context.Context, change *TeamSeatChange) {
-	if !server.SidecarMg1Linked() {
+	if !server.SidecarMg1Linked() || change.ToSeatCount == change.FromSeatCount {
 		return
 	}
 	action := AdminEventActionBillingSeats
@@ -62,7 +62,7 @@ func AddBillingSeatsEvent(ctx context.Context, change *TeamSeatChange) {
 	}
 	changeId, userId := change.ChangeId, change.UserId
 	server.Tx(ctx, func(tx server.PgTx) {
-		if billingEventRecordedInTx(ctx, tx, change.NetworkId, action, changeId) {
+		if billingEventRecordedInTx(ctx, tx, change.NetworkId, AdminEventTargetSeatChange, changeId) {
 			return
 		}
 		AddAdminEventInTx(ctx, tx, &AdminEvent{
@@ -77,14 +77,14 @@ func AddBillingSeatsEvent(ctx context.Context, change *TeamSeatChange) {
 	}, server.TxReadCommitted)
 }
 
-// Whether the network's log has the action's event on the target. The log's lock is held from here to tx's end, so two
+// Whether the network's log has an event on the target of the kind. The log's lock is held from here to tx's end, so two
 // answers about one purchase record it once.
-func billingEventRecordedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, action string, targetId server.Id) (recorded bool) {
+func billingEventRecordedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, targetKind string, targetId server.Id) (recorded bool) {
 	lockAdminEventChainInTx(ctx, tx, networkId)
 	server.Raise(tx.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM network_admin_event WHERE network_id = $1 AND action = $2 AND target_id = $3
+			SELECT 1 FROM network_admin_event WHERE network_id = $1 AND target_kind = $2 AND target_id = $3
 		)
-	`, networkId, action, targetId).Scan(&recorded))
+	`, networkId, targetKind, targetId).Scan(&recorded))
 	return
 }

@@ -73,14 +73,10 @@ type tierReserveArgs struct {
 	qualification *tierQualification
 	// how many storage hours the case runs at least, of which a chaos run loses one's count
 	hours uint64
-	// the file format's gate as sidecar.yml writes it
-	format2 string
 	// the bytes the ledger counts as a GB, zero for its own
 	gbByteCount int64
 	// more lines of sidecar.yml
 	yaml []string
-	// evs's own purge deletes, as on a store whose build passed the settle cases
-	purges bool
 }
 
 // The world of a storage case.
@@ -110,16 +106,8 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 	})
 	shared, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 		args.closing.join(settings)
-		settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
-			return strings.HasPrefix(line, "  format2:")
-		})
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.format2,
-			"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
 		settings.EvsUsageWindow = tierReserveUsageWindow
-		if args.purges {
-			settings.EvsStore = func(store sidecar.BlobStore) sidecar.BlobStore { return userStoreRetentionBlobs{store} }
-		}
 		configureComputeLedgerWorld(settings, "")
 	})
 	world := &tierReserveWorld{
@@ -515,7 +503,6 @@ func newTierReserveEvsJobs(ctx context.Context, t testing.TB, world *World) (_ *
 	self.tasks = sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)
 	self.host = *worker.host
 	self.host.Clock, self.host.Tasks, self.host.Budget, self.host.Quota = clock, self.tasks, budget, quota
-	self.host.Blobs = userStoreRetentionBlobs{worker.host.Blobs}
 
 	host, settings, deletions := &self.host, evsservice.DefaultEvsSettings(), evsservice.NewAclEvsAuthState(gate, nil)
 	settings.InstanceFormat = sidecar.EvsRepoFormat2

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
@@ -34,9 +33,8 @@ import (
 //	look      the code's hash with look: X's id and name, its sealed targets and
 //	          when the invite ends. It takes no use, binds nobody, writes nothing
 //	          and leaves X no trace. A code that is unknown, spent, expired or
-//	          withdrawn, and one whose X may not share outbound now or keeps its
-//	          own log, all answer the same 404, so a look says nothing about X
-//	          beyond a live code. A
+//	          withdrawn, and one whose X may not share outbound now, all answer
+//	          the same 404, so a look says nothing about X beyond a live code. A
 //	          network that claimed the code already is answered as before while
 //	          its share stands, so an accept that was cut off can be finished.
 //	claim     the code's hash alone, or with the SHA-256 of the target table the
@@ -57,14 +55,15 @@ import (
 // and the contract gate reads only those projections (AclShareBetween), never
 // these rows, which go long before a share ends. Where the policy of either
 // network is its own devices', which api holds none of, the gate reads the
-// share's own row for that half (NetworkBridgeShareBinds; owner decision 816).
+// share's own row with what that network signed of it (NetworkBridgeShareCovers;
+// owner decisions 816, 1593).
 //
 // Every route refuses a bearer that is no sidecar of its network, and
 // acl_network_shares refuses a network whose plan does not include shares,
-// X's at its invite and Y's at its look and its claim (§20.4). So does a log
-// that the network's own devices hold (NetworkLogLocal): api has no head and no
-// projection of such a network, so the gate could find no share in it, and an
-// invite of one is no live invite to anybody. The table belongs to MG6
+// X's at its invite and Y's at its look and its claim (§20.4). Where a network's
+// log is makes no difference: for a half whose policy its own devices hold, the
+// gate goes by what that network signed of the share (owner decision 1593;
+// network_share_statement_model.go). The table belongs to MG6
 // (server.SidecarMg6Linked): with it unlinked every function here refuses and
 // touches nothing.
 
@@ -105,9 +104,6 @@ var (
 	ErrNetworkAclShareNotFound = errors.New("No such network share invite.")
 	// The network's plan does not include network shares (§20.4).
 	ErrNetworkAclShareNotIncluded = errors.New("This network's plan does not include network shares.")
-	// The network's own devices hold its log, so nothing here can judge a share
-	// of it (the file header).
-	ErrNetworkAclShareOwnStorage = errors.New("Sharing with another network needs your storage with us for now.")
 	// The share is accepted already, with other tables than the ones posted.
 	ErrNetworkAclShareAccepted = errors.New("This network share is accepted already.")
 	// The claim names another target table than the invite's.
@@ -141,39 +137,6 @@ func checkNetworkAclShareIncluded(ctx context.Context, networkId server.Id) erro
 	return nil
 }
 
-// nil where a share of the network could carry anything: its plan includes
-// shares, and api holds its log, which the contract gate judges a share by.
-// Fresh reads, since what a person starts here would else open nothing. Not for a
-// caller that holds a transaction.
-func checkNetworkAclShareOpen(ctx context.Context, networkId server.Id) error {
-	if err := checkNetworkAclShareIncluded(ctx, networkId); err != nil {
-		return err
-	}
-	local, _, err := NetworkLogLocal(ctx, networkId)
-	if err != nil {
-		glog.Infof("[acl]where the network's log is did not read: %s\n", err)
-		return ErrNetworkAclShareUnavailable
-	}
-	if local {
-		return ErrNetworkAclShareOwnStorage
-	}
-	return nil
-}
-
-// checkNetworkAclShareOpen of the network that shares, as the other one is
-// told: its invite is no live invite, and why is not said.
-func checkNetworkAclShareSharingOpen(ctx context.Context, networkId server.Id) error {
-	local, _, err := NetworkLogLocal(ctx, networkId)
-	if err != nil {
-		glog.Infof("[acl]where the sharing network's log is did not read: %s\n", err)
-		return ErrNetworkAclShareUnavailable
-	}
-	if local {
-		return ErrNetworkAclShareNotFound
-	}
-	return nil
-}
-
 // X's invite: its row and, in the same transaction, the share's with X's sealed
 // targets (CreateNetworkBridgeShareInTx, which also asks §21.7's standing). A
 // window of 0 takes WindowMax. A code hash already filed is refused, so a code is
@@ -198,7 +161,7 @@ func CreateNetworkAclInvite(
 	if len(codeHash) != sha256.Size || useCount < 1 || settings.UseMaxCount < useCount || window < 0 || settings.WindowMax < window {
 		return nil, ErrNetworkAclShareInvalid
 	}
-	if err := checkNetworkAclShareOpen(ctx, networkId); err != nil {
+	if err := checkNetworkAclShareIncluded(ctx, networkId); err != nil {
 		return nil, err
 	}
 	// what the share's own insert refuses, refused before the transaction
@@ -403,9 +366,9 @@ func LookNetworkAclInvite(ctx context.Context, networkId server.Id, codeHash []b
 	if !server.SidecarMg6Linked() {
 		return nil, ErrNetworkAclShareUnavailable
 	}
-	// the caller's own plan and storage first, so what follows tells nothing to a
+	// the caller's own plan first, so what follows tells nothing to a
 	// network that could not accept
-	if err := checkNetworkAclShareOpen(ctx, networkId); err != nil {
+	if err := checkNetworkAclShareIncluded(ctx, networkId); err != nil {
 		return nil, err
 	}
 	if len(codeHash) != sha256.Size {
@@ -460,9 +423,6 @@ func LookNetworkAclInvite(ctx context.Context, networkId server.Id, codeHash []b
 	if err := checkNetworkBridgeShareOutbound(ctx, look.NetworkId); err != nil {
 		return nil, ErrNetworkAclShareNotFound
 	}
-	if err := checkNetworkAclShareSharingOpen(ctx, look.NetworkId); err != nil {
-		return nil, err
-	}
 	return look, nil
 }
 
@@ -493,14 +453,11 @@ func ClaimNetworkAclInvite(
 	if invite.NetworkId == invitedNetworkId {
 		return nil, ErrNetworkAclShareInvalid
 	}
-	if err := checkNetworkAclShareOpen(ctx, invitedNetworkId); err != nil {
+	if err := checkNetworkAclShareIncluded(ctx, invitedNetworkId); err != nil {
 		return nil, err
 	}
 	// a share is X's outbound share wherever Y binds it: §21.7's standing again
 	if err := awaitNetworkBridgeShareOutbound(ctx, invite.NetworkId, DefaultNetworkBridgeShareSettings()); err != nil {
-		return nil, err
-	}
-	if err := checkNetworkAclShareSharingOpen(ctx, invite.NetworkId); err != nil {
 		return nil, err
 	}
 
@@ -712,7 +669,7 @@ func removeNetworkAclSharesInTx(ctx context.Context, tx server.PgTx, networkId s
 // networks' verified projections (sidecar.AclContractVerdict.Shared, acl_share.go):
 // the dialer's network granting it network:X, and X's granting network:Y the
 // destination, or, for a network whose policy is its own devices', the active
-// row of its share (NetworkBridgeShareBinds). With no gate on there is no share, so the contract stays Public.
+// row of its share with what that network signed of it (NetworkBridgeShareCovers). With no gate on there is no share, so the contract stays Public.
 func AclShareBetween(details *ProvideRelationshipDetails, verdict sidecar.AclContractVerdict) bool {
 	return details.Mode == ProvideModePublic && details.DestinationStrictExp && verdict.Shared()
 }
@@ -800,9 +757,8 @@ type AclLookInviteResult struct {
 
 // The codes of a refusal that is the caller's own network's: its apps say why.
 const (
-	networkAclShareCodePlan       = "share_plan"
-	networkAclShareCodeStanding   = "share_standing"
-	networkAclShareCodeOwnStorage = "share_own_storage"
+	networkAclShareCodePlan     = "share_plan"
+	networkAclShareCodeStanding = "share_standing"
 )
 
 // A 403 with its code beside the message.
@@ -838,8 +794,6 @@ func networkAclShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNetworkAclShareNotIncluded):
 		return &networkAclShareRefusal{code: networkAclShareCodePlan, err: err}
-	case errors.Is(err, ErrNetworkAclShareOwnStorage):
-		return &networkAclShareRefusal{code: networkAclShareCodeOwnStorage, err: err}
 	case errors.Is(err, ErrNetworkAclShareAccepted), errors.Is(err, ErrNetworkAclShareTargetsChanged):
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
 	}

@@ -34,7 +34,10 @@ import (
 // in again. Its limited sign-in may add its first way (POST /auth/add-auth), and
 // is refused the rest until it has one.
 //
-// Three acts are decided further in, since the route serves others too. A mint of
+// Four acts are decided further in, since the route serves others too. The
+// removal of other people's clients in a team is refused by the controller
+// (controller/network_member_act_controller.go), as the team's other acts on a
+// person, which take a statement of a device (owner decision 1590). A mint of
 // a sidecar's client on POST /network/auth-client is refused by the model
 // (refuseLimitedSignInMarks), POST /oauth/authorize by its handler
 // (oauth/limited_sign_in.go), and POST /auth/code-create makes a code whose
@@ -59,6 +62,7 @@ var limitedSignInRoutes = map[string]bool{
 	"POST /device/share-status":               true, // reads how a code stands
 	"GET /lag/drift-test":                     true,
 	"GET /network/admin-events":               true,
+	"GET /network/name":                       true,
 	"GET /network/auth-keys":                  true,
 	"GET /network/client-data-caps":           true,
 	"GET /network/clients":                    true,
@@ -120,11 +124,9 @@ var limitedSignInRoutes = map[string]bool{
 	"POST /device/remove-association":            true,
 	"POST /network/auth-key-revoke":              true,
 	"POST /network/member-invite-revoke":         true,
-	"POST /network/member-remove":                true,
-	"POST /network/member-suspend":               true, // ends somebody's access, as the removal
 	"POST /network/oauth-client-revoke":          true,
 	"POST /network/proxy/openvpn-profile/revoke": true,
-	"POST /network/remove-clients":               true,
+	"POST /network/remove-clients":               true, // the person's own; a team's others are refused further in
 	"POST /network/revoke-other-sessions":        true,
 	"POST /network/revoke-session":               true,
 	"POST /oauth/application-revoke":             true,
@@ -195,6 +197,8 @@ var limitedSignInRefusedRoutes = map[string]bool{
 	"POST /sidecar/cloud-invite":           true,
 	"POST /sidecar/enclave-invite":         true,
 	"POST /sidecar/waiting-refuse":         true,
+
+	"PUT /network/bridge/share/([^/]+)/statement": true,
 }
 
 // Whether a limited sign-in is refused on the route.

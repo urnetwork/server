@@ -17,7 +17,7 @@ package controller
 //	         ends when they said (session/terminal_sign_in.go): never renewed,
 //	         and no client, code or further consent comes from it
 //	refused  a token that was used, a person who may not sign in to the network
-//	         any more, and a team that takes its IdP alone where the consent
+//	         any more or was signed out since they allowed it, and a team that takes its IdP alone where the consent
 //	         didn't come through it
 //	log      nothing: the session is listed among the person's own until `ur`
 //	         ends it with the command, and what it does is logged as theirs
@@ -45,14 +45,18 @@ const (
 	TerminalSignInErrorUsed = "used"
 	// the person has no sign-in to the network any more
 	TerminalSignInErrorNoAccess = "no_access"
+	// their password was reset, or they signed out everywhere, after they signed
+	// in to allow it
+	TerminalSignInErrorSignedOut = "signed_out"
 	// the team takes its IdP's sign-in alone
 	TerminalSignInErrorSsoRequired = "team_sso_required"
 )
 
 const (
-	terminalSignInRefusedMessage  = "Only ur asks for this, once you allowed it."
-	terminalSignInUsedMessage     = "This was used already. Please run the command again."
-	terminalSignInNoAccessMessage = "You can't sign in to this network any more."
+	terminalSignInRefusedMessage   = "Only ur asks for this, once you allowed it."
+	terminalSignInUsedMessage      = "This was used already. Please run the command again."
+	terminalSignInNoAccessMessage  = "You can't sign in to this network any more."
+	terminalSignInSignedOutMessage = "You were signed out after you allowed this. Please run the command again."
 )
 
 // Tunables of a terminal's sign-in.
@@ -130,7 +134,7 @@ func checkTerminalSignInCommand(body []byte) error {
 // POST /auth/terminal-sign-in (see the file header).
 func TerminalSignIn(args *TerminalSignInArgs, clientSession *session.ClientSession) (*TerminalSignInResult, error) {
 	adminCommand := clientSession.AdminCommand
-	if adminCommand == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil {
+	if adminCommand == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil || adminCommand.SignInTime.IsZero() {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, terminalSignInRefusedMessage)
 	}
 	viaIdp := slices.Equal(adminCommand.Scopes, []string{model.AdminTokenScopeSignInTeam})
@@ -154,9 +158,12 @@ func TerminalSignIn(args *TerminalSignInArgs, clientSession *session.ClientSessi
 		return refuse(TerminalSignInErrorUsed, terminalSignInUsedMessage)
 	}
 	end := now.Add(duration).Truncate(time.Second)
-	signed, signIn, err := model.MintTerminalSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, viaIdp, end)
+	signed, signIn, err := model.MintTerminalSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, viaIdp, adminCommand.SignInTime, end)
 	if errors.Is(err, model.ErrNetworkSsoRequired) {
 		return refuse(TerminalSignInErrorSsoRequired, model.ErrNetworkSsoRequired.Error())
+	}
+	if errors.Is(err, session.ErrByJwtInactive) {
+		return refuse(TerminalSignInErrorSignedOut, terminalSignInSignedOutMessage)
 	}
 	if err != nil {
 		return nil, err

@@ -20,6 +20,8 @@ type sidecarLimitsResult struct {
 	// payment_failed in a lapse a failed payment began, to a device of the network's Owner or of a Billing admin
 	// (model.NetworkGraceReasonForClient); left out for every other caller and reason.
 	GraceReason string `json:"grace_reason,omitempty"`
+	// Once the database was restored, since when it lacks what was written, in unix milliseconds; left out otherwise.
+	RestoredSinceMs int64 `json:"restored_since_ms,omitempty"`
 }
 
 // GET /sidecar/limits (DESIGN.md 20.7, 20.14): the caller's network's QuotaLimits, its
@@ -32,6 +34,8 @@ type sidecarLimitsResult struct {
 // moved it here, and if so whether its files are taken. With them how many devices the
 // network may have connected and has (NetworkDeviceLimits), one Redis read, and when its
 // first days with their lower limits end (NetworkFirstDaysLimits), one row by its key.
+// And, once the database was restored, since when it lacks what was written
+// (DatabaseRestoredSinceMs), from sidecar.yml.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecarLimitsResult, error) {
 		networkId := clientSession.ByJwt.NetworkId
@@ -44,6 +48,8 @@ func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 			QuotaLimits:    model.NetworkLogMoveLimits(limits),
 			StoredByteTime: storedByteTime,
 			GraceReason:    graceReason,
+
+			RestoredSinceMs: model.DatabaseRestoredSinceMs(),
 		}, nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)

@@ -66,9 +66,6 @@ func runUserMailShopSdk(t *testing.T, stock *userMail2StockRun) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitPassiveVaultT3(t, ctx, "the mail writer's format-2 admission", func(context.Context) (bool, error) {
-				return writer.Format2Admitted(), nil
-			})
 			if err := device.Sidecar().BindSearchWrites(writer); err != nil {
 				t.Fatal(err)
 			}

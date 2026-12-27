@@ -11,6 +11,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -43,10 +44,8 @@ type gateTableService struct {
 type gateTableExpect struct {
 	Services map[string]gateTableService `yaml:"services"`
 	Format2  *struct {
-		Admits  []string `yaml:"admits"`
-		Refuses []string `yaml:"refuses"`
-		Purge   string   `yaml:"purge"`
-		Drop    string   `yaml:"drop"`
+		Purge string `yaml:"purge"`
+		Drop  string `yaml:"drop"`
 	} `yaml:"format2"`
 	Switches          map[string]bool `yaml:"switches"`
 	PlaceNew          string          `yaml:"place_new"`
@@ -130,28 +129,11 @@ func requireGateTableCase(t *testing.T, table *gateTable, c gateTableCase, gates
 
 	format2 := gates.Format2()
 	if c.Expect.Format2 == nil {
-		for _, networkId := range bucketIds {
-			if format2.Admits(networkId) {
-				t.Errorf("%s: closed format2 admits %s", c.Name, networkId)
-			}
-		}
 		if format2.Purge() != sidecar.Format2Observe || format2.Drop() != sidecar.Format2Observe {
-			t.Errorf("%s: closed format2 deletes", c.Name)
+			t.Errorf("%s: a file with no format2 line deletes", c.Name)
 		}
-	} else {
-		for _, idStr := range c.Expect.Format2.Admits {
-			if !format2.Admits(gateTableId(t, idStr)) {
-				t.Errorf("%s: format2 refuses %s", c.Name, idStr)
-			}
-		}
-		for _, idStr := range c.Expect.Format2.Refuses {
-			if format2.Admits(gateTableId(t, idStr)) {
-				t.Errorf("%s: format2 admits %s", c.Name, idStr)
-			}
-		}
-		if string(format2.Purge()) != c.Expect.Format2.Purge || string(format2.Drop()) != c.Expect.Format2.Drop {
-			t.Errorf("%s: format2 purge %s drop %s", c.Name, format2.Purge(), format2.Drop())
-		}
+	} else if string(format2.Purge()) != c.Expect.Format2.Purge || string(format2.Drop()) != c.Expect.Format2.Drop {
+		t.Errorf("%s: format2 purge %s drop %s", c.Name, format2.Purge(), format2.Drop())
 	}
 
 	for _, name := range []string{sidecar.GateSwitchPush, sidecar.GateSwitchWake, sidecar.GateSwitchBridge, sidecar.GateSwitchEscrowDrawOrder, "other"} {
@@ -233,6 +215,30 @@ func TestGatesRenewFromTheReader(t *testing.T) {
 	gates.renew()
 	if gates.Service(sidecar.ServiceGateEvs).Admits(networkId) {
 		t.Fatal("the renewal kept the old read")
+	}
+}
+
+// The switch back from real deletion (owner decision 1586): a running evs host's purge and drop read observe from the
+// first renewal after the config the process reads says so, through the gate they were built with; and a renewal comes at
+// most 65 s after it, the reader's interval and a poll. In production that is the live switch format2.deletes: a new
+// config version's file reaches a block only as it restarts.
+func TestFormat2BackToObserveReachesARunningHost(t *testing.T) {
+	popOn := server.Testing_PushSidecarConfig("sidecar:\n  format2: {purge: on, drop: on}\n")
+	defer popOn()
+	// no renewal but the test's own
+	gates := newGates(t.Context(), &GatesSettings{PollInterval: time.Hour, RetryAfter: time.Minute}, server.CurrentSidecarConfig)
+	format2 := evsservice.NewFormat2Gate(&sidecar.ServiceHost{Gates: gates})
+	if format2.PurgeMode() != sidecar.Format2On || format2.DropMode() != sidecar.Format2On {
+		t.Fatalf("purge %s, drop %s", format2.PurgeMode(), format2.DropMode())
+	}
+	popObserve := server.Testing_PushSidecarConfig("sidecar:\n  format2: {purge: observe, drop: observe}\n")
+	defer popObserve()
+	gates.renew()
+	if format2.PurgeMode() != sidecar.Format2Observe || format2.DropMode() != sidecar.Format2Observe {
+		t.Fatalf("after the renewal purge %s, drop %s", format2.PurgeMode(), format2.DropMode())
+	}
+	if lag := server.DefaultSidecarConfigSettings().RereadInterval + DefaultGatesSettings().PollInterval; 65*time.Second < lag {
+		t.Errorf("a host follows sidecar.yml after up to %s", lag)
 	}
 }
 

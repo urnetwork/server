@@ -168,8 +168,6 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 		laptop.AwaitConfig(ctx, t, world.FileStatement(ctx, t, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
 			RepoId: repoId.Bytes(), SidecarId: laptop.Binding.SidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
 		}))
-		nas.TurnOnFormat2(ctx, t, userFormat2Drop)
-		awaitUserFormat2(ctx, t, "the phone", core)
 		evsRepoId := sidecar.Id(repoId.Bytes())
 		erased, kept := writeEraseMoveFiles(ctx, t, core.EvsClient().Repo(evsRepoId))
 		readOnLaptop := func(version userStoreRetentionVersion) ([]byte, string) {
@@ -275,12 +273,6 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 		graces.SnapshotTtl = 0
 		defer model.Testing_SetNetworkDowngradeGraceSettings(graces)()
 		world, space := newUserHome8World(t, closing.join, func(settings *WorldSettings) {
-			for i, line := range settings.SidecarYamlLines {
-				if strings.HasPrefix(line, "  format2: ") {
-					settings.SidecarYamlLines[i] = userStoreRetentionFormat
-				}
-			}
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		})
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
@@ -303,13 +295,6 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 		retention := newUserTierStorageRetention(ctx, t, &userTierStorageWorld{computeLedgerWorld: &computeLedgerWorld{World: world, clock: jobClock}})
 		defer retention.close()
 		journey.hosted(ctx, kim.WorldNetwork, func() {
-			laptop, err := kim.Owner().EvsClient()
-			if err != nil {
-				t.Fatal(err)
-			}
-			awaitPassiveVaultT3(t, ctx, "the devices' Format 2 admission", func(context.Context) (bool, error) {
-				return laptop.Format2Admitted() && core.EvsClient().Format2Admitted(), nil
-			})
 			erased, kept = writeEraseMoveFiles(ctx, t, kim.repo)
 			done, finished := make(chan struct{}), make(chan error, 1)
 			go func() {

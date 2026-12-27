@@ -40,7 +40,7 @@ func TestE2eUserTier26(t *testing.T) {
 		defer cancel()
 		world := newTierReserveWorld(t, &tierReserveArgs{
 			closing: closing, qualification: qualification, hours: 48,
-			format2: "  format2: {enabled: true, percent: 100, purge: on, drop: on}", gbByteCount: tierReserveGb, purges: true,
+			gbByteCount: tierReserveGb,
 		})
 		defer world.close()
 		network := world.addNetwork(ctx, "sam", 1, tierReserveDevice)
@@ -60,13 +60,6 @@ func TestE2eUserTier26(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create Sam's archive: %v", err)
 		}
-		client, err := laptop.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitPassiveVaultT3(t, ctx, "the laptop's versionless storage", func(context.Context) (bool, error) {
-			return client.Format2Admitted(), nil
-		})
 		segments := func(repoId sidecar.Id) map[string]int64 {
 			return userStoreRetentionSegments(ctx, t, &world.jobs.host, repoId)
 		}
@@ -257,7 +250,7 @@ func TestE2eUserTier27(t *testing.T) {
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, func(t testing.TB) *computeLedgerWorld {
 		world = newTierReserveWorld(t, &tierReserveArgs{
 			closing: closing, qualification: qualification, hours: 3,
-			format2: "  format2: {enabled: true, percent: 100, purge: on, drop: on}", gbByteCount: tierReserveGb,
+			gbByteCount: tierReserveGb,
 		})
 		return world.computeLedgerWorld
 	}, func(ctx context.Context, market *computeLedgerStripeFixture) {
@@ -484,7 +477,7 @@ func TestE2eUserTier28(t *testing.T) {
 		defer cancel()
 		world := newTierReserveWorld(t, &tierReserveArgs{
 			closing: closing, qualification: qualification, hours: 2,
-			format2: "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}", gbByteCount: tierReserveGb,
+			gbByteCount: tierReserveGb,
 		})
 		defer world.close()
 		settings := DefaultWorldTeamSettings()
@@ -665,7 +658,7 @@ func TestE2eUserTier29(t *testing.T) {
 		// uploads as a GB.
 		const storedByteCount = int64(120_000_000_000)
 		world := newTierReserveWorld(t, &tierReserveArgs{
-			closing: closing, qualification: qualification, hours: 1, format2: "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}",
+			closing: closing, qualification: qualification, hours: 1,
 		})
 		defer world.close()
 		network := world.addNetwork(ctx, "dana", 1, tierReserveDevice)

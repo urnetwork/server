@@ -49,6 +49,7 @@ var migrationSuffixWaitingGroups = []migrationSuffixWaitingGroup{
 	{markerId: "services_inquiry"},
 	{markerId: "sidecar_member_suspension"},
 	{markerId: "sidecar_plan_end"},
+	{markerId: "sidecar_network_names"},
 }
 
 // Places in ascending order as migrationSuffixWaitingGroup writes them.

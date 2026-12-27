@@ -131,12 +131,6 @@ func keepUserTool3(ctx context.Context, t testing.TB, world *userToolWorld, serv
 		t: t, world: world, services: services, days: newUserTool3Days(t),
 		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path},
 	}
-	for _, core := range []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()} {
-		// a calendar link is a versionless record, which both devices must read
-		awaitPassiveVaultT3(t, ctx, "a device's format-2 admission", func(context.Context) (bool, error) {
-			return core.EvsClient().Format2Admitted(), nil
-		})
-	}
 	calendar := self.services.calendar
 	if err := calendar.AddAccount(&computetest.FakeCalendarAccountArgs{
 		Protocol: computetest.FakeCalendarCaldav, Name: userTool3Account, Password: userCalendarPassword,
