@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -764,5 +765,78 @@ func TestClientOfOwnSignIn(t *testing.T) {
 			})
 			require(name, self.sessionOf(t, marked), self.userId, false)
 		}
+	})
+}
+
+// Each way to end a device or its sign-in ends what ClientOfOwnSignIn gives the app's sidecar at once, by the rule itself
+// and by the state check that every request passes first, and leaves the owner's other device reading (decision 1584).
+func TestClientOfOwnSignInEnds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newClientOwnerFixture(t)
+		self.pushPreview(t)
+		defer session.Testing_SetSessionCreationEnabled(true)()
+
+		type app struct {
+			signIn   *session.ClientSession
+			device   *session.ClientSession
+			sidecar  *testRemoveSignedDevice
+			deviceId server.Id
+		}
+		newApp := func() *app {
+			_, signIn := self.login(t, self.authCode(t, self.root))
+			device := self.mint(t, signIn, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"})
+			deviceSession := self.sessionOf(t, device)
+			return &app{signIn: signIn, device: deviceSession, sidecar: newTestRemoveSignedDevice(t, self.ctx, deviceSession, false), deviceId: *device.ClientId}
+		}
+		require := func(name string, sidecar *testRemoveSignedDevice, reads bool, admitted bool) {
+			t.Helper()
+			if own, err := ClientOfOwnSignIn(self.ctx, sidecar.byJwt, self.userId); err != nil || own != reads {
+				t.Errorf("%s: reads %v, %v", name, own, err)
+			}
+			if err := session.ValidateByJwtState(self.ctx, sidecar.byJwt, true); (err == nil) != admitted {
+				t.Errorf("%s: the state check answers %v", name, err)
+			}
+		}
+		removeClient := func(clientId server.Id, by *session.ClientSession) {
+			t.Helper()
+			if result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{ClientId: clientId}, by); err != nil || result.Error != nil {
+				t.Fatalf("remove-client: %+v, %v", result, err)
+			}
+		}
+		keeper := newApp()
+
+		removed := newApp()
+		require("before its removal", removed.sidecar, true, true)
+		removeClient(removed.sidecar.clientId, removed.device)
+		require("the sidecar's client removed", removed.sidecar, false, false)
+
+		removed = newApp()
+		removeClient(removed.deviceId, keeper.signIn)
+		require("the app's own client removed", removed.sidecar, false, false)
+
+		// a revocation that another app's sidecar signs: the app's own client stands, and its next sidecar reads nothing
+		// until the person signed in again
+		removed = newApp()
+		keeper.sidecar.remove(t, keeper.sidecar.sidecarRevoke(t, self.networkId, removed.sidecar.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		require("removed by another device", removed.sidecar, false, false)
+		require("the next sidecar of a removed one's app", newTestRemoveSignedDevice(t, self.ctx, removed.device, false), false, true)
+		device := self.sessionOf(t, self.mint(t, removed.signIn, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"}))
+		require("a sidecar of the app's new client", newTestRemoveSignedDevice(t, self.ctx, device, false), true, true)
+
+		ended := newApp()
+		result, err := session.RevokeNetworkSession(&session.RevokeSessionArgs{SessionId: *ended.signIn.ByJwt.SessionId, OperationId: server.NewId()}, keeper.signIn)
+		if err != nil || result.State != "enforced" {
+			t.Fatalf("revoke-session: %+v, %v", result, err)
+		}
+		require("its sign-in ended", ended.sidecar, false, false)
+
+		first, second := newApp(), newApp()
+		result, err = session.RevokeOtherNetworkSessions(&session.RevokeOtherSessionsArgs{OperationId: server.NewId()}, keeper.signIn)
+		if err != nil || result.State != "enforced" {
+			t.Fatalf("revoke-other-sessions: %+v, %v", result, err)
+		}
+		require("signed out everywhere else", first.sidecar, false, false)
+		require("signed out everywhere else, the second", second.sidecar, false, false)
+		require("the device that signed the others out", keeper.sidecar, true, true)
 	})
 }

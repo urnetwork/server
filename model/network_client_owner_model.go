@@ -1054,13 +1054,17 @@ func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrE
 //     (ClientCredentialRefusesAdmin);
 //   - its session began with a person's sign-in (session.SessionSignedIn) and
 //     not with an API key, which may be an agent's and whose client's rows say
-//     nothing of it.
+//     nothing of it;
+//   - nobody ended either (decision 1584): the client is active, the session is
+//     not revoked, and no sidecar of the same app was removed. An app's own
+//     client outlives its sidecar's removal and can mint the next one, which no
+//     approval here holds back, so it reads again only after a new sign-in.
 //
 // What it cannot tell, it refuses: a token of no session, a session the store
-// does not hold, a client with no owner row, a binary that does not link MG0. An
-// error is the caller's to refuse on.
+// does not hold, a client with no owner row, a binary that does not link MG0 and
+// MG1. An error is the caller's to refuse on.
 func ClientOfOwnSignIn(ctx context.Context, byJwt *session.ByJwt, userId server.Id) (own bool, returnErr error) {
-	if !server.SidecarMg0Linked() || byJwt == nil || byJwt.ClientId == nil || !byJwt.StrictExp ||
+	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() || byJwt == nil || byJwt.ClientId == nil || !byJwt.StrictExp ||
 		byJwt.ApiKeyId != nil || byJwt.GuestMode || byJwt.LagGuest || byJwt.SessionId == nil {
 		return false, nil
 	}
@@ -1087,12 +1091,23 @@ func ClientOfOwnSignIn(ctx context.Context, byJwt *session.ByJwt, userId server.
 							network_client_owner.auth_key_id IS NULL AND
 							NOT network_client_owner.tagged AND
 							NOT network_client_owner.ephemeral AND
-							NOT COALESCE(parent_owner.strict_exp, false)
+							NOT COALESCE(parent_owner.strict_exp, false) AND
+							NOT EXISTS (
+								SELECT 1
+								FROM sidecar_identity
+								INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
+								INNER JOIN network_client removed ON removed.client_id = sidecar_identity_binding.client_id
+								WHERE
+									sidecar_identity.network_id = $2 AND
+									sidecar_identity.status = $4 AND
+									removed.source_client_id = network_client.source_client_id
+							)
 					)
 				`,
 				*byJwt.ClientId,
 				byJwt.NetworkId,
 				userId,
+				SidecarIdentityStatusRevoked,
 			)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
@@ -1110,7 +1125,16 @@ func ClientOfOwnSignIn(ctx context.Context, byJwt *session.ByJwt, userId server.
 	if err != nil {
 		return false, fmt.Errorf("client of a sign-in: %w", err)
 	}
-	return own, nil
+	if !own {
+		return false, nil
+	}
+	// last, so a sign-out that landed meanwhile counts
+	if err := session.CheckSession(ctx, byJwt.NetworkId, *byJwt.SessionId); errors.Is(err, session.ErrSessionRevoked) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("client of a sign-in: %w", err)
+	}
+	return true, nil
 }
 
 // Replaces the check of a network's base 1, returning a restore function, for

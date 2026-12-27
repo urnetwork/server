@@ -230,3 +230,76 @@ func TestComputeApiOwnerDevice(t *testing.T) {
 		}
 	}
 }
+
+// Where api holds the network's log, as for a Pro network without a compute plan whose log stayed with us, the owner's own
+// device is judged by the log as on every hosted network: unapproved or removed it is refused, without consent or with its
+// consent withdrawn it sees no spending, and whose sign-in brought it is never asked (decision 1584).
+func TestComputeApiOwnerDeviceWhereApiHoldsTheLog(t *testing.T) {
+	networkId, ownerId, clientId, sidecarId, memberId := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
+	state := &testComputeApiState{
+		sidecars:  map[sidecar.Id]*bridge.SidecarRow{},
+		members:   map[sidecar.Id]*bridge.MemberRow{memberId: {Role: bridge.MemberRole_MEMBER_ROLE_OWNER}},
+		consented: map[sidecar.Id]bool{},
+	}
+	setComputeApiRead(t, &computeApiClientSidecar, func(ctx context.Context, callerNetworkId server.Id, callerClientId server.Id) (server.Id, bool) {
+		return sidecarId, callerNetworkId == networkId && callerClientId == clientId
+	})
+	setComputeApiRead(t, &computeApiVerifiedState, func(stateNetworkId server.Id) (handler.ComputeApiVerifiedState, bool) {
+		return state, stateNetworkId == networkId
+	})
+	setComputeApiRead(t, &computeApiNetworkCommunity, func(ctx context.Context, communityNetworkId server.Id) bool {
+		return false
+	})
+	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
+		return model.ComputeNetworkBilling{}
+	})
+	setComputeApiRead(t, &computeApiOwnerClient, func(ctx context.Context, byJwt *session.ByJwt, userId server.Id) (bool, error) {
+		t.Error("asked whose sign-in brought the device")
+		return true, nil
+	})
+	routes := map[string]*handler.ComputeApiRoute{}
+	for _, route := range handler.ComputeApiRoutes(nil) {
+		if computeApiPersonReads(route.Method, route.Path) {
+			routes[route.Path] = route
+		}
+	}
+	if len(routes) != 3 {
+		t.Fatalf("%d routes read a person's money", len(routes))
+	}
+	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
+	byJwt := session.NewByJwt(networkId, ownerId, "compute-api", false, false).Client(server.NewId(), clientId)
+	byJwt.SetStrictExp(true)
+	clientSession := session.Testing_CreateClientSession(t.Context(), byJwt)
+	defer clientSession.Cancel()
+	for _, step := range []struct {
+		name   string
+		change func()
+		// whether the log admits it, and whether the spend view then reaches its request's validation
+		admitted bool
+		spend    int
+	}{
+		{name: "not approved", change: func() {}},
+		{name: "approved without consent", change: func() { state.sidecars[sidecarId] = &bridge.SidecarRow{MemberId: memberId.Bytes()} }, admitted: true, spend: http.StatusForbidden},
+		{name: "with consent", change: func() { state.consented[sidecarId] = true }, admitted: true, spend: http.StatusBadRequest},
+		{name: "consent withdrawn", change: func() { delete(state.consented, sidecarId) }, admitted: true, spend: http.StatusForbidden},
+		{name: "removed", change: func() { state.sidecars[sidecarId].RevokedAt = 1 }},
+	} {
+		step.change()
+		caller, refusal := mount.callerOf(clientSession)
+		if !step.admitted {
+			if caller != nil || refusal == nil || refusal.status != http.StatusForbidden || refusal.code != handler.ComputeApiRefusalCredentialRefused {
+				t.Errorf("%s: %+v, %+v", step.name, caller, refusal)
+			}
+			continue
+		}
+		if refusal != nil {
+			t.Fatalf("%s: %+v", step.name, refusal)
+		}
+		if refusal := mount.ownerDevice(clientSession, caller); refusal != nil || caller.Community || caller.CommunityOwnerDevice {
+			t.Errorf("%s: %+v, %+v", step.name, caller, refusal)
+		}
+		if answer := routes["/compute/spend"].Serve(t.Context(), caller, url.Values{"unexpected": {"1"}}, nil); answer.Status != step.spend {
+			t.Errorf("%s: the spend view returned %d, want %d: %s", step.name, answer.Status, step.spend, answer.Body)
+		}
+	}
+}
