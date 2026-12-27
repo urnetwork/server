@@ -894,6 +894,7 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		}
 		walk.requireNoQuestion(t, review)
 		walk.start(ctx, t, "start the reviewed move")
+		closeTime := time.Now()
 		if err := world.Phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app: %v", err)
 		}
@@ -959,6 +960,16 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		s12SdkResult(ctx, t, "unlock the app", func(callback sdk.SidecarResultCallback) { world.Phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, world.Phone.app, sidecar.SidecarStateOnline, "")
 		apps["phone"] = world.Phone.app
+		// The NAS opens a session with the phone as its daemon starts again, and an app that is back within the handshake's
+		// minute answers it. The app is closed for longer where the NAS lost its network in the middle of a repo's copy: it
+		// sends the same request again 40 times, a second apart (EvsSettings.PushRetryCount), before the move pauses.
+		if time.Minute <= time.Since(closeTime) {
+			if err := closing.Surprises().Expect("the phone's app was closed for the whole minute that the NAS, started again meanwhile, may have waited for it",
+				sidecartest.CaseSurpriseError, `\[tls\]`+nas.Binding.ClientId.String()+` client c=false `+
+					world.Phone.app.Core().Identity().ClientId.String()+caseHandshakeUnanswered, 0, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		// it is all in the hosted store, for each device and with the NAS off
 		if held := userHome7HostedByteCount(ctx, t, world); held < 12*home4FileByteCount {
