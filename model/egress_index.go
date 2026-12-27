@@ -359,6 +359,20 @@ type EgressIndexSettings struct {
 	// urnetwork_findproviders2_payout_group_reads counts each one.
 	// Non-positive logs none. Code only.
 	PayoutGroupReadFailureLogInterval time.Duration
+	// The most exits of one egress address a window and its answer may hold
+	// (provider_payout_diversity.go): exits whose fresh egress probes saw one
+	// address (one IPv4 address, or one IPv6 /64, by the keyed egress hash
+	// the unique-exit allocation compares) are one vantage point on the
+	// traffic, however many providers or networks they are, so the address
+	// is one more group of the payout diversity rule. One counts each
+	// address once (owner decision 2026-12-18, (c)): a fleet of a thousand
+	// providers on a dozen addresses fills a dozen slots of an answer, not
+	// the answer. The draws pick which exit of an address answers, in
+	// proportion to the exits' weights, so the exits of an address take
+	// turns across answers. The window's shortfall never raises it.
+	// Non-positive makes an address no group. The rule's kill switch,
+	// MaxProvidersPerPayoutGroup, turns it off too. Code only.
+	MaxProvidersPerEgressAddress int
 }
 
 // The format the score export writes its pages in.
@@ -440,7 +454,7 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// one slot of a window per party (see the field)
 		MaxProvidersPerPayoutGroup: 1,
 		// the budget of FindProviders2's other per-request primary read
-		// (providerQualityValidationTimeout)
+		// (defaultProviderQualityValidationTimeout)
 		PayoutGroupReadTimeout: 250 * time.Millisecond,
 		// a quality window holds six exits; the rest is room for a round's
 		// answers and remembered exits
@@ -464,6 +478,9 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		PayoutGroupShortfallMaxCount: 2,
 		// a failing process says so once a minute
 		PayoutGroupReadFailureLogInterval: time.Minute,
+		// one exit of an address per window and answer (owner decision
+		// 2026-12-18)
+		MaxProvidersPerEgressAddress: 1,
 	}
 }
 
@@ -1325,6 +1342,8 @@ var findProviders2AnsweredProviders = prometheus.NewCounterVec(prometheus.Counte
 
 // Cached common gate failures cover normal, explicit client and force_minimum
 // paths. Candidates outside a published cohort use bounded database reads.
+// The single key of builds before the shards, which readers still read for a
+// shard that holds no publication.
 const providerHardExclusionsKey = "{provider_hard_exclusions}"
 
 // The same atomic set carries evidence that even an empty publication exists.
@@ -1371,13 +1390,12 @@ func providerHardExclusionsMembers(clientId server.Id) (member string, checkedMe
 // members of its clients; a shard without a ready member holds no
 // publication.
 //
-// Rollout: this build writes both layouts, and reads a shard's clients from
-// the single key while that shard holds no publication (a publisher of an
-// older build, or none yet). Builds before it read only the single key. Once
-// every reader runs a build that reads the shards, a later build stops
-// writing the single key, which its ttl then removes; a shard without a
-// publication then reads through to the database, as a missing single key
-// does today.
+// Rollout: the build before this one wrote both layouts and read the single
+// key only for a shard that holds no publication. This one writes only the
+// shards; the single key's ttl removes it, and readers keep reading it for a
+// shard without a publication, which then reads through to the database as
+// a missing single key always did. Builds before the shards read only the
+// single key, so this build follows one that every reader runs.
 const providerHardExclusionsShardCount = 16
 
 var providerHardExclusionsShardKeys = providerSetShardKeys("provider_hard_exclusions", providerHardExclusionsShardCount)
@@ -1424,13 +1442,12 @@ func init() {
 	})
 }
 
-// Replace exclusions, checked identities and their expiry, in one
-// transaction for the single key and, for each shard whose members changed,
-// one for the shard with its generation (publishProviderSetShards). A shard
-// that fails keeps its previous publication until its ttl, and the error
-// fails the export, which runs again.
+// Replace exclusions, checked identities and their expiry, for each shard
+// whose members changed in one transaction with its generation
+// (publishProviderSetShards). A shard that fails keeps its previous
+// publication until its ttl, and the error fails the export, which runs
+// again.
 func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, filter providerCountFilter, ttl time.Duration) error {
-	members := []any{providerHardExclusionsCohortReadyMember}
 	shardMembers := make([][]string, providerHardExclusionsShardCount)
 	for i := range shardMembers {
 		shardMembers[i] = []string{providerHardExclusionsCohortReadyMember}
@@ -1443,25 +1460,13 @@ func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, f
 		seen[clientId] = true
 		shard := providerSetShard(clientId, providerHardExclusionsShardCount)
 		member, checkedMember := providerHardExclusionsMembers(clientId)
-		members = append(members, checkedMember)
 		shardMembers[shard] = append(shardMembers[shard], checkedMember)
 		if filter.hasHardEgressFailure(clientId) {
-			members = append(members, member)
 			shardMembers[shard] = append(shardMembers[shard], member)
 		}
 	}
 	var returnErr error
 	server.Redis(ctx, func(r server.RedisClient) {
-		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			pipe.Del(ctx, providerHardExclusionsKey)
-			pipe.SAdd(ctx, providerHardExclusionsKey, members...)
-			pipe.Expire(ctx, providerHardExclusionsKey, ttl)
-			return nil
-		})
-		if err != nil {
-			returnErr = err
-			return
-		}
 		_, returnErr = publishProviderSetShards(ctx, r, providerHardExclusionsShardKeys, shardMembers, ttl)
 	})
 	// this process's own readers see the publication at once

@@ -14,8 +14,8 @@ top-level client per running installation** with `POST /network/auth-client`. Si
 server features support that:
 
 1. **The Embed plan client allowance**: a per-network override of both client
-   limits, the 100 active top-level client cap and the tier's concurrent
-   connection limit.
+   limits: a cap of its active top-level clients, which no other network has,
+   and the tier's concurrent connection limit.
 2. **Per-client data caps and usage**: per installation, monthly and/or
    running-total caps, plus monthly usage for every top-level client.
 3. **Services contact sales**: a public lead form that stores each lead and
@@ -34,8 +34,9 @@ server features support that:
 Two limits apply to a network's top-level clients, and both are enforced only
 while pro.yml `enforce_concurrent_clients` is on:
 
-- The **top-level client limit**: `LimitTopLevelClientIdsPerNetwork` (100) caps
-  **active top-level clients**, one per running installation. A client idle for
+- The **top-level client limit**: the allowance caps **active top-level
+  clients**, one per running installation. A network without an allowance has no
+  such limit (owner decision 1530). A client idle for
   30 days (`TopLevelClientIdleExpiration`) is deactivated and stops counting;
   provider installs (`provide_intent`) and child clients (`source_client_id`)
   never count. A refusal is `error.client_limit_exceeded`.
@@ -48,9 +49,10 @@ An Embed plan sets the network's client allowance — the top-level client limit
 and the concurrent connection limit:
 
 - Storage: `network_top_level_client_limit (network_id PK, top_level_client_limit,
-  update_time)`. No row means the defaults: 100 and the tier's limit.
+  update_time)`. No row means no top-level client limit, and the tier's
+  concurrent limit.
 - Enforcement: the `AuthNetworkClient` create cap reads the network's limit in the
-  provisioning transaction (`networkTopLevelClientLimitInTx`) and counts with
+  provisioning transaction (`readNetworkTopLevelClientLimit`) and counts with
   `LIMIT limit+1`. The concurrent gates and the provider intent's normal client
   limit read it through `networkConcurrentClientLimit`, which uses the row when
   there is one and the tier otherwise. Every gate stays behind the rollout switch.
@@ -58,7 +60,7 @@ and the concurrent connection limit:
   while enforcement is on, so each process caches it for 30 seconds (bounded at
   8,192 networks). Set and clear refresh the process that runs them at once;
   other processes pick a change up within the ttl.
-- The peer valve (`model/peer_model.go`) keeps the constant: a network past 100
+- The peer valve (`model/peer_model.go`) goes by its own constant: a network past 100
   recently active top-level clients has its peer list off, so a large embedded
   network's users stay invisible to each other.
 - Ops: `bringyourctl network client-limit --network_id=<id> [--set=<n> | --clear]`
@@ -155,8 +157,9 @@ RollupClientDataUsage task (rescheduled 30s after each run)
   contract.
 - **Running total**: counts only blocks that started inside its period, so usage
   recorded before a reset is not added after it.
-- Retention: monthly usage 400 days; drain rows 24 hours. The task reaps up to
-  1,000 rows of each per run.
+- Retention: monthly usage, the current and previous UTC month (owner,
+  2026-12-16; it was 400 days), and a reaped client's rows go with it; drain
+  rows 24 hours. The task reaps up to 1,000 rows of each per run.
 
 ### Enforcement
 
@@ -200,6 +203,10 @@ refusal is the ordinary `Insufficient balance (0).`, which the client sees as
   characters.
 - **Storage**: `services_lead (lead_id, create_time, name, email, company,
   monthly_active_users, monthly_data_budget_byte_count, message, notify_time)`.
+  A daily task deletes a lead 12 months after it was sent
+  (model/services_retention_model.go; owner, 2026-12-23), and `bringyourctl
+  services remove-requests --email=<email>` deletes what one address sent. Neither
+  reaches the Slack channel's copy.
 - **Slack**: posted asynchronously (the response never waits) to the incoming
   webhook in `vault/main/sales.yml`:
 
@@ -265,9 +272,17 @@ An isolated client:
   disconnect marker (no marker, so the client is not reported as recently
   disconnected), advances the mutation fence, bumps the version, and moves a
   connected client to the proxy zset with its remaining ttl. Returning to
-  default removes it from the proxy zset. Either way the client's resident record
-  is retired, so its poll closes it and the next connection registers with the
-  new group.
+  default removes it from the proxy zset (`returnNetworkPeerToDefault`). Either
+  way the client's resident record is retired, so its poll closes it and the
+  next connection registers with the new group.
+- A registration of the old group can still be on its way at a change: the
+  resident's heartbeat polled its record before the retirement, or the
+  connection's announce read the old group before the commit. Each move marks
+  the registry the client left (`{np_<network>}left_<group>:<client>`, 10
+  minutes) and clears the mark of the group it joined, in the same script. The
+  left registry's add refuses the client while the mark is set, so the late
+  registration adds nothing and the client is never counted twice; the joined
+  registry takes it at once, and so does a change back.
 - The heartbeat's re-add path re-lists only a client still in the default group,
   so a heartbeat racing an isolation cannot list the client again.
 
@@ -311,8 +326,9 @@ network by network, and the flag gates the Embed APIs
   {"enabled": true, "client_limit": 5000, "active_client_count": 1234}
   ```
 
-  `client_limit` is the effective top-level client allowance: the
-  `network_top_level_client_limit` override, or the default 100.
+  `client_limit` is the network's top-level client allowance,
+  `network_top_level_client_limit`, or 0 for a network without one, which has
+  no such limit.
   `active_client_count` is exactly what the create cap counts (active top-level
   clients that are not provider installs). It comes from the same query,
   `countNetworkActiveTopLevelClients`, scanned up to the largest allowance + 1, so
@@ -545,6 +561,35 @@ routes and the client token gate read 802).
 
 Client-driven errors are logged only at V(1). A Slack failure is logged at the
 default level, with the lead id only.
+
+### The Embed partners dashboard
+
+`grafana/dashboards/embed-partners.json` (owner, 2026-12-20) shows how many
+partners there are and each one's users and data. The taskworker that runs the
+subscription snapshot refreshes it every 15 minutes
+(`controller/embed_partner_metrics_controller.go`); the measures are defined
+in `model/network_embed_partner_stats.go`:
+
+- A partner is a network that was ever Embed-enabled (§5), enabled or
+  disabled. Self-serve requests (§7) are counted by status.
+- Installations are the client allowance population (§1). Users in a window
+  are the installations whose last-seen contract marker
+  (`network_client.contract_time`) is inside it.
+- Data is the billable bytes of §2 (`network_client_data_usage`), every
+  top-level client of the network: the current and previous UTC month
+  exactly, and 24h / 7d / 30d from a running total kept per partner in Redis
+  (`embed_partner_usage.{<network_id>}`, a reading per refresh for 31 days). A
+  window the readings do not reach back to is not reported.
+- `urnetwork_embed_partners{state}`, `urnetwork_embed_active_partners{window}`,
+  `urnetwork_embed_paying_partners`, `urnetwork_embed_requests{status}`,
+  `urnetwork_embed_bytes{window}` and
+  `urnetwork_embed_bytes_unknown_partners{window}` cover every partner. One
+  series set per partner, labelled by network id and network name, for the 200
+  with the most users (the rest fold into `other`):
+  `urnetwork_embed_partner_installations`,
+  `urnetwork_embed_partner_users{window}`,
+  `urnetwork_embed_partner_bytes{window}` and
+  `urnetwork_embed_partner_flags{flag}` (`enabled`, `pack`, `paying`).
 
 ## Test plan
 

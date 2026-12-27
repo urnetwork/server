@@ -20,7 +20,7 @@ func TestExchangeProOnItsOwnDevicesChecksNoAdmission(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		// no network here has posted an entry to api
 		defer model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return false, nil })()
 		if !model.GetNetworkStoragePlan(ctx, server.NewId()).PlanRules {

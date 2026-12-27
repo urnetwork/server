@@ -242,3 +242,111 @@ func TestTeamX402Refusals(t *testing.T) {
 		connect.AssertEqual(t, NetworkTierOf(ctx, cardNetworkId), NetworkTierTeam)
 	})
 }
+
+// CheckTeamX402Purchase, which is asked before any payment, refuses what the grant would refuse
+// after the payment settled, and nothing else.
+func TestCheckTeamX402PurchaseRefusesWhatTheGrantWould(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testingSetTeamX402Config()()
+		pop := Testing_SetEscrowDrawOrder(true)
+		defer pop()
+
+		personNetworkId, _, _, _ := testTeamPersonalNetwork(t, ctx, "person")
+		agentNetworkId, _, _, _ := testTeamPersonalNetwork(t, ctx, "agent")
+		defer testingTeamX402AgentOnly(agentNetworkId)()
+
+		now := server.NowUtc()
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, personNetworkId, false, now), ErrTeamX402NotTeam)
+		for _, networkId := range []server.Id{personNetworkId, agentNetworkId} {
+			connect.AssertEqual(t, CheckTeamX402Purchase(ctx, networkId, true, now), ErrTeamX402NotLive)
+		}
+
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, agentNetworkId, false, now), nil)
+		_, _, err := testingGrantTeamX402Month(t, ctx, agentNetworkId, "x402-tx-checked-month", now)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, agentNetworkId, false, now), nil)
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, agentNetworkId, true, now), nil)
+	})
+}
+
+// A Team month bought before this server linked Teams, on a person's network that never becomes a
+// Team: it keeps, to its end, the live month, its seats, Pro and Pro's data, and it takes a further
+// seat as it did. Only its next month needs a Team, which is said before any payment.
+func TestTeamX402MonthBoughtBeforeTeamsKeepsWhatItGave(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testingSetTeamX402Config()()
+		pop := Testing_SetEscrowDrawOrder(true)
+		defer pop()
+		defer testingTeamX402AgentOnly()()
+		networkId, _, _, _ := testTeamPersonalNetwork(t, ctx, "person")
+		connect.AssertEqual(t, NetworkTierOf(ctx, networkId), NetworkTierFree)
+
+		now := server.NowUtc()
+		var end time.Time
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(LockPaymentNetworkInTx(tx, ctx, networkId))
+			var err error
+			_, end, err = grantTeamX402MonthBeforeTeamsInTx(ctx, tx, networkId, "x402-tx-before-teams", GetTeamX402Prices(), UsdToNanoCents(10), now)
+			server.Raise(err)
+		})
+		UpdateProNetwork(ctx, networkId)
+
+		plan := GetTeamPlan(ctx, networkId, server.NowUtc())
+		connect.AssertEqual(t, plan.Live, true)
+		connect.AssertEqual(t, plan.Seats, 3)
+		connect.AssertEqual(t, IsProNetwork(ctx, networkId), true)
+		connect.AssertEqual(t, NetworkTierOf(ctx, networkId), NetworkTierPro)
+
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, networkId, true, server.NowUtc()), nil)
+		connect.AssertEqual(t, testingGrantTeamX402Seat(t, ctx, networkId, "x402-tx-before-teams-seat", server.NowUtc()), nil)
+		connect.AssertEqual(t, GetTeamPlan(ctx, networkId, server.NowUtc()).Seats, 4)
+
+		connect.AssertEqual(t, CheckTeamX402Purchase(ctx, networkId, false, server.NowUtc()), ErrTeamX402NotTeam)
+		connect.AssertEqual(t, GetNetworkTeam(ctx, networkId), (*NetworkTeam)(nil))
+		connect.AssertEqual(t, GetTeamPlan(ctx, networkId, end.Add(-time.Minute)).Live, true)
+		connect.AssertEqual(t, GetTeamPlan(ctx, networkId, end.Add(time.Minute)).Live, false)
+	})
+}
+
+// A Team month or a seat whose payment has settled is granted whatever the network is: where the
+// Team's grant refuses it, it gives what one bought before Teams gives. The refusals before a
+// payment stay (TestTeamX402Refusals).
+func TestTeamX402SettledPaymentIsNeverForNothing(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testingSetTeamX402Config()()
+		pop := Testing_SetEscrowDrawOrder(true)
+		defer pop()
+		defer testingTeamX402AgentOnly()()
+
+		grant := func(networkId server.Id, transactionId string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.Raise(LockPaymentNetworkInTx(tx, ctx, networkId))
+				_, _, err := GrantSettledTeamX402MonthInTx(ctx, tx, networkId, transactionId, GetTeamX402Prices(), UsdToNanoCents(10), server.NowUtc())
+				server.Raise(err)
+				_, _, err = GrantSettledTeamX402SeatInTx(ctx, tx, networkId, transactionId+"-seat", server.NowUtc())
+				server.Raise(err)
+			})
+			UpdateProNetwork(ctx, networkId)
+		}
+
+		personNetworkId, _, _, _ := testTeamPersonalNetwork(t, ctx, "person")
+		grant(personNetworkId, "x402-tx-settled-person")
+		plan := GetTeamPlan(ctx, personNetworkId, server.NowUtc())
+		connect.AssertEqual(t, plan.Live, true)
+		connect.AssertEqual(t, plan.Seats, 4)
+		connect.AssertEqual(t, IsProNetwork(ctx, personNetworkId), true)
+		connect.AssertEqual(t, GetNetworkTeam(ctx, personNetworkId), (*NetworkTeam)(nil))
+
+		// a Team that pays by card keeps its own plan beside the month
+		cardNetworkId := testingCreateTeamNetwork(t, ctx)
+		start, end := testingTeamPeriod()
+		testingAddTeamSubscription(t, ctx, cardNetworkId, end, start)
+		testingAddTeamGrant(t, ctx, cardNetworkId, start, end)
+		grant(cardNetworkId, "x402-tx-settled-card")
+		connect.AssertEqual(t, GetTeamPlan(ctx, cardNetworkId, server.NowUtc()).Seats, 4)
+		connect.AssertEqual(t, NetworkTierOf(ctx, cardNetworkId), NetworkTierTeam)
+	})
+}

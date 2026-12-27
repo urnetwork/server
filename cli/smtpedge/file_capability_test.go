@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server/cli/smtpedge/filecap"
+	"github.com/urnetwork/server/smtpedgehost"
 )
 
 const testBinaryPath = "/usr/local/sbin/bringyour-smtpedge"
@@ -131,6 +132,37 @@ func TestImageGivesTheBinaryItsFileCapability(t *testing.T) {
 	slices.Sort(platforms)
 	if !slices.Equal(platforms, []string{"linux/amd64", "linux/arm64"}) {
 		t.Errorf("the release check reads %q", settings.Platforms)
+	}
+}
+
+// The image holds the check of a part's proof where the block starts it (smtpedgehost.ProofCheckPath), built static for
+// each platform, copied as it is and given no capability: it reads what a stranger chose.
+func TestImageCarriesTheProofCheckWithoutACapability(t *testing.T) {
+	stages := testDockerfileStages(t)
+	copied := "COPY build/$TARGETPLATFORM/smtpproofcheck " + smtpedgehost.ProofCheckPath
+	named := []string{}
+	for _, stage := range stages {
+		for _, instruction := range stage {
+			if strings.Contains(instruction, "smtpproofcheck") {
+				named = append(named, instruction)
+			}
+		}
+	}
+	if !slices.Equal(named, []string{copied}) || !slices.Contains(stages[len(stages)-1], copied) {
+		t.Fatalf("the image names the check program in %q", named)
+	}
+	makefile, err := os.ReadFile("Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"PROOF_CHECK=github.com/urnetwork/sidecar/smtpproof/cmd/smtpproofcheck",
+		"env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=arm64 ${GOBUILD} -o build/linux/arm64/smtpproofcheck ${PROOF_CHECK}",
+		"env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=amd64 ${GOBUILD} -o build/linux/amd64/smtpproofcheck ${PROOF_CHECK}",
+	} {
+		if !strings.Contains(string(makefile), line) {
+			t.Errorf("the Makefile lacks %q", line)
+		}
 	}
 }
 

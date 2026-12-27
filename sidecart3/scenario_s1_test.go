@@ -171,6 +171,12 @@ func newS1Network(ctx context.Context, t testing.TB, run *sidecartest.ScenarioRu
 	}
 	model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, model.DefaultConfigLogSettings(), nil))
 	self.closes = append(self.closes, func() { model.SetConfigLogSequencer(nil) })
+	// api holds this network's log, and the first device reads so from its limits before it signs base 1. A Community
+	// network's log is otherwise on its own storage (T3Network.HoldLog), which these devices have none of.
+	if err := model.Testing_HoldNetworkLog(ctx, self.networkId); err != nil {
+		self.close()
+		return nil, fmt.Errorf("the network's log at our servers: %w", err)
+	}
 	self.root = "Bearer " + session.NewByJwt(self.networkId, self.userId, networkName, false, false).Testing_Sign()
 	self.api = NewT3Api(ctx, run.Net, nil)
 	exchange, err := NewT3SidecarExchange(ctx, t, nil)

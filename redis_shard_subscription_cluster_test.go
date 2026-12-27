@@ -5,18 +5,9 @@ package server
 // on every master. The subscription runs through the production source, the
 // process client and its slot map, pointed at the test cluster.
 //
-// It runs only against a disposable local cluster that WARP_TEST_REDIS_CLUSTER
-// names by one master's loopback host:port, for example:
-//
-//	docker run -d --name shard-test-cluster -p 127.0.0.1:7301-7303:7301-7303 redis:8-alpine sh -c '
-//	  for p in 7301 7302 7303; do redis-server --port $p --cluster-enabled yes \
-//	    --cluster-config-file /tmp/nodes-$p.conf --save "" --appendonly no \
-//	    --daemonize yes --cluster-announce-ip 127.0.0.1; done; sleep 1
-//	  redis-cli --cluster create 127.0.0.1:7301 127.0.0.1:7302 127.0.0.1:7303 --cluster-yes
-//	  sleep infinity'
-//	WARP_TEST_REDIS_CLUSTER=127.0.0.1:7301 go test -run TestRedisShardSubscriptionFollowsSlotMigration .
-//
-// A loopback authority can also be a tunnel to a live cluster, so before any
+// The cluster is the test's own (Testing_RedisCluster), or a disposable local one
+// that WARP_TEST_REDIS_CLUSTER names by one master's loopback host:port. A
+// loopback authority can also be a tunnel to a live cluster, so before any
 // write the test refuses a cluster with more than six nodes or any stored key.
 
 import (
@@ -24,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,14 +24,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// The disposable cluster WARP_TEST_REDIS_CLUSTER names, after its read-only
-// checks, installed as the process client until the test ends. Skips when no
-// cluster is named.
+// The disposable cluster, after its read-only checks, installed as the process
+// client until the test ends.
 func testRedisShardCluster(t *testing.T) (context.Context, *redis.ClusterClient) {
-	authority := os.Getenv("WARP_TEST_REDIS_CLUSTER")
-	if authority == "" {
-		t.Skip("WARP_TEST_REDIS_CLUSTER names no disposable local cluster")
-	}
+	authority := Testing_RedisCluster(t)
 	authorityHost, authorityPort, err := net.SplitHostPort(authority)
 	if err != nil || !redisLoopbackHost(authorityHost) {
 		t.Fatalf("WARP_TEST_REDIS_CLUSTER=%s is not a loopback host:port", authority)

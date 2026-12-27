@@ -4,7 +4,8 @@ package controller
 // whether the latest ended epoch's window is open with no root yet, the epoch
 // step attempts cut by their bound, the windows that closed with no root, and
 // how far the usage precompute is behind (incident 2026-11-27: epoch 7's
-// window closed with no root, and its two timeouts were logged at Info only).
+// window closed with no root, and its two timeouts were logged at Info only),
+// and the problems its reads have with their stored checkpoints.
 // Epochs, times and counts only; no client, coldkey or address in a label.
 // The alert rules on them are in warp grafana/alerting/st-ledger-v2.yml.
 
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/urnetwork/server/model"
 )
 
 var (
@@ -41,8 +44,16 @@ var (
 	}, []string{"epoch_state"})
 	stLedgerV2PrecomputePauses = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_precompute_pauses_total",
-		Help: "Usage precompute reads stopped after a slice slower than PrecomputeSlowSlice (Main struggling), by epoch_state (running, ended, recovery_source); each chain then waits PrecomputeSlowDelay, its totals saved.",
+		Help: "Usage precompute reads stopped after a slice slower than its limit (PrecomputeSlowSlice, PrecomputeSlowOldSlice) or an old one that found the database saturated, by epoch_state (running, ended, recovery_source); each chain then waits PrecomputeSlowDelay, its totals saved.",
 	}, []string{"epoch_state"})
+	stLedgerV2UsageCheckpointProblems = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_checkpoint_problems_total",
+		Help: "Problems epoch usage reads had with their stored checkpoints, by problem: missing (none stored for an epoch that should have some, so it is read from its start), refused (some stored, none usable, read from its start), passed_over (one not usable, resumed from an older one), store_unreadable (the store could not be read, so the epoch is not read and its step tries again).",
+	}, []string{"problem"})
+	stLedgerV2UsageCheckpointProblemTime = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_checkpoint_problem_timestamp_seconds",
+		Help: "When this process last counted each problem of usage_checkpoint_problems_total, 0 while it has not: one counted before the process's first scrape is no increase of the count.",
+	}, []string{"problem"})
 	stLedgerV2UsageCheckpointSample = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_checkpoint_sample_timestamp_seconds",
 		Help: "When this process's last precompute of the epoch_state (running, ended, recovery_source) set usage_checkpoint_lag_seconds.",
@@ -51,13 +62,17 @@ var (
 
 func init() {
 	prometheus.MustRegister(stLedgerV2CommitWindowOpen, stLedgerV2CommitWindowClose, stLedgerV2CommitWindowSample,
-		stLedgerV2StepTimeouts, stLedgerV2MissedCommitWindows, stLedgerV2UsageCheckpointLag, stLedgerV2UsageCheckpointSample, stLedgerV2PrecomputePauses)
+		stLedgerV2StepTimeouts, stLedgerV2MissedCommitWindows, stLedgerV2UsageCheckpointLag, stLedgerV2UsageCheckpointSample, stLedgerV2PrecomputePauses, stLedgerV2UsageCheckpointProblems, stLedgerV2UsageCheckpointProblemTime)
 	// every kind starts at 0, so the first timeout is an increase
 	for _, kind := range []string{StLedgerV2StepEpoch, StLedgerV2StepFinalize, StLedgerV2StepAnswer, StLedgerV2StepRecord} {
 		stLedgerV2StepTimeouts.WithLabelValues(kind)
 	}
 	for _, state := range []string{"running", "ended", "recovery_source"} {
 		stLedgerV2PrecomputePauses.WithLabelValues(state)
+	}
+	for _, problem := range []string{model.StEpochUsageCheckpointMissing, model.StEpochUsageCheckpointRefused, model.StEpochUsageCheckpointPassedOver, model.StEpochUsageCheckpointStoreUnreadable} {
+		stLedgerV2UsageCheckpointProblems.WithLabelValues(problem)
+		stLedgerV2UsageCheckpointProblemTime.WithLabelValues(problem)
 	}
 }
 

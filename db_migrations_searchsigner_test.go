@@ -3,9 +3,8 @@ package server
 // MG-S1, the search signer's own list (CSRV-M13-01; DESIGN-COMPUTE §14.4; compute-plan-searchsigner-migrations,
 // QD-1375): server's migrations slice never holds it, and its own runner applies it to a database of its own, with an
 // audit table of its own, never beside the platform's tables. The database tests run on the private stack's
-// PostgreSQL through .stack/server-test.sh with -tags sidecar_pending, where this binary links MG-S1, each on a
-// database of the test's own that holds no server migration, as the signer's own database holds none; a release
-// build links no MG-S1, and they skip there, not read.
+// PostgreSQL through .stack/server-test.sh, in a release build as in a pending one, each on a database of the test's
+// own that holds no server migration, as the signer's own database holds none.
 
 import (
 	"context"
@@ -20,11 +19,11 @@ import (
 	"github.com/urnetwork/sidecar/searchsigner"
 )
 
-// The six tables of §14.4's MG-S1 row.
-var searchSignerTestTables = []string{"search_signer_nonce", "search_signer_day", "search_signer_cursor", "search_signer_facilitator", "search_signer_screen", "search_signer_operator_stop"}
+// The eight tables of §14.4's MG-S1 row.
+var searchSignerTestTables = []string{"search_signer_nonce", "search_signer_day", "search_signer_engine_day", "search_signer_cursor", "search_signer_facilitator", "search_signer_screen", "search_signer_operator_stop", "search_signer_float"}
 
 // server's slice holds no statement that creates or names the signer's tables or its runner's audit, and no MG-S1
-// marker, in this build whichever groups it links; MG-S1's own list, where this binary links it, is SRCH's six tables
+// marker, in this build whichever groups it links; MG-S1's own list, which every build links, is SRCH's eight tables
 // as searchsigner gives them, then its marker, and nothing else.
 func TestServerMigrationsNeverHoldTheSignerTables(t *testing.T) {
 	names := append(slices.Clone(searchSignerTestTables), SearchSignerMigrationAuditTable, sidecarMgS1MigrationId)
@@ -44,11 +43,8 @@ func TestServerMigrationsNeverHoldTheSignerTables(t *testing.T) {
 			}
 		}
 	}
-	if SidecarMgS1Linked() != (0 < len(searchSignerMigrations)) || SearchSignerMigrationCount() != len(searchSignerMigrations) {
+	if !SidecarMgS1Linked() || SearchSignerMigrationCount() != len(searchSignerMigrations) {
 		t.Fatalf("linked %t with %d steps", SidecarMgS1Linked(), len(searchSignerMigrations))
-	}
-	if !SidecarMgS1Linked() {
-		return
 	}
 	created := regexp.MustCompile(`CREATE TABLE (\w+)`)
 	tables := []string{}
@@ -73,25 +69,8 @@ func TestServerMigrationsNeverHoldTheSignerTables(t *testing.T) {
 	}
 }
 
-// A release build links no MG-S1, and the runner and readiness refuse there with nothing read.
-func TestSearchSignerMigrationsWaitForTheirLink(t *testing.T) {
-	if SidecarMgS1Linked() {
-		t.Skip("this binary links MG-S1: the database tests hold its runner")
-	}
-	if _, err := ApplySearchSignerDbMigrations(context.Background(), nil); err == nil {
-		t.Fatal("a binary that links no MG-S1 applied it")
-	}
-	ready, why, err := SearchSignerSchemaReady(context.Background())
-	if ready || err != nil || !strings.Contains(why, "links no MG-S1") {
-		t.Fatalf("ready %t %q %v", ready, why, err)
-	}
-}
-
 // Runs callback on a database of the test's own that holds no server migration, as the signer's own holds none.
 func runSearchSignerDatabase(t *testing.T, callback func(t testing.TB, ctx context.Context)) {
-	if !SidecarMgS1Linked() {
-		t.Skip("this binary links no MG-S1: run it under sidecar_pending")
-	}
 	(&TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		callback(tb, context.Background())
 	})
@@ -242,9 +221,6 @@ func TestSearchSignerMigrationsTwoRunsApplyEachStepOnce(t *testing.T) {
 // On server's own database, which holds migration_audit, the runner refuses with nothing made, and the signer's
 // readiness says its pool reaches the wrong database.
 func TestSearchSignerMigrationsRefuseServersDatabase(t *testing.T) {
-	if !SidecarMgS1Linked() {
-		t.Skip("this binary links no MG-S1: run it under sidecar_pending")
-	}
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		if _, err := ApplySearchSignerDbMigrations(ctx, nil); !errors.Is(err, ErrSearchSignerServerDatabase) {

@@ -243,3 +243,74 @@ func TestTasksContinuationSurvivesInterruptionAndWake(t *testing.T) {
 		}
 	})
 }
+
+// What an operator's command reads before it queues more: one job's requests in the queue with their own once keys, args
+// and times, another job's left out, though its once key names the first. A request queued in a transaction is there
+// exactly when that commits.
+func TestTasksPendingRequestsAndScheduleInTx(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		tasks := NewTasks(nil)
+		runAt := server.NowUtc().Truncate(time.Second).Add(time.Hour)
+		request := func(name string, onceKey string) *sidecar.TaskRequest {
+			return &sidecar.TaskRequest{Name: name, OnceKey: onceKey, Args: []byte("args of " + onceKey), RunAt: runAt}
+		}
+		const name = "sidecarhost.test_pending"
+		startTime := time.Now().Add(-time.Second)
+		for _, scheduled := range []*sidecar.TaskRequest{request(name, "one"), request(name, "one"), request(name+"_other", "two"), request("other", name)} {
+			if err := tasks.Schedule(ctx, scheduled); err != nil {
+				tb.Fatal(err)
+			}
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			if err := ScheduleInTx(ctx, tx, request(name, "three")); err != nil {
+				tb.Fatal(err)
+			}
+			if err := ScheduleInTx(ctx, tx, &sidecar.TaskRequest{Name: name}); err == nil {
+				tb.Fatal("a request with no once key was queued")
+			}
+		})
+		if rolledBack := server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.Raise(ScheduleInTx(ctx, tx, request(name, "four")))
+				panic(errors.New("test: the change is taken back"))
+			})
+		}); rolledBack == nil {
+			tb.Fatal("the transaction was not taken back")
+		}
+		pending, err := tasks.PendingRequests(ctx, name)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		found := map[string]bool{}
+		for _, got := range pending {
+			found[got.OnceKey] = true
+			if got.Name != name || string(got.Args) != "args of "+got.OnceKey || !got.RunAt.Equal(runAt) {
+				tb.Fatalf("read %+v", got)
+			}
+		}
+		if len(pending) != 2 || !found["one"] || !found["three"] {
+			tb.Fatalf("read %v, want one and three", found)
+		}
+		// with how long each waits, which a run that fails and moves its time does not change
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at = $1, reschedule_error = 'x', reschedule_error_count = 3 WHERE run_once_key LIKE '%"one"]'`, runAt.Add(48*time.Hour)))
+		})
+		waiting, err := tasks.Pending(ctx, name)
+		if err != nil || len(waiting) != 2 {
+			tb.Fatalf("read %v, %v", waiting, err)
+		}
+		for _, got := range waiting {
+			wantErrorCount := 0
+			if got.Request.OnceKey == "one" {
+				wantErrorCount = 3
+			}
+			if got.ErrorCount != wantErrorCount || got.QueueTime.Before(startTime) || time.Now().Before(got.QueueTime) {
+				tb.Fatalf("read %+v of %s", got, got.Request.OnceKey)
+			}
+		}
+		if pending, err := tasks.PendingRequests(ctx, "sidecarhost.test_none"); err != nil || len(pending) != 0 {
+			tb.Fatalf("read %v, %v", pending, err)
+		}
+	})
+}

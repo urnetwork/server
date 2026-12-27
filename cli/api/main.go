@@ -12,6 +12,7 @@ import (
 	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/core"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -46,9 +47,22 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// GOGC 400 under a 10 GiB soft memory limit, before the process builds
+	// its working set (server CPUOPT20.md api 1, api/runtime_settings.go)
+	api.ApplyRuntimeSettings()
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)
 	server.SetServicePgBouncerPath("api")
+	// one 256 MiB free-list allowance for the message pools, a ceiling the
+	// free lists grow to only as buffers come back to them, instead of the
+	// library's 2 MiB (server.ServiceMessagePoolByteCount)
+	server.ResizeServiceMessagePools(server.ServiceMessagePoolByteCount)
+	// 256 MiB of decoded score pages instead of the model's 64 MiB (server
+	// CPUOPT21.md do now 4)
+	model.ResizeClientScorePageCache(model.ServiceClientScorePageCacheMaxBytes)
+	// 128 MiB of checked client-key records instead of the model's 32 MiB
+	// (server CPUOPT21.md do now 6)
+	model.ResizeStClientKeyRecordCache(model.ServiceStClientKeyRecordCacheMaxByteCount)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 	// the process's Env, operator's global one, which sidecar/handler reads
@@ -69,7 +83,8 @@ Options:
 	// so the two answer every route alike
 	// (controller/api_routes_install.go)
 	defer controller.InstallApiRoutes(ctx, host, nil)()
-	if err := api.Run(ctx, api.RunOptions{Port: port}); err != nil {
+	// the loopback pprof listener, off with API_PPROF=0 (internal/loopbackpprof)
+	if err := api.Run(ctx, api.RunOptions{Port: port, LoopbackPprof: true}); err != nil {
 		panic(err)
 	}
 }

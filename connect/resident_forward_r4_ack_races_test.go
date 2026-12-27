@@ -187,7 +187,7 @@ func TestP2RealOriginForwardedAckRefusalRecoversWithOneApplication(t *testing.T)
 		f.waitIngress("r4-ack-cold-first", 1)
 		p2R4WaitEvent(f, f.coldEntered, "receiver's actual cold allowance reader")
 		queue := owner.resident.forwardIngress[coldShard].queue
-		capacity := cap(queue)
+		capacity := queue.capacity()
 		if capacity != 256 || capacity != f.settings.ResidentForwardQueueSize/shardCount {
 			f.t.Fatalf("R4 actual default capacity=%d settings=%+v", capacity, f.settings)
 		}
@@ -203,7 +203,7 @@ func TestP2RealOriginForwardedAckRefusalRecoversWithOneApplication(t *testing.T)
 			f.expected[label] = 1
 		}
 		// One held consumer gives a stable census; this is not a polling loop.
-		if len(queue) != capacity {
+		if queue.len() != capacity {
 			f.t.Fatal("R4 genuine ACK-origin shard was not actually saturated")
 		}
 		messagesBefore, bytesBefore := p2OriginDrops()
@@ -367,7 +367,7 @@ func TestP2RealOriginAdmittedLazyWorkerJoinsAcrossClose(t *testing.T) {
 		messagesAfter, bytesAfter := p2OriginDrops()
 		// ctx.Done and the now-ready queue can both win. These assertions cover
 		// ownership after the joined final drain; they do not claim both branches.
-		if queue == nil || cap(queue) != 256 || len(queue) != 0 ||
+		if queue == nil || queue.capacity() != 256 || queue.len() != 0 ||
 			after.Messages != before.Messages || after.LogicalBytes != before.LogicalBytes ||
 			after.BackingCharge != before.BackingCharge ||
 			after.Admitted-before.Admitted != 1 || after.Released-before.Released != 1 ||
@@ -394,7 +394,7 @@ func TestP2RealOriginAcceptedForwardBacklogDrainsOnExplicitClose(t *testing.T) {
 		p2R4WaitEvent(f, f.coldEntered, "actual accepted first owner at cold reader")
 		shardIndex := int(f.cold.id[15]) % len(f.source.resident.forwardIngress)
 		queue := f.source.resident.forwardIngress[shardIndex].queue
-		if cap(queue) != 256 {
+		if queue.capacity() != 256 {
 			f.t.Fatal("backlog control changed the actual default queue capacity")
 		}
 		const backlog = 4
@@ -410,7 +410,7 @@ func TestP2RealOriginAcceptedForwardBacklogDrainsOnExplicitClose(t *testing.T) {
 			labels = append(labels, label)
 		}
 		held := p2OriginIngressGroup(f.ledger, f.source.id[15])
-		if len(queue) != backlog || held.Messages-before.Messages != backlog+1 ||
+		if queue.len() != backlog || held.Messages-before.Messages != backlog+1 ||
 			held.Admitted-before.Admitted != backlog+1 || held.Released != before.Released ||
 			!validResidentPayloadGroup(held) {
 			f.t.Fatalf("accepted real backlog did not have the held ownership census: %+v -> %+v", before, held)
@@ -423,7 +423,7 @@ func TestP2RealOriginAcceptedForwardBacklogDrainsOnExplicitClose(t *testing.T) {
 		p2R4WaitClose(f, result)
 		after := p2OriginIngressGroup(f.ledger, f.source.id[15])
 		messagesAfter, bytesAfter := p2OriginDrops()
-		if len(queue) != 0 || after.Messages != before.Messages ||
+		if queue.len() != 0 || after.Messages != before.Messages ||
 			after.LogicalBytes != before.LogicalBytes || after.BackingCharge != before.BackingCharge ||
 			after.Admitted-before.Admitted != backlog+1 || after.Released-before.Released != backlog+1 ||
 			messagesAfter != messagesBefore || bytesAfter != bytesBefore {

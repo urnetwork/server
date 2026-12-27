@@ -7,18 +7,55 @@ import (
 	"testing"
 )
 
-// Every group stays pending until its own Gn-out. A release build links none of
-// them, so no group reports linked and no statement of the migrations slice names
-// what a group creates or ends with. A Gn-out that registers a group moves its
-// names out of this check with it.
+// What each of the first groups creates, by its marker.
+var sidecarGroupReleaseNames = map[string][]string{
+	sidecarMg0MigrationId: {"network_client_owner", "auth_code_api_key_id"},
+	// with §20's part (QUOTA-M1-02)
+	sidecarMg1MigrationId: {"network_auth_key", "network_admin_event", "sidecar_identity", "network_sidecar_limit"},
+	// §20's part (QUOTA-M2-02)
+	sidecarMg2MigrationId: {
+		"network_quota_state", "network_service_usage", "service_debit_journal", "service_usage_batch", "protect_pending_service_debit",
+	},
+}
+
+// A group stays pending until its own Gn-out. A release build links none that is
+// pending, so none reports linked, and no statement of the migrations slice names
+// what such a group creates or ends with. One that promote registered is linked,
+// at its version.
 func TestReleaseBuildRegistersNoPendingGroup(t *testing.T) {
-	for _, linked := range []func() bool{
-		SidecarMg0Linked, SidecarMg1Linked, SidecarMg2Linked, SidecarMg5Linked,
-		SidecarMg6Linked, SidecarMg7Linked, SidecarMg8Linked, SidecarMg9Linked,
-		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
+	names := []string{}
+	for _, group := range []struct {
+		id     string
+		linked func() bool
+	}{
+		{id: sidecarMg0MigrationId, linked: SidecarMg0Linked},
+		{id: sidecarMg1MigrationId, linked: SidecarMg1Linked},
+		{id: sidecarMg2MigrationId, linked: SidecarMg2Linked},
+		{id: sidecarMg5MigrationId, linked: SidecarMg5Linked},
+		{id: sidecarMg6MigrationId, linked: SidecarMg6Linked},
+		{id: sidecarMg7MigrationId, linked: SidecarMg7Linked},
+		{id: sidecarMg8MigrationId, linked: SidecarMg8Linked},
+		{id: sidecarMg9MigrationId, linked: SidecarMg9Linked},
+		{id: sidecarMgC1MigrationId, linked: SidecarMgC1Linked},
+		{id: sidecarMgC2MigrationId, linked: SidecarMgC2Linked},
+		{id: sidecarMgC3MigrationId, linked: SidecarMgC3Linked},
+		{id: sidecarAbuseFlaggerAttributionMigrationId, linked: SidecarAbuseFlaggerAttributionLinked},
+		{id: sidecarMailDnsMigrationId, linked: SidecarMailDnsLinked},
+		{id: sidecarMgF1MigrationId, linked: SidecarMgF1Linked},
+		{id: sidecarFeedbackTriageMigrationId, linked: SidecarFeedbackTriageLinked},
+		{id: sidecarMailPolicyMigrationId, linked: SidecarMailPolicyLinked},
+		{id: sidecarMailObservationMigrationId, linked: SidecarMailObservationLinked},
+		{id: sidecarTeamChargesMigrationId, linked: SidecarTeamChargesLinked},
+		{id: servicesInquiryMigrationId, linked: ServicesInquiryLinked},
+		{id: sidecarMemberSuspensionMigrationId, linked: SidecarMemberSuspensionLinked},
+		{id: sidecarPlanEndMigrationId, linked: SidecarPlanEndLinked},
 	} {
-		if linked() {
-			t.Fatal("a release build links a pending group")
+		registered := 0 < sidecarRegisteredVersions[group.id]
+		if group.linked() != registered {
+			t.Fatalf("%s: linked = %t in a release build, registered = %t", group.id, group.linked(), registered)
+		}
+		if !registered {
+			names = append(append(names, group.id), sidecarGroupReleaseNames[group.id]...)
 		}
 	}
 	if 0 < len(sidecarPendingMigrations()) {
@@ -26,15 +63,9 @@ func TestReleaseBuildRegistersNoPendingGroup(t *testing.T) {
 	}
 	// MG0's permissive competition step replaces functions main already names,
 	// so the name check below cannot see it
-	if version := CompetitionSidecarSourceMigrationVersion(); version != 0 {
-		t.Fatalf("a release build registers the competition's permissive step at version %d", version)
+	if version := CompetitionSidecarSourceMigrationVersion(); (0 < version) != (0 < sidecarRegisteredVersions[sidecarMg0MigrationId]) {
+		t.Fatalf("a release build registers the competition's permissive step at version %d without MG0", version)
 	}
-	names := append([]string{
-		"network_client_owner", "auth_code_api_key_id", "network_auth_key", "network_admin_event", "sidecar_identity",
-		// §20's parts of MG1 and MG2 (QUOTA-M1-02, QUOTA-M2-02)
-		"network_sidecar_limit", "network_quota_state", "network_service_usage", "service_debit_journal",
-		"service_usage_batch", "protect_pending_service_debit",
-	}, sidecarGroupMarkerIds...)
 	for index, migration := range migrations {
 		sql := ""
 		switch value := migration.(type) {

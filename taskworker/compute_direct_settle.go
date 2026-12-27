@@ -14,7 +14,9 @@
 //	            process's own is a client of the compute block's signing route (computesign), where the environment
 //	            gives its URL and vault the bearer (installComputeHotkeyClient)
 //
-// A deployment whose policy pins no direct provider this release enables, and whose file gives no K_P, has nothing to
+// The run is installed only where this release enables a provider that is called directly here: until engy or SayGM has
+// agreed in writing (§4.7) none is, so the job has no schedule and fails nothing, and the env that enables one has it
+// from its next start. A deployment whose policy pins no such provider, and whose file gives no K_P, has nothing to
 // settle: its runs end at once. One that names a provider this process cannot ask pages and fails each run: that
 // provider's calls stay held and uncharged, no lookup is marked failing, which would stop the broker's new calls for a
 // fault that is this process's own, and each is released at no charge when its day ends.
@@ -286,9 +288,15 @@ func (self *computeDirectAsked) Reachable(ctx context.Context, id computeservice
 	return self.registry.Reachable(ctx, id)
 }
 
-// Installs the job's run where this binary links the ledger's group, the job's own. Answers what removes it, never nil.
+// Whether this release enables a provider here that is called directly.
+func (self *ComputeDirectSettleRun) open() bool {
+	return computeservice.ComputeDirectProviderOpen(computeProviderSettingsPaying(self.args.Providers, &computeservice.GammaTreasuryConfig{}))
+}
+
+// Installs the job's run where this binary links the ledger's group, the job's own, and a direct provider is open.
+// Answers what removes it, never nil.
 func installComputeDirectSettleRun(linked func(group string) bool, run *ComputeDirectSettleRun) func() {
-	if !linked(work.ComputeJobGroupLedger) {
+	if !linked(work.ComputeJobGroupLedger) || !run.open() {
 		return func() {}
 	}
 	return work.InstallComputeDirectSettle(run.Run)

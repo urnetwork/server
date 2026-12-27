@@ -256,7 +256,7 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		// Community's rules at api, which are off by default and which no block's config turns on: without them the
 		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
-		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	}
 	world := NewWorld(t, worldSettings)
 	userVariantCleanup(t, world.Close)

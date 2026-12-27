@@ -33,11 +33,18 @@ type problem struct {
 
 	frames         []tangentFrame
 	genesisWeights []float64
+	// each node's genesis radius as anchored: at least GenesisMinRadiusKm and
+	// at most half the earth
+	radiiKm []float64
 	// a node whose genesis is exact (a zero radius with a zero floor) and never
 	// moves
 	pinned         []bool
 	regionEnabled  []bool
 	countryEnabled []bool
+
+	// each source's access delay in ms (accessOffsetMs), already taken off
+	// the round trip of every term it measured
+	accessOffsetsMs []float64
 
 	// ordered by source and then target; node i's own terms are
 	// terms[sourceStarts[i]:sourceStarts[i+1]], and the terms toward it are
@@ -87,11 +94,15 @@ type problem struct {
 
 	droppedNodeCount int
 	droppedTermCount int
+	// of droppedTermCount, the terms whose implied distance is over half the
+	// earth's circumference
+	droppedFarTermCount int
 }
 
 // A term as the solve keeps it. The float64 holds the round trip during
-// duplicate selection, then the implied distance when calibration is fixed.
-// Keeping full precision matters when a genesis is exactly the truth.
+// duplicate selection, then the round trip less its source's access delay,
+// then the implied distance when calibration is fixed. Keeping full precision
+// matters when a genesis is exactly the truth.
 type problemTerm struct {
 	source           uint32
 	target           uint32
@@ -110,7 +121,8 @@ func (self *problemTerm) other(i int) int {
 	return int(self.source)
 }
 
-// The implied distance d̂ = k·max(0, rtt − o).
+// The implied distance d̂ = k·max(0, rtt − o − a_s), a_s the source's access
+// delay.
 func (self *problem) impliedKm(term *problemTerm) float64 {
 	if self.fixedTermDistances {
 		return term.rttMsOrImpliedKm
@@ -288,6 +300,31 @@ func newProblem(nodes []Node, terms []Term, nodeIdRefusals map[string]Refusals, 
 	}
 	given = nil
 
+	// the geneses first: each source's access delay is measured against them
+	// as its terms are indexed
+	self.frames = make([]tangentFrame, n)
+	self.genesisWeights = make([]float64, n)
+	self.radiiKm = make([]float64, n)
+	self.pinned = make([]bool, n)
+	self.parallelNodes(func(i int) {
+		node := &self.nodes[i]
+		self.frames[i] = newTangentFrame(node.Genesis)
+		// A radius under the floor, zero or NaN anchors at the floor; one
+		// wider than half the earth anchors as half the earth. Every genesis
+		// weight is then positive, which is what keeps every block of the
+		// solve well posed.
+		radiusKm := settings.GenesisMinRadiusKm
+		if radiusKm < node.RadiusKm {
+			radiusKm = min(node.RadiusKm, halfCircumferenceKm)
+		}
+		if 0 < radiusKm {
+			self.radiiKm[i] = radiusKm
+			self.genesisWeights[i] = 1 / (radiusKm * radiusKm)
+		} else {
+			self.pinned[i] = true
+		}
+	})
+
 	self.indexTerms(terms)
 
 	// Color the nodes so that no two of a color share a term: greedily, in
@@ -335,9 +372,6 @@ func newProblem(nodes []Node, terms []Term, nodeIdRefusals map[string]Refusals, 
 		colorFill[colors[i]] += 1
 	}
 
-	self.frames = make([]tangentFrame, n)
-	self.genesisWeights = make([]float64, n)
-	self.pinned = make([]bool, n)
 	self.regionEnabled = make([]bool, n)
 	self.countryEnabled = make([]bool, n)
 	self.corrections = make([]Offset, n)
@@ -349,20 +383,6 @@ func newProblem(nodes []Node, terms []Term, nodeIdRefusals map[string]Refusals, 
 	self.excluded = make([]bool, n)
 	self.parallelNodes(func(i int) {
 		node := &self.nodes[i]
-		self.frames[i] = newTangentFrame(node.Genesis)
-		// A radius under the floor, zero or NaN anchors at the floor; one
-		// wider than half the earth anchors as half the earth. Every genesis
-		// weight is then positive, which is what keeps every block of the
-		// solve well posed.
-		radiusKm := settings.GenesisMinRadiusKm
-		if radiusKm < node.RadiusKm {
-			radiusKm = min(node.RadiusKm, halfCircumferenceKm)
-		}
-		if 0 < radiusKm {
-			self.genesisWeights[i] = 1 / (radiusKm * radiusKm)
-		} else {
-			self.pinned[i] = true
-		}
 		correction := node.PreviousCorrection
 		finite := !math.IsNaN(correction.NorthKm) && !math.IsInf(correction.NorthKm, 0) &&
 			!math.IsNaN(correction.EastKm) && !math.IsInf(correction.EastKm, 0)
@@ -396,10 +416,12 @@ func newProblem(nodes []Node, terms []Term, nodeIdRefusals map[string]Refusals, 
 }
 
 // Validates the terms, orders them by source and then target, keeps
-// one per ordered pair, and builds the index of the terms toward each node.
-// The ordering is a counting sort by source followed by a sort of each
-// source's few terms by target, so it is linear in the terms however many
-// there are.
+// one per ordered pair, takes each source's access delay off its round trips
+// (accessOffsetMs), drops the terms that then bound nothing (an implied
+// distance over half the earth), and builds the index of the terms toward
+// each node. The ordering is a counting sort by source followed by a sort of
+// each source's few terms by target, so it is linear in the terms however
+// many there are.
 func (self *problem) indexTerms(terms []Term) {
 	settings := self.settings
 	n := len(self.nodes)
@@ -465,8 +487,13 @@ func (self *problem) indexTerms(terms []Term) {
 
 	// Within each source, by target; of repeats of an ordered pair the one
 	// with the most samples comes first, then the shorter round trip, and is
-	// the one kept, so the choice does not depend on the input order.
+	// the one kept, so the choice does not depend on the input order. Then
+	// the source's access delay, over the terms kept, is taken off each of
+	// their round trips, and a term whose implied distance is still over
+	// half the earth is marked to drop (its round trip set to NaN).
+	self.accessOffsetsMs = make([]float64, n)
 	repeats := make([]int, self.chunks(n))
+	fars := make([]int, self.chunks(n))
 	self.parallel(len(repeats), func(c int) {
 		start, end := self.chunkRange(c, n)
 		for i := start; i < end; i += 1 {
@@ -485,22 +512,42 @@ func (self *problem) indexTerms(terms []Term) {
 					repeats[c] += 1
 				}
 			}
+			offsetMs := self.accessOffsetMs(i, own)
+			self.accessOffsetsMs[i] = offsetMs
+			for j := range own {
+				if 0 < j && own[j].target == own[j-1].target {
+					continue
+				}
+				own[j].rttMsOrImpliedKm -= offsetMs
+				if halfCircumferenceKm < self.impliedKmFromRtt(own[j].rttMsOrImpliedKm) {
+					own[j].rttMsOrImpliedKm = math.NaN()
+					fars[c] += 1
+				}
+			}
 		}
 	})
 	repeatCount := 0
 	for _, count := range repeats {
 		repeatCount += count
 	}
-	self.droppedTermCount += repeatCount
+	farCount := 0
+	for _, count := range fars {
+		farCount += count
+	}
+	self.droppedTermCount += repeatCount + farCount
+	self.droppedFarTermCount = farCount
 
-	// drop the repeats
+	// drop the repeats and the terms that bound nothing
 	self.terms = sorted
 	self.sourceStarts = make([]uint32, n+1)
-	if 0 < repeatCount {
-		self.terms = make([]problemTerm, 0, len(sorted)-repeatCount)
+	if 0 < repeatCount+farCount {
+		self.terms = make([]problemTerm, 0, len(sorted)-repeatCount-farCount)
 		for i := 0; i < n; i += 1 {
 			for j := starts[i]; j < starts[i+1]; j += 1 {
 				if starts[i] < j && sorted[j].target == sorted[j-1].target {
+					continue
+				}
+				if math.IsNaN(sorted[j].rttMsOrImpliedKm) {
 					continue
 				}
 				self.terms = append(self.terms, sorted[j])
@@ -530,4 +577,43 @@ func (self *problem) indexTerms(terms []Term) {
 		self.incoming[fill[target]] = uint32(k)
 		fill[target] += 1
 	}
+}
+
+// Source i's access delay in ms: the delay its round trips carry beyond the
+// propagation the geometry allows (a residential, cellular or Wi-Fi first
+// hop, the far end's own, and the time either takes to answer), which every
+// one of them pays alike and which the implied distance of §5.1 would
+// otherwise read as distance -- a median 140 ms, 14 000 km at KmPerMs, on the
+// fleet's provider pings (2026-12-21).
+//
+// It is the most every one of its kept terms (own, ordered by target, the
+// first of each target kept) proves, with both ends anywhere within their
+// genesis radii: the least over them of rtt − o − (d(g_s, g_t) + r_s + r_t)/k,
+// and never below zero. While both geneses are within their radii of the
+// truth, the true distance is at most d(g_s, g_t) + r_s + r_t, so this never
+// exceeds the true delay and every bound stays an upper bound on the truth.
+// A source whose pings put it nearer a peer than its genesis allows, even with
+// no delay at all, gets none, and its pings bound it as measured: that is
+// the evidence that moves a node. 0 for a source with no terms, for an
+// uncalibrated k, and under the symmetric loss (Settings.Asymmetric off),
+// which reads every round trip as the distance itself: there the delay that
+// leaves the genesis just inside its bounds is no estimate of anything.
+func (self *problem) accessOffsetMs(i int, own []problemTerm) float64 {
+	settings := self.settings
+	if !settings.Asymmetric || !(0 < settings.KmPerMs) || math.IsInf(settings.KmPerMs, 1) {
+		return 0
+	}
+	offsetMs := math.Inf(1)
+	for j := range own {
+		if 0 < j && own[j].target == own[j-1].target {
+			continue
+		}
+		t := own[j].target
+		reachKm := DistanceKm(self.nodes[i].Genesis, self.nodes[t].Genesis) + self.radiiKm[i] + self.radiiKm[t]
+		offsetMs = min(offsetMs, own[j].rttMsOrImpliedKm-settings.OverheadMs-reachKm/settings.KmPerMs)
+	}
+	if !(0 < offsetMs) || math.IsInf(offsetMs, 1) {
+		return 0
+	}
+	return offsetMs
 }

@@ -47,6 +47,8 @@ type userFlSupportRoute struct {
 	// the notice's lists, nil for the fixture's own
 	exposed []string
 	private []string
+	// the notice doesn't name the company and its days
+	unnamed bool
 	// the host the policy names, the fixture's own where empty; hostless names none, the notice standing without one
 	host     string
 	hostless bool
@@ -90,7 +92,7 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	policy := self.release.NewPolicy(self.version)
 	line := &sidecar.SupportPolicyLine{Host: cmp.Or(route.host, userHelpHost), Subprocessors: []*sidecar.SupportSubprocessor{}}
 	if route.company != "" {
-		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: route.company, Purpose: "test triage", Retention: "none"})
+		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: route.company, Purpose: "test triage", Retention: "0 days", Hosts: []string{"model.example.com"}})
 	}
 	support, err := json.Marshal(line)
 	if err != nil {
@@ -109,7 +111,10 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	notice.Locales[0].Exposed = []string{"The support conversation includes only the submitted fixture."}
 	notice.Locales[0].Private = []string{"Other fixture records stay private."}
 	if route.exposed != nil {
-		notice.Locales[0].Exposed, notice.Locales[0].Private = route.exposed, route.private
+		notice.Locales[0].Exposed, notice.Locales[0].Private = slices.Clone(route.exposed), route.private
+	}
+	if route.company != "" && !route.unnamed {
+		notice.Locales[0].Exposed = append(notice.Locales[0].Exposed, route.company+" reads it and keeps it 0 days.")
 	}
 	signed, err := self.release.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {

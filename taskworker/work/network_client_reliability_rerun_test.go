@@ -1,6 +1,5 @@
-// When UpdateReliabilities runs again, and how long client scores refresh before
-// its network stage: the schedule on its own, and the bound and the range the
-// stage keeps through the task.
+// When UpdateReliabilities runs again: the schedule on its own, and for how long
+// disrupted scores bring the next run forward.
 package work
 
 import (
@@ -48,7 +47,7 @@ func TestUpdateReliabilitiesNextRunTime(t *testing.T) {
 	}
 }
 
-// A run that defers nothing stores the args and result the task always had, so
+// An undisrupted run stores the args and result the task always had, so
 // a worker of either build reads the other's.
 func TestUpdateReliabilitiesArgsKeepTheirForm(t *testing.T) {
 	minTime := time.Unix(1_796_262_000, 0).UTC()
@@ -70,43 +69,39 @@ func TestUpdateReliabilitiesArgsKeepTheirForm(t *testing.T) {
 	}
 }
 
-// A hour judged across a gap publishes, and still puts off the network stage:
-// its scores come from fewer blocks than they will, so the next run, half an
-// hour after this short one, refreshes them before the stage.
-func TestUpdateReliabilitiesJudgedAcrossGapDefersTheNetworkStage(t *testing.T) {
+// An hour judged across a gap publishes, and the run still counts as disrupted:
+// its scores come from fewer blocks than they will. Nothing is held, so the next
+// run keeps the usual schedule.
+func TestUpdateReliabilitiesJudgedAcrossGapCountsAsDisrupted(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingReliabilityGap(t, 12, 30)
 		defer fixture.clientSession.Cancel()
 		fixture.setDrained(fixture.maxDrainedBlockNumber, 0)
-		deferralsBefore := testutil.ToFloat64(updateReliabilitiesNetworkDeferralsCounter)
+		disruptedRunsBefore := testutil.ToFloat64(updateReliabilitiesDisruptedRunsCounter)
 		start := server.NowUtc()
-		minTime := start.Add(-time.Hour)
-		successor := fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime})
+		successor := fixture.run(&UpdateReliabilitiesArgs{MinTime: start.Add(-time.Hour)})
 		successor.assertNormalSchedule(t, "judged across a gap")
 		for lookbackIndex := range model.ClientLookbacks {
 			if maxBlockNumber, count := fixture.scores(lookbackIndex, 1); maxBlockNumber != fixture.maxDrainedBlockNumber+1 || count != testingReliabilityGapClientCount {
 				t.Errorf("lookback %d: scores to block %d, %d of %d at full weight", lookbackIndex, maxBlockNumber, count, testingReliabilityGapClientCount)
 			}
 		}
-		if maxBlockNumber := fixture.networkMaxBlockNumber(); maxBlockNumber != 0 {
-			t.Errorf("the network stage ran, to block %d", maxBlockNumber)
-		}
 		var args UpdateReliabilitiesArgs
 		server.Raise(json.Unmarshal([]byte(successor.argsJson), &args))
-		if !args.MinTime.Equal(minTime) || args.DisruptTime.Before(start) || successor.postEnd.Before(args.DisruptTime) {
+		if args.MinTime.Before(start) || args.DisruptTime.Before(start) || successor.postEnd.Before(args.DisruptTime) {
 			t.Errorf("the successor's args %s", successor.argsJson)
 		}
-		if deferrals := testutil.ToFloat64(updateReliabilitiesNetworkDeferralsCounter) - deferralsBefore; deferrals != 1 {
-			t.Errorf("%g deferrals counted, want 1", deferrals)
+		if disruptedRuns := testutil.ToFloat64(updateReliabilitiesDisruptedRunsCounter) - disruptedRunsBefore; disruptedRuns != 1 {
+			t.Errorf("%g disrupted runs counted, want 1", disruptedRuns)
 		}
 	})
 }
 
-// Client scores refresh first at most MaxDisruptTime from the first run in a
-// row that found them disrupted. Then the runs keep their usual stages and
-// schedule, with scores still held, and the chain remembers the first run until
-// a settled one, so the bound is of the whole disruption.
-func TestUpdateReliabilitiesRefreshFirstIsBounded(t *testing.T) {
+// The next run comes early at most MaxDisruptTime from the first run in a row
+// that found scores disrupted. Then the runs keep their usual schedule, with
+// scores still held, and the chain remembers the first run until a settled one,
+// so the bound is of the whole disruption.
+func TestUpdateReliabilitiesEarlyRunsAreBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingReliabilityGap(t, 100, 2)
 		defer fixture.clientSession.Cancel()
@@ -120,10 +115,11 @@ func TestUpdateReliabilitiesRefreshFirstIsBounded(t *testing.T) {
 
 		// within it, from the same first run
 		disruptTime := server.NowUtc().Add(-settings.MaxDisruptTime + 5*time.Minute)
+		start := server.NowUtc()
 		successor := fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, DisruptTime: disruptTime})
 		args := successorArgs(successor)
-		if !args.MinTime.Equal(minTime) || !args.DisruptTime.Equal(disruptTime) || fixture.networkMaxBlockNumber() != 0 {
-			t.Errorf("within the bound: args %s, network stage to block %d", successor.argsJson, fixture.networkMaxBlockNumber())
+		if args.MinTime.Before(start) || !args.DisruptTime.Equal(disruptTime) {
+			t.Errorf("within the bound: args %s", successor.argsJson)
 		}
 		if wait := successor.runAt.Sub(successor.postEnd); 10*time.Minute < wait {
 			t.Errorf("within the bound the next run is in %s", wait)
@@ -131,15 +127,12 @@ func TestUpdateReliabilitiesRefreshFirstIsBounded(t *testing.T) {
 
 		// past it, a run of the same disruption
 		disruptTime = server.NowUtc().Add(-settings.MaxDisruptTime)
-		start := server.NowUtc()
+		start = server.NowUtc()
 		successor = fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, DisruptTime: disruptTime})
 		successor.assertNormalSchedule(t, "past the bound")
 		args = successorArgs(successor)
 		if args.MinTime.Before(start) || !args.DisruptTime.Equal(disruptTime) {
 			t.Errorf("past the bound: args %s", successor.argsJson)
-		}
-		if maxBlockNumber := fixture.networkMaxBlockNumber(); maxBlockNumber != fixture.maxDrainedBlockNumber+1 {
-			t.Errorf("past the bound the network stage ended at %d, want %d", maxBlockNumber, fixture.maxDrainedBlockNumber+1)
 		}
 		if maxBlockNumber, _ := fixture.scores(1, 0); maxBlockNumber != 0 {
 			t.Errorf("past the bound the hour was judged, to block %d", maxBlockNumber)
@@ -160,52 +153,9 @@ func TestUpdateReliabilitiesRefreshFirstIsBounded(t *testing.T) {
 			if wait := successor.runAt.Sub(successor.postEnd); wait < c.minWait || c.maxWait < wait {
 				t.Errorf("a stale rollup disrupted since %s: the next run is in %s", c.disruptTime, wait)
 			}
-			if !args.MinTime.Equal(minTime) || !args.DisruptTime.Equal(c.disruptTime) {
+			if !args.DisruptTime.Equal(c.disruptTime) {
 				t.Errorf("a stale rollup disrupted since %s: args %s", c.disruptTime, successor.argsJson)
 			}
-		}
-	})
-}
-
-// The stage that runs after it was put off covers the range from where it
-// left off, the buckets of the deferred runs included.
-func TestUpdateReliabilitiesDeferredNetworkStageKeepsItsRange(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		fixture := newTestingReliabilityGap(t, 100, 2)
-		defer fixture.clientSession.Cancel()
-		fixture.setDrained(fixture.maxDrainedBlockNumber, 0)
-		// the last network stage was four hours ago, before the gap
-		minTime := server.NowUtc().Add(-4 * time.Hour)
-		deferred := fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime})
-		var args UpdateReliabilitiesArgs
-		server.Raise(json.Unmarshal([]byte(deferred.argsJson), &args))
-		if !args.MinTime.Equal(minTime) || args.DisruptTime.IsZero() {
-			t.Fatalf("the successor's args %s", deferred.argsJson)
-		}
-		// the gap leaves the hour: its blocks drain after all
-		fixture.drain(fixture.lastBlockNumber+1, 100, testingReliabilityGapClientCount)
-		settled := fixture.run(&args)
-		settled.assertNormalSchedule(t, "settled")
-		var settledArgs UpdateReliabilitiesArgs
-		server.Raise(json.Unmarshal([]byte(settled.argsJson), &settledArgs))
-		if !settledArgs.DisruptTime.IsZero() || settledArgs.MinTime.Before(deferred.postEnd) {
-			t.Errorf("the settled run's successor has args %s", settled.argsJson)
-		}
-		ctx := t.Context()
-		var minBucketNumber, maxBucketNumber int64
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(
-				ctx,
-				`SELECT COALESCE(MIN(bucket_number), 0), COALESCE(MAX(bucket_number), 0) FROM network_connection_reliability_window WHERE network_id = $1`,
-				fixture.networkId,
-			).Scan(&minBucketNumber, &maxBucketNumber))
-		})
-		blockCountPerBucket := int64(model.ReliabilityBlockCountPerBucket())
-		if want := (minTime.Unix()/60 - 5) / blockCountPerBucket; want < minBucketNumber || minBucketNumber == 0 {
-			t.Errorf("the stage's buckets start at %d, want %d", minBucketNumber, want)
-		}
-		if want := fixture.maxDrainedBlockNumber / blockCountPerBucket; maxBucketNumber != want {
-			t.Errorf("the stage's buckets end at %d, want %d", maxBucketNumber, want)
 		}
 	})
 }
@@ -244,7 +194,7 @@ func TestUpdateReliabilitiesEarlyRunSurvivesWorkerStart(t *testing.T) {
 // with the location pass and the client scores that day's took. The first run
 // holds the five minutes and the hour, the second publishes the five minutes
 // seven minutes later, the third judges the hour on the 40 blocks from 01:20Z
-// on, and the fourth, settled, does the network stage. The pool never falls.
+// on, and the fourth is settled. The pool never falls.
 func TestUpdateReliabilitiesChainAfterGap(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

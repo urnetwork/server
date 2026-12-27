@@ -18,9 +18,12 @@ package sidecarhost
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -133,7 +136,9 @@ func (self *Tasks) Schedule(ctx context.Context, request *sidecar.TaskRequest) (
 	return nil
 }
 
-// Queues the request as Schedule does, in the caller's transaction: it commits with the rows it follows, or not at all.
+// Queues request in tx, as Schedule does outside one, so it is queued exactly when tx commits. For a job a change of the
+// rows owes, such as the deletion of an account's hosted storage. It runs where a task worker adds the Target of a
+// registry that has a function for its name. A failed write raises, as every write in tx does.
 func ScheduleInTx(ctx context.Context, tx server.PgTx, request *sidecar.TaskRequest) error {
 	if err := validateSidecarTask(request); err != nil {
 		return err
@@ -142,6 +147,81 @@ func ScheduleInTx(ctx context.Context, tx server.PgTx, request *sidecar.TaskRequ
 	defer clientSession.Cancel()
 	task.ScheduleTaskInTx(tx, RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, sidecarTaskOptions(request)...)
 	return nil
+}
+
+// The requests of the job name still in the queue, waiting or running: what an operator's command reads before it queues
+// more. It reads by the function's own index, not the whole queue.
+func (self *Tasks) PendingRequests(ctx context.Context, name string) ([]*sidecar.TaskRequest, error) {
+	pending, err := self.Pending(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	requests := []*sidecar.TaskRequest{}
+	for _, one := range pending {
+		requests = append(requests, one.Request)
+	}
+	return requests, nil
+}
+
+// A request still in the queue.
+type PendingRequest struct {
+	TaskId  server.Id
+	Request *sidecar.TaskRequest
+	// When it was queued first, by its task's id; its RunAt moves with each failed run.
+	QueueTime time.Time
+	// How many runs of it failed.
+	ErrorCount int
+}
+
+// PendingRequests' requests, each with how long it has been in the queue and how often it failed.
+func (self *Tasks) Pending(ctx context.Context, name string) (requests []*PendingRequest, returnErr error) {
+	// a once key is stored as ["sidecar","<name>","<once key>"]
+	keyPrefix, err := json.Marshal([]string{"sidecar", name})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			returnErr = recoveredError(recovered)
+		}
+	}()
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT task_id, args_json, run_once_key, run_at, reschedule_error_count
+				FROM pending_task
+				WHERE
+					regexp_replace(function_name, '/v[0-9]+', '', 'g') = regexp_replace($1::text, '/v[0-9]+', '', 'g') AND
+					strpos(run_once_key, $2) = 1
+			`,
+			self.target.TargetFunctionName(),
+			strings.TrimSuffix(string(keyPrefix), "]")+",",
+		)
+		server.WithPgResult(result, err, func() {
+			requests = []*PendingRequest{}
+			for result.Next() {
+				var argsJson, runOnceKey string
+				request := &sidecar.TaskRequest{Name: name}
+				var taskId server.Id
+				errorCount := 0
+				server.Raise(result.Scan(&taskId, &argsJson, &runOnceKey, &request.RunAt, &errorCount))
+				args := &SidecarTaskArgs{}
+				server.Raise(json.Unmarshal([]byte(argsJson), args))
+				key := []string{}
+				server.Raise(json.Unmarshal([]byte(runOnceKey), &key))
+				if args.Name != name || len(key) != 3 {
+					continue
+				}
+				request.Args = args.Args
+				request.OnceKey = key[2]
+				// an id begins with the milliseconds of when it was made
+				queueTime := time.UnixMilli(int64(binary.BigEndian.Uint64(taskId[:8]) >> 16)).UTC()
+				requests = append(requests, &PendingRequest{TaskId: taskId, Request: request, QueueTime: queueTime, ErrorCount: errorCount})
+			}
+		})
+	})
+	return requests, nil
 }
 
 // The same checks apply to an independent request and a continuation.

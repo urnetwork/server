@@ -16,6 +16,9 @@ import (
 // (sidecar_stage2_on.go), which waits for D-SDK-11's desktop app and extension
 // releases; every other binary keeps stage 1's routes and this gate
 // (sidecar_stage2_off.go). The switch is question team-m1-07-stage2-switch.
+// It waits for sidecar.yml's full_sign_ins_since too: without that time no old
+// sign-in is known to be limited, and any of them could set up a device
+// (session/limited_sign_in.go).
 
 // The refusal's text. A client tells the refusal apart by its code, not_preview,
 // never by this text: enroll's 403 and auth-client's error object both carry it
@@ -31,7 +34,6 @@ func SidecarPreviewAllowed(networkId server.Id) bool {
 }
 
 // Uses the supplied snapshot when a caller also checks its service gates.
-// A mint can leave the snapshot nil and skip the config read entirely in stage 2.
 func sidecarPreviewAllowed(networkId server.Id, config *server.SidecarConfig) bool {
 	if SidecarStage2Live() {
 		return true
@@ -46,13 +48,18 @@ func sidecarPreviewAllowed(networkId server.Id, config *server.SidecarConfig) bo
 var sidecarStage2Override atomic.Pointer[bool]
 
 // Whether §7.4's stage 2 is live in this binary: enrollment is open to every
-// network. The six moved routes refuse every client token whatever its state,
-// since AUTHZ1.md's step 1 (2026-12-12).
+// network. It takes the build's tag and a full_sign_ins_since that has passed.
+// The six moved routes refuse every client token whatever its state, since
+// AUTHZ1.md's step 1 (2026-12-12).
 func SidecarStage2Live() bool {
 	if override := sidecarStage2Override.Load(); override != nil {
 		return *override
 	}
-	return sidecarStage2Build
+	if !sidecarStage2Build {
+		return false
+	}
+	_, sinceSet := server.CurrentSidecarConfig().FullSignInsSince(server.NowUtc())
+	return sinceSet
 }
 
 // Sets stage 2's state for a test until the returned restore.

@@ -153,6 +153,11 @@ func TestDrawOrderSitesShareOneOrder(t *testing.T) {
 		"pro_grant_cycle_model.go": 2,
 		// the validator data grant's own kind
 		"validator_data_grant_model.go": 1,
+		// the daily free grant's own kind: one looks for a grant the network holds already, the others name the day's row of
+		// transfer_balance_grant_progress, whose kind is part of its key
+		"free_grant_day_model.go": 5,
+		// a recorded run of a kind, in transfer_balance_grant_run, whose kind is part of its key
+		"subscription_grant_model.go": 1,
 	}
 	sortFunctions := map[string]bool{
 		"slices.SortFunc":         true,

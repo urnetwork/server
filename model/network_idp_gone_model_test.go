@@ -161,10 +161,10 @@ func TestNetworkIdpGoneTakesTheFreshValueAlone(t *testing.T) {
 		}
 		events := GetNetworkAdminEvents(ctx, networkId, 0, 0)[eventCount:]
 		if len(events) != 2 || events[0].Action != AdminEventActionMemberReauthClear || events[0].TargetId == nil || *events[0].TargetId != owner.MemberId ||
-			events[1].Action != AdminEventActionSsoRequiredRemove || events[0].ActorKind != AdminEventActorSystem || events[1].ActorKind != AdminEventActorSystem {
+			events[1].Action != AdminEventActionSsoRequiredOff || events[0].ActorKind != AdminEventActorSystem || events[1].ActorKind != AdminEventActorSystem {
 			t.Fatalf("the events: %+v", events)
 		}
-		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoOptional})
+		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoNotRequired})
 
 		// the second run
 		lookupCount := domains.resolver.lookupCount()
@@ -174,7 +174,7 @@ func TestNetworkIdpGoneTakesTheFreshValueAlone(t *testing.T) {
 		if after := GetNetworkAdminEvents(ctx, networkId, 0, 0); len(after) != eventCount+2 {
 			t.Fatalf("a second run wrote %+v", after[eventCount+2:])
 		}
-		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoOptional})
+		connect.AssertEqual(t, testIdpGoneNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoNotRequired})
 
 		// the value was used, though its record is still published
 		requireRule(true)

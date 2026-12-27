@@ -17,6 +17,8 @@ import (
 // sites: one as good as the general catalog, one worse, one measured by too
 // few networks, and one failing TLS.
 var egressCountrySiteRefreshTestCatalog = []byte(`schema_version: 1
+settings:
+  country_sites_may_graduate: true
 destinations:
   - name: general-one
     class: site

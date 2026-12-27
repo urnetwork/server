@@ -11,11 +11,13 @@ package computet3
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 
@@ -26,12 +28,42 @@ import (
 type computeT3Spendable struct {
 	stateLock  sync.Mutex
 	networkIds map[operator.Id]bool
+	// the networks nobody can answer for
+	unreadNetworkIds map[operator.Id]bool
+	// the open networks that no enclave can run for yet, so that no Compute plan is sold to them
+	planlessNetworkIds map[operator.Id]bool
 }
 
 func (self *computeT3Spendable) Spendable(env operator.Env, ctx context.Context, networkId operator.Id) (bool, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if self.unreadNetworkIds[networkId] {
+		return false, errors.New("unread")
+	}
 	return self.networkIds[networkId], nil
+}
+
+// See controller.ComputePlanService.
+func (self *computeT3Spendable) RunsWithPlan(env operator.Env, ctx context.Context, networkId operator.Id, use controller.ComputeSalesUse) (bool, error) {
+	spendable, err := self.Spendable(env, ctx, networkId)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return spendable && !self.planlessNetworkIds[networkId], err
+}
+
+// Whether an enclave can run for networkId with a plan.
+func (self *computeT3Spendable) enclaves(networkId server.Id, run bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.planlessNetworkIds[networkId] = !run
+}
+
+// What a test's next question about networkId finds: open, closed, or nobody to ask.
+func (self *computeT3Spendable) say(networkId server.Id, answer controller.ComputeSpendable) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.networkIds[networkId] = answer == controller.ComputeSpendableYes
+	self.unreadNetworkIds[networkId] = answer == controller.ComputeSpendableUnknown
 }
 
 func (self *computeT3Spendable) open(networkId server.Id) {
@@ -42,7 +74,7 @@ func (self *computeT3Spendable) open(networkId server.Id) {
 
 var (
 	computeT3SpendableOnce sync.Once
-	computeT3SpendableSale = &computeT3Spendable{networkIds: map[operator.Id]bool{}}
+	computeT3SpendableSale = &computeT3Spendable{networkIds: map[operator.Id]bool{}, unreadNetworkIds: map[operator.Id]bool{}, planlessNetworkIds: map[operator.Id]bool{}}
 )
 
 // The host's Stripe, standing in: it records each session asked of it and answers one.
@@ -112,6 +144,40 @@ func TestComputeCheckoutT3ClosedUntilSalesOpen(t *testing.T) {
 		made := stripe.last()
 		if made.AmountNanoUsd != computeT3Usd(25) || made.Credits != 25 || made.SaveCard || made.AutoRenew != 0 || made.MemberId != request.MemberId {
 			t3.t.Fatalf("the session asked: %+v", made)
+		}
+	})
+}
+
+// While web search or a remote model alone can spend credit, the network is sold credit and no Compute plan (owner
+// decision 1533): plans_closed, with nothing asked of Stripe, neither for a first plan nor for another one beside the one
+// in force, which goes on. Once an enclave can run, the same checkout opens.
+func TestComputeCheckoutT3PlansWaitForEnclaves(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		plans := newComputeT3Plans(t3)
+		clocked, stripe := newComputeT3Checkout(t3)
+		computeT3SpendableSale.open(plans.networkId)
+		computeT3SpendableSale.enclaves(plans.networkId, false)
+		credits := &controller.ComputeCheckoutRequest{NetworkId: plans.networkId, MemberId: plans.payerId, Credits: 25}
+		pro := &controller.ComputeCheckoutRequest{NetworkId: plans.networkId, MemberId: plans.payerId, Tier: sidecar.ComputeTierPro}
+		closed := func(label string) {
+			t.Helper()
+			if answer := clocked.checkout(stripe, pro); answer.Refusal != controller.ComputeCheckoutRefusalPlansClosed || answer.Session != nil || answer.Changed {
+				t.Fatalf("%s: %+v", label, answer)
+			}
+		}
+		closed("no plan")
+		if answer := clocked.checkout(stripe, credits); answer.Refusal != "" || answer.Session == nil {
+			t.Fatalf("credit: %+v", answer)
+		}
+		plans.storePaid(model.ComputeMarketAppStore, "apple", sidecar.ComputeTierMini, plans.clock.Now(), true)
+		closed("a plan in force")
+		if row, err := model.ComputeTierGet(clocked.env, t3.ctx, plans.networkId); err != nil || row == nil || row.Tier != model.ComputeTierLevelMini || row.State == model.ComputeTierStateEnded {
+			t.Fatalf("the plan in force: %+v, %v", row, err)
+		}
+		computeT3SpendableSale.enclaves(plans.networkId, true)
+		if answer := clocked.checkout(stripe, pro); answer.Refusal != "" || answer.Session == nil {
+			t.Fatalf("enclaves run: %+v", answer)
 		}
 	})
 }

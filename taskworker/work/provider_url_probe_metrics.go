@@ -28,7 +28,7 @@ var urlProbePassSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 
 var urlProbeSources = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_url_probe_sources_total",
-	Help: "Measured URL turns by general, country, security recheck, or unavailable country coverage source",
+	Help: "Measured URL turns by general, country, security recheck, or unavailable country coverage source, or general_post_quantum: a post-quantum turn of a provider whose country has a list, which always draws from the general list",
 }, []string{"source"})
 
 var urlProbeOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -189,8 +189,27 @@ type providerUrlProbeFleetSnapshot struct {
 	observedAt time.Time
 }
 
+// The census is global, but each taskworker keeps the last one it computed.
+// Only shard 0's owner refreshes it, about once a minute on its pass
+// heartbeat, and shard 0 moves between taskworkers from pass to pass. A
+// former owner kept pushing its last census as current for hours, so a max()
+// or sum() across taskworkers mixed in a census hours old. A process now
+// stops publishing a census, and its latest census read, once the comparison
+// clock is older than this: one census interval with the heartbeat's skip and
+// the ten-second read, rounded up to the three minutes the monitor (SIGNALS.md
+// §2.19f) and the egress probes dashboard accept as fresh. A retained
+// generation stays in memory, so a failed refresh still keeps its clock.
+const urlProbeFleetCensusMaxAge = 3 * time.Minute
+
+// Whether a census, or a census read, compared at comparedAt is too old at now
+// to publish as current.
+func urlProbeFleetCensusExpired(comparedAt time.Time, now time.Time) bool {
+	return now.Sub(comparedAt) > urlProbeFleetCensusMaxAge
+}
+
 type providerUrlProbeFleetCollector struct {
 	snapshot        atomic.Pointer[providerUrlProbeFleetSnapshot]
+	now             func() time.Time
 	fleet           *prometheus.Desc
 	oldest          *prometheus.Desc
 	observed        *prometheus.Desc
@@ -205,6 +224,7 @@ type providerUrlProbeFleetCollector struct {
 
 func newProviderUrlProbeFleetCollector() *providerUrlProbeFleetCollector {
 	return &providerUrlProbeFleetCollector{
+		now:            time.Now,
 		refreshMetrics: urlProbeFleetRefreshMetrics,
 		readMetrics:    urlProbeFleetReadMetrics,
 		fleet: prometheus.NewDesc("urnetwork_url_probe_fleet",
@@ -239,7 +259,9 @@ func (self *providerUrlProbeFleetCollector) Describe(metrics chan<- *prometheus.
 
 func (self *providerUrlProbeFleetCollector) Collect(metrics chan<- prometheus.Metric) {
 	snapshot := self.snapshot.Load()
-	if snapshot == nil {
+	// The whole generation goes together: the census clock is published only
+	// with the states it describes.
+	if snapshot == nil || urlProbeFleetCensusExpired(snapshot.observedAt, self.now()) {
 		return
 	}
 	fleet := snapshot.fleet
@@ -344,7 +366,8 @@ func (self *providerUrlProbeFleetCollector) Collect(metrics chan<- prometheus.Me
 var urlProbeFleetMetrics = newProviderUrlProbeFleetCollector()
 
 // Accepted URL history and unresolved TLS are read in one SQL snapshot at the
-// supplied comparison clock. A failed or late census retains the old generation.
+// supplied comparison clock. A failed or late census retains the old generation,
+// which the scrape stops publishing once it is urlProbeFleetCensusMaxAge old.
 func (self *providerUrlProbeFleetCollector) refresh(ctx context.Context, observedAt time.Time, read func(context.Context, time.Time) model.ProviderUrlProbeFleet) (refreshErr error) {
 	return self.refreshRead(ctx, observedAt, func(ctx context.Context, at time.Time, _ *server.DbReadObservation) model.ProviderUrlProbeFleet {
 		return read(ctx, at)
@@ -443,7 +466,7 @@ func init() {
 	for _, transport := range []string{"tcp", "udp"} {
 		urlProbeIpv6CommonModeHeld.WithLabelValues(transport)
 	}
-	for _, source := range []string{"general", "country", "general_country_unavailable", "security_recheck"} {
+	for _, source := range []string{"general", "country", "general_country_unavailable", egresshealth.UrlSourceGeneralPostQuantum, egresshealth.UrlSourceSecurityRecheck} {
 		urlProbeSources.WithLabelValues(source)
 	}
 	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeDnsCommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,

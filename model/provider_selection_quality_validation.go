@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -12,7 +14,34 @@ import (
 // Ordinary discovery can borrow Speed/Online when current subscriber facts are
 // unavailable. One budget covers every Quality batch and refill in the request;
 // a slow primary must not restart that budget once per candidate or page.
-const providerQualityValidationTimeout = 250 * time.Millisecond
+const defaultProviderQualityValidationTimeout = 250 * time.Millisecond
+
+// The budget of a test that is not about it: a slow database cannot spend it,
+// and a stuck query still ends.
+const testingProviderQualityValidationTimeout = 60 * time.Second
+
+// A test's budget in nanoseconds, 0 for the default. Only
+// Testing_SetProviderQualityValidationTimeout stores one.
+var providerQualityValidationTimeoutOverride atomic.Int64
+
+func providerQualityValidationTimeout() time.Duration {
+	if timeout := providerQualityValidationTimeoutOverride.Load(); 0 < timeout {
+		return time.Duration(timeout)
+	}
+	return defaultProviderQualityValidationTimeout
+}
+
+// Sets the process's budget, 0 for the default, until the returned function
+// puts back the one before it.
+func Testing_SetProviderQualityValidationTimeout(timeout time.Duration) (restore func()) {
+	if !testing.Testing() {
+		panic("Testing_SetProviderQualityValidationTimeout runs only in a test binary")
+	}
+	previous := providerQualityValidationTimeoutOverride.Swap(int64(timeout))
+	return func() {
+		providerQualityValidationTimeoutOverride.Store(previous)
+	}
+}
 
 // One validation round trip reads at most one subscriber SQL chunk, so query
 // and result size stay bounded even for unusually large requests.
@@ -72,7 +101,7 @@ func (v *providerQualityValidation) read(ids []server.Id) (excluded, risky, offl
 		return nil, nil, nil, v.unavailable
 	}
 	if v.ctx == nil {
-		v.ctx, v.cancel = context.WithTimeout(v.parent, providerQualityValidationTimeout)
+		v.ctx, v.cancel = context.WithTimeout(v.parent, providerQualityValidationTimeout())
 	}
 	started := time.Now()
 	providerQualityValidationInflight.Inc()

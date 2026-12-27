@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -32,6 +33,9 @@ type memberRemoveFixture struct {
 	sessions      map[model.NetworkMemberRole]*session.ClientSession
 	removals      *networkMemberRemovals
 	now           time.Time
+	// what the team's log asks, nil for a log api doesn't keep, or why it did not read
+	signatures    *model.NetworkAdminSignatures
+	signaturesErr error
 }
 
 func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
@@ -55,6 +59,9 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 	self.removals = &networkMemberRemovals{
 		now:         func() time.Time { return self.now },
 		requireTeam: model.RequireTeam,
+		adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+			return self.signatures, self.signaturesErr
+		},
 	}
 	owner := model.GetNetworkMemberOfUser(ctx, self.teamNetworkId, ownerUserId)
 	self.members[model.NetworkMemberRoleOwner] = owner
@@ -71,6 +78,16 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 		})
 	}
 	return self
+}
+
+// Pays the team's month: a team takes its first device once it is paid.
+func (self *memberRemoveFixture) pay(t testing.TB) {
+	t.Helper()
+	t.Cleanup(model.Testing_SetSkuPrices(5, 10*model.Tib, nil))
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		_, err := model.AddTeamGrantInTx(self.ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour), 0)
+		server.Raise(err)
+	})
 }
 
 // A new member of the team with role, as the config repo's mirror would set it.
@@ -263,6 +280,80 @@ func TestMemberRemoveOfTheAdminSet(t *testing.T) {
 	})
 }
 
+// Gives the member rights as the log's mirror would.
+func (self *memberRemoveFixture) giveRights(t testing.TB, member *model.NetworkMember, rights sidecar.MemberRights) {
+	t.Helper()
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_member SET rights = $2 WHERE member_id = $1`, member.MemberId, int32(rights)))
+	})
+}
+
+// Whoever holds people alone removes a Member who holds no right, and nobody else: target_holds_rights for any other
+// role and for a Member with any right, even reading. Without people a right removes nobody.
+func TestMemberRemoveByOneWhoHoldsPeople(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newMemberRemoveFixture(t, "remove")
+		helper := self.members[model.NetworkMemberRoleMember]
+		caller := self.sessions[model.NetworkMemberRoleMember]
+		plain, reader := self.addMember(t, model.NetworkMemberRoleMember), self.addMember(t, model.NetworkMemberRoleMember)
+		self.giveRights(t, reader, sidecar.MemberRightRead)
+
+		self.giveRights(t, helper, sidecar.MemberRightsKnown&^sidecar.MemberRightPeople)
+		if _, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: plain.MemberId}, caller); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Errorf("a Member with every right but people: %v", err)
+		}
+		self.giveRights(t, helper, sidecar.MemberRightRead|sidecar.MemberRightPeople)
+		for name, target := range map[string]*model.NetworkMember{
+			"an Auditor":            self.members[model.NetworkMemberRoleAuditor],
+			"an Admin":              self.members[model.NetworkMemberRoleAdmin],
+			"an Owner":              self.members[model.NetworkMemberRoleOwner],
+			"a Member who may read": reader,
+			"themselves":            helper,
+		} {
+			refused, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, caller)
+			if err != nil || refused.Error == nil || refused.Error.Code != RemoveNetworkMemberTargetHoldsRightsCode || refused.Error.Message != networkMemberRemoveHoldsRightsMessage {
+				t.Errorf("%s: %v %+v", name, err, refused)
+			}
+			connect.AssertEqual(t, model.GetNetworkMember(self.ctx, target.MemberId) != nil, true)
+		}
+		removed, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: plain.MemberId}, caller)
+		if err != nil || removed.Error != nil || removed.AdminSet {
+			t.Fatalf("a Member without rights: %v %+v", err, removed)
+		}
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, plain.MemberId) == nil, true)
+	})
+}
+
+// A Member who may change the team is removed as an admin is: by an Owner alone, and the answer says that the signed
+// removal takes the admins' signatures. One who holds keys or billing alone is an Admin's to remove.
+func TestMemberRemoveOfOneWhoMayChangeTheTeam(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newMemberRemoveFixture(t, "remove")
+		admin, owner := self.sessions[model.NetworkMemberRoleAdmin], self.sessions[model.NetworkMemberRoleOwner]
+		for _, right := range []sidecar.MemberRights{sidecar.MemberRightPolicy, sidecar.MemberRightDevices, sidecar.MemberRightPeople} {
+			target := self.addMember(t, model.NetworkMemberRoleMember)
+			self.giveRights(t, target, sidecar.MemberRightRead|right)
+			args := &RemoveNetworkMemberArgs{MemberId: target.MemberId}
+			refused, err := self.removals.remove(args, admin)
+			if err != nil || refused.Error == nil || refused.Error.Message != networkMemberRemoveAdminSetMessage {
+				t.Errorf("an Admin's removal of one with %v: %v %+v", right.Names(), err, refused)
+			}
+			removed, err := self.removals.remove(args, owner)
+			if err != nil || removed.Error != nil || !removed.AdminSet {
+				t.Errorf("an Owner's removal of one with %v: %v %+v", right.Names(), err, removed)
+			}
+		}
+		for _, right := range []sidecar.MemberRights{sidecar.MemberRightRead, sidecar.MemberRightKeys, sidecar.MemberRightBilling} {
+			target := self.addMember(t, model.NetworkMemberRoleMember)
+			self.giveRights(t, target, sidecar.MemberRightRead|right)
+			removed, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, admin)
+			if err != nil || removed.Error != nil || removed.AdminSet {
+				t.Errorf("an Admin's removal of one with %v: %v %+v", right.Names(), err, removed)
+			}
+		}
+	})
+}
+
 // Who may not remove: an Auditor, a client token, an API key, a network that is no team; and what is not
 // removed: an unknown member, another team's member. None changes the team.
 func TestMemberRemoveRefusals(t *testing.T) {
@@ -291,6 +382,7 @@ func TestMemberRemoveRefusals(t *testing.T) {
 			requireTeam: func(ctx context.Context, networkId server.Id) error {
 				return model.RequireTeam(ctx, server.NewId())
 			},
+			adminSignatures: self.removals.adminSignatures,
 		}
 		if _, err := outside.remove(args, self.sessions[model.NetworkMemberRoleOwner]); err == nil {
 			t.Error("a network that is no team removed a member")

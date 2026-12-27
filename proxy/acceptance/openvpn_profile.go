@@ -37,7 +37,7 @@ type openVPNProfileResult struct {
 }
 
 // openVPNProfile is a profile's .ovpn file as the proxy issues it (proxy repo
-// openvpn_profile.go, OpenVpnProfileText), parsed strictly: an option the
+// openvpn_profile.go, openVpnProfileText), parsed strictly: an option the
 // issued file does not have, a second copy of one, or a missing one refuses
 // the profile. Errors name the option, never a value or a key.
 type openVPNProfile struct {

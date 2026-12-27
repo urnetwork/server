@@ -179,7 +179,7 @@ func refuseUserPayPromoSearch(ctx context.Context, world *computeLedgerStripeFix
 	ledger := computeservice.NewComputeSearchLedger(world.env, world.settings)
 	answer, err := ledger.Hold(ctx, &computeservice.ComputeSearchHoldRequest{
 		NetworkId: identity.NetworkId, RequestId: requestId, Attempt: 1, OpKey: op, Minute: minute,
-		MemberId: &device.MemberId, SidecarId: identity.SidecarId, CatalogVersion: 3, HoldNanoUsd: computeLedgerCredit,
+		MemberId: &device.MemberId, SidecarId: identity.SidecarId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: computeLedgerCredit,
 	})
 	if err != nil || answer == nil || answer.Admitted || answer.Finished || answer.Refusal == nil ||
 		answer.Refusal.Code != computeservice.ComputeRefusalInsufficientQuota || answer.Refusal.Reason != string(computeledger.ComputeRefusalBalance) {
@@ -206,13 +206,22 @@ func checkUserPaySearchTerms(ctx context.Context, world *computeLedgerStripeFixt
 		t.Fatalf("acceptance was present before the Owner acted: %t, %v", accepted, err)
 	}
 	if !userPayPublishedClause {
-		if view.WebSearchClause != nil {
-			t.Fatal("ordinary host's web search publication changed")
+		// this build's own publication: none, or the release's text, which nobody here was shown
+		version, refusal := int64(1), sidecar.ComputeRefusalTermsUnpublished
+		stock := computemodel.ComputeTermsWebSearchClause()
+		if (view.WebSearchClause == nil) != (stock == nil) {
+			t.Fatal("the ordinary host doesn't publish this build's web search clause")
 		}
-		_, err := owner.AcceptTerms(ctx, 1)
-		requireComputeRefusal(t, err, http.StatusConflict, sidecar.ComputeRefusalTermsUnpublished)
+		if stock != nil {
+			if view.WebSearchClause.Version != stock.Version || view.WebSearchClause.Text != stock.Text {
+				t.Fatal("the ordinary host publishes another web search clause than this build's")
+			}
+			version, refusal = stock.Version+1, sidecar.ComputeRefusalTermsChanged
+		}
+		_, err := owner.AcceptTerms(ctx, version)
+		requireComputeRefusal(t, err, http.StatusConflict, refusal)
 		if accepted, err := search.ClauseAccepted(ctx, networkId); err != nil || accepted {
-			t.Fatalf("an unpublished clause authorized search: %t, %v", accepted, err)
+			t.Fatalf("a clause that nobody was shown authorized search: %t, %v", accepted, err)
 		}
 		return
 	}

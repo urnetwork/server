@@ -169,19 +169,21 @@ func TestFrontQuicFailureResumptionOnAnotherFront(t *testing.T) {
 	}
 }
 
-// An error the front's host gives a write, as for a route lost for a moment or
-// a full queue, ends every connection that writes during it, without a word to
-// its client, though its next write would leave: quic-go's send queue takes any
-// write error but one for a packet too large as the connection's end
-// (send_queue.go Run), and the front's sockets pass each error on
-// (quic.ConnGroup). A connection that writes nothing meanwhile is untouched
-// (the control below), and a fresh dial is served once the host sends again. On
-// whodis the translation between the two takes such an error as a lost packet,
-// and the connection goes on.
+// An error the front's host gives a write, as for a route lost for a moment,
+// ends every connection that writes during it, without a word to its client,
+// though its next write would leave: quic-go's send queue takes any write error
+// but one for a packet too large, or for a host with no room for the packet, as
+// the connection's end (send_queue.go Run), and the front's sockets pass each
+// error on (quic.ConnGroup). A connection that writes nothing meanwhile is
+// untouched (the control below), and a fresh dial is served once the host sends
+// again. A host with no room for a moment, ENOBUFS, loses the packet, and the
+// connection goes on. On whodis the translation between the two takes every such
+// error as a lost packet, and the connection goes on.
 //
-// This pins today's behavior, which needs a change in quic-go's ConnGroup: a
-// transient error, such as ENETUNREACH, EHOSTUNREACH, ENETDOWN, ENOBUFS or
-// EPERM, should drop the packet, as a write with no socket left does already.
+// The end at the other errors pins today's behavior, which needs a change in
+// quic-go's ConnGroup: a transient error, such as ENETUNREACH, EHOSTUNREACH,
+// ENETDOWN or EPERM, should drop the packet, as a write with no socket left does
+// already.
 func TestFrontQuicFailureSocketWriteErrorEndsTheConnectionsThatWrite(t *testing.T) {
 	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
 		for _, errno := range []syscall.Errno{syscall.ENETUNREACH, syscall.ENOBUFS, syscall.EPERM} {
@@ -205,7 +207,7 @@ func TestFrontQuicFailureSocketWriteErrorEndsTheConnectionsThatWrite(t *testing.
 				env.network.failWrites(address, nil)
 
 				err := <-exchanged
-				if portKind == frontPortWhodis {
+				if portKind == frontPortWhodis || errno == syscall.ENOBUFS {
 					if err != nil {
 						t.Fatalf("%s: the connection that wrote during the error: %v", what, err)
 					}

@@ -12,15 +12,19 @@ package model
 //	identity   (idp_id, sub), never an email (OIDC Core §5.7): a sub of another
 //	           IdP is another identity
 //	link       an identity links to an existing user only once that user has
-//	           signed in with its own credential in the same flow, the flow
-//	           begun from its own session (D-TEAM-23); an email alone, verified
-//	           or not, links nothing, so a password account registered with a
-//	           team's email before its domain was verified is never handed to
-//	           the IdP
+//	           signed in with its own credential in the same flow, at the
+//	           redeem of the flow's sign-in code by the app that began it
+//	           (D-TEAM-23); an email alone, verified or not, links nothing, so a
+//	           password account registered with a team's email before its domain
+//	           was verified is never handed to the IdP
+//	address    an identity links only with an address of a domain the team
+//	           holds verified, so a public IdP's other people begin nothing
 //	JIT        a linked user's first sign-in to the team makes it a pending
 //	           member (§7.6): unsigned IdP data adds no reader, so it reaches
-//	           nothing until an admin's device admits it and invites the
-//	           IdP-verified email
+//	           nothing until an admin invites the IdP-verified email, which
+//	           counts as the person's own for that team's invite alone
+//	           (network_invite_model.go), the person accepts, and an admin's
+//	           device admits theirs
 //	reauth     each IdP sign-in moves the member's reauth_deadline 7 days on,
 //	           which bounds access after the IdP disables the user where no
 //	           SCIM runs
@@ -30,7 +34,8 @@ package model
 //
 // A sign-in's flow waits between its start and its callback in Redis, under
 // {sso_<state>} for FlowTtl, and is taken once (RedisNetworkSsoFlowStore;
-// QD-720, §2.8's api-3).
+// QD-720, §2.8's api-3). What the callback verified waits the same way for the
+// app that began the flow (network_sso_sign_in_model.go).
 //
 // Not here, and listed by TEAM-M6-05's draft: a person with no URnetwork account
 // signing in first through an IdP, which needs an account the flow can make;
@@ -55,6 +60,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar"
 )
 
 // Tunables of team IdPs.
@@ -65,6 +71,10 @@ type NetworkIdpSettings struct {
 	// How long one sign-in flow lives between its start and its callback:
 	// 10 min, a sign-in at the IdP with a second factor (QD-720).
 	FlowTtl time.Duration
+	// How long what a callback verified waits for the app that began the flow:
+	// 10 min, in which a person with no URnetwork account makes one. A new code
+	// for the same sign-in keeps the first one's end.
+	SignInTtl time.Duration
 	// The random bytes in each of a flow's state and nonce: 16,
 	// which is 128 bits and 22 characters of base64url.
 	FlowSecretByteCount int
@@ -84,6 +94,7 @@ func DefaultNetworkIdpSettings() *NetworkIdpSettings {
 	return &NetworkIdpSettings{
 		ReauthWindow:        7 * 24 * time.Hour,
 		FlowTtl:             10 * time.Minute,
+		SignInTtl:           10 * time.Minute,
 		FlowSecretByteCount: 16,
 		FlowStateMaxLength:  64,
 		IssuerMaxLength:     1024,
@@ -247,6 +258,12 @@ type CreateNetworkIdpArgs struct {
 	ClientAuth string `json:"client_auth"`
 	// with client_secret only; sealed at once and never answered back
 	ClientSecret string `json:"client_secret,omitempty"`
+	// an admin token's command commits to the secret in its place
+	// (sidecar.AdminCommandSecret), and sends it beside the body once the person
+	// agreed to that
+	ClientSecretCommitment string `json:"client_secret_commitment,omitempty"`
+	// the secret of an admin token's command, from its header alone
+	HeaderSecret string `json:"-"`
 }
 
 // Never the secret.
@@ -257,6 +274,34 @@ func (self *CreateNetworkIdpArgs) String() string {
 // As String, for %#v.
 func (self *CreateNetworkIdpArgs) GoString() string {
 	return self.String()
+}
+
+// The client secret the caller gives: the body's, or for an admin token the
+// header's, which must be the one the consented command commits to. False for a
+// secret given any other way.
+func (self *CreateNetworkIdpArgs) secret(adminCommand *session.AdminCommandUse) (string, bool) {
+	if adminCommand != nil && self.ClientAuth != NetworkIdpClientAuthClientSecret {
+		return "", self.ClientSecret == "" && self.ClientSecretCommitment == ""
+	}
+	return networkIdpSecretOf(adminCommand, self.ClientSecret, self.ClientSecretCommitment, self.HeaderSecret)
+}
+
+// The client secret of a request: its body's, or for an admin token its
+// header's, which must be the one the consented command commits to. False for a
+// secret given any other way.
+func networkIdpSecretOf(adminCommand *session.AdminCommandUse, bodySecret string, commitment string, headerSecret string) (string, bool) {
+	if adminCommand == nil {
+		return bodySecret, commitment == ""
+	}
+	sent, err := sidecar.ParseAdminCommandSecret(headerSecret)
+	if err != nil {
+		return "", false
+	}
+	defer sent.Erase()
+	if bodySecret != "" || !sent.Matches(commitment) {
+		return "", false
+	}
+	return string(sent.Secret()), true
 }
 
 type CreateNetworkIdpError struct {
@@ -290,22 +335,27 @@ const (
 const (
 	networkIdpRefusedMessage = "Only the team's Owners may add its IdPs."
 	// an admin token's command never carries a client secret (checkNetworkIdpAdminCommandBody)
-	networkIdpAdminCommandSecretMessage = "A client_secret IdP is added from a signed-in session: an admin token's command shows its body in the authorization URL and on the consent page, and a client secret never rides there."
+	networkIdpAdminCommandSecretMessage = "A command never carries a client secret: its body shows in the authorization URL and on the consent page. It carries client_secret_commitment, and the secret follows once the person agreed."
+	// what came is not the secret the command commits to, or came another way
+	networkIdpSecretNotAgreedMessage = "The client secret is not the one that was agreed to. Run the command again."
 )
 
 func init() {
 	// `ur admin idp add` (TEAM-M6-08): a one-command admin token reaches the
 	// route, its use spent in the IdP's transaction, and a command carrying a
-	// client secret is refused before any consent shows it
+	// client secret, or none and no commitment to one, is refused before any
+	// consent shows it
 	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodPost, "/network/idp", checkNetworkIdpAdminCommandBody)
 }
 
-// Refuses an admin command's body that carries a client secret or asks for a
-// client_secret IdP: ur-cli's authorization request carries the body in the
-// browser's URL, ur prints the URL and the consent page shows the body, and a
-// secret never rides there. Such an IdP is added from a signed-in session,
-// whose body goes to api alone. The body is read as the route reads it, so no
-// spelling of the member the route would take as the secret passes.
+// Refuses an admin command's body that carries a client secret, and one that
+// asks for a client_secret IdP without a commitment to its secret: ur-cli's
+// authorization request carries the body in the browser's URL, ur prints the URL
+// and the consent page shows the body, and a secret never rides there. What
+// rides there is the commitment, a hash under a salt ur keeps until the person
+// agreed (sidecar.AdminCommandSecret). The body is read as
+// the route reads it, so no spelling of the member the route would take as the
+// secret passes.
 func checkNetworkIdpAdminCommandBody(body []byte) error {
 	args := &CreateNetworkIdpArgs{}
 	if 0 < len(body) {
@@ -313,7 +363,11 @@ func checkNetworkIdpAdminCommandBody(body []byte) error {
 			return errors.New("The IdP's body does not parse.")
 		}
 	}
-	if args.ClientSecret != "" || args.ClientAuth == NetworkIdpClientAuthClientSecret {
+	if args.ClientSecret != "" {
+		return errors.New(networkIdpAdminCommandSecretMessage)
+	}
+	committed := sidecar.IsAdminCommandSecretCommitment(args.ClientSecretCommitment)
+	if (args.ClientAuth == NetworkIdpClientAuthClientSecret) != committed || args.ClientSecretCommitment != "" && !committed {
 		return errors.New(networkIdpAdminCommandSecretMessage)
 	}
 	return nil
@@ -323,9 +377,10 @@ func checkNetworkIdpAdminCommandBody(body []byte) error {
 // sealed under the vault key. Team only (§7.5's team routes), and the
 // Owner's: the route's role gate asks the Owner's permission, and the insert's
 // transaction checks it again. A one-command admin token with the all scope
-// adds a private_key_jwt IdP once (`ur admin idp add`, TEAM-M6-08), its use
-// spent in the insert's transaction and a replay answering the first; it never
-// adds a client_secret IdP (checkNetworkIdpAdminCommandBody).
+// adds an IdP once (`ur admin idp add`, TEAM-M6-08), its use spent in the
+// insert's transaction and a replay answering the first. A client_secret IdP's
+// command commits to the secret, which comes in the request's header and is
+// taken only where it is that one.
 func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *session.ClientSession) (*CreateNetworkIdpResult, error) {
 	refuse := func(message string) (*CreateNetworkIdpResult, error) {
 		return &CreateNetworkIdpResult{Error: &CreateNetworkIdpError{Message: message}}, nil
@@ -337,8 +392,9 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 		return nil, err
 	}
 	adminCommand := clientSession.AdminCommand
-	if adminCommand != nil && (createNetworkIdp.ClientSecret != "" || createNetworkIdp.ClientAuth == NetworkIdpClientAuthClientSecret) {
-		return refuse(networkIdpAdminCommandSecretMessage)
+	clientSecret, ok := createNetworkIdp.secret(adminCommand)
+	if !ok {
+		return refuse(networkIdpSecretNotAgreedMessage)
 	}
 	networkId := clientSession.ByJwt.NetworkId
 	if err := networkIdpRequireTeamTier(clientSession.Ctx, networkId); err != nil {
@@ -357,14 +413,14 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 	var sealed []byte
 	switch createNetworkIdp.ClientAuth {
 	case NetworkIdpClientAuthPrivateKeyJwt:
-		if createNetworkIdp.ClientSecret != "" {
+		if clientSecret != "" {
 			return refuse("A private_key_jwt IdP takes no client secret.")
 		}
 		if !networkIdpPrivateKeyJwtAvailable() {
 			return refuse("private_key_jwt is not available yet.")
 		}
 	case NetworkIdpClientAuthClientSecret:
-		if createNetworkIdp.ClientSecret == "" {
+		if clientSecret == "" {
 			return refuse("A client_secret IdP needs its secret.")
 		}
 		key := networkIdpSecretKey()
@@ -372,7 +428,7 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 			return refuse("Client secrets are not available yet.")
 		}
 		var err error
-		sealed, err = sealNetworkIdpSecret(key, idpId, createNetworkIdp.ClientSecret)
+		sealed, err = sealNetworkIdpSecret(key, idpId, clientSecret)
 		if err != nil {
 			return nil, err
 		}
@@ -508,20 +564,6 @@ func LinkIdpIdentity(ctx context.Context, idpId server.Id, sub string, userId se
 	return
 }
 
-// Refused: the IdP was removed from its team while the sign-in was under way.
-var ErrNetworkIdpGone = errors.New("The IdP is gone.")
-
-// Whether the network has the IdP still, its row held to tx's end, so that a
-// removal waits for tx, or tx finds it gone: nobody is linked, let in or given a
-// new reauth_deadline by an IdP the team no longer has.
-func holdNetworkIdpInTx(ctx context.Context, tx server.PgTx, networkId server.Id, idpId server.Id) (held bool) {
-	result, err := tx.Query(ctx, `SELECT 1 FROM network_idp WHERE network_id = $1 AND idp_id = $2 FOR KEY SHARE`, networkId, idpId)
-	server.WithPgResult(result, err, func() {
-		held = result.Next()
-	})
-	return
-}
-
 // What an IdP asserts of one sign-in, its ID token verified.
 type NetworkOidcIdentity struct {
 	Sub           string
@@ -532,6 +574,29 @@ type NetworkOidcIdentity struct {
 // Refused: the IdP identity is linked to no user, and the flow carried no
 // user's own sign-in to link it to (D-TEAM-23).
 var ErrNetworkSsoLinkRequired = errors.New("Sign in with your URnetwork account first, then sign in with your team's IdP to link them.")
+
+// Refused: the identity belongs to nobody yet, and the IdP gives it no address in
+// a domain the team holds verified.
+var ErrNetworkSsoOtherAddress = errors.New("This isn't an account of your team. Use the one your team gave you.")
+
+// Whether the IdP's address for an identity is in a domain that the team holds
+// verified. An IdP may hold other people than the team's, a public one above
+// all, so an identity of another address begins nothing here.
+func networkSsoTeamAddressInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string) (teamAddress bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1
+				FROM network_domain
+				WHERE network_id = $1 AND domain = $2 AND verify_time IS NOT NULL
+			)
+		`,
+		networkId,
+		NetworkSsoDomainOfEmail(email),
+	).Scan(&teamAddress))
+	return
+}
 
 // One IdP sign-in's result.
 type NetworkSsoLogin struct {
@@ -549,7 +614,10 @@ type NetworkSsoLogin struct {
 // that user's membership of the IdP's network, made pending at its first
 // sign-in; and its reauth_deadline moved a window on. ErrNetworkSsoLinkRequired
 // for an unlinked identity with no linking user, whatever email it asserts, and
-// ErrNetworkIdpGone for an IdP the network no longer has.
+// ErrNetworkSsoOtherAddress for one whose address is not the team's, before
+// anybody is asked to link it. A linked identity is its sub alone, so a new
+// address changes nothing for it. ErrNetworkSsoProviderGone for an IdP the network no
+// longer has.
 func ResolveNetworkSsoLoginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -559,12 +627,15 @@ func ResolveNetworkSsoLoginInTx(
 	now time.Time,
 	settings *NetworkIdpSettings,
 ) (*NetworkSsoLogin, error) {
-	if !holdNetworkIdpInTx(ctx, tx, idp.NetworkId, idp.IdpId) {
-		return nil, ErrNetworkIdpGone
+	if !HoldNetworkIdpInTx(ctx, tx, idp.NetworkId, idp.IdpId) {
+		return nil, ErrNetworkSsoProviderGone
 	}
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
 	if !linked {
+		if !networkSsoTeamAddressInTx(ctx, tx, idp.NetworkId, identity.Email) {
+			return nil, ErrNetworkSsoOtherAddress
+		}
 		if linkingUserId == nil {
 			return nil, ErrNetworkSsoLinkRequired
 		}
@@ -594,17 +665,25 @@ func ResolveNetworkSsoLoginInTx(
 			// so that its active=false finds them
 			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), now)
 		}
+		var waiting bool
 		var err error
-		member, err = AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+		member, waiting, err = addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 			MemberId:  scimUserId,
 			NetworkId: idp.NetworkId,
 			UserId:    login.UserId,
 			Email:     email,
 			Role:      NetworkMemberRoleMember,
 			Pending:   true,
-		})
+		}, NetworkMemberRoleMember, now)
 		if err != nil {
 			return nil, err
+		}
+		if waiting {
+			address := ""
+			if email != nil {
+				address = *email
+			}
+			addTeamSeatWaitNoticeInTx(ctx, tx, idp.NetworkId, member.MemberId, address, now)
 		}
 		// a membership the server made, pending, is an admin action in the
 		// team's log (§7.11): by the user that signed in, of its own membership
@@ -622,9 +701,6 @@ func ResolveNetworkSsoLoginInTx(
 			event.RequestId = &requestId
 		}
 		AddAdminEventInTx(ctx, tx, event)
-		// with every seat taken, the Team's Owners and Billing admins see that
-		// this join needs one more (§20.9)
-		noteIdpTeamSeatWaitInTx(ctx, tx, idp.NetworkId, member.MemberId, now)
 	}
 	login.MemberId, login.Pending = member.MemberId, member.Pending
 	server.RaisePgResult(tx.Exec(
@@ -649,10 +725,13 @@ type NetworkSsoFlow struct {
 	// PKCE's code_verifier, whose S256 the authorization request carried
 	CodeVerifier string `json:"code_verifier"`
 	RedirectUri  string `json:"redirect_uri"`
-	// the user whose own sign-in began the flow, which an unlinked identity
-	// links to (D-TEAM-23); nil for a flow begun with no sign-in
-	LinkingUserId *server.Id `json:"linking_user_id,omitempty"`
-	CreateTime    time.Time  `json:"create_time"`
+	// the state of the app that began the flow, which names where its answer
+	// returns and comes back with it
+	AppState string `json:"app_state"`
+	// the S256 challenge of the verifier that app holds, which alone redeems
+	// the answer's code
+	AppChallenge string    `json:"app_challenge"`
+	CreateTime   time.Time `json:"create_time"`
 }
 
 // Where flows wait between their start and their callback. Take answers a flow
@@ -661,6 +740,11 @@ type NetworkSsoFlowStore interface {
 	Put(ctx context.Context, flow *NetworkSsoFlow, ttl time.Duration) error
 	// The flow, removed; nil for none: unknown, expired or taken.
 	Take(ctx context.Context, state string) (*NetworkSsoFlow, error)
+	// Keeps what a callback verified under its sign-in code, until its
+	// ExpireTime.
+	PutSignIn(ctx context.Context, code string, signIn *NetworkSsoSignIn) error
+	// The sign-in of the code, removed; nil for none, as Take.
+	TakeSignIn(ctx context.Context, code string) (*NetworkSsoSignIn, error)
 }
 
 // This process's flow store: the Redis one from the start (QD-720), which a

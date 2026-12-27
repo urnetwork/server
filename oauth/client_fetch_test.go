@@ -7,10 +7,16 @@ package oauth
 // that carry an ipv4 address (nat64, 6to4).
 
 import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/server"
 )
 
 // Before, only loopback, private, link-local, multicast and unspecified
@@ -57,7 +63,7 @@ func TestCimdFetchRefusesSpecialPurposeAddresses(t *testing.T) {
 		"::",
 	} {
 		addr := netip.MustParseAddr(address)
-		if publicAddr(addr) {
+		if server.IsPublicAddr(addr) {
 			t.Errorf("%s is fetched from", address)
 		}
 
@@ -85,8 +91,63 @@ func TestCimdFetchAllowsPublicAddresses(t *testing.T) {
 		"203.0.113.1",
 		"2001:db8::1",
 	} {
-		if !publicAddr(netip.MustParseAddr(address)) {
+		if !server.IsPublicAddr(netip.MustParseAddr(address)) {
 			t.Errorf("%s is refused", address)
 		}
+	}
+}
+
+// The hosts beside ours have public ipv6 addresses. Before, a client_id could
+// name one with any port, and the fetch connected from inside the site to what
+// that host serves only there. The refusal holds for the address in the url,
+// for each address a name has, and for the address a connection is made to; our
+// public names keep answering on the https port.
+func TestCimdFetchRefusesOurOwnSitesOtherPorts(t *testing.T) {
+	own := netip.MustParsePrefix("2001:db8:77::/48")
+	ownNetworkAddr := cimdOwnNetworkAddr
+	t.Cleanup(func() { cimdOwnNetworkAddr = ownNetworkAddr })
+	cimdOwnNetworkAddr = func(addr netip.Addr) (bool, error) {
+		return own.Contains(addr), nil
+	}
+
+	fetched := func(documentUrl string) bool {
+		parsed, err := url.Parse(documentUrl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return validateCimdUrl(parsed) == nil
+	}
+	for documentUrl, want := range map[string]bool{
+		"https://[2001:db8:77:1::43]:5432/client.json": false,
+		"https://[2001:db8:77:2::43]:9000/client.json": false,
+		"https://[2001:db8:77:1::43]/client.json":      true,
+		"https://[2001:db8:77:1::43]:443/client.json":  true,
+		"https://[2001:db8:99::1]:8443/client.json":    true,
+	} {
+		if got := fetched(documentUrl); got != want {
+			t.Errorf("%s: fetched %t, want %t", documentUrl, got, want)
+		}
+	}
+
+	// the connection itself, past the check of the url
+	transport := cimdHttpClient().Transport.(*http.Transport)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn, err := transport.DialContext(ctx, "tcp", net.JoinHostPort("2001:db8:77:1::43", "5432"))
+	if err == nil {
+		conn.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "refusing a private address") {
+		t.Errorf("a connection into our own site: %v", err)
+	}
+
+	cimdOwnNetworkAddr = func(netip.Addr) (bool, error) {
+		return false, errors.New("no interfaces")
+	}
+	if fetched("https://[2001:db8:99::1]:8443/client.json") {
+		t.Error("a port other than https is fetched from while our own addresses are unknown")
+	}
+	if !fetched("https://[2001:db8:99::1]/client.json") {
+		t.Error("the https port needs our own addresses")
 	}
 }

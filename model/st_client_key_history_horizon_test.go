@@ -63,7 +63,7 @@ func TestGoneStClientKeyHistoryIgnoresTheContractHorizon(t *testing.T) {
 			}
 
 			now := goneKeyHistoryTestDbNow(t, ctx)
-			report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+			report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 			if report.RemovedClientCount != 1 || report.RemovedHistoryCount != 1 || report.Horizon != 7*day {
 				t.Fatalf("with %s the retention = %+v, want one client at 7 days", test.name, report)
 			}

@@ -193,8 +193,7 @@ func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 		if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true}); err != nil {
 			t.Fatal(err)
 		}
-		signedHeader, rows, genesis, configPushes := world.BaseOne()
-		if _, err := sequencer.AppendBase(ctx, networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes}); err != nil {
+		if _, err := sequencer.AppendBase(ctx, networkId, testDnsEdgeBaseOne(t, world, nil)); err != nil {
 			t.Fatal(err)
 		}
 		SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)

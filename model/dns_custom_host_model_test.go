@@ -162,40 +162,55 @@ func TestDnsCustomHostAddRefusals(t *testing.T) {
 	})
 }
 
-// A personal network can map a verified domain. Pending rows reserve both quotas exactly once, even at
-// capacity on a replay. Increasing just one limit cannot admit a new mapping while the other is full.
+// A personal network can map a verified domain. A pending row takes one DNS entry exactly once, even at capacity on a
+// replay, and no published name of the plan, whose limit is full here (owner decision 1509): the plan's DNS entries
+// are what holds the count of own hosts, on Free and on Team alike.
 func TestDnsCustomHostPersonalLimitsAndReplay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		world := newTestDnsCustomHostWorld(t, ctx)
-		testDnsSetTeam(t, map[server.Id]bool{})
-		world.limits.set(DnsEntriesLimitKey, 1)
-		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 1)
-		first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
-		second := &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: first.Owner}
-		for range 2 {
-			answer, err := world.add(ctx, first)
-			if err != nil || answer.CustomHost.State != sidecar.DnsCustomHostStatePending || DnsEntryCount(ctx, world.networkId) != 1 {
-				t.Fatalf("pending host after add: %+v, %v", answer, err)
+		for _, team := range []bool{false, true} {
+			world := newTestDnsCustomHostWorld(t, ctx)
+			testDnsSetTeam(t, map[server.Id]bool{world.networkId: team})
+			world.limits.set(DnsEntriesLimitKey, 1)
+			world.limits.set(sidecar.AclTlsEndpointsLimitKey, 0)
+			first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
+			second := &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: first.Owner}
+			for range 2 {
+				answer, err := world.add(ctx, first)
+				if err != nil || answer.CustomHost.State != sidecar.DnsCustomHostStatePending || DnsEntryCount(ctx, world.networkId) != 1 {
+					t.Fatalf("pending host after add: %+v, %v", answer, err)
+				}
 			}
-		}
-		// The test plan can buy more DNS entries. Its endpoint limit has no upgrade.
-		for _, want := range []struct {
-			status  int
-			refusal sidecar.QuotaRefusal
-		}{
-			{http.StatusPaymentRequired, sidecar.QuotaRefusal{LimitKey: DnsEntriesLimitKey, Limit: 1, Used: 1, Upgrade: true}},
-			{http.StatusTooManyRequests, sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, Used: 1}},
-		} {
 			_, err := world.add(ctx, second)
 			e := testDnsApiError(t, err)
-			if e.Status != want.status || e.Refusal == nil || *e.Refusal != want.refusal || world.row(ctx, second.Host) != nil {
-				t.Fatalf("want %d %+v, got %d %+v", want.status, want.refusal, e.Status, e.Refusal)
+			want := sidecar.QuotaRefusal{LimitKey: DnsEntriesLimitKey, Limit: 1, Used: 1, Upgrade: true}
+			if e.Status != http.StatusPaymentRequired || e.Refusal == nil || *e.Refusal != want || world.row(ctx, second.Host) != nil {
+				t.Fatalf("want %+v, got %d %+v", want, e.Status, e.Refusal)
 			}
-			world.limits.set(want.refusal.LimitKey, 2)
+			world.limits.set(DnsEntriesLimitKey, 2)
+			if _, err := world.add(ctx, second); err != nil || DnsEntryCount(ctx, world.networkId) != 2 {
+				t.Fatalf("second host with room for one more DNS entry: %v", err)
+			}
 		}
-		if _, err := world.add(ctx, second); err != nil || DnsEntryCount(ctx, world.networkId) != 2 {
-			t.Fatalf("second host with room in both limits: %v", err)
+	})
+}
+
+// No address of the person's own is outside the count: a wildcard is no custom host, and neither is a host under a
+// domain the network has not proved, so neither gets a row, and the map tlsedge routes by holds rows alone.
+func TestDnsCustomHostWildcardAndUnprovenHostTakeNoRow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		owner := "shop." + world.apex
+		for _, mode := range []string{sidecar.DnsCustomHostModeStrong, sidecar.DnsCustomHostModeWeak} {
+			for _, host := range []string{"*." + world.domain, "*", "a.*." + world.domain, "www.other-" + world.domain, "other.example"} {
+				if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: owner, Mode: mode, WeakDisclosureAccepted: true}); err == nil {
+					t.Errorf("%s host %s was mapped", mode, host)
+				}
+			}
+		}
+		if count := DnsEntryCount(ctx, world.networkId); count != 0 || len(DnsCustomHostActiveRows(ctx)) != 0 {
+			t.Fatalf("refused hosts left %d DNS entries", count)
 		}
 	})
 }
@@ -207,69 +222,67 @@ func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})()
+		testDnsCommunityComputePlan(ctx, world.networkId)
 		live := TlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) {
 			return nil, ErrTlsPublishedNamesUnavailable
 		})
 		old := tlsLiveNamesSource.Swap(&live)
 		defer tlsLiveNamesSource.Store(old)
 		now := server.NowUtc()
-		if count, err := dnsPublishedEndpointCount(ctx, world.networkId, now); err != nil || count != 0 {
-			t.Fatalf("endpoint count on a new hosted network = %d, %v", count, err)
+		if endpoints, err := dnsPublishedEndpoints(ctx, world.networkId, now); err != nil || len(endpoints) != 0 {
+			t.Fatalf("endpoints of a new hosted network = %v, %v", endpoints, err)
 		}
 		network := &tlsPublishedNamesNetwork{networkId: world.networkId}
-		if _, err := tlsPublishedNamesOfNetwork(ctx, nil, &live, network, now, false, true); !errors.Is(err, ErrTlsPublishedNamesUnavailable) {
+		if _, err := tlsPublishedNamesOfNetwork(ctx, nil, &live, network, now, true); !errors.Is(err, ErrTlsPublishedNamesUnavailable) {
 			t.Fatalf("abuse scan skipped its live names = %v", err)
 		}
 	})
 }
 
-// A Community network serves a custom host on its one unit: the mapping takes it and pays for the listener on the host
-// it maps to, whichever came first. A second mapping, on that host or another, is past the unit.
-func TestDnsCustomHostServesOnCommunitysOneEndpoint(t *testing.T) {
+// A Community network serves custom hosts beside its one page: past the first days a mapping takes none of its one unit,
+// whichever came first, and neither does a second one, on that page or on another.
+func TestDnsCustomHostServesBesideCommunitysOneEndpoint(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
 		testDnsScopeSource(t, world.networkId)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 1})()
-		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 1)
+		defer SetTlsLiveNamesSource(nil)
 		for _, liveNames := range [][]string{{}, {"tls/443/shop"}} {
 			SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return liveNames, nil })
-			defer SetTlsLiveNamesSource(nil)
-			first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
-			if _, err := world.add(ctx, first); err != nil {
-				t.Fatalf("the custom host beside %q: %v", liveNames, err)
-			}
-			facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
-			if err != nil || facts.TlsEndpoints != 0 || !slices.Equal(facts.CustomHostOwners, []string{"shop"}) {
-				t.Fatalf("listen facts with the custom host: %+v, %v", facts, err)
-			}
-			for _, owner := range []string{"shop.", "wiki."} {
-				_, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: owner + world.apex})
-				if e := testDnsApiError(t, err); e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Used != 1 {
-					t.Fatalf("a second custom host on %s past the unit: %+v", owner, e)
+			hosts := []string{}
+			for i, owner := range []string{"shop.", "shop.", "wiki."} {
+				host := fmt.Sprintf("host%d.%s", i, world.domain)
+				if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: owner + world.apex}); err != nil {
+					t.Fatalf("custom host %d beside %q: %v", i, liveNames, err)
+				}
+				hosts = append(hosts, host)
+				facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
+				if err != nil || facts.TlsEndpoints != 1 || len(facts.TlsEndpointHostNames) != 0 {
+					t.Fatalf("listen facts with custom host %d: %+v, %v", i, facts, err)
 				}
 			}
-			if _, err := RemoveDnsCustomHost(ctx, &DnsCustomHostRequest{Root: world.root, NetworkId: world.networkId, Remove: &sidecar.DnsCustomHostRemoveRequest{Host: first.Host}, ActorKind: AdminEventActorSystem}); err != nil {
-				t.Fatal(err)
+			for _, host := range hosts {
+				if _, err := RemoveDnsCustomHost(ctx, &DnsCustomHostRequest{Root: world.root, NetworkId: world.networkId, Remove: &sidecar.DnsCustomHostRemoveRequest{Host: host}, ActorKind: AdminEventActorSystem}); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	})
 }
 
-// The grant that publishes the host a custom host maps to takes no unit of its own at api's verifier either, so
-// Community's one unit serves both. A grant of another host is past it.
-func TestDnsCustomHostPaysForTheGrantOfItsOwner(t *testing.T) {
+// A custom host takes no unit of the plan's at api's verifier either, so past the first days Community's one unit is
+// there for a page beside it, the one it leads to or another. It pays for no page: with no unit neither is granted.
+func TestDnsCustomHostTakesNoUnitOfAGrant(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
 		testDnsScopeSource(t, world.networkId)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 1})()
-		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 1)
 		SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return []string{}, nil })
 		defer SetTlsLiveNamesSource(nil)
 		if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}); err != nil {
@@ -297,27 +310,35 @@ func TestDnsCustomHostPaysForTheGrantOfItsOwner(t *testing.T) {
 			verdict := sidecar.ConfigVerdict{SignedType: bridge.SignedType_SIGNED_GRANT_ACTIVATE}
 			return CheckGrantActivationLimits(ctx, world.networkId, &sidecar.ConfigState{}, signed, verdict, server.NowUtc().UnixMilli())
 		}
-		if err := grant("shop"); err != nil {
-			t.Fatalf("the grant of the custom host's owner: %v", err)
+		for _, host := range []string{"shop", "wiki"} {
+			if err := grant(host); err != nil {
+				t.Fatalf("the grant of %s beside a custom host: %v", host, err)
+			}
 		}
-		refusal := &QuotaRefusalError{}
-		if err := grant("wiki"); !errors.As(err, &refusal) || refusal.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || refusal.Refusal.Used != 1 {
-			t.Fatalf("the grant of another host past the unit: %v", err)
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 0})()
+		for _, host := range []string{"shop", "wiki"} {
+			refusal := &QuotaRefusalError{}
+			if err := grant(host); !errors.As(err, &refusal) || refusal.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || refusal.Refusal.Used != 0 {
+				t.Fatalf("the grant of %s with no unit: %v", host, err)
+			}
 		}
 	})
 }
 
-// A live listener no custom host maps to takes one unit even without a hosted log. The pending mapping takes the other,
-// including at the listen gate. Replaying that mapping is safe during a listing outage, adding a new one is not.
-func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
+// The cap of a network's first days counts own hosts beside its published names (§21.7), whatever its plan has: a page
+// and the own host that leads to it are one, a second host is a second (owner decision 1544), and the refusal says
+// until when. A replay of a mapping
+// that stands reads nothing, and where the published names do not read a new one is refused, since this cap guards
+// against abuse. Once no cap holds, own hosts are the plan's DNS entries alone and nothing is listed for them.
+func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
 		testDnsScopeSource(t, world.networkId)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 2})()
-		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 2)
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 3})()
+		standing := int64(1)
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return standing, nil })()
 		available := true
 		SetTlsLiveNamesSource(func(ctx context.Context, networkId server.Id) ([]string, error) {
 			if !available || networkId != world.networkId {
@@ -333,12 +354,21 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
-		if err != nil || facts.TlsEndpoints != 1 || !slices.Equal(facts.CustomHostOwners, []string{"shop"}) {
-			t.Fatalf("listen facts with one custom host: %+v, %v", facts, err)
+		if err != nil || facts.TlsEndpoints != 1 || !slices.Equal(facts.TlsEndpointHostNames, []string{"tls/443/shop"}) {
+			t.Fatalf("listen facts under a cap of one with one own host: %+v, %v", facts, err)
+		}
+		// what another page reads: the first days' cap, its end, and no bigger plan. The service counts the own host's name
+		if named, endTime := facts.TlsEndpointsRefusal, NetworkFirstDaysEndTime(ctx, world.networkId); named == nil || endTime == nil ||
+			*named != (sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, UntilMs: endTime.UnixMilli()}) {
+			t.Fatalf("the refusal the facts name in the first days: %+v, %v", named, endTime)
 		}
 		_, err = world.add(ctx, second)
-		if e := testDnsApiError(t, err); e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Used != 2 {
-			t.Fatalf("custom host past the shared limit: %+v", e)
+		e := testDnsApiError(t, err)
+		if e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Limit != 1 || e.Refusal.Used != 1 || e.Refusal.Upgrade {
+			t.Fatalf("own host past the standing's cap: %+v", e)
+		}
+		if endTime := NetworkFirstDaysEndTime(ctx, world.networkId); endTime == nil || e.Refusal.UntilMs != endTime.UnixMilli() {
+			t.Fatalf("the refusal ends at %d, the first days at %v", e.Refusal.UntilMs, endTime)
 		}
 		available = false
 		if _, err := world.add(ctx, first); err != nil {
@@ -347,6 +377,49 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 		_, err = world.add(ctx, second)
 		if e := testDnsApiError(t, err); e.Status != http.StatusServiceUnavailable || world.row(ctx, second.Host) != nil {
 			t.Fatalf("second host during an outage: %+v", e)
+		}
+
+		// past the first days: no name is read, and the plan's three stay whole for its pages
+		standing = -1
+		if _, err := world.add(ctx, second); err != nil {
+			t.Fatalf("own host past the first days: %v", err)
+		}
+		facts, err = GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
+		if err != nil || facts.TlsEndpoints != 3 || len(facts.TlsEndpointHostNames) != 0 {
+			t.Fatalf("listen facts past the first days with two own hosts: %+v, %v", facts, err)
+		}
+		// the plan's limit: the own hosts are none of it, and a bigger plan has more
+		if named := facts.TlsEndpointsRefusal; named == nil || *named != (sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 3, Upgrade: true}) {
+			t.Fatalf("the refusal the facts name past the first days: %+v", named)
+		}
+	})
+}
+
+// In a network's first days a host that leads to a name the network hasn't published is a second address beside its
+// page, and so is one that leads to another network's name, which is no owner at all.
+func TestDnsCustomHostThatLeadsElsewhereInTheFirstDays(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		// the world made last is the one whose limits stand
+		other := newTestDnsCustomHostWorld(t, ctx)
+		world := newTestDnsCustomHostWorld(t, ctx)
+		testDnsScopeSource(t, world.networkId)
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 3})()
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return 1, nil })()
+		SetTlsLiveNamesSource(func(ctx context.Context, networkId server.Id) ([]string, error) {
+			return []string{"tls/443/shop"}, nil
+		})
+		defer SetTlsLiveNamesSource(nil)
+		_, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "blog." + world.domain, Owner: "blog." + world.apex})
+		if e := testDnsApiError(t, err); e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Used != 1 {
+			t.Fatalf("a host that leads to no published page: %+v", e)
+		}
+		if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "shop." + world.domain, Owner: "shop." + other.apex}); testDnsApiError(t, err).Status != http.StatusBadRequest {
+			t.Fatalf("a host that leads to another network's page: %v", err)
+		}
+		if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "shop." + world.domain, Owner: "shop." + world.apex}); err != nil {
+			t.Fatalf("the page's own host: %v", err)
 		}
 	})
 }

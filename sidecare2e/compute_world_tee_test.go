@@ -342,10 +342,18 @@ func (self *teeWorldHotkeys) Hotkey(provider computeservice.ComputeProviderId) (
 	return self.chutes.Hotkey(provider)
 }
 
-// Chutes' signature is by the treasury's key.
-func (self *teeWorldHotkeys) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+// The world sets no limits on Chutes' account.
+func (self *teeWorldHotkeys) Permit(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
 	if provider != computeservice.ComputeProviderIdChutes {
-		return self.ComputeHotkeySigner.SignBtauth(ctx, provider, message)
+		return self.ComputeHotkeySigner.Permit(ctx, provider, spend)
+	}
+	return ctx.Err()
+}
+
+// Chutes' signature is by the treasury's key.
+func (self *teeWorldHotkeys) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, spend *computeservice.ComputeHotkeySpend) ([]byte, error) {
+	if provider != computeservice.ComputeProviderIdChutes {
+		return self.ComputeHotkeySigner.SignBtauth(ctx, provider, message, spend)
 	}
 	return self.chutes.SignBtauth(ctx, provider, message)
 }

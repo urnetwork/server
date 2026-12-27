@@ -181,11 +181,85 @@ func TestConnectFixturePlatformBudgetsAreIndependent(t *testing.T) {
 	}
 }
 
+// The DATAGRAMs a resident transport of testConnect holds while its worker is
+// busy, as many as quic-go holds on a client.
+const testConnectDatagramQueueCount = 32
+
+// testConnectDatagramQueues gives the unreliable lane of each resident
+// transport a small queue, in an exchange whose own queues are 0. A queue of 0
+// makes a reliable lane wait for its reader, which is what testConnect tests.
+// An unreliable lane does not wait, so there it dropped every DATAGRAM that
+// arrived while the reader was busy, which no production queue does.
+type testConnectDatagramQueues struct {
+	stateLock sync.Mutex
+	queues    map[*ResidentTransport]chan []byte
+}
+
+func newTestConnectDatagramQueues() *testConnectDatagramQueues {
+	return &testConnectDatagramQueues{queues: map[*ResidentTransport]chan []byte{}}
+}
+
+// Offers one message without waiting. It implements receiveUnreliableForTest.
+func (self *testConnectDatagramQueues) receive(transport *ResidentTransport, message []byte) pooledMessageSendResult {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	select {
+	case <-transport.Done():
+		connect.MessagePoolReturn(message)
+		return pooledMessageSendDone
+	default:
+	}
+	queue, ok := self.queues[transport]
+	if !ok {
+		queue = make(chan []byte, testConnectDatagramQueueCount)
+		self.queues[transport] = queue
+		go server.HandleError(func() {
+			self.forward(transport, queue)
+		})
+	}
+	select {
+	case queue <- message:
+		return pooledMessageSendDelivered
+	default:
+		connect.MessagePoolReturn(message)
+		return pooledMessageSendDropped
+	}
+}
+
+// Hands the messages on in order, each once the transport's reader takes it,
+// and returns what is left when the transport ends.
+func (self *testConnectDatagramQueues) forward(transport *ResidentTransport, queue chan []byte) {
+	defer func() {
+		// after Done, receive queues nothing more
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		delete(self.queues, transport)
+		returnReadyPooledMessages(queue)
+	}()
+	for {
+		select {
+		case <-transport.Done():
+			return
+		case message := <-queue:
+			if sendPooledReceive(
+				nil,
+				transport.Done(),
+				transport.send,
+				message,
+				connect.CarrierReliabilityReliable,
+			) == pooledMessageSendDone {
+				return
+			}
+		}
+	}
+}
+
 // this test that two clients can communicate via the connect server
 // spin up two connect servers on different ports, and connect one client to each server
 // send message bursts between the clients
 // contract logic is optional so that the effects of contracts can be isolated
-// sets all sequence buffer sizes to 0 to test deadlock
+// sets all sequence buffer sizes to 0 to test deadlock, except the platform's
+// queue for DATAGRAMs (testConnectDatagramQueues)
 func testConnect(
 	t testing.TB,
 	contractTest int,
@@ -417,6 +491,7 @@ func testConnect(
 
 		settings := DefaultExchangeSettings()
 		settings.ExchangeBufferSize = 0
+		settings.receiveUnreliableForTest = newTestConnectDatagramQueues().receive
 		// Exercise the forward path with deterministic, reliable delivery: a
 		// zero-size destination queue lets the owned sender worker wait up to
 		// WriteTimeout. The Client callback remains a zero-wait handoff.
@@ -577,6 +652,16 @@ func testConnect(
 
 	clientSettingsA := connect.DefaultClientSettings()
 	hermeticWebRtc(clientSettingsA)
+	// Under Required a client sends its identity proof again, at widening
+	// gaps, until its establishment window (TlsTimeout) ends. A send sequence
+	// that idles out inside a gap makes the next proof open a new sequence,
+	// which starts a handshake and a proof window of its own, so the control
+	// messages of a slow run never settle. Production's idle timeouts are
+	// longer than the window, so Required idles past it here too.
+	sendSequenceIdleTimeout := sequenceIdleTimeout
+	if config.enableEncryption && !config.allowFallback {
+		sendSequenceIdleTimeout = max(sequenceIdleTimeout, clientSettingsA.EncryptionSettings.TlsTimeout)
+	}
 	clientSettingsA.SendBufferSettings.SequenceBufferSize = 0
 	clientSettingsA.SendBufferSettings.AckBufferSize = 0
 	clientSettingsA.SendBufferSettings.AckTimeout = sequenceStateTimeout
@@ -596,7 +681,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsA.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsA.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsA.SendBufferSettings.IdleTimeout = sequenceIdleTimeout
+	clientSettingsA.SendBufferSettings.IdleTimeout = sendSequenceIdleTimeout
 	clientSettingsA.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsA.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsA.ControlPingTimeout = 30 * time.Second
@@ -657,7 +742,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsB.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsB.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsB.SendBufferSettings.IdleTimeout = sequenceIdleTimeout
+	clientSettingsB.SendBufferSettings.IdleTimeout = sendSequenceIdleTimeout
 	clientSettingsB.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsB.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsB.ControlPingTimeout = 30 * time.Second
@@ -721,6 +806,9 @@ func testConnect(
 
 	receiveA := make(chan *Message, 16384)
 	receiveB := make(chan *Message, 16384)
+	hasApplicationMessages := func(message *Message) bool {
+		return 0 < len(message.messages)
+	}
 
 	decodeSimpleMessages := func(frames []*protocol.Frame) []SimpleMessage {
 		messages := make([]SimpleMessage, 0, len(frames))
@@ -1203,22 +1291,21 @@ func testConnect(
 				// messagesToB := []*Message{}
 				nackBCount := 0
 				for i := 0; i < burstSize; {
-					select {
-					case message := <-receiveB:
-						// messagesToB = append(messagesToB, message)
-
-						// check in order
-						for _, message := range message.messages {
-							if 0 < message.messageCount {
-								connect.AssertEqual(t, uint32(burstSize), message.messageCount)
-								connect.AssertEqual(t, uint32(i), message.messageIndex)
-								i += 1
-							} else {
-								nackBCount += 1
-							}
-						}
-					case <-time.After(progressTimeout):
+					message, ok := receiveTestConnectApplication(receiveB, progressTimeout, hasApplicationMessages)
+					if !ok {
 						failProgress("A->B receive")
+					}
+					// messagesToB = append(messagesToB, message)
+
+					// check in order
+					for _, message := range message.messages {
+						if 0 < message.messageCount {
+							connect.AssertEqual(t, uint32(burstSize), message.messageCount)
+							connect.AssertEqual(t, uint32(i), message.messageIndex)
+							i += 1
+						} else {
+							nackBCount += 1
+						}
 					}
 				}
 				endTime := time.Now().Add(1 * time.Second)
@@ -1391,22 +1478,21 @@ func testConnect(
 				// messagesToA := []*Message{}
 				nackACount := 0
 				for i := 0; i < burstSize; {
-					select {
-					case message := <-receiveA:
-						// messagesToB = append(messagesToB, message)
-
-						// check in order
-						for _, message := range message.messages {
-							if 0 < message.messageCount {
-								connect.AssertEqual(t, uint32(burstSize), message.messageCount)
-								connect.AssertEqual(t, uint32(i), message.messageIndex)
-								i += 1
-							} else {
-								nackACount += 1
-							}
-						}
-					case <-time.After(progressTimeout):
+					message, ok := receiveTestConnectApplication(receiveA, progressTimeout, hasApplicationMessages)
+					if !ok {
 						failProgress("B->A receive")
+					}
+					// messagesToB = append(messagesToB, message)
+
+					// check in order
+					for _, message := range message.messages {
+						if 0 < message.messageCount {
+							connect.AssertEqual(t, uint32(burstSize), message.messageCount)
+							connect.AssertEqual(t, uint32(i), message.messageIndex)
+							i += 1
+						} else {
+							nackACount += 1
+						}
 					}
 				}
 				endTime = time.Now().Add(1 * time.Second)
@@ -1455,23 +1541,27 @@ func testConnect(
 				// 	}
 				// }
 
+				// every live sequence, whatever its companion and stream class
+				// and encryption session
 				readQueues := func() testConnectQueuesSnapshot {
-					var snapshot testConnectQueuesSnapshot
-					snapshot.resendA.itemCount, snapshot.resendA.byteCount, snapshot.sequenceIdA, snapshot.resendA.messageTypes = clientA.ResendQueueSizeAndMessageTypes(connect.Id(clientIdB), connect.MultiHopId{}, false, false)
-					snapshot.resendB.itemCount, snapshot.resendB.byteCount, snapshot.sequenceIdB, snapshot.resendB.messageTypes = clientB.ResendQueueSizeAndMessageTypes(connect.Id(clientIdA), connect.MultiHopId{}, false, false)
-					snapshot.receiveA.itemCount, snapshot.receiveA.byteCount, snapshot.receiveA.messageTypes = clientA.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(connect.Id(clientIdB)), snapshot.sequenceIdB)
-					snapshot.receiveB.itemCount, snapshot.receiveB.byteCount, snapshot.receiveB.messageTypes = clientB.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(connect.Id(clientIdA)), snapshot.sequenceIdA)
-					return snapshot
+					return testConnectQueuesSnapshot{
+						resendA:  newTestConnectQueueSnapshot(clientA.ResendQueues(connect.Id(clientIdB))),
+						resendB:  newTestConnectQueueSnapshot(clientB.ResendQueues(connect.Id(clientIdA))),
+						receiveA: newTestConnectQueueSnapshot(clientA.ReceiveQueues(connect.Id(clientIdB))),
+						receiveB: newTestConnectQueueSnapshot(clientB.ReceiveQueues(connect.Id(clientIdA))),
+					}
 				}
-				var queues testConnectQueuesSnapshot
-				if config.enableEncryption || config.forceStream {
+				queues := readQueues()
+				// B's last message was acknowledged just now, so its sequence is
+				// live on both sides. A lookup that finds none would pass as empty.
+				connect.AssertNotEqual(t, queues.resendB.sequenceCount, 0)
+				connect.AssertNotEqual(t, queues.receiveA.sequenceCount, 0)
+				if contractTest != contractTestNone || config.enableEncryption || config.forceStream {
 					var err error
-					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, readQueues)
+					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, config.enableEncryption, config.forceStream, readQueues)
 					if err != nil {
 						t.Fatalf("control messages did not settle: %v", err)
 					}
-				} else {
-					queues = readQueues()
 				}
 
 				connect.AssertEqual(t, queues.resendA.messageTypes, nil)

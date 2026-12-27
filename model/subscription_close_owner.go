@@ -86,7 +86,7 @@ func settleLegacyContractWithoutEscrowInTx(ctx context.Context, tx server.PgTx, 
 		return
 	}
 	var clockByteCount ByteCount
-	if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT used_transfer_byte_count FROM contract_close WHERE contract_id=$1 AND party='destination'),0)`, contractId).Scan(&clockByteCount); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT `+contractCountedByteCountSql("contract_close.used_transfer_byte_count", contractSizeSql("contract_close.contract_id"))+` FROM contract_close WHERE contract_id=$1 AND party='destination'),0)`, contractId).Scan(&clockByteCount); err != nil {
 		return
 	}
 	if clearDispute {

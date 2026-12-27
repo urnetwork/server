@@ -45,8 +45,8 @@ func TestResidentForwardCloseCancelsUnadmittedWork(t *testing.T) {
 		second := message("unadmitted exchange caller cancels")
 		firstWitness := clientconnect.MessagePoolShareReadOnly(first)
 		secondWitness := clientconnect.MessagePoolShareReadOnly(second)
-		forward <- first
-		forward <- second
+		forward.sendForTest(first)
+		forward.sendForTest(second)
 		synctest.Wait()
 		closed := make(chan struct{})
 		go func() { closeForward(); close(closed) }()

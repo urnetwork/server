@@ -157,12 +157,24 @@ type enclaveTestStack struct {
 	deps         *McpEnclaveDependencies
 }
 
-// The endpoint on fakes, its gates open as given, under oauth's test signer.
+// The default settings for a test without Redis, where nobody disconnects an
+// application.
+func testStandingApplicationSettings() *McpServerSettings {
+	settings := DefaultMcpServerSettings()
+	settings.CheckApplicationStands = func(ctx context.Context, claims *oauth.AccessTokenClaims) error {
+		return nil
+	}
+	return settings
+}
+
+// The endpoint on fakes, its gates open as given, under oauth's test signer,
+// with the catalog listed: the enclave tools are listed only where it is.
 func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...string) *enclaveTestStack {
 	t.Helper()
 	// the sidecar branch's oauth seams in place of main's Testing_InstallSigner (server 35ed6e905)
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.mcp.example"))
 	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)))
+	t.Cleanup(Testing_SetMcpCatalogListed(true))
 	stack := &enclaveTestStack{
 		orchestrator: newFakeMcpEnclaveOrchestrator(providers...),
 		plans:        &fakeTeamPlans{teams: map[server.Id]bool{}},
@@ -182,7 +194,7 @@ func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...strin
 
 func (self *enclaveTestStack) start(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	httpServer := httptest.NewServer(router.NewRouter(ctx, RoutesWith(self.deps)))
+	httpServer := httptest.NewServer(router.NewRouter(ctx, routesWith(testStandingApplicationSettings(), self.deps)))
 	t.Cleanup(func() {
 		httpServer.Close()
 		cancel()

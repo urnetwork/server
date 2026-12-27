@@ -209,7 +209,7 @@ func (self escrowBalanceRead) censusPage(payerNetworkId server.Id, now time.Time
 // settlementEscrowReadSql in draw order: the flag, main's funds-first flag, end time, start time
 // and balance id, so contractSettlementSweepPayouts keeps bytes on the line last and returns the
 // rest to it first (E-b).
-const settlementEscrowDrawOrderReadSql = `
+var settlementEscrowDrawOrderReadSql = `
     SELECT
         selected_escrow.balance_id,
         selected_escrow.balance_byte_count,
@@ -219,7 +219,7 @@ const settlementEscrowDrawOrderReadSql = `
     CROSS JOIN LATERAL (
         SELECT balance_id, balance_byte_count
         FROM transfer_escrow
-        WHERE contract_id = requested_contract.contract_id
+        WHERE contract_id = requested_contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
         OFFSET 0
     ) AS selected_escrow
     CROSS JOIN LATERAL (

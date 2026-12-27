@@ -40,7 +40,6 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 		t.Setenv("WARP_DOMAIN", domain)
 		defer oauth.Testing_SetIssuer("https://auth." + domain)()
 		defer oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin))()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		if !server.SidecarMg1Linked() || !server.SidecarMgC1Linked() {
 			t.Fatal("the compute ledger's or the admin tokens' tables are not linked")
 		}
@@ -54,7 +53,6 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 		defer operator.SetGlobalEnv(previousEnv)
 		networkId, ownerId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "compute-view-"+networkId.String(), ownerId)
-		defer model.Testing_SetNetworkStoragePlanRules(true)()
 		paidId, paidOwnerId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, paidId, "compute-view-"+paidId.String(), paidOwnerId)
 		localId, localOwnerId := server.NewId(), server.NewId()

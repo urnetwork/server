@@ -287,6 +287,39 @@ func onboardingEnrollmentAssignment(cfg *model.OnboardingConfig, networkId serve
 	return cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceEmailSequence, now)
 }
 
+// onboardingLateAssignment is the assignment a row takes before its first
+// email when no experiment assigned it at enrollment: the one the registry as
+// it is now would enroll it with. A sequence test that stops before its
+// successor's config is live leaves such rows, scheduled for the full
+// sequence with no holdout (2026-12-22: email_sequence_2 stopped a day before
+// the config holding its successor at 100% holdout).
+//
+// stopped reports that no experiment runs now either while the registry has a
+// sequence test that ran (SequenceTestClosed): nobody has decided who gets
+// the mail, so the row exits as paused and gets none. An email cannot be
+// taken back, and a network that misses the sequence loses a nudge. To mail
+// everyone after a test, the registry runs an entry at 100% control, as it
+// holds the mail with one at 100% holdout. With no sequence test in the
+// registry at all the plain sequence runs, as before.
+//
+// Never for a row with an experiment, whose arm stands, nor for one already
+// mailed, whose sequence goes on as it began.
+func onboardingLateAssignment(ctx context.Context, cfg *model.OnboardingConfig, row *model.NetworkOnboarding, now time.Time) (a *model.ExperimentAssignment, stopped bool) {
+	if row.ExperimentId != "" || !row.Email || row.Mailed() {
+		return nil, false
+	}
+	a = onboardingEnrollmentAssignment(cfg, row.NetworkId, now)
+	if a == nil && !cfg.SequenceTestClosed(now) {
+		return nil, false
+	}
+	// the row's own send times are written after the email's record, so a step
+	// that sent and then failed shows only there
+	if 0 < len(model.ListNetworkOnboardingEmails(ctx, row.NetworkId)) {
+		return nil, false
+	}
+	return a, a == nil
+}
+
 // recordOnboardingSignupCohort records an email sign-up's cohort from its
 // request (onboarding.SignupCohort): signup.likely_bot with the reason, or
 // signup.likely_human. It decides nothing about mail; the results rollup reads
@@ -663,6 +696,15 @@ func OnboardingCampaignStep(
 			NextStep: row.NextStep, NextSendAt: row.NextSendAt}, nil
 	}
 
+	// a row no experiment assigned at enrollment takes the running one's
+	// assignment before its first email (onboardingLateAssignment)
+	if a, _ := onboardingLateAssignment(ctx, model.Onboarding(), row, now); a != nil {
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.AssignNetworkOnboardingInTx(tx, ctx, row.NetworkId, a.ExperimentId, a.Variant)
+		})
+		row.ExperimentId, row.EmailVariant = a.ExperimentId, a.Variant
+	}
+
 	// the zone and the languages as of now: a device may have reported them
 	// since the row was created
 	reader := onboardingMailReader(ctx, row)
@@ -751,7 +793,7 @@ func OnboardingCampaignStep(
 	if decision.NextStep != "" {
 		// a step that is already due (a long retry, a late enable) goes out at
 		// the next window edge rather than immediately, and never within
-		// MinSendGap of the email this step sent (a deferred E3a, then E4a)
+		// MinSendGap of the email this step sent (a deferred E3a, then E4)
 		day := onboardingSchedule().Day(decision.NextStep, facts.Path)
 		at := onboarding.NextSendAt(row.CreatedAt, day, sentAt, now, loc, window)
 		result.NextSendAt = &at
@@ -817,6 +859,13 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	cfg := model.Onboarding()
 	policy := cfg.MailPolicy()
 	mail := model.GetNetworkMailState(ctx, row.NetworkId)
+	// the arm the row is judged on: its own, or before its first email the
+	// running experiment's when it has none (the step records it)
+	arm := *row
+	late, stopped := onboardingLateAssignment(ctx, cfg, row, now)
+	if late != nil {
+		arm.ExperimentId, arm.EmailVariant = late.ExperimentId, late.Variant
+	}
 	// the country and consent rules reach the live campaign only when the
 	// config says so (policy.apply_to_onboarding): the reviewed config
 	// injection, not a server deploy, changes who gets onboarding mail
@@ -843,11 +892,12 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	if a := cfg.AssignmentForSurface(row.NetworkId, model.ExperimentSurfaceOfferNeverConnected, now); a != nil {
 		neverConnectedExperiment, neverConnectedArm = a.ExperimentId, a.Variant
 	}
+	hostedProxies := model.NetworkHostedProxies(ctx, row.NetworkId, now)
 	facts := onboarding.Facts{
 		Path:           path,
 		HasEmail:       row.Email,
-		Holdout:        row.EmailVariant == model.ExperimentVariantHoldout,
-		Paused:         onboardingRowPaused(row, now),
+		Holdout:        arm.EmailVariant == model.ExperimentVariantHoldout,
+		Paused:         stopped || onboardingRowPaused(&arm, now),
 		ProductUpdates: model.NetworkProductUpdates(ctx, row.NetworkId),
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
 		NetworkExists:  model.NetworkExists(ctx, row.NetworkId),
@@ -872,6 +922,7 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		OfferEndsSoon:     offer != nil && onboarding.OfferEndsSoon(offer.ExpiresAt, now),
 		LastChanceAt:      onboardingLastChanceAt(offer, offerState, zone, now),
 		DesktopTemplate:   cfg.Brevo.HasTemplateVariant(onboarding.TemplateE2Widget, onboarding.VariantDesktop),
+		ExtensionNeedsPro: hostedProxies.State == model.HostedProxiesGrace || hostedProxies.State == model.HostedProxiesProRequired,
 		FeedbackSubmitted: feedbackSubmitted,
 		FeedbackEmailSent: onboardingFeedbackEmailSent(model.ListNetworkOnboardingEmails(ctx, row.NetworkId)),
 		EmailOpens:        model.CountOnboardingEvents(ctx, row.NetworkId, model.EventEmailOpened),
@@ -1246,7 +1297,13 @@ func writeOnboardingEmailEvent(ctx context.Context, eventId server.Id, networkId
 	}
 	if experiment != "" {
 		props["experiment"] = experiment
-		props["variant"] = variant
+		// a send of an experiment with every arm paused names no arm, and
+		// an empty variant is no token, which refused the whole event: the
+		// 5,536 sends of 2026-12-05..09 left no sent, delivered or
+		// unsubscribed event
+		if variant != "" {
+			props["variant"] = variant
+		}
 	}
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
@@ -1570,6 +1627,10 @@ func OnboardingCampaignPreview(ctx context.Context, networkId server.Id, step st
 		return nil, fmt.Errorf("network %s is not in the campaign", networkId)
 	}
 	now := server.NowUtc()
+	if a, _ := onboardingLateAssignment(ctx, model.Onboarding(), row, now); a != nil {
+		// the arm the step would record, for the send's tags
+		row.ExperimentId, row.EmailVariant = a.ExperimentId, a.Variant
+	}
 	reader := onboardingMailReader(ctx, row)
 	facts, offer := loadOnboardingFactsIn(ctx, row, reader.SendZone, now)
 	decision := onboarding.Decide(step, facts)

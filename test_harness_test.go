@@ -77,7 +77,9 @@ func testCommandEnvironment(overrideNameValues map[string]string, unsetNames ...
 		"WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY",
 		"WARP_TEST_ENV_SUITE_PROXY_STATE_DIR",
 		"WARP_TEST_ENV_TEST_HOSTS_FILE",
+		"WARP_TEST_ENV_TEST_PROCESS_TABLE",
 		"WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR",
+		"WARP_TEST_ENV_THROWAWAY_SERVICES",
 		// the runners' guard opt-ins: a caller's own never reaches a fixture
 		"URNETWORK_TEST_LOOPBACK_REDIS_OK",
 		"URNETWORK_TEST_THIRD_PARTY",
@@ -753,7 +755,7 @@ func TestConnectTestScriptPropagatesDiscoveryFailure(t *testing.T) {
 	}
 }
 
-// Models the mandatory admission commands separately from the four output-filter
+// Models the mandatory admission commands separately from the five output-filter
 // tiers; every synthetic go invocation records its exact directory and arguments.
 // No repository test or service preflight runs.
 func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, string, string) {
@@ -767,8 +769,10 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 		filepath.Join(workspaceRoot, "tests"),
 		filepath.Join(serverDir, "proxy"),
 		filepath.Join(serverDir, "connect", "perfvar"),
+		filepath.Join(serverDir, "geo", "solve"),
 		filepath.Join(serverDir, "fixture"),
 		filepath.Join(serverDir, "grafana"),
+		filepath.Join(serverDir, "local"),
 	} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
@@ -782,18 +786,25 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 	if err := os.WriteFile(runnerPath, runnerBytes, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	partsBytes, err := os.ReadFile(filepath.Join("local", "test-parts.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
 		filepath.Join(serverDir, "test-env.sh"):  "#!/usr/bin/env bash\nreturn 0\n",
 		filepath.Join(serverDir, "test-dirs.sh"): "#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > \"$URNETWORK_ROOT/selector-invocation\"\nprintf './proxy\\n./connect/perfvar\\n./fixture\\n'\n",
 		// test.sh names the dashboard tests' promtool before its first command;
 		// the synthetic go never runs it
-		filepath.Join(serverDir, "grafana", "promtool.sh"):                       "#!/usr/bin/env bash\nprintf '/synthetic/promtool\\n'\n",
+		filepath.Join(serverDir, "grafana", "promtool.sh"): "#!/usr/bin/env bash\nprintf '/synthetic/promtool\\n'\n",
+		// the host's own programs decide nothing here
+		filepath.Join(serverDir, "local", "suite-tools.sh"):                      "#!/usr/bin/env bash\nexit 0\n",
+		filepath.Join(serverDir, "local", "test-parts.sh"):                       string(partsBytes),
 		filepath.Join(workspaceRoot, "tests", "network-intensive-suite-lock.sh"): "#!/bin/sh\n[ \"$1\" = --verify-held ] && [ \"$2\" = run-all ]\n",
 		filepath.Join(binDir, "go"): `#!/bin/sh
 printf '%s\0' "${PWD#"$URNETWORK_ROOT"/}" "${WARP_TEST_ENV_FAIL_FAST:-}" "$@" >> "$URNETWORK_ROOT/go-invocations"
 printf '\n' >> "$URNETWORK_ROOT/go-invocations"
 if [ "$PWD" = "$URNETWORK_ROOT/server" ]; then
-  if [ "$#" -ne 8 ] || [ "$1" != test ] || [ "$2" != -p=1 ] ||
+  if [ "$#" -lt 8 ] || [ "$1" != test ] || [ "$2" != -p=1 ] ||
      [ "$3" != -race ] || [ "$4" != -count=1 ] || [ "$5" != -timeout=5m ] ||
      [ "${WARP_TEST_ENV_FAIL_FAST:-}" != 1 ]; then
     printf 'unexpected admission invocation\n' >&2
@@ -805,11 +816,12 @@ if [ "$PWD" = "$URNETWORK_ROOT/server" ]; then
     *) exit 86 ;;
   esac
   if [ "$7" = -list ]; then
-    [ "$8" = '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' ] || exit 86
+    [ "$#" -eq 8 ] && [ "$8" = '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' ] || exit 86
     printf '%s\nok synthetic-package 0.001s\n' "$name"
     exit 0
   fi
-  [ "$7" = -run ] && [ "$8" = "^${name}$" ] || exit 86
+  # -v prints the admission test's skip, if any, for RUN-ALL to count
+  [ "$#" -eq 9 ] && [ "$7" = -run ] && [ "$8" = "^${name}$" ] && [ "$9" = -v ] || exit 86
   printf 'test-runner-admission\n'
   exit "${TEST_SERVER_RUNNER_ADMISSION_STATUS:-0}"
 fi
@@ -989,7 +1001,7 @@ func testServerRunnerAdmissionInvocations() [][]string {
 		prefix := []string{"server", "1", "test", "-p=1", "-race", "-count=1", "-timeout=5m", test.packagePath}
 		invocations = append(invocations,
 			append(append([]string{}, prefix...), "-list", testServerRunnerAdmissionPattern),
-			append(append([]string{}, prefix...), "-run", "^"+test.name+"$"),
+			append(append([]string{}, prefix...), "-run", "^"+test.name+"$", "-v"),
 		)
 	}
 	return invocations
@@ -1011,7 +1023,7 @@ func requireTestServerRunnerInvocations(t *testing.T, workspaceRoot string, invo
 	}
 }
 
-// Binary-looking test output remains text throughout all four runner tiers, so
+// Binary-looking test output remains text throughout all five runner tiers, so
 // grep cannot close successfully before the test process finishes writing.
 func TestServerTestScriptTreatsBinaryOutputAsText(t *testing.T) {
 	if os.Getenv(testServerRunnerChildMode) == "binary" {
@@ -1064,14 +1076,15 @@ exec "$TEST_SERVER_RUNNER_CAT"`
 		[]byte{0},
 		[]byte("test-runner-binary-suffix\n"),
 	} {
-		if count := bytes.Count(output, signature); count != 4 {
-			t.Fatalf("binary runner signature %q count = %d; want 4", signature, count)
+		if count := bytes.Count(output, signature); count != 5 {
+			t.Fatalf("binary runner signature %q count = %d; want 5", signature, count)
 		}
 	}
 	requireTestServerRunnerInvocations(t, workspaceRoot, append(testServerRunnerAdmissionInvocations(), [][]string{
 		append([]string{"server/proxy", "0", "test", "-timeout", "30m", "-v"}, callerArgs...),
 		append([]string{"server/connect/perfvar", "0", "test", "-timeout", "0", "-p=1", "-parallel=1", "-v"}, callerArgs...),
 		append([]string{"server/connect/perfvar", "0", "test", "-timeout", "30m", "-p=1", "-parallel=1", "-short", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
+		append([]string{"server/geo/solve", "0", "test", "-timeout", "30m", "-v", "-run", "^TestSolveScaleExtrapolatesWithinBudget$"}, callerArgs...),
 		append([]string{"server/fixture", "0", "test", "-timeout", "0", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
 	}...))
 	selection, err := os.ReadFile(filepath.Join(workspaceRoot, "selector-invocation"))
@@ -1341,6 +1354,7 @@ func TestServerTestScriptLeavesNativeFeePublicRootsOutOnlyOffLinuxWithoutGateExp
 				append([]string{"server/proxy", "0", "test", "-timeout", "30m", "-v"}, callerArgs...),
 				append([]string{"server/connect/perfvar", "0", "test", "-timeout", "0", "-p=1", "-parallel=1", "-v"}, callerArgs...),
 				append([]string{"server/connect/perfvar", "0", "test", "-timeout", "30m", "-p=1", "-parallel=1", "-short", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
+				append([]string{"server/geo/solve", "0", "test", "-timeout", "30m", "-v", "-run", "^TestSolveScaleExtrapolatesWithinBudget$"}, callerArgs...),
 				packageInvocation("server/fixture", false),
 				packageInvocation("server/model", test.leave),
 				packageInvocation("server/controller", test.leave),

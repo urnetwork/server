@@ -764,14 +764,14 @@ func TestRunHostServesStatusOnThePrivateStores(t *testing.T) {
 	})
 }
 
-// The operations connect/api/bringyour.yml documents on evs's host: "METHOD /path" with each parameter as {},
+// The operations sidecar/api/sidecar.yml documents on evs's host: "METHOD /path" with each parameter as {},
 // and whether each is still planned. Every /evs/ path names evs's host as its own server, one host for all of
 // them, which is none of the document's: api serves no evs route.
 func evsSpecOperations(t testing.TB) map[string]bool {
 	t.Helper()
-	path := os.Getenv("URNETWORK_CONNECT_OPENAPI_SPEC")
+	path := os.Getenv("URNETWORK_SIDECAR_OPENAPI_SPEC")
 	if path == "" {
-		path = filepath.Join("..", "..", "connect", "api", "bringyour.yml")
+		path = filepath.Join("..", "..", "sidecar", "api", "sidecar.yml")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -844,15 +844,15 @@ func evsSpecPathKey(path string) string {
 
 var evsSpecParameter = regexp.MustCompile(`\{[^/}]+\}`)
 
-// The engine's routes against connect/api/bringyour.yml (connect-m1-c11-route-scope): every route the block
+// The engine's routes against sidecar/api/sidecar.yml (connect-m1-c11-route-scope): every route the block
 // serves is documented on evs's host with its planned mark lifted, as the task that serves a route lifts it, and
 // every documented evs operation no longer planned is one the engine serves. check-routes.sh leaves these paths
 // to this test, since they name a server of their own.
-func TestEngineRoutesAreBringyourYmlsEvsOperations(t *testing.T) {
+func TestEngineRoutesAreSidecarYmlsEvsOperations(t *testing.T) {
 	evsHost := newHostTestHost(t, nil)
 	operations := evsSpecOperations(t)
 	if len(operations) == 0 {
-		t.Fatal("bringyour.yml documents no evs operation")
+		t.Fatal("sidecar.yml documents no evs operation")
 	}
 	served := map[string]bool{}
 	for _, route := range evsHost.Engine().Routes() {
@@ -861,14 +861,14 @@ func TestEngineRoutesAreBringyourYmlsEvsOperations(t *testing.T) {
 		planned, documented := operations[key]
 		switch {
 		case !documented:
-			t.Errorf("the engine serves %s, which bringyour.yml does not document on evs's host", key)
+			t.Errorf("the engine serves %s, which sidecar.yml does not document on evs's host", key)
 		case planned:
-			t.Errorf("the engine serves %s, which bringyour.yml still marks planned", key)
+			t.Errorf("the engine serves %s, which sidecar.yml still marks planned", key)
 		}
 	}
 	for key, planned := range operations {
 		if !planned && !served[key] {
-			t.Errorf("bringyour.yml documents %s as served, and the engine has no such route", key)
+			t.Errorf("sidecar.yml documents %s as served, and the engine has no such route", key)
 		}
 	}
 	// the route §11.20 lacked, whose shape plan-EVS1-repo-activate-route settled, is served (EVS1-M2-19)

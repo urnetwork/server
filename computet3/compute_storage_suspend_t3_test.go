@@ -22,6 +22,7 @@ import (
 // it.
 func (self *computeT3Renewing) hostedOnCredits(storedByteCount int64) {
 	self.t3.t.Helper()
+	self.t3.noStorageIncluded()
 	self.t3.mustExec(`
 		INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over)
 		VALUES ($1, $2, false)
@@ -109,6 +110,8 @@ func TestComputeStorageSuspendWarnsAtEachLead(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		dana := newComputeT3States(t3)
+		// a person can bring a hosted store home since before this suspension, so the days count from itself
+		dana.settings.StorageMoveHomeTime = dana.clock.Now().Add(-time.Hour)
 		const stored = int64(120_000_000_000)
 		dana.hostedOnCredits(stored)
 		suspendedAt := dana.clock.Now()
@@ -205,6 +208,118 @@ func TestComputeStorageSuspendWarnsAtEachLead(t *testing.T) {
 		}
 		if _, warned := dana.storageWarned(); warned != 7 {
 			t.Errorf("the late warning keeps lead %d", warned)
+		}
+	})
+}
+
+// By default nobody can bring a hosted store home, so a suspended network's stays: no run of its 60 days owes a warning
+// or hints a device of one, and the balance route answers no day (owner decision 1203).
+func TestComputeStorageSuspendStaysWithoutTheMoveHome(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		dana := newComputeT3States(t3)
+		const stored = int64(120_000_000_000)
+		dana.hostedOnCredits(stored)
+		dana.setState(model.ComputeAccountStateSuspended)
+		hints := computeT3Notifier.hintCount(dana.networkId)
+		for day := range 60 {
+			if result := dana.warnRun(); result.SuspendedCount != 1 || result.WarnedCount != 0 {
+				t.Fatalf("day %d: %+v", day, result)
+			}
+			if deleteTime := dana.balanceDeleteTime(); deleteTime != nil {
+				t.Fatalf("day %d: the balance route answers %v", day, deleteTime)
+			}
+			dana.clock.Advance(24 * time.Hour)
+		}
+		if _, warned := dana.storageWarned(); warned != -1 || len(dana.storageNotices()) != 0 {
+			t.Errorf("the account keeps lead %d, with %d warnings owed", warned, len(dana.storageNotices()))
+		}
+		if got := computeT3Notifier.hintCount(dana.networkId); got != hints {
+			t.Errorf("%d hints without a warning", got-hints)
+		}
+		if count := t3.queryInt(`SELECT stored_byte_count FROM network_quota_state WHERE network_id = $1`, dana.networkId); count != stored {
+			t.Errorf("the hosted count is %d", count)
+		}
+	})
+}
+
+// A suspension that outlasts the 30 days its reserve pays is charged for no hour that ends later (owner decisions 1203
+// and 1236): the sample still names the network, so its reserve is not released, which could end the suspension by
+// itself, and the hour after the suspension is charged again.
+func TestComputeStorageSuspendIsNotChargedPastItsReserve(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		dana := newComputeT3States(t3)
+		const stored = int64(120_000_000_000)
+		dana.hostedOnCredits(stored)
+		charge := func() *controller.ComputeStorageChargeResult {
+			t.Helper()
+			result, err := controller.ComputeStorageCharge(dana.env, t3.ctx, dana.settings, computeT3StorageSampler{})
+			if err != nil || result.SampledCount != 1 || result.ReleasedCount != 0 {
+				t.Fatalf("the run at %v: %+v, %v", dana.clock.Now(), result, err)
+			}
+			return result
+		}
+		reserved := func() *model.ComputeReserve {
+			t.Helper()
+			var reserve *model.ComputeReserve
+			err := t3.db.Tx(t3.ctx, func(tx operator.DbTx) error {
+				var err error
+				reserve, err = model.ComputeStorageReserveInTx(dana.env, t3.ctx, tx, dana.networkId)
+				return err
+			})
+			if err != nil || reserve == nil {
+				t.Fatalf("the reserve: %+v, %v", reserve, err)
+			}
+			return reserve
+		}
+		book := func() int {
+			t.Helper()
+			result, err := controller.ComputeBook(dana.env, t3.ctx, dana.settings, model.ComputeOpShard(dana.settings, dana.networkId))
+			if err != nil {
+				t.Fatalf("the booking at %v: %v", dana.clock.Now(), err)
+			}
+			return result.BookedCount
+		}
+		if result := charge(); result.WrittenCount != 1 {
+			t.Fatalf("before the suspension: %+v", result)
+		}
+		if booked := book(); booked != 1 {
+			t.Fatalf("%d booked before the suspension", booked)
+		}
+		held := reserved()
+		if want := dana.settings.StorageRetentionTargetNanoUsd(stored); held.AmountNanoUsd != want {
+			t.Fatalf("the reserve holds %d, want %d", held.AmountNanoUsd, want)
+		}
+
+		dana.setState(model.ComputeAccountStateSuspended)
+		dana.clock.Advance(30 * 24 * time.Hour)
+		last := charge()
+		if last.WrittenCount != 1 || last.CarriedCount != 0 || last.AmountNanoUsd <= 0 {
+			t.Errorf("the last hour the reserve pays: %+v", last)
+		}
+		for _, later := range []time.Duration{time.Hour, 24 * time.Hour, 365 * 24 * time.Hour} {
+			dana.clock.Advance(later)
+			if result := charge(); result.WrittenCount != 0 || result.CarriedCount != 1 || result.AmountNanoUsd != 0 {
+				t.Errorf("%v later: %+v", later, result)
+			}
+		}
+		// what is booked of all these runs is the last hour alone, and the reserve pays that hour and no other
+		if booked := book(); booked != 1 {
+			t.Errorf("%d booked of the suspension's hours", booked)
+		}
+		got := reserved()
+		if drawn := got.DrawnNanoUsd - held.DrawnNanoUsd; drawn != last.AmountNanoUsd {
+			t.Errorf("the suspension's hours drew %d of the reserve, want the last hour's %d", drawn, last.AmountNanoUsd)
+		}
+		if got.AmountNanoUsd < held.AmountNanoUsd-last.AmountNanoUsd {
+			t.Errorf("the reserve holds %d after the suspension's hours, %d before", got.AmountNanoUsd, held.AmountNanoUsd)
+		}
+
+		dana.setState(model.ComputeAccountStateActive)
+		dana.clock.Advance(time.Hour)
+		if result := charge(); result.WrittenCount != 1 || result.CarriedCount != 0 || book() != 1 {
+			t.Errorf("after the suspension: %+v", result)
 		}
 	})
 }

@@ -41,8 +41,6 @@ func TestComputeActsByTheOwnersAdminToken(t *testing.T) {
 		t.Setenv("WARP_DOMAIN", domain)
 		defer oauth.Testing_SetIssuer("https://auth." + domain)()
 		defer oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin))()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
-		defer model.Testing_SetNetworkStoragePlanRules(true)()
 		if !server.SidecarMg1Linked() || !server.SidecarMgC1Linked() {
 			tb.Fatal("the compute ledger's or the admin tokens' tables are not linked")
 		}

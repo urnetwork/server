@@ -37,7 +37,9 @@ package controller
 //     daemon reads (the wallet check, the re-verification, the ledger) and the
 //     Solana legs' chain reads (paymentReconcileLegRpc). A JSON-RPC error and
 //     a 4xx are not, and a call that may change a daemon never is, so nothing
-//     that can move money or change a wallet is sent twice;
+//     that can move money or change a wallet is sent twice. The hosted
+//     chain readers wait a 429 out themselves (crypto_rpc_pace.go), and only
+//     one that outlasts those waits comes here;
 //   - the wait is the settings' StoreRetryDelay plus a random part of
 //     StoreRetryJitter, so the retries of many calls don't land together, and
 //     long enough (4 to 8 s) to outlast the store's bursts: Play's 5xx come a
@@ -203,6 +205,20 @@ func newPaymentReconcileLegRpc(run *paymentReconcileRun, store string, rpc solan
 		rpc:        rpc,
 		retrySpend: retrySpend,
 	}
+}
+
+// The chain RPC of a Solana leg of store as the legs read it: the source at
+// rpcUrl, at the pace all the run's Solana legs share (crypto_rpc_pace.go).
+func (self *paymentReconcileRun) solanaLegRpc(store string, rpcUrl string, retrySpend func() bool) *paymentReconcileLegRpc {
+	return newPaymentReconcileLegRpc(self, store, newPacedCryptoRpc(solanaChainRpcFor(rpcUrl), self.solanaRpcPace()), retrySpend)
+}
+
+// The pace of the run's Solana legs, made at its first use.
+func (self *paymentReconcileRun) solanaRpcPace() *cryptoRpcPace {
+	if self.solanaPace == nil {
+		self.solanaPace = newCryptoRpcPace(cryptoReconcileRpcPaceSettingsFunc())
+	}
+	return self.solanaPace
 }
 
 // One JSON-RPC call, sent once more when it is a read that failed on the way.

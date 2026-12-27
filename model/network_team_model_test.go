@@ -34,7 +34,9 @@ func testTeamPersonalNetwork(t testing.TB, ctx context.Context, label string) (n
 	t.Helper()
 	networkId = server.NewId()
 	userId = server.NewId()
-	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[28:]))
+	// the id's last characters: its first ones are the time, alike for ids made within a minute
+	idHex := strings.ReplaceAll(networkId.String(), "-", "")
+	name := fmt.Sprintf("%s-%s", label, strings.ToLower(idHex[len(idHex)-8:]))
 	userAuth = Testing_CreateNetwork(ctx, networkId, name, userId)
 	clientSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{
 		NetworkId:   networkId,

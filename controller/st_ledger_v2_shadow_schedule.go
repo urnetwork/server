@@ -24,7 +24,14 @@ package controller
 // runs the latest due one only. A run that stops before it concludes (a
 // restart) is run again by the task framework; one that stops
 // stLedgerV2ShadowCloseStoppedLimit times is recorded as failed, since a
-// shadow that cannot finish is a close that may not finish.
+// shadow that cannot finish is a close that may not finish. A run whose task
+// is canceled before it concludes, when its process drains or shuts down in a
+// deploy's roll, is no failure of the close: it resolves its row skipped as
+// canceled and runs again in a live process, and only
+// stLedgerV2ShadowCloseCanceledLimit such runs record the offset failed. On
+// 2026-12-17 the drain of a rolled task worker canceled epoch 10's B-72h run
+// 90 s in, and the run was recorded failed and paged ("context canceled"),
+// with no run again until B-24h.
 //
 // What a run reads, and why it holds no long snapshot on Main. It is the
 // shadow close the operator command runs: the epoch step's own build over the
@@ -86,6 +93,11 @@ const (
 	// A run that stopped this many times before it concluded is recorded as
 	// failed.
 	stLedgerV2ShadowCloseStoppedLimit = 2
+	// A run whose task was canceled this many times before it concluded (its
+	// process drained or shut down) is recorded as failed: one roll cancels a
+	// run at most once a process it lands on, and a run canceled more often
+	// than any roll explains may not finish in the commit window either.
+	stLedgerV2ShadowCloseCanceledLimit = 6
 	// A run's row still pending this long after it was made belongs to a run
 	// that is gone (the task's bound is two hours), so the offset is planned
 	// again.
@@ -96,6 +108,9 @@ const (
 
 // The reason a stopped run's row is resolved with.
 const stLedgerV2ShadowCloseStoppedReason = "the run stopped before it concluded"
+
+// The reason a canceled run's row is resolved with.
+const stLedgerV2ShadowCloseCanceledReason = "the run's task was canceled before it concluded (its task worker drained or shut down); it runs again"
 
 // The offset of a scheduled shadow close kind, nil for any other kind.
 func stLedgerV2ShadowCloseOffsetOf(kind string) *stLedgerV2ShadowOffset {
@@ -129,12 +144,17 @@ func stLedgerV2ShadowCloseStoppedRow(publish *model.StPublish) bool {
 	return publish.Status == model.StPublishStatusSkipped && publish.Error != nil && *publish.Error == stLedgerV2ShadowCloseStoppedReason
 }
 
+// Reports whether a row is a canceled run's, which runs again.
+func stLedgerV2ShadowCloseCanceledRow(publish *model.StPublish) bool {
+	return publish.Status == model.StPublishStatusSkipped && publish.Error != nil && *publish.Error == stLedgerV2ShadowCloseCanceledReason
+}
+
 // Reports whether an offset's run is recorded, or under way: a concluded row
-// of its kind other than a stopped run's, or a pending one made less than
-// stLedgerV2ShadowCloseStaleAfter before now.
+// of its kind other than a stopped or canceled run's, or a pending one made
+// less than stLedgerV2ShadowCloseStaleAfter before now.
 func stLedgerV2ShadowCloseRecorded(kind string, publishes []*model.StPublish, now time.Time) bool {
 	for _, publish := range publishes {
-		if publish.Kind != kind || stLedgerV2ShadowCloseStoppedRow(publish) {
+		if publish.Kind != kind || stLedgerV2ShadowCloseStoppedRow(publish) || stLedgerV2ShadowCloseCanceledRow(publish) {
 			continue
 		}
 		if publish.Status != model.StPublishStatusPending || now.Sub(publish.UpdateTime) < stLedgerV2ShadowCloseStaleAfter {
@@ -283,8 +303,12 @@ func stLedgerV2ShadowCloseReason(offset *stLedgerV2ShadowOffset, report *StLedge
 // st_publish row of that kind: confirmed on PASS, failed on FAIL, skipped on
 // SKIP or when the epoch has ended. Rows of earlier runs of the offset that
 // stopped before they concluded are resolved skipped; at
-// stLedgerV2ShadowCloseStoppedLimit of them the offset is recorded failed
-// without another run. It always concludes: nothing here is retried.
+// stLedgerV2ShadowCloseStoppedLimit of them, or at
+// stLedgerV2ShadowCloseCanceledLimit canceled runs, the offset is recorded
+// failed without another run. It concludes, except when its task is canceled
+// before the shadow passes: the process is draining or shutting down, so the
+// row is resolved skipped as canceled and the outcome asks for a retry, which
+// a live process runs.
 func stLedgerV2RunScheduledShadowClose(ctx context.Context, cfg *StConfig, chain StClient, v2 StLedgerV2Client, builder LedgerBuilder, kind string, epoch uint64) *StPublishOutcome {
 	offset := stLedgerV2ShadowCloseOffsetOf(kind)
 	if offset == nil {
@@ -296,7 +320,7 @@ func stLedgerV2RunScheduledShadowClose(ctx context.Context, cfg *StConfig, chain
 		stResolvePublish(ctx, model.AddStPublish(ctx, key, epoch, kind), outcome)
 		return outcome
 	}
-	stopped := 0
+	stopped, canceled := 0, 0
 	for _, publish := range model.GetStPublishes(ctx, key, epoch) {
 		switch {
 		case publish.Kind != kind:
@@ -307,12 +331,19 @@ func stLedgerV2RunScheduledShadowClose(ctx context.Context, cfg *StConfig, chain
 			stopped++
 		case stLedgerV2ShadowCloseStoppedRow(publish):
 			stopped++
+		case stLedgerV2ShadowCloseCanceledRow(publish):
+			canceled++
 		}
 	}
 	if stLedgerV2ShadowCloseStoppedLimit <= stopped {
 		stLedgerV2ShadowCloseRuns.WithLabelValues(offset.label, "fail").Inc()
 		glog.Errorf("[st]v2 %s shadow close of epoch %d stopped before it concluded %d times; recorded as failed\n", offset.label, epoch, stopped)
 		return conclude(model.StPublishStatusFailed, "%s shadow close FAIL epoch %d: the run stopped before it concluded %d times (a restart, or the process ran out of memory or time)", offset.label, epoch, stopped)
+	}
+	if stLedgerV2ShadowCloseCanceledLimit <= canceled {
+		stLedgerV2ShadowCloseRuns.WithLabelValues(offset.label, "fail").Inc()
+		glog.Errorf("[st]v2 %s shadow close of epoch %d was canceled before it concluded %d times; recorded as failed\n", offset.label, epoch, canceled)
+		return conclude(model.StPublishStatusFailed, "%s shadow close FAIL epoch %d: the run's task was canceled before it concluded %d times (its task worker drained or shut down)", offset.label, epoch, canceled)
 	}
 	epochState, err := chain.Epoch(ctx)
 	if err == nil && epochState.Epoch != epoch {
@@ -323,6 +354,17 @@ func stLedgerV2RunScheduledShadowClose(ctx context.Context, cfg *StConfig, chain
 	glog.Infof("[st]v2 %s shadow close of epoch %d started\n", offset.label, epoch)
 	// every transaction the shadow opens begins READ ONLY
 	report, err := stLedgerV2ShadowClose(server.WithPgReadOnlyIntent(ctx), cfg, chain, v2, builder, &StLedgerV2ShadowCloseOptions{Epoch: epoch, Budget: stLedgerV2ShadowCloseBudget})
+	if (err != nil || report.Status != StLedgerV2ShadowPass) && errors.Is(ctx.Err(), context.Canceled) {
+		// The task's context was canceled, not bounded: its process is
+		// draining or shutting down (a deploy's roll), and whatever the run
+		// read last failed for that alone. The close is not at fault, so the
+		// run is not concluded: its row is resolved skipped as canceled, and
+		// the retry runs it again from the start in a live process.
+		glog.Infof("[st]v2 %s shadow close of epoch %d was canceled before it concluded (its task worker is draining or shutting down); it runs again\n", offset.label, epoch)
+		outcome := &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: stLedgerV2ShadowCloseCanceledReason, Retry: true}
+		stResolvePublish(ctx, publishId, outcome)
+		return outcome
+	}
 	if err != nil {
 		report = &StLedgerV2ShadowCloseReport{Status: StLedgerV2ShadowFail, Epoch: epoch, FirstFailure: &StLedgerV2ShadowCheck{Name: StLedgerV2ShadowCheckState, Detail: stScrubEndpoints(err.Error())}}
 	}
@@ -371,7 +413,8 @@ type stShadowCloseState struct {
 // its boundary: each offset's latest concluded run, and each offset that is
 // due by stLedgerV2ShadowCloseOverdueGrace with no run recorded (none
 // concluded, and none pending for less than stLedgerV2ShadowCloseStaleAfter)
-// while its window lasts. A stopped run's skip says nothing on its own.
+// while its window lasts. A stopped or canceled run's skip says nothing on
+// its own.
 func stShadowCloseStatesAt(now time.Time, epoch uint64, boundary time.Time, publishes []*model.StPublish) []*stShadowCloseState {
 	states := []*stShadowCloseState{}
 	for index, offset := range stLedgerV2ShadowCloseOffsets {
@@ -380,7 +423,7 @@ func stShadowCloseStatesAt(now time.Time, epoch uint64, boundary time.Time, publ
 			if publish.Kind != offset.kind || publish.Status == model.StPublishStatusPending {
 				continue
 			}
-			if stLedgerV2ShadowCloseStoppedRow(publish) {
+			if stLedgerV2ShadowCloseStoppedRow(publish) || stLedgerV2ShadowCloseCanceledRow(publish) {
 				continue
 			}
 			latest = publish

@@ -565,7 +565,8 @@ func TestDowngradeGraceSignalStatementOnFakeClock(t *testing.T) {
 // clock and the watcher reads it at its own, so each class fires on what the pass leaves and clears on what the pass
 // then writes, for a lapse whose market never says why and for a chosen downgrade, each a network that keeps a hosted
 // log, a network_acl_head row, since the pass takes no other (§19.4). The pass reads the tier and the fall at the real
-// clock, so each fall is an hour before real now and both fake clocks move ahead of it. The deletion is refused, as
+// clock, so each fall is an hour before real now and both fake clocks move ahead of it. Each person moved the log home
+// long before, since no grace runs for a log that is still only here (owner decision 1188). The deletion is refused, as
 // taskworker's deps refuse it until storage-grace-delete's job exists, so a grace stands past its end. A payment ends
 // the grace in its own transaction, so the watcher clears at once and the pass after it has nothing to clear.
 func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
@@ -577,6 +578,7 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 	testEnv.Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		day := 24 * time.Hour
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		addProBalance := func(networkId server.Id, start time.Time, end time.Time) {
 			model.AddTransferBalance(ctx, &model.TransferBalance{
 				NetworkId:             networkId,
@@ -600,6 +602,9 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 			if advanced, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false); err != nil || !advanced {
 				t.Fatalf("the network's hosted log: advanced %t, %v", advanced, err)
 			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, realNow.AddDate(-1, 0, 0))
+			})
 			if err := model.SetNetworkStoredByteCount(ctx, networkId, 4096); err != nil {
 				t.Fatal(err)
 			}

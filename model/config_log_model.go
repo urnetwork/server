@@ -33,10 +33,14 @@ import (
 // What is api's alone runs as the core's hooks, which NewApiConfigLogSettings'
 // fields fill (configLogCoreHooks):
 //
-//	CheckStatement  the team tier for a directory RepoCreate (§8.8) and
+//	CheckStatement  the team tier for a directory RepoCreate (§8.8), an
+//	                Owner's signature where a statement makes or removes an
+//	                Owner or gives or takes billing, also while the network's
+//	                readers don't ask for it yet (CheckOwnerSigned, §7.5), and
 //	                config_admissions (AdmissionCap, §20.4)
 //	CheckTick       config_admissions for a tick's activations (ActivationCap)
-//	Limiter         §7.9's Redis append limits (config_log_limit.go)
+//	Limiter         §7.9's Redis append limits (config_log_limit.go), and before a base whose network's log api
+//	                holds (ClaimHosted, network_log_hosted.go)
 //	PutContext,     the write budget: every PUT carries P0, and each object
 //	Wrote           the core creates is spent once the store shows it took
 //	                effect (api_write_spend.go), an unsettled one as issued
@@ -98,8 +102,10 @@ type ConfigLogSettings struct {
 	// NetworkTierOf's answer, team; a test passes its own.
 	TeamTier func(ctx context.Context, networkId server.Id) bool
 	// §16.6's spend check in each network's verifier, which every decision a GrantActivate carries must pass at
-	// api as at every reader (sidecar.ConfigLogSettings.AclSpendCheck; ACL-M2-07). nil installs none, so api refuses
-	// every GrantActivate as unbuilt, as it has until a process installs sidecar.NewSpendCheck here.
+	// api as at every reader (sidecar.ConfigLogSettings.AclSpendCheck; ACL-M2-07). nil is sidecar's default, the check
+	// every reader runs, so that whatever replays a stored log judges it as api did: a base names what each approval
+	// before it came to, and under other rules an honest one reads as forged and a false one passes. A test passes its
+	// own.
 	AclSpendCheck sidecar.AclSpendCheck
 	// The client-checked prefix rules' settings in each network's verifier (sidecar.ConfigLogSettings.AclPrefix),
 	// whose switch must be every reader's. nil is sidecar's defaults, the rules dark at launch (QD-1032), so api
@@ -110,6 +116,9 @@ type ConfigLogSettings struct {
 	EntryCache func(ctx context.Context, networkId server.Id, n uint64, base uint64, entryBytes []byte) error
 	// §7.9's append limits, charged once per statement or base before its append. nil limits nothing.
 	Limiter ConfigLogLimiter
+	// Marks that api holds the network's log before a base is written, refusing one the network keeps itself
+	// (ClaimNetworkLogHosted). nil marks nothing.
+	ClaimHosted func(ctx context.Context, networkId server.Id) error
 	// Hints the network's clients on topic team after each entry this instance lands (§7.17). nil hints
 	// nothing.
 	Hint func(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, entryBytes []byte)
@@ -128,6 +137,9 @@ type ConfigLogSettings struct {
 	// tick that passed at state, the tip, sequenced at timeMs; a *QuotaRefusalError is answered as the
 	// QuotaRefusal itself. nil limits nothing.
 	ActivationCap func(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error
+	// Refuses a statement, and a tick's activation, that rests on the signature of one of memberIds whom the team
+	// suspended (network_member_suspend_model.go). nil asks nobody.
+	SuspendedSignatures func(ctx context.Context, networkId server.Id, memberIds []sidecar.Id) error
 	// Told each base at its pin, after this instance lands it and again when a retry finds it in the log: after a
 	// site loss, the base past a network's adopted run sets its resumed marker (§7.9, QD-724;
 	// config_log_reseed_redis.go). Best effort. nil tells nothing.
@@ -181,6 +193,8 @@ type ConfigLogError struct {
 	Code   string
 	Tip    *bridge.AuthPin
 	Err    error
+	// The clients a refused move names (ConfigLogCodeMoveDevices).
+	MissingClientIds []server.Id
 }
 
 // The status and a fixed message, which the router turns into the answer: the
@@ -220,11 +234,13 @@ type ConfigLogRefusal struct {
 	Error string        `json:"error"`
 	Code  string        `json:"code"`
 	Tip   *ConfigLogPin `json:"tip,omitempty"`
+	// the devices that do not stand in a log that would move here, by their current clients
+	Missing []server.Id `json:"missing,omitempty"`
 }
 
 // The 4xx body RaiseHttpError answers with.
 func (self *ConfigLogError) HttpErrorResultBody() any {
-	refusal := &ConfigLogRefusal{Code: self.Code, Tip: configLogPinJson(self.Tip)}
+	refusal := &ConfigLogRefusal{Code: self.Code, Tip: configLogPinJson(self.Tip), Missing: self.MissingClientIds}
 	switch self.Status {
 	case http.StatusForbidden:
 		refusal.Error = "The statement fails at the tip."
@@ -252,6 +268,11 @@ func configLogCoreError(err error) error {
 	limit := &ConfigLogLimitError{}
 	if errors.As(err, &limit) {
 		return limit
+	}
+	// api's own refusal from a hook, already in its terms
+	refusal := &ConfigLogError{}
+	if errors.As(err, &refusal) {
+		return refusal
 	}
 	var cause error
 	spacing := &sidecar.ConfigSequencerTickSpacingError{}
@@ -631,11 +652,13 @@ func configLogVerifierSettings() *sidecar.ConfigLogSettings {
 	return settings
 }
 
-// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check and, where they name
-// them, the prefix rules' settings the sequencer's settings name.
+// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check and the prefix
+// rules' settings of the sequencer's settings where they name them.
 func (self *ConfigLogSequencer) verifierSettings() *sidecar.ConfigLogSettings {
 	settings := configLogVerifierSettings()
-	settings.AclSpendCheck = self.settings.AclSpendCheck
+	if self.settings.AclSpendCheck != nil {
+		settings.AclSpendCheck = self.settings.AclSpendCheck
+	}
 	if self.settings.AclPrefix != nil {
 		settings.AclPrefix = self.settings.AclPrefix
 	}
@@ -667,12 +690,20 @@ func (self configLogCoreLimiter) ChargeStatement(ctx context.Context, networkId 
 	return nil
 }
 
+// The core charges a base once it verified and before anything of it is written, so a base refused here leaves nothing,
+// and one let through has its network marked as held before its first object stands.
 func (self configLogCoreLimiter) ChargeBase(ctx context.Context, networkId sidecar.Id) error {
 	if limiter := self.sequencer.settings.Limiter; limiter != nil {
-		return limiter.ChargeBase(ctx, server.Id(networkId))
+		if err := limiter.ChargeBase(ctx, server.Id(networkId)); err != nil {
+			return err
+		}
+	} else if self.fixture != nil {
+		if err := self.fixture.ChargeBase(ctx, networkId); err != nil {
+			return err
+		}
 	}
-	if self.fixture != nil {
-		return self.fixture.ChargeBase(ctx, networkId)
+	if claim := self.sequencer.settings.ClaimHosted; claim != nil {
+		return claim(ctx, server.Id(networkId))
 	}
 	return nil
 }
@@ -702,6 +733,16 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 			if sidecar.AclStatementNeedsTeamTier(signed) && !self.teamTier(ctx, server.Id(networkId)) {
 				return fmt.Errorf("%w: the directory and the team record are the team tier's", sidecar.ErrConfigRule)
 			}
+			if state != nil {
+				if err := state.CheckOwnerSigned(signed, timeMs); err != nil {
+					return err
+				}
+				if self.settings.SuspendedSignatures != nil {
+					if err := self.settings.SuspendedSignatures(ctx, server.Id(networkId), state.SignatureMemberIds(signed)); err != nil {
+						return err
+					}
+				}
+			}
 			if self.settings.AdmissionCap != nil {
 				if err := self.settings.AdmissionCap(ctx, server.Id(networkId), state, signed, verdict, timeMs); err != nil {
 					return err
@@ -713,10 +754,8 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 			return nil
 		},
 		CheckTick: func(ctx context.Context, networkId sidecar.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error {
-			if self.settings.ActivationCap != nil && 0 < len(tick.GetActivatedProposalIds()) {
-				if err := self.settings.ActivationCap(ctx, server.Id(networkId), state, tick, timeMs); err != nil {
-					return err
-				}
+			if err := self.checkActivations(ctx, server.Id(networkId), state, tick, timeMs); err != nil {
+				return err
 			}
 			if fixture.CheckTick != nil {
 				return fixture.CheckTick(ctx, networkId, state, tick, timeMs)
@@ -738,7 +777,9 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 			}
 		},
 		Answered: func(ctx context.Context, networkId sidecar.Id, pin *bridge.AuthPin, state *sidecar.ConfigState, base bool) error {
-			self.answered(ctx, server.Id(networkId), pin, state, base)
+			if err := self.answered(ctx, server.Id(networkId), pin, state, base); err != nil {
+				return err
+			}
 			if fixture.Answered != nil {
 				return fixture.Answered(ctx, networkId, pin, state, base)
 			}
@@ -800,13 +841,21 @@ func (self *ConfigLogSequencer) published(ctx context.Context, networkId server.
 
 // After an append answers pin, a new entry or a retry's, state the log there:
 // network_acl_head, a base's resumed marker, and the activations the entry
-// moved, each best effort.
-func (self *ConfigLogSequencer) answered(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, state *sidecar.ConfigState, base bool) {
-	self.advance(ctx, networkId, pin, state)
+// moved, each best effort. An adoption's head is its own to raise, and an
+// error where it doesn't rise: nothing else runs on a log that isn't here yet.
+func (self *ConfigLogSequencer) answered(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, state *sidecar.ConfigState, base bool) error {
+	if finish, ok := ctx.Value(configLogAdoptionKey{}).(configLogAdoptionFinish); ok {
+		if err := finish(ctx, pin, configLogHasDocument(state)); err != nil {
+			return err
+		}
+	} else {
+		self.advance(ctx, networkId, pin, state)
+	}
 	if base && self.settings.BaseLanded != nil {
 		self.settings.BaseLanded(ctx, networkId, pin)
 	}
 	self.scheduleActivations(ctx, networkId, state, pin.GetVersion())
+	return nil
 }
 
 // Raises network_acl_head to pin, with whether the rows there hold a document
@@ -814,16 +863,36 @@ func (self *ConfigLogSequencer) answered(ctx context.Context, networkId server.I
 // readers and the restore step read, so a failure here is logged and the head
 // catches up at the next append.
 func (self *ConfigLogSequencer) advance(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, state *sidecar.ConfigState) {
-	if self.advanceHead == nil || state == nil {
+	if state == nil {
 		return
 	}
-	hasDocument := false
-	if acl, err := state.Acl(); err == nil {
-		hasDocument = acl.HasDocument()
-	}
-	if _, err := self.advanceHead(ctx, networkId, pin.GetVersion(), pin.GetChain(), hasDocument); err != nil && !errors.Is(err, ErrNetworkAclHeadUnavailable) {
+	if err := self.raiseHead(ctx, networkId, pin, configLogHasDocument(state)); err != nil {
 		glog.Warningf("[config]%s network_acl_head stays below %d: %v\n", networkId, pin.GetVersion(), err)
 	}
+}
+
+// Raises network_acl_head to pin; nil too where this sequencer advances none.
+func (self *ConfigLogSequencer) raiseHead(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, hasDocument bool) error {
+	if self.advanceHead == nil {
+		return nil
+	}
+	if r := server.HandleError(func() {
+		if _, err := self.advanceHead(ctx, networkId, pin.GetVersion(), pin.GetChain(), hasDocument); err != nil && !errors.Is(err, ErrNetworkAclHeadUnavailable) {
+			server.Raise(err)
+		}
+	}); r != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: fmt.Errorf("network_acl_head did not rise: %v", r)}
+	}
+	return nil
+}
+
+// Whether state's rows hold a document (§8.17).
+func configLogHasDocument(state *sidecar.ConfigState) bool {
+	if state == nil {
+		return false
+	}
+	acl, err := state.Acl()
+	return err == nil && acl.HasDocument()
 }
 
 // Counts an append by its kind and outcome.

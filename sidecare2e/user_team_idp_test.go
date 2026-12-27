@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,10 +138,10 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		oidc := newUserTeamIdp(t, world)
 		oidc.connectProvider(ctx, t, team)
 		oidc.signInOwner(t, ctx, team)
-		var required model.NetworkSsoRequiredResult
+		var required model.NetworkIdpChangeResult
 		userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/sso-required", team.Owner.Root,
 			&model.NetworkSsoRequiredArgs{Required: true}, http.StatusOK, &required)
-		if required.Error != nil || !required.SsoRequired || !required.Changed {
+		if required.Error != nil || required.Idp == nil || !required.Idp.SsoRequired {
 			t.Fatalf("Ana could not require her team's IdP: %v", required.Error)
 		}
 
@@ -157,11 +158,11 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 			t.Fatal(err)
 		}
 		for _, user := range []*computetest.FakeOauthUserArgs{
-			{Name: "dee", Subject: "synthetic-dee-subject", Email: dee.Email},
-			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: dee.Email},
-			{Name: "riley", Subject: "synthetic-riley-subject", Email: riley.Email},
+			{Name: "dee", Subject: "synthetic-dee-subject", Email: "dee@" + userTeamIdpStaffDomain},
+			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: "dee@" + userTeamIdpStaffDomain},
+			{Name: "riley", Subject: "synthetic-riley-subject", Email: "riley@" + userTeamIdpStaffDomain},
 			{Name: "riley-renamed", Subject: "synthetic-riley-subject", Email: "riley-renamed@" + userTeamIdpStaffDomain},
-			{Name: "ed", Subject: "synthetic-ed-subject", Email: ed.Email},
+			{Name: "ed", Subject: "synthetic-ed-subject", Email: "ed@" + userTeamIdpStaffDomain},
 		} {
 			if err := oidc.issuer.AddUser(user); err != nil {
 				t.Fatal(err)
@@ -182,7 +183,7 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		}
 
 		unlinked := oidc.signIn(t, ctx, "different-subject", "")
-		if unlinked.Error == nil || unlinked.Error.Message != model.ErrNetworkSsoLinkRequired.Error() {
+		if unlinked.Error != nil || !unlinked.LinkRequired {
 			t.Fatalf("the unmatched IdP subject did not require linking: %v", unlinked.Error)
 		}
 		if unlinked.Linked || unlinked.Pending || unlinked.ByJwt != "" || model.GetNetworkMemberOfUser(ctx, team.NetworkId, dee.UserId) != nil {
@@ -430,7 +431,7 @@ func (self *userTeamIdp) goneForGood(t testing.TB, ctx context.Context, team *Wo
 	}
 	var log model.GetNetworkAdminEventsResult
 	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", root, nil, http.StatusOK, &log)
-	for _, action := range []string{model.AdminEventActionMemberReauthClear, model.AdminEventActionSsoRequiredRemove} {
+	for _, action := range []string{model.AdminEventActionMemberReauthClear, model.AdminEventActionSsoRequiredOff} {
 		if !slices.ContainsFunc(log.Events, func(event *model.NetworkAdminEventResult) bool {
 			return event.Action == action && event.ActorKind == model.AdminEventActorSystem
 		}) {
@@ -464,7 +465,8 @@ func (self *userTeamIdp) signInByPassword(t testing.TB, ctx context.Context, mem
 // The company takes a new provider after the closed one. Added beside it, the new one is reached by nobody: the domain
 // leads to the closed one until Ana takes that away, which Riley can't. Riley keeps the access and the deadline her last
 // sign-in there gave her, and her first sign-in through the new one moves it. Ana signs in through it too and requires
-// it; then her own account doesn't let her in, and the only provider isn't taken away.
+// it; then her own account doesn't let her in. The only provider's plan says whom its removal would free, and changes
+// nothing.
 func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team *WorldTeam, riley *WorldTeamMember) {
 	t.Helper()
 	ana := team.Owner
@@ -473,40 +475,50 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 	discover := &controller.NetworkSsoDiscoverArgs{Email: self.discoveryEmail}
 	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", discover, http.StatusBadGateway, nil)
 
-	remove := func(args *model.RemoveNetworkIdpArgs) *model.RemoveNetworkIdpResult {
+	read := func() *model.NetworkTeamIdpState {
 		t.Helper()
-		result := &model.RemoveNetworkIdpResult{}
+		result := &model.GetNetworkTeamSettingsResult{}
+		userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/team-settings", ana.Root, nil, http.StatusOK, result)
+		if result.Idp == nil {
+			t.Fatal("Ana's team settings show no provider state")
+		}
+		return result.Idp
+	}
+	remove := func(args *model.NetworkIdpRemoveArgs) *model.NetworkIdpChangeResult {
+		t.Helper()
+		result := &model.NetworkIdpChangeResult{}
 		userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/idp-remove", ana.Root, args, http.StatusOK, result)
 		return result
 	}
-	listed := remove(&model.RemoveNetworkIdpArgs{})
-	if listed.Removed || len(listed.Providers) != 2 || listed.Providers[0].Issuer != self.issuer.Issuer() || listed.Providers[1].Issuer != next.issuer.Issuer() {
+	listed := read()
+	if len(listed.Providers) != 2 || listed.Providers[0].Issuer != self.issuer.Issuer() || !listed.Providers[0].Used ||
+		listed.Providers[1].Issuer != next.issuer.Issuer() || listed.Providers[1].Used {
 		t.Fatalf("Ana's list of the team's providers: %+v", listed)
 	}
-	closed := &model.RemoveNetworkIdpArgs{IdpId: &listed.Providers[0].IdpId}
+	closed := &model.NetworkIdpRemoveArgs{IdpId: listed.Providers[0].IdpId}
 	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/idp-remove", riley.Root, closed, http.StatusForbidden, nil)
 	bound := model.GetNetworkMember(ctx, server.Id(riley.MemberId))
 	if bound == nil || bound.ReauthDeadline == nil {
 		t.Fatal("Riley's last sign-in at the closed provider has no end")
 	}
 	// before and after, Ana reads that Riley, by her address, has to sign in through the next one by the end she had
-	planned := remove(&model.RemoveNetworkIdpArgs{IdpId: closed.IdpId, Plan: true})
-	if planned.Removed || len(planned.Providers) != 2 || model.GetNetworkIdp(ctx, *closed.IdpId) == nil {
+	planned := remove(&model.NetworkIdpRemoveArgs{IdpId: closed.IdpId, Plan: true})
+	if planned.Idp == nil || len(planned.Idp.Providers) != 2 || model.GetNetworkIdp(ctx, closed.IdpId) == nil {
 		t.Fatalf("Ana's plan took the closed provider away: %+v", planned)
 	}
 	removed := remove(closed)
-	if !removed.Removed || len(removed.Providers) != 1 || removed.Providers[0].IdpId != listed.Providers[1].IdpId {
+	if removed.Idp == nil || len(removed.Idp.Providers) != 1 || removed.Idp.Providers[0].IdpId != listed.Providers[1].IdpId || !removed.Idp.Providers[0].Used {
 		t.Fatalf("Ana's removal of the closed provider: %+v %+v", removed, removed.Error)
 	}
-	for name, answer := range map[string]*model.RemoveNetworkIdpResult{"plan": planned, "removal": removed} {
+	for name, answer := range map[string]*model.NetworkIdpChangeResult{"plan": planned, "removal": removed} {
 		if answer.Error != nil || answer.UnlinkedMemberCount != 1 || answer.FreedMemberCount != 0 || answer.LapsedMemberCount != 0 || len(answer.Members) != 1 ||
 			answer.Members[0].MemberId != server.Id(riley.MemberId) || answer.Members[0].Email == nil || *answer.Members[0].Email != riley.Email ||
 			answer.Members[0].Access != model.NetworkIdpRemoveAccessBounded || !answer.Members[0].ReauthDeadline.Equal(*bound.ReauthDeadline) {
 			t.Fatalf("the %s of the closed provider's removal: %+v %+v", name, answer, answer.Error)
 		}
 	}
-	// a second try, as after a lost answer, says that it is gone and where the rest is read
-	if again := remove(closed); again.Removed || again.Error == nil || !strings.Contains(again.Error.Message, "the team's log says") || len(again.Providers) != 1 {
+	// a second try, as after a lost answer, says that it is gone and changes nothing
+	if again := remove(closed); again.Error == nil || again.Error.Code != model.NetworkIdpErrorProviderGone || len(read().Providers) != 1 {
 		t.Fatalf("Ana's second removal of the closed provider: %+v %+v", again, again.Error)
 	}
 	requireUserTeam2Account(t, ctx, self.world, riley.Root, riley.UserId)
@@ -526,16 +538,24 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 		t.Fatal("Riley's sign-in through the new provider did not move the end of her access")
 	}
 	next.signInOwner(t, ctx, team)
-	var required model.NetworkSsoRequiredResult
+	var required model.NetworkIdpChangeResult
 	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/sso-required", ana.Root, &model.NetworkSsoRequiredArgs{Required: true}, http.StatusOK, &required)
-	if required.Error != nil || !required.SsoRequired || !required.Changed {
+	if required.Error != nil || required.Idp == nil || !required.Idp.SsoRequired {
 		t.Fatalf("Ana could not require the new provider: %v", required.Error)
 	}
 	if root, refusal := self.signInByPassword(t, ctx, ana); root != "" || !strings.Contains(refusal, "team_sso_required") {
 		t.Fatalf("Ana's own account was not refused for the new provider: %s", refusal)
 	}
-	if only := remove(&model.RemoveNetworkIdpArgs{IdpId: &removed.Providers[0].IdpId}); only.Removed || only.Error == nil || len(only.Providers) != 1 || !only.SsoRequired {
-		t.Fatalf("the only provider of a team that requires it was taken away: %+v", only)
+	// without one nobody's access would end any more, which the plan says of Ana and Riley by name
+	only := remove(&model.NetworkIdpRemoveArgs{IdpId: removed.Idp.Providers[0].IdpId, Plan: true})
+	if only.Error != nil || only.FreedMemberCount != 2 || only.UnlinkedMemberCount != 0 || only.LapsedMemberCount != 0 || len(only.Members) != 2 ||
+		!slices.ContainsFunc(only.Members, func(member *model.NetworkIdpRemoveMember) bool {
+			return member.MemberId == server.Id(riley.MemberId) && member.Access == model.NetworkIdpRemoveAccessOpen
+		}) {
+		t.Fatalf("the plan of the only provider's removal: %+v %+v", only, only.Error)
+	}
+	if kept := read(); len(kept.Providers) != 1 || !kept.SsoRequired {
+		t.Fatalf("the plan changed the team that requires its only provider: %+v", kept)
 	}
 	var log model.GetNetworkAdminEventsResult
 	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/admin-events", ana.Root, nil, http.StatusOK, &log)
@@ -877,11 +897,17 @@ func (self *userTeamIdp) verifyDomain(ctx context.Context, t testing.TB, team *W
 	}
 }
 
-func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, personalRoot string) *controller.NetworkSsoCallbackResult {
+// Signs in as the person's app does: discovery by the address, the provider's
+// page in a browser, the browser's return to the app, and the app's redeem.
+// With a personalRoot, the person's own sign-in, the app links an identity that
+// belongs to nobody yet.
+func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, personalRoot string) *controller.NetworkSsoSignInResult {
 	t.Helper()
+	appState := base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android","token":"` + server.NewId().String() + `"}`))
+	verifier := strings.ReplaceAll(server.NewId().String()+server.NewId().String(), "-", "")
 	var discovery controller.NetworkSsoDiscoverResult
-	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", personalRoot, &controller.NetworkSsoDiscoverArgs{
-		Email: self.discoveryEmail,
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", &controller.NetworkSsoDiscoverArgs{
+		Email: self.discoveryEmail, State: appState, CodeChallenge: controller.NetworkSsoCodeChallenge(verifier),
 	}, http.StatusOK, &discovery)
 	if discovery.AuthorizationUrl == "" {
 		t.Fatal("the API did not discover the verified team's IdP")
@@ -895,9 +921,8 @@ func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, persona
 		callback.Path != userTeamIdpCallbackPath {
 		t.Fatal("the IdP did not redirect to the synthetic API callback")
 	}
-	result := &controller.NetworkSsoCallbackResult{}
 	beforeCallback := len(self.issuer.Requests())
-	userTeamIdpApi(t, ctx, self.world, http.MethodGet, callback.RequestURI(), "", nil, http.StatusOK, result)
+	returned := userTeamIdpReturn(t, ctx, self.world, callback.RequestURI())
 	var exchanged bool
 	for _, request := range self.issuer.Requests()[beforeCallback:] {
 		if request.Endpoint == computetest.FakeOauthEndpointToken {
@@ -908,9 +933,43 @@ func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, persona
 		}
 	}
 	if !exchanged {
-		t.Fatalf("the private issuer did not accept the code exchange: %v", result.Error)
+		t.Fatalf("the private issuer did not accept the code exchange: %q", returned.Get("error"))
+	}
+	if returned.Get("state") != appState || returned.Get("code") == "" || returned.Has("error") {
+		t.Fatalf("the browser did not come back to the app with its state and a code: %q", returned.Get("error"))
+	}
+	redeem := func(code, credential string) *controller.NetworkSsoSignInResult {
+		result := &controller.NetworkSsoSignInResult{}
+		userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-sign-in", credential, &controller.NetworkSsoSignInArgs{
+			Code: code, CodeVerifier: verifier, Link: credential != "",
+		}, http.StatusOK, result)
+		return result
+	}
+	result := redeem(returned.Get("code"), "")
+	if result.LinkRequired && personalRoot != "" {
+		result = redeem(result.LinkCode, personalRoot)
 	}
 	return result
+}
+
+// Where the API's callback sends the browser: the app's own address, with the
+// answer in its query.
+func userTeamIdpReturn(t testing.TB, ctx context.Context, world *World, path string) url.Values {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, world.apiOrigin()+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := world.T3().Api().Transport().RoundTrip(request)
+	if err != nil {
+		t.Fatalf("the API's callback failed (%T)", err)
+	}
+	defer response.Body.Close()
+	location, err := url.Parse(response.Header.Get("Location"))
+	if err != nil || response.StatusCode != http.StatusFound || location.Scheme+"://"+location.Host+location.Path != "ur://oauth/sso" {
+		t.Fatalf("the API's callback answered %d and did not return to the app", response.StatusCode)
+	}
+	return location.Query()
 }
 
 func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, person *WorldPerson) {
@@ -1000,7 +1059,7 @@ func (self *userTeamIdp) admitInvite(t testing.TB, ctx context.Context, team *Wo
 	return member, invite
 }
 
-func (self *userTeamIdp) assertCredential(t testing.TB, ctx context.Context, team *WorldTeam, member *WorldTeamMember, result *controller.NetworkSsoCallbackResult) {
+func (self *userTeamIdp) assertCredential(t testing.TB, ctx context.Context, team *WorldTeam, member *WorldTeamMember, result *controller.NetworkSsoSignInResult) {
 	t.Helper()
 	if result.Error != nil || result.Pending || result.ByJwt == "" || result.NetworkId == nil || *result.NetworkId != team.NetworkId {
 		t.Fatalf("%s's admitted IdP identity could not sign in to its Team: %v", member.Name, result.Error)

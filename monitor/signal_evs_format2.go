@@ -347,11 +347,11 @@ func (self *evsFormat2Probe) format2Finding(settings *SidecarStorageSettings, cl
 	case evsFormat2ClassDropRefused:
 		finding.tier = tierPage
 		finding.sustain = 1
-		finding.action = "{verify}: a bug; set format2's drop to observe (§19.11) and keep the job's dropscan/ files and drops/<repo>/_. {mismatch}: compare its signed list with resolve's, then likewise if resolve erred."
+		finding.action = "{verify}: a bug; close the live switch format2.deletes (§19.11) and keep the job's dropscan/ files and drops/<repo>/_. {mismatch}: compare its signed list with resolve's, then likewise if resolve erred."
 	case evsFormat2ClassDropLateMark:
 		finding.tier = tierPage
 		finding.sustain = 1
-		finding.action = "A bug: set format2's drop to observe (§19.11) and keep the job's dropscan/ files, drops/<repo>/_ and the ref's records. taskworker's log names the repo and job (page drop_late_mark). A push's fence, a clock or a host's stall let a version adopt what the job had judged closed."
+		finding.action = "A bug: close the live switch format2.deletes (§19.11) and keep the job's dropscan/ files, drops/<repo>/_ and the ref's records. taskworker's log names the repo and job (page drop_late_mark). A push's fence, a clock or a host's stall let a version adopt what the job had judged closed."
 	case evsFormat2ClassDropCorrupt:
 		finding.tier = tierPage
 		finding.sustain = 1

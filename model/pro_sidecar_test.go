@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -15,19 +16,20 @@ import (
 )
 
 // §20.4's tier keys, Community / Pro / Team, typed from the design and not from pro.yml.
-// §14's smtp_burst_window is plan-SMTP-small-readings' item 6, and top_level_client_limit
-// is plan-QUOTA-sidecar-clients-store's 100 on every tier.
+// §14's smtp_burst_window is plan-SMTP-small-readings' item 6.
 var proSidecarDesignTierLimits = []struct {
 	limitKey string
 	free     int64
 	pro      int64
 	team     int64
 }{
-	// Community's hosted storage is 0, its stores local (§20.4; D-QUOTA-13; owner decision 816); Pro's and Team's as
-	// built, ahead of owner decision 911's numbers
-	{limitKey: "storage", free: 0, pro: 20 * Gib, team: 200 * Gib},
-	{limitKey: "sidecar_clients", free: 20, pro: 200, team: 2000},
-	{limitKey: "top_level_client_limit", free: 100, pro: 100, team: 100},
+	// Stored with us without credit: nothing on Community, whose stores are its own devices' (owner decision 816),
+	// 10 decimal GB on Pro (owner decision 1341), and team's value for a Team sold before the seats were
+	{limitKey: "storage", free: 0, pro: 10_000_000_000, team: 200 * Gib},
+	// no limit on any plan: a device counts once, in concurrent_clients (owner decision 1515)
+	{limitKey: "sidecar_clients", free: -1, pro: -1, team: -1},
+	// nor of how many devices are signed in (owner decision 1530)
+	{limitKey: "top_level_client_limit", free: -1, pro: -1, team: -1},
 	{limitKey: "dns_entries", free: 5, pro: 200, team: 2000},
 	{limitKey: "tls_endpoints", free: 1, pro: 20, team: 200},
 	{limitKey: "config_admissions", free: 50, pro: 500, team: 5000},
@@ -84,6 +86,7 @@ var proSidecarDesignAbuseLimits = []struct {
 	{limitKey: "evs_closure_uploads_per_min", value: 60},
 	{limitKey: "evs_erasure_pushes_per_min", value: 60},
 	{limitKey: "evs_drop_previews_per_day", value: 20},
+	{limitKey: "evs_drop_upload_bytes_per_day", value: 1 * Gib},
 	{limitKey: "evs_subscribers_per_repo", value: 1000},
 	{limitKey: "evs_repos_per_client", value: 500},
 	{limitKey: "evs_read_receipts_per_repo_day", value: 256},
@@ -118,8 +121,13 @@ var proSidecarEveryTier = []NetworkTier{NetworkTierFree, NetworkTierPro, Network
 // What a key reads when pro.yml gives it nothing usable.
 func proSidecarUnusableReading(limitKey string) int64 {
 	switch limitKey {
+	case "sidecar_clients":
+		// it limits nothing any more, whatever the file says (owner decision 1515)
+		return -1
 	case "evs_closure_bytes_floor", "evs_closure_bytes_per_day":
 		return 1088 * Kib
+	case "evs_drop_upload_bytes_per_day":
+		return 8 * Mib
 	case "evs_closure_uploads_per_s":
 		return 4
 	case "evs_closure_uploads_per_min", "evs_erasure_pushes_per_min":
@@ -166,6 +174,11 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 			{tier: NetworkTierTeam, value: l.team},
 		} {
 			limits := &c.TierFor(tierValue.tier).Sidecar
+			if tierValue.tier == NetworkTierTeam {
+				// team's own values are those of a Team sold before the seats were; with seats, what each
+				// seat adds is Pro's (TestTeamTierPoolsBySeats)
+				limits = &c.TeamTierFor(TeamSeatsFixed).Sidecar
+			}
 			if value := limits.Limit(l.limitKey); value != tierValue.value {
 				t.Errorf("%s %s reads %d, and §20.4 says %d", tierValue.tier, l.limitKey, value, tierValue.value)
 			}
@@ -192,15 +205,25 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 		}
 	}
 
-	connect.AssertEqual(t, false, c.EnforceSidecarLimits)
+	// owner decision 1496
+	connect.AssertEqual(t, true, c.EnforceSidecarLimits)
 	connect.AssertEqual(t, 1*Mib, c.EvsUnpaidReadRate)
 	for _, tier := range proSidecarEveryTier {
 		connect.AssertEqual(t, 1*Mib, c.TierFor(tier).Sidecar.Limit("evs_unpaid_read_rate"))
 	}
 
-	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
-	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
-	connect.AssertEqual(t, int64(5), c.Team.IncludedSeats)
+	// owner decision 911
+	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 10.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
+	connect.AssertEqual(t, []string{"data", "storage", "smtp_connections_per_day", "dns_entries", "tls_endpoints"}, c.Team.SeatQuotas)
+	// owner decision 1341: Pro's amount for each paid seat, together
+	connect.AssertEqual(t, int64(10_000_000_000), c.TeamSeatStorageByteCount())
+	connect.AssertEqual(t, int64(30_000_000_000), c.TeamTierFor(3).Sidecar.Limit("storage"))
+	connect.AssertEqual(t, int64(0), c.TeamTierFor(0).Sidecar.Limit("storage"))
+	connect.AssertEqual(t, 200*Gib, c.TeamTierFor(TeamSeatsFixed).Sidecar.Limit("storage"))
 	connect.AssertEqual(t, 2*Tib, c.Team.StorageOverageMax)
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	transferTibUsd, transferPriced := c.Team.OverageTransferTibUsd()
@@ -211,8 +234,48 @@ func TestProSidecarTiersMatchDesign(t *testing.T) {
 	connect.AssertEqual(t, false, storagePriced)
 }
 
+// Owner decision 930: each paid seat adds Pro's own value to the pool of the keys pro.yml names,
+// the monthly data among them; every other key is team's own whatever the seats; and a Team sold
+// before the seats were keeps team's values and Pro's data once.
+func TestTeamTierPoolsBySeats(t *testing.T) {
+	skipWithoutProYml(t)
+	c := Pro()
+	pro := c.TierFor(NetworkTierPro)
+	fixed := c.TeamTierFor(TeamSeatsFixed)
+	connect.AssertEqual(t, pro.Data, fixed.Data)
+	for _, seatCount := range []int64{3, 4, 40, 1000} {
+		team := c.TeamTierFor(seatCount)
+		connect.AssertEqual(t, pro.Data*ByteCount(seatCount), team.Data)
+		for i := range proSidecarLimitRows {
+			key := proSidecarLimitRows[i].key
+			want := fixed.Sidecar.Limit(key)
+			if c.Team.SeatQuota(key) {
+				if want = pro.Sidecar.Limit(key); want != proSidecarLimitNone {
+					want *= seatCount
+				}
+			}
+			if value := team.Sidecar.Limit(key); value != want {
+				t.Errorf("%d seats: %s reads %d, want %d", seatCount, key, value, want)
+			}
+		}
+	}
+	// the first price's seats are what a plan reads with no team at hand
+	connect.AssertEqual(t, c.TeamTierFor(3).Sidecar.Limits(), c.TierFor(NetworkTierTeam).Sidecar.Limits())
+	// no seat paid for adds nothing
+	connect.AssertEqual(t, int64(0), c.TeamTierFor(0).Sidecar.Limit("dns_entries"))
+
+	// a name no seat adds to is dropped, never sold
+	for _, name := range []string{"storage_overage_max", "acl_groups", "smtp_burst_window", "directory_requests_pending", "seats"} {
+		parsed := parseProSidecarYml("team: {seat_quotas: [data, " + name + ", dns_entries, data]}")
+		connect.AssertEqual(t, []string{"data", "dns_entries"}, parsed.Team.SeatQuotas)
+	}
+	connect.AssertEqual(t, int64(math.MaxInt64), pooledSeatLimit(math.MaxInt64/2, 3))
+	connect.AssertEqual(t, int64(proSidecarLimitNone), pooledSeatLimit(proSidecarLimitNone, 3))
+}
+
 // A key in pro.yml that no row names would silently read zero, and a row with no value in
-// pro.yml would too. Either way the table and the file have drifted.
+// pro.yml would too. Either way the table and the file have drifted. A retired key limits
+// nothing, so the file does not name it.
 func TestProYmlBlocksMatchTheTable(t *testing.T) {
 	skipWithoutProYml(t)
 	resource, err := server.Config.SimpleResource("pro.yml")
@@ -240,13 +303,16 @@ func TestProYmlBlocksMatchTheTable(t *testing.T) {
 				t.Errorf("%s.%s is no row of that block", b.blockName, limitKey)
 				continue
 			}
+			if row.retired {
+				t.Errorf("%s.%s limits nothing any more", b.blockName, limitKey)
+			}
 			if _, ok := parseProSidecarValue(row.kind, yamlValue); !ok {
 				t.Errorf("%s.%s is unusable: %v", b.blockName, limitKey, yamlValue)
 			}
 		}
 		for i := range proSidecarLimitRows {
 			row := &proSidecarLimitRows[i]
-			if row.block != b.block {
+			if row.block != b.block || row.retired {
 				continue
 			}
 			if _, ok := b.yamlKeyValues[row.key]; !ok {
@@ -283,9 +349,11 @@ func TestProSidecarTierLimitsGrowWithTheTier(t *testing.T) {
 	}
 }
 
-// Both harnesses: an enforced limit is the owner's separate deploy, never this file's default.
-func TestSidecarLimitEnforcementIsDark(t *testing.T) {
-	connect.AssertEqual(t, false, Pro().EnforceSidecarLimits)
+// Both harnesses: the product's file enforces the limits (owner decision 1496), and with no file
+// nothing is enforced.
+func TestSidecarLimitEnforcementIsTheFiles(t *testing.T) {
+	c := Pro()
+	connect.AssertEqual(t, 0 < c.MaxConcurrentClients(true), c.EnforceSidecarLimits)
 }
 
 func TestProSidecarEnforceSwitchReadsTheFile(t *testing.T) {
@@ -297,27 +365,25 @@ func TestProSidecarEnforceSwitchReadsTheFile(t *testing.T) {
 	connect.AssertEqual(t, false, parseProSidecarYml("enforce_sidecar_limits: [true]").EnforceSidecarLimits)
 }
 
-// No store sells a Team until pro.yml names its products, and the shipped file names none (§20.9, owner decision 922).
-func TestTeamStoreProductsAreOffUntilNamed(t *testing.T) {
-	connect.AssertEqual(t, len(Pro().Team.StoreProductIds()), 0)
-	for _, yml := range []string{"", "team: {}", "team: {store_products: {month: 3, year: [a]}}", "team: {store_products: [a]}", `team: {store_products: {month: "", year: ""}}`} {
-		team := &parseProSidecarYml(yml).Team
-		connect.AssertEqual(t, len(team.StoreProductIds()), 0)
-		_, _, ok := team.StoreProduct("")
+// A store sells a Team by the products of sidecar's one catalogue, a month and a year in both stores (§20.9, owner
+// decision 922), and pro.yml names none: a file that does changes no product and no price.
+func TestTeamStoreProductsAreTheCataloguesAlone(t *testing.T) {
+	products := sidecar.TeamStoreProducts()
+	connect.AssertEqual(t, len(products), 2)
+	connect.AssertEqual(t, products[0].Year == products[1].Year, false)
+	for _, product := range products {
+		if held, ok := sidecar.TeamStoreProductOf(product.ProductId); !ok || held != product || product.ProductId == "" || product.SeatCount <= 0 {
+			t.Errorf("the catalogue's %+v reads %+v, %t", product, held, ok)
+		}
+	}
+	for _, productId := range []string{"supporter_monthly", "team.month", "team.year", ""} {
+		_, ok := sidecar.TeamStoreProductOf(productId)
 		connect.AssertEqual(t, ok, false)
 	}
 
-	team := &parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10}, store_products: {month: team.month, year: team.year}}").Team
-	connect.AssertEqual(t, team.StoreProductIds(), []string{"team.month", "team.year"})
-	for productId, want := range map[string]struct {
-		months   int
-		priceUsd float64
-		ok       bool
-	}{"team.month": {1, 10, true}, "team.year": {12, 80, true}, "supporter_monthly": {}, "": {}} {
-		months, priceUsd, ok := team.StoreProduct(productId)
-		if months != want.months || priceUsd != want.priceUsd || ok != want.ok {
-			t.Errorf("the product %q reads %d months at %v (%t), want %+v", productId, months, priceUsd, ok, want)
-		}
+	plain := parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10}}").Team
+	for _, storeProducts := range []string{"{month: 3, year: [a]}", "[a]", `{month: "", year: ""}`, "{month: team.month, year: team.year}"} {
+		connect.AssertEqual(t, parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10}, store_products: "+storeProducts+"}").Team, plain)
 	}
 }
 
@@ -329,6 +395,7 @@ free:
     smtp_bytes_per_day: 4096
     smtp_message_bytes: 512b
     mail_inbound_message_bytes: none
+    config_admissions: 50
     sidecar_clients: 20
     mail_burners_active: none
     mail_burner_creates_per_day: none
@@ -345,7 +412,10 @@ free:
 	connect.AssertEqual(t, int64(512), limits.Limit("smtp_message_bytes"))
 	// `none` reads -1 on counts, rates and bytes, as QuotaLimits defines it
 	connect.AssertEqual(t, int64(-1), limits.Limit("mail_inbound_message_bytes"))
-	connect.AssertEqual(t, int64(20), limits.Limit("sidecar_clients"))
+	connect.AssertEqual(t, int64(50), limits.Limit("config_admissions"))
+	// a file's number for it is ignored: it limits nothing any more (owner decision 1515)
+	connect.AssertEqual(t, int64(-1), limits.Limit("sidecar_clients"))
+	connect.AssertEqual(t, int64(-1), limits.Limits()["sidecar_clients"])
 	connect.AssertEqual(t, int64(-1), limits.Limit("mail_burners_active"))
 	connect.AssertEqual(t, int64(-1), limits.Limit("mail_burner_creates_per_day"))
 	// a bool reads 1 or 0
@@ -361,7 +431,7 @@ func TestProSidecarLimitsListsEveryRow(t *testing.T) {
 evs_unpaid_read_rate: 1mib
 free:
   sidecar:
-    sidecar_clients: 20
+    config_admissions: 50
 sidecar_abuse:
   directory_requests_pending: 20
 `)
@@ -373,7 +443,9 @@ sidecar_abuse:
 			t.Errorf("%s lists %d and reads %d", limitKey, value, limits.Limit(limitKey))
 		}
 	}
-	connect.AssertEqual(t, int64(20), limitKeyValues["sidecar_clients"])
+	connect.AssertEqual(t, int64(50), limitKeyValues["config_admissions"])
+	// listed as none, for a program that reads an absent key as "not included"
+	connect.AssertEqual(t, int64(-1), limitKeyValues["sidecar_clients"])
 	// §16.11's daemons and readers apply the directory keys, so they ride this map
 	connect.AssertEqual(t, int64(20), limitKeyValues["directory_requests_pending"])
 	// evs has no pro.yml and reads the unpaid rate through this map too
@@ -503,12 +575,12 @@ func TestProSidecarGarbageBlocksReadZero(t *testing.T) {
 
 	c := parseProSidecarYml(`
 free: {sidecar: 5}
-pro: {sidecar: {sidecar_clients: 200}}
+pro: {sidecar: {config_admissions: 500}}
 team: {credit_line: 10tib, price_usd: 7}
 sidecar_abuse: {directory_requests_pending: 20}
 `)
-	connect.AssertEqual(t, int64(0), c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, int64(200), c.TierFor(NetworkTierPro).Sidecar.Limit("sidecar_clients"))
+	connect.AssertEqual(t, int64(0), c.TierFor(NetworkTierFree).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, int64(500), c.TierFor(NetworkTierPro).Sidecar.Limit("config_admissions"))
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
 	connect.AssertEqual(t, int64(20), c.TierFor(NetworkTierFree).Sidecar.Limit("directory_requests_pending"))
@@ -551,15 +623,15 @@ func TestProSidecarBlocksParse(t *testing.T) {
 	proYml := `
 enforce_sidecar_limits: true
 evs_unpaid_read_rate: 1mib
-free: {concurrent_clients: 2, data: 30gib, data_period: 24h, sidecar: {sidecar_clients: 20}}
-pro: {concurrent_clients: 1000, data: 10tib, data_period: 720h, sidecar: {sidecar_clients: 200}}
+free: {concurrent_clients: 2, data: 30gib, data_period: 24h, sidecar: {config_admissions: 50}}
+pro: {concurrent_clients: 1000, data: 10tib, data_period: 720h, sidecar: {config_admissions: 500}}
 team:
-  price_usd: {base: 100, seat: 20}
-  included_seats: 5
+  price_usd: {seats: 10, seats_year: 80, seat: 11, seat_year: 81}
+  included_seats: 3
   storage_overage_max: 2tib
   credit_line: 10tib
   overage_usd: {transfer_tib: 3, storage_gib_month: ~}
-  sidecar: {sidecar_clients: 2000}
+  sidecar: {config_admissions: 5000}
 referral: {bonus_per_referral: 3gib, period: 24h}
 data_code: {duration: 8760h}
 sidecar_abuse: {evs_closure_bytes_floor: 4mib}
@@ -569,12 +641,14 @@ sidecar_abuse: {evs_closure_bytes_floor: 4mib}
 
 	connect.AssertEqual(t, true, c.EnforceSidecarLimits)
 	connect.AssertEqual(t, 1*Mib, c.EvsUnpaidReadRate)
-	connect.AssertEqual(t, int64(20), c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, int64(200), c.TierFor(NetworkTierPro).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, int64(2000), c.TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
-	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
-	connect.AssertEqual(t, int64(5), c.Team.IncludedSeats)
+	connect.AssertEqual(t, int64(50), c.TierFor(NetworkTierFree).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, int64(500), c.TierFor(NetworkTierPro).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, int64(5000), c.TierFor(NetworkTierTeam).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 11.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 81.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
 	connect.AssertEqual(t, 2*Tib, c.Team.StorageOverageMax)
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	connect.AssertEqual(t, 4*Mib, c.SidecarAbuse.Limit("evs_closure_bytes_floor"))
@@ -751,11 +825,13 @@ func TestProSidecarErasureRates(t *testing.T) {
 	}
 }
 
-// The floor, the pacing and the two erasure rates are the only keys a network_sidecar_limit
-// row may not set, and the allowance is the one key held at the floor (owner decisions 146
-// and 524).
-func TestProSidecarOnlyErasureKeysAreFixed(t *testing.T) {
+// The floor, the pacing, the two erasure rates and the retired sidecar_clients are the only keys a
+// network_sidecar_limit row may not set, and the allowance is the one key held at the floor (owner
+// decisions 146, 524 and 1515).
+func TestProSidecarOnlyErasureAndRetiredKeysAreFixed(t *testing.T) {
 	fixedLimitKeys := map[string]bool{
+		"sidecar_clients":             true,
+		"top_level_client_limit":      true,
 		"evs_closure_bytes_floor":     true,
 		"evs_closure_uploads_per_s":   true,
 		"evs_closure_uploads_per_min": true,
@@ -766,6 +842,9 @@ func TestProSidecarOnlyErasureKeysAreFixed(t *testing.T) {
 		fixed := fixedLimitKeys[row.key]
 		if row.fixed != fixed {
 			t.Errorf("%s fixed is %t", row.key, row.fixed)
+		}
+		if row.retired != (row.key == "sidecar_clients" || row.key == "top_level_client_limit") {
+			t.Errorf("%s retired is %t", row.key, row.retired)
 		}
 		if (row.minValueKey != "") != (row.key == "evs_closure_bytes_per_day") {
 			t.Errorf("%s minValueKey is %q", row.key, row.minValueKey)
@@ -819,7 +898,7 @@ func TestProSidecarHasNoForwardingOrSocketKey(t *testing.T) {
 }
 
 func TestProTierForTeamInheritsPro(t *testing.T) {
-	c := parseProSidecarYml("team: {sidecar: {sidecar_clients: 2000}}\nfree: {sidecar: {sidecar_clients: 20}}")
+	c := parseProSidecarYml("team: {sidecar: {config_admissions: 5000}}\nfree: {sidecar: {config_admissions: 50}}")
 	c.Pro.ConcurrentClients = 1000
 	c.Pro.Data = 10 * Tib
 	c.Pro.DataPeriod = 720 * time.Hour
@@ -838,7 +917,7 @@ func TestProTierForTeamInheritsPro(t *testing.T) {
 	connect.AssertEqual(t, true, tier.HttpsProxy)
 	connect.AssertEqual(t, true, tier.SocksProxy)
 	connect.AssertEqual(t, true, tier.WireguardProxy)
-	connect.AssertEqual(t, int64(2000), tier.Sidecar.Limit("sidecar_clients"))
+	connect.AssertEqual(t, int64(5000), tier.Sidecar.Limit("config_admissions"))
 	// Team sells at its own prices, and a zero price is never sellable
 	connect.AssertEqual(t, 0.0, tier.PriceMonthlyUsd)
 	connect.AssertEqual(t, 0.0, tier.PriceYearlyUsd)
@@ -849,7 +928,7 @@ func TestProTierForTeamInheritsPro(t *testing.T) {
 	tier.ConcurrentClients = 9
 	connect.AssertEqual(t, 7, c.Pro.ConcurrentClients)
 	connect.AssertEqual(t, 5.0, c.Pro.PriceMonthlyUsd)
-	connect.AssertEqual(t, int64(0), c.Pro.Sidecar.Limit("sidecar_clients"))
+	connect.AssertEqual(t, int64(0), c.Pro.Sidecar.Limit("config_admissions"))
 }
 
 func TestProTierForOlderTiersAreTier(t *testing.T) {
@@ -859,10 +938,10 @@ func TestProTierForOlderTiersAreTier(t *testing.T) {
 }
 
 func TestProTierForUnknownTierAnswersFree(t *testing.T) {
-	c := parseProSidecarYml("free: {sidecar: {sidecar_clients: 20}}\npro: {sidecar: {sidecar_clients: 200}}")
+	c := parseProSidecarYml("free: {sidecar: {config_admissions: 50}}\npro: {sidecar: {config_admissions: 500}}")
 	for _, tier := range []NetworkTier{"", "enterprise", "FREE", "Pro", "team "} {
 		connect.AssertEqual(t, true, c.TierFor(tier) == &c.Free)
-		connect.AssertEqual(t, int64(20), c.TierFor(tier).Sidecar.Limit("sidecar_clients"))
+		connect.AssertEqual(t, int64(50), c.TierFor(tier).Sidecar.Limit("config_admissions"))
 	}
 }
 
@@ -914,9 +993,14 @@ func TestProTeamOverageWithheldWithoutAPrice(t *testing.T) {
 func TestProTeamAmountsReadZeroWhenUnusable(t *testing.T) {
 	for _, yamlValue := range []string{"abc", "none", "~", "-5", "[1]", "{a: 1}", "1.5"} {
 		c := parseProSidecarYml(fmt.Sprintf(
-			"team: {included_seats: %s, storage_overage_max: %s, credit_line: %s}",
-			yamlValue, yamlValue, yamlValue,
+			"team: {included_seats: %s, storage_overage_max: %s, credit_line: %s, seat_quotas: %s, price_usd: {seats_year: %s, seat_year: %s}}",
+			yamlValue, yamlValue, yamlValue, yamlValue, yamlValue, yamlValue,
 		))
+		connect.AssertEqual(t, 0, len(c.Team.SeatQuotas))
+		if yamlValue != "1.5" {
+			connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
+			connect.AssertEqual(t, 0.0, c.Team.PriceSeatYearUsd)
+		}
 		connect.AssertEqual(t, int64(0), c.Team.IncludedSeats)
 		connect.AssertEqual(t, ByteCount(0), c.Team.StorageOverageMax)
 		connect.AssertEqual(t, ByteCount(0), c.Team.CreditLine)
@@ -925,33 +1009,39 @@ func TestProTeamAmountsReadZeroWhenUnusable(t *testing.T) {
 
 func TestTestingSetEnforceSidecarLimits(t *testing.T) {
 	c := Pro()
-	restore := Testing_SetEnforceSidecarLimits(true)
-	connect.AssertEqual(t, true, c.EnforceSidecarLimits)
+	enforced := c.EnforceSidecarLimits
+	restore := Testing_SetEnforceSidecarLimits(!enforced)
+	connect.AssertEqual(t, !enforced, c.EnforceSidecarLimits)
 	restore()
-	connect.AssertEqual(t, false, c.EnforceSidecarLimits)
+	connect.AssertEqual(t, enforced, c.EnforceSidecarLimits)
 }
 
 func TestTestingSetSidecarLimits(t *testing.T) {
 	c := Pro()
 	freeLimits := c.Free.Sidecar
-	freeClients := freeLimits.Limit("sidecar_clients")
-	proClients := c.TierFor(NetworkTierPro).Sidecar.Limit("sidecar_clients")
-	teamClients := c.TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients")
+	freeAdmissions := freeLimits.Limit("config_admissions")
+	proAdmissions := c.TierFor(NetworkTierPro).Sidecar.Limit("config_admissions")
+	teamAdmissions := c.TierFor(NetworkTierTeam).Sidecar.Limit("config_admissions")
 	pending := c.SidecarAbuse.Limit("directory_requests_pending")
 	readRate := c.EvsUnpaidReadRate
 
-	restoreTier := Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"sidecar_clients": 3})
-	connect.AssertEqual(t, int64(3), c.TierFor(NetworkTierPro).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, freeClients, c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, teamClients, c.TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients"))
+	restoreTier := Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"config_admissions": 3})
+	connect.AssertEqual(t, int64(3), c.TierFor(NetworkTierPro).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, freeAdmissions, c.TierFor(NetworkTierFree).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, teamAdmissions, c.TierFor(NetworkTierTeam).Sidecar.Limit("config_admissions"))
 
-	restoreTeam := Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"sidecar_clients": 4})
-	connect.AssertEqual(t, int64(4), c.TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients"))
+	restoreTeam := Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"config_admissions": 4})
+	connect.AssertEqual(t, int64(4), c.TierFor(NetworkTierTeam).Sidecar.Limit("config_admissions"))
 
-	restoreFree := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 2})
-	connect.AssertEqual(t, int64(2), c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
+	restoreFree := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"config_admissions": 2})
+	connect.AssertEqual(t, int64(2), c.TierFor(NetworkTierFree).Sidecar.Limit("config_admissions"))
 	// a change is a copy: limits already handed out keep their values
-	connect.AssertEqual(t, freeClients, freeLimits.Limit("sidecar_clients"))
+	connect.AssertEqual(t, freeAdmissions, freeLimits.Limit("config_admissions"))
+
+	// a retired key takes a test's number no more than a file's
+	restoreRetired := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 2})
+	connect.AssertEqual(t, int64(-1), c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
+	restoreRetired()
 
 	restoreShared := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{
 		"directory_requests_pending": 7,
@@ -968,9 +1058,9 @@ func TestTestingSetSidecarLimits(t *testing.T) {
 	restoreFree()
 	restoreTeam()
 	restoreTier()
-	connect.AssertEqual(t, freeClients, c.TierFor(NetworkTierFree).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, proClients, c.TierFor(NetworkTierPro).Sidecar.Limit("sidecar_clients"))
-	connect.AssertEqual(t, teamClients, c.TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients"))
+	connect.AssertEqual(t, freeAdmissions, c.TierFor(NetworkTierFree).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, proAdmissions, c.TierFor(NetworkTierPro).Sidecar.Limit("config_admissions"))
+	connect.AssertEqual(t, teamAdmissions, c.TierFor(NetworkTierTeam).Sidecar.Limit("config_admissions"))
 	connect.AssertEqual(t, pending, c.SidecarAbuse.Limit("directory_requests_pending"))
 	connect.AssertEqual(t, readRate, c.EvsUnpaidReadRate)
 }
@@ -982,4 +1072,54 @@ func TestTestingSetSidecarLimitsRefusesAnUnknownKey(t *testing.T) {
 		return nil
 	}()
 	connect.AssertEqual(t, true, panicValue != nil)
+}
+
+// Skips a test that asserts the configured product spec's sidecar and Team
+// lines where this environment has no pro.yml (see TestProAbsent).
+func skipWithoutProYml(t testing.TB) {
+	if Pro().MaxConcurrentClients(true) == 0 {
+		t.Skip("pro.yml is not present in this environment; see TestProAbsent")
+	}
+}
+
+// What a closed plan_limits lifts, key by key (owner decision 1496): what a plan counts or includes, and none of the
+// guards against abuse, of the rates our servers take, or of what goes out as internet mail. `storage` keeps its
+// reading, which says where a network stores too. A new tier key takes its side here.
+func TestPlanLimitsLiftedKeys(t *testing.T) {
+	lifted := map[string]int64{
+		"dns_entries": -1, "tls_endpoints": -1, "config_admissions": -1, "evs_drops_per_day": -1, "acl_rules": -1,
+		"mail_burners_active": -1, "mail_burner_creates_per_day": -1,
+		"acl_groups": 1, "acl_requests": 1, "acl_approvers_two": 1, "acl_network_shares": 1,
+	}
+	kept := map[string]bool{
+		"storage": true, "sidecar_clients": true, "top_level_client_limit": true, "store_weight": true,
+		"config_statements_per_min": true, "config_statements_burst": true, "config_statements_per_day": true,
+		"config_bases_per_min": true, "config_bases_per_day": true,
+		"smtp_connections_per_day": true, "smtp_bytes_per_day": true, "smtp_recipients_per_message": true,
+		"smtp_recipients_per_day": true, "smtp_message_bytes": true, "smtp_burst": true, "smtp_burst_window": true,
+		"smtp_concurrent_connections": true, "mail_inbound_message_bytes": true,
+		"tls_endpoint_concurrent": true, "tls_endpoint_new_per_s": true, "tls_endpoint_mbit_per_s": true,
+	}
+	limits := ProSidecarLimits{}
+	for index := range proSidecarLimitRows {
+		limits = limits.withLimit(proSidecarLimitRows[index].key, 0)
+	}
+	open := limits.lifted()
+	for index := range proSidecarLimitRows {
+		row := &proSidecarLimitRows[index]
+		want, ok := lifted[row.key]
+		switch {
+		case ok:
+			if got := open.Limit(row.key); got != want {
+				t.Errorf("%s reads %d while plan_limits is closed, want %d", row.key, got, want)
+			}
+		case open.Limit(row.key) != limits.Limit(row.key):
+			t.Errorf("%s is lifted while plan_limits is closed", row.key)
+		case row.block == proSidecarBlockTier && !kept[row.key]:
+			t.Errorf("%s is on neither side: say here whether a closed plan_limits lifts it", row.key)
+		}
+	}
+	if limits.Limit("dns_entries") != 0 {
+		t.Error("the tier's own limits changed")
+	}
 }

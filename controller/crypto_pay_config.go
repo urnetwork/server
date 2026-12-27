@@ -241,11 +241,13 @@ func (self *CryptoPayAssetConfig) CodeDeliveryEnabled() bool {
 type CryptoPayQuoteConfig struct {
 	Expiry               time.Duration `yaml:"expiry"`
 	BufferPercent        float64       `yaml:"buffer_percent"`
-	AcceptPercent        float64       `yaml:"accept_percent"`
 	MaxInvoiceUsd        float64       `yaml:"max_invoice_usd"`
 	RateCache            time.Duration `yaml:"rate_cache"`
 	RateStaleAfter       time.Duration `yaml:"rate_stale_after"`
 	RateMaxSpreadPercent float64       `yaml:"rate_max_spread_percent"`
+	// how far short a payment may be and still pay in full
+	// (crypto_pay_shortfall.go)
+	Shortfall CryptoPayShortfallConfig `yaml:"shortfall"`
 }
 
 // CryptoPayConfig is the parsed crypto_pay.yml.
@@ -433,9 +435,7 @@ func (self *CryptoPayConfig) normalize() {
 	if self.Quote.BufferPercent <= 0 {
 		self.Quote.BufferPercent = 0.5
 	}
-	if self.Quote.AcceptPercent <= 0 || 100 < self.Quote.AcceptPercent {
-		self.Quote.AcceptPercent = 99.5
-	}
+	self.Quote.Shortfall.normalize()
 	if self.Quote.MaxInvoiceUsd <= 0 {
 		self.Quote.MaxInvoiceUsd = 100
 	}

@@ -115,6 +115,8 @@ type NetworkScimMemberRevokeDetail struct {
 	Email *string `json:"email,omitempty"`
 	// the member's role when the server denied it: an AdminSet role's removal needs k of n
 	Role NetworkMemberRole `json:"role,omitempty"`
+	// the rights the team's own roles gave them then, by name: one that changes the team needs k of n too
+	Rights []string `json:"rights,omitempty"`
 	// the IdP deleted the person, and did not only switch them off: SCIM answers no request for them any more
 	Deleted bool `json:"deleted,omitempty"`
 }
@@ -654,7 +656,7 @@ func (self *networkScimChanges) get(args *GetNetworkScimChangesArgs, clientSessi
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
 		caller := GetNetworkMemberOfUserInTx(ctx, tx, byJwt.NetworkId, byJwt.UserId)
-		if caller == nil || caller.Pending || !caller.Role.Permits(RolePermissionMembers) {
+		if caller == nil || caller.Pending || !caller.Access().Permits(RolePermissionMembers) {
 			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, networkScimChangesRefusedMessage)
 			return
 		}

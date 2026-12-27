@@ -5,10 +5,11 @@
 //   - ls prints every provider this build knows, by its slug and fixed code: its kind, its status and since when, its
 //     own gate's latest result, G-PROV-any's, and when G-PROV-any is next due, 90 days after its latest pass, marked
 //     overdue past it. A provider with no row yet reads listed.
-//   - gate records one gate's result: the provider's own gate (G-PROV-engy, G-SRCH-parallel) or G-PROV-any. A pass of
-//     its own gate admits it; a failure takes a gated or suspended provider out for new work, as a failed G-PROV-any
-//     must (§4.7). A gate with no result is refused, so nothing is recorded that no one judged. A pass of a provider
-//     with anonymous holders names its written commitment on its hosts' places, once URnetwork asks for it (§4.3.1).
+//   - gate records one gate's result: the provider's own gate (G-PROV-engy; G-SRCH-brave and G-SRCH-parallel for web
+//     search's engines, each opened and closed alone) or G-PROV-any. A pass of its own gate admits it; a failure takes a
+//     gated or suspended provider out for new work, as a failed G-PROV-any must (§4.7). A gate with no result is
+//     refused, so nothing is recorded that no one judged. A pass of a provider with anonymous holders names its written
+//     commitment on its hosts' places, once URnetwork asks for it (§4.3.1).
 //   - suspend takes a gated provider out for new work with its reason, as when the provider suspends URnetwork's
 //     account (§14.10's provider adapters row); resume returns a suspended one to gated.
 //

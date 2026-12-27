@@ -11,7 +11,7 @@ package controller
 // priced standard regional; and the store apps' plan display keeps their
 // storefront. The networks' sign-ups are rows of network_onboarding, which
 // keep the tier of their country and never the country; their requests'
-// addresses are placed per network. Needs the test database and pro.yml.
+// addresses are placed per network. Needs the test database.
 
 import (
 	"context"
@@ -95,7 +95,7 @@ func priceTierDbExpectedEvidence(tier string) *PriceTierEvidence {
 // with IN signals a 4 USD one, each keeping its evidence; the quote prices as
 // the invoice does, and a data pack keeps none.
 func TestCryptoPlanPricedFromTheServerSignals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		priceTierTestTiers(t)
@@ -141,7 +141,7 @@ func TestCryptoPlanPricedFromTheServerSignals(t *testing.T) {
 // The Solana Pay plan intent: claimed IN with US signals quotes 40 USD,
 // claimed US with IN signals 4, and the intent keeps its evidence.
 func TestSolanaPayPlanPricedFromTheServerSignals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		priceTierTestTiers(t)
@@ -185,7 +185,7 @@ func TestSolanaPayPlanPricedFromTheServerSignals(t *testing.T) {
 // signals 4, each intent keeping its evidence; the terms show the tier an
 // intent is priced at.
 func TestGammaPlanPricedFromTheServerSignals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -394,7 +394,7 @@ func TestStripeTrialCardJoinsTheSignalsItWasPricedFrom(t *testing.T) {
 // charges, against standard-country signals; without a storefront the plan
 // shows the tier the server charges.
 func TestPlanResponseKeepsTheStorefrontTier(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		priceTierTestTiers(t)

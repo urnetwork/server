@@ -1,0 +1,13 @@
+{{define "title"}}Port 25 is blocked on hosted proxies{{end}}
+{{define "preheader"}}This is a warning. Your network is not suspended.{{end}}
+{{define "eyebrow"}}Hosted proxies{{end}}
+{{define "accent"}}#d6e6f4{{end}}
+{{define "headline"}}Port 25 is blocked on hosted proxies{{end}}
+{{define "why"}}Sent to the sign-in email addresses of your URnetwork account when one of its hosted proxies hits the port 25 block.{{end}}
+{{define "content"}}
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">Hosted proxies block SMTP port 25, the port mail servers use to deliver to each other. On {{.WarnWhen}}, a hosted proxy on your URnetwork network hit this block. This is a warning: your network is not suspended.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">The block checks only the port number. We keep only the time of this warning, so we can tell whether a later block is a repeat.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">To send email through a hosted proxy, use your email provider's submission port (587 or 465) or an email service. Please make that change before {{.RepeatBanStart}}.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">If a hosted proxy on your network hits the block again between {{.RepeatBanStart}} and {{.RepeatBanEnd}}, your network will be suspended. From {{.RepeatBanEnd}}, the next one gets a new warning instead.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">To see your hosted proxies, open <a class="ur-link" href="https://ur.io/app/proxies" style="color:#0039de; text-decoration:underline;">Proxies</a>. The rule is in the <a class="ur-link" href="https://ur.io/terms" style="color:#0039de; text-decoration:underline;">Terms</a> and the <a class="ur-link" href="https://ur.io/docs/hosted-proxies" style="color:#0039de; text-decoration:underline;">hosted proxies guide</a>.</p>
+{{end}}

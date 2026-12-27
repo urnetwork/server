@@ -108,6 +108,39 @@ func TestClientEventAssignment(t *testing.T) {
 	connect.AssertEqual(t, true, a == nil)
 	a = clientEventAssignment(assignments, &model.OnboardingEvent{Name: model.EventOnboardingStepShown})
 	connect.AssertEqual(t, true, a == nil)
+	// no desktop card test running: a card purchase carries no experiment,
+	// never the in-app offer's
+	a = clientEventAssignment(assignments, &model.OnboardingEvent{Name: model.EventPurchaseStarted, Platform: "windows", Props: map[string]any{"store": "stripe"}})
+	connect.AssertEqual(t, true, a == nil)
+}
+
+// TestClientEventAssignmentDesktopCard pins which purchases the desktop card
+// form test stamps: a Windows or Linux card purchase's start and end, and no
+// other platform's or coin's.
+func TestClientEventAssignmentDesktopCard(t *testing.T) {
+	assignments := map[string]*model.ExperimentAssignment{
+		model.ExperimentSurfaceOfferInApp:          {ExperimentId: "offer_screen_3", Variant: "control"},
+		model.ExperimentSurfacePurchaseDesktopCard: {ExperimentId: "desktop_card_checkout_1", Variant: "hosted_checkout"},
+	}
+	purchase := func(name string, platform string, store string) *model.OnboardingEvent {
+		return &model.OnboardingEvent{Name: name, Platform: platform, Props: map[string]any{"store": store}}
+	}
+	for _, name := range []string{model.EventPurchaseStarted, model.EventPurchaseCompleted, model.EventPurchaseCancelled, model.EventPurchaseFailed} {
+		for _, platform := range []string{"windows", "linux"} {
+			a := clientEventAssignment(assignments, purchase(name, platform, model.OnboardingStoreStripe))
+			connect.AssertEqual(t, "desktop_card_checkout_1", a.ExperimentId)
+			connect.AssertEqual(t, "hosted_checkout", a.Variant)
+		}
+	}
+	// the platforms that do not act on the test
+	for _, platform := range []string{"android", "ios", "macos", "web"} {
+		connect.AssertEqual(t, true, clientEventAssignment(assignments, purchase(model.EventPurchaseStarted, platform, model.OnboardingStoreStripe)) == nil)
+	}
+	// a coin's purchase on the desktop
+	connect.AssertEqual(t, true, clientEventAssignment(assignments, purchase(model.EventPurchaseStarted, "windows", model.OnboardingStoreZcash)) == nil)
+	// the offer events keep the in-app offer test
+	a := clientEventAssignment(assignments, &model.OnboardingEvent{Name: model.EventOfferCtaTapped, Platform: "windows", Props: map[string]any{"plan": "yearly"}})
+	connect.AssertEqual(t, "offer_screen_3", a.ExperimentId)
 }
 
 func TestProductUpdatesFromCreateArgs(t *testing.T) {

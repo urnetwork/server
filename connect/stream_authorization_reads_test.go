@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,10 +46,14 @@ type streamReaderRecords struct {
 	// the streams whose reads get no reply within their limit
 	stuckReadStreamIds map[server.Id]bool
 	streamReadTimes    map[server.Id][]time.Time
+	// the script cache, as a node keeps one: the text of each script sent as
+	// EVAL, by its SHA1 digest (server.RedisScript sends EVALSHA first)
+	scripts map[string]string
 }
 
 func newStreamReaderRecords() *streamReaderRecords {
 	return &streamReaderRecords{
+		scripts:               map[string]string{},
 		values:                map[string]string{},
 		clientGenerations:     map[server.Id]server.Id{},
 		failedReadStreamIds:   map[server.Id]bool{},
@@ -194,6 +200,18 @@ func (self *streamReaderRecords) process(ctx context.Context, cmd redis.Cmder) e
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		script, key := args[1].(string), args[3].(string)
+		switch cmd.Name() {
+		case "eval":
+			digest := sha1.Sum([]byte(script))
+			self.scripts[hex.EncodeToString(digest[:])] = script
+		case "evalsha":
+			// a digest never sent as text is not cached, and runs nothing
+			text, ok := self.scripts[script]
+			if !ok {
+				return streamRecordsRedisError("NOSCRIPT No matching script. Please use EVAL.")
+			}
+			script = text
+		}
 		switch {
 		case strings.Contains(script, "ZREVRANGEBYSCORE"):
 			clientId := server.RequireParseId(strings.TrimSuffix(strings.TrimPrefix(key, "{ca_"), "}z"))
@@ -219,6 +237,12 @@ func (self *streamReaderRecords) process(ctx context.Context, cmd redis.Cmder) e
 	}
 	return fmt.Errorf("the records have no command %v", args)
 }
+
+// A refusal in Redis's own error type, as a node answers.
+type streamRecordsRedisError string
+
+func (self streamRecordsRedisError) Error() string { return string(self) }
+func (self streamRecordsRedisError) RedisError()   {}
 
 func streamIdOfRecordKey(key string) server.Id {
 	return server.RequireParseId(strings.TrimSuffix(strings.TrimPrefix(key, "{sa_"), "}b"))

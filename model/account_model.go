@@ -444,6 +444,10 @@ func removeNetworkWithAuthority(
 			// §20.7's quota state lives until its network is deleted; its
 			// daily usage keeps its own 13 months (§2.8 api-13)
 			removeNetworkQuotaStateInTx(ctx, tx, networkId)
+			removeNetworkBilledRegionInTx(ctx, tx, networkId)
+		}
+		if server.SidecarPlanEndLinked() {
+			removeNetworkPlanEndInTx(ctx, tx, networkId)
 		}
 		// §17.16's shares go with either of their networks
 		if server.SidecarMg6Linked() {

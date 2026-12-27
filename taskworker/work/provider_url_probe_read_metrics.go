@@ -22,6 +22,7 @@ type providerUrlProbeFleetReadSnapshot struct {
 // All counters here reset at the next refresh and are therefore gauge values.
 type providerUrlProbeFleetReadCollector struct {
 	snapshot atomic.Pointer[providerUrlProbeFleetReadSnapshot]
+	now      func() time.Time
 	enabled  *prometheus.Desc
 	state    *prometheus.Desc
 	events   *prometheus.Desc
@@ -30,6 +31,7 @@ type providerUrlProbeFleetReadCollector struct {
 
 func newProviderUrlProbeFleetReadCollector(registerer prometheus.Registerer) *providerUrlProbeFleetReadCollector {
 	collector := &providerUrlProbeFleetReadCollector{
+		now: time.Now,
 		enabled: prometheus.NewDesc("urnetwork_url_probe_fleet_read_observation_enabled",
 			"Census read phase contract version 1; idle capability never fabricates an attempted or successful census", nil, nil),
 		state: prometheus.NewDesc("urnetwork_url_probe_fleet_read",
@@ -63,7 +65,9 @@ func (self *providerUrlProbeFleetReadCollector) Describe(metrics chan<- *prometh
 func (self *providerUrlProbeFleetReadCollector) Collect(metrics chan<- prometheus.Metric) {
 	metrics <- prometheus.MustNewConstMetric(self.enabled, prometheus.GaugeValue, 1)
 	snapshot := self.snapshot.Load()
-	if snapshot == nil {
+	// Only shard 0's owner attempts a census; a former owner's last attempt
+	// ages out with its census (urlProbeFleetCensusMaxAge).
+	if snapshot == nil || urlProbeFleetCensusExpired(snapshot.comparisonAt, self.now()) {
 		return
 	}
 	read := snapshot.observation.Snapshot()

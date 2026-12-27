@@ -676,7 +676,7 @@
       "id": 22,
       "type": "stat",
       "title": "one-tap relay balance",
-      "description": "The TAO each relay key of the Top 200 claim held when last read (urnetwork_sn_fleet_auto_relay_balance_tao), by key: binding and top_up. Under about 0.016 a key counts as not funded, and nothing is sent from it: the transactions wait. A key's balance is read only when a relayed transaction is waiting for it, so No data means no taskworker has had one to send since it started (one-tap relay waiting at 0), not an empty key.",
+      "description": "The TAO each relay key of the Top 200 claim held at the relay's newest pass, about every two minutes (urnetwork_sn_fleet_auto_relay_balance_tao), by key: binding pays the gas of every binding, top_up pays the top-ups. Under about 0.016 a key counts as not funded, and nothing is sent from it: the transactions wait. The panel one-tap payments left says how long it lasts. No data means no taskworker has run a pass, or none could read the balance.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -690,7 +690,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (key) (urnetwork_sn_fleet_auto_relay_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"})",
+          "expr": "max by (key) (urnetwork_sn_fleet_auto_relay_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "{{key}}",
           "instant": true,
           "range": false
@@ -707,7 +707,7 @@
       "id": 23,
       "type": "stat",
       "title": "one-tap relay waiting",
-      "description": "Relayed transactions waiting or unsettled at the relay's last pass (urnetwork_sn_fleet_auto_relay_open). They wait with no funded key, or when gas is over the limit.",
+      "description": "Transactions of the Top 200 claim waiting to be sent or to settle, by relay key, at the relay's newest pass (urnetwork_sn_fleet_auto_relay_waiting), and how many of them that pass took on (urnetwork_sn_fleet_auto_relay_open, up to its limit). They wait with no funded key, when gas is over the limit, or behind an older one of the same key that hasn't settled.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -721,8 +721,15 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(urnetwork_sn_fleet_auto_relay_open{env=\"$env\",service=\"taskworker\",instance!=\"\"})",
-          "legendFormat": "waiting",
+          "expr": "max by (key) (urnetwork_sn_fleet_auto_relay_waiting{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "{{key}}",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "expr": "max(urnetwork_sn_fleet_auto_relay_open{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "in this pass",
           "instant": true,
           "range": false
         }
@@ -738,7 +745,7 @@
       "id": 24,
       "type": "timeseries",
       "title": "one-tap relayed transactions",
-      "description": "Relayed transactions settled per hour, by kind (bind, revoke, top_up) and status (urnetwork_sn_fleet_auto_relay_settled_total). A failed bind was refused by the coordinator's preflight, with no gas spent: a stale commitment, an overlap or a lost UID.",
+      "description": "Relayed transactions settled per hour, by kind (bind, revoke, top_up, cleanup) and status (urnetwork_sn_fleet_auto_relay_settled_total). A failed bind was refused by the coordinator's preflight, with no gas spent: a stale commitment, an overlap or a lost UID. It's tried again each hour until its epoch starts. A cleanup ends a binding whose hotkey lost the UID it named, so its device can be bound again.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -830,7 +837,7 @@
       "id": 27,
       "type": "timeseries",
       "title": "one-tap top-ups",
-      "description": "Top-ups queued per hour, at most one per network (urnetwork_sn_fleet_auto_top_ups_total). Each pays the live burn plus its fee.",
+      "description": "Top-ups queued per hour (urnetwork_sn_fleet_auto_top_ups_total): one per network, and up to two more in place of ones that paid nothing. Each pays the live burn plus its fee.",
       "gridPos": {
         "h": 6,
         "w": 8,
@@ -856,6 +863,234 @@
       }
     },
     {
+      "id": 38,
+      "type": "stat",
+      "title": "one-tap payments left",
+      "description": "How many more transactions each relay key of the Top 200 claim can pay at today's price before it counts as not funded, from the relay's newest pass: the balance over the minimum (urnetwork_sn_fleet_auto_relay_balance_tao, relay_min_balance_tao) divided by what one costs (relay_payment_tao). For binding that's the gas of one device's binding, and a network needs one per chosen device; for top_up it's one network's registration cost. Under 25 warns (sn-fleet-auto-low-balance).",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 51
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "clamp_min(max by (key) (urnetwork_sn_fleet_auto_relay_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))) - on () group_left () max(urnetwork_sn_fleet_auto_relay_min_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))), 0) / on (key) max by (key) (urnetwork_sn_fleet_auto_relay_payment_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "{{key}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 39,
+      "type": "stat",
+      "title": "one-tap oldest waiting",
+      "description": "How long the oldest transaction of the Top 200 claim each relay key still owes has been queued, or sent and not settled, at the relay's newest pass (urnetwork_sn_fleet_auto_relay_oldest_waiting_seconds), 0 with none. A device's binding has to land before its epoch starts, or its spot stays empty for a week. Over an hour warns (sn-fleet-auto-relay-stuck).",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 51
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (key) (urnetwork_sn_fleet_auto_relay_oldest_waiting_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "{{key}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 40,
+      "type": "stat",
+      "title": "one-tap pass age",
+      "description": "Seconds since any taskworker last ran each pass of the Top 200 claim: relay sends and settles transactions about every two minutes (urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds), claims goes over the claiming networks about every five (urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds). open is 1 while the claim runs at all (urnetwork_sn_fleet_auto_open), and while it's 0 no pass is due. Over an hour warns (sn-fleet-auto-relay-no-pass, sn-fleet-auto-claims-no-pass).",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 51
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - max(urnetwork_sn_fleet_auto_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > 0)",
+          "legendFormat": "relay",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "expr": "time() - max(urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > 0)",
+          "legendFormat": "claims",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "expr": "max(urnetwork_sn_fleet_auto_open{env=\"$env\",service=\"taskworker\",instance!=\"\"})",
+          "legendFormat": "open",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 41,
+      "type": "timeseries",
+      "title": "one-tap networks",
+      "description": "Networks with a stored hotkey authorization, and those with no bound device in the current epoch, at the newest pass over them (urnetwork_sn_fleet_auto_authorized_networks, urnetwork_sn_fleet_auto_networks_without_device). An empty spot is registered in time for this epoch, so someone paid for a UID no device fills (sn-fleet-auto-spot-empty). Not registered means authorized before the last whole epoch, and the hotkey still holds no UID: the app can't register, or the person stopped.",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 57
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(urnetwork_sn_fleet_auto_authorized_networks{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "authorized"
+        },
+        {
+          "refId": "B",
+          "expr": "max(urnetwork_sn_fleet_auto_networks_without_device{env=\"$env\",service=\"taskworker\",instance!=\"\",registered=\"yes\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "empty spots"
+        },
+        {
+          "refId": "C",
+          "expr": "max(urnetwork_sn_fleet_auto_networks_without_device{env=\"$env\",service=\"taskworker\",instance!=\"\",registered=\"no\"} and on (env, service, block, host, instance) (urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_fleet_auto_step_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "not registered"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "one-tap top-up requests",
+      "description": "Top-up requests per hour by result (urnetwork_sn_fleet_auto_top_up_requests_total). queued is paid. no_device means none of the network's devices could be chosen now, so nobody pays for a spot that would stay empty. Ours to look at: unavailable (the key isn't funded, or gas is over the limit), chain (a read failed), burn_high (the registration burn is over the ceiling).",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 57
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(urnetwork_sn_fleet_auto_top_up_requests_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "one-tap errors",
+      "description": "Per hour: networks whose pass failed (urnetwork_sn_fleet_auto_step_errors_total), censuses that couldn't read the authorized hotkeys' UIDs, by reason (urnetwork_sn_fleet_auto_hotkey_read_errors_total), and relayed transactions refused since they carry more value than their key may send (urnetwork_sn_fleet_auto_relay_over_limit_total). While the UIDs can't be read, a hotkey that just registered isn't seen and its devices aren't chosen. The queue makes no transaction over the limit, so any is a row something else wrote.",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 57
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(urnetwork_sn_fleet_auto_step_errors_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))",
+          "legendFormat": "network pass failed"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (reason) (increase(urnetwork_sn_fleet_auto_hotkey_read_errors_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))",
+          "legendFormat": "UIDs not read: {{reason}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(urnetwork_sn_fleet_auto_relay_over_limit_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))",
+          "legendFormat": "over the limit"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 28,
       "type": "timeseries",
       "title": "verify dead-hop probes",
@@ -864,7 +1099,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 51
+        "y": 63
       },
       "datasource": {
         "type": "prometheus",
@@ -903,7 +1138,7 @@
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 51
+        "y": 63
       },
       "datasource": {
         "type": "prometheus",
@@ -957,7 +1192,7 @@
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 57
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -988,7 +1223,7 @@
         "h": 5,
         "w": 6,
         "x": 6,
-        "y": 57
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -1026,7 +1261,7 @@
         "h": 5,
         "w": 6,
         "x": 12,
-        "y": 57
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -1057,7 +1292,7 @@
         "h": 5,
         "w": 6,
         "x": 18,
-        "y": 57
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -1088,7 +1323,7 @@
         "h": 6,
         "w": 8,
         "x": 0,
-        "y": 62
+        "y": 74
       },
       "datasource": {
         "type": "prometheus",
@@ -1117,7 +1352,7 @@
         "h": 6,
         "w": 8,
         "x": 8,
-        "y": 62
+        "y": 74
       },
       "datasource": {
         "type": "prometheus",
@@ -1146,7 +1381,7 @@
         "h": 6,
         "w": 8,
         "x": 16,
-        "y": 62
+        "y": 74
       },
       "datasource": {
         "type": "prometheus",
@@ -1180,7 +1415,7 @@
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 68
+        "y": 80
       },
       "datasource": {
         "type": "prometheus",

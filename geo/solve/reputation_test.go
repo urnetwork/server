@@ -36,7 +36,7 @@ func termWithResidual(settings *Settings, nodeIdNodes map[string]Node, source st
 // with pinger refusal rates a 0.1, b 0, c 0.5 and target refusal rates a 0,
 // b 0, d 0.5. Every node is a target, so each source had 3 peers available.
 func TestReputationStatistics(t *testing.T) {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	nodes := []Node{
 		{Id: "a", Genesis: onEquator(0 * equatorKmPerDegree), RadiusKm: 5},
 		{Id: "b", Genesis: onEquator(1 * equatorKmPerDegree), RadiusKm: 5},
@@ -144,7 +144,7 @@ func TestReputationStatistics(t *testing.T) {
 		{excludeZ: 1.41, excluded: []string{}},
 		{excludeZ: 1.415, excluded: []string{}},
 	} {
-		excludeSettings := DefaultSettings()
+		excludeSettings := symmetricSettings()
 		excludeSettings.ExcludeZ = test.excludeZ
 		problem, scores := scoredProblem(nodes, terms, nodeIdRefusals, excludeSettings)
 		got := []string{}

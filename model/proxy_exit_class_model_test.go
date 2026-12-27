@@ -97,12 +97,21 @@ func TestFindProviders2ExitClassRefusalNeedsAProNetwork(t *testing.T) {
 	defer Testing_SetFindProviders2ExitClassPro(func(ctx context.Context, networkId server.Id) bool {
 		return networkId == proNetworkId
 	})()
+	agentNetworkId := server.NewId()
+	defer Testing_SetIsAgentSession(func(clientSession *session.ClientSession) bool {
+		return clientSession.ByJwt.NetworkId == agentNetworkId
+	})()
 	caller := func(networkId server.Id) *session.ClientSession {
 		return &session.ClientSession{
 			Ctx:   context.Background(),
 			ByJwt: session.NewByJwt(networkId, server.NewId(), "network", false, false),
 		}
 	}
+
+	// an agent is told that a person can add a plan, and is offered none
+	agentRefusal := FindProviders2ExitClassRefusal(caller(agentNetworkId), ExitClassResidential)
+	connect.AssertEqual(t, agentRefusal.UpgradeRequired, true)
+	connect.AssertEqual(t, agentRefusal.Message, "The network's plan doesn't include residential-only exits (exit_class). A person can add a plan at https://ur.io.")
 
 	for _, clientSession := range []*session.ClientSession{nil, {Ctx: context.Background()}, caller(server.NewId())} {
 		refusal := FindProviders2ExitClassRefusal(clientSession, ExitClassResidential)

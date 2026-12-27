@@ -97,7 +97,7 @@ func mailDnsAdmin(ctx context.Context, query server.PgTx, clientSession *session
 	byJwt := clientSession.ByJwt
 	member := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
 	if member != nil {
-		return !member.Pending && member.Role.Permits(RolePermissionAdmin) && member.Role.Permits(RolePermissionPolicy)
+		return !member.Pending && member.Access().Permits(RolePermissionAdmin) && member.Access().Permits(RolePermissionPolicy)
 	}
 	var personal bool
 	server.Raise(query.QueryRow(ctx, `

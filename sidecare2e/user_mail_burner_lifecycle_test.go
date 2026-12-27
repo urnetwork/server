@@ -366,9 +366,9 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 			t.Fatal("creating another address reissued a used label")
 		}
 		checkBurnerDkimRetirement(ctx, t, world, oldRoute, oldSelector, newRoute, newSelector, settings.Mail)
-		checkBurnerDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain, false)
+		checkBurnedDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain)
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, newRoute.Domain, true)
-		lookup(old)
+		awaitBurnedNullMx(ctx, t, world, oldRoute.Domain)
 		sentCopy, err := world.AwaitMailMessage(ctx, owner, ownerMail, "Re: "+first, nil, settings.Mail)
 		if err != nil {
 			t.Fatalf("Sam's own copy of his reply: %v", err)
@@ -869,6 +869,46 @@ func checkBurnerDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 	}
 	if explicit && !copied {
 		t.Fatal("the replying burner never acquired a copy of the wildcard records")
+	}
+}
+
+// A burned label's zone holds its null MX and nothing else, once its last selector and the copies are gone.
+func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, network *WorldNetwork, domain string) {
+	t.Helper()
+	zone, err := model.GetDnsZoneView(ctx, root, network.NetworkId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := dns.CanonicalName(dns.Fqdn(domain))
+	nullMx := false
+	for _, record := range zone.RecordSets {
+		name := dns.CanonicalName(dns.Fqdn(record.Name))
+		if !dns.IsSubDomain(owner, name) {
+			continue
+		}
+		if name != owner || record.Type != "MX" || !slices.Equal(record.Values, []string{"0 ."}) {
+			t.Fatalf("the burned label still has a %s record at %s", record.Type, record.Name)
+		}
+		nullMx = true
+	}
+	if !nullMx {
+		t.Fatal("the burned label has no null MX")
+	}
+}
+
+// Waits until the dns edge answers domain's MX with RFC 7505's null MX alone, signed.
+func awaitBurnedNullMx(ctx context.Context, t testing.TB, world *World, domain string) {
+	t.Helper()
+	if _, err := world.AwaitDnsAnswer(ctx, domain, dns.TypeMX, func(answer *dns.Msg) bool {
+		exchanges := []string{}
+		for _, record := range answer.Answer {
+			if mx, ok := record.(*dns.MX); ok {
+				exchanges = append(exchanges, strconv.Itoa(int(mx.Preference))+" "+mx.Mx)
+			}
+		}
+		return slices.Equal(exchanges, []string{"0 ."}) && dnsAnswerSigned(answer, dns.TypeMX)
+	}, nil); err != nil {
+		t.Fatalf("mail to a burned label is not refused in DNS: %v", err)
 	}
 }
 

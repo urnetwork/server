@@ -365,7 +365,7 @@ func TestSolanaParsedUsdcTransferFeedsTheWebhookDecision(t *testing.T) {
 	connect.AssertEqual(t, decision.tokenAmountUsd, solanaFixtureUsdcAmount)
 
 	// quoted more than arrived: recorded underpaid, as the webhook does
-	lookups.intents[solanaFixtureUsdcReference].ExpectedAmountUsd = solanaFixtureUsdcAmount + 1
+	lookups.intents[solanaFixtureUsdcReference].ExpectedAmountUsd = solanaFixtureUsdcAmount * 1.05
 	decision = solanaDecidePayment(transaction, lookups)
 	connect.AssertEqual(t, decision.action, solanaPaymentActionRecord)
 	connect.AssertEqual(t, decision.unfulfilled.Reason, model.SolanaUnfulfilledReasonUnderpaid)
@@ -509,6 +509,29 @@ type solanaChainLegTest struct {
 	records    []*model.UnfulfilledSolanaPayment
 	onboarded  int
 	events     []*model.PaymentReconciliationEvent
+	// the place the leg's last run left (a checkpoint is no event here)
+	checkpoint *solanaChainLegCheckpoint
+}
+
+// The open intents of references, the first of them the newest, as the
+// database lists them (model.ListOpenSolanaPaymentReferencesInConn).
+func solanaChainLegTestListing(references []string, after *model.OpenSolanaPaymentReference, limit int) []*model.OpenSolanaPaymentReference {
+	newestTime := time.Date(2026, 11, 10, 17, 0, 0, 0, time.UTC)
+	behind := []*model.OpenSolanaPaymentReference{}
+	rest := []*model.OpenSolanaPaymentReference{}
+	for i, reference := range references {
+		open := &model.OpenSolanaPaymentReference{
+			PaymentReference: reference,
+			CreateTime:       newestTime.Add(-time.Duration(i) * time.Minute),
+		}
+		if after != nil && open.CreateTime.Before(after.CreateTime) {
+			behind = append(behind, open)
+		} else {
+			rest = append(rest, open)
+		}
+	}
+	listed := append(behind, rest...)
+	return listed[:min(len(listed), limit)]
 }
 
 func newSolanaChainLegTest(t testing.TB) *solanaChainLegTest {
@@ -522,6 +545,7 @@ func newSolanaChainLegTest(t testing.TB) *solanaChainLegTest {
 	previousUrl := solanaChainRpcUrl
 	previousRpcFor := solanaChainRpcFor
 	previousReferences := solanaChainOpenReferences
+	previousCheckpoint := solanaChainLegCheckpointOf
 	previousHandled := solanaChainSignatureHandled
 	previousLookups := solanaChainLookupsFor
 	previousCredit := solanaChainCredit
@@ -531,8 +555,14 @@ func newSolanaChainLegTest(t testing.TB) *solanaChainLegTest {
 	solanaReceiverAddresses = []string{solanaFixtureUsdcReceiver}
 	solanaChainRpcUrl = func() (string, bool) { return "https://synthetic.invalid/?api-key=synthetic", true }
 	solanaChainRpcFor = func(rpcUrl string) solanaChainRpc { return test.rpc }
-	solanaChainOpenReferences = func(connOwner server.PgConn, ctx context.Context, createdBefore time.Time, expiresAfter time.Time, limit int) []string {
-		return test.references
+	solanaChainOpenReferences = func(connOwner server.PgConn, ctx context.Context, createdBefore time.Time, expiresAfter time.Time, after *model.OpenSolanaPaymentReference, limit int) []*model.OpenSolanaPaymentReference {
+		return solanaChainLegTestListing(test.references, after, limit)
+	}
+	solanaChainLegCheckpointOf = func(run *paymentReconcileRun) *solanaChainLegCheckpoint {
+		if test.checkpoint == nil {
+			return &solanaChainLegCheckpoint{}
+		}
+		return test.checkpoint
 	}
 	solanaChainSignatureHandled = func(connOwner server.PgConn, ctx context.Context, signature string) bool {
 		return test.handled[signature]
@@ -553,6 +583,14 @@ func newSolanaChainLegTest(t testing.TB) *solanaChainLegTest {
 		test.onboarded += 1
 	}
 	addPaymentReconciliationEvent = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) error {
+		if event.Action == model.PaymentReconcileActionCheckpoint {
+			connect.AssertEqual(t, event.Evidence, solanaChainLegName)
+			encoded, err := json.Marshal(event.Details)
+			connect.AssertEqual(t, err, nil)
+			test.checkpoint = &solanaChainLegCheckpoint{}
+			connect.AssertEqual(t, json.Unmarshal(encoded, test.checkpoint), nil)
+			return nil
+		}
 		test.events = append(test.events, event)
 		return nil
 	}
@@ -561,6 +599,7 @@ func newSolanaChainLegTest(t testing.TB) *solanaChainLegTest {
 		solanaChainRpcUrl = previousUrl
 		solanaChainRpcFor = previousRpcFor
 		solanaChainOpenReferences = previousReferences
+		solanaChainLegCheckpointOf = previousCheckpoint
 		solanaChainSignatureHandled = previousHandled
 		solanaChainLookupsFor = previousLookups
 		solanaChainCredit = previousCredit
@@ -659,7 +698,7 @@ func TestSolanaChainLegDecisions(t *testing.T) {
 
 	// underpaid: recorded, not credited
 	underpaid := newSolanaChainLegTest(t)
-	underpaid.intent().ExpectedAmountUsd = solanaFixtureUsdcAmount + 1
+	underpaid.intent().ExpectedAmountUsd = solanaFixtureUsdcAmount * 1.05
 	complete, err = reconcileSolanaChainReferences(solanaChainLegTestRun(false))
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, complete, true)

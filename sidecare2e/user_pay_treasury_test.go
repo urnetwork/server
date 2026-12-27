@@ -264,16 +264,29 @@ providers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	reconcile := computeservice.ComputeProviderReconcileJob{
+	reconcile, err := computeservice.NewComputeReconcileRun(&computeservice.ComputeReconcileRunArgs{
 		Env: env, Config: config, Clock: ledger.clock,
 		Billing: map[computeservice.ComputeProviderCode]computeservice.ComputeProviderBilling{
 			computeservice.ComputeProviderCodeLium: accounts[computeservice.ComputeProviderIdLium],
 		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	remove := work.InstallComputeJobDeps(&work.ComputeJobDeps{
-		ProviderBalanceRun: balance.Run, ChainStopWatchRun: watch.Run, ReconcileRun: reconcile.Run,
+		ProviderBalanceRun: balance.Run, ChainStopWatchRun: watch.Run, ReconcileRun: userPay5Reconcile(reconcile),
 	})
 	return self, remove
+}
+
+// The day's reviews, then the gauges, which the worker sets again within the hour (computeservice's Watch).
+func userPay5Reconcile(run *computeservice.ComputeReconcileRun) work.ComputeReconcileStep {
+	return func(ctx context.Context, day time.Time) error {
+		if err := run.Run(ctx, day); err != nil {
+			return err
+		}
+		return run.Publish(ctx)
+	}
 }
 
 // Runs one of the worker's registered jobs as its task would.

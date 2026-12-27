@@ -4,16 +4,17 @@ package scim
 
 // §7.6's SCIM (scim.go; TEAM-M6-07), which needs MG6, through the router as an IdP calls it: the revocation suite's
 // SCIM active=false (denied at once at the server, queued for a signature), in Okta's and Entra's PATCH forms and as a
-// DELETE; provisioning queued for an invite and withdrawn; groups queued and read back; the queue's 7 days; every
-// refusal of the bearer and the tier; RFC 7644's message shapes by fixture; and api's bearer source over
-// network_team (QD-828), with bearers POST /network/scim-token issues. The team tier is stubbed on, and every test but
-// the last installs a bearer source of its own.
+// DELETE, each of which ends what the member connected to the team; provisioning queued for an invite and withdrawn;
+// groups queued and read back; the queue's 7 days; every refusal of the bearer and the tier; RFC 7644's message shapes
+// by fixture; and api's bearer source over network_team (QD-828), with bearers POST /network/scim-token issues. The
+// team tier is stubbed on, and every test but the last installs a bearer source of its own.
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,9 +25,11 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
@@ -277,6 +280,109 @@ func TestScimDeactivationDeniesAtOnceAndQueuesTheMemberRevoke(t *testing.T) {
 		})
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(changes.Changes), 3)
+	})
+}
+
+// A member with an account of its own, an application it approved for the team, and a site where it lets the team pay
+// for its traffic, beside one that its own network pays for.
+type scimConnectedMember struct {
+	member     *model.NetworkMember
+	grant      *oauth.Testing_Grant
+	teamCharge server.Id
+	ownCharge  server.Id
+}
+
+func (self *scimFixture) addConnectedMember(t testing.TB, label string) *scimConnectedMember {
+	t.Helper()
+	userId, personalNetworkId := server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(self.ctx, personalNetworkId, label+"-"+personalNetworkId.String(), userId)
+	email := label + "@example.com"
+	connected := &scimConnectedMember{}
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		var err error
+		connected.member, err = model.AddNetworkMemberInTx(self.ctx, tx, &model.AddNetworkMemberArgs{NetworkId: self.teamNetworkId, UserId: userId, Email: &email, Role: model.NetworkMemberRoleAdmin})
+		server.Raise(err)
+	})
+	var err error
+	connected.grant, err = oauth.Testing_CreateGrant(self.ctx, userId, self.teamNetworkId, server.NowUtc())
+	connect.AssertEqual(t, err, nil)
+	addCharge := func(networkId server.Id, host string) (grantId server.Id) {
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			now := model.LockTlsSignInInTx(self.ctx, tx, userId, "https://"+host)
+			issued := false
+			grantId, issued = model.IssueTlsChargeGrantInTx(self.ctx, tx, &model.TlsChargeGrant{
+				GrantId: server.NewId(), VisitorUserId: userId, VisitorNetworkId: networkId, EndpointNetworkId: server.NewId(), Host: host, Port: 443,
+				VisitorPays: sidecar.TlsChargeVisitorPaysAsk, RenewTime: now, ExpireTime: now.Add(30 * 24 * time.Hour),
+			}, now)
+			connect.AssertEqual(t, issued, true)
+		}, server.TxReadCommitted)
+		return
+	}
+	connected.teamCharge = addCharge(self.teamNetworkId, "shop.example.user.example")
+	connected.ownCharge = addCharge(personalNetworkId, "own.example.user.example")
+	return connected
+}
+
+// Whether a grant's row is revoked and tlsedge is told so by its mark.
+func (self *scimFixture) chargeEnded(grantId server.Id) (revoked bool, marked bool) {
+	server.Db(self.ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(self.ctx, `SELECT revoke_time IS NOT NULL FROM network_tls_charge_grant WHERE grant_id = $1`, grantId).Scan(&revoked))
+	})
+	server.Redis(self.ctx, func(r server.RedisClient) {
+		count, err := r.Exists(self.ctx, sidecar.TlsChargeRevokedKey(sidecar.Id(grantId))).Result()
+		server.Raise(err)
+		marked = count == 1
+	})
+	return
+}
+
+// Whichever way an IdP removes a person, what the person connected to the team ends with the request: its application
+// renews nothing and its access tokens are refused, and the team pays at no site for it any more. Another member's
+// stands, and what the person's own network pays for.
+func TestScimDeactivationEndsWhatTheMemberConnected(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-connected")
+		kept := self.addConnectedMember(t, "kept")
+		deactivate := `{"schemas":["` + schemaPatchOp + `"],"Operations":[%s]}`
+		for label, request := range map[string]struct {
+			method string
+			body   any
+			status int
+		}{
+			"okta":   {method: "PATCH", body: fmt.Sprintf(deactivate, `{"op":"replace","value":{"active":false}}`), status: http.StatusOK},
+			"entra":  {method: "PATCH", body: fmt.Sprintf(deactivate, `{"op":"Replace","path":"active","value":"False"}`), status: http.StatusOK},
+			"delete": {method: "DELETE", status: http.StatusNoContent},
+		} {
+			removed := self.addConnectedMember(t, label)
+			tokenEnded := func(connected *scimConnectedMember) bool {
+				ended, err := model.OauthApplicationEnded(self.ctx, self.teamNetworkId, connected.member.UserId, connected.grant.ClientId, server.NowUtc().Add(-time.Second))
+				connect.AssertEqual(t, err, nil)
+				return ended
+			}
+			connect.AssertEqual(t, tokenEnded(removed), false)
+
+			status, _, _ := self.do(t, request.method, self.path("/Users/"+removed.member.MemberId.String()), request.body)
+			connect.AssertEqual(t, status, request.status)
+
+			if err := removed.grant.Testing_Refresh(self.ctx); err == nil {
+				t.Errorf("%s: the application renewed its access to the team", label)
+			}
+			if err := removed.grant.Testing_RedeemPendingCode(self.ctx); err == nil {
+				t.Errorf("%s: the application redeemed a code for the team", label)
+			}
+			connect.AssertEqual(t, tokenEnded(removed), true)
+			if revoked, marked := self.chargeEnded(removed.teamCharge); !revoked || !marked {
+				t.Errorf("%s: the team still pays: revoked %t, marked %t", label, revoked, marked)
+			}
+			if revoked, marked := self.chargeEnded(removed.ownCharge); revoked || marked {
+				t.Errorf("%s: what its own network pays for ended: revoked %t, marked %t", label, revoked, marked)
+			}
+			connect.AssertEqual(t, tokenEnded(kept), false)
+		}
+		connect.AssertEqual(t, kept.grant.Testing_Refresh(self.ctx), nil)
+		if revoked, marked := self.chargeEnded(kept.teamCharge); revoked || marked {
+			t.Errorf("another member's charge ended: revoked %t, marked %t", revoked, marked)
+		}
 	})
 }
 
@@ -773,5 +879,168 @@ func TestScimNetworkTeamBearerSource(t *testing.T) {
 		connect.AssertEqual(t, status, http.StatusUnauthorized)
 		status, _, _ = self.do(t, "GET", other.path("/Users"), nil, otherBearer.ScimBearer)
 		connect.AssertEqual(t, status, http.StatusOK)
+	})
+}
+
+// The team's last Owner stays a member and an Owner with nothing queued, by a DELETE and by active false, since only an
+// Owner's signature makes another one; their access ends at once all the same (owner decision 1446). The IdP is
+// answered as for any deactivated user, again at a repeat, and active true brings them back. With a second Owner the
+// first may go. The queue names the rights that a deactivated person held.
+func TestScimKeepsTheLastOwner(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-last-owner")
+		owner := self.path("/Users/" + self.owner.MemberId.String())
+		active := func() bool {
+			status, user, _ := self.do(t, "GET", owner, nil)
+			connect.AssertEqual(t, status, http.StatusOK)
+			return user["active"] == true
+		}
+		patchActive := func(active bool) int {
+			status, user, _ := self.do(t, "PATCH", owner, map[string]any{
+				"schemas":    []string{schemaPatchOp},
+				"Operations": []map[string]any{{"op": "replace", "path": "active", "value": active}},
+			})
+			if status == http.StatusOK {
+				connect.AssertEqual(t, user["active"], any(active))
+			}
+			return status
+		}
+		for name, act := range map[string]struct {
+			end  func() int
+			want int
+		}{
+			"DELETE": {func() int {
+				status, _, _ := self.do(t, "DELETE", owner, nil)
+				return status
+			}, http.StatusNoContent},
+			"PATCH": {func() int { return patchActive(false) }, http.StatusOK},
+		} {
+			// the second is the IdP's own repeat
+			for range 2 {
+				if status := act.end(); status != act.want {
+					t.Errorf("%s of the last Owner answered %d, want %d", name, status, act.want)
+				}
+				member := model.GetNetworkMember(self.ctx, self.owner.MemberId)
+				if member == nil || member.Role != model.NetworkMemberRoleOwner || !member.Pending || active() {
+					t.Fatalf("after %s the last Owner is %+v", name, member)
+				}
+			}
+			connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 0)
+			connect.AssertEqual(t, patchActive(true), http.StatusOK)
+			if member := model.GetNetworkMember(self.ctx, self.owner.MemberId); member == nil || member.Pending || !active() {
+				t.Fatalf("brought back after %s the last Owner is %+v", name, member)
+			}
+		}
+
+		second := self.addMember(t, "second.owner@example.com", model.NetworkMemberRoleOwner)
+		// an Owner's end takes a log that reads, and one in which the other signs alone
+		defer testingSetAdminSignatures(func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+			return &model.NetworkAdminSignatures{Needed: 1, MemberIds: []server.Id{self.owner.MemberId, second.MemberId}}, nil
+		})()
+		status, _, _ := self.do(t, "DELETE", owner, nil)
+		connect.AssertEqual(t, status, http.StatusNoContent)
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, self.owner.MemberId) == nil, true)
+
+		helper := self.addMember(t, "helper@example.com", model.NetworkMemberRoleMember)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				self.ctx, `UPDATE network_member SET rights = $2 WHERE member_id = $1`,
+				helper.MemberId, int32(sidecar.MemberRightRead|sidecar.MemberRightPeople),
+			))
+		})
+		status, _, _ = self.do(t, "DELETE", self.path("/Users/"+helper.MemberId.String()), nil)
+		connect.AssertEqual(t, status, http.StatusNoContent)
+		for _, change := range self.queued(t, model.NetworkScimChangeKindMemberRevoke) {
+			if *change.MemberId != helper.MemberId {
+				continue
+			}
+			detail := &model.NetworkScimMemberRevokeDetail{}
+			connect.AssertEqual(t, json.Unmarshal(change.Detail, detail), nil)
+			connect.AssertEqual(t, detail.Rights, []string{"read", "people"})
+		}
+	})
+}
+
+// The end of an admin whose signature the others' ends still need waits: their access ends at once, the IdP reads
+// active false, singly and in the list, and the membership stays with nothing queued. active true brings them back,
+// but not somebody whom the team suspended too. An unread log makes an end wait and never leaves the access. With the
+// others' ends signed the same request ends the membership.
+func TestScimEndOfAnAdminWhoIsStillNeededWaits(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-waits")
+		first := self.addMember(t, "first.admin@example.com", model.NetworkMemberRoleAdmin)
+		second := self.addMember(t, "second.admin@example.com", model.NetworkMemberRoleAdmin)
+		signatures := &model.NetworkAdminSignatures{Needed: 2, MemberIds: []server.Id{self.owner.MemberId, first.MemberId, second.MemberId}}
+		var signaturesErr error
+		defer testingSetAdminSignatures(func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+			return signatures, signaturesErr
+		})()
+		setActive := func(member *model.NetworkMember, active bool) {
+			t.Helper()
+			status, user, _ := self.do(t, "PATCH", self.path("/Users/"+member.MemberId.String()), map[string]any{
+				"schemas":    []string{schemaPatchOp},
+				"Operations": []map[string]any{{"op": "replace", "path": "active", "value": active}},
+			})
+			if status != http.StatusOK || user["active"] != any(active) {
+				t.Fatalf("active %t answered %d %v", active, status, user)
+			}
+		}
+		requireListed := func(member *model.NetworkMember, active bool) {
+			t.Helper()
+			status, list, _ := self.do(t, "GET", self.path("/Users"), nil)
+			connect.AssertEqual(t, status, http.StatusOK)
+			found := false
+			for _, resource := range list["Resources"].([]any) {
+				user := resource.(map[string]any)
+				if user["id"] == member.MemberId.String() {
+					found = true
+					connect.AssertEqual(t, user["active"], any(active))
+				}
+			}
+			connect.AssertEqual(t, found, true)
+		}
+		stands := func(member *model.NetworkMember, pending bool) {
+			t.Helper()
+			if current := model.GetNetworkMember(self.ctx, member.MemberId); current == nil || current.Pending != pending {
+				t.Fatalf("the membership is %+v, want pending %t", current, pending)
+			}
+		}
+
+		setActive(first, false)
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, first.MemberId) == nil, true)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 1)
+
+		setActive(second, false)
+		stands(second, true)
+		requireListed(second, false)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 1)
+		setActive(second, true)
+		stands(second, false)
+		requireListed(second, true)
+
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			_, err := model.SuspendNetworkMemberInTx(self.ctx, tx, &model.NetworkMemberSuspend{
+				NetworkId: self.teamNetworkId, MemberId: second.MemberId, Time: self.clock(),
+				Event: &model.AdminEvent{
+					NetworkId: self.teamNetworkId, ActorKind: model.AdminEventActorSystem, Action: model.AdminEventActionMemberSuspend,
+					TargetKind: model.AdminEventTargetMember, TargetId: &second.MemberId, Result: model.AdminEventResultOk,
+				},
+			})
+			server.Raise(err)
+		})
+		// the IdP's own word stays, which it never took back
+		requireListed(second, true)
+		setActive(second, false)
+		setActive(second, true)
+		stands(second, true)
+
+		// the first's end signed: two and one signature, though the log doesn't read now
+		signatures, signaturesErr = nil, errors.New("synthetic")
+		setActive(second, false)
+		stands(second, true)
+		signatures, signaturesErr = &model.NetworkAdminSignatures{Needed: 1, MemberIds: []server.Id{self.owner.MemberId, second.MemberId}}, nil
+		setActive(second, false)
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, second.MemberId) == nil, true)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindMemberRevoke)), 2)
 	})
 }

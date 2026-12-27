@@ -161,6 +161,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},
 		// the durable idempotency records, wherever the api writes them
 		{target: task.NewTaskTarget(work.RemoveExpiredHttpIdempotencyRecords), schedule: work.ScheduleRemoveExpiredHttpIdempotencyRecords},
+		// the Services form's requests, whose route every api serves
+		{target: task.NewTaskTarget(work.RemoveExpiredServicesRequests), schedule: work.ScheduleRemoveExpiredServicesRequests},
 		{target: task.NewTaskTarget(work.SweepOrphanNetworkClientData), schedule: work.ScheduleSweepOrphanNetworkClientData},
 		// a closed connection's location, latency and speed rows, which its
 		// disconnect leaves (owner decision 65)
@@ -169,6 +171,10 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		// Queued by a removal or reap of a sidecar-bound client (§7.8's rev/);
 		// its deletion sweep is production's alone.
 		{target: task.NewTaskTarget(model.WriteSidecarRevTask)},
+		// Queued by the end of a team's member.
+		{target: task.NewTaskTarget(model.MarkOauthApplicationsEnd)},
+		// the subnet operator's api makes agent keys too
+		{target: task.NewTaskTarget(model.RemoveEndedAgentKeyClients), schedule: model.ScheduleAgentKeyEnds},
 		{target: model.NewLegacyProviderTotalsTaskTarget()},
 		// armed by work.ScheduleSettlementAccountingTasks, as in production
 		{target: model.NewLegacyProviderTotalsDrainTaskTarget()},
@@ -186,10 +192,12 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.BackfillInitialTransferBalance), schedule: work.ScheduleBackfillInitialTransferBalance},
 		{target: task.NewTaskTarget(work.IndexSearchLocations), schedule: work.ScheduleIndexSearchLocations},
 		{target: task.NewTaskTarget(controller.RefreshFreeTransferBalances), schedule: controller.ScheduleRefreshFreeTransferBalances},
+		{target: task.NewTaskTarget(controller.CheckFreeTransferBalances), schedule: controller.ScheduleCheckFreeTransferBalances},
 		{target: task.NewTaskTarget(controller.RebuildPointsLeaderboard), schedule: controller.ScheduleRebuildPointsLeaderboard},
 		{target: task.NewTaskTarget(controller.ComputeSnTopSnapshot), schedule: controller.ScheduleComputeSnTopSnapshot},
 		{target: task.NewTaskTarget(work.RemoveCompletedContracts), schedule: work.ScheduleRemoveCompletedContracts},
 		{target: task.NewTaskTarget(work.RemoveContractsPastHorizon), schedule: work.ScheduleRemoveContractsPastHorizon},
+		{target: task.NewTaskTarget(work.UnlinkContractOrigins), schedule: work.ScheduleUnlinkContractOrigins},
 		{target: task.NewTaskTarget(work.ReconcileNetEscrow), schedule: work.ScheduleReconcileNetEscrow},
 		{target: work.NewTransferDebitTaskTarget(), schedule: work.ScheduleFlushTransferDebits},
 		{target: task.NewTaskTarget(work.DbMaintenance), schedule: func(clientSession *session.ClientSession, tx server.PgTx) {
@@ -224,6 +232,7 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.UpdateReliabilities), schedule: func(clientSession *session.ClientSession, tx server.PgTx) {
 			work.ScheduleUpdateReliabilities(clientSession, tx, server.NowUtc().Add(-1*time.Hour))
 		}},
+		{target: task.NewTaskTarget(work.UpdateNetworkReliabilities), schedule: work.ScheduleUpdateNetworkReliabilities},
 		{target: task.NewTaskTarget(work.SweepVerifyTrails), schedule: work.ScheduleSweepVerifyTrails},
 		{target: task.NewTaskTarget(work.RollupVerifyProviderStats), schedule: work.ScheduleRollupVerifyProviderStats},
 		{target: task.NewTaskTarget(work.RemoveOldVerifyProviderStats), schedule: work.ScheduleRemoveOldVerifyProviderStats},

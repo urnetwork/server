@@ -3,6 +3,7 @@ package usagearchive
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -157,7 +158,8 @@ func CloseTimesSql(leaf string) string {
 // rows all closed before floor, the reaper has passed it, and no verified copy
 // already holds its rows as they are now (the archive only grows, so a copy
 // with as many rows holds the same rows). manifests are the leaf's verified
-// copies on disk.
+// copies on disk. The leaf's rows are counted in slices
+// (countWeekRows, ExportBatchSettings.CountSlices).
 func ExportCandidate(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, floor time.Time, manifests []*Manifest) (bool, string, error) {
 	quoted := `public."` + leaf.Leaf + `"`
 	var hasNullClose bool
@@ -190,8 +192,8 @@ func ExportCandidate(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, floor t
 	if len(manifests) == 0 {
 		return true, fmt.Sprintf("no stored copy, latest close %s", maxClose), nil
 	}
-	var rows int64
-	if err := conn.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s`, quoted)).Scan(&rows); err != nil {
+	rows, err := countWeekRows(ctx, conn, quoted, leaf, DefaultExportBatchSettings().CountSlices)
+	if err != nil {
 		return false, "", err
 	}
 	for _, manifest := range manifests {
@@ -200,4 +202,62 @@ func ExportCandidate(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, floor t
 		}
 	}
 	return true, fmt.Sprintf("%d rows, latest close %s", rows, maxClose), nil
+}
+
+// The leaf's rows, counted over slices equal in contract id of the week's
+// range [lower, upper), each in a statement of its own, so no count holds a
+// snapshot or runs longer than a slice takes. Contract ids lead with their
+// creation millisecond, so the slices are equal spans of the week's time:
+// 168 are an hour each. One count of a whole leaf on Main took 90 s for the
+// week of 2026-10-05 (203M rows), so the week of 2026-11-16 (882M rows) would
+// take about 6.5 minutes, past the 4-minute statement bound of the exporter's
+// session, and a run would fail at the week every night until it dropped. The
+// archive only grows, so a row archived into a slice already counted is
+// missed, and a copy that seems to hold the week's rows is checked again by
+// the drop fence's count and digest, which keep the week.
+func countWeekRows(ctx context.Context, conn *pgx.Conn, table string, leaf WeekLeaf, slices int) (int64, error) {
+	bounds, err := contractIdSlices(leaf.LowerContractId, leaf.UpperContractId, slices)
+	if err != nil {
+		return 0, err
+	}
+	total := int64(0)
+	for i := 0; i+1 < len(bounds); i++ {
+		var rows int64
+		if err := conn.QueryRow(ctx, CountRangeSql(table, bounds[i], bounds[i+1])).Scan(&rows); err != nil {
+			return 0, fmt.Errorf("count %s [%s, %s): %w", leaf.Leaf, bounds[i], bounds[i+1], err)
+		}
+		total += rows
+	}
+	return total, nil
+}
+
+// The bounds of n slices of [lower, upper) equal as 128-bit integers, lower
+// first and upper last, each after the one before. Fewer slices when the range
+// holds fewer ids than n.
+func contractIdSlices(lower string, upper string, n int) ([]string, error) {
+	if !contractIdPattern.MatchString(lower) || !contractIdPattern.MatchString(upper) || upper <= lower {
+		return nil, fmt.Errorf("[%q, %q) is not a range of contract ids", lower, upper)
+	}
+	parse := func(id string) *big.Int {
+		value, _ := new(big.Int).SetString(strings.ReplaceAll(id, "-", ""), 16)
+		return value
+	}
+	format := func(value *big.Int) string {
+		text := fmt.Sprintf("%032x", value)
+		return text[0:8] + "-" + text[8:12] + "-" + text[12:16] + "-" + text[16:20] + "-" + text[20:32]
+	}
+	low, high := parse(lower), parse(upper)
+	span := new(big.Int).Sub(high, low)
+	n = max(1, n)
+	if span.Cmp(big.NewInt(int64(n))) < 0 {
+		n = int(span.Int64())
+	}
+	bounds := []string{lower}
+	for i := 1; i < n; i++ {
+		// lower + span*i/n
+		step := new(big.Int).Mul(span, big.NewInt(int64(i)))
+		step.Quo(step, big.NewInt(int64(n)))
+		bounds = append(bounds, format(step.Add(step, low)))
+	}
+	return append(bounds, upper), nil
 }

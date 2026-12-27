@@ -337,7 +337,8 @@ func lifeGitHelperDigest(t *testing.T, path string) ([sha256.Size]byte, string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Path != "github.com/urnetwork/sidecar/cli" {
+	// ur's program is cli/ur; until the command became a library, it was cli
+	if info.Path != "github.com/urnetwork/sidecar/cli/ur" && info.Path != "github.com/urnetwork/sidecar/cli" {
 		t.Fatalf("%s is built from %s, want the ur CLI", path, info.Path)
 	}
 	var revision, modified string

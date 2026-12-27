@@ -184,10 +184,11 @@ func TestDashboardFixedWindowPanelsStepAtLeastFiveMinutes(t *testing.T) {
 	}
 }
 
-// Since the 2026-09-27 URL probe rebuild no taskworker refreshes the fleet
-// snapshot gauges, increments the blackhole checks or sets the pass due
-// gauge, and the blackhole schedule does not run. Their panels stay for the
-// metric coverage, and say so where Grafana would show "No data".
+// Since the 2026-09-27 URL probe rebuild no taskworker increments the
+// blackhole checks or sets the pass due gauge, and the blackhole schedule does
+// not run. Their panels stay for the metric coverage, and say so where Grafana
+// would show "No data". (The fleet snapshot gauges, equally unrefreshed, were
+// retired on 2026-12-17 with their panels.)
 func TestEgressProbeLegacyPanelsSayTheyReadNothing(t *testing.T) {
 	body, err := dashboardsFs.ReadFile("dashboards/egress-probes.json")
 	if err != nil {
@@ -215,7 +216,7 @@ func TestEgressProbeLegacyPanelsSayTheyReadNothing(t *testing.T) {
 	for _, panel := range document.Panels {
 		reads := false
 		for _, target := range panel.Targets {
-			for _, unwritten := range []string{"urnetwork_egress_probe_fleet_", "urnetwork_egress_probe_blackhole_checks_total", "urnetwork_egress_probe_pass_due", `schedule="blackhole"`} {
+			for _, unwritten := range []string{"urnetwork_egress_probe_blackhole_checks_total", "urnetwork_egress_probe_pass_due", `schedule="blackhole"`} {
 				if strings.Contains(target.Expr, unwritten) {
 					reads = true
 				}
@@ -229,7 +230,8 @@ func TestEgressProbeLegacyPanelsSayTheyReadNothing(t *testing.T) {
 			t.Errorf("panel %d %q reads a series nothing writes since 2026-09-27 and does not say so", panel.Id, panel.Title)
 		}
 	}
-	if legacy != 16 {
-		t.Errorf("%d legacy panels, want the 16 of the fleet snapshot row, the blackhole schedule and the pass due gauge", legacy)
+	// the fleet snapshot row was retired on 2026-12-17 with its gauges
+	if legacy != 4 {
+		t.Errorf("%d legacy panels, want the 4 of the blackhole schedule and the pass due gauge", legacy)
 	}
 }

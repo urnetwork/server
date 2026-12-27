@@ -41,10 +41,10 @@ var (
 	// What production's cluster answers a call whose keys share no hash tag, given before Redis is
 	// asked. The text starts as the cluster's does, so a caller reads either alike.
 	errRedisCrossSlot = errors.New("CROSSSLOT keys of one call share no hash tag (§22.4)")
+	// A key-event callback on an adapter that watches none (NewInstanceRedis).
+	errRedisNoKeyEvents = errors.New("sidecarhost redis: this instance's key events are not watched")
 	// A second script under one name with another source.
 	errRedisScriptName = errors.New("sidecarhost redis: a script name with two sources")
-	// Key events asked of an instance beside the platform's, which has no subscription.
-	errRedisNoKeyEvents = errors.New("sidecarhost redis: this instance serves no key events")
 )
 
 var (
@@ -145,7 +145,7 @@ func recoveredError(recovered any) error {
 type Redis struct {
 	settings *RedisSettings
 	boundary *redisBoundary
-	// the process's one shared subscription (redis_key_events.go)
+	// the process's one shared subscription (redis_key_events.go), nil for an instance of a service's own
 	keyEvents *redisKeyEvents
 	// *redisNamedScript by sidecar.RedisScript.Name
 	scripts sync.Map
@@ -157,35 +157,10 @@ func NewRedis(settings *RedisSettings) *Redis {
 	return newRedis(settings, &redisBoundary{retrying: redisRetrying, once: redisOnce}, processRedisKeyEvents())
 }
 
-// An adapter on instance's own pools, with settings, nil being the defaults. It serves no key events: the process's
-// one subscription is the platform's.
-func NewRedisOn(instance *server.RedisInstance, settings *RedisSettings) *Redis {
-	return newRedis(settings, &redisBoundary{
-		retrying: func(ctx context.Context, callback func(client server.RedisClient) error) (returnErr error) {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					returnErr = recoveredError(recovered)
-				}
-			}()
-			instance.Redis(ctx, func(client server.RedisClient) {
-				if err := callback(client); err != nil {
-					panic(err)
-				}
-			})
-			return nil
-		},
-		once: func(ctx context.Context, callback func(client server.RedisClient) error) (returnErr error) {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					returnErr = recoveredError(recovered)
-				}
-			}()
-			instance.RedisDoOnce(ctx, func(client server.RedisClient) {
-				returnErr = callback(client)
-			})
-			return
-		},
-	}, nil)
+// An adapter on an instance of a service's own (server.OpenRedisInstance), with settings, nil being the defaults. It
+// watches no key events: the process's one subscription is on the process's own Redis.
+func NewInstanceRedis(settings *RedisSettings, instance *server.RedisInstance) *Redis {
+	return newRedis(settings, &redisBoundary{retrying: instance.Do, once: instance.DoOnce}, nil)
 }
 
 func newRedis(settings *RedisSettings, boundary *redisBoundary, keyEvents *redisKeyEvents) *Redis {

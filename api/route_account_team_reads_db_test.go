@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -134,14 +135,14 @@ func TestAccountNetworksThroughTheApiRoutes(t *testing.T) {
 				t.Fatalf("%s: %v", credential.what, err)
 			}
 			want := map[server.Id]model.AccountNetworkMembership{
-				person.networkId: {NetworkId: person.networkId, NetworkName: person.networkName, Role: model.NetworkMemberRoleOwner, Tier: model.NetworkTierFree},
-				teamId:           {NetworkId: teamId, NetworkName: "team-" + teamId.String(), Role: model.NetworkMemberRoleMember, Tier: model.NetworkTierTeam},
+				person.networkId: {NetworkId: person.networkId, NetworkName: person.networkName, Role: model.NetworkMemberRoleOwner, Rights: []string{}, Tier: model.NetworkTierFree},
+				teamId:           {NetworkId: teamId, NetworkName: "team-" + teamId.String(), Role: model.NetworkMemberRoleMember, Rights: []string{}, Tier: model.NetworkTierTeam},
 			}
 			if len(result.Networks) != len(want) || result.More {
 				t.Fatalf("%s: %d networks, more %t", credential.what, len(result.Networks), result.More)
 			}
 			for _, network := range result.Networks {
-				if network != want[network.NetworkId] {
+				if !reflect.DeepEqual(network, want[network.NetworkId]) {
 					t.Fatalf("%s: unexpected network %+v", credential.what, network)
 				}
 			}
@@ -344,5 +345,19 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 		if w.Code != http.StatusPaymentRequired {
 			t.Fatalf("a personal network's owner: %d %s", w.Code, w.Body.String())
 		}
+
+		// the network's own domains: whoever may add one reads them, the owner's sign-in and their API key, as
+		// POST /network/domain-add takes both, and no client token
+		for label, credential := range map[string]string{"sign-in": personal.root(), "API key": personal.key()} {
+			w = personal.serve(http.MethodGet, "/network/domains", credential, nil)
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"domains":[]}` {
+				t.Errorf("the domains for the owner's %s: %d %s", label, w.Code, w.Body.String())
+			}
+		}
+		w = personal.serve(http.MethodGet, "/network/domains", "Bearer "+ownerClientToken, nil)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("the domains for a client token: %d %s", w.Code, w.Body.String())
+		}
+		requireAccountTeamReadsBodyOmits(t, w, "a client token's domains", append(never, issuer, waitingDomain)...)
 	})
 }

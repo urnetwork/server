@@ -261,24 +261,20 @@ type stripeDunningSubscription struct {
 	// charge after the trial gets the trial's notice
 	// (stripeDunningTrialFirstCharge)
 	TrialEnd int64 `json:"trial_end"`
-	// Its items, nil when the answer holds none; a Team's further seats are
-	// one (team_seat_controller.go)
-	Items *stripeSubscriptionItems `json:"items"`
-	// unix seconds; API versions from 2025-03-31 give it on the items instead
-	CurrentPeriodEnd int64 `json:"current_period_end"`
+	// the subscription ends with its period instead of renewing
+	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
+	// a Team's items: its seats (team_stripe_seats.go)
+	Items struct {
+		Data []*stripeDunningSubscriptionItem `json:"data"`
+	} `json:"items"`
 }
 
-// A subscription's items as Stripe lists them.
-type stripeSubscriptionItems struct {
-	Data []*stripeSubscriptionItem `json:"data"`
-}
-
-// One item: what it sells, how many of it, and the end of its own period in unix seconds.
-type stripeSubscriptionItem struct {
-	Id               string                 `json:"id"`
-	Price            *StripeLineItemProduct `json:"price"`
-	Quantity         int64                  `json:"quantity"`
-	CurrentPeriodEnd int64                  `json:"current_period_end"`
+type stripeDunningSubscriptionItem struct {
+	Id       string `json:"id"`
+	Quantity int64  `json:"quantity"`
+	Price    struct {
+		Id string `json:"id"`
+	} `json:"price"`
 }
 
 // Whether Stripe is retrying a failed renewal of the subscription: past_due
@@ -709,6 +705,14 @@ func stripeDunningProcessInvoice(
 	if outcome.CustomerId == "" {
 		outcome.CustomerId = stripeIdFromRaw(sub.Customer)
 	}
+	if computeStripeMarked(sub.Metadata) {
+		// a compute plan or pay as you go, whose own events tell of a failed
+		// invoice (compute_stripe_renew.go) and of a paid one: a failure
+		// recorded here would stay. One moved over from Pro keeps the checkout
+		// session that names its network
+		outcome.Skip = "a compute subscription"
+		return outcome, nil
+	}
 	outcome.Team = stripeTeamMarked(sub.Metadata)
 	if invoice.Status == "open" && stripeSubscriptionRetrying(sub.Status) {
 		// a payment waiting on the bank's check owes a notice before Stripe
@@ -1120,28 +1124,58 @@ func paymentPastDueFromFailure(failure *model.StripeInvoicePaymentFailure, paidB
 // ----- the billing portal customer -----
 
 // The Stripe customer of the network, from what the server recorded for that
-// network: the customer of its failing renewal, then the customer the server
-// made for it (stripe_customer), then the customer of its last credited Stripe
-// renewal, read from that invoice. "" when the network has none. The request
+// network: the customer of its failing renewal, else the customer billing its
+// subscription of the two it recorded, the customer it made for the network
+// (stripe_customer) and the customer of its last credited Stripe renewal
+// (stripeNetworkBillingCustomerId). "" when the network has none. The request
 // never names a customer, so a caller can only reach its own.
 func stripeCustomerIdForNetwork(ctx context.Context, networkId server.Id, now time.Time, settings *stripeDunningSettings) (string, error) {
 	if failure := model.GetOpenStripeInvoicePaymentFailure(ctx, networkId, now.Add(-settings.PastDueNoticeMaxAge)); failure != nil && failure.CustomerId != "" {
 		return failure.CustomerId, nil
 	}
-	if customerId := model.GetStripeCustomerIdForNetwork(ctx, networkId); customerId != "" {
+	invoiceId := ""
+	if renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe); renewal != nil {
+		invoiceId = renewal.TransactionId
+	}
+	return stripeNetworkBillingCustomerId(ctx, model.GetStripeCustomerIdForNetwork(ctx, networkId), invoiceId, settings)
+}
+
+// Of the network's recorded customers, the one the billing portal opens:
+// customerId, the customer the server made for the network (stripe_customer,
+// "" for none), and the customer of invoiceId, the invoice of its last
+// credited Stripe renewal ("" for none). With both, the customer of the
+// subscription that bills the network (stripeFindSubscription): a Checkout
+// makes a customer of its own, so a network whose payment sheet was abandoned
+// before it checked out keeps an abandoned customer in stripe_customer, and
+// opening that one showed no subscription and took cards the trial never
+// charged. When Stripe can't say, the recorded customer, which is still the
+// network's own. Only these two can come back: the subscription found is the
+// recorded customer's, or the one the invoice billed, whose customer is the
+// invoice's (stripeSubscriptionFromInvoice).
+func stripeNetworkBillingCustomerId(ctx context.Context, customerId string, invoiceId string, settings *stripeDunningSettings) (string, error) {
+	if invoiceId == "" {
 		return customerId, nil
 	}
-	renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
-	if renewal == nil || renewal.TransactionId == "" {
-		return "", nil
-	}
-	invoice, err := stripeDunningFetchInvoice(ctx, renewal.TransactionId, settings)
-	if err != nil {
-		return "", err
-	}
-	customerId := stripeIdFromRaw(invoice.Customer)
 	if customerId == "" {
-		return "", errors.New("the network's last Stripe invoice names no customer")
+		invoice, err := stripeDunningFetchInvoice(ctx, invoiceId, settings)
+		if err != nil {
+			return "", err
+		}
+		invoiceCustomerId := stripeIdFromRaw(invoice.Customer)
+		if invoiceCustomerId == "" {
+			return "", errors.New("the network's last Stripe invoice names no customer")
+		}
+		return invoiceCustomerId, nil
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, subscriptionStoreLookupTimeout)
+	defer cancel()
+	sub, err := stripeFindSubscription(lookupCtx, customerId, invoiceId)
+	if err != nil {
+		glog.Infof("[stripe]portal: could not find the subscription of customer %s or invoice %s, opening the customer: %v\n", customerId, invoiceId, err)
+		return customerId, nil
+	}
+	if billingCustomerId := stripeIdFromRaw(sub.Customer); billingCustomerId != "" {
+		return billingCustomerId, nil
 	}
 	return customerId, nil
 }

@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The three-seat Team an app store sells, and the seats its owner adds at ur.io
-// (DESIGN.md 20.9, "Seats as built"; owner decisions 911, 922). The App Store is
+// (DESIGN.md 20.9, "Seats on GitHub's model"; owner decisions 911, 922). The App Store is
 // computetest's, whose signed answers api verifies at its public routes; the
 // card processor is a private server that holds the seats' own subscription.
 
@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -23,22 +25,21 @@ import (
 )
 
 const (
-	userPay6TeamProduct       = "team_monthly_fixture"
+	userPay6TeamProduct       = "team.seats3.monthly"
 	userPay6SeatsSession      = "cs_fixture_team_seats"
 	userPay6SeatsSubscription = "sub_fixture_team_seats"
 	userPay6SeatsInvoice      = "in_fixture_team_seats_first"
 )
 
 // The store's purchase waits until the network is a Team, then covers three
-// seats once. The web sells no second base, and two further seats on Stripe's
-// page; the seats are the sum, and Stripe's keep the team when the store's money
-// goes back.
+// seats once. The web sells the first three no second time, and two further
+// seats on Stripe's page; the seats are the sum, the next one is bought by a
+// quote, and Stripe's keep the team when the store's money goes back.
 func checkUserPay6StoreTeam(ctx context.Context, world *computeLedgerStripeFixture) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	defer model.Testing_SetTeamStoreProducts(userPay6TeamProduct, "", 0)()
 	const name = "ana-store"
 	ana, err := world.NewPerson(ctx, name)
 	if err != nil {
@@ -68,20 +69,19 @@ func checkUserPay6StoreTeam(ctx context.Context, world *computeLedgerStripeFixtu
 	}
 	report(controller.VerifyPurchaseStatusPending)
 	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierFree)
-	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-create", root, &model.CreateNetworkTeamArgs{})
-	created := &model.CreateNetworkTeamResult{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, created) != nil || created.Error != nil ||
-		created.NetworkId == nil || *created.NetworkId != networkId || created.MemberId == nil {
-		t.Fatalf("Ana makes her network a team: HTTP %d %s (%v)", status, body, err)
-	}
-	root = worldTeamCredential(networkId, created.NetworkName, ana.UserId, *created.MemberId)
+	_, root = makeUserPay6Team(ctx, world, ana)
 	report(controller.VerifyPurchaseStatusCredited)
 	report(controller.VerifyPurchaseStatusAlreadyCredited)
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, store.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
 	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierTeam)
 	read := requireUserPay6SeatCounts(ctx, t, world.World, root, userPay6IncludedSeats, userPay6IncludedSeats, 1, 0)
-	if renewals := countUserPay6TeamRenewals(ctx, networkId); renewals != 1 || !read.Sold || !read.Checkout || !read.MayApprove {
-		t.Fatalf("the store's month is on file %d times, and the seats read %+v", renewals, read)
+	if renewals := countUserPay6TeamRenewals(ctx, networkId); renewals != 1 || !slices.Equal(userPay6TeamMarkets(read), []string{string(model.SubscriptionMarketApple)}) {
+		t.Fatalf("the store's month is on file %d times, and the seats are billed by %v", renewals, userPay6TeamMarkets(read))
+	}
+	// the store sells no fourth seat, so nothing is there to change until the web's checkout
+	if status, answer := callUserPay6Seats[controller.TeamSeatsQuoteResult](ctx, t, world.World, root, http.MethodPost, "/network/team-seats-quote",
+		&controller.TeamSeatsQuoteArgs{Seats: 5}); status != http.StatusOK || answer.Error == nil || answer.Error.Code != controller.TeamSeatsErrorCodeCheckoutRequired {
+		t.Fatalf("a quote for the store's team answered HTTP %d, %+v", status, answer)
 	}
 
 	forms := make(chan url.Values, 1)
@@ -90,18 +90,25 @@ func checkUserPay6StoreTeam(ctx context.Context, world *computeLedgerStripeFixtu
 	private := startUserPay6SeatsStripe(world, networkId, forms, stripeStart, stripeEnd)
 	defer private.Close()
 	defer installUserPay6Stripe(t, private)()
-	// a base is on sale only while the credit line's gate is open; the store's team and the seats need no line, so the
-	// rest of the step runs with the gate as it ships, closed
-	closeGate := model.Testing_SetEscrowDrawOrder(true)
-	status, refused := callUserPay6Seats[controller.TeamCheckoutResult](ctx, t, world.World, root, http.MethodPost, "/network/team-checkout", &controller.TeamCheckoutArgs{})
-	closeGate()
-	if status != http.StatusOK || refused.Error == nil || refused.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed {
-		t.Fatalf("a second base for the store's team answered HTTP %d, %+v", status, refused.Error)
+	checkout := func(seats int64) *controller.TeamCheckoutResult {
+		t.Helper()
+		status, page := callUserPay6Seats[controller.TeamCheckoutResult](ctx, t, world.World, root, http.MethodPost, "/network/team-checkout", &controller.TeamCheckoutArgs{Seats: seats})
+		if status != http.StatusOK {
+			t.Fatalf("the checkout of %d seats answered HTTP %d", seats, status)
+		}
+		return page
 	}
-	status, page := callUserPay6Seats[controller.TeamCheckoutResult](ctx, t, world.World, root, http.MethodPost, "/network/team-seat-checkout",
-		&controller.CheckoutTeamSeatsArgs{Seats: 2})
-	if status != http.StatusOK || page.Error != nil || page.SessionId != userPay6SeatsSession {
-		t.Fatalf("the seats' checkout answered HTTP %d, %+v", status, page.Error)
+	// the web sells nothing while the credit line's gate is closed, as it ships
+	if refused := checkout(5); refused.Error == nil || refused.Error.Code != controller.PurchaseErrorCodeCheckoutUnavailable {
+		t.Fatalf("the seats' checkout behind the closed gate answered %+v", refused)
+	}
+	defer model.Testing_SetEscrowDrawOrder(true)()
+	if refused := checkout(userPay6IncludedSeats); refused.Error == nil || refused.Error.Code != controller.TeamCheckoutErrorCodeSeatsTooFew ||
+		refused.Error.MinSeats != userPay6IncludedSeats+1 {
+		t.Fatalf("a second first three seats for the store's team answered %+v", refused.Error)
+	}
+	if page := checkout(5); page.Error != nil || page.SessionId != userPay6SeatsSession {
+		t.Fatalf("the seats' checkout answered %+v", page.Error)
 	}
 	form := <-forms
 	if form.Get("line_items[0][price]") != userPay6SeatPrice || form.Get("line_items[0][quantity]") != "2" || form.Has("line_items[1][price]") ||
@@ -114,8 +121,18 @@ func checkUserPay6StoreTeam(ctx context.Context, world *computeLedgerStripeFixtu
 			Id: userPay6SeatsInvoice, Total: 2 * userPay6MonthlyCents, Customer: form.Get("customer"), Currency: "usd", BillingReason: "subscription_create",
 		}, stripeStart)
 	}
-	if read := requireUserPay6SeatCounts(ctx, t, world.World, root, 5, 5, 1, 0); read.Checkout || !read.Sold {
-		t.Fatalf("the next seat is not bought by a quote: %+v", read)
+	read = requireUserPay6SeatCounts(ctx, t, world.World, root, 5, 5, 1, 0)
+	if markets := userPay6TeamMarkets(read); !slices.Equal(markets, []string{string(model.SubscriptionMarketApple), string(model.SubscriptionMarketStripe)}) {
+		t.Fatalf("the five seats are billed by %v", markets)
+	}
+	if refused := checkout(6); refused.Error == nil || refused.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed {
+		t.Fatalf("a second checkout of seats answered %+v", refused.Error)
+	}
+	// the next seat is bought by a quote, on the seats' own subscription
+	quote := quoteUserPay6Seats(ctx, t, world.World, root, 6)
+	if cents := userPay6SeatCents(1, stripeEnd.Sub(time.Unix(quote.ProrationTime, 0)), stripeEnd.Sub(stripeStart)); quote.AmountNow != cents ||
+		quote.FromSeats != 5 || quote.FromNextSeats != 5 || !quote.RenewTime.Equal(stripeEnd) {
+		t.Fatalf("the sixth seat's quote is %+v, want %d cents after five seats, to %s", quote, cents, stripeEnd)
 	}
 	t.Log("PAY-6 the store's three seats and the two bought on the web are five")
 
@@ -123,11 +140,24 @@ func checkUserPay6StoreTeam(ctx context.Context, world *computeLedgerStripeFixtu
 		t.Fatal(err)
 	}
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, store.Notifications().Last("REFUND"))
-	requireUserPay6SeatCounts(ctx, t, world.World, root, 2, 2, 1, 0)
+	read = requireUserPay6SeatCounts(ctx, t, world.World, root, 2, 2, 1, 0)
+	if markets := userPay6TeamMarkets(read); !slices.Equal(markets, []string{string(model.SubscriptionMarketStripe)}) {
+		t.Fatalf("after the store's refund the seats are billed by %v", markets)
+	}
 	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierTeam)
 	report(controller.VerifyPurchaseStatusAlreadyCredited)
 	requireUserPay6SeatCounts(ctx, t, world.World, root, 2, 2, 1, 0)
 	t.Log("PAY-6 the store's refund takes its three seats, and the seats on Stripe keep the team")
+}
+
+// The markets that bill the Team's seats, by name.
+func userPay6TeamMarkets(read *controller.NetworkTeamBillingResult) []string {
+	markets := []string{}
+	for _, subscription := range read.Subscriptions {
+		markets = append(markets, subscription.Market)
+	}
+	slices.Sort(markets)
+	return markets
 }
 
 // The App Store's periods of the network's team.
@@ -139,8 +169,8 @@ func countUserPay6TeamRenewals(ctx context.Context, networkId server.Id) (count 
 	return
 }
 
-// Stripe as the seats' checkout, its invoice and their subscription need it. One
-// checkout opens; its form goes to checkout.
+// Stripe as the seats' checkout, its invoice, their subscription and the next
+// seat's price need it. One checkout opens; its form goes to checkout.
 func startUserPay6SeatsStripe(world *computeLedgerStripeFixture, networkId server.Id, checkout chan<- url.Values, start time.Time, end time.Time) *httptest.Server {
 	mux := http.NewServeMux()
 	proxy := httputil.NewSingleHostReverseProxy(world.route.fake)
@@ -162,7 +192,7 @@ func startUserPay6SeatsStripe(world *computeLedgerStripeFixture, networkId serve
 		}
 		// a session carries the metadata it was opened with, by which api knows a Team's
 		metadata := map[string]string{}
-		for _, name := range []string{"network_id", "team", "team_seats_only", "team_seats"} {
+		for _, name := range []string{"team", "team_term", "team_seats"} {
 			if field := "metadata[" + name + "]"; r.PostForm.Has(field) {
 				metadata[name] = r.PostForm.Get(field)
 			}
@@ -174,7 +204,7 @@ func startUserPay6SeatsStripe(world *computeLedgerStripeFixture, networkId serve
 	})
 	subscription := map[string]any{
 		"id": userPay6SeatsSubscription, "object": "subscription", "status": "active", "customer": "cus_fixture_team_seats",
-		"metadata": map[string]string{"network_id": networkId.String(), "team": "1", "team_seats_only": "1"},
+		"metadata": map[string]string{"network_id": networkId.String(), "team": "1"},
 		"items": map[string]any{"object": "list", "data": []any{map[string]any{
 			"id": userPay6SeatItem, "object": "subscription_item", "price": map[string]any{"id": userPay6SeatPrice, "object": "price"}, "quantity": 2,
 			"current_period_start": start.Unix(), "current_period_end": end.Unix(),
@@ -182,6 +212,18 @@ func startUserPay6SeatsStripe(world *computeLedgerStripeFixture, networkId serve
 	}
 	mux.HandleFunc("GET /v1/subscriptions/"+userPay6SeatsSubscription, func(w http.ResponseWriter, _ *http.Request) {
 		writeUserPay6Stripe(w, http.StatusOK, subscription)
+	})
+	mux.HandleFunc("POST /v1/invoices/create_preview", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		detail := func(name string) string { return r.PostForm.Get("subscription_details" + name) }
+		unix, err := strconv.ParseInt(detail("[proration_date]"), 10, 64)
+		if err != nil || r.PostForm.Get("subscription") != userPay6SeatsSubscription || detail("[items][0][id]") != userPay6SeatItem ||
+			detail("[items][0][quantity]") != "3" || detail("[proration_behavior]") != "always_invoice" {
+			writeUserPay6Stripe(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error"}})
+			return
+		}
+		cents := userPay6SeatCents(1, end.Sub(time.Unix(unix, 0)), end.Sub(start))
+		writeUserPay6Stripe(w, http.StatusOK, map[string]any{"object": "invoice", "currency": "usd", "total": cents, "amount_due": cents})
 	})
 	mux.HandleFunc("GET /v1/invoices/"+userPay6SeatsInvoice, func(w http.ResponseWriter, _ *http.Request) {
 		writeUserPay6Stripe(w, http.StatusOK, map[string]any{

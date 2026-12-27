@@ -152,7 +152,7 @@ func mailDnsAuthorizesChange(ctx context.Context, tx server.PgTx, clientSession 
 	member := getNetworkMemberOfUserWithQuery(ctx, tx, who.NetworkId, who.UserId)
 	if who.MemberId != nil {
 		return member != nil && member.MemberId == *who.MemberId && !member.Pending &&
-			member.Role.Permits(RolePermissionAdmin) && member.Role.Permits(RolePermissionPolicy)
+			member.Access().Permits(RolePermissionAdmin) && member.Access().Permits(RolePermissionPolicy)
 	}
 	if member != nil {
 		return false

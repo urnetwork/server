@@ -13,8 +13,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/stripe/stripe-go/v85"
-	stripemeterevent "github.com/stripe/stripe-go/v85/billing/meterevent"
-	stripemetereventsummary "github.com/stripe/stripe-go/v85/billing/metereventsummary"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -184,7 +182,6 @@ func stripeMeterErrorOutcome(err error, identifier string, duplicateCodes []stri
 }
 
 func (self *stripeMeterApiClient) SendMeterEvent(ctx context.Context, event *stripeMeterEvent) model.StripeMeterOutcome {
-	stripe.Key = stripeApiToken()
 	stripeCtx, cancel := context.WithTimeout(ctx, self.settings.StripeTimeout)
 	defer cancel()
 	params := &stripe.BillingMeterEventParams{
@@ -197,14 +194,13 @@ func (self *stripeMeterApiClient) SendMeterEvent(ctx context.Context, event *str
 		Timestamp: stripe.Int64(event.Timestamp.Unix()),
 	}
 	params.Context = stripeCtx
-	if _, err := stripemeterevent.New(params); err != nil {
+	if _, err := stripeClient().BillingMeterEvents.New(params); err != nil {
 		return stripeMeterErrorOutcome(err, event.Identifier, self.settings.DuplicateIdentifierCodes)
 	}
 	return model.StripeMeterOutcomeSent
 }
 
 func (self *stripeMeterApiClient) ListMeterSummaries(ctx context.Context, meterId string, customerId string, from time.Time, to time.Time) ([]*stripeMeterSummary, error) {
-	stripe.Key = stripeApiToken()
 	stripeCtx, cancel := context.WithTimeout(ctx, self.settings.StripeTimeout)
 	defer cancel()
 	params := &stripe.BillingMeterEventSummaryListParams{
@@ -216,7 +212,7 @@ func (self *stripeMeterApiClient) ListMeterSummaries(ctx context.Context, meterI
 	}
 	params.Context = stripeCtx
 	summaries := []*stripeMeterSummary{}
-	iter := stripemetereventsummary.List(params)
+	iter := stripeClient().BillingMeterEventSummaries.List(params)
 	for iter.Next() {
 		summary := iter.BillingMeterEventSummary()
 		summaries = append(summaries, &stripeMeterSummary{

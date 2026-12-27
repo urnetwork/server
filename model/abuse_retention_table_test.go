@@ -83,6 +83,7 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: "finished_task", row: "api-14", how: retentionSweepOutside, detail: "a hold pass's task rows go 24 h after the pass runs, 7 d while its post retries (api-14, owner decision 206)"},
 
 	// tables no §2.8 row lists: holds reach §2.8's rows
+	{sweep: RetentionTableNetworkStorageMove, how: retentionSweepOutside, detail: "no §2.8 row: a finished move's last progress, counts alone"},
 	{sweep: RetentionTableNetworkUserActionAttempt, how: retentionSweepOutside, detail: "no §2.8 row: a legacy rate limit's attempts"},
 	{sweep: RetentionTableNetworkCreateAttempt, how: retentionSweepOutside, detail: "no §2.8 row: a legacy rate limit's attempts"},
 	{sweep: RetentionTableUserAuthReset, how: retentionSweepOutside, detail: "no §2.8 row: a legacy password reset's codes"},
@@ -104,6 +105,10 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: RetentionTableHttpIdempotencyRecord, how: retentionSweepOutside, detail: "The HTTP replay store drops expired claims and answers after their retry window."},
 	{sweep: RetentionTableProxyClientOpenVpnProfile, how: retentionSweepOutside, detail: "The hosted proxy removes replaced OpenVPN profiles past expiry. The client's hosted mark lives in proxy_device_config."},
 	{sweep: RetentionTableProxyClientWgPeer, how: retentionSweepOutside, detail: "The hosted proxy removes replaced WireGuard peers past expiry. The client's hosted mark lives in proxy_device_config."},
+
+	// owner decision 1140: the Services form's requests, 12 months
+	{sweep: RetentionTableServicesLead, how: retentionSweepOutside, detail: "no §2.8 row: a public form's requests, which name no network, so no hold names them"},
+	{sweep: RetentionTableServicesInquiry, how: retentionSweepOutside, detail: "no §2.8 row: a public form's requests, which name no network, so no hold names them"},
 
 	{sweep: RetentionTableStClientKeyHistory, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyHead, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},

@@ -24,8 +24,14 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The hosted bytes each test's network keeps.
+// The hosted bytes each test's network keeps. No plan includes any here (testingNoStorageIncluded), so that a sample
+// names whoever is on credits; what a plan includes is network_storage_included_test.go's.
 const testStoragePlanHostedByteCount = int64(4096)
+
+func testingNoStorageIncluded(t testing.TB) {
+	t.Helper()
+	t.Cleanup(Testing_SetNetworkStorageIncluded(0, 0))
+}
 
 // Writes the network's compute_tier row in state, as a tier's checkout and renewals keep it.
 func testingStoragePlanComputeTier(t testing.TB, ctx context.Context, networkId server.Id, state sidecarmodel.ComputeTierState) {
@@ -127,6 +133,7 @@ func TestStoragePlanComputePlanAndTeamKeepTheHostedStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingTeamGraceSetup(t, ctx)
+		testingNoStorageIncluded(t)
 		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
 		now := server.NowUtc()
 
@@ -182,6 +189,7 @@ func TestStoragePlanAFallFromAComputePlanStartsNoGrace(t *testing.T) {
 		server.DefaultTestEnv().Run(t, func(t testing.TB) {
 			ctx := t.Context()
 			testingGraceSettings(t)
+			testingNoStorageIncluded(t)
 			networkId, downgradeTime := testingFallenNetwork(t, ctx)
 			testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateEnded)
 			plan, storage, limit := testingStoragePlanRead(t, ctx, networkId)
@@ -236,6 +244,7 @@ func TestStoragePlanAFallenTeamStartsNoGrace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingTeamGraceSetup(t, ctx)
+		testingNoStorageIncluded(t)
 		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
 		owner := newKeyNoticePerson(t, ctx, newKeyNoticeEmail("plan-rules-fallen-owner"))
 		team := newKeyNoticeTeam(t, ctx, owner)

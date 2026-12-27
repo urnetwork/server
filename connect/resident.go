@@ -375,6 +375,20 @@ var drainResidentsRemainingGauge = prometheus.NewGauge(
 	},
 )
 
+// drainMigrationsPerSecondGauge is the pace this process's drain keeps, so a
+// rollout can tell how fast a block's clients will reconnect elsewhere from
+// the build the block runs, before it restarts the block: the drain runs the
+// old process's code, not the release's. A process whose build does not
+// publish it moves all its clients within 4 min 30 s, however many it holds
+var drainMigrationsPerSecondGauge = prometheus.NewGauge(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "drain_migrations_per_second",
+		Help:      "The most clients a second this process moves to other processes while it drains; 0 when its drain keeps no pace",
+	},
+)
+
 // the `carrier` label values of drainRefusalsCounter
 const (
 	drainRefusalCarrierH1       = "h1"
@@ -436,6 +450,7 @@ func init() {
 	prometheus.MustRegister(residentForwardWorkersGauge)
 	prometheus.MustRegister(residentForwardIdleWatchersGauge)
 	prometheus.MustRegister(drainResidentsRemainingGauge)
+	prometheus.MustRegister(drainMigrationsPerSecondGauge)
 	prometheus.MustRegister(drainExcusesWrittenCounter)
 	prometheus.MustRegister(nominationRefusedCounter)
 	prometheus.MustRegister(drainRefusalsCounter)
@@ -587,6 +602,10 @@ type ExchangeSettings struct {
 	beforeExchangeConnectionRunForTest func(*ExchangeConnection)
 	// Nil in production. Tests count the ping timer arms of exchange writers.
 	afterPingTimerArmForTest func()
+	// Nil in production. A test whose ExchangeBufferSize is 0 takes the
+	// messages of an unreliable lane here, ahead of the transport's queue, and
+	// owns each from then on.
+	receiveUnreliableForTest func(*ResidentTransport, []byte) pooledMessageSendResult
 	// Nil and empty in production. Tests give the edge inventory a synthetic
 	// services.yml and the process host it matches, instead of the vault's
 	// and WARP_HOST.
@@ -673,7 +692,17 @@ type ExchangeSettings struct {
 
 	ForwardEnforceActiveContracts bool
 
+	// How long a positive contract-hole lease stays fresh for packet
+	// allowance, refreshed in the background at half of it, and never past
+	// the lease's own deadline (resident_contract_manager.go). A close this
+	// process applies drops the pair at once; a close elsewhere is seen at
+	// the next refresh. 30 s (owner, 2026-12-18; CPUOPT20.md §1), was 5 s.
 	ContractManagerCheckTimeout time.Duration
+	// The most goroutines the process keeps waiting for a next background
+	// refresh of a packet allowance (resident_contract_refreshers.go). It
+	// bounds what waits, not the refreshes in flight: one that finds none
+	// waiting starts its own. Non-positive keeps none.
+	ContractRefreshMaxIdleCount int
 	// Retained for settings compatibility only; ignored. Packet allowance is
 	// always Redis-only, even if a caller keeps this obsolete flag enabled.
 	ContractHoleCompatibilityFallback bool
@@ -697,22 +726,33 @@ type ExchangeSettings struct {
 	// migration or eviction: its redial, the announce delay and the first
 	// sync (~2-3 min)
 	DrainExcuseRedialTimeout time.Duration
-	// the shortest window over which migrate times are jittered across the
+	// the shortest window over which migrate times are spread across the
 	// drained clients; the straggler sweep starts after the window
 	DrainMigrateWindow time.Duration
-	// the most migrations a second a draining process schedules on average.
-	// A process with more residents than DrainMigrateWindow holds at this
-	// rate jitters them over a longer window, up to DrainMigrateMaxWindow.
-	// Each migration is a reconnect elsewhere, whose admission and contracts
-	// write to the database: on 2026-12-15 one block's clients migrating
-	// within two minutes held the api's p95 at 5 s for about three minutes
+	// the most migrations a second a draining process schedules, in any
+	// stretch of its window. A process with more residents than
+	// DrainMigrateWindow holds at this rate spreads them over a longer
+	// window, as long as they need, bounded only by the drain's own deadline
+	// (drainPacingFor). Each migration is a reconnect elsewhere, whose
+	// admission and contracts write to the database: on 2026-12-15 one
+	// block's clients migrating within two minutes held the api's p95 at 5 s
+	// for about three minutes, and on 2026-12-21, with the window capped at
+	// 4 min 30 s, a block of 146k clients (22-34k a process) for about six
 	DrainMigratePerSecond int
-	// the longest window over which migrate times are jittered. A client
-	// waits at most five minutes for a scheduled migration (connect
+	// the longest a migrate time lies after its frame's send. A client waits
+	// at most five minutes for a scheduled migration (connect
 	// MigrateMaxScheduleDelay, in the multi-client and the provider paths),
-	// counted from the frame's arrival. This stays under that, with room for
-	// the broadcast and clock skew, so no client cuts its wait short
-	DrainMigrateMaxWindow time.Duration
+	// counted from the frame's arrival, and migrates then. This stays under
+	// that, with room for the send and clock skew, so no client cuts its wait
+	// short: a frame whose migrate time is further out is sent later, as its
+	// migrate time approaches. A client only waits out the lead, so it is
+	// short: a frame already sent keeps its migrate time, and a drain's pause
+	// on the fleet's pool acquire wait (DrainDbWaitPauseThreshold) holds back
+	// reconnects only from this long after it starts. On 2026-12-21 a
+	// database stall lasted about five minutes, and a lead of 4 min 30 s
+	// would have let almost all of its reconnects land. It leaves room for a
+	// frame's budget past its send time (DrainMigrateBroadcastTimeout)
+	DrainMigrateMaxScheduleDelay time.Duration
 	// bound on enqueueing one migrate frame during the broadcast, so a
 	// wedged client cannot stall the drain
 	DrainMigrateSendTimeout time.Duration
@@ -720,13 +760,37 @@ type ExchangeSettings struct {
 	// DrainMigrateBroadcastTimeout this prevents a large or wedged resident
 	// population from serially consuming the whole migration window.
 	DrainMigrateFanout int
-	// aggregate wall-clock bound for the migrate broadcast. Residents that
-	// cannot be attempted inside this budget fall through to the straggler
-	// sweep instead of delaying every successfully notified client.
+	// how late after its send time a resident's migrate frame may still be
+	// attempted. A resident whose frame cannot be attempted inside this
+	// budget falls through to the straggler sweep instead of delaying every
+	// later frame.
 	DrainMigrateBroadcastTimeout time.Duration
 	// target duration for the straggler sweep; the per-resident pace adapts
 	// to the remaining count within this budget, capped by `DrainOneTimeout`
 	DrainStragglerSweepTimeout time.Duration
+	// Back-pressure on a drain's broadcast (broadcastResidentMigrates). Each
+	// migration is a reconnect elsewhere whose admission and contracts write
+	// to the database, on top of whatever the database already carries: on
+	// 2026-12-21 two blocks drained onto a database at 0.85-0.90 CPU busy and
+	// held the api's p95 at 2-5 s for about five minutes each. While the
+	// fleet's Postgres pool acquire wait (the median of the waits the connect
+	// processes that are not draining publish in the load table,
+	// drainFleetPoolAcquireWait) is above this, the drain sends no migrate
+	// frames, and every migrate time still to send moves later by the pause,
+	// so the drain resumes at its pace rather than catching up. The draining
+	// process's own pool cannot tell: it empties as its residents leave (it
+	// read 0-22 ms on 2026-12-21 while the other processes read 100-460 ms).
+	// A reading that cannot be made does not pause. Non-positive disables the
+	// pause.
+	DrainDbWaitPauseThreshold time.Duration
+	// how often a drain reads the fleet's pool acquire wait while it sends
+	// its frames or pauses
+	DrainDbWaitReadInterval time.Duration
+	// the most a drain's broadcast pauses in all. The pauses never take the
+	// migrate window past the drain's own bound (drainPacingFor), and the
+	// drain's excuses outlive the longest window they may make. Bounded so a
+	// connect roll that waits for each block's drain is not held for long
+	DrainDbWaitMaxPause time.Duration
 	// Replaces the Redis write of a drain excuse marker (markClientDrained)
 	// in tests. Nil in production.
 	drainExcuseWriteForTest func(clientId server.Id, residentId server.Id, ttl time.Duration)
@@ -815,12 +879,13 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 
 		ExchangeConnectTimeout: 15 * time.Second,
 		// An exchange ping only keeps the peer's read deadline and the
-		// resident's activity TTL from lapsing on an idle connection, so a
-		// third of the read deadline leaves room for two late pings. It was
-		// the clients' 1 s minimum ping, inherited by a rename, which made
-		// pings three quarters of all exchange frames. Every version reads
-		// with the same 30 s deadline, so mixed versions interoperate.
-		ExchangePingTimeout:                connectionHandlerSettings.ReadTimeout / 3,
+		// resident's activity TTL from lapsing on an idle connection, so it
+		// is as rare as they allow: a ping that takes its whole 15 s write
+		// timeout still arrives a second before the 30 s read deadline. A
+		// peer host that dies on an idle connection is found by the
+		// keepalive, 5 s after a ping is due. Every version reads with the
+		// same deadline, so mixed versions interoperate.
+		ExchangePingTimeout:                14 * time.Second,
 		ExchangeReadTimeout:                connectionHandlerSettings.ReadTimeout,
 		ExchangeReadHeaderTimeout:          exchangeResidentWaitTimeout,
 		ExchangeWriteHeaderTimeout:         exchangeResidentWaitTimeout,
@@ -860,6 +925,10 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 			ResubscribeTimeout:      5 * time.Second,
 			TopologyRefreshInterval: 60 * time.Second,
 			ResyncSpreadTimeout:     30 * time.Second,
+			// half of session.SessionRevocationEventTtl
+			SessionRevocationSweepWindow:    30 * time.Minute,
+			SessionRevocationSweepBatchSize: 256,
+			SessionRevocationSweepTimeout:   2 * time.Second,
 		},
 		ClientRemovedNotices:      *model.DefaultClientRemovedNoticeSettings(),
 		ClientCloseBatchSize:      512,
@@ -882,13 +951,19 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		DrainExcuseRedialTimeout:     3 * time.Minute,
 		DrainMigrateWindow:           2 * time.Minute,
 		DrainMigratePerSecond:        40,
-		DrainMigrateMaxWindow:        4*time.Minute + 30*time.Second,
+		DrainMigrateMaxScheduleDelay: 30 * time.Second,
 		DrainMigrateSendTimeout:      1 * time.Second,
 		DrainMigrateFanout:           64,
 		DrainMigrateBroadcastTimeout: 10 * time.Second,
 		DrainStragglerSweepTimeout:   2 * time.Minute,
+		DrainDbWaitPauseThreshold:    50 * time.Millisecond,
+		DrainDbWaitReadInterval:      5 * time.Second,
+		DrainDbWaitMaxPause:          15 * time.Minute,
 
-		ContractManagerCheckTimeout: 5 * time.Second,
+		ContractManagerCheckTimeout: 30 * time.Second,
+		// several times the refreshes a process has in flight at once: hundreds
+		// a second, each a Redis read of a few milliseconds
+		ContractRefreshMaxIdleCount: 32,
 
 		StreamPollTimeout: 60 * time.Second,
 
@@ -938,6 +1013,19 @@ type KeyEventDeliverySettings struct {
 	// a (re)subscribe resyncs every registration; the resyncs are trickled
 	// over this window so they do not stampede the registry
 	ResyncSpreadTimeout time.Duration
+	// a resync rechecks the session leases of only the networks whose
+	// revocation event key exists, when the last completed sweep started less
+	// than this long before (key_event_resync.go). Past it, every lease is
+	// rechecked. It is capped at half of session.SessionRevocationEventTtl, so
+	// a revocation since that sweep still shows; non-positive rechecks every
+	// lease
+	SessionRevocationSweepWindow time.Duration
+	// networks read in one pipelined round trip of a sweep; non-positive reads
+	// one a round trip
+	SessionRevocationSweepBatchSize int
+	// the longest a sweep's round trip may take; the networks of one that does
+	// not answer in time have their leases rechecked
+	SessionRevocationSweepTimeout time.Duration
 }
 
 const defaultKeyEventCorrectivePollInterval = 5 * time.Minute
@@ -968,7 +1056,11 @@ type Exchange struct {
 	// the handler's announcements and authorization leases. Nil in an
 	// exchange a test builds without newExchange, which gives each such timer
 	// a sweep of its own (LBALTOPT2.md §8.1).
-	timerSweep            *timersweep.Sweep
+	timerSweep *timersweep.Sweep
+	// what the residents and forwards mark their activity with
+	// (resident_activity_clock.go). Nil, the wall clock, in an exchange a test
+	// builds without newExchange.
+	activityClock         *activityClock
 	memoryOwnerLedger     *connect.TransferMemoryOwnerLedger
 	payloadOwnerLedger    *residentPayloadLedger
 	sdkPayloadOwnerLedger *connect.TransferPayloadOwnerLedger
@@ -986,6 +1078,8 @@ type Exchange struct {
 	// Nil in production; constructor tests inject failure after child ownership
 	// exists but before the fallible peer-profile lookup publishes callbacks.
 	beforeResidentProfileForTest func(*Resident)
+	// Nil in production; a nomination test fails the count of its sidecar's client.
+	beforeSidecarCountForTest func(server.Id)
 	// Nil in production; composed nomination tests replace only the profile
 	// lookup while retaining resident construction and lifecycle ownership.
 	residentProfileForTest func(context.Context, server.Id) (server.Id, bool, model.NetworkPeerCategory, *model.NetworkPeer, bool)
@@ -1007,6 +1101,9 @@ type Exchange struct {
 	// Nil in production; registration tests wait for a resident's teardown,
 	// its peer registration cleanup included, to finish.
 	afterResidentTeardownForTest func(*Resident)
+	// Nil in production; teardown tests observe when a resident's teardown
+	// starts to wait for its registration heartbeat to stop.
+	beforeResidentRegistrationRefreshJoinForTest func(*Resident)
 	// Nil in production; refresh tests replace a resident's registration
 	// refresh and observe when each one comes.
 	refreshResidentRegistrationForTest func(*Resident) bool
@@ -1026,6 +1123,9 @@ type Exchange struct {
 	beforeLocalForwardAttachForTest func(*Resident)
 	beforeForwardDialForTest        func(ExchangeHeader)
 
+	// the residents' goroutines for packet allowance refreshes; nil in an
+	// exchange a test builds without newExchange
+	contractRefreshers *residentContractRefreshers
 	// in-process delivery of transports to local residents; nil while
 	// EnableLocalTransport is off (resident_local_transport.go)
 	localTransport *exchangeLocalTransport
@@ -1097,6 +1197,9 @@ type Exchange struct {
 	// decides at drain time whether drains may send moves; nil allows
 	// (SetDrainMovesAllowed)
 	drainMovesAllowed func(context.Context) bool
+	// reads the fleet's pool acquire wait for a drain's back-pressure; nil
+	// never pauses (SetDrainFleetPoolAcquireWait)
+	drainFleetPoolAcquireWait func(context.Context) (time.Duration, bool)
 	// hears of each new local resident (SetResidentArrivalListener)
 	residentArrivalListener func(clientId server.Id, byIntent bool)
 	// client id -> accepted inbound exchange connections. An inbound exchange
@@ -1185,6 +1288,7 @@ func newExchange(
 		routes:                routes,
 		settings:              settings,
 		timerSweep:            timersweep.New(timersweep.DefaultTick),
+		contractRefreshers:    newResidentContractRefreshers(cancelCtx, settings.ContractRefreshMaxIdleCount),
 		memoryOwnerLedger:     settings.MemoryOwnerLedger,
 		payloadOwnerLedger:    settings.payloadOwnerLedger,
 		sdkPayloadOwnerLedger: settings.SDKPayloadOwnerLedger,
@@ -1199,11 +1303,15 @@ func newExchange(
 		),
 	}
 
+	exchange.publishDrainPace()
+
+	exchange.activityClock = newActivityClock(cancelCtx, exchange.timerSweep)
+
 	if settings.KeyEventDelivery.Enabled {
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle, settings.EnableSidecarPush, settings.EnableAclGate)
-		// every client's removal notices, and those sent to this process: the
+		// the removal notices of the clients connected to this process: the
 		// process its transports' connection rows name, which in production
 		// is the exchange's host, service and block
 		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
@@ -1497,25 +1605,17 @@ func (self *Exchange) nominateLocalResident(
 		}
 		return false, true, false
 	}
-	// The same gate for a sidecar client against its network's sidecar_clients
-	// (DESIGN.md 20.7, 20.8), which counts the network's connected sidecars and
-	// adds this one in one step, so nominations racing for the network's last
-	// slots cannot each pass: a refusal closes with the same 4001, a
-	// re-nomination of a connected client is no new connection, and connected
-	// clients stay. A nomination that fails from here releases the entry the
-	// gate added (the defer above). A no-op, with no I/O, while
-	// enforce_sidecar_limits is false.
-	sidecarAdmission = model.AdmitSidecarClient(admissionCtx, clientId, self.settings.ExchangeResidentTtl)
-	if !sidecarAdmission.Admitted {
-		nominationRefusedCounter.WithLabelValues("sidecar_client_limit").Inc()
-		if glog.V(1) {
-			glog.Infof(
-				"[exchange]nominate refused: client %s is over the network sidecar client limit\n",
-				clientId,
-			)
+	// A sidecar's own client is counted in its network's connected sidecar set
+	// (DESIGN.md 20.8), for our own numbers alone: it refuses nobody (owner
+	// decision 1515), nor does a count that fails. A nomination that fails from
+	// here releases the entry this added (the defer above). A no-op, with no
+	// I/O, while enforce_sidecar_limits is false.
+	server.HandleError(func() {
+		if beforeCount := self.beforeSidecarCountForTest; beforeCount != nil {
+			beforeCount(clientId)
 		}
-		return false, true, false
-	}
+		sidecarAdmission = model.AdmitSidecarClient(admissionCtx, clientId, self.settings.ExchangeResidentTtl)
+	})
 
 	if admissionCtx.Err() != nil {
 		return false, false, false
@@ -1591,8 +1691,9 @@ func (self *Exchange) nominateLocalResident(
 	}
 	// The entry the gate wrote is the resident's from here: its poll keeps it and
 	// its close removes it. A resident that does not count, sidecar clients having
-	// gone dark since the gate, leaves the entry to lapse.
-	if resident.sidecarCountNetworkId != nil && sidecarAdmission.NetworkId != nil && *sidecarAdmission.NetworkId == *resident.sidecarCountNetworkId {
+	// gone dark since the gate, leaves the entry to lapse. A count that failed left
+	// no admission, and the resident's poll counts it.
+	if resident.sidecarCountNetworkId != nil && sidecarAdmission != nil && sidecarAdmission.NetworkId != nil && *sidecarAdmission.NetworkId == *resident.sidecarCountNetworkId {
 		resident.sidecarCountExpiryMs.Store(sidecarAdmission.ExpiryMs)
 	}
 	// Publish before any lifecycle worker can remove this generation. A worker
@@ -1618,6 +1719,8 @@ func (self *Exchange) nominateLocalResident(
 	// on the nomination hot path melted pubsub under connection churn and
 	// hung nominations against memory-full redis nodes). The heartbeat below
 	// maintains and re-adds the registration for the resident's lifetime.
+	// Closed when the heartbeat loop returns.
+	registrationRefreshDone := make(chan struct{})
 	go server.HandleError(func() {
 		defer self.residentWorkers.Done()
 		defer func() {
@@ -1630,6 +1733,16 @@ func (self *Exchange) nominateLocalResident(
 			if afterTeardown := self.afterResidentTeardownForTest; afterTeardown != nil {
 				defer afterTeardown(resident)
 			}
+			// The heartbeat stops before the registration goes. It runs on its
+			// own goroutine, and one on its way when the resident ended would
+			// add the registration back after the removal below, holding the
+			// client's slot of the network's limit until the registration's
+			// ttl. The resident is closed, so the loop returns at once and a
+			// heartbeat's call ends with the resident's context.
+			if beforeJoin := self.beforeResidentRegistrationRefreshJoinForTest; beforeJoin != nil {
+				beforeJoin(resident)
+			}
+			<-registrationRefreshDone
 			// RemoveNetworkPeer no-ops (no publish) when this resident never
 			// registered, so churny residents that died before announcing
 			// emit nothing here.
@@ -1658,8 +1771,17 @@ func (self *Exchange) nominateLocalResident(
 						clientId,
 					)
 				} else if resident.peerCategory == model.NetworkPeerCategorySidecar {
-					// a declared no-egress sidecar registers in no {np_}
-					// zset: its connected entry is the sidecar set's, below
+					model.RemoveNetworkSidecarPeer(
+						cleanupCtx,
+						*resident.peerNetworkId,
+						clientId,
+					)
+				} else if resident.peerCategory == model.NetworkPeerCategoryUnlisted {
+					model.RemoveNetworkUnlistedPeer(
+						cleanupCtx,
+						*resident.peerNetworkId,
+						clientId,
+					)
 				} else {
 					model.RemoveNetworkPeer(
 						cleanupCtx,
@@ -1703,6 +1825,7 @@ func (self *Exchange) nominateLocalResident(
 	})
 	go server.HandleError(resident.runIdleWatcher)
 	go server.HandleError(func() {
+		defer close(registrationRefreshDone)
 		self.runResidentRegistrationRefresh(resident)
 	})
 	if afterStarted := self.afterResidentWorkersStartedForTest; afterStarted != nil {
@@ -1842,16 +1965,23 @@ func (self *Exchange) refreshResidentRegistration(resident *Resident) bool {
 				return
 			}
 			if resident.peerCategory == model.NetworkPeerCategorySidecar {
-				// a declared no-egress sidecar is in no {np_} zset; the sidecar
-				// set below is its heartbeat
+				// a device whose client is a declared no-egress sidecar's is
+				// counted but never a peer; the add doubles as the heartbeat
+				model.AddNetworkSidecarPeer(peerCtx, *resident.peerNetworkId, clientId, self.settings.ExchangeResidentTtl)
+				return
+			}
+			if resident.peerCategory == model.NetworkPeerCategoryUnlisted {
+				// a client of a network whose peers are off is counted but
+				// never a peer; the add doubles as the heartbeat
+				model.AddNetworkUnlistedPeer(peerCtx, *resident.peerNetworkId, clientId, self.settings.ExchangeResidentTtl)
 				return
 			}
 			if !model.RefreshNetworkPeer(peerCtx, *resident.peerNetworkId, clientId, residentId, self.settings.ExchangeResidentTtl) {
 				// the registration was lost (e.g. expired while the
 				// client was disconnected, or pruned at an expiry
 				// race); re-add with a fresh profile
-				// peersEnabled is not re-checked: peerNetworkId set means
-				// the network was enabled when the resident was created
+				// peersEnabled is not re-checked: a resident of this
+				// category was created while its network's peers were on
 				// only a client still in the default ACL group is re-listed:
 				// one that was isolated since is dropped here, and its
 				// retired resident record closes this resident on its poll
@@ -1864,33 +1994,21 @@ func (self *Exchange) refreshResidentRegistration(resident *Resident) bool {
 	// heartbeat a sidecar client's entry in its network's connected sidecar
 	// set (DESIGN.md 20.8), whatever its category and whether or not peers
 	// are on, while it holds a transport, as the peer registration above. An
-	// entry lost while this resident's last write was live is put back, so
-	// connected clients stay; one that lapsed, this resident having held no
-	// transport for a whole ttl, is a new connection, admitted again or
-	// refused, and a refused resident closes, its client's next nomination
-	// closing with 4001 as the gate's refusal does
+	// entry lost or lapsed is put back: the set only counts
 	if resident.sidecarCountNetworkId != nil && 0 < resident.TransportCount() {
 		sidecarCtx, sidecarCancel := context.WithTimeout(resident.ctx, self.settings.ExchangeResidentTtl/4)
 		defer sidecarCancel()
-		held := true
 		server.HandleError(func() {
 			refresh := model.RefreshNetworkSidecarClient(sidecarCtx, *resident.sidecarCountNetworkId, clientId, self.settings.ExchangeResidentTtl, resident.sidecarCountExpiryMs.Load())
 			if refresh.Held {
 				resident.sidecarCountExpiryMs.Store(refresh.ExpiryMs)
 			}
-			held = refresh.Held
 			if refresh.Restored || refresh.Lapsed {
 				if glog.V(1) {
 					glog.Infof("[r]sidecar client %s entry restored=%t lapsed=%t held=%t\n", clientId, refresh.Restored, refresh.Lapsed, refresh.Held)
 				}
 			}
 		})
-		if !held {
-			if glog.V(1) {
-				glog.Infof("[r]sidecar client %s lapsed past its network's sidecar_clients limit\n", clientId)
-			}
-			return false
-		}
 	}
 	return true
 }
@@ -2223,7 +2341,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		}
 	})
 
-	runTransport := func(send chan []byte, receive chan []byte, removeTransport func()) {
+	runTransport := func(send *messageQueue, receive *messageQueue, removeTransport func()) {
 		var workers sync.WaitGroup
 		// startWorker joins socket ownership before queue drainage.
 		startWorker := func(run func()) {
@@ -2247,29 +2365,22 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 			var batch [][]byte
 			// gather pending messages into `batch` without blocking, bounded by
 			// the write batch limits, and write them with a single writev.
-			// returns false to end the send loop (closed channel or write error).
+			// returns false to end the send loop (closed queue or write error).
 			writeBatch := func(message []byte, ok bool) bool {
 				if !ok {
 					return false
 				}
 				resident.UpdateActivity()
-				open := true
-				batch = append(batch[:0], message)
-				batchByteCount := ByteCount(len(message))
-			gather:
-				for open && len(batch) < self.settings.ExchangeWriteBatchCount && batchByteCount < self.settings.ExchangeWriteBatchByteCount {
-					select {
-					case next, nextOk := <-send:
-						if !nextOk {
-							open = false
-						} else {
-							batch = append(batch, next)
-							batchByteCount += ByteCount(len(next))
-						}
-					default:
-						break gather
-					}
-				}
+				// the gather takes ready messages under one lock of the queue
+				var drained bool
+				batch, _, drained = send.tryReceiveBatch(
+					append(batch[:0], message),
+					ByteCount(len(message)),
+					self.settings.ExchangeWriteBatchCount,
+					self.settings.ExchangeWriteBatchByteCount,
+					nil,
+				)
+				open := !drained
 				var trace []h1RelayLineageSpan
 				if h1RelayLineageTraceEnabled {
 					trace = beginH1RelayLineageBatch("exchange_client_write_begin", header.ClientId, header.ResidentId, batch)
@@ -2297,18 +2408,20 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				select {
 				case <-handleCtx.Done():
 					return
-				case message, ok := <-send:
-					if !writeBatch(message, ok) {
+				default:
+				}
+				if message, result := send.tryReceive(); result != messageQueueEmpty {
+					if !writeBatch(message, result == messageQueueReceived) {
 						return
 					}
 					continue
-				default:
 				}
 
 				select {
 				case <-handleCtx.Done():
 					return
-				case message, ok := <-send:
+				case message, ok := <-send.head():
+					send.received()
 					if !writeBatch(message, ok) {
 						return
 					}
@@ -2328,7 +2441,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		startWorker(func() {
 			defer func() {
 				handleCancel()
-				close(receive)
+				receive.close()
 			}()
 
 			// Messages from the transport are received by the resident; messages
@@ -2352,17 +2465,17 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				messageByteCount := len(message)
 				var trace h1RelayLineageSpan
 				if h1RelayLineageTraceEnabled {
-					trace = beginH1RelayLineage("exchange_transport_read", header.ClientId, header.ResidentId, message, len(receive), cap(receive))
+					trace = beginH1RelayLineage("exchange_transport_read", header.ClientId, header.ResidentId, message, receive.len(), receive.capacity())
 				}
 				sendResult := sendPooledReceive(
 					handleCtx.Done(),
 					nil,
-					pooledMessageChannel(receive),
+					receive,
 					message,
 					connect.CarrierReliabilityReliable,
 				)
 				if h1RelayLineageTraceEnabled {
-					trace.end("exchange_transport_admit", sendResult == pooledMessageSendDelivered, len(receive), cap(receive))
+					trace.end("exchange_transport_admit", sendResult == pooledMessageSendDelivered, receive.len(), receive.capacity())
 				}
 				switch sendResult {
 				case pooledMessageSendDelivered:
@@ -2403,7 +2516,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		)
 	}
 
-	runForward := func(forward chan []byte, closeForward func()) {
+	runForward := func(forward *messageQueue, closeForward func()) {
 		// messages from the forward are to be forwarded by the resident
 		// the only route a resident has is to its client_id
 		// a forward is a send where the source id does not match the client
@@ -2444,7 +2557,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		startWorker(func() {
 			defer func() {
 				handleCancel()
-				close(forward)
+				forward.close()
 			}()
 
 			for {
@@ -2462,17 +2575,17 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				messageByteCount := len(message)
 				var trace h1RelayLineageSpan
 				if h1RelayLineageTraceEnabled {
-					trace = beginH1RelayLineage("exchange_forward_read", header.ClientId, header.ResidentId, message, len(forward), cap(forward))
+					trace = beginH1RelayLineage("exchange_forward_read", header.ClientId, header.ResidentId, message, forward.len(), forward.capacity())
 				}
 				sendResult := sendPooledReceive(
 					handleCtx.Done(),
 					nil,
-					pooledMessageChannel(forward),
+					forward,
 					message,
 					connect.CarrierReliabilityReliable,
 				)
 				if h1RelayLineageTraceEnabled {
-					trace.end("exchange_forward_admit", sendResult == pooledMessageSendDelivered, len(forward), cap(forward))
+					trace.end("exchange_forward_admit", sendResult == pooledMessageSendDelivered, forward.len(), forward.capacity())
 				}
 				switch sendResult {
 				case pooledMessageSendDelivered:
@@ -2504,7 +2617,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		conn.Close()
 		workers.Wait()
 		closeForward()
-		returnReadyPooledMessages(forward)
+		returnQueuedPooledMessages(forward)
 	}
 
 	switch header.Op {
@@ -2652,31 +2765,63 @@ func (self *Exchange) markClientDrained(clientId server.Id, residentId server.Id
 	}
 }
 
+// Publishes the most migrations a second this process's drain schedules
+// (drainMigrationsPerSecondGauge), or 0 when it keeps no pace: without
+// DrainMigratePerSecond, or without the migrate broadcast
+// (EnableDrainCoordination), whose drain closes its clients instead.
+func (self *Exchange) publishDrainPace() {
+	perSecond := 0
+	if self.settings.EnableDrainCoordination {
+		perSecond = max(self.settings.DrainMigratePerSecond, 0)
+	}
+	drainMigrationsPerSecondGauge.Set(float64(perSecond))
+}
+
 // The pace of a drain of residentCount residents: the window its migrate times
-// are jittered over, and the ttl of its excuse markers.
+// are spread over, the longest that window may grow to while the drain pauses
+// on the fleet's pool acquire wait, and the ttl of its excuse markers.
 //
 // The window is DrainMigrateWindow, or as long as DrainMigratePerSecond needs
-// for the residents, up to DrainMigrateMaxWindow, so a large process's clients
-// reconnect at a bounded rate rather than all within the shortest window.
-// Each reconnect lands its admission and contracts on the database; on
-// 2026-12-15 a block of about 65k clients migrating within two minutes held
-// the api's p95 at 5 s for about three minutes.
+// for the residents, so a large process's clients reconnect at a bounded rate
+// rather than all within a fixed window. Each reconnect lands its admission
+// and contracts on the database. On 2026-12-15 a block of about 65k clients
+// migrating within two minutes held the api's p95 at 5 s for about three
+// minutes. On 2026-12-21 the window was still capped at 4 min 30 s, under the
+// clients' five-minute cap on a scheduled migration, so a block of 146k
+// clients (22-34k a process, about 90 a second each) did the same for about
+// six minutes. The clients' cap now bounds only how far ahead of its migrate
+// time a frame is sent (DrainMigrateMaxScheduleDelay,
+// broadcastResidentMigrates), not the window.
+//
+// The window ends before the drain's own deadline (DrainAllTimeout, which
+// warp's graceful stop matches) leaves room for the last drain move's
+// deadline and the straggler sweep: past that a process too large for the
+// pace migrates faster rather than drain past its deadline.
+//
+// While the fleet's pool acquire wait is high the broadcast pauses, and the
+// window grows by the pause (DrainDbWaitPauseThreshold), by at most
+// DrainDbWaitMaxPause and never past that same bound.
 //
 // The excuses are written before the broadcast, so they must outlive the
 // drain's last eviction by the redial, the announce and the first sync
 // (DrainExcuseRedialTimeout); otherwise a client migrated late in a long
 // window, or swept at the end, reconnects unexcused. The last eviction comes
-// after the migrate window, the last drain move's deadline
+// after the longest migrate window, the last drain move's deadline
 // (MoveCompulsoryTimeout past its migrate time) and the straggler sweep.
-func (self *Exchange) drainPacingFor(residentCount int) (migrateWindow time.Duration, excuseTtl time.Duration) {
+func (self *Exchange) drainPacingFor(residentCount int) (migrateWindow time.Duration, latestWindow time.Duration, excuseTtl time.Duration) {
 	migrateWindow = self.settings.DrainMigrateWindow
+	maxWindow := self.settings.DrainAllTimeout - max(self.settings.MoveCompulsoryTimeout, 0) - self.settings.DrainStragglerSweepTimeout
 	if perSecond := self.settings.DrainMigratePerSecond; 0 < perSecond && 0 < residentCount {
 		paced := time.Duration(residentCount) * time.Second / time.Duration(perSecond)
 		if migrateWindow < paced {
-			migrateWindow = max(min(paced, self.settings.DrainMigrateMaxWindow), self.settings.DrainMigrateWindow)
+			migrateWindow = max(min(paced, maxWindow), self.settings.DrainMigrateWindow)
 		}
 	}
-	lastEviction := migrateWindow + max(self.settings.MoveCompulsoryTimeout, 0) + self.settings.DrainStragglerSweepTimeout
+	latestWindow = migrateWindow
+	if self.drainDbWaitEnabled() {
+		latestWindow = max(migrateWindow, min(migrateWindow+max(self.settings.DrainDbWaitMaxPause, 0), maxWindow))
+	}
+	lastEviction := latestWindow + max(self.settings.MoveCompulsoryTimeout, 0) + self.settings.DrainStragglerSweepTimeout
 	excuseTtl = max(
 		self.settings.DrainExcuseTtl,
 		lastEviction+self.settings.DrainExcuseRedialTimeout,
@@ -2686,10 +2831,10 @@ func (self *Exchange) drainPacingFor(residentCount int) (migrateWindow time.Dura
 
 // Marks and excuses every client a drain starts with, before the broadcast,
 // with excuses that outlive the drain's own pace (drainPacingFor): its
-// migrate window, which broadcastResidentMigrates sets for the same
+// longest migrate window, which broadcastResidentMigrates sets for the same
 // residents, and its straggler sweep.
 func (self *Exchange) markDrainStart(residents []*Resident, connectionOnlyClientIds []server.Id) {
-	_, excuseTtl := self.drainPacingFor(len(residents))
+	_, _, excuseTtl := self.drainPacingFor(len(residents))
 	self.drainExcuseTtl.Store(int64(excuseTtl))
 	for _, resident := range residents {
 		self.markDrained(resident)
@@ -2735,38 +2880,87 @@ func (self *Exchange) sendResidentMigrate(
 	return false
 }
 
-// broadcastResidentMigrates sends one migrate (or move) per resident with
-// migrate times jittered across the drain's migrate window (drainPacingFor:
-// `DrainMigrateWindow`, longer for many residents). Bounded fanout and an
-// aggregate broadcast deadline prevent a large number of wedged send queues
-// from serially consuming the migration window; residents that cannot be
-// attempted inside the budget fall through to the straggler sweep. send
-// reports whether the client was sent a frame. Returns the attempted count,
-// the clients sent a frame, and the end of the migrate window (bounded by the
-// drain deadline).
+// broadcastResidentMigrates sends one migrate (or move) per resident, paced
+// across the drain's migrate window (drainPacingFor: `DrainMigrateWindow`, or
+// as long as `DrainMigratePerSecond` needs for the residents).
+//
+// The residents take the window's slots in a random order, one slot each of
+// window/residents, with the migrate time jittered within its slot. So no
+// stretch of the window holds more migrate times than the pace allows, plus
+// one, however many residents the process holds. A client waits at most five
+// minutes for a scheduled migration and then migrates (connect
+// MigrateMaxScheduleDelay), so a frame is sent no earlier than
+// `DrainMigrateMaxScheduleDelay` before its migrate time: the first frames go
+// out at once, the rest as their migrate times approach, and a long window
+// streams its frames at the drain's pace.
+//
+// Back-pressure: before each frame the drain reads the fleet's Postgres pool
+// acquire wait (DrainDbWaitPauseThreshold, at most every
+// DrainDbWaitReadInterval). While it is above the threshold the drain sends no
+// frame, and when it falls every migrate time still to send moves later by
+// the pause, so the frames resume at the drain's pace with no catch-up. The
+// pauses add at most DrainDbWaitMaxPause to the window and never take it past
+// the drain's own bound (drainPacingFor); once they would, the drain goes on
+// at its pace whatever the wait. Frames already sent keep their migrate
+// times, so a pause holds back the reconnects from
+// DrainMigrateMaxScheduleDelay after it starts.
+//
+// Bounded fanout and a per-frame budget (`DrainMigrateBroadcastTimeout` past
+// the frame's send time) prevent a large number of wedged send queues from
+// delaying later frames; a resident whose frame cannot be attempted inside its
+// budget falls through to the straggler sweep. send reports whether the client
+// was sent a frame; it runs on the fanout's goroutines. Returns when every
+// frame was attempted or given up, or the exchange ends: the attempted count,
+// the clients sent a frame, and the end of the migrate window, the pauses
+// included (bounded by the drain deadline).
 func (self *Exchange) broadcastResidentMigrates(
 	residents []*Resident,
 	drainEndTime time.Time,
 	send func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool,
 ) (int, map[server.Id]struct{}, time.Time) {
 	startTime := time.Now()
-	migrateWindow, _ := self.drainPacingFor(len(residents))
+	migrateWindow, latestWindow, _ := self.drainPacingFor(len(residents))
 	migrateEndTime := startTime.Add(migrateWindow)
 	if drainEndTime.Before(migrateEndTime) {
 		migrateEndTime = drainEndTime
 	}
+	// the latest the window may end after its pauses
+	latestEndTime := startTime.Add(latestWindow)
+	if drainEndTime.Before(latestEndTime) {
+		latestEndTime = drainEndTime
+	}
 	sentClientIds := map[server.Id]struct{}{}
-	if len(residents) == 0 {
+	if len(residents) == 0 || !startTime.Before(migrateEndTime) {
 		return 0, sentClientIds, migrateEndTime
 	}
 
-	broadcastEndTime := startTime.Add(self.settings.DrainMigrateBroadcastTimeout)
-	if migrateEndTime.Before(broadcastEndTime) {
-		broadcastEndTime = migrateEndTime
+	// the fleet's pool acquire wait; nil when the drain does not pause
+	dbWait := self.newDrainDbWaitReader()
+	if dbWait != nil {
+		glog.Infof(
+			"[c]drain migrate pace: %d residents over %s, each frame at most %s ahead; pauses up to %s in all while the fleet's pool acquire wait is above %s\n",
+			len(residents),
+			migrateEndTime.Sub(startTime),
+			self.settings.DrainMigrateMaxScheduleDelay,
+			latestEndTime.Sub(migrateEndTime),
+			self.settings.DrainDbWaitPauseThreshold,
+		)
+	} else {
+		glog.Infof(
+			"[c]drain migrate pace: %d residents over %s, each frame at most %s ahead\n",
+			len(residents),
+			migrateEndTime.Sub(startTime),
+			self.settings.DrainMigrateMaxScheduleDelay,
+		)
 	}
-	if !startTime.Before(broadcastEndTime) {
-		return 0, sentClientIds, migrateEndTime
-	}
+
+	// the order the residents take the window's slots
+	residents = slices.Clone(residents)
+	rand.Shuffle(len(residents), func(i int, j int) {
+		residents[i], residents[j] = residents[j], residents[i]
+	})
+	slotDuration := migrateEndTime.Sub(startTime) / time.Duration(len(residents))
+	maxScheduleDelay := max(self.settings.DrainMigrateMaxScheduleDelay, 0)
 
 	fanout := self.settings.DrainMigrateFanout
 	if fanout < 1 {
@@ -2776,49 +2970,148 @@ func (self *Exchange) broadcastResidentMigrates(
 		fanout = len(residents)
 	}
 
+	type migrateJob struct {
+		resident    *Resident
+		migrateTime time.Time
+		// the frame is given up when it cannot be attempted by then
+		sendEndTime time.Time
+	}
 	type migrateResult struct {
 		clientId server.Id
 		sent     bool
 	}
-	jobs := make(chan *Resident)
+	jobs := make(chan migrateJob)
 	results := make(chan migrateResult, len(residents))
 	var workers sync.WaitGroup
 	for range fanout {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for resident := range jobs {
-				remaining := time.Until(broadcastEndTime)
+			for job := range jobs {
+				remaining := time.Until(job.sendEndTime)
 				if remaining <= 0 {
-					results <- migrateResult{clientId: resident.clientId}
+					results <- migrateResult{clientId: job.resident.clientId}
 					continue
 				}
-				sendTimeout := self.settings.DrainMigrateSendTimeout
-				if remaining < sendTimeout {
-					sendTimeout = remaining
-				}
-				migrateTime := startTime
-				if jitterWindow := migrateEndTime.Sub(startTime); 0 < jitterWindow {
-					migrateTime = migrateTime.Add(time.Duration(rand.Int64N(int64(jitterWindow))))
-				}
+				sendTimeout := min(self.settings.DrainMigrateSendTimeout, remaining)
 				results <- migrateResult{
-					clientId: resident.clientId,
-					sent:     send(resident, migrateTime, sendTimeout),
+					clientId: job.resident.clientId,
+					sent:     send(job.resident, job.migrateTime, sendTimeout),
 				}
 			}
 		}()
 	}
 
+	// Pauses the broadcast while the fleet's pool acquire wait reads high, for
+	// at most pauseLimit. Returns how long it paused, and false when the
+	// exchange ended.
+	pause := func(pauseLimit time.Duration, sentCount int) (time.Duration, bool) {
+		pauseStartTime := time.Now()
+		wait, _ := dbWait.high(false)
+		glog.Infof(
+			"[c]drain migrate paused after %d of %d frames: the fleet's pool acquire wait %s is above %s (at most %s more)\n",
+			sentCount,
+			len(residents),
+			wait,
+			self.settings.DrainDbWaitPauseThreshold,
+			pauseLimit,
+		)
+		for {
+			remaining := pauseLimit - time.Since(pauseStartTime)
+			if remaining <= 0 {
+				glog.Infof(
+					"[c]drain migrate resumes at its pace after %s: the pauses reached the drain's bound, and the fleet's pool acquire wait is still %s\n",
+					pauseLimit,
+					wait,
+				)
+				return pauseLimit, true
+			}
+			select {
+			case <-self.ctx.Done():
+				return min(time.Since(pauseStartTime), pauseLimit), false
+			case <-time.After(min(self.settings.DrainDbWaitReadInterval, remaining)):
+			}
+			var high bool
+			wait, high = dbWait.high(true)
+			if !high {
+				paused := min(time.Since(pauseStartTime), pauseLimit)
+				glog.Infof(
+					"[c]drain migrate resumed after %s: the fleet's pool acquire wait is %s\n",
+					paused,
+					wait,
+				)
+				return paused, true
+			}
+		}
+	}
+
+	// how much later than first planned the migrate times still to send come,
+	// from the pauses so far
+	pausedDuration := time.Duration(0)
+	// no frame is sent before this: the window's start, then the end of the
+	// latest pause. A frame due earlier goes out at once, within its budget
+	// from then: frames due during a pause move later by it, but those the
+	// window's start sent at once would otherwise read as long overdue
+	sendFloorTime := startTime
 	attemptedCount := 0
 sendLoop:
-	for _, resident := range residents {
+	for i, resident := range residents {
+		// the resident's migrate time from the window's start, before pauses
+		offset := time.Duration(i) * slotDuration
+		if 0 < slotDuration {
+			offset += time.Duration(rand.Int64N(int64(slotDuration)))
+		}
+		var migrateTime time.Time
+		var sendTime time.Time
+		for {
+			migrateTime = startTime.Add(pausedDuration + offset)
+			sendTime = migrateTime.Add(-maxScheduleDelay)
+			if sendTime.Before(sendFloorTime) {
+				sendTime = sendFloorTime
+			}
+			if wait := time.Until(sendTime); 0 < wait {
+				select {
+				case <-self.ctx.Done():
+					break sendLoop
+				case <-time.After(wait):
+				}
+			}
+			// how much longer the window may still grow
+			pauseLimit := latestEndTime.Sub(migrateEndTime)
+			if dbWait == nil || pauseLimit <= 0 {
+				break
+			}
+			if _, high := dbWait.high(false); !high {
+				break
+			}
+			paused, ok := pause(pauseLimit, i)
+			// this frame and the rest move later by the pause
+			pausedDuration += paused
+			migrateEndTime = migrateEndTime.Add(paused)
+			sendFloorTime = time.Now()
+			if !ok {
+				break sendLoop
+			}
+		}
+		sendEndTime := sendTime.Add(self.settings.DrainMigrateBroadcastTimeout)
+		if migrateEndTime.Before(sendEndTime) {
+			sendEndTime = migrateEndTime
+		}
+		if !time.Now().Before(sendEndTime) {
+			// no budget left for this frame
+			continue
+		}
 		select {
-		case jobs <- resident:
+		case jobs <- migrateJob{
+			resident:    resident,
+			migrateTime: migrateTime,
+			sendEndTime: sendEndTime,
+		}:
 			attemptedCount += 1
 		case <-self.ctx.Done():
 			break sendLoop
-		case <-time.After(time.Until(broadcastEndTime)):
-			break sendLoop
+		case <-time.After(time.Until(sendEndTime)):
+			// the fanout is wedged past this frame's budget
 		}
 	}
 	close(jobs)
@@ -2833,46 +3126,96 @@ sendLoop:
 	return attemptedCount, sentClientIds, migrateEndTime
 }
 
-// migrateResidents broadcasts migrate frames (broadcastResidentMigrates), then
+// Counts the drain's residents still on this process: a local resident or a
+// client transport. Takes the state lock.
+func (self *Exchange) drainResidentsRemainingCount(residents []*Resident) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	n := 0
+	for _, resident := range residents {
+		if self.residents[resident.clientId] != nil || 0 < len(self.connections[resident.clientId]) {
+			n += 1
+		}
+	}
+	return n
+}
+
+// migrateResidents broadcasts migrate frames (broadcastResidentMigrates) and
 // waits for the clients to move themselves: a migrated client closes its old
 // transport once its replacement is up, so the wait watches the transports on
-// this process of the clients that actually received a migrate frame. Returns
-// when those transports are gone or the migrate window (bounded by the drain
-// deadline) elapses; whatever remains falls to the straggler sweep.
+// this process of the clients that actually received a migrate frame. The
+// broadcast streams its frames over a long window, so the wait runs beside it.
+// Returns once the broadcast ended and those transports are gone or the
+// migrate window (bounded by the drain deadline) elapsed; whatever remains
+// falls to the straggler sweep.
 func (self *Exchange) migrateResidents(residents []*Resident, drainEndTime time.Time) {
-	attemptedCount, sentClientIds, migrateEndTime := self.broadcastResidentMigrates(
-		residents,
-		drainEndTime,
-		self.sendResidentMigrate,
-	)
-	if len(sentClientIds) == 0 {
-		return
+	var sentLock sync.Mutex
+	// append only: the entries up to a snapshot's length stay as they are
+	sentResidents := []*Resident{}
+	var attemptedCount int
+	var migrateEndTime time.Time
+	broadcastDone := make(chan struct{})
+	go server.HandleError(func() {
+		defer close(broadcastDone)
+		attemptedCount, _, migrateEndTime = self.broadcastResidentMigrates(
+			residents,
+			drainEndTime,
+			func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool {
+				sent := self.sendResidentMigrate(resident, migrateTime, sendTimeout)
+				if sent {
+					sentLock.Lock()
+					defer sentLock.Unlock()
+					sentResidents = append(sentResidents, resident)
+				}
+				return sent
+			},
+		)
+	})
+	sentSnapshot := func() []*Resident {
+		sentLock.Lock()
+		defer sentLock.Unlock()
+		return sentResidents[:len(sentResidents):len(sentResidents)]
 	}
-	glog.Infof(
-		"[c]drain migrate broadcast to %d residents (%d/%d attempted)\n",
-		len(sentClientIds),
-		attemptedCount,
-		len(residents),
-	)
 
+	broadcasting := true
 	for {
-		if migrateEndTime.Before(time.Now()) {
+		if broadcasting {
+			select {
+			case <-broadcastDone:
+				broadcasting = false
+				sentCount := len(sentSnapshot())
+				if sentCount == 0 {
+					return
+				}
+				glog.Infof(
+					"[c]drain migrate broadcast to %d residents (%d/%d attempted)\n",
+					sentCount,
+					attemptedCount,
+					len(residents),
+				)
+			default:
+			}
+		}
+		if !broadcasting && migrateEndTime.Before(time.Now()) {
 			return
 		}
-		remainingCount := func() int {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			n := 0
-			for clientId := range sentClientIds {
-				if 0 < len(self.connections[clientId]) {
-					n += 1
+		drainResidentsRemainingGauge.Set(float64(self.drainResidentsRemainingCount(residents)))
+		if !broadcasting {
+			sent := sentSnapshot()
+			sentRemainingCount := func() int {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				n := 0
+				for _, resident := range sent {
+					if 0 < len(self.connections[resident.clientId]) {
+						n += 1
+					}
 				}
+				return n
+			}()
+			if sentRemainingCount == 0 {
+				return
 			}
-			return n
-		}()
-		drainResidentsRemainingGauge.Set(float64(remainingCount))
-		if remainingCount == 0 {
-			return
 		}
 		select {
 		case <-self.ctx.Done():
@@ -2900,11 +3243,12 @@ func (self *Exchange) drainClientCountLocked() int {
 //     exchange handshake for a resident that is not here is refused at once
 //  2. mark and excuse every current resident up front, so the reconnect is
 //     excused no matter when the client redials
-//  3. broadcast migrate frames with migrate times jittered over a window
-//     long enough for the residents at `DrainMigratePerSecond`, between
-//     `DrainMigrateWindow` and `DrainMigrateMaxWindow` (drainPacingFor), and
-//     wait for clients to move themselves (make-before-break, when
-//     coordination is on).
+//  3. send migrate frames with migrate times paced over a window long enough
+//     for the residents at `DrainMigratePerSecond`, at least
+//     `DrainMigrateWindow` and inside the drain's deadline (drainPacingFor),
+//     each frame no more than `DrainMigrateMaxScheduleDelay` ahead of its
+//     migrate time, and wait for clients to move themselves
+//     (make-before-break, when coordination is on).
 //     With drain moves on (EnableMove, EnableDrainMoves and the move control)
 //     the frames are compulsory moves to this host with intents, and the wait
 //     enforces each move's deadline (MOVE.md §5.6)
@@ -3070,6 +3414,9 @@ func (self *Exchange) Close() {
 	self.connectionWorkerLock.Lock()
 	self.connectionWorkersClosed = true
 	self.connectionWorkerLock.Unlock()
+	if self.contractRefreshers != nil {
+		self.contractRefreshers.closeWorkers()
+	}
 	if self.localTransport != nil {
 		self.localTransport.closeWorkers()
 	}
@@ -3103,13 +3450,16 @@ func (self *Exchange) Close() {
 // WaitForIdle waits until every admitted resident, listener, accepted
 // connection, and in-process transport and forward link has completed
 // teardown, with the local transport's and local forward's control loops and
-// pacers and the stuck provider recycle's workers. Close must be called first
-// so no wait group can receive another admission.
+// pacers, the stuck provider recycle's workers and the activity clock. Close
+// must be called first so no wait group can receive another admission.
 func (self *Exchange) WaitForIdle(ctx context.Context) bool {
 	done := make(chan struct{})
 	go func() {
 		self.residentWorkers.Wait()
 		self.connectionWorkers.Wait()
+		if self.contractRefreshers != nil {
+			self.contractRefreshers.workers.Wait()
+		}
 		if self.localTransport != nil {
 			self.localTransport.workers.Wait()
 		}
@@ -3118,6 +3468,9 @@ func (self *Exchange) WaitForIdle(ctx context.Context) bool {
 		}
 		if self.stuckProviderRecycle != nil {
 			self.stuckProviderRecycle.workers.Wait()
+		}
+		if self.activityClock != nil {
+			<-self.activityClock.done
 		}
 		close(done)
 	}()
@@ -4263,14 +4616,14 @@ func closeExchangeTransportQueues(
 	removeTransport func(),
 	stopWorkers func(),
 	workers *sync.WaitGroup,
-	send <-chan []byte,
-	receive <-chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 ) {
 	removeTransport()
 	stopWorkers()
 	workers.Wait()
-	returnReadyPooledMessages(send)
-	returnReadyPooledMessages(receive)
+	returnQueuedPooledMessages(send)
+	returnQueuedPooledMessages(receive)
 }
 
 func NewResidentTransport(
@@ -4661,6 +5014,10 @@ func (self *ResidentTransport) sendReceivedMessage(
 		return pooledMessageSendDone
 	}
 	defer self.sendAdmission.done()
+	if receiveForTest := self.exchange.settings.receiveUnreliableForTest; receiveForTest != nil &&
+		reliability == connect.CarrierReliabilityUnreliable {
+		return receiveForTest(self, message)
+	}
 	return sendPooledReceive(
 		ctxDone,
 		self.Done(),
@@ -4694,8 +5051,9 @@ type ResidentForward struct {
 	send *messageQueue
 
 	// activity is tracked with an atomic, not a mutex, so UpdateActivity is
-	// lock-free on the per-frame forward path
-	lastActivityNanos atomic.Int64
+	// lock-free on the per-frame forward path. A mark can be behind its
+	// activity (resident_activity_clock.go).
+	lastActivityNanos activityTime
 
 	// What the mover's affinity reads (move_affinity.go): the host of the
 	// destination's exchange this forward last reached over a socket, nil
@@ -4911,9 +5269,14 @@ func (self *ResidentForward) UpdateActivity() bool {
 	case <-self.ctx.Done():
 		return false
 	default:
-		self.lastActivityNanos.Store(time.Now().UnixNano())
+		self.exchange.activityClock.mark(&self.lastActivityNanos)
 		return true
 	}
+}
+
+// How long the forward may still stay idle, not positive once it expires.
+func (self *ResidentForward) idleRemaining() time.Duration {
+	return self.exchange.activityClock.idleRemaining(&self.lastActivityNanos, self.exchange.settings.ForwardIdleTimeout)
 }
 
 func (self *ResidentForward) CancelIfIdle() bool {
@@ -4923,8 +5286,7 @@ func (self *ResidentForward) CancelIfIdle() bool {
 	default:
 	}
 
-	idleTimeout := time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-	if self.exchange.settings.ForwardIdleTimeout <= idleTimeout {
+	if self.idleRemaining() <= 0 {
 		self.cancel()
 		return true
 	}
@@ -4933,8 +5295,9 @@ func (self *ResidentForward) CancelIfIdle() bool {
 
 // Owns idle expiry independently from socket liveness. Forward activity is
 // payload admission; exchange keepalives do not extend this deadline. The
-// wait is on the exchange's timer sweep, so expiry comes at the idle deadline
-// or at most one sweep tick after it, never before (LBALTOPT2.md §8.1).
+// wait is on the exchange's timer sweep and its activity clock, so expiry comes
+// at the idle deadline or at most two sweep ticks after it, never before
+// (LBALTOPT2.md §8.1).
 func (self *ResidentForward) runIdleWatcher(sourceId server.Id) {
 	timer := self.exchange.timerSweep.NewTimer(self.exchange.settings.ForwardIdleTimeout)
 	defer timer.Stop()
@@ -4947,8 +5310,7 @@ func (self *ResidentForward) runIdleWatcher(sourceId server.Id) {
 		}
 		// Activity can move the deadline after the prior timer was armed.
 		// Recheck then wait only for the remaining existing idle allowance.
-		remaining := self.exchange.settings.ForwardIdleTimeout - time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-		timer.Reset(max(0, remaining))
+		timer.Reset(max(0, self.idleRemaining()))
 		select {
 		case <-self.Done():
 			return
@@ -5050,7 +5412,7 @@ type Resident struct {
 	// Redis allowance and may block as senders without parking shared receive.
 	controlIngressAdmission pooledMessageSendAdmission
 	forwardIngressAdmission pooledMessageSendAdmission
-	controlIngress          chan []*protocol.Frame
+	controlIngress          *residentIngressQueue[[]*protocol.Frame]
 	forwardIngress          []residentForwardIngressShard
 	callbackWorkers         sync.WaitGroup
 	closeOnce               sync.Once
@@ -5058,8 +5420,9 @@ type Resident struct {
 	controlLimiter *limiter
 
 	// activity is tracked with an atomic, not stateLock, so UpdateActivity is
-	// lock-free on the per-frame inbound and forward paths
-	lastActivityNanos atomic.Int64
+	// lock-free on the per-frame inbound and forward paths. A mark can be
+	// behind its activity (resident_activity_clock.go).
+	lastActivityNanos activityTime
 	// transports, and forwards to this resident, attached in process
 	// (resident_local_transport.go, resident_local_forward.go). While any is
 	// attached the resident is active, as an exchange socket's pings kept it:
@@ -5170,9 +5533,15 @@ func newResidentDuringAdmission(
 		clientId,
 		exchange.settings,
 	)
+	residentContractManager.refreshers = exchange.contractRefreshers
 
+	// a contract this resident's client closes drops the pair's cached packet
+	// allowance in this process's residents of it (dropContractAllowance)
 	residentController := newResidentController(
-		model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+		model.WithContractHoleRevocationListener(
+			model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+			exchange.dropContractAllowance,
+		),
 		clientId,
 		residentContractManager,
 		exchange.settings,
@@ -5206,13 +5575,13 @@ func newResidentDuringAdmission(
 		}
 	}()
 
-	// only top-level clients are network peers and get peer subscriptions.
-	// Networks over the top-level client limit (created before the limit)
-	// are excluded (`peersEnabled`): their peer replay and event fan-out
-	// would scale with the connected top-level client count. A provider
-	// install is registered either way: it is counted but never a peer, so it
-	// adds no fan-out, and without it a network with peers off would count
-	// none of its installs against its client limit.
+	// only top-level clients are network peers and get peer subscriptions. A
+	// network past the peer list's size (`peersEnabled` false) lists none:
+	// its peer replay and event fan-out would scale with the connected
+	// top-level client count. Its clients are registered all the same, but
+	// unlisted, since every connected client counts toward its plan's limit;
+	// on an Embed plan only its provider installs are
+	// (model.NetworkPeerRegistryCategory).
 	if beforeProfile := exchange.beforeResidentProfileForTest; beforeProfile != nil {
 		beforeProfile(resident)
 	}
@@ -5220,18 +5589,20 @@ func newResidentDuringAdmission(
 	resident.sidecarPushMarks = pushMarks
 	if networkId != (server.Id{}) {
 		resident.sessionNetworkId = &networkId
-		// a sidecar's own client counts toward sidecar_clients, child or
-		// top-level, whatever its category; its window and forwarding
+		// a sidecar's own client is counted in the connected sidecar set,
+		// child or top-level, whatever its category; its window and forwarding
 		// clients, strict_exp by inheritance, never do, so the sidecar
 		// counts once (DESIGN.md 20.8)
 		if pushMarks.StrictExp && model.CountsAsSidecarClient(cancelCtx, clientId) {
 			resident.sidecarCountNetworkId = &networkId
 		}
 	}
-	if topLevel && peerProfile != nil && (peersEnabled || category == model.NetworkPeerCategoryProvider) {
-		resident.peerNetworkId = &networkId
-		resident.peerProfile = peerProfile
-		resident.peerCategory = category
+	if topLevel && peerProfile != nil {
+		if peerCategory, registered := model.NetworkPeerRegistryCategory(cancelCtx, networkId, category, peersEnabled); registered {
+			resident.peerNetworkId = &networkId
+			resident.peerProfile = peerProfile
+			resident.peerCategory = peerCategory
+		}
 	}
 	resident.startClientCallbackWorkers()
 
@@ -5285,7 +5656,7 @@ type residentForwardIngress struct {
 // callbacks without multiplying the configured aggregate capacity.
 type residentForwardIngressShard struct {
 	startOnce sync.Once
-	queue     chan residentForwardIngress
+	queue     *residentIngressQueue[residentForwardIngress]
 }
 
 func shareResidentControlFrames(frames []*protocol.Frame) []*protocol.Frame {
@@ -5315,38 +5686,37 @@ func residentControlFrameByteCount(frames []*protocol.Frame) int {
 }
 
 // Returns every control-frame owner left after producers and the consumer have
-// joined. Channels remain open so an admitted callback can never send on a
-// closed channel during teardown.
-func returnReadyResidentControlIngress(queue <-chan []*protocol.Frame) {
+// joined. Queues remain open so an admitted callback can never send on a
+// closed queue during teardown.
+func returnReadyResidentControlIngress(queue *residentIngressQueue[[]*protocol.Frame]) {
 	for {
-		select {
-		case frames := <-queue:
-			returnResidentControlFrames(frames)
-		default:
+		frames, ok := queue.tryReceive()
+		if !ok {
 			return
 		}
+		returnResidentControlFrames(frames)
 	}
 }
 
 // Returns every forward-frame owner left after producers and the consumer have
 // joined. The final owner can arrive after cancellation won the worker select.
-func returnReadyResidentForwardIngress(queue <-chan residentForwardIngress) {
+func returnReadyResidentForwardIngress(queue *residentIngressQueue[residentForwardIngress]) {
 	for {
-		select {
-		case message := <-queue:
-			connect.MessagePoolReturn(message.transferFrameBytes)
-		default:
+		message, ok := queue.tryReceive()
+		if !ok {
 			return
 		}
+		connect.MessagePoolReturn(message.transferFrameBytes)
 	}
 }
 
 // Starts the ordered control consumer and installs lightweight descriptors for
 // destination-stable forward shards. Each forward queue and sole consumer are
-// started lazily by an admitted callback; cancellation leaves channels open.
+// started lazily by an admitted callback; cancellation leaves queues open.
+// The queues allocate as they fill (residentIngressQueue).
 func (self *Resident) startClientCallbackWorkers() {
 	settings := self.exchange.settings
-	self.controlIngress = make(chan []*protocol.Frame, max(0, settings.ResidentControlQueueSize))
+	self.controlIngress = newResidentIngressQueue[[]*protocol.Frame](settings.ResidentControlQueueSize)
 
 	shardCount := max(1, settings.ResidentForwardQueueShardCount)
 	self.forwardIngress = make([]residentForwardIngressShard, shardCount)
@@ -5383,12 +5753,11 @@ func (self *Resident) runClientControlIngress() {
 		self.controlIngressAdmission.close()
 		self.controlIngressAdmission.wait()
 		for {
-			select {
-			case frames := <-self.controlIngress:
-				handle(frames)
-			default:
+			frames, ok := self.controlIngress.tryReceive()
+			if !ok {
 				return
 			}
+			handle(frames)
 		}
 	}
 	for {
@@ -5402,7 +5771,8 @@ func (self *Resident) runClientControlIngress() {
 		case <-self.ctx.Done():
 			drainAccepted()
 			return
-		case frames := <-self.controlIngress:
+		case frames := <-self.controlIngress.head():
+			self.controlIngress.received()
 			handle(frames)
 		}
 	}
@@ -5411,7 +5781,7 @@ func (self *Resident) runClientControlIngress() {
 // Starts one callback shard at most once. The caller must hold a successful
 // forwardIngressAdmission until this returns: CloseAndWait relies on that
 // producer fence to put every callbackWorkers.Add before callbackWorkers.Wait.
-func (self *Resident) startClientForwardIngress(shardIndex int) chan residentForwardIngress {
+func (self *Resident) startClientForwardIngress(shardIndex int) *residentIngressQueue[residentForwardIngress] {
 	shard := &self.forwardIngress[shardIndex]
 	shard.startOnce.Do(func() {
 		select {
@@ -5428,7 +5798,7 @@ func (self *Resident) startClientForwardIngress(shardIndex int) chan residentFor
 		if shardIndex < totalCapacity%shardCount {
 			shardCapacity++
 		}
-		queue := make(chan residentForwardIngress, shardCapacity)
+		queue := newResidentIngressQueue[residentForwardIngress](shardCapacity)
 		shard.queue = queue
 		self.callbackWorkers.Add(1)
 		residentCallbackWorkersGauge.Inc()
@@ -5445,7 +5815,7 @@ func (self *Resident) startClientForwardIngress(shardIndex int) chan residentFor
 	return shard.queue
 }
 
-func (self *Resident) runClientForwardIngress(queue <-chan residentForwardIngress) {
+func (self *Resident) runClientForwardIngress(queue *residentIngressQueue[residentForwardIngress]) {
 	defer self.drainForwardIngress(queue)
 	for {
 		select {
@@ -5456,9 +5826,10 @@ func (self *Resident) runClientForwardIngress(queue <-chan residentForwardIngres
 		select {
 		case <-self.ctx.Done():
 			return
-		case message := <-queue:
+		case message := <-queue.head():
+			queue.received()
 			if h1RelayLineageTraceEnabled {
-				beginH1RelayLineage("resident_forward_dequeue", self.clientId, server.Id(message.path.DestinationId), message.transferFrameBytes, len(queue), cap(queue))
+				beginH1RelayLineage("resident_forward_dequeue", self.clientId, server.Id(message.path.DestinationId), message.transferFrameBytes, queue.len(), queue.capacity())
 			}
 			self.processClientForward(message.path, message.transferFrameBytes)
 		}
@@ -5920,9 +6291,10 @@ func (self *Resident) handleClientForward(path connect.TransferPath, transferFra
 	select {
 	case <-self.ctx.Done():
 		self.releaseForwardIngress(shared)
-	case queue <- message:
 		return
 	default:
+	}
+	if !queue.trySend(message) {
 		// Refuse this complete frame without waiting or retiring unrelated flows.
 		// The resident has not acknowledged it: the endpoint owns ack-required
 		// Transfer retries, while no-ack loss is counted. Rebinding the carrier
@@ -6157,9 +6529,10 @@ func (self *Resident) handleClientReceive(source connect.TransferPath, frames []
 	select {
 	case <-self.ctx.Done():
 		self.releaseControlPayload(shared)
-	case self.controlIngress <- shared:
 		return
 	default:
+	}
+	if !self.controlIngress.trySend(shared) {
 		self.releaseControlPayload(shared)
 		recordReceiveQueueDrop(receiveQueueBoundaryResidentClientControl, byteCount)
 		// Control Transfer delivery has already reached its final application
@@ -6172,8 +6545,8 @@ func (self *Resident) handleClientReceive(source connect.TransferPath, frames []
 
 // The caller removes the returned transport after its socket workers stop.
 func (self *Resident) AddTransport() (
-	send chan []byte,
-	receive chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 	closeTransport func(),
 	returnErr error,
 ) {
@@ -6185,8 +6558,8 @@ func (self *Resident) AddTransport() (
 func (self *Resident) AddTransportWithProperties(
 	properties connect.TransferCarrierProperties,
 ) (
-	send chan []byte,
-	receive chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 	closeTransport func(),
 	returnErr error,
 ) {
@@ -6196,17 +6569,22 @@ func (self *Resident) AddTransportWithProperties(
 // Publishes one resident route and records what its edge connection declared
 // (the move version and carrier, MOVE.md D2). Closing the route wakes the
 // watcher of an outstanding move to re-read the resident record (§5.3).
+//
+// Both directions are queues of ExchangeBufferSize messages that allocate as
+// they fill (CPU21-LAZYCHAN), published to the client's route manager as
+// connect.RouteQueue routes: the same bound, order and backpressure as the
+// channels of that size they replace, which were 96 KiB each from the start.
 func (self *Resident) addTransportWithEdge(
 	properties connect.TransferCarrierProperties,
 	edge ResidentTransportEdge,
 ) (
-	send chan []byte,
-	receive chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 	closeTransport func(),
 	returnErr error,
 ) {
-	send = make(chan []byte, self.exchange.settings.ExchangeBufferSize)
-	receive = make(chan []byte, self.exchange.settings.ExchangeBufferSize)
+	send = newRouteSendQueue(self.exchange.settings.ExchangeBufferSize)
+	receive = newMessageQueue(self.exchange.settings.ExchangeBufferSize)
 	self.observeTransportEdge(edge)
 
 	// in `connect` the transport is bidirectional
@@ -6218,16 +6596,18 @@ func (self *Resident) addTransportWithEdge(
 	}
 
 	routeManager := self.client.RouteManager()
+	properties.RouteQueue = send.routeQueue()
 	routeManager.UpdateTransportWithProperties(
 		transport.sendTransport,
-		[]connect.Route{send},
+		[]connect.Route{send.route()},
 		properties,
 	)
 	routeManager.UpdateTransportWithProperties(
 		transport.receiveTransport,
-		[]connect.Route{receive},
+		[]connect.Route{receive.route()},
 		connect.TransferCarrierProperties{
 			ReceiveReliability: connect.CarrierReliabilityReliable,
+			RouteQueue:         receive.routeQueue(),
 		},
 	)
 
@@ -6253,7 +6633,7 @@ func (self *Resident) addTransportWithEdge(
 			move.notifyTransportClosed()
 		}
 
-		// note `send` is not closed. This channel is left open.
+		// note `send` is not closed. This queue is left open.
 		// it used to be closed after a delay, but it is not needed to close it.
 	}
 
@@ -6264,7 +6644,7 @@ func (self *Resident) addTransportWithEdge(
 // accept path's forward connections and in-process forward links
 // (resident_local_forward.go) both deliver into it.
 func (self *Resident) AddForward() (
-	forward chan []byte,
+	forward *messageQueue,
 	closeForward func(),
 	returnErr error,
 ) {
@@ -6276,18 +6656,20 @@ func (self *Resident) AddForward() (
 	})
 }
 
-// addForwardWithReceive creates the accept-side forward queue. Tests provide
-// a controlled receiver to verify teardown while a delivery is in progress.
+// addForwardWithReceive creates the accept-side forward queue, of
+// ExchangeBufferSize messages, which allocates as it fills (CPU21-LAZYCHAN).
+// Tests provide a controlled receiver to verify teardown while a delivery is
+// in progress.
 func (self *Resident) addForwardWithReceive(
 	receive func(context.Context, []byte) bool,
 ) (
-	forward chan []byte,
+	forward *messageQueue,
 	closeForward func(),
 	returnErr error,
 ) {
 	forwardCtx, forwardCancel := context.WithCancel(self.ctx)
 
-	forward = make(chan []byte, self.exchange.settings.ExchangeBufferSize)
+	forward = newMessageQueue(self.exchange.settings.ExchangeBufferSize)
 	forwardDone := make(chan struct{})
 
 	go server.HandleError(func() {
@@ -6299,7 +6681,8 @@ func (self *Resident) addForwardWithReceive(
 			select {
 			case <-forwardCtx.Done():
 				return
-			case message, ok := <-forward:
+			case message, ok := <-forward.head():
+				forward.received()
 				if !ok {
 					return
 				}
@@ -6323,7 +6706,7 @@ func (self *Resident) addForwardWithReceive(
 				self.beforeForwardCloseJoinForTest()
 			}
 			<-forwardDone
-			returnReadyPooledMessages(forward)
+			returnQueuedPooledMessages(forward)
 		})
 	}
 
@@ -6340,9 +6723,23 @@ func (self *Resident) UpdateActivity() bool {
 	case <-self.ctx.Done():
 		return false
 	default:
-		self.lastActivityNanos.Store(time.Now().UnixNano())
+		self.activityClock().mark(&self.lastActivityNanos)
 		return true
 	}
+}
+
+// The exchange's activity clock. A resident a test builds without an exchange
+// marks with the wall clock.
+func (self *Resident) activityClock() *activityClock {
+	if self.exchange == nil {
+		return nil
+	}
+	return self.exchange.activityClock
+}
+
+// How long the resident may still stay idle, not positive once it retires.
+func (self *Resident) idleRemaining() time.Duration {
+	return self.activityClock().idleRemaining(&self.lastActivityNanos, self.exchange.settings.ExchangeResidentTtl)
 }
 
 // TransportCount is the number of client transports attached to this
@@ -6371,8 +6768,7 @@ func (self *Resident) CancelIfIdle() bool {
 		return false
 	}
 
-	idleTimeout := time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-	if self.exchange.settings.ExchangeResidentTtl <= idleTimeout {
+	if self.idleRemaining() <= 0 {
 		self.cancel()
 		return true
 	}
@@ -6384,8 +6780,8 @@ func (self *Resident) CancelIfIdle() bool {
 // Activity can move the deadline after arming; rechecking on wake preserves
 // that activity's full allowance without changing accepted control teardown.
 //
-// The wait is on the exchange's timer sweep: retirement comes at the idle
-// deadline or at most one sweep tick after it, never before.
+// The wait is on the exchange's timer sweep and its activity clock: retirement
+// comes at the idle deadline or at most two sweep ticks after it, never before.
 func (self *Resident) runIdleWatcher() {
 	defer self.Cancel()
 	timer := self.exchange.timerSweep.NewTimer(self.exchange.settings.ExchangeResidentTtl)
@@ -6397,8 +6793,7 @@ func (self *Resident) runIdleWatcher() {
 			}
 			return
 		}
-		remaining := self.exchange.settings.ExchangeResidentTtl - time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-		timer.Reset(max(0, remaining))
+		timer.Reset(max(0, self.idleRemaining()))
 		select {
 		case <-self.Done():
 			return

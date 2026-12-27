@@ -62,7 +62,7 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			phones[network] = phone
 		}
 		// a fallen network's log goes to the store its device holds
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		store := openUserHome8Store(t, world)
 		for _, network := range journey.networks {
 			store.subscribe(ctx, network)

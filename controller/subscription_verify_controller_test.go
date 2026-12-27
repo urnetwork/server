@@ -46,6 +46,7 @@ var verifyTestSupporterSkus = map[string]*Sku{
 // token afterwards also credits nothing -- the client report and the webhook
 // share one gate.
 func TestVerifyPlayPurchaseCreditsAndIsIdempotent(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -105,6 +106,7 @@ func TestVerifyPlayPurchaseCreditsAndIsIdempotent(t *testing.T) {
 // purchase-token advisory xact lock with the in-tx overlap re-check is the
 // same gate for both.
 func TestVerifyPlayPurchaseRacesWebhookOnce(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -225,6 +227,7 @@ func TestVerifyPlayPurchaseInvalidToken(t *testing.T) {
 // NOT terminal, so the client keeps the proof and does not acknowledge -- and
 // credits nothing.
 func TestVerifyPlayPurchasePendingDoesNotCredit(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -319,6 +322,7 @@ func appleVerifyTestClaims(networkId server.Id, transactionId string, now time.T
 // already_credited, and the notification webhook for the same transaction
 // arriving later processes nothing -- one gate for both directions.
 func TestVerifyAppleTransactionCreditsAndIsIdempotent(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)

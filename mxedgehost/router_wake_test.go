@@ -373,3 +373,121 @@ func TestRouterHostGivesTheEngineAHintWriter(t *testing.T) {
 		t.Errorf("the block's push is %T", routerHost.host.Push)
 	}
 }
+
+// A whole block without api's internal route holds nobody, though its yaml has the hold on: a sender whose receiver
+// sleeps is turned away at once, with no wait on the clock. The same block with the route holds the session.
+func TestRouterBlockWithoutTheInternalRouteHoldsNobody(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		resolver pushservice.PushClientResolver
+		held     bool
+	}{
+		{name: "no route"},
+		{name: "a route", resolver: &routerWakeTestResolver{sidecarClientIds: map[connect.Id]connect.Id{}}, held: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			start := sidecartest.DefaultClockStart()
+			clock := sidecartest.NewFakeClock(start)
+			fakeHost := sidecartest.NewFakeHost(ctx, clock, nil, nil, nil)
+			sidecartest.RegisterPushScripts(fakeHost.Redis)
+			networkId := sidecar.NewId()
+			fakeHost.Gates.OpenService(sidecar.ServiceGateMxedge, connect.Id(networkId))
+			fakeHost.Quota.SetBalance(connect.Id(networkId), 64*1024*1024)
+			routeValue, err := json.Marshal(&model.MailRoute{
+				NetworkId: server.Id(networkId), Label: routerTestLabel, Host: "mx", ReceiverSidecarIds: []server.Id{server.NewId()},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := fakeHost.Redis.Set(sidecartest.InspectContext(ctx), model.MailRouteKey(routerTestLabel), routeValue, 0); err != nil {
+				t.Fatal(err)
+			}
+			settings := DefaultHostSettings()
+			settings.MxEdge = routerTestSettings()
+			settings.MxEdge.WakeHold = true
+			clients := &routerTestClients{ready: true}
+			for range settings.MxEdge.Clients {
+				clients.clientIds = append(clients.clientIds, sidecar.NewId())
+			}
+			dialing := make(chan struct{}, 64)
+			routerHost, err := NewRouterHost(ctx, settings, nil, &RouterDeps{
+				Quota: fakeHost.Quota,
+				Store: sidecartest.NewFakeMxEdgeStore(nil),
+				NewClients: func(ctx context.Context) (RouterClients, error) {
+					return clients, nil
+				},
+				NewDial: func(clients RouterClients) (RouterSocketDial, error) {
+					return func(ctx context.Context, request *sidecar.SocketEdgeDialRequest) (*sidecar.SocketEdgeStream, error) {
+						dialing <- struct{}{}
+						return nil, &sidecar.SocketCodeError{Err: sidecar.ErrSocketNoListener}
+					}, nil
+				},
+				PushResolver: c.resolver,
+				Redis:        fakeHost.Redis,
+				Gates:        fakeHost.Gates,
+				Clock:        clock,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer routerHost.Close()
+			<-routerHost.ClientsMade()
+			awaitHostTestTimerAt(t, ctx, clock, start.Add(hostTestProbeInterval))
+			if !routerHost.Ready() {
+				t.Fatal("the block is not ready")
+			}
+			chainPem, _ := hostTestCertificatePem(t, []string{routerTestSni}, start.Add(-time.Hour), start.Add(24*time.Hour))
+			world := &routerWakeTest{
+				t: t, ctx: ctx, clock: clock, settings: settings.MxEdge, chainPem: chainPem,
+				listener: &routerTestListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})},
+			}
+			go routerHost.Serve(world.listener)
+
+			_, handshake, _ := world.send()
+			select {
+			case <-dialing:
+			case <-time.After(hostTestStepTimeout):
+				t.Fatal("no dial")
+			}
+			if c.held {
+				awaitHostTestTimerAt(t, ctx, clock, clock.Now().Add(settings.MxEdge.WakeHoldFindInterval))
+				select {
+				case err := <-handshake:
+					t.Errorf("a held sender's handshake ended: %v", err)
+				default:
+				}
+				return
+			}
+			select {
+			case err := <-handshake:
+				if err == nil {
+					t.Error("a handshake with no receiver went through")
+				}
+			case <-time.After(hostTestStepTimeout):
+				t.Fatal("the sender is held for a receiver that nobody can wake")
+			}
+			if 0 < len(dialing) {
+				t.Error("the receiver was looked for again")
+			}
+		})
+	}
+}
+
+// A block that can wake nobody holds nobody's sender, whatever its yaml says; one with a resolver keeps its settings.
+func TestRouterHoldsNoSenderItCanWakeNobodyFor(t *testing.T) {
+	settings := routerTestSettings()
+	settings.WakeHold = true
+	if got := routerMxEdgeSettings(settings, &RouterDeps{}, hostLogger{}); got.WakeHold || !settings.WakeHold {
+		t.Errorf("without a resolver: hold %v, the block's own %v", got.WakeHold, settings.WakeHold)
+	}
+	resolver := &routerWakeTestResolver{sidecarClientIds: map[connect.Id]connect.Id{}}
+	if got := routerMxEdgeSettings(settings, &RouterDeps{PushResolver: resolver}, hostLogger{}); got != settings {
+		t.Error("a block with a resolver lost its hold")
+	}
+	settings.WakeHold = false
+	if got := routerMxEdgeSettings(settings, &RouterDeps{PushResolver: resolver}, hostLogger{}); got.WakeHold {
+		t.Error("the yaml's false was not kept")
+	}
+}

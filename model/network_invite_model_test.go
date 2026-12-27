@@ -3,8 +3,8 @@
 package model
 
 // §7.5's invitations (network_invite_model.go; TEAM-M6-04), which need MG6: an Owner's invite, its acceptance by the
-// invited email's person, and every refusal the route owes, with the team tier stubbed on, since QUOTA-M6-01's tier is
-// not in transfer_balance yet.
+// invited email's person, and every refusal the route owes, with the team tier stubbed on for the invites and a Team
+// grant for the seats, which are counted by the tier the database holds.
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -45,6 +46,7 @@ func newInviteFixture(t testing.TB) *inviteFixture {
 		ownerMemberId: *created.MemberId,
 		now:           server.NowUtc(),
 	}
+	testPutTeamTier(ctx, self.teamNetworkId, self.now)
 	self.owner = session.Testing_CreateClientSession(ctx, &session.ByJwt{
 		NetworkId:   self.teamNetworkId,
 		UserId:      ownerUserId,
@@ -57,6 +59,8 @@ func newInviteFixture(t testing.TB) *inviteFixture {
 		tierOf: func(ctx context.Context, networkId server.Id) NetworkTier {
 			return NetworkTierTeam
 		},
+		// the team's log has not begun
+		tipState: func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) { return nil, nil },
 	}
 	return self
 }
@@ -130,35 +134,34 @@ func TestMemberInviteCreateAndAccept(t *testing.T) {
 		// the role comes from the config repo, never the invite (TEAM-M6-03)
 		connect.AssertEqual(t, member.Role, NetworkMemberRoleMember)
 		connect.AssertEqual(t, member.Pending, false)
-		found, _, _, _ = self.inviteRow(t, *created.InviteId)
-		connect.AssertEqual(t, found, false)
+		// spent: it no longer holds the person's email
+		_, email, _, _ = self.inviteRow(t, *created.InviteId)
+		connect.AssertEqual(t, email, "")
+		connect.AssertEqual(t, accepted.AuthKey, "")
 
 		actions := self.eventActions(t)
 		connect.AssertEqual(t, actions[len(actions)-2:], []string{AdminEventActionMemberInviteCreate, AdminEventActionMemberAdd})
 
-		// spent, and answered again to the person whose first answer was lost: nothing changes
+		// the same person again, after an answer they lost: the same membership, and no second event. Nobody else finds it
 		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
 		connect.AssertEqual(t, err, nil)
-		if again.Error != nil || again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId == nil || *again.MemberId != member.MemberId ||
-			again.InvitedRole != NetworkMemberRoleAdmin || again.WaitingForSeat {
-			t.Fatalf("the accept repeated by its person: %+v", again)
-		}
-		connect.AssertEqual(t, len(self.eventActions(t)), len(actions))
-
-		// to nobody else, and not once the person is out
-		_, _, _, other := testTeamPersonalNetwork(t, self.ctx, "other")
-		refused, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, other)
+		connect.AssertEqual(t, again, accepted)
+		connect.AssertEqual(t, again.InvitedRole, NetworkMemberRoleAdmin)
+		connect.AssertEqual(t, self.eventActions(t), actions)
+		_, _, _, stranger := testTeamPersonalNetwork(t, self.ctx, "stranger")
+		other, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, stranger)
 		connect.AssertEqual(t, err, nil)
-		if refused.NetworkId != nil || refused.Error == nil || refused.Error.Message != networkInviteInvalidMessage {
-			t.Fatalf("a spent invite answered another person: %+v", refused)
+		if other.NetworkId != nil || other.Error == nil || other.Error.Message != networkInviteInvalidMessage {
+			t.Fatalf("a spent invite answered another person: %+v", other.Error)
 		}
+		// nor does the person once they are out
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE member_id = $1`, member.MemberId))
 		})
 		removed, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
 		connect.AssertEqual(t, err, nil)
 		if removed.NetworkId != nil || removed.Error == nil || removed.Error.Message != networkInviteInvalidMessage {
-			t.Fatalf("a spent invite let a removed person back in: %+v", removed)
+			t.Fatalf("a spent invite let a removed person back in: %+v", removed.Error)
 		}
 	})
 }
@@ -170,6 +173,7 @@ func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newInviteFixture(t)
 		_, inviteeUserId, inviteeEmail, invitee := testTeamPersonalNetwork(t, self.ctx, "invitee")
+		testWriteTeamDomain(self.ctx, self.teamNetworkId, NetworkSsoDomainOfEmail(inviteeEmail))
 		idp := &NetworkIdp{IdpId: testSsoRequiredIdp(self.ctx, self.teamNetworkId), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
 		settings := DefaultNetworkIdpSettings()
 		login, err := func() (login *NetworkSsoLogin, err error) {
@@ -185,7 +189,7 @@ func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
 		created := self.invite(t, inviteeEmail, NetworkMemberRoleAuditor)
 		accepted, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
 		if err != nil || accepted.Error != nil {
-			t.Fatalf("the pending person's accept: %v %+v", err, accepted)
+			t.Fatalf("the pending person's accept: %v %+v", err, accepted.Error)
 		}
 		connect.AssertEqual(t, *accepted.MemberId, login.MemberId)
 		connect.AssertEqual(t, accepted.InvitedRole, NetworkMemberRoleAuditor)
@@ -196,14 +200,15 @@ func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
 		if member.ReauthDeadline == nil || !member.ReauthDeadline.After(self.now) || ResolveNetworkSignIn(self.ctx, inviteeUserId, self.teamNetworkId, self.now) == nil {
 			t.Fatalf("the admitted member does not sign in within its window: %+v", member.ReauthDeadline)
 		}
-		found, _, _, _ := self.inviteRow(t, *created.InviteId)
-		connect.AssertEqual(t, found, false)
+		// spent: the row stays for its person alone, without their address
+		found, spentEmail, _, _ := self.inviteRow(t, *created.InviteId)
+		connect.AssertEqual(t, found, true)
+		connect.AssertEqual(t, spentEmail, "")
 
 		second := self.invite(t, inviteeEmail, NetworkMemberRoleMember)
 		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: second.InviteBearer}, invitee)
-		if err != nil || again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage ||
-			again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId != nil {
-			t.Fatalf("a member who is in already: %v %+v", err, again)
+		if err != nil || again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage || again.MemberId != nil {
+			t.Fatalf("a member who is in already: %v %+v", err, again.Error)
 		}
 	})
 }
@@ -493,6 +498,82 @@ func TestMemberInviteAdminTokenWorksOnce(t *testing.T) {
 	})
 }
 
+// A person who came by the team's IdP waits for an admin, who lets them in with an invite to the address the IdP
+// verified: that address counts as theirs for this team's invite, though their own account has another, and the
+// membership that waited is the one they get. It counts for no other team, and for nobody else.
+func TestAPersonWhoWaitsForAnAdminAcceptsTheirInvite(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self, other := newInviteFixture(t), newInviteFixture(t)
+		testWriteTeamDomain(self.ctx, self.teamNetworkId, "company.example")
+		idp := &NetworkIdp{IdpId: testSsoRequiredIdp(self.ctx, self.teamNetworkId), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+		join := func(name string) (userId server.Id, person *session.ClientSession, memberId server.Id) {
+			t.Helper()
+			_, userId, _, person = testTeamPersonalNetwork(t, self.ctx, name)
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				login, err := ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &NetworkOidcIdentity{Sub: name, Email: name + "@Company.example", EmailVerified: true},
+					&userId, self.now, DefaultNetworkIdpSettings())
+				server.Raise(err)
+				memberId = login.MemberId
+			})
+			if ResolveNetworkSignIn(self.ctx, userId, self.teamNetworkId, self.now) != nil {
+				t.Fatal("a person who waits for an admin signed in")
+			}
+			return
+		}
+		accept := func(invited *CreateNetworkMemberInviteResult, person *session.ClientSession) *AcceptNetworkMemberInviteResult {
+			t.Helper()
+			result, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: invited.InviteBearer}, person)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		userId, person, memberId := join("employee")
+
+		_, _, _, stranger := testTeamPersonalNetwork(t, self.ctx, "stranger")
+		invited := self.invite(t, "employee@company.example", NetworkMemberRoleAdmin)
+		if refused := accept(invited, stranger); refused.Error == nil || refused.Error.Message != networkInviteOtherEmailMessage {
+			t.Fatalf("somebody else accepted: %+v", refused)
+		}
+		if refused := accept(other.invite(t, "employee@company.example", NetworkMemberRoleMember), person); refused.Error == nil || refused.Error.Message != networkInviteOtherEmailMessage {
+			t.Fatalf("the IdP's address counted for another team: %+v", refused)
+		}
+		accepted := accept(invited, person)
+		if accepted.Error != nil || *accepted.MemberId != memberId || accepted.InvitedRole != NetworkMemberRoleAdmin || accepted.WaitingForSeat {
+			t.Fatalf("the invited person: %+v", accepted)
+		}
+		member := GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, userId)
+		if member == nil || member.MemberId != memberId || member.Pending || member.Role != NetworkMemberRoleMember {
+			t.Fatalf("the membership that waited: %+v", member)
+		}
+		if signIn := ResolveNetworkSignIn(self.ctx, userId, self.teamNetworkId, self.now); signIn == nil || *signIn.MemberId != memberId {
+			t.Fatal("the invited person can't sign in to the team")
+		}
+		// they are in: the IdP's address is no longer a way to accept
+		if refused := accept(self.invite(t, "employee@company.example", NetworkMemberRoleMember), person); refused.Error == nil {
+			t.Fatalf("a member accepted once more: %+v", refused)
+		}
+
+		// where every seat is taken they still wait for theirs, and for nobody
+		testPutTeamSeats(self.ctx, self.teamNetworkId, 2, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour))
+		secondUserId, second, _ := join("second")
+		if waits := accept(self.invite(t, "second@company.example", NetworkMemberRoleMember), second); waits.Error != nil || !waits.WaitingForSeat {
+			t.Fatalf("the person with no seat: %+v", waits)
+		}
+		if ResolveNetworkSignIn(self.ctx, secondUserId, self.teamNetworkId, self.now) != nil {
+			t.Fatal("a person with no seat signed in")
+		}
+		connect.AssertEqual(t, testMessageCount(self.ctx, self.teamNetworkId, TeamSeatWaitTemplateName), 1)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE member_id = $1`, memberId))
+			AdmitWaitingTeamMembersInTx(self.ctx, tx, self.teamNetworkId, self.now)
+		})
+		if ResolveNetworkSignIn(self.ctx, secondUserId, self.teamNetworkId, self.now) == nil {
+			t.Fatal("the person still waits, though a seat is free and an admin let them in")
+		}
+	})
+}
+
 // A member whom the team removed does not come in again by an invitation made before, whether the server denied them or an
 // admin device's MemberRevoke landed with no denial before it: each that the person could still accept ends with the
 // membership, one they opened as a member already among them. Another person's stands, and so does one made after the
@@ -524,19 +605,21 @@ func TestARemovalEndsTheInvitationsThePersonCouldStillAccept(t *testing.T) {
 				return accepted
 			}
 			first := self.invite(t, personEmail, NetworkMemberRoleMember)
-			opened := self.invite(t, personEmail, NetworkMemberRoleMember)
-			unopened := self.invite(t, personEmail, NetworkMemberRoleAdmin)
+			sentTwice := self.invite(t, personEmail, NetworkMemberRoleMember)
 			beside := self.invite(t, otherEmail, NetworkMemberRoleMember)
 			joined := accept(first)
 			if joined.Error != nil || joined.MemberId == nil {
 				t.Fatalf("%s: the first join: %+v", removal.name, joined.Error)
 			}
+			// the join itself ends the person's others; these came while they were a member
+			opened := self.invite(t, personEmail, NetworkMemberRoleMember)
+			unopened := self.invite(t, personEmail, NetworkMemberRoleAdmin)
 			if again := accept(opened); again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage {
 				t.Fatalf("%s: a member's accept of a second invitation: %+v", removal.name, again)
 			}
 
 			removal.remove(*joined.MemberId)
-			for _, before := range []*CreateNetworkMemberInviteResult{opened, unopened} {
+			for _, before := range []*CreateNetworkMemberInviteResult{first, sentTwice, opened, unopened} {
 				if refused := accept(before); refused.Error == nil || refused.Error.Message != networkInviteInvalidMessage {
 					t.Errorf("%s: an invitation made before the removal: %+v", removal.name, refused)
 				}

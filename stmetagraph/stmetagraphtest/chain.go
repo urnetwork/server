@@ -16,6 +16,7 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -53,6 +54,9 @@ type Chain struct {
 	calls     map[string]int
 	bytes     int
 	fail      error
+	// the storage reads of one item fail, by the item's key prefix
+	failPrefix string
+	failItem   error
 }
 
 // NewChain reads the recorded runtime and starts at head.
@@ -116,6 +120,20 @@ func (self *Chain) Fail(err error) {
 	self.fail = err
 }
 
+// FailStorage makes every read of one SubtensorModule item fail with err; nil restores it.
+// args are any key of the item, for the prefix its keys share.
+func (self *Chain) FailStorage(name string, err error, args ...[]byte) {
+	self.t.Helper()
+	key, keyErr := types.CreateStorageKey(self.meta, "SubtensorModule", name, args...)
+	if keyErr != nil {
+		self.t.Fatal(keyErr)
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	// two 16-byte hashes name the pallet and the item
+	self.failPrefix, self.failItem = key.Hex()[:2+64], err
+}
+
 // Calls returns how many times a method was called.
 func (self *Chain) Calls(method string) int {
 	self.stateLock.Lock()
@@ -156,6 +174,8 @@ func (self *Chain) Subnet(netuid uint16, epochIndex uint64, incentive []uint16, 
 		encodedLastUpdate[uid], encodedPermits[uid] = types.U64(lastUpdate[uid]), types.Bool(permits[uid])
 		self.Set("Keys", types.AccountID(Hotkey(uint16(uid))), n, U16(uint16(uid)))
 		self.Set("BlockAtRegistration", types.U64(1000+uid), n, U16(uint16(uid)))
+		hotkey := Hotkey(uint16(uid))
+		self.Set("Uids", types.U16(uid), n, hotkey[:])
 	}
 	self.Set("Incentive", encodedIncentive, n)
 	self.Set("LastUpdate", encodedLastUpdate, n)
@@ -203,6 +223,9 @@ func (self *Chain) answer(method string, args []any) (any, error) {
 		key, _ := args[0].(string)
 		if block, _ := args[1].(string); block != hash.Hex() {
 			return nil, fmt.Errorf("storage read at %s, not the head", block)
+		}
+		if self.failItem != nil && strings.HasPrefix(key, self.failPrefix) {
+			return nil, self.failItem
 		}
 		value, ok := self.storage[key]
 		if !ok {

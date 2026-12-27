@@ -7,7 +7,7 @@ package controller
 // customer whose gamma was spent never got what they paid for. Now the credits
 // that failed least go first, and those held for review (gammaMaxCreditFailures
 // failures or more) are retried a few at a time, the least retried first.
-// Against the test database and the simulated chain. Needs pro.yml.
+// Against the test database and the simulated chain.
 
 import (
 	"context"
@@ -82,7 +82,7 @@ func gammaStarveTestFailures(t testing.TB, ctx context.Context, tag string) int 
 // than a customer's purchase: the purchase is credited in the run that sees
 // its spend.
 func TestGammaNewCreditIsNotStarvedByCreditsThatKeepFailing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -108,7 +108,7 @@ func TestGammaNewCreditIsNotStarvedByCreditsThatKeepFailing(t *testing.T) {
 // still recover once their cause is fixed: here the network a spend was for
 // comes back.
 func TestGammaCreditsHeldForReviewAreRetriedAFewAtATime(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

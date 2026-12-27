@@ -783,13 +783,14 @@ func TestX402PresentedPaymentHeaders(t *testing.T) {
 // and the refusal's message on auth-client.
 func TestX402TermsSayHowToAllowThePrice(t *testing.T) {
 	setup := newX402V2TestSetup(t, "base")
+	x402SellTeamMonth(t)
 
 	for _, test := range []struct {
 		skuId string
 		price string
 	}{
 		{X402SkuData1Tib, "$3.00"},
-		{X402SkuProMonth, "$5.00"},
+		{model.TeamX402SkuMonth, "$10.00"},
 	} {
 		terms, err := x402TermsForConfig(setup.config, x402PurchaseResource, test.skuId, "payment required for "+test.skuId)
 		if err != nil {
@@ -859,7 +860,8 @@ func TestX402SkusListsBothVersionsAndAtomicAmounts(t *testing.T) {
 	for _, sku := range catalog.Skus {
 		amounts[sku.SkuId] = sku.Amount
 	}
-	if !reflect.DeepEqual(amounts, map[string]string{X402SkuProMonth: "5000000", X402SkuData1Tib: "3000000"}) {
+	// the config lists the Pro month, which agents aren't sold
+	if !reflect.DeepEqual(amounts, map[string]string{X402SkuData1Tib: "3000000"}) {
 		t.Errorf("amounts %v", amounts)
 	}
 }

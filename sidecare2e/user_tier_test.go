@@ -406,8 +406,11 @@ func TestE2eUserTier17(t *testing.T) {
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		defer worldInstallTeamLimits(settings.SidecarLimits)()
 		defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
-			BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
+			BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats, SeatQuotas: []string{"data"},
 		})()
+		// room for the six devices of acme's four people, which the purchase reads as the Team's limit
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6TeamDevices)()
 		team := buyUserPay6Team(ctx, world.computeLedgerStripeFixture, settings)
 		defer worldRunConfigLogEffects(world.T3().Context())()
 		note := world.closing.tierNote(ctx, t, team.WorldNetwork)
@@ -435,7 +438,7 @@ func TestE2eUserTier17(t *testing.T) {
 		deeLaptop, cleoLaptop := world.openLaptop(ctx, deeDevices[0]), world.openLaptop(ctx, cleo.Devices()[0])
 
 		// The three people at work hold the Team's seats, a Billing admin none.
-		// The processor bills the count the server's daily meter reports.
+		// The processor bills the seats that were bought, whoever holds them.
 		now := server.NowUtc()
 		requireUserPay6SeatMeter(ctx, t, team.NetworkId, time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), userPay6IncludedSeats)
 		subscription := model.GetLiveTeamSubscription(ctx, team.NetworkId)

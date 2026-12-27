@@ -38,6 +38,7 @@ type offerCodeFakeState struct {
 	bindingOffers map[string]string
 	// ledger: transaction id -> network
 	ledger map[string]server.Id
+	moves  map[string]model.StorePurchaseMove
 }
 
 func (self *offerCodeFakeState) clone() *offerCodeFakeState {
@@ -47,6 +48,7 @@ func (self *offerCodeFakeState) clone() *offerCodeFakeState {
 		bindings:      map[string]server.Id{},
 		bindingOffers: map[string]string{},
 		ledger:        map[string]server.Id{},
+		moves:         map[string]model.StorePurchaseMove{},
 	}
 	for k, v := range self.networks {
 		c.networks[k] = v
@@ -62,6 +64,9 @@ func (self *offerCodeFakeState) clone() *offerCodeFakeState {
 	}
 	for k, v := range self.ledger {
 		c.ledger[k] = v
+	}
+	for k, v := range self.moves {
+		c.moves[k] = v
 	}
 	return c
 }
@@ -124,9 +129,16 @@ func (self *offerCodeFakeStore) CreditedNetworkId(transactionId string) (server.
 	return networkId, ok
 }
 
+func (self *offerCodeFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
+	if move, ok := self.state.moves[originalTransactionId]; ok {
+		return &move
+	}
+	return nil
+}
+
 // offerCodeMoveFakeStore is the move rules' view of the binding tests' state:
-// no account here is deleted and no subscription moved, so the rules refuse
-// before they would write.
+// every account here has a sign-in, so the rules refuse before they would
+// write.
 type offerCodeMoveFakeStore struct {
 	state *offerCodeFakeState
 }
@@ -139,28 +151,47 @@ func (self *offerCodeMoveFakeStore) NetworkDeleted(networkId server.Id) bool {
 	return false
 }
 
-func (self *offerCodeMoveFakeStore) MovedTo(originalTransactionId string) (server.Id, bool) {
-	return server.Id{}, false
+func (self *offerCodeMoveFakeStore) GuestReach(networkId server.Id, now time.Time) (string, bool, error) {
+	return "it is not a guest account", self.state.networks[networkId], nil
+}
+
+func (self *offerCodeMoveFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
+	if move, ok := self.state.moves[originalTransactionId]; ok {
+		return &move
+	}
+	return nil
 }
 
 func (self *offerCodeMoveFakeStore) Move(transaction *validatedAppleTransaction, fromNetworkId server.Id, toNetworkId server.Id, replaceToNetworkId *server.Id) bool {
 	panic("the binding tests move no subscription")
 }
 
-func (self *offerCodeMoveFakeStore) CreditedNetworkId(transactionId string) (server.Id, bool) {
-	networkId, ok := self.state.ledger[transactionId]
+func (self *offerCodeMoveFakeStore) CreditedNetworkId(transaction *validatedAppleTransaction) (server.Id, bool) {
+	networkId, ok := self.state.ledger[transaction.transactionId]
 	return networkId, ok
 }
 
-func (self *offerCodeMoveFakeStore) Credit(transaction *validatedAppleTransaction) bool {
+func (self *offerCodeMoveFakeStore) CreditKnown(transaction *validatedAppleTransaction) bool {
+	return true
+}
+
+func (self *offerCodeMoveFakeStore) HoldsWindow(networkId server.Id, transaction *validatedAppleTransaction, now time.Time) bool {
+	return self.state.ledger[transaction.transactionId] == networkId
+}
+
+func (self *offerCodeMoveFakeStore) Credit(transaction *validatedAppleTransaction) (bool, error) {
 	panic("the binding tests move no subscription")
 }
 
-func (self *offerCodeMoveFakeStore) Rehome(transaction *validatedAppleTransaction, toNetworkId server.Id, now time.Time) bool {
+func (self *offerCodeMoveFakeStore) Rehome(transaction *validatedAppleTransaction, fromNetworkIds []server.Id, toNetworkId server.Id, now time.Time) []server.Id {
 	panic("the binding tests move no subscription")
 }
 
-func (self *offerCodeMoveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, toNetworkId server.Id, rehomed bool) {
+func (self *offerCodeMoveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, source storeMoveSource, toNetworkId server.Id, rehomed bool) {
+	panic("the binding tests move no subscription")
+}
+
+func (self *offerCodeMoveFakeStore) RecordCreditUnknown(transaction *validatedAppleTransaction, toNetworkId server.Id) {
 	panic("the binding tests move no subscription")
 }
 
@@ -221,8 +252,8 @@ func installOfferCodeFakes(t *testing.T) *offerCodeFakeEnv {
 	}
 	appleSubscriptionMoveRunFunc = func(
 		ctx context.Context,
-		callback func(store appleSubscriptionMoveTx) appleSubscriptionMoveResult,
-	) appleSubscriptionMoveResult {
+		callback func(store storePurchaseMoveTx[*validatedAppleTransaction]) storePurchaseMoveResult,
+	) storePurchaseMoveResult {
 		return callback(&offerCodeMoveFakeStore{state: env.state})
 	}
 	appleSubscriptionMoveLookupFunc = func(connOwner server.PgConn, ctx context.Context, originalTransactionId string, tokenNetworkId server.Id) (server.Id, bool) {
@@ -656,6 +687,23 @@ func TestVerifyAppleTokenlessPurchaseOfAnotherNetworkIsRecordedOnce(t *testing.T
 		connect.AssertEqual(t, event.Details["bound_network"], ownerNetworkId.String())
 		connect.AssertEqual(t, event.Details["original_transaction"], "orig-1")
 	}
+}
+
+// A subscription without a token that moved away from the guest it was bound to:
+// the binding still names the guest, and a report from the guest that is opened
+// again credits it nothing while the account that holds the subscription can be
+// reached. It is no question of an account mix-up for support either.
+func TestVerifyAppleTokenlessPurchaseMovedAwayIsNotTheBoundNetworks(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	clientSession, networkId := env.addNetwork(false, 0)
+	_, holderNetworkId := env.addNetwork(false, 0)
+	env.state.bindings["orig-1"] = networkId
+	env.state.moves["orig-1"] = model.StorePurchaseMove{FromNetworkId: networkId, ToNetworkId: holderNetworkId}
+
+	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-1", "tx-2", time.Hour), clientSession), VerifyPurchaseStatusWrongNetwork)
+	connect.AssertEqual(t, len(env.state.ledger), 0)
+	connect.AssertEqual(t, len(env.refreshed), 0)
+	connect.AssertEqual(t, len(env.recorded), 0)
 }
 
 // A family member's copy (inAppOwnershipType FAMILY_SHARED) is not a

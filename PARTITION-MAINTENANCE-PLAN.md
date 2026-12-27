@@ -680,7 +680,8 @@ bound) and §2.4l warns while it holds the horizon.
 | `CloseExpiredContracts` | Keyset pages of 256, one short transaction per contract, cursor checkpoint | seconds per page | paged (the model) |
 | `RemoveCompletedContracts`, orphan sweeps, close-evidence retention, net-escrow reconcile, flush and settlement chains, client reap, rollups, `TaskCleanup`, audit retention | 1k-50k-row batches, each committed | seconds per batch | paged |
 | `RemoveOldClientLocationReliabilities` | One unbatched DELETE on the 132 GB table, MaxTime 2 min | under its MaxTime | fits (Part B batches it) |
-| `RefreshFreeTransferBalances`, `SweepProviderAuditEvents`, `DeriveLocations` ingest cursors, `RebuildPointsLeaderboard`, `ExportStats` | One transaction or statement each | 60-80 s (`ExportStats`); the others unmeasured, estimated minutes | fits; §2.4l shows any that do not |
+| `RefreshFreeTransferBalances`, `CheckFreeTransferBalances`, `refresh-transfer-balances` (free grant) | Pages of 5,000 networks, one transaction per page, the day's cursor in `transfer_balance_grant_progress` (until 12-22 one transaction for the whole day, which ran past 20 minutes) | seconds per page | paged |
+| `SweepProviderAuditEvents`, `DeriveLocations` ingest cursors, `RebuildPointsLeaderboard`, `ExportStats` | One transaction or statement each | 60-80 s (`ExportStats`); the others unmeasured, estimated minutes | fits; §2.4l shows any that do not |
 | Tasks with MaxTime of 15 minutes or less; claims, heartbeats, startup scheduling | Bounded by deadline-derived statement timeouts | seconds | fits |
 | stmonitor | Its own observer role, 60 s budgets | under 60 s | fits; not an application role |
 | `db migrate` | One transaction per SQL migration; online migrations' concurrent builds; code migrations | seconds; a concurrent build on a large table takes hours | online migrations exempted per session; a long SQL migration starts with `SET LOCAL transaction_timeout = 0` |
@@ -1130,6 +1131,15 @@ partitioned, `maintain_contract_partitions` starts retiring weeks by itself
     inserts and an EXCLUSIVE lock upgraded at the rename would deadlock with it.
   - **Monitor:** `monitor/migration_fp2.go` accepts the partitioned shape
     (leaves, indexes read without ONLY, key `(run_id, measured_at)`).
+  - **Vacuum (2026-12-23):** a day vacuums every 50,000 new rows
+    (`VacuumInsertThreshold`), about 130 times at 6.5 million rows a day,
+    instead of after a fifth of the day. The URL probe census reads the last
+    four hours through an index only, and fetches from the heap each row that
+    no vacuum has seen; late in the day that could be every row it reads.
+    Only days made after the change have the setting. An older one takes it
+    with `ALTER TABLE <day> SET (autovacuum_vacuum_insert_scale_factor = 0,
+    autovacuum_vacuum_insert_threshold = 50000)`, a catalog change under SHARE
+    UPDATE EXCLUSIVE, which blocks no read or write.
 
 ### C3. `finished_task`: daily partitions kept 8 days (decided 2026-10-24)
 

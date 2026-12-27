@@ -31,6 +31,8 @@ var intendedNetworkReportedRoutes = []string{
 	"POST /subscription/stripe/payment-sheet",
 	"POST /stripe/payment-intent",
 	"POST /subscription/cancel",
+	"POST /subscription/stripe/plan-change",
+	"POST /subscription/stripe/plan-change/preview",
 	"POST /subscription/resume",
 	"POST /stripe/customer-portal",
 	// USDC/Solana payment intents, balance codes, store and x402 purchases
@@ -68,6 +70,7 @@ var intendedNetworkReportedRoutes = []string{
 	"POST /account/api-key/remove",
 	"POST /network/auth-keys",
 	"POST /network/auth-key-revoke",
+	"POST /network/auth-key-name",
 	"POST /network/revoke-session",
 	"POST /network/revoke-other-sessions",
 	// OAuth authorize and consent

@@ -2,7 +2,7 @@
 
 package api
 
-// What the plan sheet is told of a network's plan (computeApiTiersCaller), read on Postgres.
+// What the plan sheet is told of a network's plan (planCaller), read on Postgres.
 
 import (
 	"testing"
@@ -13,15 +13,17 @@ import (
 	"github.com/urnetwork/sidecar/handler"
 )
 
-// A network with no Pro, plan or Team is told so while its log is still hosted, where nothing else marks it as
-// Community: the sheet marked no plan as its own. One that pays is not.
-func TestComputeApiTiersCallerTellsOfANetworkWithNoPlan(t *testing.T) {
+// A network with no Pro, plan or Team is told so while its log is hosted, where nothing marks it as one that keeps its
+// own storage: the sheet marked no plan as its own. One that pays is not.
+func TestComputeApiPlanCallerTellsOfANetworkWithNoPlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false})()
 		freeId, proId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, freeId, "plan-sheet-"+freeId.String(), server.NewId())
 		model.Testing_CreateNetwork(ctx, proId, "plan-sheet-"+proId.String(), server.NewId())
+		if err := model.Testing_HoldNetworkLog(ctx, freeId); err != nil {
+			tb.Fatal(err)
+		}
 		now := server.NowUtc()
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
@@ -29,16 +31,16 @@ func TestComputeApiTiersCallerTellsOfANetworkWithNoPlan(t *testing.T) {
 				StartBalanceByteCount: 1024, BalanceByteCount: 1024,
 			})
 		})
+		mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 		for _, network := range []struct {
 			networkId server.Id
-			noPlan    bool
+			tier      model.NetworkTier
 		}{
-			{freeId, true}, {proId, false},
+			{freeId, model.NetworkTierFree}, {proId, model.NetworkTierPro},
 		} {
 			caller := &handler.ComputeApiCaller{NetworkId: network.networkId}
-			computeApiTiersCaller(ctx, caller)
-			if caller.NoPlan != network.noPlan || caller.Community || caller.Team {
-				tb.Errorf("the plan sheet is told %+v of a network with no plan %t", caller, network.noPlan)
+			if refusal := mount.planCaller(ctx, caller); refusal != nil || caller.NetworkTier != string(network.tier) || caller.Community || caller.Team {
+				tb.Errorf("the plan sheet is told %+v (%+v) of a network on %s", caller, refusal, network.tier)
 			}
 		}
 	})

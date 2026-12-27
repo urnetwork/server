@@ -292,17 +292,12 @@ func ListLiveTeamSubscriptionsInConn(connOwner server.PgConn, ctx context.Contex
 
 // Removes the network's rows in its deletion transaction, the one way a row goes.
 func removeNetworkTeamSubscriptionsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	removeNetworkTeamSeatsInTx(ctx, tx, networkId)
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`DELETE FROM team_subscription WHERE network_id = $1`,
 		networkId,
 	))
-	if !server.SidecarTeamSeatLinked() {
-		return
-	}
-	for _, table := range []string{"team_seat_subscription", "team_seat_order", "team_seat_wait"} {
-		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM `+table+` WHERE network_id = $1`, networkId))
-	}
 }
 
 // Whether the period that starts at periodStart has its team grant, live or ended.
@@ -481,23 +476,8 @@ func RestoreTeamCreditLinesInTx(ctx context.Context, tx server.PgTx, networkId s
 // The grant and line that have not ended at now of every period of the network that no paid
 // renewal covers: those that start at or after the end of its newest team renewal, which
 // RefreshTeamTransferBalances wrote at an anchor ahead of the period's invoice.
-func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) []server.Id {
-	var paidEndTime *time.Time
-	server.Raise(tx.QueryRow(
-		ctx,
-		`
-			SELECT MAX(end_time)
-			FROM subscription_renewal
-			WHERE
-				network_id = $1 AND
-				subscription_type = $2 AND
-				-- a store's periods are paid apart (team_store_model.go)
-				NOT (market = ANY($3::varchar[]))
-		`,
-		networkId,
-		SubscriptionTypeTeam,
-		teamStoreMarkets(),
-	).Scan(&paidEndTime))
+func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, now time.Time) []server.Id {
+	paidEndTime := teamStripePaidEndInTx(ctx, tx, networkId)
 	if paidEndTime == nil {
 		return nil
 	}
@@ -512,8 +492,15 @@ func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, network
 				(grant_kind IS NOT DISTINCT FROM $2 OR grant_kind IS NOT DISTINCT FROM $3) AND
 				$4 <= start_time AND
 				$5 < end_time AND
-				-- a named payment bought it (setTeamGrantTokenInTx)
-				purchase_token IS NULL
+				-- what a store's subscription granted the same Team is its own
+				NOT EXISTS (
+					SELECT 1
+					FROM team_seat_grant
+					WHERE
+						team_seat_grant.network_id = transfer_balance.network_id AND
+						team_seat_grant.balance_id = transfer_balance.balance_id AND
+						(team_seat_grant.market <> $6 OR team_seat_grant.subscription_ref <> $7)
+				)
 			ORDER BY balance_id
 		`,
 		networkId,
@@ -521,7 +508,28 @@ func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, network
 		GrantKindTeamCredit,
 		paidEndTime.UTC(),
 		now,
+		SubscriptionMarketStripe,
+		subscriptionId,
 	)
+}
+
+// The end of the newest period a Team's Stripe subscription paid for, nil for none.
+func teamStripePaidEndInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paidEndTime *time.Time) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT MAX(end_time)
+			FROM subscription_renewal
+			WHERE
+				network_id = $1 AND
+				subscription_type = $2 AND
+				market = $3
+		`,
+		networkId,
+		SubscriptionTypeTeam,
+		SubscriptionMarketStripe,
+	).Scan(&paidEndTime))
+	return
 }
 
 // A Team's Stripe subscription ended: when its row is live, ends, at now, every credit line that
@@ -542,24 +550,26 @@ func EndTeamSubscriptionInTx(
 	}
 	now = now.UTC()
 	subscription := GetTeamSubscriptionInTx(ctx, tx, networkId, subscriptionId)
-	if subscription == nil {
-		// one that sells further seats alone (team_seat_model.go): what it paid stands to its period's end
-		return endTeamSeatSubscriptionInTx(ctx, tx, networkId, subscriptionId, now), nil
-	}
-	if subscription.EndTime != nil {
+	if subscription == nil || subscription.EndTime != nil {
 		return false, nil
 	}
 	// one key set for the transaction's one ownership probe
 	balanceIds := teamCreditLineIdsInTx(ctx, tx, networkId, now)
-	for _, balanceId := range unpaidTeamPeriodBalanceIdsInTx(ctx, tx, networkId, now) {
+	for _, balanceId := range unpaidTeamPeriodBalanceIdsInTx(ctx, tx, networkId, subscriptionId, now) {
 		if !slices.Contains(balanceIds, balanceId) {
 			balanceIds = append(balanceIds, balanceId)
 		}
 	}
 	endedBalanceIds = endTeamBalancesInTx(ctx, tx, networkId, balanceIds, now)
 	ended = EndTeamSubscriptionRowInTx(ctx, tx, networkId, subscriptionId, now)
-	// its further seats stay paid to the period's end, as the grant does, and none renews
-	endTeamSeatSubscriptionInTx(ctx, tx, networkId, subscriptionId, now)
+	if seat := GetTeamSeatInTx(ctx, tx, SubscriptionMarketStripe, subscriptionId); seat != nil {
+		// the seats stay to the end of what was paid, not of a month opened ahead of its payment
+		paidEndTime := now
+		if stripePaidEndTime := teamStripePaidEndInTx(ctx, tx, networkId); stripePaidEndTime != nil {
+			paidEndTime = *stripePaidEndTime
+		}
+		EndTeamSeatInTx(ctx, tx, seat, paidEndTime, now)
+	}
 	glog.Infof("[quota][team]%s subscription ended, balances ended: %d\n", networkId, len(endedBalanceIds))
 	return
 }
@@ -586,10 +596,16 @@ func HasOpenStripeInvoicePaymentFailureInTx(ctx context.Context, tx server.PgTx,
 // pro.yml's team: prices as a test sets them.
 type Testing_TeamPrices struct {
 	BaseUsd            float64
+	BaseYearUsd        float64
 	SeatUsd            float64
+	SeatYearUsd        float64
 	IncludedSeats      int64
 	TransferTibUsd     float64
 	StorageGibMonthUsd float64
+	// pro.yml's seat_quotas; nil sells no pooled cap, as every Team had it before
+	SeatQuotas []string
+	// pro's storage, which a seat adds with "storage" among SeatQuotas; 0 leaves the config's
+	StorageByteCount int64
 }
 
 // Stands in for pro.yml's team: prices, with pro's data and the credit line at 10 TiB, on the
@@ -599,15 +615,23 @@ func Testing_SetTeamPrices(prices Testing_TeamPrices) func() {
 	c := Pro()
 	prevData := c.Pro.Data
 	prevTeam := c.Team
+	prevProSidecar := c.Pro.Sidecar
 	c.Pro.Data = 10 * Tib
+	if 0 < prices.StorageByteCount {
+		c.Pro.Sidecar = c.Pro.Sidecar.withLimit(quotaStorageLimitKey, prices.StorageByteCount)
+	}
 	c.Team.PriceBaseUsd = prices.BaseUsd
+	c.Team.PriceBaseYearUsd = prices.BaseYearUsd
 	c.Team.PriceSeatUsd = prices.SeatUsd
+	c.Team.PriceSeatYearUsd = prices.SeatYearUsd
+	c.Team.SeatQuotas = prices.SeatQuotas
 	c.Team.IncludedSeats = prices.IncludedSeats
 	c.Team.CreditLine = 10 * Tib
 	c.Team.overageTransferTibUsd = prices.TransferTibUsd
 	c.Team.overageStorageGibMonthUsd = prices.StorageGibMonthUsd
 	return func() {
 		c.Pro.Data = prevData
+		c.Pro.Sidecar = prevProSidecar
 		c.Team = prevTeam
 	}
 }

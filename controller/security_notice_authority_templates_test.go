@@ -69,6 +69,20 @@ func TestSecurityNetworkAuthorityNoticeIsNeverSentBySms(t *testing.T) {
 	}
 }
 
+// A change of what a person may manage by one of the network's own roles has its own words, and names neither the role,
+// the right nor the person.
+func TestSecurityNetworkAuthorityNoticeSaysWhoMayManageChanged(t *testing.T) {
+	notice := &SecurityNetworkAuthorityChangedTemplate{}
+	notice.Changes = []*model.SecurityNetworkAuthorityChange{
+		{ChangeTime: time.Date(2026, 11, 15, 9, 30, 0, 0, time.UTC), Action: model.SecurityNetworkAuthorityRoleRights},
+	}
+	_, bodyHtml, bodyText := securityNoticeText(t, notice)
+	want := "Who may manage the network through one of its own roles changed"
+	if !strings.Contains(bodyText, "Change: "+want+"\n") || !strings.Contains(bodyHtml, html.EscapeString(want)) {
+		t.Fatalf("the notice does not say it:\n%s", bodyText)
+	}
+}
+
 // A new SCIM bearer (QD-828): the notice says one was issued and that the earlier one stopped working, and names no
 // bearer, IdP or member.
 func TestSecurityNetworkAuthorityNoticeSaysAScimTokenWasIssued(t *testing.T) {
@@ -86,11 +100,35 @@ func TestSecurityNetworkAuthorityNoticeSaysAScimTokenWasIssued(t *testing.T) {
 	}
 }
 
+// Every change of how a team's identity provider lets people in has words of its
+// own, which name no provider, member or secret.
+func TestSecurityNetworkAuthorityNoticeSaysWhatBecameOfAProvider(t *testing.T) {
+	seen := map[string]bool{}
+	for _, action := range []string{
+		model.SecurityNetworkAuthorityIdpSecret,
+		model.SecurityNetworkAuthorityIdpRemoved,
+		model.SecurityNetworkAuthoritySsoRequired,
+		model.SecurityNetworkAuthoritySsoNotRequired,
+		model.SecurityNetworkAuthorityMemberReadmit,
+		model.SecurityNetworkAuthorityIdpRepair,
+	} {
+		notice := &SecurityNetworkAuthorityChangedTemplate{}
+		notice.Changes = []*model.SecurityNetworkAuthorityChange{{ChangeTime: time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC), Action: action}}
+		_, _, bodyText := securityNoticeText(t, notice)
+		_, change, _ := strings.Cut(bodyText, "Change: ")
+		change, _, _ = strings.Cut(change, "\n")
+		if change == "" || change == action || strings.Contains(change, "_") || seen[change] {
+			t.Errorf("%s reads %q", action, change)
+		}
+		seen[change] = true
+	}
+}
+
 // The sign-in rule (§7.6): each notice says what the network takes from now on, and neither is the default text.
 func TestSecurityNetworkAuthorityNoticeSaysTheSignInRuleChanged(t *testing.T) {
 	for action, want := range map[string]string{
-		model.SecurityNetworkAuthoritySsoRequired: "The network now takes only its sign-in provider's sign-ins",
-		model.SecurityNetworkAuthoritySsoOptional: "The network no longer takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthoritySsoRequired:    "The network now takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthoritySsoNotRequired: "The network no longer takes only its sign-in provider's sign-ins",
 		model.SecurityNetworkAuthoritySsoDomainFailing: "The DNS record that verifies the network's domain is missing. Unless it is put back within days, " +
 			"the domain is dropped and the network no longer takes only its sign-in provider's sign-ins",
 		model.SecurityNetworkAuthorityOwnerReauth: "Owners of the network can sign in without its sign-in provider again",

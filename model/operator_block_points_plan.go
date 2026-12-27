@@ -47,11 +47,12 @@ const paymentPlanReliabilityReadSql = `
 		valid_counts.network_id,
 		valid_counts.client_id,
 		COUNT(*),
-		SUM(1.0/valid_counts.valid_client_count)
+		SUM(COALESCE(valid_counts.latency_share_ppb / 1000000000.0, 1.0/valid_counts.valid_client_count))
 	FROM (
 		SELECT
 			network_id,
 			client_id,
+			latency_share_ppb,
 			COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
 		FROM client_reliability
 		WHERE

@@ -844,8 +844,11 @@ func TestSnHotkeyWalletMappingRefusalsAreCoded(t *testing.T) {
 	}{
 		{err: model.ErrHotkeyWalletMappingNetworkHotkeys, status: http.StatusForbidden, body: model.ErrHotkeyWalletMappingNetworkHotkeys.Error()},
 		{err: model.ErrHotkeyWalletMappingNewGenerations, status: http.StatusBadRequest, body: model.ErrHotkeyWalletMappingNewGenerations.Error()},
+		// one of the wallet routes' own refusals (2ff56f1dd): its words alone, on the 500 its clients pin
 		{err: errors.Join(protocol.ErrWalletMappingIntegrity, undeclared), status: http.StatusInternalServerError, body: protocol.ErrWalletMappingIntegrity.Error()},
+		// any other failure's cause stays out of the answer
 		{err: undeclared, status: http.StatusInternalServerError, body: router.UnexpectedErrorMessage},
+		{err: errors.New("dial https://rpc.example/synthetic-key"), status: http.StatusInternalServerError, body: router.UnexpectedErrorMessage},
 	} {
 		refusal := snWalletMappingAnswer(snHotkeyWalletMappingRefusal(c.err))
 		recorder := httptest.NewRecorder()

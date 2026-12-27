@@ -64,7 +64,9 @@ func releaseGateSuiteGeneratorDigest(path string) (string, error) {
 // own executable before running cases. Re-executed children borrow this exact
 // binary; only the preparing process removes its private directory after join.
 func TestMain(m *testing.M) {
-	os.Exit(runReleaseGateSuiteTests(m.Run))
+	os.Exit(runReleaseGateSuiteTests(func() int {
+		return RunTests(m)
+	}))
 }
 
 // Compilation can depend on cold caches and toolchain setup. It is not service

@@ -3,6 +3,7 @@ module github.com/urnetwork/server
 go 1.27.5
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/ChainSafe/go-schnorrkel v1.1.0
 	github.com/TwiN/go-away v1.8.1
 	github.com/anishathalye/porcupine v1.3.1
@@ -13,6 +14,7 @@ require (
 	github.com/coinbase/cdp-sdk/go v0.0.0-20261201184644-b770a9774720
 	github.com/coreos/go-semver v0.3.1
 	github.com/creack/pty v1.1.24
+	github.com/decred/base58 v1.0.6
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/docopt/docopt-go v0.0.0-20180111231733-ee0de3bc6815
 	github.com/emersion/go-imap/v2 v2.0.0-beta.9
@@ -42,6 +44,7 @@ require (
 	github.com/mr-tron/base58 v1.3.1
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/nyaruka/phonenumbers/v2 v2.1.0
+	github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f
 	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/logging v0.2.4
@@ -84,7 +87,6 @@ require (
 )
 
 require (
-	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/ProjectZKM/Ziren/crates/go-runtime/zkvm_runtime v0.0.0-20261129081121-7400c2472ab8 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
@@ -92,10 +94,8 @@ require (
 	github.com/benbjohnson/clock v1.3.5 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.30.0 // indirect
-	github.com/blang/semver/v4 v4.0.0 // indirect
 	github.com/blendle/zapdriver v1.3.1 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
-	github.com/consensys/gnark v0.15.0 // indirect
 	github.com/consensys/gnark-crypto v0.22.0 // indirect
 	github.com/cosmos/go-bip39 v1.0.0 // indirect
 	github.com/crate-crypto/go-eth-kzg v1.5.0 // indirect
@@ -103,7 +103,6 @@ require (
 	github.com/davidlazar/go-crypto v0.0.0-20200604182044-b73af7476f6c // indirect
 	github.com/deckarep/golang-set v1.8.0 // indirect
 	github.com/deckarep/golang-set/v2 v2.9.0 // indirect
-	github.com/decred/base58 v1.0.6 // indirect
 	github.com/decred/dcrd/crypto/blake256 v1.1.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
@@ -180,7 +179,6 @@ require (
 	github.com/multiformats/go-multistream v0.6.1 // indirect
 	github.com/multiformats/go-varint v0.1.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect
@@ -204,10 +202,8 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/ronanh/intcomp v1.1.1 // indirect
 	github.com/rs/cors v1.11.1 // indirect
 	github.com/rs/xid v1.6.0 // indirect
-	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/russellhaering/goxmldsig v1.6.1 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
@@ -219,6 +215,7 @@ require (
 	github.com/supranational/blst v0.3.17 // indirect
 	github.com/syndtr/goleveldb v1.0.1-0.20210819022825-2ae1ddf74ef7 // indirect
 	github.com/teambition/rrule-go v1.8.2 // indirect
+	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/theodorsm/covert-dtls v1.5.1 // indirect
 	github.com/tinylib/msgp v1.6.5 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
@@ -263,6 +260,11 @@ replace github.com/urnetwork/operator-core => ../operator-core
 replace github.com/urnetwork/operator-core/coretest => ../operator-core/coretest
 
 replace github.com/pion/sctp => ../connect/sctp
+
+// go-yamux v5.1.0 with a refused memory reservation failing only its stream
+// (connect/yamux/URNETWORK.md). A dependency's replacements are ignored, so
+// select connect's copy here too, or the gossip node builds with v5.1.0.
+replace github.com/libp2p/go-yamux/v5 => ../connect/yamux
 
 replace github.com/urnetwork/proxy => ../proxy
 
@@ -328,9 +330,3 @@ replace github.com/redis/go-redis/v9 => ./third_party/go-redis
 // loop, so a write allocates no defer record (third_party/utls/URNETWORK.md;
 // CPUOPT7 P3).
 replace github.com/refraction-networking/utls => ./third_party/utls
-
-// gnark's go.mod names this tool, and nothing here builds it. Its module cannot be
-// fetched, from the proxy or its origin, so go list -m all could not load the complete
-// graph. A dependency's exclude does not reach this module, so each main module that
-// reaches gnark repeats this one.
-exclude github.com/consensys/gnark-solidity-checker v0.2.0

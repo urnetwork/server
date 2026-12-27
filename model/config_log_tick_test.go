@@ -218,7 +218,9 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 		}
 	}
 	networkId := server.Id(world.NetworkId())
-	result, err := sequencer.RetainNetwork(t.Context(), networkId, world.Clock().Now().Add(400*24*time.Hour), DefaultConfigLogRetentionSettings())
+	retentionSettings := DefaultConfigLogRetentionSettings()
+	retentionSettings.Enabled = true
+	result, err := sequencer.RetainNetwork(t.Context(), networkId, world.Clock().Now().Add(400*24*time.Hour), retentionSettings)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.Point, uint64(1))
 	connect.AssertEqual(t, result.DeletedCount, 0)
@@ -226,6 +228,59 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, len(read.Entries), 4)
 	connect.AssertEqual(t, read.SignedGenesis != nil, true)
+}
+
+// Until retention is enabled a pass deletes nothing, however old the log: the same log, with two bases long past their
+// keep, loses its entries before the retention point once it is.
+func TestConfigLogRetentionIsOffByDefault(t *testing.T) {
+	cluster := testConfigLogFakeCluster(t)
+	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
+	settings := DefaultConfigLogSettings()
+	settings.Clock = world.Clock()
+	sequencer := NewConfigLogSequencer(cluster, settings, nil)
+	suite := testConfigLogSuiteSequencer{sequencer: sequencer}
+	if err := world.Start(suite); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := world.PostMemberAdmit(suite); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := world.FoldRows()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.PostFold(suite, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	networkId := server.Id(world.NetworkId())
+	now := world.Clock().Now().Add(400 * 24 * time.Hour)
+	objectCount := func() int {
+		count := 0
+		for _, prefix := range []string{sidecar.ConfigEntryKeyPrefix(world.NetworkId()), configLogRowsKeyPrefix(world.NetworkId())} {
+			infos, more, err := cluster.List(t.Context(), prefix, "", 100)
+			if err != nil || more {
+				t.Fatalf("the store's objects: more %t, %v", more, err)
+			}
+			count += len(infos)
+		}
+		return count
+	}
+	before := objectCount()
+
+	retentionSettings := DefaultConfigLogRetentionSettings()
+	connect.AssertEqual(t, retentionSettings.Enabled, false)
+	result, err := sequencer.RetainNetwork(t.Context(), networkId, now, retentionSettings)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, result.DeletedCount, 0)
+	connect.AssertEqual(t, objectCount(), before)
+
+	retentionSettings.Enabled = true
+	result, err = sequencer.RetainNetwork(t.Context(), networkId, now, retentionSettings)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, 0 < result.DeletedCount, true)
+	connect.AssertEqual(t, objectCount(), before-result.DeletedCount)
 }
 
 // The admission suite's api over server's sequencer on T2's fake cluster: its three appends and the read; it
@@ -343,6 +398,53 @@ func (self *testConfigLogActivationNet) ownerKey() *sidecartest.AdmissionRecover
 	key := self.RecoveryKey(owner.MemberId, "owner")
 	self.MustLand(self.Sign(owner, bridge.SignedType_SIGNED_RECOVERY_BIND, self.RecoveryBind(key)))
 	return key
+}
+
+// An Admin for each label, with an invited laptop and a bound recovery key each, whose keys it answers. Of one person's
+// waiting recoveries the newest goes in and closes the others (owner decision 1343), so those that activate beside each
+// other are several persons'.
+func (self *testConfigLogActivationNet) adminKeys(labels ...string) []*sidecartest.AdmissionRecoveryKey {
+	self.t.Helper()
+	owner := self.Owner()
+	memberIds := []sidecar.Id{}
+	laptops := []*sidecartest.AdmissionDevice{}
+	for _, label := range labels {
+		memberId := self.AdmitMember(owner, label, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		laptop := self.Device(label+" laptop", memberId)
+		self.AdmitDevice(owner, laptop, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+		memberIds, laptops = append(memberIds, memberId), append(laptops, laptop)
+	}
+	self.MustLand(self.Sign(owner, bridge.SignedType_SIGNED_ADMIN_SET, self.AdminSet([]sidecar.Id{owner.MemberId}, memberIds, 0)))
+	keys := []*sidecartest.AdmissionRecoveryKey{}
+	for i, laptop := range laptops {
+		key := self.RecoveryKey(memberIds[i], labels[i])
+		if needed, _ := self.State().Threshold(); needed == 1 {
+			self.MustLand(self.Sign(laptop, bridge.SignedType_SIGNED_RECOVERY_BIND, self.RecoveryBind(key)))
+		} else {
+			bindId, _ := self.Propose(laptop, bridge.SignedType_SIGNED_RECOVERY_BIND, self.RecoveryBind(key))
+			self.MustLand(self.Sign(owner, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, self.Cosign(bindId)))
+		}
+		keys = append(keys, key)
+	}
+	if scheduled := self.takeScheduled(); len(scheduled) != 0 {
+		self.t.Fatalf("the admins scheduled %v", scheduled)
+	}
+	return keys
+}
+
+// An Admin's key proposes their device and the owner's laptop signs beside it where the network takes two signatures,
+// which leaves the window as it is. Answers the proposal and when its window ends.
+func (self *testConfigLogActivationNet) proposeAdmin(key *sidecartest.AdmissionRecoveryKey, device *sidecartest.AdmissionDevice) ([]byte, time.Time) {
+	self.t.Helper()
+	proposalId := self.ProposeByRecovery(key, device)
+	due := self.mustSchedule(proposalId)
+	if needed, _ := self.State().Threshold(); 1 < needed {
+		self.MustLand(self.Sign(self.Owner(), bridge.SignedType_SIGNED_AUTHORITY_COSIGN, self.Cosign(proposalId)))
+		if again := self.mustSchedule(proposalId); !again.Equal(due) {
+			self.t.Fatalf("a device's cosign moved the window's end from %s to %s", due, again)
+		}
+	}
+	return proposalId, due
 }
 
 // §22.7's recovery window row on server's sequencer: api takes the activation ticks its readers take and
@@ -584,14 +686,14 @@ func TestActivationTicksKeepAMinuteApart(t *testing.T) {
 	networkId := server.Id(net.NetworkId())
 	owner := net.Owner()
 	key := net.ownerKey()
-	phone, tablet, watch := net.Device("owner phone", owner.MemberId), net.Device("owner tablet", owner.MemberId), net.Device("owner watch", owner.MemberId)
+	adminKeys := net.adminKeys("admin b", "admin c")
+	phone := net.Device("owner phone", owner.MemberId)
+	tablet, watch := net.Device("b tablet", adminKeys[0].MemberId), net.Device("c watch", adminKeys[1].MemberId)
 	phoneId := net.ProposeByRecovery(key, phone)
 	net.mustSchedule(phoneId)
-	tabletId := net.ProposeByRecovery(key, tablet)
-	tabletDue := net.mustSchedule(tabletId)
+	tabletId, tabletDue := net.proposeAdmin(adminKeys[0], tablet)
 	net.Wait(20 * time.Second)
-	watchId := net.ProposeByRecovery(key, watch)
-	watchDue := net.mustSchedule(watchId)
+	watchId, watchDue := net.proposeAdmin(adminKeys[1], watch)
 
 	net.waitUntil(tabletDue)
 	first := net.run(phoneId)
@@ -628,6 +730,33 @@ func TestActivationTicksKeepAMinuteApart(t *testing.T) {
 	net.CheckAgreement()
 }
 
+// Of an Owner's recoveries that wait together the newest goes in, by their code alone, and closes the others (owner
+// decision 1343): the older one's task waits on while the newest does, activates nothing, and ends once it is closed.
+func TestAnOwnersNewestRecoveryClosesTheOlder(t *testing.T) {
+	net := newTestConfigLogActivationNet(t)
+	owner := net.Owner()
+	key := net.ownerKey()
+	phone, tablet := net.Device("owner phone", owner.MemberId), net.Device("owner tablet", owner.MemberId)
+	phoneId := net.ProposeByRecovery(key, phone)
+	net.mustSchedule(phoneId)
+	tabletId := net.ProposeByRecovery(key, tablet)
+	due := net.mustSchedule(tabletId)
+
+	net.waitUntil(due)
+	older := net.run(phoneId)
+	if older.N != nil || older.RunAt == nil || !older.RunAt.Equal(due.Add(net.settings.ActivationRecheckInterval)) || net.Admitted(phone) || net.Admitted(tablet) {
+		t.Fatalf("the older recovery's run: %+v", older)
+	}
+	if newest := net.run(tabletId); newest.N == nil || !net.Admitted(tablet) || net.Admitted(phone) {
+		t.Fatalf("the newest recovery's run: %+v", newest)
+	}
+	net.waitUntil(*older.RunAt)
+	if result := net.run(phoneId); result.N != nil || result.RunAt != nil || net.Admitted(phone) {
+		t.Fatalf("the closed recovery's run: %+v", result)
+	}
+	net.CheckAgreement()
+}
+
 // A task reads the tip the store holds, whichever api instance wrote it: a second instance, loaded before a
 // proposal landed through the first, activates that proposal from the store's entries; and the first, which
 // never saw the second's tick, finds it when its own task reads, and keeps its next tick a minute from it.
@@ -636,7 +765,8 @@ func TestAnActivationTaskReadsTheStoresTip(t *testing.T) {
 	networkId := server.Id(net.NetworkId())
 	owner := net.Owner()
 	key := net.ownerKey()
-	phone, tablet := net.Device("owner phone", owner.MemberId), net.Device("owner tablet", owner.MemberId)
+	adminKey := net.adminKeys("admin b")[0]
+	phone, tablet := net.Device("owner phone", owner.MemberId), net.Device("b tablet", adminKey.MemberId)
 	phoneId := net.ProposeByRecovery(key, phone)
 	net.mustSchedule(phoneId)
 
@@ -647,8 +777,7 @@ func TestAnActivationTaskReadsTheStoresTip(t *testing.T) {
 	if admitted, err := other.Admitted(net.Context(), networkId, owner.SidecarId); err != nil || !admitted {
 		t.Fatalf("the other instance's load: %v", err)
 	}
-	tabletId := net.ProposeByRecovery(key, tablet)
-	due := net.mustSchedule(tabletId)
+	tabletId, due := net.proposeAdmin(adminKey, tablet)
 
 	net.waitUntil(due)
 	// one activation a tick here, so the phone's is left for the first instance
@@ -807,16 +936,17 @@ func TestAnActivationTaskIsScheduledOncePerProposal(t *testing.T) {
 func TestAnActivationKeepsToConfigAdmissions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		tb.Cleanup(Testing_SetEnforceSidecarLimits(true))
-		tb.Cleanup(Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{ConfigAdmissionsLimitKey: 2}))
+		tb.Cleanup(Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{ConfigAdmissionsLimitKey: 3}))
 		net := newTestConfigLogActivationNetWithCap(t, CheckConfigActivationCap)
 		networkId := server.Id(net.NetworkId())
 		owner := net.Owner()
 		key := net.ownerKey()
-		phone, tablet := net.Device("owner phone", owner.MemberId), net.Device("owner tablet", owner.MemberId)
+		// the owner's laptop and the admin's take two of the three
+		adminKey := net.adminKeys("admin b")[0]
+		phone, tablet := net.Device("owner phone", owner.MemberId), net.Device("b tablet", adminKey.MemberId)
 		phoneId := net.ProposeByRecovery(key, phone)
 		net.mustSchedule(phoneId)
-		tabletId := net.ProposeByRecovery(key, tablet)
-		due := net.mustSchedule(tabletId)
+		tabletId, due := net.proposeAdmin(adminKey, tablet)
 		both := &bridge.ApiTick{ActivatedProposalIds: [][]byte{phoneId, tabletId}}
 		if count := ConfigTickAdmissionCount(net.State(), both); count != 2 {
 			t.Fatalf("the tick admits %d", count)
@@ -826,7 +956,7 @@ func TestAnActivationKeepsToConfigAdmissions(t *testing.T) {
 		tip := net.Tip().GetVersion()
 		_, err := net.sequencer.AppendTick(net.Context(), networkId, both)
 		quotaRefusal := &QuotaRefusalError{}
-		if !errors.As(err, &quotaRefusal) || quotaRefusal.Refusal.LimitKey != ConfigAdmissionsLimitKey || quotaRefusal.Refusal.Limit != 2 {
+		if !errors.As(err, &quotaRefusal) || quotaRefusal.Refusal.LimitKey != ConfigAdmissionsLimitKey || quotaRefusal.Refusal.Limit != 3 {
 			t.Fatalf("a tick past the cap: %v", err)
 		}
 		net.Sync()

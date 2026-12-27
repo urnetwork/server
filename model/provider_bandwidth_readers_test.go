@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -48,6 +49,11 @@ func TestProviderBandwidthHasNoRankingReader(t *testing.T) {
 		source, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		// each pattern holds one of these plain words, which are found much
+		// faster
+		if !bytes.Contains(bytes.ToLower(source), []byte("provider_bandwidth")) && !bytes.Contains(source, []byte("GetProviderBandwidthProbeSample")) {
+			return nil
 		}
 		relative, err := filepath.Rel(root, path)
 		if err != nil {

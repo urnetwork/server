@@ -393,6 +393,11 @@ func (self *site5Team) join(ctx context.Context, t testing.TB, name string, role
 	if _, err := self.AdmitMember(ctx, self.ana, member); err != nil {
 		t.Fatalf("admit %s: %v", name, err)
 	}
+	// no device lets in an admin's first one
+	devices, err := self.AddMemberDevices(ctx, member, invite, 1)
+	if err != nil {
+		t.Fatalf("%s's phone: %v", name, err)
+	}
 	if role == bridge.MemberRole_MEMBER_ROLE_ADMIN {
 		if _, err := self.SetAdmins(ctx, self.ana, []*WorldTeamMember{member}); err != nil {
 			t.Fatalf("set %s's admin role: %v", name, err)
@@ -400,10 +405,6 @@ func (self *site5Team) join(ctx context.Context, t testing.TB, name string, role
 		if err := self.AwaitServerRole(ctx, member, model.NetworkMemberRoleAdmin); err != nil {
 			t.Fatalf("mirror %s's admin role: %v", name, err)
 		}
-	}
-	devices, err := self.AddMemberDevices(ctx, member, invite, 1)
-	if err != nil {
-		t.Fatalf("%s's phone: %v", name, err)
 	}
 	return &site5Person{WorldTeamMember: member, phone: devices[0]}
 }

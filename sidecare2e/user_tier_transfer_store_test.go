@@ -133,7 +133,7 @@ func TestE2eUserTier21Migration(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		// a network without a plan keeps its log at home, a switch that is off by default
-		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 		meter := newUserTierTransferMeter()
 		base := newUserVariantBase(t, featTierSettings(meter.EvsUsageRecorder))
 		ctx, cancel := base.World.StepContext(t.Context(), 9*time.Minute)

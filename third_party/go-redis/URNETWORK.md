@@ -2,14 +2,14 @@
 
 This directory is the unmodified source distribution of
 `github.com/redis/go-redis/v9 v9.23.0` (module zip
-`h1:/TTVdJa8BRNsybwwGGnmiYktHNlUXtbOQxlWpHBPL3s=`), except for the narrowly
-scoped change below, the added
-`internal/pool/urnetwork_conn_check_skip_test.go`, and the removed upstream
+`h1:/TTVdJa8BRNsybwwGGnmiYktHNlUXtbOQxlWpHBPL3s=`), except for the two
+narrowly scoped changes below, their added `internal/pool/urnetwork_*` files,
+and the removed upstream
 `.github/` and `.claude/` directories, `AGENTS.md` and `CLAUDE.md` (upstream's
 CI and assistant instructions). The upstream BSD license and source headers
 are preserved.
 
-## The change
+## The change: SkipConnCheckWithin
 
 Every `ConnPool.Get` that takes a connection from the idle list checks its
 socket first (`isHealthyConn`, then `connCheck`): it clears the deadlines and
@@ -91,3 +91,43 @@ saving.
 Every main module that wants the change must replace
 `github.com/redis/go-redis/v9` with this directory; Go does not inherit
 replacements. The server module does.
+
+## The change: a command past its deadline before its write is not sent
+
+`Conn.WithWriter` computes the command's write deadline (the earlier of the
+command context's deadline and the write timeout) before it writes. When that
+deadline has already passed, it returns `ErrDeadlineBeforeWrite`
+(`internal/pool/urnetwork_deadline_before_write.go`) without writing a byte,
+and `isBadConn` (`error.go`) does not count that error against the
+connection, so the client puts the connection back in the pool.
+
+Upstream sets the passed deadline on the socket and flushes. The write fails
+at once as an i/o timeout with nothing sent, and the client removes the
+connection: a healthy connection, its request and reply streams exactly as
+the previous command left them, closed for the next caller to dial and
+handshake again. With `ContextTimeoutEnabled` that happens whenever a caller's
+context ends between its checkout and its write. On 2026-12-17 the server's
+connect processes stalled in garbage collections with 7-12 CPU seconds of mark
+assists; every command in flight then met its deadline together and each such
+close turned into a redial inside the same collection: 1.5-3.3k dials and up
+to 1.1k pool timeouts in 15 s in one process (AppRedisPoolTimeouts). The
+server's socket wrapper (`redis_late_read.go`) keeps the connections whose
+replies arrived on time but were read late; this change keeps the ones whose
+command was never sent.
+
+`ErrDeadlineBeforeWrite` is a timeout to every caller, as the write error it
+replaces: a `net.Error` whose `Timeout()` is true, and
+`errors.Is(err, os.ErrDeadlineExceeded)` holds. The retry policies see the same
+timeout as before (a client with retries retries it, and finds its context
+ended). Only a passed context deadline can trigger it: a deadline computed from
+the write timeout alone is always in the future. A command already being
+written when its deadline passes, and every read timeout, still remove the
+connection as upstream does.
+
+`internal/pool/urnetwork_deadline_before_write_test.go`, run with
+`GOFLAGS= go test ./internal/pool/ -run '^TestUrnetwork'` (no Redis server),
+over a loopback TCP socket: a write past its deadline returns
+`ErrDeadlineBeforeWrite`, a timeout, and the next command written on the
+connection is the first thing its peer reads. It fails without the check. The
+upstream `internal/pool` suite passes unchanged. The server's
+`redis_late_io_test.go` shows a pool keeping the connection end to end.

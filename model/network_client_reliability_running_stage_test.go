@@ -108,16 +108,13 @@ func assertReliabilityStageMatches(
 	}
 }
 
-// Small reads, and a periodic re-anchor that never falls due, so every
-// decision is independent of the shared cluster's maintenance pressure.
+// Small reads. The lookbacks below never re-anchor for age, so every decision is
+// independent of the shared cluster's maintenance pressure.
 func useReliabilityStageSettings(t testing.TB, chunkBlockCount int64) {
 	previousChunkBlockCount := reliabilityRunningChunkBlockCount
-	previousRecomputeBlocks := ReliabilityRunningRecomputeBlocks
 	reliabilityRunningChunkBlockCount = chunkBlockCount
-	ReliabilityRunningRecomputeBlocks = int64(365 * 24 * time.Hour / ReliabilityBlockDuration)
 	t.Cleanup(func() {
 		reliabilityRunningChunkBlockCount = previousChunkBlockCount
-		ReliabilityRunningRecomputeBlocks = previousRecomputeBlocks
 		reliabilityRunningChunkRead = nil
 	})
 }
@@ -324,6 +321,72 @@ func TestReliabilityRunningStagedStepReplansReplacedWindow(t *testing.T) {
 				t.Fatal("no read reached the interleaved publication")
 			}
 			assertReliabilityStageMatches(t, ctx, "replanned after a replaced window", lb, reference, referenceWindow)
+		}
+	})
+}
+
+// Two transactions roll the same window, as two workers can while one's claim
+// lapses. The second waits for the first and rolls on from what it published, so
+// the blocks both of them add are counted once.
+func TestReliabilityRunningTransactionStepWaitsForAnotherWriter(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		useReliabilityStageSettings(t, 4)
+		firstBlock := reliabilityBlockNumber(server.NowUtc().Add(-24 * time.Hour))
+		f := newReliabilityStageFixture(t, ctx, firstBlock, 200)
+		for _, lb := range reliabilityStageLookbacks {
+			firstTime := reliabilityStageBlockTime(f.firstBlock + 100)
+			advanceReliabilityRunningLookback(ctx, firstTime, lb)
+			stepTo := func(tx server.PgTx, blockCount int64) {
+				newMin, newMax := reliabilityStageBounds(lb, firstTime.Add(time.Duration(blockCount)*ReliabilityBlockDuration))
+				updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, lb, newMin, newMax, false)
+			}
+
+			// one after the other, rolled back
+			var reference []reliabilityRunningRow
+			var referenceWindow reliabilityRunningWindow
+			rollback := errors.New("reference rollback")
+			if value := server.HandleError(func() {
+				server.MaintenanceTx(ctx, func(tx server.PgTx) {
+					stepTo(tx, 5)
+					stepTo(tx, 10)
+					reference = readReliabilityRunningRows(t, ctx, tx, lb.lookbackIndex)
+					referenceWindow = readReliabilityRunningWindow(ctx, tx, lb.lookbackIndex)
+					panic(rollback)
+				}, server.TxReadCommitted, server.OptNoRetry())
+			}); value != rollback {
+				t.Fatalf("the reference did not complete: %v", value)
+			}
+
+			second := make(chan any, 1)
+			server.MaintenanceTx(ctx, func(tx server.PgTx) {
+				stepTo(tx, 5)
+				go func() {
+					second <- server.HandleError(func() {
+						server.MaintenanceTx(ctx, func(tx server.PgTx) {
+							stepTo(tx, 10)
+						}, server.TxReadCommitted, server.OptNoRetry())
+					})
+				}()
+				// the first commits only once the second waits for it
+				for waiting := false; !waiting; {
+					select {
+					case value := <-second:
+						t.Fatalf("lookback %d: the second writer did not wait: %v", lb.lookbackIndex, value)
+					case <-time.After(10 * time.Millisecond):
+					}
+					server.Raise(tx.QueryRow(
+						ctx,
+						`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`,
+					).Scan(&waiting))
+				}
+			}, server.TxReadCommitted, server.OptNoRetry())
+			if value := <-second; value != nil {
+				t.Fatalf("lookback %d: the second writer: %v", lb.lookbackIndex, value)
+			}
+			assertReliabilityStageMatches(t, ctx, "two writers", lb, reference, referenceWindow)
 		}
 	})
 }

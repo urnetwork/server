@@ -170,19 +170,41 @@ var handlerWalletChains = []struct {
 	{"bittensor", newHandlerBittensorSigner},
 }
 
-// freshWalletAuth issues a real single-use challenge and signs it.
+// freshWalletAuth issues a real single-use sign-in challenge and signs it.
 func freshWalletAuth(
 	t testing.TB,
 	ctx context.Context,
 	signer handlerWalletSigner,
 ) *model.WalletAuthArgs {
 	t.Helper()
+	return freshWalletAuthFor(t, ctx, signer, model.WalletAuthChallengeArgs{})
+}
+
+// freshAddWalletAuth issues a real single-use challenge for adding the wallet
+// to networkId as a sign-in (POST /auth/add-auth) and signs it.
+func freshAddWalletAuth(
+	t testing.TB,
+	ctx context.Context,
+	signer handlerWalletSigner,
+	networkId server.Id,
+) *model.WalletAuthArgs {
+	t.Helper()
+	purpose := model.WalletAuthChallengePurposeAddSignIn
+	return freshWalletAuthFor(t, ctx, signer, model.WalletAuthChallengeArgs{Purpose: &purpose, NetworkId: &networkId})
+}
+
+func freshWalletAuthFor(
+	t testing.TB,
+	ctx context.Context,
+	signer handlerWalletSigner,
+	args model.WalletAuthChallengeArgs,
+) *model.WalletAuthArgs {
+	t.Helper()
 	address := signer.address
 	blockchain := signer.blockchain
-	challenge := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
-		WalletAddress: &address,
-		Blockchain:    &blockchain,
-	}, ctx)
+	args.WalletAddress = &address
+	args.Blockchain = &blockchain
+	challenge := model.CreateWalletAuthChallenge(args, ctx)
 	if challenge.Error != nil {
 		t.Fatalf("create challenge: %s", challenge.Error.Message)
 	}
@@ -279,7 +301,7 @@ func TestAddAuthErrorMessageCarriesNoStatusPrefix(t *testing.T) {
 				networkId, userId, networkName := handlerTestAccount(t, ctx, "prefix")
 				signer := chain.newSigner(t)
 
-				walletAuth := freshWalletAuth(t, ctx, signer)
+				walletAuth := freshAddWalletAuth(t, ctx, signer, networkId)
 				body := map[string]any{"wallet_auth": walletAuth}
 
 				// consume the challenge
@@ -371,7 +393,7 @@ func TestRemoveAuthNotBoundRefusalCarriesNoStatusPrefix(t *testing.T) {
 		w := httptest.NewRecorder()
 		AuthAdd(w, authedRequest(t, http.MethodPost, "/auth/add-auth",
 			networkId, userId, networkName,
-			map[string]any{"wallet_auth": freshWalletAuth(t, ctx, signer)}))
+			map[string]any{"wallet_auth": freshAddWalletAuth(t, ctx, signer, networkId)}))
 		if w.Code != http.StatusOK {
 			t.Fatalf("add: HTTP %d (%q)", w.Code, strings.TrimSpace(w.Body.String()))
 		}

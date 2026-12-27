@@ -259,9 +259,35 @@ func contractHoleEventInTx(ctx context.Context, tx server.PgTx, contractId, sour
 	})
 }
 
+// Hears each pair revocation (a member removed, or the pair invalidated) that
+// a transaction on this context committed, after its Redis event ran. connect
+// keeps a positive lease up to 30 s (CPUOPT20.md §1); the process that closed
+// the contract drops its own copy here, so its next packet re-reads the lease.
+type ContractHoleRevocationListener func(sourceClientId, destinationClientId server.Id)
+
+type contractHoleRevocationListenerContextKey struct{}
+
+// Only an explicit lifecycle owner installs this context value; a bare
+// context notifies nobody. Other processes' caches keep their own deadline.
+func WithContractHoleRevocationListener(ctx context.Context, listener ContractHoleRevocationListener) context.Context {
+	return context.WithValue(ctx, contractHoleRevocationListenerContextKey{}, listener)
+}
+
+func GetContractHoleRevocationListener(ctx context.Context) ContractHoleRevocationListener {
+	listener, _ := ctx.Value(contractHoleRevocationListenerContextKey{}).(ContractHoleRevocationListener)
+	return listener
+}
+
 // The captured deadline, not the eventual execution time, owns event freshness.
+// A revocation reaches the context's listener after its Redis event ran, failed
+// or expired: a cache dropped then re-reads whatever Redis holds.
 func contractHoleEventPost(ctx context.Context, contractId, sourceClientId, destinationClientId server.Id, operation string, deadline time.Time, expirationTime ...time.Time) server.PostFunction {
 	return func() any {
+		if operation != "create" {
+			if listener := GetContractHoleRevocationListener(ctx); listener != nil {
+				defer listener(sourceClientId, destinationClientId)
+			}
+		}
 		if !time.Now().Before(deadline) {
 			contractHoleCounter.WithLabelValues("event_expired").Inc()
 			return nil

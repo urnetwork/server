@@ -220,7 +220,12 @@ func (self *abuseMailboxKeygenSettings) check(keys *controller.AbuseMailboxKeys,
 // every file whole or none of them. The caller puts the private file first: a run killed between the two writes
 // then leaves the public file empty, which vault's parser refuses, never a whole public file whose private key was
 // not kept, to which api would seal records that nothing opens.
-func (self *abuseMailboxKeygenSettings) write(keyFiles []*abuseMailboxKeygenFile) (returnErr error) {
+func (self *abuseMailboxKeygenSettings) write(keyFiles []*abuseMailboxKeygenFile) error {
+	return writeSidecarctlKeyFiles(keyFiles, self.outputFileMode)
+}
+
+// See abuseMailboxKeygenSettings.write, for any command that makes files of keys.
+func writeSidecarctlKeyFiles(keyFiles []*abuseMailboxKeygenFile, mode os.FileMode) (returnErr error) {
 	// a file is nil here once closed
 	createdFiles := []*os.File{}
 	createdPaths := []string{}
@@ -237,7 +242,7 @@ func (self *abuseMailboxKeygenSettings) write(keyFiles []*abuseMailboxKeygenFile
 		}
 	}()
 	for _, keyFile := range keyFiles {
-		file, err := os.OpenFile(keyFile.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, self.outputFileMode)
+		file, err := os.OpenFile(keyFile.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("nothing was written: %s=%s exists, and this never writes over a file", keyFile.flagName, keyFile.path)
 		}

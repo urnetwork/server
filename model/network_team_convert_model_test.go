@@ -619,8 +619,8 @@ func TestTeamConvertTeamRoutesAnswerAtOnce(t *testing.T) {
 		if err != nil || len(listed.Members) != 1 || listed.Members[0].MemberId != network.userId || listed.Members[0].Role != NetworkMemberRoleOwner {
 			t.Fatalf("the Owner's member list: %v %+v", err, listed)
 		}
-		if role, ok := MemberRole(ctx, network.networkId, network.userId); !ok || role != NetworkMemberRoleOwner {
-			t.Fatalf("the role gate reads %s %v", role, ok)
+		if access, ok := MemberRole(ctx, network.networkId, network.userId); !ok || access.Role != NetworkMemberRoleOwner {
+			t.Fatalf("the role gate reads %s %v", access.Role, ok)
 		}
 		if !NetworkIsTeam(ctx, network.networkId) {
 			t.Fatal("the network is no team")
@@ -932,53 +932,27 @@ func TestTeamConvertedNetworkIsRenamedByRole(t *testing.T) {
 	})
 }
 
-// A converted network is still one its people sign in to, so a purchase named
-// for it is no guest network's: its owner of record has no login method, and its
-// first Owner answers for it, as its owner did before. One whose Owner has none
-// is a guest's, and so is one whose only person with a login method is no Owner
-// or is pending.
-func TestTeamConvertedNetworkIsNoGuestNetwork(t *testing.T) {
+// A network whose own devices hold its log becomes no team, since a team's log has to be here and none can move yet: the
+// owner is told, and nothing of the network changes.
+func TestTeamConversionRefusedWhileTheDevicesHoldTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
-		defer restore()
-		network := newTestConvertNetwork(t, ctx, "convert-guest")
-		if !NetworkHasAnyAuthMethod(ctx, network.networkId) {
-			t.Fatal("the personal network has no login method")
-		}
-		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
-		if HasAnyAuthMethod(ctx, *testNetworkAdminUserId(ctx, network.networkId)) {
-			t.Fatal("the owner of record has a login method")
-		}
-		if !NetworkHasAnyAuthMethod(ctx, network.networkId) {
-			t.Fatal("the converted network reads as a guest network")
-		}
-
-		// a Member with a login method answers for no team
-		_, memberUserId, _, _ := testTeamPersonalNetwork(t, ctx, "convert-guest-member")
+		network := newTestConvertNetwork(t, ctx, "convert-at-home")
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{NetworkId: network.networkId, UserId: memberUserId, Role: NetworkMemberRoleMember})
-			server.Raise(err)
-			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_user_auth_password WHERE user_id = $1`, network.userId))
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, network.networkId))
 		})
-		if NetworkHasAnyAuthMethod(ctx, network.networkId) {
-			t.Fatal("a Member's login method answered for the team")
+		result, err := testNetworkTeams(server.NowUtc).convert(&CreateNetworkTeamArgs{}, network.ownerSession(ctx))
+		requireTeamConvertRefused(t, result, err, CreateNetworkTeamRefusalOwnStorage)
+		if result != nil && result.Error != nil && result.Error.Message != NetworkPlanSaleOwnStorageMessage {
+			t.Errorf("the owner reads %q", result.Error.Message)
 		}
-		// nor a pending Owner, whom nothing admits
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET role = $2, pending = true WHERE user_id = $1`, memberUserId, string(NetworkMemberRoleOwner)))
-		})
-		if NetworkHasAnyAuthMethod(ctx, network.networkId) {
-			t.Fatal("a pending Owner's login method answered for the team")
+		if GetNetworkTeam(ctx, network.networkId) != nil {
+			t.Error("the refused network is a team")
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET pending = false WHERE user_id = $1`, memberUserId))
+			if adminUserId, ok := GetNetworkAdminUserIdInTx(tx, ctx, network.networkId); !ok || adminUserId != network.userId {
+				t.Errorf("its owner reads %v, %t", adminUserId, ok)
+			}
 		})
-		if !NetworkHasAnyAuthMethod(ctx, network.networkId) {
-			t.Fatal("a second Owner's login method did not answer for the team")
-		}
-		if NetworkHasAnyAuthMethod(ctx, server.NewId()) {
-			t.Fatal("a network that does not exist has a login method")
-		}
 	})
 }

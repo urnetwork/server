@@ -4,6 +4,7 @@ package mcp
 // from the defaults as it builds the server.
 
 import (
+	"context"
 	"time"
 
 	"github.com/urnetwork/server/oauth"
@@ -29,6 +30,10 @@ type McpServerSettings struct {
 	// the process's (oauth.CurrentMcpScopeSettings), so the server lists fetch
 	// exactly while an issuer in the same process grants its scope.
 	Scopes *oauth.McpScopeSettings
+	// Whether the application a verified token was issued to still stands, asked
+	// at every request: oauth.CheckApplicationStands, which reads the mark an
+	// end leaves in Redis. Tests that run without Redis replace it.
+	CheckApplicationStands func(ctx context.Context, claims *oauth.AccessTokenClaims) error
 }
 
 // The defaults, a fresh value each call.
@@ -37,6 +42,7 @@ func DefaultMcpServerSettings() *McpServerSettings {
 		RequestBodyMaxByteCount: 2 * 1024 * 1024,
 		AccessTokenClockSkew:    30 * time.Second,
 		Scopes:                  oauth.CurrentMcpScopeSettings(),
+		CheckApplicationStands:  oauth.CheckApplicationStands,
 	}
 }
 

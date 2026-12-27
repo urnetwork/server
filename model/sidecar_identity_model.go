@@ -16,8 +16,11 @@ package model
 // first binding is generation 1 and creates its identity row; each later one
 // is the newest plus one under that row's identity key; a client binds exactly
 // once, a byte-identical retry excepted, so a copied token cannot bind a key of
-// its own and refresh under it (§5.7). The caller verifies the signatures and
-// that the bearer is the binding's client in the binding's network.
+// its own and refresh under it (§5.7). A team is one network of several people,
+// so a later generation's client must also be the same member's as the client
+// it follows, or tagged as that one is (§5.8, "Whose identity goes on"). The
+// caller verifies the signatures and that the bearer is the binding's client in
+// the binding's network.
 //
 // Nothing here reads or writes either table unless MG1 is linked
 // (server.SidecarMg1Linked).
@@ -63,18 +66,6 @@ type SidecarBindingRecord struct {
 	// The marshalled SignedSidecarIdentityBinding as received, which
 	// sidecar_identity_binding.signatures keeps verbatim.
 	SignedBinding []byte
-	// The invite a new member's first device joins by, nil for none: kept only
-	// with the first binding of a sidecar_id.
-	InviteJoin *SidecarInviteJoin
-}
-
-// A new member's first device's join (§7.5's invite block, QD-072): the invite
-// it names and the MAC it made over its ids with the link's one-time secret.
-// api holds no such secret, so it can neither check the MAC nor make one; it
-// keeps both as posted, for the device that issued the invite to check.
-type SidecarInviteJoin struct {
-	InviteId server.Id
-	Mac      []byte
 }
 
 // What a bind did, each refusal named by its route code
@@ -94,6 +85,12 @@ const (
 	SidecarBindGenerationConflict SidecarBindOutcome = "generation_conflict"
 	// The client is bound already, with other bytes, under any sidecar_id.
 	SidecarBindClientBound SidecarBindOutcome = "client_bound"
+	// The client is another member's than the one the sidecar is bound to now,
+	// or one of the two is tagged and the other is not.
+	SidecarBindOtherMember SidecarBindOutcome = "other_member"
+	// The first device of a network that was made a team and is not paid for
+	// (networkAwaitsTeamPaymentInTx).
+	SidecarBindTeamUnpaid SidecarBindOutcome = "team_unpaid"
 )
 
 // The re-registration seam (§5.6, §19.10): after a Postgres restore lost a
@@ -211,6 +208,9 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 		if record.Generation != 1 && !sidecarReregistrationAdmits(ctx, record.NetworkId, record.SidecarId, record.IdentityPublicKey) {
 			return SidecarBindGenerationConflict, 0
 		}
+		if record.Generation == 1 && networkAwaitsTeamPaymentInTx(ctx, tx, record.NetworkId, now) {
+			return SidecarBindTeamUnpaid, 0
+		}
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -239,18 +239,6 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 			if identity == nil {
 				return SidecarBindGenerationConflict, 0
 			}
-		} else if record.InviteJoin != nil && record.Generation == 1 && server.SidecarInviteJoinLinked() {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE sidecar_identity
-					SET invite_id = $2, invite_join_mac = $3
-					WHERE sidecar_id = $1
-				`,
-				record.SidecarId,
-				record.InviteJoin.InviteId,
-				record.InviteJoin.Mac,
-			))
 		}
 	}
 	if identity != nil {
@@ -272,6 +260,9 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 		).Scan(&newest))
 		if record.Generation != newest+1 {
 			return SidecarBindGenerationConflict, 0
+		}
+		if !sameMemberClientInTx(ctx, tx, record.SidecarId, newest, record.ClientId) {
+			return SidecarBindOtherMember, 0
 		}
 	}
 
@@ -307,6 +298,43 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 	return SidecarBindAppended, record.Generation
 }
 
+// Whether clientId may follow the client sidecarId's newest generation bound:
+// both untagged and of one member, or both tagged, since a tagged client is the
+// network's and the next admin's key goes on with it. A personal network's
+// owner keeps the user id as member id when the network becomes a team, so the
+// rows compare over that change. The core asks the same of the two tokens before
+// it binds (its identity_member.go), and its answer alone stands where the rows
+// say nothing, which refuses nothing here:
+//   - a client removed or reaped before the re-bind, whose row went with it
+//   - a client of before MG0, which got no row
+//   - an untagged row with no member_id
+func sameMemberClientInTx(ctx context.Context, tx server.PgTx, sidecarId server.Id, newest int64, clientId server.Id) bool {
+	same := true
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT
+				bound.tagged = next.tagged AND
+				(bound.tagged OR COALESCE(bound.member_id = next.member_id, true))
+			FROM sidecar_identity_binding
+			INNER JOIN network_client_owner bound ON bound.client_id = sidecar_identity_binding.client_id
+			INNER JOIN network_client_owner next ON next.client_id = $3
+			WHERE
+				sidecar_identity_binding.sidecar_id = $1 AND
+				sidecar_identity_binding.generation = $2
+		`,
+		sidecarId,
+		newest,
+		clientId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&same))
+		}
+	})
+	return same
+}
+
 // What GET /sidecar/identity answers about one sidecar (§5.15), never its
 // user_id.
 type SidecarIdentityView struct {
@@ -317,14 +345,17 @@ type SidecarIdentityView struct {
 	Status            string
 	// The queried client's tag mark in a same-network lookup, when its owner row is present.
 	Tagged *bool
+	// What the device is called, as it named itself when it signed in or as its person renamed it: in a lookup by
+	// sidecar_id by its own network, while the identity and its current client are active. Nil in every other lookup.
+	DeviceName *string
 	// The current binding's bytes: the newest generation's, or, from a client
 	// lookup, that client's.
 	Binding []byte
 	// A page of the bindings, newest first (plan-CORE-client-to-sidecar-lookup).
 	Bindings [][]byte
-	// The invite the sidecar joined its team by, in a sidecar_id lookup of its
-	// own network's alone, nil for none.
-	InviteJoin *SidecarInviteJoin
+	// Every client bound to it is inactive or gone, by the rule a tick reaps an admission by (reapedEphemeralSidecars).
+	// Read only for a caller of the identity's own network, false for any other.
+	ClientsGone bool
 }
 
 // Whether callerNetworkId may read an identity of networkId, §5.15's caller
@@ -333,8 +364,8 @@ type SidecarIdentityView struct {
 // §17.9's status active (network_bridge_share, api-9), whichever of them
 // shares, and stops binding them when its row goes, at its revocation or
 // either network's deletion. A refused accept binds nothing, and nor does an
-// invite (network_acl_share), whose row goes with its window while the share it
-// filed stands. Without MG6 linked no share is read, so only the
+// invite (network_acl_share), whose row goes once its window closes while the
+// share it filed stands. Without MG6 linked no share is read, so only the
 // caller's own network is served.
 func sidecarIdentityReadable(ctx context.Context, conn server.PgConn, callerNetworkId server.Id, networkId server.Id) bool {
 	if networkId == callerNetworkId {
@@ -367,7 +398,9 @@ func sidecarIdentityReadable(ctx context.Context, conn server.PgConn, callerNetw
 // The identity of sidecarId with its newest binding and a page of bindings
 // below beforeGeneration, newest first (0: from the newest), or nil when api
 // holds none that callerNetworkId may read: one of its own network, or of a
-// network an active §8.11 share binds to it (sidecarIdentityReadable).
+// network an active §8.11 share binds to it (sidecarIdentityReadable). The
+// device's name goes to its own network alone, which GET /network/clients lists
+// it to already.
 func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarId server.Id, beforeGeneration int64) *SidecarIdentityView {
 	var view *SidecarIdentityView
 	server.Db(ctx, func(conn server.PgConn) {
@@ -390,37 +423,32 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 			view = nil
 			return
 		}
-		if view.NetworkId == callerNetworkId && server.SidecarInviteJoinLinked() {
-			result, err = conn.Query(
-				ctx,
-				`
-					SELECT invite_id, invite_join_mac
-					FROM sidecar_identity
-					WHERE sidecar_id = $1 AND invite_id IS NOT NULL AND invite_join_mac IS NOT NULL
-				`,
-				sidecarId,
-			)
-			server.WithPgResult(result, err, func() {
-				if result.Next() {
-					view.InviteJoin = &SidecarInviteJoin{}
-					server.Raise(result.Scan(&view.InviteJoin.InviteId, &view.InviteJoin.Mac))
-				}
-			})
-		}
 		result, err = conn.Query(
 			ctx,
 			`
-				SELECT signatures
+				SELECT
+					sidecar_identity_binding.signatures,
+					COALESCE(NULLIF(device.device_name, ''), NULLIF(network_client.description, ''))
 				FROM sidecar_identity_binding
-				WHERE sidecar_id = $1
-				ORDER BY generation DESC
+				LEFT JOIN network_client ON
+					$2 AND
+					network_client.client_id = sidecar_identity_binding.client_id AND
+					network_client.network_id = $3 AND
+					network_client.active
+				LEFT JOIN device ON
+					device.device_id = network_client.device_id AND
+					device.network_id = $3
+				WHERE sidecar_identity_binding.sidecar_id = $1
+				ORDER BY sidecar_identity_binding.generation DESC
 				LIMIT 1
 			`,
 			sidecarId,
+			view.NetworkId == callerNetworkId && view.Status == SidecarIdentityStatusActive,
+			callerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&view.Binding))
+				server.Raise(result.Scan(&view.Binding, &view.DeviceName))
 			}
 		})
 		before := beforeGeneration
@@ -448,6 +476,9 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 			}
 		})
 	})
+	if view != nil && view.NetworkId == callerNetworkId {
+		view.ClientsGone = 0 < len(reapedEphemeralSidecars(ctx, []sidecar.Id{sidecar.Id(sidecarId)}))
+	}
 	return view
 }
 

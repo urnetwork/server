@@ -670,11 +670,12 @@ func (self *providerEgressHealthHistoryCutover) prepare(ctx context.Context, cop
 			continue
 		}
 		statement := fmt.Sprintf(
-			"CREATE TABLE IF NOT EXISTS public.%s PARTITION OF public.%s FOR VALUES FROM (%s) TO (%s)",
+			"CREATE TABLE IF NOT EXISTS public.%s PARTITION OF public.%s FOR VALUES FROM (%s) TO (%s) WITH (%s)",
 			pgx.Identifier{providerEgressHealthHistoryPartitionFamily.LeafName(providerEgressHealthHistoryTable, r)}.Sanitize(),
 			pgx.Identifier{providerEgressHealthHistoryStagedTable}.Sanitize(),
 			server.PartitionKeyTimestamp.BoundSql(r.Lower),
 			server.PartitionKeyTimestamp.BoundSql(r.Upper),
+			strings.Join(providerEgressHealthHistoryPartitionFamily.LeafReloptions, ", "),
 		)
 		if self.dryRun {
 			self.logf("would create: %s", statement)

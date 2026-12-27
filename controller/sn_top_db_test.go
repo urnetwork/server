@@ -88,7 +88,8 @@ func snTopDbResetChainState() {
 func (self *snTopDbFixture) network(t testing.TB, label string) (server.Id, *session.ClientSession) {
 	networkId := server.NewId()
 	userId := server.NewId()
-	name := fmt.Sprintf("sntop%s%s", label, strings.ReplaceAll(networkId.String(), "-", "")[:10])
+	// an id starts with its time, so ids made together differ only at the end
+	name := fmt.Sprintf("sntop%s%s", label, strings.ReplaceAll(networkId.String(), "-", "")[22:])
 	model.Testing_CreateNetwork(self.ctx, networkId, name, userId)
 	return networkId, session.Testing_CreateClientSession(self.ctx, session.NewByJwt(networkId, userId, name, false, false))
 }

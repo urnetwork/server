@@ -119,7 +119,7 @@ func TestE2eUserLife3(t *testing.T) {
 	closing := newLife3Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// Community's rules as production has them, under which only a network on a compute plan or a Team is hosted
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		closing.join(settings)

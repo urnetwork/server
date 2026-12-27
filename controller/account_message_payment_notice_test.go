@@ -62,7 +62,7 @@ func recoverPanic(f func()) (value any) {
 // transaction grants nothing and owes nothing more. A Pro month purchase owes
 // its own receipt.
 func TestX402GrantOwesOneReceiptWithTheGrant(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -128,7 +128,7 @@ func TestX402GrantOwesOneReceiptWithTheGrant(t *testing.T) {
 // An email that is not an address an account message can go to owes no
 // receipt and never fails the grant: it is the agent's input.
 func TestX402GrantOwesNoReceiptForAnUndeliverableEmail(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -159,7 +159,7 @@ func TestX402GrantOwesNoReceiptForAnUndeliverableEmail(t *testing.T) {
 // commit leaves neither the balance nor the receipt, and the reconciler's
 // retry of the grant, which carries no email, owes none.
 func TestX402ReceiptCommitsWithTheGrant(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -191,7 +191,7 @@ func TestX402ReceiptCommitsWithTheGrant(t *testing.T) {
 // transaction fails at commit leaves no balance, no note and the intent open,
 // and Helius's redelivery credits once and owes one note, delivered once.
 func TestSolanaDataPackAppliedNoteCommitsWithTheCredit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

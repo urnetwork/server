@@ -35,38 +35,48 @@ func EmailUnsubscribeUserAuthHash(userAuth string) []byte {
 // repeated unsubscribe changes nothing. Returns whether this call recorded it.
 func AddEmailUnsubscribe(ctx context.Context, userAuth string, stream string, unsubscribeTime time.Time) (added bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO email_unsubscribe (user_auth_hash, stream, unsubscribe_time)
-				VALUES ($1, $2, $3)
-				ON CONFLICT (user_auth_hash, stream) DO NOTHING
-			`,
-			EmailUnsubscribeUserAuthHash(userAuth),
-			stream,
-			unsubscribeTime.UTC(),
-		))
-		added = tag.RowsAffected() == 1
+		added = AddEmailUnsubscribeInTx(tx, ctx, userAuth, stream, unsubscribeTime)
 	})
 	return
+}
+
+// AddEmailUnsubscribe in the caller's transaction.
+func AddEmailUnsubscribeInTx(tx server.PgTx, ctx context.Context, userAuth string, stream string, unsubscribeTime time.Time) (added bool) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO email_unsubscribe (user_auth_hash, stream, unsubscribe_time)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (user_auth_hash, stream) DO NOTHING
+		`,
+		EmailUnsubscribeUserAuthHash(userAuth),
+		stream,
+		unsubscribeTime.UTC(),
+	))
+	return tag.RowsAffected() == 1
 }
 
 // Takes back the address's opt-out of the stream, so the stream goes to the
 // address again. Returns whether there was one to remove.
 func RemoveEmailUnsubscribe(ctx context.Context, userAuth string, stream string) (removed bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				DELETE FROM email_unsubscribe
-				WHERE user_auth_hash = $1 AND stream = $2
-			`,
-			EmailUnsubscribeUserAuthHash(userAuth),
-			stream,
-		))
-		removed = tag.RowsAffected() == 1
+		removed = RemoveEmailUnsubscribeInTx(tx, ctx, userAuth, stream)
 	})
 	return
+}
+
+// RemoveEmailUnsubscribe in the caller's transaction.
+func RemoveEmailUnsubscribeInTx(tx server.PgTx, ctx context.Context, userAuth string, stream string) (removed bool) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			DELETE FROM email_unsubscribe
+			WHERE user_auth_hash = $1 AND stream = $2
+		`,
+		EmailUnsubscribeUserAuthHash(userAuth),
+		stream,
+	))
+	return tag.RowsAffected() == 1
 }
 
 // Whether the address stopped the stream.

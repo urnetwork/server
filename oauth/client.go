@@ -31,7 +31,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 )
 
 var (
@@ -486,7 +485,7 @@ func validateCimdUrl(documentUrl *url.URL) error {
 	}
 	// a hostname is resolved by the dialer below, which re-checks the address
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if !publicAddr(addr) {
+		if !cimdTarget(addr, documentUrl.Port()) {
 			return fmt.Errorf("%w: refusing a private client_id", ErrInvalidClientMeta)
 		}
 	}
@@ -494,10 +493,23 @@ func validateCimdUrl(documentUrl *url.URL) error {
 	return nil
 }
 
-// Reports whether an address is a public internet host a client id metadata
-// document may be fetched from (model.PublicInternetAddress).
-func publicAddr(addr netip.Addr) bool {
-	return model.PublicInternetAddress(addr)
+// Whether an address is this host's own or its site's; replaced in tests.
+var cimdOwnNetworkAddr = server.IsOwnNetworkAddr
+
+// Reports whether a client id metadata document may be fetched from an address
+// and port. The hosts beside this one have public ipv6 addresses, on which
+// they serve each other and not the internet, so of our own site only the
+// https port is a target: our public names answer there, for everyone. A port
+// is empty where the url names none.
+func cimdTarget(addr netip.Addr, port string) bool {
+	if !server.IsPublicAddr(addr) {
+		return false
+	}
+	if port == "" || port == "443" {
+		return true
+	}
+	own, err := cimdOwnNetworkAddr(addr)
+	return err == nil && !own
 }
 
 // The fetch's connections are checked at the address each one is made to,
@@ -510,12 +522,16 @@ func cimdHttpClient() *http.Client {
 	dialer.Resolver = cimdResolver
 	if !cimdAllowPrivateTargets {
 		dialer.ControlContext = func(ctx context.Context, network string, address string, c syscall.RawConn) error {
-			addrPort, err := netip.ParseAddrPort(address)
+			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return err
 			}
-			if !publicAddr(addrPort.Addr()) {
-				return fmt.Errorf("refusing a connection to the private address %s", addrPort.Addr())
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
+				return err
+			}
+			if !cimdTarget(addr, port) {
+				return fmt.Errorf("refusing a connection to the private address %s", addr)
 			}
 			return nil
 		}
@@ -526,7 +542,7 @@ func cimdHttpClient() *http.Client {
 		Transport: &http.Transport{
 			TLSClientConfig: cimdTlsClientConfig,
 			DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
-				host, _, err := net.SplitHostPort(addr)
+				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
 				}
@@ -536,7 +552,7 @@ func cimdHttpClient() *http.Client {
 						return nil, err
 					}
 					for _, ip := range ips {
-						if !publicAddr(ip) {
+						if !cimdTarget(ip, port) {
 							return nil, fmt.Errorf("refusing a private address for %s", host)
 						}
 					}
@@ -723,11 +739,13 @@ type Consent struct {
 // client. Any scope outside the remembered set re-prompts.
 func ConsentSatisfies(ctx context.Context, userId server.Id, clientId string, requestedScopes []string) bool {
 	consent := GetConsent(ctx, userId, clientId)
-	if consent == nil {
-		return false
-	}
+	return consent != nil && consent.covers(requestedScopes)
+}
+
+// Whether every requested scope was approved.
+func (self *Consent) covers(requestedScopes []string) bool {
 	for _, requested := range requestedScopes {
-		if !HasScope(consent.Scopes, requested) {
+		if !HasScope(self.Scopes, requested) {
 			return false
 		}
 	}
@@ -824,49 +842,6 @@ func saveConsentInTx(ctx context.Context, tx server.PgTx, consent *Consent) {
 		FormatScope(scopes),
 		server.NowUtc(),
 	))
-}
-
-// Disconnects a client: the remembered consent is dropped and every refresh
-// token the client holds is revoked. Access tokens already issued stay valid
-// until they expire, which is why they are short.
-func RevokeConsent(ctx context.Context, userId server.Id, clientId string) {
-	familyIds := []server.Id{}
-
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT DISTINCT family_id
-			FROM oauth_refresh_token
-			WHERE user_id = $1 AND client_id = $2 AND revoke_time IS NULL
-			`,
-			userId,
-			clientId,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var familyId server.Id
-				server.Raise(result.Scan(&familyId))
-				familyIds = append(familyIds, familyId)
-			}
-		})
-	})
-
-	for _, familyId := range familyIds {
-		RevokeRefreshTokenFamily(ctx, familyId)
-	}
-
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			DELETE FROM oauth_consent
-			WHERE user_id = $1 AND client_id = $2
-			`,
-			userId,
-			clientId,
-		))
-	})
 }
 
 // Strips any scope the server does not support, so an unknown scope is

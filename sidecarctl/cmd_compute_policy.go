@@ -1,51 +1,45 @@
-// `sidecarctl compute policy build|sign|verify|publish|status|staging` (ATTEST-M12-02; DESIGN-COMPUTE §5.4, §14.10,
-// D-ATTEST-2, D-ATTEST-8, D-ATTEST-9): the compute policy's pipeline, which the compute rota's sittings run
-// (xops' COMPUTE-OPERATIONS.md), on the builder sidecar's root gives (sidecar/attest_policy_build.go):
+// `sidecarctl compute policy build|verify|publish|status` (ATTEST-M12-02; DESIGN-COMPUTE §5.4, §14.10, D-ATTEST-2,
+// D-ATTEST-8, D-ATTEST-9): the compute policy's pipeline, on the builder sidecar's root gives
+// (sidecar/attest_policy_build.go). It signs nothing: the policy and its tickets are signed in factury/release (go run .
+// compute-policy; owner decisions 1199, 1200 and 1217), by the keys that sign the apps' releases or by the build
+// machine's own pair, and it runs these commands and those of cmd_compute_policy_sitting.go:
 //
-//   - build <out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>]
-//     writes a policy's canonical bytes into a new file from the policy before it, verified under the .sig beside it
-//     as a device verifies it, and the sitting's change set and optional cumulative picker measurements, refusing what the builder refuses (a version not above
-//     the last, a not_after past 90 days, a profile with no review record, a disclosure whose fact changed without
-//     its version raised), and prints each change and the bytes' SHA-256 for the holders' review;
-//   - sign <version.json> --key=<name-cert.pub> signs it under ur-compute-policy by the compute-policy key on its
-//     holder's token through ssh-keygen -Y sign, so no private key touches the tool: --key names the key's OpenSSH
-//     certificate, of which ssh-keygen finds the private half on the token or in the agent, asking for a PIN or a
-//     touch on the terminal. The tool reads the certificate alone, refusing a name that is not a certificate's
-//     unread, and one a device would not take or that ends before the policy does; then it checks what came back as a
-//     device would, signed by that certificate, and writes <version.json>.sig. "Two of four holders sign" is the key
-//     ceremony's two-person custody of the one key (QD-1256): one signature, which this command makes;
-//   - verify <version.json> [--staging] runs the device's verifier over it and its .sig, now;
+//   - build <out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>]
+//     [--not-after=<rfc3339>] [--staging] writes a policy's canonical bytes into a new file from the policy before it,
+//     verified under the .sig beside it as a device verifies it, and the sitting's change set and optional cumulative
+//     picker measurements, refusing what the builder refuses (a version not above the last, a not_after past 90 days,
+//     a profile with no review record, a disclosure whose fact changed without its version raised), and prints each
+//     change and the bytes' SHA-256 for the owner to read before signing. A staging policy, a gated line's first home
+//     (§4.7, §19.2), expires 7 days after it is built;
+//   - verify <version.json|yyyy-mm-dd.bin> [--staging] runs the device's verifier over a policy and its .sig, or over a
+//     day's ticket, now, and says who signed it;
 //   - publish <version.json> [--tree=<dir>] [--release=<dir>] [--staging] puts it and its .sig, verified, into a
-//     serving tree (mmm's ur.io/astro/public/compute/policy/v1/) as <version>.json and <version>.json.sig, only above
-//     the tree's newest version, and into the release's copy (sidecar/attest_policy_release/'s compute-policy.json,
-//     or compute-policy-staging.json), only above the copy there, which a release then embeds;
+//     serving tree as <version>.json and <version>.json.sig, only above the tree's newest version, and into the
+//     release's copy (sidecar/attest_policy_release/'s compute-policy.json, or compute-policy-staging.json), only above
+//     the copy there, which a release then embeds;
 //   - status <tree> [--store=<dir>] [--staging] prints the days to the newest policy's not_after and to the newest
-//     ticket's horizon, sidecar.ComputePolicyHorizon's figures, which server/monitor pages on at 14 and 7 days;
-//   - staging <tree> --key=<staging-cert.pub> [--changes=<changes.json>] [--release=<dir>] makes the week's staging
-//     policy on the CI host: from the newest staging policy in the tree and the changes, a gated line's first home
-//     (§4.7, §19.2), expiring 7 days after its signing, signed under ur-compute-policy-staging by the staging key as
-//     sign signs, verified as a staging build verifies it, and published as publish puts one.
+//     ticket's horizon, sidecar.ComputePolicyHorizon's figures, which server/monitor pages on at 14 and 10 days, and in
+//     lines of their own the instant remote work stops if nothing more is signed, and the one it stops at if nothing
+//     more is published.
 //
-// Every check pins this build's release key, the line attest_policy_root.go holds: none until the key ceremony
-// (External), so until then nothing verifies, sign, publish and staging refuse every policy and status reports none,
-// which is the fail-closed answer. No command reads a private key's file, none writes over a file it did not make but
-// the release's copy, which it replaces only by a higher version, and each writes through a temporary file, so a
-// reader never sees part of one. The freshness tickets' commands are cmd_compute_policy_tickets.go's.
+// Every check pins the release keys connect/releasesig holds and the build machine's, which sidecar's
+// attest_policy_builder_keys.txt holds. No command reads a private key, none writes over a file it
+// did not make but the release's copy, which it replaces only by a higher version, and each writes through a temporary
+// file, so a reader never sees part of one. The freshness tickets' release is cmd_compute_policy_tickets.go's.
 //
-// Production sign and publish hold the document to a production release's rules (sidecar's
+// A production sitting and publish hold the document to a production release's rules (sidecar's
 // attest_policy_production_release.go; §5.4's codenames, D-TEEP-7; K-109; K-111): no string holds an entry of the
 // operator's private registry of staging-only identifiers, named by UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE as an
 // absolute path independently of the policy being released; every display identity it names is one this build
-// approves, none until a provider's agreement to be named is recorded, so production signing refuses every policy
+// approves, none until a provider's agreement to be named is recorded, so a production sitting refuses every policy
 // naming a provider until then; and each TEE provider's disclosure carries the external audit's pending line until
-// the audit passes. Staging signs without them (Q-TEEP-8). The release corpus scan that reads the same registry over a
+// the audit passes. Staging goes without them (Q-TEEP-8). The release corpus scan that reads the same registry over a
 // release's strings is cmd_compute_policy_scan.go's.
 
 package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -54,7 +48,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -62,8 +55,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/crypto/ssh"
-
+	"github.com/urnetwork/connect/releasesig"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -71,20 +63,14 @@ import (
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy build",
-		usage:   "<out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>]",
-		summary: "Write a compute policy's canonical bytes from the verified policy before it and a sitting's change set, and print each change for the holders' review (§5.4).",
+		usage:   "<out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>] [--staging]",
+		summary: "Write a compute policy's canonical bytes from the verified policy before it and a sitting's change set, and print each change for review before it is signed (§5.4).",
 		run:     runComputePolicyBuild,
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
-		words:   "compute policy sign",
-		usage:   "<version.json> --key=<name-cert.pub>",
-		summary: "Sign a compute policy under ur-compute-policy through ssh-keygen -Y sign with the certified key on its holder's token, and check what came back as a device would.",
-		run:     runComputePolicySign,
-	})
-	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy verify",
-		usage:   "<version.json> [--staging]",
-		summary: "Verify a compute policy and its .sig as a device of this build verifies it.",
+		usage:   "<version.json|yyyy-mm-dd.bin> [--staging]",
+		summary: "Verify a compute policy and its .sig, or a day's ticket, as a device of this build verifies it.",
 		run:     runComputePolicyVerify,
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
@@ -96,28 +82,19 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy status",
 		usage:   "<serving dir> [--store=<ticket store>] [--staging]",
-		summary: "Print the days to the newest compute policy's not_after and to the newest ticket's horizon, which the monitor pages on at 14 and 7 days (§14.7).",
+		summary: "Print the days to the newest compute policy's not_after and to the newest ticket's horizon, which the monitor pages on at 14 and 10 days (§14.7).",
 		run:     runComputePolicyStatus,
-	})
-	registerSidecarctlCommand(&sidecarctlCommand{
-		words:   "compute policy staging",
-		usage:   "<serving dir> --key=<staging-cert.pub> [--changes=<changes.json>] [--release=<attest_policy_release dir>]",
-		summary: "Make the week's staging compute policy on the CI host: build, sign under ur-compute-policy-staging with the staging key, verify and publish it, expiring after 7 days.",
-		run:     runComputePolicyStaging,
 	})
 }
 
-// Signs message under namespace with the key whose OpenSSH certificate certificatePath holds, answering the armored
-// SSHSIG: ssh-keygen -Y sign on a holder's token, or a test's software key.
-type computePolicySignFunc func(ctx context.Context, settings *computePolicyCommandSettings, certificatePath string, namespace string, message []byte) ([]byte, error)
-
-// How the pipeline's commands run. Tests replace the release keys, the clock, the random source and the signer.
+// How the pipeline's commands run. Tests replace the release keys, the clock and the random source.
 type computePolicyCommandSettings struct {
 	// The pipeline's: the format's limits, §5.4's bounds, the lifetimes and the status warnings.
 	build *sidecar.ComputePolicyBuildSettings
-	// The release keys every check pins: nil, this build's (sidecar.ComputeReleaseKeys), none until the key ceremony;
-	// a test gives test keys.
-	releaseKeys []ssh.PublicKey
+	// The release keys every check pins: nil, this build's (connect/releasesig's ReleaseKeys); a test gives test keys.
+	releaseKeys *releasesig.Keys
+	// The build machine's keys, the same way: nil, this build's.
+	builderKeys *releasesig.Keys
 	clock       sidecar.Clock
 	// The operator's registry of staging-only identifiers, required for production sign and publish and for the
 	// release corpus scan: its absolute path, from UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE.
@@ -136,14 +113,8 @@ type computePolicyCommandSettings struct {
 	scanMaxInputByteCount int64
 	// How much of the scan's input one read takes: 64 KiB.
 	scanReadByteCount int
-	// What a ticket batch's id is drawn from; nil, crypto/rand.
+	// What a ticket batch's id and a statement's salts are drawn from; nil, crypto/rand.
 	random io.Reader
-	// How a document or a ticket is signed.
-	sign computePolicySignFunc
-	// The ssh-keygen sign runs, found on PATH.
-	sshKeygen string
-	// How long one signature may take, a holder's PIN and touch included: 5 min. Non-positive leaves it unbounded.
-	signTimeout time.Duration
 }
 
 // The settings of a run. A caller changes its own copy.
@@ -158,9 +129,6 @@ func defaultComputePolicyCommandSettings() *computePolicyCommandSettings {
 		externalAuditPassed:              sidecar.ComputePolicyExternalAuditPassed,
 		scanMaxInputByteCount:            256 * 1024 * 1024,
 		scanReadByteCount:                64 * 1024,
-		sign:                             computePolicySshKeygenSign,
-		sshKeygen:                        "ssh-keygen",
-		signTimeout:                      5 * time.Minute,
 	}
 }
 
@@ -170,6 +138,7 @@ func computePolicyCommandBuilderArgs(settings *computePolicyCommandSettings, sta
 		Settings:    settings.build,
 		Staging:     staging,
 		ReleaseKeys: settings.releaseKeys,
+		BuilderKeys: settings.builderKeys,
 		Clock:       settings.clock,
 	}
 }
@@ -179,7 +148,7 @@ func newComputePolicyCommandBuilder(settings *computePolicyCommandSettings, stag
 	return sidecar.NewComputePolicyBuilder(computePolicyCommandBuilderArgs(settings, staging))
 }
 
-// The builder for sign and publish. Production needs the operator's registry before either can proceed, and holds
+// The builder for a sitting and publish. Production needs the operator's registry before either can proceed, and holds
 // the policy to a production release's rules: the registry, the approved display identities and the audit's line.
 func newComputePolicyReleaseBuilder(settings *computePolicyCommandSettings, staging bool) (*sidecar.ComputePolicyBuilder, error) {
 	args := computePolicyCommandBuilderArgs(settings, staging)
@@ -199,41 +168,6 @@ func newComputePolicyReleaseBuilder(settings *computePolicyCommandSettings, stag
 		}
 	}
 	return sidecar.NewComputePolicyBuilder(args), nil
-}
-
-// A writer that keeps at most maxByteCount bytes and fails past them.
-type computePolicyBoundedBuffer struct {
-	buffer       bytes.Buffer
-	maxByteCount int
-}
-
-// Keeps data while the bound holds.
-func (self *computePolicyBoundedBuffer) Write(data []byte) (int, error) {
-	if self.maxByteCount < self.buffer.Len()+len(data) {
-		return 0, fmt.Errorf("more than %d bytes", self.maxByteCount)
-	}
-	return self.buffer.Write(data)
-}
-
-// Signs message through `ssh-keygen -Y sign -f <certificatePath> -n <namespace>`, the message on its standard input and
-// the armored signature on its standard output, within signTimeout. ssh-keygen loads the certificate and finds its
-// private half itself, on the holder's token or in the agent; its standard error stays the terminal's, where it asks
-// for a PIN or a touch.
-func computePolicySshKeygenSign(ctx context.Context, settings *computePolicyCommandSettings, certificatePath string, namespace string, message []byte) ([]byte, error) {
-	if 0 < settings.signTimeout {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, settings.signTimeout)
-		defer cancel()
-	}
-	command := exec.CommandContext(ctx, settings.sshKeygen, "-Y", "sign", "-f", certificatePath, "-n", namespace)
-	command.Stdin = bytes.NewReader(message)
-	signature := &computePolicyBoundedBuffer{maxByteCount: settings.build.Attest.SignatureMaxByteCount}
-	command.Stdout = signature
-	command.Stderr = os.Stderr
-	if err := command.Run(); err != nil {
-		return nil, fmt.Errorf("%s -Y sign: %w", settings.sshKeygen, err)
-	}
-	return bytes.Clone(signature.buffer.Bytes()), nil
 }
 
 // The file at path, refused past maxByteCount bytes unread beyond that.
@@ -294,18 +228,6 @@ func readComputePolicyProductionDenyFile(settings *computePolicyCommandSettings)
 	return identifiers, nil
 }
 
-// The suffix ssh-keygen gives a key's certificate, <name>-cert.pub, the one name --key takes.
-const computePolicyCertificateSuffix = "-cert.pub"
-
-// The certificate line at path, which must name a certificate's file, <name>-cert.pub, and is read only then: no
-// command reads a private key's file, even one named by mistake.
-func readComputePolicyCertificate(path string, settings *computePolicyCommandSettings) ([]byte, error) {
-	if path == "" || !strings.HasSuffix(filepath.Base(path), computePolicyCertificateSuffix) {
-		return nil, sidecarctlUsageErrorf("--key names the key's OpenSSH certificate, <name>%s; the private key stays on its token", computePolicyCertificateSuffix)
-	}
-	return readComputePolicyFile(path, "certificate", settings.build.Attest.SignatureMaxByteCount)
-}
-
 // A policy document at path and its .sig beside it, verified as a device of builder's namespace verifies them now.
 func readComputePolicyVerified(builder *sidecar.ComputePolicyBuilder, path string, settings *computePolicyCommandSettings) (*sidecar.ComputePolicy, error) {
 	document, err := readComputePolicyFile(path, "policy", settings.build.Attest.PolicyMaxByteCount)
@@ -321,7 +243,7 @@ func verifyComputePolicyFile(builder *sidecar.ComputePolicyBuilder, path string,
 	if err != nil {
 		return nil, err
 	}
-	return builder.Verify(document, signature, nil)
+	return builder.Verify(document, signature)
 }
 
 // An RFC 3339 instant from a flag's text, zero for none.
@@ -349,7 +271,12 @@ func computePolicyDays(duration time.Duration) string {
 
 // Who signed, as the commands print it.
 func computePolicySignerText(signer sidecar.ComputePolicySigner) string {
-	return fmt.Sprintf("%q serial %d (%s) under %s", signer.KeyId, signer.Serial, signer.Fingerprint, signer.Namespace)
+	whose := "release"
+	if signer.Builder {
+		whose = "build machine's"
+	}
+	return fmt.Sprintf("the %s keys ed25519 %s and ml-dsa-87 %s at %s under %s", whose, signer.Ed25519KeyId, signer.MlDsa87KeyId,
+		signer.SignedAt.UTC().Format(time.RFC3339), signer.Namespace)
 }
 
 // Syncs a directory, so what was created, renamed or removed in it survives a crash.
@@ -479,11 +406,6 @@ func runComputePolicyBuild(args []string, out io.Writer) error {
 	return runComputePolicyBuildWithSettings(args, defaultComputePolicyCommandSettings(), out)
 }
 
-// `sidecarctl compute policy sign`.
-func runComputePolicySign(args []string, out io.Writer) error {
-	return runComputePolicySignWithSettings(args, defaultComputePolicyCommandSettings(), out)
-}
-
 // `sidecarctl compute policy verify`.
 func runComputePolicyVerify(args []string, out io.Writer) error {
 	return runComputePolicyVerifyWithSettings(args, defaultComputePolicyCommandSettings(), out)
@@ -497,11 +419,6 @@ func runComputePolicyPublish(args []string, out io.Writer) error {
 // `sidecarctl compute policy status`.
 func runComputePolicyStatus(args []string, out io.Writer) error {
 	return runComputePolicyStatusWithSettings(args, defaultComputePolicyCommandSettings(), out)
-}
-
-// `sidecarctl compute policy staging`.
-func runComputePolicyStaging(args []string, out io.Writer) error {
-	return runComputePolicyStagingWithSettings(args, defaultComputePolicyCommandSettings(), out)
 }
 
 // One path from positionals: a usage error for any other count.
@@ -524,7 +441,7 @@ func readComputePolicyChanges(path string, settings *computePolicyCommandSetting
 	return sidecar.ParseComputePolicyChangeSet(data, settings.build)
 }
 
-// Prints a build for the holders' review: its version, file, size and SHA-256, and each change.
+// Prints a build for review before it is signed: its version, file, size and SHA-256, and each change.
 func printComputePolicyBuild(out io.Writer, build *sidecar.ComputePolicyBuild, path string) {
 	fmt.Fprintf(out, "built version %d into %s: %d bytes, sha256 %s\n", build.Policy.Version, path, len(build.Document), computePolicySha256(build.Document))
 	for _, change := range build.Changes {
@@ -539,7 +456,8 @@ func runComputePolicyBuildWithSettings(args []string, settings *computePolicyCom
 	changesPath := flags.String("changes", "", "the sitting's change set")
 	tagsPath := flags.String("tags", "", "cumulative picker measurements from the held-out benchmark")
 	version := flags.Uint64("version", 0, "the new version; the one after the previous by default")
-	notAfterText := flags.String("not-after", "", "the new not_after, RFC 3339; 90 days after now by default")
+	notAfterText := flags.String("not-after", "", "the new not_after, RFC 3339; 90 days after now by default, 7 for staging")
+	staging := flags.Bool("staging", false, "the staging policy")
 	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
 		return err
@@ -552,7 +470,7 @@ func runComputePolicyBuildWithSettings(args []string, settings *computePolicyCom
 	if err != nil {
 		return err
 	}
-	builder := newComputePolicyCommandBuilder(settings, false)
+	builder := newComputePolicyCommandBuilder(settings, *staging)
 	var previous *sidecar.ComputePolicy
 	if *previousPath != "" {
 		previous, err = readComputePolicyVerified(builder, *previousPath, settings)
@@ -588,72 +506,7 @@ func runComputePolicyBuildWithSettings(args []string, settings *computePolicyCom
 		return err
 	}
 	printComputePolicyBuild(out, build, outPath)
-	fmt.Fprintf(out, "two holders review the changes and sign it: sidecarctl compute policy sign %s --key=<name>%s\n", outPath, computePolicyCertificateSuffix)
-	return nil
-}
-
-// Signs document under builder's namespace through settings' signer with the key certificatePath names, once the
-// document is signable and the certificate is one a device takes until the policy's not_after; answers the signature
-// and the policy, checked as a device checks them and signed by that certificate.
-func signComputePolicy(builder *sidecar.ComputePolicyBuilder, document []byte, certificatePath string, settings *computePolicyCommandSettings) ([]byte, *sidecar.ComputePolicy, error) {
-	policy, err := builder.CheckSignable(document)
-	if err != nil {
-		return nil, nil, err
-	}
-	line, err := readComputePolicyCertificate(certificatePath, settings)
-	if err != nil {
-		return nil, nil, err
-	}
-	certificate, err := builder.Signer(line, policy.NotAfter())
-	if err != nil {
-		return nil, nil, err
-	}
-	signature, err := settings.sign(context.Background(), settings, certificatePath, builder.Namespace(), document)
-	if err != nil {
-		return nil, nil, err
-	}
-	verified, err := builder.Verify(document, signature, certificate)
-	if err != nil {
-		return nil, nil, fmt.Errorf("what came back from signing does not verify, and nothing was written: %w", err)
-	}
-	return signature, verified, nil
-}
-
-// Parses sign's command line and writes the policy's .sig.
-func runComputePolicySignWithSettings(args []string, settings *computePolicyCommandSettings, out io.Writer) error {
-	flags := flag.NewFlagSet("compute policy sign", flag.ContinueOnError)
-	keyPath := flags.String("key", "", "the compute-policy key's OpenSSH certificate, <name>-cert.pub")
-	positionals, err := parseSidecarctlArgs(flags, args)
-	if err != nil {
-		return err
-	}
-	documentPath, err := computePolicyOnePath(positionals, "the policy's path")
-	if err != nil {
-		return err
-	}
-	if *keyPath == "" {
-		return sidecarctlUsageErrorf("--key names the compute-policy key's certificate, <name>%s", computePolicyCertificateSuffix)
-	}
-	builder, err := newComputePolicyReleaseBuilder(settings, false)
-	if err != nil {
-		return err
-	}
-	signaturePath := documentPath + ".sig"
-	if _, err := os.Stat(signaturePath); !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s exists, and nothing was signed: remove it to sign again", signaturePath)
-	}
-	document, err := readComputePolicyFile(documentPath, "policy", settings.build.Attest.PolicyMaxByteCount)
-	if err != nil {
-		return err
-	}
-	signature, policy, err := signComputePolicy(builder, document, *keyPath, settings)
-	if err != nil {
-		return err
-	}
-	if err := createComputePolicyFile(signaturePath, signature); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "signed version %d, sha256 %s, by %s into %s\n", policy.Version, computePolicySha256(document), computePolicySignerText(policy.Signer()), signaturePath)
+	fmt.Fprintf(out, "it is not signed: read the changes, then run factury/release's compute-policy, which signs it\n")
 	return nil
 }
 
@@ -665,11 +518,14 @@ func runComputePolicyVerifyWithSettings(args []string, settings *computePolicyCo
 	if err != nil {
 		return err
 	}
-	documentPath, err := computePolicyOnePath(positionals, "the policy's path")
+	documentPath, err := computePolicyOnePath(positionals, "the policy's or the day's ticket's path")
 	if err != nil {
 		return err
 	}
 	builder := newComputePolicyCommandBuilder(settings, *staging)
+	if strings.HasSuffix(documentPath, ".bin") {
+		return verifyComputePolicyTicketFile(builder, documentPath, settings, out)
+	}
 	policy, err := readComputePolicyVerified(builder, documentPath, settings)
 	if err != nil {
 		return fmt.Errorf("%s does not verify as a device of this build verifies it: %w", documentPath, err)
@@ -685,6 +541,25 @@ func runComputePolicyVerifyWithSettings(args []string, settings *computePolicyCo
 		len(policy.Direct.Providers), len(policy.Disclosures), len(policy.Revoked.Profiles))
 	if !policy.Current(now) {
 		return fmt.Errorf("version %d verifies but is past its not_after: a device refuses remote work under it", policy.Version)
+	}
+	return nil
+}
+
+// Verifies the ticket file at path as a device does, and prints what it says: whether a device would work under it now
+// is the error, so a publisher that finds it served can leave it.
+func verifyComputePolicyTicketFile(builder *sidecar.ComputePolicyBuilder, path string, settings *computePolicyCommandSettings, out io.Writer) error {
+	file, err := readComputePolicyFile(path, "ticket", settings.build.Attest.TicketMaxByteCount)
+	if err != nil {
+		return err
+	}
+	ticket, err := builder.VerifyTicket(file)
+	if err != nil {
+		return fmt.Errorf("%s does not verify as a device of this build verifies it: %w", path, err)
+	}
+	fmt.Fprintf(out, "ticket for version %d from %s until %s, signed by %s\n", ticket.PolicyVersion, ticket.NotBefore.Format(time.RFC3339),
+		ticket.NotAfter.Format(time.RFC3339), computePolicySignerText(ticket.Signer()))
+	if !ticket.Current(settings.clock.Now(), settings.build.Attest) {
+		return fmt.Errorf("%s verifies but is not current", path)
 	}
 	return nil
 }
@@ -826,7 +701,7 @@ func readComputePolicyTicketFiles(builder *sidecar.ComputePolicyBuilder, directo
 		file, err := readComputePolicyFile(path, "ticket", settings.build.Attest.TicketMaxByteCount)
 		if err == nil {
 			var ticket *sidecar.ComputePolicyTicket
-			if ticket, err = builder.VerifyTicket(file, nil); err == nil {
+			if ticket, err = builder.VerifyTicket(file); err == nil {
 				tickets = append(tickets, &computePolicyTicketFile{path: path, file: file, ticket: ticket})
 				continue
 			}
@@ -888,7 +763,7 @@ func runComputePolicyStatusWithSettings(args []string, settings *computePolicyCo
 		fmt.Fprintf(out, "policy: version %d, not_after %s, %s left\n", newest.Version, newest.NotAfter().Format(time.RFC3339), computePolicyDays(horizon.PolicyLeft()))
 	}
 	if horizon.PolicyExpiring(settings.build) {
-		pages = append(pages, fmt.Sprintf("the policy is within %s of its not_after, or past it: call a sitting", computePolicyDays(settings.build.PolicyExpiryWarning)))
+		pages = append(pages, fmt.Sprintf("the policy is within %s of its not_after, or past it: sign a new one with factury/release's compute-policy", computePolicyDays(settings.build.PolicyExpiryWarning)))
 	}
 	var current *sidecar.ComputePolicyTicket
 	for _, entry := range released {
@@ -901,6 +776,7 @@ func runComputePolicyStatusWithSettings(args []string, settings *computePolicyCo
 	} else {
 		fmt.Fprintf(out, "released: the ticket from %s of batch %s, naming version %d, current until %s\n", current.NotBefore.Format(time.RFC3339),
 			current.Batch.Id, current.PolicyVersion, computePolicyMinTimeText(current.NotAfter, current.Batch.Expires))
+		fmt.Fprintf(out, "published until: %s\n", computePolicyMinTimeText(current.NotAfter, current.Batch.Expires))
 	}
 	if horizon.Ticket == nil {
 		fmt.Fprintf(out, "ticket horizon: no signed ticket verifies\n")
@@ -910,7 +786,14 @@ func runComputePolicyStatusWithSettings(args []string, settings *computePolicyCo
 			batch.Expires.Format(time.RFC3339), computePolicyDays(horizon.TicketLeft()))
 	}
 	if horizon.TicketHorizonNear(settings.build) {
-		pages = append(pages, fmt.Sprintf("the newest signed ticket is within %s of its horizon, or past it: call the tickets' sitting", computePolicyDays(settings.build.TicketHorizonWarning)))
+		if horizon.Ticket != nil && horizon.Ticket.Signer().Builder {
+			pages = append(pages, fmt.Sprintf("the build machine's last ticket is within %s of its end, or past it: its nightly job is late", computePolicyDays(settings.build.NightlyTicketWarning)))
+		} else {
+			pages = append(pages, fmt.Sprintf("the newest signed ticket is within %s of its horizon, or past it: sign new tickets with factury/release's compute-policy", computePolicyDays(settings.build.TicketHorizonWarning)))
+		}
+	}
+	if newest != nil && horizon.Ticket != nil {
+		fmt.Fprintf(out, "due: %s\n", computePolicyMinTimeText(newest.NotAfter(), horizon.TicketHorizon()))
 	}
 	if *store != "" {
 		fmt.Fprintf(out, "store: %d unreleased tickets\n", len(unreleased))
@@ -940,56 +823,4 @@ func computePolicyMinTimeText(a time.Time, b time.Time) string {
 		a = b
 	}
 	return a.Format(time.RFC3339)
-}
-
-// Parses staging's command line and builds, signs, verifies and publishes the week's staging policy.
-func runComputePolicyStagingWithSettings(args []string, settings *computePolicyCommandSettings, out io.Writer) error {
-	flags := flag.NewFlagSet("compute policy staging", flag.ContinueOnError)
-	keyPath := flags.String("key", "", "the staging key's OpenSSH certificate, <name>-cert.pub")
-	changesPath := flags.String("changes", "", "the week's change set: the gated lines under test")
-	release := flags.String("release", "", "sidecar's attest_policy_release/, the copy a staging build embeds")
-	positionals, err := parseSidecarctlArgs(flags, args)
-	if err != nil {
-		return err
-	}
-	tree, err := computePolicyOnePath(positionals, "the staging serving tree")
-	if err != nil {
-		return err
-	}
-	if *keyPath == "" {
-		return sidecarctlUsageErrorf("--key names the staging key's certificate, <name>%s", computePolicyCertificateSuffix)
-	}
-	builder := newComputePolicyCommandBuilder(settings, true)
-	previous, refusals, err := computePolicyTreeNewest(builder, tree, settings)
-	if err != nil {
-		return err
-	}
-	if 0 < len(refusals) {
-		return fmt.Errorf("the staging tree holds a newer policy than any that verifies, and nothing was built: %s", strings.Join(refusals, "; "))
-	}
-	changes, err := readComputePolicyChanges(*changesPath, settings)
-	if err != nil {
-		return err
-	}
-	build, err := builder.Build(&sidecar.ComputePolicyBuildArgs{Previous: previous, Changes: changes})
-	if err != nil {
-		return err
-	}
-	_, policy, err := signComputePolicy(builder, build.Document, *keyPath, settings)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "built and signed staging version %d, sha256 %s, by %s\n", policy.Version, computePolicySha256(build.Document), computePolicySignerText(policy.Signer()))
-	for _, change := range build.Changes {
-		fmt.Fprintf(out, "  %s\n", change)
-	}
-	if err := publishComputePolicyToTree(tree, policy, out); err != nil {
-		return err
-	}
-	if *release != "" {
-		if err := publishComputePolicyToRelease(*release, builder, policy, settings, out); err != nil {
-			return err
-		}
-	}
-	return nil
 }

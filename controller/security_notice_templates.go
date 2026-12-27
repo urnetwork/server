@@ -863,11 +863,31 @@ func securityNetworkAuthorityAction(action string) string {
 		return "A delegation that admits devices was added"
 	case model.SecurityNetworkAuthorityAdminSet:
 		return "The network's admins changed"
+	case model.SecurityNetworkAuthorityRoleRights:
+		return "Who may manage the network through one of its own roles changed"
+	case model.SecurityNetworkAuthorityMemberSuspended:
+		return "The access of somebody who may manage the network was ended until they are brought back"
+	case model.SecurityNetworkAuthorityMemberRestored:
+		return "Somebody who may manage the network has their access back"
+	case model.SecurityNetworkAuthorityRemovalWaits:
+		return "The network's sign-in provider ended an admin's membership. Their access has ended. Their removal waits, since without them too few admins are left to sign it. It goes on by itself once the other admins signed the removals that wait, or somebody else became an admin. If you need this person's signature for that, bring them back first"
+	case model.SecurityNetworkAuthorityOwnerRemovalWaits:
+		return "The network's sign-in provider ended the membership of the network's last Owner. Their access has ended. Their removal waits until somebody else is an Owner. Only an Owner can make one, so bring this person back first"
+	case model.SecurityNetworkAuthorityAdminEndOwed:
+		return "An admin has left who still counts until the other admins sign their removal. Sign it now: if one more admin leaves before that, the network's admins can't be changed any more"
+	case model.SecurityNetworkAuthorityAdminsShort:
+		return "Too few admins are left to sign a change of the network's admins. The network, its data and its members go on. Its admins, the number of signatures and the removals that wait can't be changed any more. The way out is a new Team"
 	case model.SecurityNetworkAuthorityIdp:
 		return "A sign-in provider was added"
+	case model.SecurityNetworkAuthorityIdpSecret:
+		return "The sign-in provider got a new secret"
 	case model.SecurityNetworkAuthorityIdpRemoved:
 		return "A sign-in provider was removed. People who signed in through it now use the network's next provider, or their own account if there is none. " +
 			"If that provider had ended somebody's access, remove them: the network's admin events name whose access stays open without it"
+	case model.SecurityNetworkAuthorityMemberReadmit:
+		return "Members whose access had ended were let in again"
+	case model.SecurityNetworkAuthorityIdpRepair:
+		return "An Owner signed in without the sign-in provider, to repair it. They can change the provider's settings, nothing else"
 	case model.SecurityNetworkAuthorityDomain:
 		return "A domain was added for verification"
 	case model.SecurityNetworkAuthorityDomainVerified:
@@ -882,7 +902,7 @@ func securityNetworkAuthorityAction(action string) string {
 		return "A new SCIM token for the network's identity provider was issued, and any earlier one stopped working"
 	case model.SecurityNetworkAuthoritySsoRequired:
 		return "The network now takes only its sign-in provider's sign-ins"
-	case model.SecurityNetworkAuthoritySsoOptional:
+	case model.SecurityNetworkAuthoritySsoNotRequired:
 		return "The network no longer takes only its sign-in provider's sign-ins"
 	case model.SecurityNetworkAuthoritySsoDomainFailing:
 		return "The DNS record that verifies the network's domain is missing. Unless it is put back within days, the domain is dropped and the network no longer takes only its sign-in provider's sign-ins"

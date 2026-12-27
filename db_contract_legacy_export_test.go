@@ -132,7 +132,8 @@ func testLegacyExportQuery[T any](self *testLegacyExport, sql string, args ...an
 
 // Contracts with every dependent row, count of them evenly spread over [from,
 // to), closed 30 minutes after their mint. outcome is their outcome: "open" and
-// "unresolved" (under dispute) for none.
+// "unresolved" (under dispute) for none, "zero_byte" for a settled one whose
+// usage is exactly zero bytes; every other settled one carried some.
 func (self *testLegacyExport) fill(from time.Time, to time.Time, count int, outcome string) (ids []Id) {
 	self.t.Helper()
 	return self.fillClosed(from, to, count, outcome, nil)
@@ -146,7 +147,7 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 		ids = nil
 		result, err := tx.Query(self.ctx, fmt.Sprintf(`
 			WITH minted AS MATERIALIZED (
-				SELECT %s AS contract_id, at.at AS create_time, i
+				SELECT %s AS contract_id, at.at AS create_time, i, CASE WHEN $4::text = 'zero_byte' THEN 0 ELSE i + 1 END AS used
 				FROM generate_series(0, $3::int - 1) AS i
 				CROSS JOIN LATERAL (SELECT $1::timestamp + i * $2::bigint * interval '1 microsecond' AS at) AS at
 			), contract AS (
@@ -154,19 +155,19 @@ func (self *testLegacyExport) fillClosed(from time.Time, to time.Time, count int
 				SELECT contract_id, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1048576, create_time,
 					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL ELSE coalesce($5::timestamp, create_time + interval '30 minutes') END,
 					$4::text = 'unresolved',
-					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL ELSE $4::text END,
-					CASE WHEN $4::text IN ('canceled', 'open', 'unresolved') THEN NULL ELSE jsonb_build_object('version', 1, 'byte_count', i, 'providers', jsonb_build_array(jsonb_build_object('client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', i))) END,
+					CASE WHEN $4::text IN ('open', 'unresolved') THEN NULL WHEN $4::text = 'zero_byte' THEN 'settled' ELSE $4::text END,
+					CASE WHEN $4::text IN ('canceled', 'open', 'unresolved') THEN NULL ELSE jsonb_build_object('version', 1, 'byte_count', used, 'providers', jsonb_build_array(jsonb_build_object('client_id', gen_random_uuid(), 'network_id', gen_random_uuid(), 'byte_count', used))) END,
 					gen_random_uuid(), i %% 2 = 0
 				FROM minted
 				RETURNING contract_id
 			), escrow AS (
 				INSERT INTO transfer_escrow (contract_id, balance_id, balance_byte_count, settled, settle_time) SELECT contract_id, gen_random_uuid(), 0, true, create_time FROM minted
 			), close AS (
-				INSERT INTO contract_close (contract_id, party, used_transfer_byte_count) SELECT contract_id, party, i FROM minted CROSS JOIN (VALUES ('source'), ('destination')) AS party (party)
+				INSERT INTO contract_close (contract_id, party, used_transfer_byte_count) SELECT contract_id, party, used FROM minted CROSS JOIN (VALUES ('source'), ('destination')) AS party (party)
 			), sweep AS (
 				INSERT INTO transfer_escrow_sweep (contract_id, balance_id, network_id, payout_byte_count, payout_net_revenue_nano_cents, sweep_time) SELECT contract_id, gen_random_uuid(), gen_random_uuid(), 0, 0, create_time + interval '31 minutes' FROM minted WHERE i %% 2 = 0
 			), report AS (
-				INSERT INTO contract_close_report (contract_id, party, report_id, used_transfer_byte_count, checkpoint) SELECT contract_id, 'source', gen_random_uuid(), i, false FROM minted
+				INSERT INTO contract_close_report (contract_id, party, report_id, used_transfer_byte_count, checkpoint) SELECT contract_id, 'source', gen_random_uuid(), used, false FROM minted
 			), extender AS (
 				INSERT INTO contract_extender (contract_id, extender_id, party, client_id, network_id) SELECT contract_id, gen_random_uuid(), 'source', gen_random_uuid(), gen_random_uuid() FROM minted WHERE i %% 50 = 0
 			)
@@ -195,7 +196,7 @@ type testLegacyExportWorld struct {
 	captured []Id
 	// live, by the rule that keeps each
 	kept map[string]Id
-	// neither: an outcome nothing archives
+	// neither: canceled or of zero bytes, which nothing archives
 	gone []Id
 	// archived before the export, in a captured week
 	reaped []Id
@@ -216,6 +217,7 @@ func (self *testLegacyExport) populate() *testLegacyExportWorld {
 	world.captured = append(world.captured, self.fill(self.fromWeek.Add(3*time.Hour), self.cutover.Add(-time.Hour), 20, "dispute_resolved_to_source")...)
 	world.captured = append(world.captured, self.fill(self.fromWeek.Add(4*time.Hour), self.cutover.Add(-time.Hour), 20, "dispute_resolved_to_destination")...)
 	world.gone = self.fill(self.fromWeek.Add(5*time.Hour), self.cutover.Add(-time.Hour), 15, "canceled")
+	world.gone = append(world.gone, self.fill(self.fromWeek.Add(6*time.Hour), self.cutover.Add(-time.Hour), 10, "zero_byte")...)
 
 	// below the first captured week
 	for i, outcome := range []string{"settled", "canceled"} {
@@ -327,7 +329,7 @@ func (self *testLegacyExport) places() map[Id]testLegacyExportPlace {
 }
 
 // Before the swap: the legacy live, the reaped archived. After it: the captured
-// archived, the kept live, the canceled gone.
+// archived, the kept live, the canceled and those of zero bytes gone.
 func (self *testLegacyExport) check(world *testLegacyExportWorld, swapped bool) {
 	self.t.Helper()
 	places := self.places()
@@ -345,9 +347,9 @@ func (self *testLegacyExport) check(world *testLegacyExportWorld, swapped bool) 
 	}
 	for _, id := range world.gone {
 		if swapped {
-			expect("canceled", id, testLegacyExportPlace{})
+			expect("unarchived", id, testLegacyExportPlace{})
 		} else {
-			expect("canceled", id, testLegacyExportPlace{live: 1})
+			expect("unarchived", id, testLegacyExportPlace{live: 1})
 		}
 	}
 	for name, id := range world.kept {
@@ -520,7 +522,7 @@ func TestContractLegacyExportEndToEnd(t *testing.T) {
 		usage := testLegacyExportQuery[string](self, `
 			SELECT count(*) || ' ' || coalesce(sum(hashtextextended(ROW(contract_id, outcome, close_time, provider_usage)::text, 0)::numeric), 0)
 			FROM (
-				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE outcome IN ('settled', 'dispute_resolved_to_source', 'dispute_resolved_to_destination')
+				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE `+ProviderUsageArchiveKeepsSql("transfer_contract")+`
 				UNION ALL
 				SELECT contract_id, outcome, close_time, provider_usage FROM st_provider_usage_archive
 			) AS usage`)
@@ -530,7 +532,7 @@ func TestContractLegacyExportEndToEnd(t *testing.T) {
 		connect.AssertEqual(t, testLegacyExportQuery[string](self, `
 			SELECT count(*) || ' ' || coalesce(sum(hashtextextended(ROW(contract_id, outcome, close_time, provider_usage)::text, 0)::numeric), 0)
 			FROM (
-				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE outcome IN ('settled', 'dispute_resolved_to_source', 'dispute_resolved_to_destination')
+				SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE `+ProviderUsageArchiveKeepsSql("transfer_contract")+`
 				UNION ALL
 				SELECT contract_id, outcome, close_time, provider_usage FROM st_provider_usage_archive
 			) AS usage`), usage)

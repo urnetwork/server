@@ -79,7 +79,7 @@ func (self *testLogWorld) placedRepoIn(blobs *sidecartest.FakeBlobs, state proto
 		object.StateMs = stateTime.UnixMilli()
 	case protocol.EvsRepoState_EVS_REPO_MOVED:
 		object.MigrationId = sidecar.NewId().Bytes()
-		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_NETWORK
+		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_ISLAND
 		object.StateMs = stateTime.UnixMilli()
 	}
 	repoBytes, err := sidecar.MarshalEvsRepoObject(object)

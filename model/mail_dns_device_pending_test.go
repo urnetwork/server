@@ -35,6 +35,7 @@ func TestMailDnsSenderDevicePrompt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, owner := newTestDomainTeam(t, ctx)
+		payTestTeam(t, ctx, networkId)
 		root := testDnsRoot(t, ctx)
 		label, err := EnsureNetworkLabel(ctx, networkId, root)
 		if err != nil {
@@ -116,6 +117,7 @@ func TestMailDnsReceiverDevicePrompt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, owner := newTestDomainTeam(t, ctx)
+		payTestTeam(t, ctx, networkId)
 		root := testDnsRoot(t, ctx)
 		label, err := EnsureNetworkLabel(ctx, networkId, root)
 		if err != nil {

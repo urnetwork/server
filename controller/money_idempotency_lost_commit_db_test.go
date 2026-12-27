@@ -179,7 +179,7 @@ func moneyTestLostCommitKeys() []string {
 // the purchase, and a repeat of its key gets the same answer from the key's
 // record. With a key and without.
 func TestGammaCodeIntentWhoseCommitReplyIsLostAfterItCommittedAnswersThePurchase(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -221,7 +221,7 @@ func TestGammaCodeIntentWhoseCommitReplyIsLostAfterItCommittedAnswersThePurchase
 // committed nothing, and is answered as before: start_failed, which a key
 // records for its repeats. Nothing was bought. With a key and without.
 func TestGammaCodeIntentWhoseCommitIsLostBeforeItCommittedAnswersStartFailed(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -264,7 +264,7 @@ func TestGammaCodeIntentWhoseCommitIsLostBeforeItCommittedAnswersStartFailed(t *
 // repeat of its key gets the purchase from the key's record. With a key and
 // without.
 func TestGammaCodeIntentWhoseCommitOutcomeCannotBeReadAnswersOutcomeUnknown(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -311,7 +311,7 @@ func TestGammaCodeIntentWhoseCommitOutcomeCannotBeReadAnswersOutcomeUnknown(t *t
 // open purchase, whose new token reads its status, and a repeat of its key
 // gets the same answer.
 func TestGammaAccountIntentHandedOutAgainWhoseCommitReplyIsLostAnswersThePurchase(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -369,7 +369,7 @@ type moneyTestGiftGammaIntent struct {
 // answered start_failed; it is answered the order, and a repeat of its key
 // gets the same answer.
 func TestGiftGammaIntentWhoseCommitReplyIsLostAnswersTheOrder(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

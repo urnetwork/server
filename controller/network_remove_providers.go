@@ -155,26 +155,79 @@ func RemoveNetworkAndContacts(
 	)
 }
 
-// The operator and signed-in paths schedule the same cleanup. A user-only
-// removal has no network marketing preferences to delete.
+// The operator and signed-in paths schedule the same cleanup.
 func scheduleAccountRemovals(clientSession *session.ClientSession) model.ScheduleNetworkRemovalsInTx {
 	return func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
-		for userAuth, _ := range userAuths {
-			ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
-		}
-		if !deletedNetwork.UserOnly {
-			// the product-updates addresses of a network with no email login,
-			// with their consent records: deleted with the network, and their
-			// Brevo contacts with them
-			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, deletedNetwork.NetworkId) {
-				if !userAuths[email] {
-					ScheduleRemoveProductUpdates(clientSession, email, tx)
-				}
+		scheduleNetworkRemovalsInTx(clientSession, tx, deletedNetwork, userAuths)
+	}
+}
+
+// What RemoveNetworkAndContacts queues in the removal's transaction. A
+// user-only removal has no network marketing preferences to delete.
+func scheduleNetworkRemovalsInTx(
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+	deletedNetwork *model.DeletedNetwork,
+	userAuths map[string]bool,
+) {
+	for userAuth, _ := range userAuths {
+		ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
+	}
+	if !deletedNetwork.UserOnly {
+		// the product-updates addresses of a network with no email login,
+		// with their consent records: deleted with the network, and their
+		// Brevo contacts with them
+		for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, deletedNetwork.NetworkId) {
+			if !userAuths[email] {
+				ScheduleRemoveProductUpdates(clientSession, email, tx)
 			}
 		}
-		ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
-		scheduleNetworkHostedDeleteInTx(clientSession.Ctx, tx, deletedNetwork)
 	}
+	now := server.NowUtc()
+	scheduleDeletedNetworkStorageInTx(clientSession.Ctx, tx, deletedNetwork, now)
+	ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, now)
+}
+
+// A check that refused a checked removal, raised in the removal's transaction
+// so that it rolls back, and recovered as the refusal.
+type networkRemoveCheckAbort struct {
+	cause error
+}
+
+// RemoveNetworkAndContacts with a check in the removal's own transaction: it
+// runs once the network is locked and the removal's refusals passed, before
+// anything is queued or deleted, and an error from it rolls the removal back
+// and is returned as checkErr, with no removal (bringyourctl network remove
+// --expect: the network is still the one its dry run printed).
+func RemoveNetworkAndContactsChecked(
+	clientSession *session.ClientSession,
+	networkId server.Id,
+	adminUserId *server.Id,
+	storeSnapshot *model.RemoveNetworkStoreSnapshot,
+	check func(tx server.PgTx) error,
+) (removal *model.RemoveNetworkResult, checkErr error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if abort, ok := recovered.(networkRemoveCheckAbort); ok {
+				removal, checkErr = nil, abort.cause
+			} else {
+				panic(recovered)
+			}
+		}
+	}()
+	removal = model.RemoveNetworkWithRemovals(
+		clientSession.Ctx,
+		networkId,
+		adminUserId,
+		storeSnapshot,
+		func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
+			if err := check(tx); err != nil {
+				panic(networkRemoveCheckAbort{cause: err})
+			}
+			scheduleNetworkRemovalsInTx(clientSession, tx, deletedNetwork, userAuths)
+		},
+	)
+	return
 }
 
 func networkRemoveError(message string) *NetworkRemoveResult {
@@ -427,6 +480,10 @@ type playCancellationContext struct {
 // by the (soon nonexistent) customer.
 const playCancellationTypeDeveloperStopPayments = "DEVELOPER_REQUESTED_STOP_PAYMENTS"
 
+// Only the next renewal stops, and the customer can restore the subscription in
+// Google Play (crypto_other_plan.go).
+const playCancellationTypeUserStopRenewals = "USER_REQUESTED_STOP_RENEWALS"
+
 // playCancelDeletionSubscriptions stops the renewal of every Google Play
 // subscription that still renews. This is cancel, not revoke: the paid period
 // is neither refunded nor cut short, matching the Stripe deletion, which
@@ -458,19 +515,28 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 			continue
 		}
 
-		_, err = playApiPost(
-			ctx,
-			playSubscriptionUrl(playPackageNameFunc(), purchaseToken)+":cancel",
-			&playCancelSubscriptionRequest{
-				CancellationContext: &playCancellationContext{
-					CancellationType: playCancellationTypeDeveloperStopPayments,
-				},
-			},
-			playApiRawBody,
-		)
-		if err != nil {
-			return fmt.Errorf("cancel Google Play subscription: %w", err)
+		if err := playCancelSubscription(ctx, purchaseToken, playCancellationTypeDeveloperStopPayments); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// playCancelSubscription stops the renewal of a Google Play subscription. What is
+// paid for stays until it expires.
+func playCancelSubscription(ctx context.Context, purchaseToken string, cancellationType string) error {
+	_, err := playApiPost(
+		ctx,
+		playSubscriptionUrl(playPackageNameFunc(), purchaseToken)+":cancel",
+		&playCancelSubscriptionRequest{
+			CancellationContext: &playCancellationContext{
+				CancellationType: cancellationType,
+			},
+		},
+		playApiRawBody,
+	)
+	if err != nil {
+		return fmt.Errorf("cancel Google Play subscription: %w", err)
 	}
 	return nil
 }

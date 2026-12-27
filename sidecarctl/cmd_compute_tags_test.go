@@ -1,5 +1,6 @@
-// `sidecarctl compute tags sign|verify` in cmd_compute_policy_test.go's world: a release's projections and a
-// measurement's results signed with the test compute-policy key and checked as a reader checks them.
+// The picker's two public files in cmd_compute_policy_test.go's world: a release's projections and a measurement's
+// results signed in a sitting with the test release keys, and checked by `sidecarctl compute tags verify` as a reader
+// checks them.
 
 package main
 
@@ -15,14 +16,10 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// Runs sign or verify with the world's settings.
-func (self *testComputePolicyWorld) runTags(word string, args ...string) (string, error) {
+// Runs compute tags verify with the world's settings.
+func (self *testComputePolicyWorld) verifyTags(args ...string) (string, error) {
 	out := &bytes.Buffer{}
-	run := runComputeTagsVerifyWithSettings
-	if word == "sign" {
-		run = runComputeTagsSignWithSettings
-	}
-	err := run(args, self.settings, out)
+	err := runComputeTagsVerifyWithSettings(args, self.settings, out)
 	return out.String(), err
 }
 
@@ -43,46 +40,81 @@ func testComputeTagsProjections(t *testing.T) []byte {
 	return document
 }
 
-// PICK-15. Both public files are signed with the compute-policy key and verify for whoever pins the release key, and one
-// run's outcome changed afterwards does not. A .sig is never written over.
+// PICK-15. Both public files are signed in one sitting, beside a policy's tickets or alone, and verify for whoever pins
+// the release keys. One run's outcome changed before attach writes no signature, and changed afterwards does not verify. A
+// signature is written once, and by the owner's keys alone.
 func TestComputeTagsSignAndVerify(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	results, err := json.Marshal(testComputePolicyResults())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for kind, document := range map[string][]byte{"results": results, "projections": testComputeTagsProjections(t)} {
-		path := world.writeChanges(t, kind+".json", string(document))
-		if out, err := world.runTags("verify", kind, path); err == nil {
-			t.Errorf("unsigned %s verify: %s", kind, out)
-		}
-		out, err := world.runTags("sign", kind, path, "--key="+world.policyCertificate)
-		if err != nil || !strings.Contains(out, computePolicySha256(document)) {
-			t.Fatalf("sign the %s: %q, %v", kind, out, err)
-		}
-		if out, err = world.runTags("verify", kind, path); err != nil || !strings.Contains(out, computePolicySha256(document)) {
-			t.Errorf("verify the %s: %q, %v", kind, out, err)
-		}
-		signCount := world.signCount
-		if _, err := world.runTags("sign", kind, path, "--key="+world.policyCertificate); err == nil || world.signCount != signCount {
-			t.Errorf("signed the %s twice: %v", kind, err)
-		}
-	}
-	path := filepath.Join(world.directory, "results.json")
 	turned := bytes.Replace(results, []byte(`"passed":false`), []byte(`"passed":true`), 1)
 	if bytes.Equal(turned, results) {
 		t.Fatal("the results hold no failed run to change")
 	}
-	if err := os.WriteFile(path, turned, 0o644); err != nil {
-		t.Fatal(err)
+	documents := map[string][]byte{"results": results, "projections": testComputeTagsProjections(t)}
+	flags := []string{}
+	for kind, document := range documents {
+		flags = append(flags, "--"+kind+"="+world.writeChanges(t, "bench-"+kind+".json", string(document)))
 	}
-	if out, err := world.runTags("verify", "results", path); err == nil {
-		t.Errorf("results with one outcome changed verify: %s", out)
+	for name, more := range map[string][]string{"sitting": nil, "sitting-with-tickets": {"--tickets=1"}} {
+		directory := filepath.Join(world.directory, name)
+		out := world.must(t, "sitting", append(append([]string{directory}, flags...), more...)...)
+		attach := []string{directory, "--store=" + world.store}
+		refused := func(when string) {
+			t.Helper()
+			if _, err := world.run("attach", attach...); err == nil {
+				t.Errorf("%s: no refusal", when)
+			}
+			for kind := range documents {
+				if testComputePolicyExists(filepath.Join(directory, kind+".json.sig")) {
+					t.Fatalf("%s: the %s got a signature", when, kind)
+				}
+			}
+		}
+		for kind, document := range documents {
+			if !strings.Contains(out, computePolicySha256(document)) {
+				t.Errorf("the sitting does not say the %s' digest:\n%s", kind, out)
+			}
+			if out, err := world.verifyTags(kind, filepath.Join(directory, kind+".json")); err == nil {
+				t.Errorf("unsigned %s verify: %s", kind, out)
+			}
+		}
+		refused("no signature yet")
+		world.signStatement(t, directory, world.otherKeys)
+		refused("keys this build does not pin")
+		world.signStatement(t, directory, world.builderKeys)
+		refused("the build machine's keys")
+		world.signStatement(t, directory, world.releaseKeys)
+		path := filepath.Join(directory, "results.json")
+		if err := os.WriteFile(path, turned, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		refused("results with one outcome changed after the sitting")
+		if err := os.WriteFile(path, results, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		world.must(t, "attach", attach...)
+		for kind, document := range documents {
+			if out, err := world.verifyTags(kind, filepath.Join(directory, kind+".json")); err != nil || !strings.Contains(out, computePolicySha256(document)) {
+				t.Errorf("verify the %s: %q, %v", kind, out, err)
+			}
+		}
+		if out := world.must(t, "attach", attach...); strings.Count(out, "already holds this signature") != len(documents) {
+			t.Errorf("attach again printed:\n%s", out)
+		}
+		if err := os.WriteFile(path, turned, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := world.verifyTags("results", path); err == nil {
+			t.Errorf("results with one outcome changed verify: %s", out)
+		}
 	}
 }
 
-// PICK-15. Nothing is signed that a reader would not take, that names a staging-only identifier, or with a key the
-// release key did not certify, and no signature is even asked for.
+// PICK-15. Nothing is put to be signed that a reader would not take or that names a staging-only identifier, nor
+// without the operator's registry, nor for staging: no sitting is written.
 func TestComputeTagsSignRefusals(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	results := testComputePolicyResults()
@@ -98,36 +130,33 @@ func TestComputeTagsSignRefusals(t *testing.T) {
 	good := world.writeChanges(t, "good.json", string(document))
 	named := world.writeChanges(t, "named.json", string(private))
 	priced := world.writeChanges(t, "priced.json", `{"multiple":2,`+string(document[1:]))
-	if _, err := world.runTags("sign", "results", named, "--key="+world.policyCertificate); !sidecar.IsComputePolicyProductionDenyText(err) {
+	directory := filepath.Join(world.directory, "sitting")
+	refused := func(args ...string) error {
+		t.Helper()
+		_, err := world.run("sitting", append([]string{directory}, args...)...)
+		if err == nil || testComputePolicyExists(directory) {
+			t.Fatalf("a sitting of %q: %v", args, err)
+		}
+		return err
+	}
+	if err := refused("--results=" + named); !sidecar.IsComputePolicyProductionDenyText(err) {
 		t.Errorf("results naming a staging-only identifier: %v", err)
 	}
-	if _, err := world.runTags("sign", "results", priced, "--key="+world.policyCertificate); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
+	if err := refused("--results=" + priced); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
 		t.Errorf("results with a tag supplied: %v", err)
 	}
-	if _, err := world.runTags("sign", "projections", good, "--key="+world.policyCertificate); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
+	if err := refused("--projections=" + good); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
 		t.Errorf("results as projections: %v", err)
 	}
-	for _, certificate := range []string{world.stagingCertificate, world.uncertifiedCertificate} {
-		if _, err := world.runTags("sign", "results", good, "--key="+certificate); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
-			t.Errorf("signed with %s: %v", filepath.Base(certificate), err)
-		}
-	}
 	usageErr := &sidecarctlUsageError{}
-	for _, args := range [][]string{{"results", good}, {"results", good, "--key=" + filepath.Join(world.directory, "keys", "holder")}, {"policy", good, "--key=" + world.policyCertificate}, {good}} {
-		if _, err := world.runTags("sign", args...); !errors.As(err, &usageErr) {
-			t.Errorf("sign %q: %v", args, err)
+	if err := refused("--results="+good, "--staging"); !errors.As(err, &usageErr) {
+		t.Errorf("a staging sitting: %v", err)
+	}
+	for _, args := range [][]string{{"policy", good}, {good}, {"results"}} {
+		if _, err := world.verifyTags(args...); !errors.As(err, &usageErr) {
+			t.Errorf("verify %q: %v", args, err)
 		}
 	}
 	world.settings.productionDenyFile = ""
-	if _, err := world.runTags("sign", "results", good, "--key="+world.policyCertificate); err == nil {
-		t.Error("signed without the operator's registry")
-	}
-	if world.signCount != 0 {
-		t.Errorf("%d signatures were asked for", world.signCount)
-	}
-	for _, path := range []string{good, named, priced} {
-		if testComputePolicyExists(path + ".sig") {
-			t.Errorf("%s was signed", filepath.Base(path))
-		}
-	}
+	refused("--results=" + good)
 }

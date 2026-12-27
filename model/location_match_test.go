@@ -4,7 +4,6 @@ import (
 	"fmt"
 	mathrand "math/rand/v2"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -474,18 +473,14 @@ func TestPlanLocationMergesByResolvedPlace(t *testing.T) {
 // without an id, resolves to itself, so the de-duplication merges none of
 // them: by construction, a real place is never a misspelling of another.
 func TestGeoLite2CitiesAsLegacyRowsResolveToThemselves(t *testing.T) {
-	// the newest place list of the sibling config checkout ($PLACES_YML
-	// overrides)
-	geoLite2PlacesFile := func() string {
-		if testing.Short() {
-			t.Skip("reads the whole GeoLite2 place list")
-		}
-		if path := os.Getenv("PLACES_YML"); path != "" {
-			return path
-		}
-		return server.RequireNewestIpResourceForTest(t, filepath.Join("..", "..", "config"), "mmdb/places.yml")
+	if testing.Short() {
+		t.Skip("matches every GeoLite2 city")
 	}
-	path := geoLite2PlacesFile()
+	// the config checkout's newest place list, or the one $PLACES_YML names
+	path := os.Getenv("PLACES_YML")
+	if path == "" {
+		path = server.Testing_ConfigCheckoutMmdb(t, "places.yml")
+	}
 	placesBytes, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

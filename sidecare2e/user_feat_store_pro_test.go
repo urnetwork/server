@@ -43,7 +43,7 @@ func TestE2eUserHome8ProMovesHome(t *testing.T) {
 			phone.close(t)
 			closing.readHeldStores("kim's phone", phone.settings.StateDir)
 		}()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		// where api says the log is, and that Pro stands with no hosting
 		requireLog := func(step string, home bool) {
 			t.Helper()

@@ -52,12 +52,24 @@ func TestValidNetworkIdpIssuer(t *testing.T) {
 	}
 }
 
+// A domain the team holds verified.
+func testWriteTeamDomain(ctx context.Context, networkId server.Id, domain string) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO network_domain (network_id, domain, challenge, verify_time, check_time) VALUES ($1, $2, 'synthetic-challenge', $3, $3)`,
+			networkId, domain, server.NowUtc(),
+		))
+	})
+}
+
 // The Owner's session of a team, with the tier check passed.
 func newTestIdpTeam(t testing.TB, ctx context.Context) (networkId server.Id, ownerSession *session.ClientSession) {
 	t.Helper()
 	networkId, _ = newTestSignInTeam(t, ctx, false)
+	testPutTeamTier(ctx, networkId, server.NowUtc())
 	ownerUserId := server.NewId()
-	Testing_CreateNetwork(ctx, server.NewId(), "owner", ownerUserId)
+	Testing_CreateNetwork(ctx, server.NewId(), "owner-"+ownerUserId.String(), ownerUserId)
 	member := addTestSignInMember(t, ctx, networkId, ownerUserId, NetworkMemberRoleOwner, false)
 	byJwt := session.NewByJwt(networkId, ownerUserId, "team", false, false)
 	byJwt.MemberId = &member.MemberId
@@ -213,6 +225,7 @@ func TestSsoLoginLinksOnlyAfterTheUsersOwnSignIn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		teamId, _ := newTestSignInTeam(t, ctx, false)
+		testWriteTeamDomain(ctx, teamId, "team.example")
 		idp := &NetworkIdp{IdpId: testSsoRequiredIdp(ctx, teamId), NetworkId: teamId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
 		passwordUserId := server.NewId()
 		Testing_CreateNetwork(ctx, server.NewId(), "password-account", passwordUserId)
@@ -225,6 +238,24 @@ func TestSsoLoginLinksOnlyAfterTheUsersOwnSignIn(t *testing.T) {
 			})
 			return
 		}
+
+		// an address of no domain the team holds verified begins nothing, for a
+		// person who signed in to their own account neither
+		otherTeamId, _ := newTestSignInTeam(t, ctx, false)
+		testWriteTeamDomain(ctx, otherTeamId, "other-team.example")
+		teamAddress := identity.Email
+		for _, address := range []string{"", "employee", "employee@public.example", "employee@sub.team.example", "employee@other-team.example"} {
+			identity.Email = address
+			for _, linkingUserId := range []*server.Id{nil, &passwordUserId} {
+				if _, err := resolve(idp, linkingUserId); err != ErrNetworkSsoOtherAddress {
+					t.Fatalf("an identity of %q began a sign-in: %v", address, err)
+				}
+			}
+		}
+		if GetNetworkMemberOfUser(ctx, teamId, passwordUserId) != nil {
+			t.Fatal("an identity of another address made a member")
+		}
+		identity.Email = teamAddress
 
 		if _, err := resolve(idp, nil); err != ErrNetworkSsoLinkRequired {
 			t.Fatalf("an unlinked identity signed in: %v", err)
@@ -251,6 +282,13 @@ func TestSsoLoginLinksOnlyAfterTheUsersOwnSignIn(t *testing.T) {
 		if err != nil || login.Linked || login.UserId != passwordUserId {
 			t.Fatalf("a linked identity: %v %+v", err, login)
 		}
+
+		// by its sub alone, whatever address the IdP gives it by now
+		identity.Email = "renamed@public.example"
+		if login, err = resolve(idp, nil); err != nil || login.UserId != passwordUserId {
+			t.Fatalf("a linked identity with a new address: %v %+v", err, login)
+		}
+		identity.Email = teamAddress
 
 		// another IdP's same sub links to no one
 		otherIdp := &NetworkIdp{IdpId: testSsoRequiredIdp(ctx, teamId), NetworkId: teamId, Issuer: "https://other.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
@@ -286,7 +324,7 @@ func TestSsoLoginAtAGoneIdpDoesNothing(t *testing.T) {
 			server.Tx(ctx, func(tx server.PgTx) {
 				_, err = ResolveNetworkSsoLoginInTx(ctx, tx, idp, &NetworkOidcIdentity{Sub: sub}, linkingUserId, server.NowUtc(), DefaultNetworkIdpSettings())
 			})
-			if err != ErrNetworkIdpGone {
+			if err != ErrNetworkSsoProviderGone {
 				t.Errorf("a sign-in as %s at a removed IdP: %v", sub, err)
 			}
 		}

@@ -1,0 +1,6 @@
+{{define "headline"}}YOU HAVE A SEAT{{end}}
+{{define "why"}}Sent because you joined {{.NetworkName}} while every seat was taken.{{end}}
+{{define "content"}}
+There is a seat for you in {{.NetworkName}} now. Open URnetwork and
+switch to {{.NetworkName}} to start.
+{{end}}

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
@@ -15,13 +16,19 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The providers this deployment enables, a new copy each call. A pending test puts its own in place.
+// The providers this deployment enables and what compute_gamma.yml says of their payment, a new copy each call. A pending
+// test puts its own in place.
 var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
 	settings := computeservice.DefaultComputeProviderSettings()
 	if name, err := server.Env(); err == nil {
 		settings.Environment = name
 	}
-	return settings
+	// a file that does not read leaves the providers it opens closed, and the others' prices stand
+	treasury, err := ReadComputeTreasuryConfig(nil)
+	if err != nil {
+		glog.Errorf("[compute]%s did not read, so Chutes' prices are not offered: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+	}
+	return settings.WithTreasury(treasury)
 }
 
 // What this process lists private models by, as the compute host's HostDeps give the broker (computehost).

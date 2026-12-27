@@ -35,6 +35,7 @@ import (
 type creatorRoleTeam struct {
 	*teamEnrollFixture
 	owner     *NetworkMember
+	cluster   sidecar.BlobCluster
 	world     *sidecartest.ConfigLogSuiteWorld
 	sequencer *ConfigLogSequencer
 	// the admissions an enrollment posted, through the test's append
@@ -56,6 +57,7 @@ func newCreatorRoleTeam(t testing.TB) *creatorRoleTeam {
 	self := &creatorRoleTeam{
 		teamEnrollFixture: fixture,
 		owner:             owner,
+		cluster:           cluster,
 		world:             world,
 		sequencer:         sequencer,
 	}
@@ -88,6 +90,49 @@ func (self *creatorRoleTeam) land(t testing.TB, signedType bridge.SignedType, bo
 	}
 }
 
+// Folds a base through the tip, signed by the Owner's first device, whose rows are the tip state's as edit leaves them,
+// and applies its effects as a statement's are.
+func (self *creatorRoleTeam) foldBase(t testing.TB, edit func(rows *bridge.ProjectionRows)) {
+	t.Helper()
+	state, err := self.sequencer.CaughtUpState(self.ctx, self.networkId)
+	if err != nil || state == nil {
+		t.Fatalf("the tip state: %v", err)
+	}
+	previous := state.Base()
+	tip := state.Pin()
+	rows := state.Rows()
+	edit(rows)
+	rowsBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowsSha256 := sha256.Sum256(rowsBytes)
+	authFeatures, err := sidecar.ProjectionHeaderAuthFeatures(rowsBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedHeader := self.world.SignAsOwner(bridge.SignedType_SIGNED_PROJECTION_HEADER, &bridge.ProjectionHeader{
+		NetworkId:        sidecar.Id(self.networkId).Bytes(),
+		Version:          tip.GetVersion() + 1,
+		PrevChain:        tip.GetChain(),
+		FoldedThrough:    tip.GetVersion(),
+		ConfigVersion:    previous.GetConfigVersion(),
+		ConfigHeadSha256: previous.GetConfigHeadSha256(),
+		RowsSha256:       rowsSha256[:],
+		RowsByteCount:    uint32(len(rowsBytes)),
+		Threshold:        previous.GetThreshold(),
+		AuthFeatures:     authFeatures,
+	})
+	pin, err := self.sequencer.AppendBase(self.ctx, self.networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rowsBytes})
+	if err != nil {
+		t.Fatalf("the base: %v", err)
+	}
+	self.world.SetTip(pin)
+	if _, err := ApplyConfigLogEffects(self.ctx, self.sequencer, self.networkId, DefaultConfigLogEffectsSettings()); err != nil {
+		t.Fatalf("the base's effects: %v", err)
+	}
+}
+
 // Lands the Owner's AdminSet naming the Owner and, when admin, the creator an Admin; one that leaves the creator out
 // demotes it to Member (§7.9's AdminSet). The creator's role network_member mirrors then follows.
 func (self *creatorRoleTeam) setCreatorAdmin(t testing.TB, admin bool) {
@@ -102,8 +147,8 @@ func (self *creatorRoleTeam) setCreatorAdmin(t testing.TB, admin bool) {
 		want = NetworkMemberRoleAdmin
 	}
 	self.land(t, bridge.SignedType_SIGNED_ADMIN_SET, adminSet)
-	if role, ok := MemberRole(self.ctx, self.networkId, self.creator.MemberId); !ok || role != want {
-		t.Fatalf("the creator's mirrored role is %q (%t), want %q", role, ok, want)
+	if access, ok := MemberRole(self.ctx, self.networkId, self.creator.MemberId); !ok || access.Role != want {
+		t.Fatalf("the creator's mirrored role is %q (%t), want %q", access.Role, ok, want)
 	}
 }
 
@@ -161,13 +206,13 @@ func TestEnrollmentAsksTheCreatorsRoleForTheKeysPermission(t *testing.T) {
 		NetworkMemberRole(""):                     {keeps: false, keepsOwned: false},
 	}
 	for role, want := range roles {
-		if networkEnrollCreatorRolePermits(true, false, role) != want.keeps {
+		if networkEnrollCreatorPermits(true, false, NetworkMemberAccess{Role: role}) != want.keeps {
 			t.Errorf("a %q creator keeps its tagged or pre-approved key: %t, want %t", role, !want.keeps, want.keeps)
 		}
-		if networkEnrollCreatorRolePermits(true, true, role) != want.keepsOwned {
+		if networkEnrollCreatorPermits(true, true, NetworkMemberAccess{Role: role}) != want.keepsOwned {
 			t.Errorf("a %q creator owning its key's tags keeps the key: %t, want %t", role, !want.keepsOwned, want.keepsOwned)
 		}
-		if !networkEnrollCreatorRolePermits(false, false, role) {
+		if !networkEnrollCreatorPermits(false, false, NetworkMemberAccess{Role: role}) {
 			t.Errorf("a %q creator lost its untagged key", role)
 		}
 	}

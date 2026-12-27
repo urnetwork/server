@@ -100,6 +100,22 @@ var connectQuicUnvalidatedHandshakesGauge = prometheus.NewGauge(
 	},
 )
 
+// The packets of the process's QUIC connections that the system had no room to
+// send at that moment. Each is lost to its connection, which goes on
+// (quic-go's SendNoRoomCount). Linux drops such a packet without an error, so
+// this moves on macOS, the BSDs and Windows.
+var connectQuicSendNoRoomCounter = prometheus.NewCounterFunc(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "quic_send_no_room_packets_total",
+		Help:      "QUIC packets lost because the system had no room to send them at that moment",
+	},
+	func() float64 {
+		return float64(quic.SendNoRoomCount())
+	},
+)
+
 var defaultConnectH3DatagramStats = &connect.H3DatagramStats{}
 
 // connectH3DatagramCollector exports the shared candidate-carrier counters
@@ -488,6 +504,7 @@ func init() {
 	prometheus.MustRegister(h3ListenerRestartsCounter)
 	prometheus.MustRegister(h3ListenerFailuresCounter)
 	prometheus.MustRegister(connectQuicUnvalidatedHandshakesGauge)
+	prometheus.MustRegister(connectQuicSendNoRoomCounter)
 	prometheus.MustRegister(newConnectH3DatagramCollector(defaultConnectH3DatagramStats))
 }
 
@@ -502,7 +519,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
-		// an operator's minimum reaches new connections as fast
+		KeyExchangeMinVersion:                DefaultKeyExchangeMinVersion,
+		// an operator's change of it reaches new connections as fast
 		KeyExchangeControlRefreshInterval: 10 * time.Second,
 		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
@@ -569,6 +587,9 @@ type ConnectHandlerSettings struct {
 	// lease runs under, so a test can order a cancellation before the lease.
 	testingBeforeAuthorizationLease func(context.Context, *session.ByJwt)
 	testingAfterAuthorizationLease  func(*session.ByJwt, *session.AuthorizationLease)
+	// Nil outside package tests. Runs last as a registered connection's handler
+	// returns, after its authority is retired and the connection unregistered.
+	testingConnectionEnded func(clientId server.Id)
 	// Accepts the custom H1+ carrier (connect/H1PLUS.md) in addition to
 	// WebSocket. On by default; false opts out, and clients fall back to
 	// WebSocket.
@@ -589,8 +610,13 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
-	// How often the handler reads the Redis control's `keyExchangeMinVersion`
-	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	// The first app release whose connections are refused without a
+	// post-quantum key exchange (transport_key_exchange.go). The Redis
+	// control's `keyExchangeMinVersion` can move it to a later release or turn
+	// it off at runtime, never before this. Empty refuses none.
+	KeyExchangeMinVersion string
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`.
+	// Non-positive reads it once, at start.
 	KeyExchangeControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	KeyExchangeControlReadTimeout time.Duration
@@ -753,24 +779,28 @@ func finishH3ConnectHandlerWorkers(workers *connectHandlerWorkers, stop func()) 
 	workers.wait()
 }
 
-// The connect connections of one QUIC transport, so that its close can first
-// send each of them theirs. Transport.Close sends none: a client whose
+// Connections of one QUIC transport, so that its close can first send each of
+// them theirs, all with one code. Transport.Close sends none: a client whose
 // connection it destroys learns of it only from its own idle timeout. Safe for
 // concurrent use.
-type connectQuicConns struct {
+type quicConns struct {
+	closeCode quic.ApplicationErrorCode
+
 	stateLock sync.Mutex
 	conns     map[*quic.Conn]bool
 }
 
-// A set of no connection.
-func newConnectQuicConns() *connectQuicConns {
-	return &connectQuicConns{
-		conns: map[*quic.Conn]bool{},
+// A set of no connection, whose connections close with closeCode: 0 for
+// connect's, as the handler closes one it stops serving.
+func newQuicConns(closeCode quic.ApplicationErrorCode) *quicConns {
+	return &quicConns{
+		closeCode: closeCode,
+		conns:     map[*quic.Conn]bool{},
 	}
 }
 
 // Adds a connection, until the returned remove.
-func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
+func (self *quicConns) add(conn *quic.Conn) (remove func()) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.conns[conn] = true
@@ -781,10 +811,10 @@ func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
 	}
 }
 
-// Closes every connection together, as the handler closes one it stops
-// serving, with code 0 and no reason, and waits at most timeout for the closes
-// to leave. One that closed already keeps its close. Non-positive doesn't wait.
-func (self *connectQuicConns) close(timeout time.Duration) {
+// Closes every connection together, with the set's code and no reason, and
+// waits at most timeout for the closes to leave. One that closed already keeps
+// its close. Non-positive doesn't wait.
+func (self *quicConns) close(timeout time.Duration) {
 	conns := func() []*quic.Conn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -798,7 +828,7 @@ func (self *connectQuicConns) close(timeout time.Duration) {
 		closing.Add(1)
 		go server.HandleError(func() {
 			defer closing.Done()
-			conn.CloseWithError(0, "")
+			conn.CloseWithError(self.closeCode, "")
 		})
 	}
 	if timeout <= 0 {
@@ -1664,6 +1694,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
+	noteConnectExtenderAdmission(connectTransportH1, rateLimit, err)
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
 			// the client left while its counters were charged; no one reads
@@ -1982,12 +2013,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		handleCancel()
 	})
 	self.exchange.registerConnectionAuthorizationClose(connectionId, closeAuthorization)
+	if self.settings.testingConnectionEnded != nil {
+		defer self.settings.testingConnectionEnded(clientId)
+	}
 	defer self.exchange.unregisterConnection(clientId, connectionId)
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.settings.testingBeforeAuthorizationLease != nil {
 		self.settings.testingBeforeAuthorizationLease(handleCtx, byJwt)
 	}
@@ -2007,6 +2036,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
@@ -2639,7 +2670,7 @@ func (self *ConnectHandler) listenQuic(
 	quicTransport := self.NewQuicTransport(packetConn)
 	defer quicTransport.Close()
 	// each connection's close leaves before the transport's
-	servedConns := newConnectQuicConns()
+	servedConns := newQuicConns(0)
 	defer servedConns.close(self.settings.WriteTimeout)
 	listener, err := quicTransport.ListenEarly(tlsConfig, quicConfig)
 	if err != nil {
@@ -2981,6 +3012,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
+	noteConnectExtenderAdmission(connectTransportH3, rateLimit, err)
 	if err != nil {
 		var limitErr *server.ConnectionRateLimitError
 		if errors.As(err, &limitErr) {
@@ -3026,6 +3058,11 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	// set only when the credential itself was refused, not a check failed
 	var refusalErr error
 	refusalAppVersion := ""
+	defer func() {
+		if connectionRegistered && self.settings.testingConnectionEnded != nil {
+			self.settings.testingConnectionEnded(clientId)
+		}
+	}()
 	defer func() {
 		if lease != nil {
 			lease.Close()
@@ -3154,12 +3191,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
 		defer remove()

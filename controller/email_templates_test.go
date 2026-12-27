@@ -42,6 +42,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&SubscriptionEndedTemplate{}, true},
 		{&SubscriptionEndedTemplate{DataOnly: true}, true},
 		{&ProviderUpgradeNoticeTemplate{NetworkName: "Synthetic network"}, false},
+		{&SecurityRecoveryCodeUsedTemplate{SecurityRecoveryCodeNotice: model.SecurityRecoveryCodeNotice{ActivateTime: server.NowUtc()}}, false},
+		{&SecurityRecoveryCodeUsedTemplate{SecurityRecoveryCodeNotice: model.SecurityRecoveryCodeNotice{ActivateTime: server.NowUtc(), NeedsSignature: true}}, false},
 		// support's notification of an Embed request, email only
 		{&EmbedRequestTemplate{EmbedRequestNotice: model.EmbedRequestNotice{
 			NetworkId:            server.NewId(),
@@ -148,6 +150,11 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{securityWalletNoticeSample(), false},
 		{securitySignInNoticeSample(model.SecuritySignInAdded, model.SecuritySignInRemoved), false},
 		{securityApiKeyNoticeSample(model.SecurityApiKeyCreated, model.SecurityApiKeyDeleted), false},
+		// a start of the indexer enclave that no person asked for, email only
+		{indexerRestartedSample(), false},
+		// the warning of a hosted proxy that sent to SMTP's port 25, email
+		// only
+		{hostedProxySmtpWarningSample(), false},
 		// the payout wallet disconnect's confirmation code, email only
 		{&WalletDisconnectCodeTemplate{Code: "482917", Minutes: 15}, false},
 		// the email change's codes, email only: to the current address and to
@@ -163,6 +170,15 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 1, HostedByteCount: 1, DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 7, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(7 * 24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 1, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
+		// §20.9's mails of a Team's seats and plan (team_notice.go)
+		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme", Address: "jo@example.com"}}, false},
+		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme"}}, false},
+		{&TeamSeatReadyTemplate{TeamSeatReady: model.TeamSeatReady{NetworkName: "acme"}}, false},
+		{&TeamStoreRenewalTemplate{TeamStoreRenewal: model.TeamStoreRenewal{NetworkName: "acme", Market: model.SubscriptionMarketApple, EndTime: server.NowUtc().Add(24 * time.Hour)}}, false},
+		{&TeamStoreRenewalTemplate{TeamStoreRenewal: model.TeamStoreRenewal{NetworkName: "acme", Market: model.SubscriptionMarketGoogle, EndTime: server.NowUtc().Add(24 * time.Hour)}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc(), StorageEndTime: &paymentFailedNextAttempt}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc(), StorageOnCredits: true}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc()}}, false},
 		// the service reminders (service_reminders_controller.go)
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-16 * 24 * time.Hour), EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Asset: model.SubscriptionMarketMonero}, true},
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-28 * 24 * time.Hour), EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Asset: model.SubscriptionMarketSolana}, true},

@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 	// "time"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,15 +16,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/glog"
@@ -971,7 +969,8 @@ type TestEnv struct {
 
 	// Runs once the Postgres database is ready and no Redis database is leased.
 	beforeRedisLeaseForTest func(context.Context, string)
-	// Force an external sweep between lease release and this fixture's drop.
+	// Force an external sweep between lease release and the end of this
+	// fixture's teardown, which leaves its database to be dropped.
 	beforePgDbDropForTest func(context.Context, string)
 }
 
@@ -1381,7 +1380,9 @@ func (self *TestEnv) TestMain(m *testing.M) {
 		os.Exit(1)
 		return
 	}
-	os.Exit(runTestMain(self.setup, m.Run))
+	os.Exit(runTests(func() int {
+		return runTestMain(self.setup, m.Run)
+	}))
 }
 
 // Runs a test against disposable PostgreSQL and Redis state after validating
@@ -1723,13 +1724,15 @@ func (self *TestEnv) setup() func() {
 	Raise(resolveErr)
 	fixture.addRestore(restoreResolvedPg)
 	// This outer scope spans orphan sweep, CREATE, the independent owner and
-	// migrated pools (including PgReset/reconnect). Teardown pops it before the
-	// drop, which reaches the outer database on a pinned connection of its own.
+	// migrated pools (including PgReset/reconnect). Databases are created and
+	// dropped on pinned connections of their own (testPgDatabases).
 	defer func() {
 		if !setupSucceeded {
 			popResolvedPg()
 		}
 	}()
+
+	processTestPgDatabases.dropRetired(ctx)
 
 	redisResource := Vault.RequireSimpleResource("redis.yml")
 	redisAuthority := redisResource.RequireString("authority")
@@ -1738,34 +1741,35 @@ func (self *TestEnv) setup() func() {
 	if redisResource.RequireBool("cluster") {
 		panic(fmt.Errorf("local tests require logical redis databases, not a redis cluster"))
 	}
-	bytes := make([]byte, 16)
-	_, err := rand.Read(bytes)
-	Raise(err)
-	token := fmt.Sprintf("%d-%s", os.Getpid(), hex.EncodeToString(bytes))
-	testPgDbName := fmt.Sprintf(
-		"test_%d_%s",
-		NowUtc().UnixMilli(),
-		hex.EncodeToString(bytes),
-	)
-
-	if testEnvFixtureDepth() == 1 {
-		// a nested fixture finds its outer test's database configured
-		testPgTemplateMaintenance.Store(safeMaintenancePool.open().Config().ConnConfig)
+	pgServer := testPgServer{
+		authority:       pg["authority"].(string),
+		user:            pg["user"].(string),
+		maintenanceUser: maintenancePg["user"].(string),
 	}
+	// a child process checks that the lease and the database have one nonce
+	testPgDbName, nonce := newTestPgDbName(testPgDbNamePrefix)
+	token := fmt.Sprintf("%d-%s", os.Getpid(), nonce)
+	leaseOffset, err := strconv.ParseUint(nonce[:2], 16, 8)
+	Raise(err)
+
 	reapOrphanedTestPgDbs(ctx)
 
-	pgTemplate := "template0"
-	cloned := self.ApplyDbMigrations && testPgTemplateEnabled()
-	if cloned {
-		pgTemplate = testPgTemplate.migrated(ctx, pg, maintenancePg)
+	pgAdminConfiguration := testPgDbAdminConfiguration(safePool.open().Config().ConnConfig)
+	if !self.ApplyDbMigrations {
+		processTestPgDatabases.createEmpty(ctx, pgAdminConfiguration, pgServer, testPgDbName)
+	} else {
+		processTestPgDatabases.createMigrated(ctx, pgAdminConfiguration, pgServer, testPgDbName, func(datname string) {
+			popTemplateResources := pushTestPgResourcePairWithReset(pg, maintenancePg, datname, datname, fixture.resetPgPools)
+			defer popTemplateResources()
+			migrateTestPgDb(ctx)
+		})
 	}
-	createTestPgDb(ctx, testPgDbName, pg["user"], pgTemplate)
-	dropConfiguration := testPgDbDropConfiguration(safePool.open().Config().ConnConfig)
 	defer func() {
 		if !setupSucceeded {
 			// The setup's own failure is the one to report.
 			HandleError(func() {
-				dropTestPgDb(ctx, dropConfiguration, testPgDbName)
+				_, err := dropTestPgDbs(ctx, pgAdminConfiguration, []string{testPgDbName})
+				Raise(err)
 			})
 		}
 	}()
@@ -1784,14 +1788,6 @@ func (self *TestEnv) setup() func() {
 			popPgResources()
 		}
 	}()
-
-	if self.ApplyDbMigrations {
-		ApplyDbMigrations(ctx)
-		if cloned {
-			applyTestPgTemplateSettings(ctx)
-		}
-		Testing_ApplyPartitionSwitches(ctx)
-	}
 
 	// The Redis databases are few and shared by every test process on the host,
 	// while the Postgres database above takes minutes on a loaded one. So they
@@ -1812,7 +1808,7 @@ func (self *TestEnv) setup() func() {
 			redisPassword,
 			redisDb,
 			newTestRedisLeaseOwner(token, testName),
-			int(bytes[0]),
+			int(leaseOffset),
 			testRedisLeaseTtl,
 			1+self.RedisInstanceDbs,
 		)
@@ -1900,35 +1896,28 @@ cluster: %t`,
 		defer func() {
 			popPgResources()
 			closePgConnection(ctx, testPgDbLease)
-			// Every override is gone before the drop, which can wait on the whole
-			// cluster: a drop abandoned at the bound leaves nothing redirected.
+			// Every override is gone before the wait for the database's sessions: a
+			// teardown abandoned at the bound leaves nothing redirected.
 			popResolvedPg()
 			if self.beforePgDbDropForTest != nil {
 				self.beforePgDbDropForTest(ctx, testPgDbName)
 			}
 
-			dropTestPgDb(ctx, dropConfiguration, testPgDbName)
+			processTestPgDatabases.retire(ctx, testPgDbName)
 		}()
 		fixture.releaseRedisLeases(ctx)
 	}
 }
 
-// The drop reaches the outer database through the pinned authority on its own
-// connection, so neither the process pools nor any override waits with it.
-func testPgDbDropConfiguration(source *pgx.ConnConfig) *pgx.ConnConfig {
+// Databases are created and dropped from the outer database through the pinned
+// authority on connections of their own, so neither the process pools nor any
+// override waits with a drop.
+func testPgDbAdminConfiguration(source *pgx.ConnConfig) *pgx.ConnConfig {
 	configuration := source.Copy()
-	configuration.RuntimeParams["application_name"] = "urnetwork-test-database-drop"
+	configuration.RuntimeParams["application_name"] = "urnetwork-test-database-admin"
 	// The copied pool configuration already carries the guarded dialer.
 	configuration.LookupFunc = currentTestEnvDialGuard().lookupFunc("postgres", boundedTestEnvironmentLookup(newTestEnvironmentProbeResolver().LookupHost))
 	return configuration
-}
-
-func dropTestPgDb(ctx context.Context, configuration *pgx.ConnConfig, datname string) {
-	connection, err := pgx.ConnectConfig(ctx, configuration)
-	Raise(err)
-	defer closePgConnection(ctx, connection)
-	_, err = connection.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
-	Raise(err)
 }
 
 // Flushes only the leased logical database, on a client of its own: a teardown
@@ -1990,44 +1979,33 @@ func parseTestPgDbName(datname string) (int64, bool) {
 	return millis, true
 }
 
-// A connection may arrive after catalog discovery. Let PostgreSQL atomically
-// refuse that live database instead of terminating its owner with force.
-//
-// A template has no session on it while its owner lives. Its lock tells
-// instead, at any age: held, the owner lives; free, it is gone, and holding the
-// lock over the drop keeps an owner that lost its session from taking the
-// template back meanwhile (test_util_template.go).
-func dropOrphanedTestPgDb(ctx context.Context, datname string, cutoffMillis int64) bool {
+// Reports whether a test database's name says it was created before the cutoff.
+func isTestPgDbNameBefore(datname string, cutoffMillis int64) bool {
 	millis, ok := parseTestPgDbName(datname)
-	if !ok {
-		return false
-	}
-	if isTestPgTemplateName(datname) {
-		lock := lockTestPgTemplate(ctx, datname)
-		if lock == nil {
-			return false
+	return ok && millis < cutoffMillis
+}
+
+// Drops databases whose process has ended and returns how many it dropped. A
+// connection may arrive after catalog discovery: PostgreSQL atomically refuses
+// to drop that live database, so its owner is never terminated with force.
+func sweepTestPgDbs(ctx context.Context, datnames []string) (sweptCount int) {
+	configuration := testPgDbAdminConfiguration(safePool.open().Config().ConnConfig)
+	for batch := range slices.Chunk(datnames, testPgRetiredLimit) {
+		droppedCount, err := dropTestPgDbs(ctx, configuration, batch)
+		if err != nil {
+			// a live database, or one another sweep is dropping right now, is
+			// not this sweep's problem
+			glog.Infof("[test]the sweep left test databases: %v\n", err)
 		}
-		defer closePgConnection(ctx, lock)
-	} else if cutoffMillis <= millis {
-		return false
+		sweptCount += droppedCount
 	}
-	dropped := false
-	Db(ctx, func(conn PgConn) {
-		_, err := conn.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.ObjectInUse {
-			return
-		}
-		Raise(err)
-		dropped = true
-	}, OptReadWrite())
-	return dropped
+	return
 }
 
 // reapOrphanedTestPgDbs drops test databases left behind by test processes
-// that died before teardown.
+// that died before they dropped them.
 //
-// Teardown drops its own database, but a process killed mid-run (SIGKILL, an
+// A process drops its own databases, but one killed mid-run (SIGKILL, an
 // interrupted suite, a harness panic) never reaches it, and nothing else ever
 // cleans up: 87 orphans had accumulated over a month. They are not inert.
 // Every CREATE DATABASE copies a template and scans pg_database, so setup gets
@@ -2035,59 +2013,76 @@ func dropOrphanedTestPgDb(ctx context.Context, datname string, cutoffMillis int6
 // observed taking ~30s, which is what broke the lease-separation test's
 // rendezvous.
 //
-// Age comes from the UnixMilli stamp the name already carries, so no catalog
+// A database whose comment names its process (testPgDatabases) is dropped once
+// that process has ended, whatever its age: its owner lock is gone. The same
+// goes for a template, which no session can be on. For any other database, age
+// comes from the UnixMilli stamp the name already carries, so no catalog
 // timestamp is needed. Runs once per test binary. Skip connected databases;
-// non-forced deletion also protects an owner that connects after discovery. A
-// template of any age is a candidate, since its lock decides.
+// non-forced deletion also protects an owner that connects after discovery.
 func reapOrphanedTestPgDbs(ctx context.Context) {
 	reapOrphanedTestPgDbsOnce.Do(func() {
 		HandleError(func() {
-			cutoff := NowUtc().Add(-testPgDbOrphanAge).UnixMilli()
-			orphans := []string{}
-			Db(ctx, func(conn PgConn) {
-				result, err := conn.Query(
-					ctx,
-					`
-					SELECT db.datname
-					FROM pg_database db
-					WHERE db.datname LIKE 'test\_%'
-					AND NOT EXISTS (
-						SELECT 1 FROM pg_stat_activity activity WHERE activity.datid = db.oid
-					)
-					`,
-				)
-				WithPgResult(result, err, func() {
-					for result.Next() {
-						var datname string
-						Raise(result.Scan(&datname))
-						millis, ok := parseTestPgDbName(datname)
-						if !ok {
-							continue
-						}
-						if millis < cutoff || isTestPgTemplateName(datname) {
-							orphans = append(orphans, datname)
-						}
-					}
-				})
-			})
-			reaped := 0
-			for _, datname := range orphans {
-				func() {
-					defer func() {
-						// a live database, or one being dropped by its own
-						// teardown right now, is not this sweep's problem
-						recover()
-					}()
-					if dropOrphanedTestPgDb(ctx, datname, cutoff) {
-						reaped++
-					}
-				}()
-			}
+			reaped := sweepTestPgDbs(ctx, findOrphanedTestPgDbs(ctx, NowUtc().Add(-testPgDbOrphanAge).UnixMilli()))
 			if 0 < reaped {
 				glog.Infof("[test]reaped %d orphaned test databases\n", reaped)
 			}
 		})
 	})
+}
+
+func findOrphanedTestPgDbs(ctx context.Context, cutoffMillis int64) []string {
+	orphans := []string{}
+	ownedOrphans := map[string]int64{}
+	Db(ctx, func(conn PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT db.datname, coalesce(shobj_description(db.oid, 'pg_database'), '')
+			FROM pg_database db
+			WHERE (db.datname LIKE 'test\_%' OR db.datname LIKE 'testtemplate\_%')
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_stat_activity activity WHERE activity.datid = db.oid
+			)
+			`,
+		)
+		WithPgResult(result, err, func() {
+			for result.Next() {
+				var datname string
+				var comment string
+				Raise(result.Scan(&datname, &comment))
+				if ownerKey, ok := parseTestPgOwnerComment(comment); ok {
+					ownedOrphans[datname] = ownerKey
+				} else if isTestPgDbNameBefore(strings.Replace(datname, testPgTemplateNamePrefix, testPgDbNamePrefix, 1), cutoffMillis) {
+					// also one whose process ended before it named itself
+					orphans = append(orphans, datname)
+				}
+			}
+		})
+		// After the databases: an owner takes its lock before it creates one.
+		// The lock is found from any database, since pg_locks covers them all.
+		result, err = conn.Query(
+			ctx,
+			`
+			SELECT (classid::bigint << 32) | objid::bigint
+			FROM pg_locks
+			WHERE locktype = 'advisory' AND objsubid = 1 AND granted
+			`,
+		)
+		liveOwnerKeys := map[int64]bool{}
+		WithPgResult(result, err, func() {
+			for result.Next() {
+				var ownerKey int64
+				Raise(result.Scan(&ownerKey))
+				liveOwnerKeys[ownerKey] = true
+			}
+		})
+		for datname, ownerKey := range ownedOrphans {
+			if !liveOwnerKeys[ownerKey] {
+				orphans = append(orphans, datname)
+			}
+		}
+	})
+	return orphans
 }
 
 // ---- test listen port allocation ------------------------------------------

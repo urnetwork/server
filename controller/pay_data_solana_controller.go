@@ -358,11 +358,8 @@ func PayDataSolanaIntent(
 	}
 
 	networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkName)
-	if networkId == nil {
+	if networkId == nil || expiringDestination(clientSession.Ctx, *networkId) {
 		return payDataSolanaIntentError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkName)), nil
-	}
-	if refuseGuestDestination(clientSession.Ctx, *networkId) {
-		return payDataSolanaIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
 	}
 
 	// the quote carries a reserved sub-cent suffix, so a payment sent without

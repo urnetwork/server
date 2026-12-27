@@ -79,6 +79,16 @@ func (self *computeApiMount) serveActCommand(w http.ResponseWriter, r *http.Requ
 		self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnlinkedRetryAfter})
 		return
 	}
+	if route.Path == "/compute/checkout" {
+		// as the same purchase by the person's own sign-in
+		if computeApiBuysPlan(body) {
+			if refusal := self.planSaleRefusal(ctx, caller.NetworkId); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
+		}
+		caller.Guest = computeApiBuyerIsGuest(clientSession)
+	}
 	caller.CryptoInvoice = computeApiCryptoInvoice(clientSession)
 	var answer *handler.ComputeApiAnswer
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -116,7 +126,9 @@ func computeApiCommandOwner(use *session.AdminCommandUse, caller *handler.Comput
 // Whether the tier command names is still sold to the network at the price, and in place of the plan, its person
 // confirmed.
 func (self *computeApiMount) tierReviewed(ctx context.Context, caller *handler.ComputeApiCaller, act *sidecar.ComputeActCommand, command []byte) bool {
-	computeApiTiersCaller(ctx, caller)
+	if self.planCaller(ctx, caller) != nil {
+		return false
+	}
 	sheet := computeApiServeRoute(ctx, self.route(http.MethodGet, "/compute/tiers"), caller, nil)
 	tiers := &sidecar.ComputeTiers{}
 	if sheet.Status != http.StatusOK || json.Unmarshal(sheet.Body, tiers) != nil {

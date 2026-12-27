@@ -153,3 +153,77 @@ func TestPrepareClientKeyEvidenceRefusesForeignWrappers(t *testing.T) {
 		t.Fatal("publication without a store was admitted")
 	}
 }
+
+// A signed absence and a signed unserved statement are client-key evidence of
+// their own kinds: sealed, prepared and published by content hash alone. A
+// wrapper is sealed only for the deployment its statement names, and one of
+// another kind over the same payload is refused.
+func TestPrepareClientKeyEvidenceAdmitsAKeylessStatement(t *testing.T) {
+	rootKey, err := crypto.HexToECDSA(strings.Repeat("21", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactKey, err := crypto.HexToECDSA(strings.Repeat("22", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment, createdAt := "synthetic-prepared", time.Unix(1700000000, 0)
+	domain := protocol.ClientKeyHistoryDomain{ChainID: 31337, GenesisHash: [32]byte{1}, Netuid: 77, Coordinator: common.Address{2}, SettlementVault: common.Address{3}, DeploymentIDHash: sha256.Sum256([]byte(deployment)), PolicyHash: [32]byte{4}, NoID: 1}
+	request := protocol.ClientKeyObservationRequest{ClientID: [16]byte{5}, ValidatorHotkey: [32]byte{6}, NativeBlock: 71, NativeHash: [32]byte{7}, NativeEpoch: 2, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Block: 70, Hash: [32]byte{9}}, Nonce: [32]byte{8}}
+	absence := protocol.ClientKeyAbsenceObservation{Domain: domain, ClientID: request.ClientID, Reason: protocol.ClientKeyAbsenceNoCurrentKey, ObservedAt: 1700000000, Request: request}
+	if err := protocol.SignClientKeyAbsenceObservation(&absence, rootKey); err != nil {
+		t.Fatal(err)
+	}
+	absencePayload, err := absence.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unserved := protocol.ClientKeyUnservedObservation{Domain: domain, ClientID: request.ClientID, Reason: protocol.ClientKeyUnservedHistoryTooLarge, ObservedAt: 1700000000, Request: request}
+	if err := protocol.SignClientKeyUnservedObservation(&unserved, rootKey); err != nil {
+		t.Fatal(err)
+	}
+	unservedPayload, err := unserved.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		kind    string
+		payload []byte
+		seal    func(deployment string) ([]byte, string, error)
+	}{
+		{kind: ClientKeyAbsenceEvidenceKind, payload: absencePayload, seal: func(deployment string) ([]byte, string, error) {
+			return SealClientKeyAbsenceEvidence(deployment, absence, artifactKey, createdAt)
+		}},
+		{kind: ClientKeyUnservedEvidenceKind, payload: unservedPayload, seal: func(deployment string) ([]byte, string, error) {
+			return SealClientKeyUnservedEvidence(deployment, unserved, artifactKey, createdAt)
+		}},
+	} {
+		encoded, contentHash, err := test.seal(deployment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence, err := PrepareClientKeyEvidence(encoded, contentHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := newPreparedClientKeyStoreTest(t)
+		if created, err := evidence.Publish(t.Context(), store); err != nil || !created || store.puts != 1 {
+			t.Fatalf("the %s statement was not published once: created=%t err=%v puts=%d", test.kind, created, err, store.puts)
+		}
+		if _, _, err := test.seal("another-deployment"); err == nil {
+			t.Fatalf("a %s statement was sealed under another deployment", test.kind)
+		}
+		for _, kind := range []string{ClientKeyObservationEvidenceKind, ClientKeyAbsenceEvidenceKind, ClientKeyUnservedEvidenceKind} {
+			if kind == test.kind {
+				continue
+			}
+			mislabeled, mislabeledHash, err := sealClientKeyEvidence(deployment, domain, kind, test.payload, artifactKey, createdAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := PrepareClientKeyEvidence(mislabeled, mislabeledHash); err == nil {
+				t.Fatalf("a %s statement was prepared as %s", test.kind, kind)
+			}
+		}
+	}
+}

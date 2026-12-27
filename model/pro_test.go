@@ -5,25 +5,33 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
 )
 
-// TestProConfig loads config/all/pro.yml through Pro() and asserts the product
+// The product spec that the deployed config/all/pro.yml parses to, by the
+// loader Pro() uses. Only the calling test gets it: Pro() stays what the
+// suite's environment made it, which has no pro.yml (TestProAbsent). Skips the
+// test when there is no config checkout.
+func deployedPro(t *testing.T) *ProConfig {
+	t.Helper()
+	data := server.Testing_ConfigCheckoutFile(t, "all/pro.yml")
+	// loaded before the file is there, so that it is not loaded from it
+	Pro()
+	defer server.Config.PushSimpleResource("pro.yml", data)()
+	return loadProConfig()
+}
+
+// TestProConfig loads the deployed config/all/pro.yml and asserts the product
 // spec parses to the expected limits/features (binary GiB/TiB units).
 func TestProConfig(t *testing.T) {
 	gib := ByteCount(1024 * 1024 * 1024)
 	tib := 1024 * gib
 
-	c := Pro()
-
-	// This asserts what pro.yml PARSES to, so it needs pro.yml. Skip in the stripped
-	// harness (WARP_CONFIG_HOME pointed at a config dir with no pro.yml), where an absent
-	// file is the thing under test -- TestProAbsent owns that case.
-	if c.MaxConcurrentClients(false) == 0 {
-		t.Skip("pro.yml is not present in this environment; see TestProAbsent")
-	}
+	c := deployedPro(t)
 
 	// free (Community)
-	connect.AssertEqual(t, c.MaxConcurrentClients(false), 2)
+	connect.AssertEqual(t, c.MaxConcurrentClients(false), 4)
 	connect.AssertEqual(t, c.DataAmount(false), ByteCount(30)*gib)
 	connect.AssertEqual(t, c.DataPeriod(false), 24*time.Hour)
 	connect.AssertEqual(t, c.FeatureEnabled(false, FeatureHttpProxy), true)
@@ -32,9 +40,11 @@ func TestProConfig(t *testing.T) {
 	connect.AssertEqual(t, c.FeatureEnabled(false, FeatureWireguardProxy), false) // Pro-only
 
 	// pro (UR Pro)
-	connect.AssertEqual(t, c.MaxConcurrentClients(true), 1000)
+	connect.AssertEqual(t, c.MaxConcurrentClients(true), 2000)
 	connect.AssertEqual(t, c.DataAmount(true), ByteCount(10)*tib)
 	connect.AssertEqual(t, c.DataPeriod(true), 720*time.Hour)
+	connect.AssertEqual(t, c.PriceMonthlyUsd(), float64(5))
+	connect.AssertEqual(t, c.PriceYearlyUsd(), float64(40))
 	connect.AssertEqual(t, c.FeatureEnabled(true, FeatureHttpProxy), true)
 	connect.AssertEqual(t, c.FeatureEnabled(true, FeatureSocksProxy), true)
 	connect.AssertEqual(t, c.FeatureEnabled(true, FeatureWireguardProxy), true)
@@ -66,10 +76,7 @@ func TestProConfig(t *testing.T) {
 // TestProDataCodeSkusByRail pins where pro.yml sells each data pack: the
 // 256 GiB pack over x402 and with Gamma, and nowhere else.
 func TestProDataCodeSkusByRail(t *testing.T) {
-	c := Pro()
-	if c.MaxConcurrentClients(false) == 0 {
-		t.Skip("pro.yml is not present in this environment; see TestProAbsent")
-	}
+	c := deployedPro(t)
 
 	ids := func(rail string) []string {
 		ids := []string{}

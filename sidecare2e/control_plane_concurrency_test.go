@@ -6,9 +6,9 @@
 //
 // Setup: each personal network is its owner's first device, which bootstraps it; the team is its first Owner's device,
 // which bootstraps it and saves its first document, naming TeamTag owned by autogroup:admin, an Admin who joins by
-// invite (MemberAdmit, then an AdminSet naming them Admin, mirrored into network_member by the log's effects) and
-// PlainMemberCount members who join by invite as members. Network b saves a document naming tag:ci, owned by
-// autogroup:admin.
+// invite with one device (MemberAdmit, the device, then an AdminSet naming them Admin, mirrored into network_member by
+// the log's effects) and PlainMemberCount members who join by invite as members. Network b saves a document naming
+// tag:ci, owned by autogroup:admin.
 //
 // The phases, each bounded by PhaseTimeout and dumping the world's progress when it stalls:
 //
@@ -17,11 +17,11 @@
 //     TeamOwnerEnrollCount Owner's devices, TeamAdminEnrollCount Admin's devices and TeamMemberEnrollCount devices of
 //     each setup member, each from an auth key its own member made (§7.5's Member: own devices), and
 //     TeamTaggedEnrollCount tagged sidecars of TeamTag, their keys the Admin's; then each is admitted (an owner's
-//     devices by its first, a member's first by the inviting device once its invite join's MAC verifies, with the
-//     invited mark, the rest by that first device, a tagged one by its tag owner) and follows, every network's
-//     admissions, the team's members' and tagged sidecars' among them, at once. What must hold: every enrollment lands
-//     once (api holds exactly the devices' clients, each id once); each device gets exactly the scopes §7.8 and §8 give
-//     it at evs and gkm (controlPlaneExpectedScopes); each refusal names the design's reason: a spent one-use key
+//     devices by its first, a setup member's first by the inviting device, by the invite it joined by, the rest
+//     by that first device, the Admin's by the one they joined with, a tagged one by its tag owner) and follows,
+//     every network's admissions, the team's members' and tagged sidecars' among them, at once. What must hold: every
+//     enrollment lands once (api holds exactly the devices' clients, each id once); each device gets exactly the
+//     scopes §7.8 and §8 give it at evs and gkm (controlPlaneExpectedScopes); each refusal names the design's reason: a spent one-use key
 //     (auth_key_invalid), a tagged key before base 1 (no_genesis), a network outside preview_networks (not_preview), an
 //     enrolled device no statement admitted (invalid_grant at the exchange), and a Member's key for a tag
 //     autogroup:admin owns (403: a Member makes keys for its own devices alone); and each of the team's tagged sidecars
@@ -94,7 +94,7 @@
 // Three parts are cases of their own: the chaos, api and a member device restarted mid-save, mid-invite, mid-removal
 // and mid-statement on their stores (TestE2eControlPlaneConcurrencyChaos), a reader starting cold at a base a later
 // config writer signed (TestE2eControlPlaneConcurrencyColdGate, finding C's), and the other quotas §20 names under
-// concurrent use, evs storage, sidecar_clients and dns_entries (TestE2eControlPlaneConcurrencyQuota). Run through the
+// concurrent use, evs storage, concurrent_clients and dns_entries (TestE2eControlPlaneConcurrencyQuota). Run through the
 // build's wrapper: -tags 'sidecar_e2e sidecar_pending sidecar_localstack'.
 
 package sidecare2e
@@ -232,8 +232,7 @@ type controlPlaneCase struct {
 	personal []*WorldNetwork
 	team     *WorldTeam
 	admin    *WorldTeamMember
-	// the invites each setup member joined by, which their first device proves, plainInvites by plain's order
-	adminInvite  *WorldTeamInvite
+	// the setup members and the invites they joined by, which their first devices prove, in one order
 	plain        []*WorldTeamMember
 	plainInvites []*WorldTeamInvite
 	// b's tag
@@ -406,7 +405,14 @@ func (self *controlPlaneCase) setup() {
 		}
 		return member, invite
 	}
-	self.admin, self.adminInvite = join("admin", bridge.MemberRole_MEMBER_ROLE_ADMIN)
+	// the Admin's first device is in before the AdminSet that names them, since no device lets in an admin's first one
+	admin, adminInvite := join("admin", bridge.MemberRole_MEMBER_ROLE_ADMIN)
+	self.admin = admin
+	adminDevices, err := team.AddMemberDevices(ctx, self.admin, adminInvite, 1)
+	if err != nil {
+		self.world.FailProgress(t, "the Admin's first device", err, nil)
+	}
+	self.setKind(controlPlaneDeviceKind{configWriter: true, member: true}, adminDevices...)
 	if _, err := team.SetAdmins(ctx, ownerDevice, []*WorldTeamMember{self.admin}); err != nil {
 		self.world.FailProgress(t, "the AdminSet", err, nil)
 	}
@@ -533,7 +539,7 @@ func (self *controlPlaneCase) enrollment() {
 		if err := team.AdmitMemberDevices(ctx, team.Owner, nil, ownerDevices); err != nil {
 			return err
 		}
-		return team.AdmitMemberDevices(ctx, self.admin, self.adminInvite, adminDevices)
+		return team.AdmitMemberDevices(ctx, self.admin, nil, adminDevices)
 	}})
 	for memberIndex, member := range self.plain {
 		devices := enrolledByName[member.Name+"'s devices"]

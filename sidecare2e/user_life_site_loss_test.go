@@ -665,7 +665,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		database := newLife5Database(t)
 		defer database.close()
 		// Community's rules at api, off by default
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		blocks := []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.NetworkCount = 0

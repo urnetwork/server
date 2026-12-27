@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // MODEL-1 at the native SDK boundary, with a synthetic bundled engine and a
-// verified model from the private API's real model mirror.
+// verified model from the private API's real model routes.
 package sidecare2e
 
 import (
@@ -128,7 +128,7 @@ func TestE2eUserModel1(t *testing.T) {
 				refuseUserModelPart(ctx, t, phone, host)
 			}
 		}
-		if mirror.indexes.Load() != 1 || mirror.credentials.Load() != 0 || host.loads.Load() != 0 {
+		if mirror.indexes.Load() != 1 || mirror.publisherRequests.Load() != 0 || mirror.credentials.Load() != 0 || host.loads.Load() != 0 {
 			t.Fatal("the app refetched the pinned index, sent model credentials, or loaded during the pull")
 		}
 		userModelRecommendation(t, phone, sidecar.InferPullFileWhole, mirror.index.ByteCount())

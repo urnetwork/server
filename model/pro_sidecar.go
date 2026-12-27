@@ -3,11 +3,14 @@ package model
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/server"
 )
 
 // Tiers and sidecar limits (DESIGN.md 20.4, 20.5): pro.yml's free.sidecar, pro.sidecar,
@@ -93,6 +96,14 @@ type proSidecarLimitRow struct {
 	minValue int64
 	// When set, the key reads at least that key's reading, unless it reads `none`.
 	minValueKey string
+	// The key limits nothing any more: it reads `none`, and pro.yml need not name it.
+	retired bool
+	// The live switch plan_limits lifts it when it is closed (planLimitsLifted): what a plan counts or includes.
+	// Not lifted are what guards every network and our servers (the config log's rates, a published name's traffic)
+	// and what goes out as internet mail, where a guard gone for an hour is spam sent.
+	// `storage` says where a network stores as well as how much, so its reading stays and its refusal alone is
+	// lifted (GetQuotaOverLimit).
+	lifted bool
 }
 
 // Every limit key, in pro.yml's order. DESIGN.md 20.4 is canonical for the tier keys, and
@@ -102,23 +113,27 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 	{key: "evs_unpaid_read_rate", block: proSidecarBlockTop, kind: proSidecarKindBytes},
 
 	{key: "storage", block: proSidecarBlockTier, kind: proSidecarKindBytes},
-	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "top_level_client_limit", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "dns_entries", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "tls_endpoints", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "config_admissions", block: proSidecarBlockTier, kind: proSidecarKindCount},
+	// no limit since owner decision 1515, whatever a file or an older row says: a device counts once, in
+	// concurrent_clients. The key stays, reading none, for programs that read an absent key as "not included"
+	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount, fixed: true, retired: true},
+	// nor this, since owner decision 1530: a network has as many devices as it likes, and concurrent_clients says how
+	// many are connected
+	{key: "top_level_client_limit", block: proSidecarBlockTier, kind: proSidecarKindCount, fixed: true, retired: true},
+	{key: "dns_entries", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "tls_endpoints", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "config_admissions", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
 	{key: "config_statements_per_min", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "config_statements_burst", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "config_statements_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "config_bases_per_min", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "config_bases_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "store_weight", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "evs_drops_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
-	{key: "acl_rules", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "acl_groups", block: proSidecarBlockTier, kind: proSidecarKindBool},
-	{key: "acl_requests", block: proSidecarBlockTier, kind: proSidecarKindBool},
-	{key: "acl_approvers_two", block: proSidecarBlockTier, kind: proSidecarKindBool},
-	{key: "acl_network_shares", block: proSidecarBlockTier, kind: proSidecarKindBool},
+	{key: "evs_drops_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate, lifted: true},
+	{key: "acl_rules", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "acl_groups", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
+	{key: "acl_requests", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
+	{key: "acl_approvers_two", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
+	{key: "acl_network_shares", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
 	{key: "smtp_connections_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "smtp_bytes_per_day", block: proSidecarBlockTier, kind: proSidecarKindBytes},
 	{key: "smtp_recipients_per_message", block: proSidecarBlockTier, kind: proSidecarKindCount},
@@ -128,8 +143,8 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 	{key: "smtp_burst_window", block: proSidecarBlockTier, kind: proSidecarKindDuration},
 	{key: "smtp_concurrent_connections", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "mail_inbound_message_bytes", block: proSidecarBlockTier, kind: proSidecarKindBytes},
-	{key: "mail_burners_active", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "mail_burner_creates_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
+	{key: "mail_burners_active", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "mail_burner_creates_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate, lifted: true},
 	{key: "tls_endpoint_concurrent", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "tls_endpoint_new_per_s", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "tls_endpoint_mbit_per_s", block: proSidecarBlockTier, kind: proSidecarKindRate},
@@ -175,6 +190,14 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 		minValue: sidecar.DefaultQuotaRateKeySettings().ErasurePushesMinPerMin,
 	},
 	{key: "evs_drop_previews_per_day", block: proSidecarBlockAbuse, kind: proSidecarKindRate},
+	// What a network's drops upload past its storage limit a day, the newest versions they keep: at least one
+	// whole segment, so that a full network can always make some room by deleting old versions.
+	{
+		key:      "evs_drop_upload_bytes_per_day",
+		block:    proSidecarBlockAbuse,
+		kind:     proSidecarKindBytes,
+		minValue: sidecar.QuotaDropUploadMinByteCount,
+	},
 	{key: "evs_subscribers_per_repo", block: proSidecarBlockAbuse, kind: proSidecarKindCount},
 	{key: "evs_repos_per_client", block: proSidecarBlockAbuse, kind: proSidecarKindCount},
 	{key: "evs_read_receipts_per_repo_day", block: proSidecarBlockAbuse, kind: proSidecarKindRate},
@@ -232,6 +255,9 @@ func (self *proSidecarLimitValues) limit(limitKey string) int64 {
 		return 0
 	}
 	row := &proSidecarLimitRows[rowIndex]
+	if row.retired {
+		return proSidecarLimitNone
+	}
 	value := self[rowIndex]
 	if 0 < row.minValue {
 		value = max(value, row.minValue)
@@ -272,6 +298,28 @@ func (self *ProSidecarLimits) Limits() map[string]int64 {
 	return limitKeyValues
 }
 
+// Whether the live switch plan_limits is closed (server.SidecarConfig.PlanLimits), which lifts what plans count for as
+// long as it is: a count that turned out wrong then stops nobody. One atomic read.
+func planLimitsLifted() bool {
+	return !server.CurrentSidecarConfig().PlanLimits()
+}
+
+// A tier's limits with those a closed plan_limits lifts read as none, and what a plan does not include as included. A
+// network's own rows are laid over these by the caller, so one that §21's action set stays.
+func (self ProSidecarLimits) lifted() ProSidecarLimits {
+	for rowIndex := range proSidecarLimitRows {
+		row := &proSidecarLimitRows[rowIndex]
+		switch {
+		case !row.lifted:
+		case row.kind == proSidecarKindBool:
+			self.values[rowIndex] = 1
+		default:
+			self.values[rowIndex] = proSidecarLimitNone
+		}
+	}
+	return self
+}
+
 // A copy with one key set, leaving self as it was. Whether a row may set the key is the
 // caller's: Limit still applies the row's minimums either way.
 func (self ProSidecarLimits) withLimit(limitKey string, value int64) ProSidecarLimits {
@@ -292,26 +340,23 @@ func (self *ProSidecarAbuse) Limit(limitKey string) int64 {
 
 // The team: block (DESIGN.md 20.4, 20.9). Team's tier itself is TierFor(NetworkTierTeam).
 type ProTeamConfig struct {
-	// The subscription in USD a month: the base, which covers IncludedSeats seats, and each
-	// seat bought past them (§20.4's price_usd seats and seat; owner decision 929). Zero is no
-	// price, which no purchase path will sell.
-	PriceBaseUsd float64
-	PriceSeatUsd float64
-	// The same in USD a year, seats_year and seat_year. No purchase path sells a year yet.
+	// The subscription in USD a month and a year (owner decision 911): the first IncludedSeats
+	// seats together, and each further seat. Zero is no price, which no purchase path will sell.
+	PriceBaseUsd     float64
 	PriceBaseYearUsd float64
+	PriceSeatUsd     float64
 	PriceSeatYearUsd float64
-	// Seats in the base. Auditor and Billing admin take none.
+	// The seats of the base price. Auditor, Billing admin and agents take none.
 	IncludedSeats int64
+	// The keys whose Team cap is Pro's times the paid seats, `data` among them, the monthly
+	// transfer. Every other key keeps Sidecar's value, as every key does for a Team made before
+	// seats were sold (TeamSeatsFixed).
+	SeatQuotas []string
 	// Storage is metered above Sidecar's `storage` and refused above this.
 	StorageOverageMax ByteCount
 	// The team_credit balance that transfer overage draws, last.
 	CreditLine ByteCount
 	Sidecar    ProSidecarLimits
-	// The product ids of the included seats' subscription in the App Store and Google Play, the same in
-	// both, by the month and by the year (§20.9, owner decision 922). Empty until the owner makes the
-	// products: no store then sells a Team.
-	StoreProductMonthId string
-	StoreProductYearId  string
 
 	// Read through the accessors, because zero here is a withheld overage and never $0.
 	overageTransferTibUsd     float64
@@ -331,23 +376,90 @@ func (self *ProTeamConfig) OverageStorageGibMonthUsd() (float64, bool) {
 	return self.overageStorageGibMonthUsd, 0 < self.overageStorageGibMonthUsd
 }
 
-// A tier's limits and features. Team is pro's concurrent_clients, data, data_period and
-// features with team's sidecar: (D-QUOTA-1), read live from Pro like PriceTiers, and it
-// carries no price of Pro's: Team sells at ProTeamConfig's. An unknown tier answers free's.
-// Tier(pro bool) stays for readers of the two older tiers.
+// The seat_quotas key of the monthly transfer, which is ProTier.Data and no sidecar limit.
+const teamSeatQuotaData = "data"
+
+// The seats of a Team made before seats were sold up front: its caps are Sidecar's own values and
+// Pro's data, whatever its members count.
+const TeamSeatsFixed = int64(-1)
+
+// Whether the key's Team cap grows with the paid seats.
+func (self *ProTeamConfig) SeatQuota(key string) bool {
+	return slices.Contains(self.SeatQuotas, key)
+}
+
+// The bytes stored with us that no credit pays for (owner decision 1341): Pro's, which a compute plan
+// has too, since each includes Pro.
+func (self *ProConfig) ProStorageByteCount() int64 {
+	return max(0, self.Pro.Sidecar.Limit(quotaStorageLimitKey))
+}
+
+// What each paid seat of a Team adds to them, 0 while seats add none.
+func (self *ProConfig) TeamSeatStorageByteCount() int64 {
+	if !self.Team.SeatQuota(quotaStorageLimitKey) {
+		return 0
+	}
+	return self.ProStorageByteCount()
+}
+
+// Pro's value times the paid seats. `none` stays none, and a product past the largest limit reads
+// as that limit, never as a negative one.
+func pooledSeatLimit(proLimit int64, seatCount int64) int64 {
+	switch {
+	case proLimit == proSidecarLimitNone:
+		return proSidecarLimitNone
+	case proLimit <= 0 || seatCount <= 0:
+		return 0
+	case math.MaxInt64/seatCount < proLimit:
+		return math.MaxInt64
+	default:
+		return proLimit * seatCount
+	}
+}
+
+// A tier's limits and features. Team is pro's concurrent_clients, data_period and features
+// with team's sidecar: (D-QUOTA-1), its seat_quotas pooled over the seats of its first price
+// (TeamTierFor), read live from Pro like PriceTiers, and it carries no price of Pro's: Team sells
+// at ProTeamConfig's. An unknown tier answers free's. Tier(pro bool) stays for readers of the two
+// older tiers.
 func (self *ProConfig) TierFor(tier NetworkTier) *ProTier {
 	switch tier {
 	case NetworkTierPro:
 		return &self.Pro
 	case NetworkTierTeam:
-		teamTier := self.Pro
-		teamTier.Sidecar = self.Team.Sidecar
-		teamTier.PriceMonthlyUsd = 0
-		teamTier.PriceYearlyUsd = 0
-		return &teamTier
+		return self.TeamTierFor(self.Team.IncludedSeats)
 	default:
 		return &self.Free
 	}
+}
+
+// Team's limits and features with seatCount paid seats: each of seat_quotas is Pro's value times
+// the seats, the data grant among them. TeamSeatsFixed reads team's own values and Pro's data.
+func (self *ProConfig) TeamTierFor(seatCount int64) *ProTier {
+	teamTier := self.Pro
+	teamTier.Sidecar = self.Team.Sidecar
+	teamTier.PriceMonthlyUsd = 0
+	teamTier.PriceYearlyUsd = 0
+	if seatCount == TeamSeatsFixed {
+		return &teamTier
+	}
+	for _, key := range self.Team.SeatQuotas {
+		if key == teamSeatQuotaData {
+			teamTier.Data = pooledSeatLimit(self.Pro.Data, seatCount)
+			continue
+		}
+		teamTier.Sidecar.values.set(key, pooledSeatLimit(self.Pro.Sidecar.Limit(key), seatCount))
+	}
+	return &teamTier
+}
+
+// The tier's limits and features for a network: Team's with its paid seats, any other tier's as
+// TierFor reads it.
+func (self *ProConfig) tierForSeats(tier NetworkTier, seatCount int64) *ProTier {
+	if tier == NetworkTierTeam {
+		return self.TeamTierFor(seatCount)
+	}
+	return self.TierFor(tier)
 }
 
 // ----- raw yaml shapes -----
@@ -356,22 +468,13 @@ type proSidecarTierYaml struct {
 	Sidecar map[string]any `yaml:"sidecar"`
 }
 
-// §20.4's {seats, seats_year, seat, seat_year}, unlike proPriceYaml's {monthly, yearly}: the included seats together,
-// then a seat. base is the name seats had before owner decision 922, read where seats is absent.
+// {seats, seats_year, seat, seat_year}, unlike proPriceYaml's {monthly, yearly}. A file with the
+// old {base, seat} has no price for the first seats, so nothing is sold from it.
 type proTeamPriceYaml struct {
 	Seats     any `yaml:"seats"`
 	SeatsYear any `yaml:"seats_year"`
-	Base      any `yaml:"base"`
 	Seat      any `yaml:"seat"`
 	SeatYear  any `yaml:"seat_year"`
-}
-
-// The included seats' month under either name.
-func (self *proTeamPriceYaml) month() (name string, yamlValue any) {
-	if self.Seats != nil {
-		return "price_usd.seats", self.Seats
-	}
-	return "price_usd.base", self.Base
 }
 
 type proTeamOverageYaml struct {
@@ -382,11 +485,11 @@ type proTeamOverageYaml struct {
 type proTeamYaml struct {
 	PriceUsd          proTeamPriceYaml   `yaml:"price_usd"`
 	IncludedSeats     any                `yaml:"included_seats"`
+	SeatQuotas        any                `yaml:"seat_quotas"`
 	StorageOverageMax any                `yaml:"storage_overage_max"`
 	CreditLine        any                `yaml:"credit_line"`
 	OverageUsd        proTeamOverageYaml `yaml:"overage_usd"`
 	Sidecar           map[string]any     `yaml:"sidecar"`
-	StoreProducts     any                `yaml:"store_products"`
 }
 
 // Everything this file reads from pro.yml, decoded apart from proConfigYaml, whose fields
@@ -472,7 +575,9 @@ func parseProSidecarBlock(
 		}
 		yamlValue, ok := yamlKeyValues[row.key]
 		if !ok {
-			glog.Errorf("[pro]pro.yml has no %s.%s. It reads zero.\n", blockName, row.key)
+			if !row.retired {
+				glog.Errorf("[pro]pro.yml has no %s.%s. It reads zero.\n", blockName, row.key)
+			}
 			continue
 		}
 		value, ok := parseProSidecarValue(row.kind, yamlValue)
@@ -520,58 +625,29 @@ func parseProTeamPriceUsd(name string, yamlValue any) float64 {
 	return usd
 }
 
-// One of team:'s store products. An absent one reads empty with no complaint, since no store sells a Team until its
-// products are made.
-func parseProTeamStoreProduct(name string, storeProducts any) string {
-	if storeProducts == nil {
-		return ""
-	}
-	products, ok := storeProducts.(map[string]any)
-	yamlValue := products[name]
-	if ok && yamlValue == nil {
-		return ""
-	}
-	productId, ok := yamlValue.(string)
-	if !ok || productId == "" {
-		glog.Errorf("[pro]pro.yml team.store_products.%s is unusable (%v). It reads as no product.\n", name, yamlValue)
-		return ""
-	}
-	return productId
-}
-
-// The products of a Team's included seats that the stores sell, none until they are made.
-func (self *ProTeamConfig) StoreProductIds() []string {
-	productIds := []string{}
-	for _, productId := range []string{self.StoreProductMonthId, self.StoreProductYearId} {
-		if productId != "" {
-			productIds = append(productIds, productId)
+// team.seat_quotas: `data` and tier keys that count, rate or hold bytes. A name that is neither is
+// logged and dropped, so its Team cap keeps team's own value and is never sold by the seat.
+func parseProTeamSeatQuotas(yamlValue any) (keys []string) {
+	names, ok := yamlValue.([]any)
+	if !ok {
+		if yamlValue != nil {
+			glog.Errorf("[pro]pro.yml team.seat_quotas is unusable (%v). It reads empty.\n", yamlValue)
 		}
+		return nil
 	}
-	return productIds
-}
-
-// The months a store product of a Team's included seats buys and its price in USD, or false for any other product.
-func (self *ProTeamConfig) StoreProduct(productId string) (months int, priceUsd float64, ok bool) {
-	switch {
-	case productId == "":
-		return 0, 0, false
-	case productId == self.StoreProductMonthId:
-		return 1, self.PriceBaseUsd, true
-	case productId == self.StoreProductYearId:
-		return 12, self.PriceBaseYearUsd, true
+	for _, name := range names {
+		key, ok := name.(string)
+		if ok && key != teamSeatQuotaData {
+			row, known := proSidecarLimitRowForKey(key)
+			ok = known && row.block == proSidecarBlockTier && row.kind != proSidecarKindBool && row.kind != proSidecarKindDuration
+		}
+		if !ok || slices.Contains(keys, key) {
+			glog.Errorf("[pro]pro.yml team.seat_quotas holds %v, which no seat adds to. Ignoring it.\n", name)
+			continue
+		}
+		keys = append(keys, key)
 	}
-	return 0, 0, false
-}
-
-// Sets the store products of a Team's included seats, and a year's price, for a test, returning the restore. Same
-// caveats as Testing_SetEnforceConcurrentClients.
-func Testing_SetTeamStoreProducts(monthId string, yearId string, yearUsd float64) func() {
-	team := &Pro().Team
-	previousMonthId, previousYearId, previousYearUsd := team.StoreProductMonthId, team.StoreProductYearId, team.PriceBaseYearUsd
-	team.StoreProductMonthId, team.StoreProductYearId, team.PriceBaseYearUsd = monthId, yearId, yearUsd
-	return func() {
-		team.StoreProductMonthId, team.StoreProductYearId, team.PriceBaseYearUsd = previousMonthId, previousYearId, previousYearUsd
-	}
+	return keys
 }
 
 // Fills c's sidecar fields from pro.yml's content. Nothing here panics on what the file
@@ -603,16 +679,15 @@ func parseProSidecarConfig(proYml []byte, c *ProConfig) {
 	c.Free.Sidecar = parseTier("free.sidecar", y.Free.Sidecar)
 	c.Pro.Sidecar = parseTier("pro.sidecar", y.Pro.Sidecar)
 	c.Team = ProTeamConfig{
-		PriceBaseUsd:              parseProTeamPriceUsd(y.Team.PriceUsd.month()),
-		PriceSeatUsd:              parseProTeamPriceUsd("price_usd.seat", y.Team.PriceUsd.Seat),
+		PriceBaseUsd:              parseProTeamPriceUsd("price_usd.seats", y.Team.PriceUsd.Seats),
 		PriceBaseYearUsd:          parseProTeamPriceUsd("price_usd.seats_year", y.Team.PriceUsd.SeatsYear),
+		PriceSeatUsd:              parseProTeamPriceUsd("price_usd.seat", y.Team.PriceUsd.Seat),
 		PriceSeatYearUsd:          parseProTeamPriceUsd("price_usd.seat_year", y.Team.PriceUsd.SeatYear),
 		IncludedSeats:             parseProTeamAmount("included_seats", proSidecarKindCount, y.Team.IncludedSeats),
+		SeatQuotas:                parseProTeamSeatQuotas(y.Team.SeatQuotas),
 		StorageOverageMax:         parseProTeamAmount("storage_overage_max", proSidecarKindBytes, y.Team.StorageOverageMax),
 		CreditLine:                parseProTeamAmount("credit_line", proSidecarKindBytes, y.Team.CreditLine),
 		Sidecar:                   parseTier("team.sidecar", y.Team.Sidecar),
-		StoreProductMonthId:       parseProTeamStoreProduct("month", y.Team.StoreProducts),
-		StoreProductYearId:        parseProTeamStoreProduct("year", y.Team.StoreProducts),
 		overageTransferTibUsd:     parseProTeamPriceUsd("overage_usd.transfer_tib", y.Team.OverageUsd.TransferTib),
 		overageStorageGibMonthUsd: parseProTeamPriceUsd("overage_usd.storage_gib_month", y.Team.OverageUsd.StorageGibMonth),
 	}

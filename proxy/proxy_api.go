@@ -167,7 +167,7 @@ func (self *apiServer) httpConfiguration() (http.Handler, server.HttpServerOptio
 	flowTrace := flowTraceHandler{
 		auth: authHeaderProxyId,
 		open: func(proxyId server.Id) (*ProxyDevice, error) {
-			return self.proxyDeviceManager.openProxyDeviceFor(proxyDeviceCaller{path: proxyDevicePathFlowTrace}, proxyId)
+			return self.proxyDeviceManager.openProxyDeviceInPlan(proxyDeviceCaller{path: proxyDevicePathFlowTrace}, proxyId)
 		},
 		lookup: self.proxyDeviceManager.flowTraceDevice,
 	}
@@ -238,7 +238,7 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 
 	// the api is its own ingress (router.NewIngressHandler), so the remote
 	// address is the caller's connection
-	proxyDevice, err := self.proxyDeviceManager.openProxyDeviceFor(
+	proxyDevice, err := self.proxyDeviceManager.openProxyDeviceInPlan(
 		proxyDeviceCaller{path: proxyDevicePathWarmup, addr: proxyCallerAddr(r.RemoteAddr)},
 		proxyId,
 	)
@@ -249,10 +249,19 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 			writeProxyGone(w)
 			return
 		}
+		if errors.Is(err, errHostedProxyProRequired) {
+			writeHostedProxyProRequired(w)
+			return
+		}
 		// the proxy's last devices relayed nothing (proxy_device_unused_reopen.go)
 		var unusedReopen *proxyDeviceUnusedReopenRefusal
 		if errors.As(err, &unusedReopen) {
 			w.Header().Set("Retry-After", strconv.Itoa(unusedReopen.retryAfterSeconds()))
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		// the proxy's one provider is offline (proxy_device_pinned_exit.go)
+		if proxyPinnedExitOffline(err) {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}

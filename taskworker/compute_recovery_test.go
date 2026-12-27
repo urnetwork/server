@@ -101,7 +101,7 @@ func TestComputeRestoreHoldAtDispatch(t *testing.T) {
 		jobs.tasks = tasks
 		jobs.linked = func(group string) bool { return true }
 		jobs.register()
-		for _, name := range []string{work.ComputeJobModelMirror, work.ComputeJobRollupDay} {
+		for _, name := range []string{work.ComputeJobCanary, work.ComputeJobRollupDay} {
 			var pop func()
 			ran := false
 			jobs.job = func(name string) *work.Job {

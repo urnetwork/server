@@ -113,6 +113,21 @@ type ClientReliabilitySettings struct {
 	// A longer lookback needs no more blocks than one of this length: two
 	// thirds of 12 hours would hold its scores 8 hours after a gap.
 	JudgeableMaxLookback time.Duration
+	// How far a running window of the client scores advances by rolling before
+	// a checkpointed pass re-anchors its sums with a full read of the window,
+	// at most twelve hours of blocks. Optional work: a pass beside a long
+	// VACUUM, a concurrent index build or a logical backup keeps rolling, and
+	// a later one re-anchors. Missing state, another classification and a
+	// backward window re-anchor at once, whatever this is, because rolling
+	// cannot repair them. Non-positive never re-anchors for age.
+	ClientReanchorInterval time.Duration
+	// The same for the seven-day network window, whose read is fourteen times
+	// longer: 336 reads, 75 minutes on Main on 2026-12-23. The rolling
+	// add-on-entry and subtract-on-exit cancel exactly, because a drained
+	// block's rows and classification never change, so what is left to repair
+	// is the rounding of the stored float sums, and a day of it is far below
+	// what a score shows. Non-positive never re-anchors for age.
+	NetworkReanchorInterval time.Duration
 }
 
 func DefaultClientReliabilitySettings() *ClientReliabilitySettings {
@@ -125,6 +140,8 @@ func DefaultClientReliabilitySettings() *ClientReliabilitySettings {
 		JudgeableBlockNumerator:   2,
 		JudgeableBlockDenominator: 3,
 		JudgeableMaxLookback:      time.Hour,
+		ClientReanchorInterval:    4 * time.Hour,
+		NetworkReanchorInterval:   24 * time.Hour,
 	}
 }
 

@@ -46,7 +46,7 @@ func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			app, err := sdk.NewSidecarLocalWithMailForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, receives)
+			app, err := sdk.NewSidecarLocalWithMailForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func() *sidecar.MailSettings { return receives })
 			if err != nil {
 				t.Fatalf("open the phone's app: %v", err)
 			}

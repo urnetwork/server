@@ -198,7 +198,7 @@ func userAuthClaimInTx(
 			continue
 		}
 		if !hold.yields(proof, now) {
-			return nil, fmt.Errorf("user_auth %s already exists for a different user", userAuth)
+			return nil, &signInInUseError{message: fmt.Sprintf("user_auth %s already exists for a different user", userAuth)}
 		}
 		released = append(released, hold)
 	}

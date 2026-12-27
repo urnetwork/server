@@ -8,7 +8,7 @@
 
 {{T "ended.free" "daily_data_gb" .DailyDataGb}}
 
-{{T "ended.proxies"}}
+{{.ProxiesLine}}
 
 {{T "ended.back"}}
 

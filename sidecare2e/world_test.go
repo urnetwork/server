@@ -91,9 +91,9 @@
 //     answered as the dns edge signs it, and the internet sender's domain and its MTA's PTR as the world's zones for
 //     them hold them, so their checks read pass or fail; any other outside name gets no answer, which reads temperror
 //     and refuses no mail (§15.5, D-MAIL-14);
-//   - smtpedge's proof verifier: sidecartest's FakeSmtpProofVerifier. smtpproof's Groth16 keys come from a production
-//     setup that has not run (smtpproof's SPEC.md section 12), so its real verifier holds no key set and refuses every
-//     part, as its prover does;
+//   - smtpedge's proof verifier: sidecartest's FakeSmtpProofVerifier, beside FakeSmtpProver, since a real proof costs
+//     seconds of a core for each part. The mail with the internet of a person who has only ur
+//     (user_terminal_mail_internet_test.go) is proven and checked for real;
 //   - mxedge's router's PTR and host lookups: they answer nothing, since the test stack serves no in-addr.arpa zone and
 //     resolves no public name;
 //   - the platform report intake's lookups of a reporter's DKIM key (world_report_intake_test.go): they ask the world's
@@ -354,8 +354,6 @@ func DefaultWorldProSidecarLimits() map[string]int64 {
 	gib := 1024 * mib
 	return map[string]int64{
 		"storage":                     20 * gib,
-		"sidecar_clients":             200,
-		"top_level_client_limit":      100,
 		"dns_entries":                 200,
 		"tls_endpoints":               20,
 		"config_admissions":           500,

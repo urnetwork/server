@@ -43,7 +43,7 @@ func (self *testFeedbackWorld) triage(credential, path, key string, input any) *
 	}, data)
 }
 
-// All five operations refuse member tokens. The independent key cannot get customer events.
+// Every operation refuses member tokens. The independent key cannot get customer events.
 func TestTriageCredentialApartFromCustomerTokens(t *testing.T) {
 	world := newTestFeedbackWorld(t, nil, true)
 	sender := world.device(server.NewId(), server.NewId())
@@ -52,8 +52,11 @@ func TestTriageCredentialApartFromCustomerTokens(t *testing.T) {
 		{method: http.MethodGet, path: "entries"},
 		{method: http.MethodGet, path: "entries/100001"},
 		{method: http.MethodPost, path: "entries/100001/notes"},
+		{method: http.MethodPost, path: "entries/100001/draft"},
 		{method: http.MethodPost, path: "entries/100001/status"},
 		{method: http.MethodPost, path: "pause"},
+		{method: http.MethodGet, path: "duty"},
+		{method: http.MethodPost, path: "duty/read"},
 	} {
 		for _, auth := range []string{"", "Bearer " + sender.Token, TriageAuthorizationPrefix + sender.Token, "Bearer " + strings.TrimPrefix(credential, TriageAuthorizationPrefix)} {
 			response := world.call(nil, route.method, "/v1/triage/"+route.path, map[string]string{"Authorization": auth}, nil)

@@ -40,20 +40,33 @@ package model
 //
 // Roles are signed in the config repo, AdminSet for the first four and
 // MemberAdmit for the rest, and network_member mirrors them from verified log
-// entries only (config_log_effects.go's mirrorConfigMemberRolesInTx), never
+// entries only (config_log_effects.go's mirrorConfigMemberAccessesInTx), never
 // from a request; the one role a request sets is the first Owner, which
 // team-create writes before the team's config repo exists.
 //
-// A credential's scopes cut its role further (§7.8): an API key's and an admin
-// token's reach is their scopes ∩ their creator's role.
+// A team's own roles add to a member's role (sidecar.MemberRights): the Owners
+// and Admins sign in the config repo which of six management rights an own role
+// has and who holds it, and network_member.rights mirrors what they give the
+// member, in the same step as the role. A right opens at most what a built-in
+// role already does (memberRightPermissions). Nothing else gives one: no
+// policy, group, tag, directory or scope. What a member may do is
+// NetworkMemberAccess's to say, never the role's alone.
+//
+// A credential's scopes cut this further (§7.8): an API key's and an admin
+// token's reach is their scopes ∩ their creator's role and rights.
 
 import (
 	"context"
+	"slices"
+
+	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 )
 
-// What a network administration route asks of its caller's role.
+// What a network administration route asks of its caller's role and rights.
 type RolePermission string
 
 const (
@@ -61,8 +74,12 @@ const (
 	RolePermissionAccount RolePermission = "account"
 	// deletion, the IdP and the admin set: the Owner's alone
 	RolePermissionOwner RolePermission = "owner"
-	// members, roles, invitations
+	// members' roles, SCIM and the team's settings
 	RolePermissionMembers RolePermission = "members"
+	// listing the members, inviting a person as a Member and removing one who
+	// manages nothing; every role holding RolePermissionMembers holds it too,
+	// for any role and any member its own checks allow
+	RolePermissionPeople RolePermission = "people"
 	// the network's own settings: its name, its emoji, its visibility, its
 	// referrer
 	RolePermissionAdmin RolePermission = "admin"
@@ -83,6 +100,9 @@ const (
 	RolePermissionOwnDevices RolePermission = "own_devices"
 	// billing, payouts and wallets
 	RolePermissionBilling RolePermission = "billing"
+	// whether the team pays for its members at other networks' sites: those who manage the team and the one who manages
+	// its billing (owner decision 1145)
+	RolePermissionTeamCharges RolePermission = "team_charges"
 	// reading settings, clients and audit
 	RolePermissionRead RolePermission = "read"
 	// the caller's own credential and account preferences
@@ -94,6 +114,7 @@ var RolePermissions = []RolePermission{
 	RolePermissionAccount,
 	RolePermissionOwner,
 	RolePermissionMembers,
+	RolePermissionPeople,
 	RolePermissionAdmin,
 	RolePermissionDevices,
 	RolePermissionPolicy,
@@ -101,6 +122,7 @@ var RolePermissions = []RolePermission{
 	RolePermissionOwnedTagKeys,
 	RolePermissionOwnDevices,
 	RolePermissionBilling,
+	RolePermissionTeamCharges,
 	RolePermissionRead,
 	RolePermissionSelf,
 }
@@ -110,6 +132,7 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 	NetworkMemberRoleOwner: {
 		RolePermissionOwner:        true,
 		RolePermissionMembers:      true,
+		RolePermissionPeople:       true,
 		RolePermissionAdmin:        true,
 		RolePermissionDevices:      true,
 		RolePermissionPolicy:       true,
@@ -117,18 +140,21 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionOwnedTagKeys: true,
 		RolePermissionOwnDevices:   true,
 		RolePermissionBilling:      true,
+		RolePermissionTeamCharges:  true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
 		RolePermissionAccount:      true,
 	},
 	NetworkMemberRoleAdmin: {
 		RolePermissionMembers:      true,
+		RolePermissionPeople:       true,
 		RolePermissionAdmin:        true,
 		RolePermissionDevices:      true,
 		RolePermissionPolicy:       true,
 		RolePermissionKeys:         true,
 		RolePermissionOwnedTagKeys: true,
 		RolePermissionOwnDevices:   true,
+		RolePermissionTeamCharges:  true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
 		RolePermissionAccount:      true,
@@ -149,11 +175,12 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionAccount:    true,
 	},
 	NetworkMemberRoleBillingAdmin: {
-		RolePermissionBilling:    true,
-		RolePermissionOwnDevices: true,
-		RolePermissionRead:       true,
-		RolePermissionSelf:       true,
-		RolePermissionAccount:    true,
+		RolePermissionBilling:     true,
+		RolePermissionOwnDevices:  true,
+		RolePermissionTeamCharges: true,
+		RolePermissionRead:        true,
+		RolePermissionSelf:        true,
+		RolePermissionAccount:     true,
 	},
 	NetworkMemberRoleAuditor: {
 		RolePermissionOwnDevices: true,
@@ -168,10 +195,92 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 	},
 }
 
-// Whether the role holds the permission. A role this build does not know holds
-// none.
-func (self NetworkMemberRole) Permits(permission RolePermission) bool {
+// Whether the built-in role alone holds the permission. A role this build does
+// not know holds none. What a member may do also counts the rights their team's
+// own roles give them: ask NetworkMemberAccess.Permits of a member.
+func (self NetworkMemberRole) BuiltInPermits(permission RolePermission) bool {
 	return networkMemberRolePermissions[self][permission]
+}
+
+// What each right of an own role opens at api's routes.
+var memberRightPermissions = map[sidecar.MemberRights][]RolePermission{
+	sidecar.MemberRightRead:    {RolePermissionRead},
+	sidecar.MemberRightPolicy:  {RolePermissionPolicy, RolePermissionOwnedTagKeys},
+	sidecar.MemberRightDevices: {RolePermissionDevices},
+	sidecar.MemberRightPeople:  {RolePermissionPeople},
+	sidecar.MemberRightKeys:    {RolePermissionKeys, RolePermissionOwnedTagKeys},
+	sidecar.MemberRightBilling: {RolePermissionBilling, RolePermissionTeamCharges},
+}
+
+// What a member may do in their team: their built-in role, and the rights that
+// the team's own roles give them. The zero value may do nothing.
+type NetworkMemberAccess struct {
+	Role NetworkMemberRole
+	// network_member.rights as stored, without what the role gives by itself
+	Rights sidecar.MemberRights
+}
+
+// Whether the member's role or rights hold the permission. Rights this build
+// can't read open nothing.
+func (self NetworkMemberAccess) Permits(permission RolePermission) bool {
+	if self.Role.BuiltInPermits(permission) {
+		return true
+	}
+	if !self.Role.Valid() {
+		return false
+	}
+	rights := self.readableRights()
+	for right, permissions := range memberRightPermissions {
+		if rights.Has(right) && slices.Contains(permissions, permission) {
+			return true
+		}
+	}
+	return false
+}
+
+// The rights as far as this build reads them: none where one of them is unknown
+// here or read is missing beside another, which no log leaves.
+func (self NetworkMemberAccess) readableRights() sidecar.MemberRights {
+	rights, err := sidecar.ParseMemberRights(uint32(self.Rights))
+	if err != nil {
+		glog.Warningf("[role]a member's rights %d open nothing: %s\n", uint32(self.Rights), err)
+	}
+	return rights
+}
+
+// Whether an own role gives the member any right, one this build can't read
+// included.
+func (self NetworkMemberAccess) HoldsRights() bool {
+	return self.Rights != 0
+}
+
+// Whether the member's removal takes the signatures an admin's does: the
+// AdminSet's four roles, and whoever holds a right that changes the team
+// (bridge.MemberRightsManaging), or one this build can't read.
+func (self NetworkMemberAccess) Protected() bool {
+	return self.Role.AdminSet() || self.Rights&(bridge.MemberRightsManaging|^sidecar.MemberRightsKnown) != 0
+}
+
+// Whether the member may invite a person as role: an Owner as any, an Admin as
+// any but Owner and Billing admin, which only an Owner's signature gives, and
+// one who only holds people as a Member.
+func (self NetworkMemberAccess) InvitesAs(role NetworkMemberRole) bool {
+	switch {
+	case !role.Valid():
+		return false
+	case self.Permits(RolePermissionOwner):
+		return true
+	case self.Permits(RolePermissionMembers):
+		return role != NetworkMemberRoleOwner && role != NetworkMemberRoleBillingAdmin
+	default:
+		return role == NetworkMemberRoleMember && self.Permits(RolePermissionPeople)
+	}
+}
+
+// The names of the rights the team's own roles give the member, for an answer;
+// empty for none.
+func (self NetworkMemberAccess) RightNames() []string {
+	return self.readableRights().Names()
 }
 
 // The permissions each of §7.8's scopes reaches, within its creator's role.
@@ -198,7 +307,15 @@ var apiKeyScopePermissions = map[string]map[RolePermission]bool{
 	ApiKeyScopeLogsRead: {
 		RolePermissionRead: true,
 	},
+	AdminTokenScopeMemberLeave: {
+		RolePermissionSelf: true,
+	},
 }
+
+// The scope of the one admin token that ends its member's own membership
+// (POST /network/member-leave). No API key and no OAuth client can have it:
+// their scopes are lists of their own.
+const AdminTokenScopeMemberLeave = "member_leave"
 
 // Whether scopes reach the permission: nil is a credential with no scopes of
 // its own, such as a token or a legacy API key, which reaches what its role
@@ -216,24 +333,24 @@ func ScopesPermit(scopes []string, permission RolePermission) bool {
 	return false
 }
 
-// Whether a credential of the role, carrying scopes, may act where the
-// permission is asked: the role's permissions ∩ its scopes'.
-func RoleAndScopesPermit(role NetworkMemberRole, scopes []string, permission RolePermission) bool {
-	return role.Permits(permission) && ScopesPermit(scopes, permission)
+// Whether a credential of a member with access, carrying scopes, may act where
+// the permission is asked: what the member may do ∩ its scopes'.
+func AccessAndScopesPermit(access NetworkMemberAccess, scopes []string, permission RolePermission) bool {
+	return access.Permits(permission) && ScopesPermit(scopes, permission)
 }
 
-// The member's role in networkId as network_member mirrors it, false when the
-// network holds no such membership or it is JIT pending (§7.6), which reaches
-// nothing, or the binary does not link MG6.
-func MemberRole(ctx context.Context, networkId server.Id, memberId server.Id) (role NetworkMemberRole, ok bool) {
+// The member's role and rights in networkId as network_member mirrors them,
+// false when the network holds no such membership or it is JIT pending (§7.6),
+// which reaches nothing, or the binary does not link MG6.
+func MemberRole(ctx context.Context, networkId server.Id, memberId server.Id) (access NetworkMemberAccess, ok bool) {
 	if !server.SidecarMg6Linked() {
-		return "", false
+		return NetworkMemberAccess{}, false
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT role
+				SELECT role, rights
 				FROM network_member
 				WHERE network_id = $1 AND member_id = $2 AND NOT pending
 			`,
@@ -241,11 +358,10 @@ func MemberRole(ctx context.Context, networkId server.Id, memberId server.Id) (r
 			memberId,
 		)
 		server.WithPgResult(result, err, func() {
+			access, ok = NetworkMemberAccess{}, false
 			if result.Next() {
-				var roleText string
-				server.Raise(result.Scan(&roleText))
-				role = NetworkMemberRole(roleText)
-				ok = role.Valid()
+				server.Raise(result.Scan(&access.Role, &access.Rights))
+				ok = access.Role.Valid()
 			}
 		})
 	})

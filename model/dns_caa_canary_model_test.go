@@ -11,6 +11,7 @@ package model
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,11 @@ func TestDnsCaaCanaryWritesItsFormAndCopy(t *testing.T) {
 		owner := "shop." + world.apex
 		world.strongHost(t, ctx, "www."+world.domain, owner)
 		put := testDnsCaaCanaryPut(t, owner, "")
+		// the custom host is an entry itself
+		entryCount := DnsEntryCount(ctx, world.networkId)
+		if entryCount != 1 {
+			t.Fatalf("%d entries before the canary", entryCount)
+		}
 		before := world.serial(t, ctx)
 		result, err := DnsPutCaaCanary(ctx, world.root, put)
 		if err != nil || result.Serial != before+1 {
@@ -94,8 +100,8 @@ func TestDnsCaaCanaryWritesItsFormAndCopy(t *testing.T) {
 		if len(journal) != 1 || len(journal[0].Upserts) != 2 {
 			t.Fatalf("journal %+v", journal)
 		}
-		if count := DnsEntryCount(ctx, world.networkId); count != 0 {
-			t.Errorf("%d entries", count)
+		if count := DnsEntryCount(ctx, world.networkId); count != entryCount {
+			t.Errorf("%d entries with the canary, %d before it", count, entryCount)
 		}
 		deleted, err := DnsDeleteCaaCanary(ctx, world.root, owner)
 		if err != nil || deleted.Serial != result.Serial+1 {
@@ -139,6 +145,46 @@ func TestDnsCaaCanaryRefusals(t *testing.T) {
 		}
 		if after := world.serial(t, ctx); after != before {
 			t.Errorf("a refusal took serial %d", after)
+		}
+	})
+}
+
+// A canary waits, and is not refused, until the process has read the network's scope labels: its owner may be a
+// scope's apex by now.
+func TestDnsCaaCanaryWaitsForTheScopeLabels(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		if _, err := EnsureNetworkZone(ctx, world.networkId, world.root); err != nil {
+			t.Fatal(err)
+		}
+		owner := "shop." + world.apex
+		world.strongHost(t, ctx, "www."+world.domain, owner)
+		testDnsLogAtApi(ctx, world.networkId)
+		testDnsScopeSourceUnread(t, ctx)
+		put := testDnsCaaCanaryPut(t, owner, "")
+		before := world.serial(t, ctx)
+		if _, err := DnsPutCaaCanary(ctx, world.root, put); !errors.Is(err, ErrDnsScopeUnknown) || errors.Is(err, dnsservice.ErrDnsCaaCanaryRefused) {
+			t.Errorf("before the labels are read: %v", err)
+		}
+		if after := world.serial(t, ctx); after != before {
+			t.Errorf("a canary that waits took serial %d", after)
+		}
+		// a new host at such an owner waits too
+		later := &sidecar.DnsCustomHostAddRequest{Host: "later." + world.domain, Owner: "later." + world.apex}
+		if _, err := world.add(ctx, later); testDnsApiError(t, err).Status != http.StatusServiceUnavailable || world.row(ctx, later.Host) != nil {
+			t.Errorf("a custom host before the labels are read: %v", err)
+		}
+		testDnsScopeSource(t, world.networkId, "shop")
+		if _, err := DnsPutCaaCanary(ctx, world.root, put); !errors.Is(err, dnsservice.ErrDnsCaaCanaryRefused) {
+			t.Errorf("at a scope's apex: %v", err)
+		}
+		testDnsScopeSource(t, world.networkId, "eng")
+		if _, err := DnsPutCaaCanary(ctx, world.root, put); err != nil {
+			t.Errorf("once the labels are read: %v", err)
+		}
+		if _, err := world.add(ctx, later); err != nil {
+			t.Errorf("a custom host once the labels are read: %v", err)
 		}
 	})
 }

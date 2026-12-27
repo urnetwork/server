@@ -430,11 +430,17 @@ func (self *userTeepTreasury) requireReconciled(ctx context.Context, dana *userT
 	}
 	billed := int64(0)
 	for day := first; !last.Before(day); day = day.AddDate(0, 0, 1) {
-		job := computeservice.ComputeProviderReconcileJob{
-			Env: env, Config: self.config, Clock: self.clock,
+		// at the time the day is due, whose gap the gauge then says
+		settings := computeservice.DefaultGammaReconcileSettings()
+		job, err := computeservice.NewComputeReconcileRun(&computeservice.ComputeReconcileRunArgs{
+			Env: env, Config: self.config, Settings: settings,
+			Clock:   sidecartest.NewFakeClock(day.AddDate(0, 0, 1).Add(settings.TimeOfDay)),
 			Billing: map[computeservice.ComputeProviderCode]computeservice.ComputeProviderBilling{computeservice.ComputeProviderCodeChutes: self.service},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := job.Run(ctx, day); err != nil {
+		if err := errors.Join(job.Run(ctx, day), job.Publish(ctx)); err != nil {
 			t.Fatalf("reconcile %s: %v", day.Format(time.DateOnly), err)
 		}
 		if gap := metrics.Value(computeservice.ComputeReconcileGapMetric, userTeeSlug); gap != 0 {

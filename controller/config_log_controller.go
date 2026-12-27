@@ -4,7 +4,7 @@ package controller
 // strict_exp allowlist (api/route_authz.go): POST /network/config/delta
 // appends a statement, POST /network/config/projection a base, and GET
 // /network/config/projection?after= reads entries, each verbatim, as JSON
-// with base64 bytes (connect/api/bringyour.yml), so TestSpecConformance
+// with base64 bytes (sidecar/api/sidecar.yml), so TestSpecConformance
 // covers them and signed bytes never pass through a re-marshal.
 //
 // The bearer's own client's sidecar must stand admitted at the tip to append,
@@ -181,19 +181,28 @@ func configClientAdmitted(sequencer *model.ConfigLogSequencer, clientSession *se
 // A team's credential with no member_id names its owner of record, a tagged
 // lineage's since QD-1194, which is never the genesis's owner.
 func configGenesisOwner(clientSession *session.ClientSession, genesis *bridge.Genesis) bool {
+	memberId, ok := configOwnerMember(clientSession)
+	return ok && bytes.Equal(genesis.GetOwnerMemberId(), sidecar.Id(memberId).Bytes())
+}
+
+// The network's owner as a genesis names them, false where the bearer is none.
+func configOwnerMember(clientSession *session.ClientSession) (server.Id, bool) {
 	byJwt := clientSession.ByJwt
 	if byJwt.MemberId != nil {
 		signIn := model.ResolveNetworkSignIn(clientSession.Ctx, byJwt.UserId, byJwt.NetworkId, server.NowUtc())
-		return signIn != nil && signIn.MemberId != nil && *signIn.MemberId == *byJwt.MemberId &&
-			signIn.Role == model.NetworkMemberRoleOwner &&
-			bytes.Equal(genesis.GetOwnerMemberId(), sidecar.Id(*byJwt.MemberId).Bytes())
+		if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != *byJwt.MemberId || signIn.Role != model.NetworkMemberRoleOwner {
+			return server.Id{}, false
+		}
+		return *byJwt.MemberId, true
 	}
 	if model.NetworkIsTeam(clientSession.Ctx, byJwt.NetworkId) {
-		return false
+		return server.Id{}, false
 	}
 	network := model.GetNetwork(clientSession)
-	return network != nil && network.AdminUserId != nil && *network.AdminUserId == byJwt.UserId &&
-		bytes.Equal(genesis.GetOwnerMemberId(), sidecar.Id(*network.AdminUserId).Bytes())
+	if network == nil || network.AdminUserId == nil || *network.AdminUserId != byJwt.UserId {
+		return server.Id{}, false
+	}
+	return *network.AdminUserId, true
 }
 
 // Whether an unadmitted client may post the statement (§8.9): one a recovery key
@@ -255,9 +264,18 @@ func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.Cli
 
 // POST /network/config/projection: a config writer's base, base 1 with its
 // genesis from the network's first device.
-func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, clientSession *session.ClientSession) (result *NetworkConfigPinResult, returnErr error) {
 	if args == nil || len(args.SignedHeader) == 0 {
 		return nil, fmt.Errorf("%d A signed header is required.", http.StatusBadRequest)
+	}
+	if args.Genesis != nil {
+		// a new device whose first base a removed device's move keeps out
+		defer func() {
+			refusal := &model.ConfigLogError{}
+			if errors.As(returnErr, &refusal) && refusal.Code == model.ConfigLogCodeLocalStore {
+				networkLogMoveClear(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+			}
+		}()
 	}
 	sequencer, err := model.CurrentConfigLogSequencer()
 	if err != nil {
@@ -362,6 +380,15 @@ func NetworkConfigProjection(args *NetworkConfigProjectionArgs, clientSession *s
 
 // POST /network/config/adopt's body: a local store's log, each message verbatim (§7.9's upgrade and downgrade rows).
 type NetworkConfigAdoptArgs struct {
+	// A step of a move of the network's log from its device to our servers (network_log_move_controller.go): check,
+	// reserve, cancel or state. Empty for an adoption.
+	Step string `json:"step,omitempty"`
+	// The move, the device's own id for it. With it an adoption takes the log whose tip the move reserved, whatever the
+	// network's plan is by then.
+	MoveId *server.Id `json:"move_id,omitempty"`
+	// For check: the bytes that would move, and the paid seats of a Team about to be bought.
+	ByteCount int64 `json:"byte_count,omitempty"`
+	SeatCount int64 `json:"seat_count,omitempty"`
 	// The Owner device's verified hosted pin for an empty renewal hand-back.
 	Pin *NetworkConfigPinResult `json:"pin,omitempty"`
 	// The Signed Genesis; required for an upgrade's first migration.
@@ -378,7 +405,10 @@ type NetworkConfigAdoptArgs struct {
 // answering the adopted tip {n, A_n}. The caller is an untagged, lasting client, an app's among them,
 // whose sidecar the run admits standing at its tip; an upgrade's Genesis names that sidecar, the network owner's,
 // as base 1's does (§7.9's who).
-func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigAdoptResult, error) {
+	if args != nil && args.Step != "" {
+		return networkLogMoveStep(args, clientSession)
+	}
 	if args == nil || (len(args.Entries) == 0 && len(args.Genesis) != 0) {
 		return nil, fmt.Errorf("%d An adoption carries its entries.", http.StatusBadRequest)
 	}
@@ -395,42 +425,40 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	// the log of a network whose store is its own devices' stays there, Community's or a Pro network's with no compute
-	// plan (owner, 2026-12-22); api adopts it where the plan hosts the store
-	if model.NetworkTierOfFresh(ctx, networkId) == model.NetworkTierFree ||
-		(model.GetNetworkLogLocalSettings().CommunityLocal && !model.GetNetworkStoragePlan(ctx, networkId).Hosted) {
-		return nil, model.NewConfigLogLocalStoreError("the network's log stays with its local store, since its plan hosts none")
+	if args.MoveId == nil {
+		// a network whose plan keeps its own storage keeps its log there; api adopts a compute plan's or a Team's alone,
+		// which keeps its own until then
+		if model.NetworkPlanLeavesLogAtHomeFresh(ctx, networkId) {
+			return nil, model.NewConfigLogLocalStoreError("the log of a network that keeps its own storage stays with its local store")
+		}
+		if err := model.NetworkLogMoveStands(ctx, networkId); err != nil {
+			networkLogMoveClear(ctx, networkId)
+			return nil, err
+		}
 	}
-	sidecarId := configClientSidecar(clientSession)
-	if sidecarId == (server.Id{}) {
-		return nil, configUnadmitted("an adoption comes from a bound device")
-	}
-	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(ctx, *clientSession.ByJwt.ClientId)
+	sidecarId, err := configLogHandoverDevice(clientSession)
 	if err != nil {
-		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+		return nil, err
 	}
-	if taggedOrEphemeral {
-		return nil, configUnadmitted("an adoption comes from an untagged device that is not ephemeral")
+	adoption := configLogAdoptionOf(args, verifiedPin)
+	var pin *bridge.AuthPin
+	if args.MoveId != nil {
+		pin, err = sequencer.AdoptMove(ctx, networkId, *args.MoveId, adoption, configLogMoveCaller(clientSession, sidecarId))
+	} else {
+		pin, err = sequencer.Adopt(ctx, networkId, adoption, &model.ConfigLogAdoptCaller{
+			SidecarId: sidecar.Id(sidecarId),
+			CheckGenesis: func(genesis *bridge.Genesis) error {
+				// the caller's own sidecar, an untagged one of the network's owner (checked above), as base 1's
+				if !bytes.Equal(genesis.GetOwnerSidecarId(), sidecar.Id(sidecarId).Bytes()) {
+					return configUnadmitted("an upgrade's genesis names the uploading device")
+				}
+				if !configGenesisOwner(clientSession, genesis) {
+					return configUnadmitted("an upgrade's genesis names the network's owner")
+				}
+				return nil
+			},
+		})
 	}
-	pin, err := sequencer.Adopt(ctx, networkId, &model.ConfigLogAdoption{
-		Pin:          verifiedPin,
-		Genesis:      args.Genesis,
-		Entries:      args.Entries,
-		Rows:         args.Rows,
-		ConfigPushes: args.ConfigPushes,
-	}, &model.ConfigLogAdoptCaller{
-		SidecarId: sidecar.Id(sidecarId),
-		CheckGenesis: func(genesis *bridge.Genesis) error {
-			// the caller's own sidecar, an untagged one of the network's owner (checked above), as base 1's
-			if !bytes.Equal(genesis.GetOwnerSidecarId(), sidecar.Id(sidecarId).Bytes()) {
-				return configUnadmitted("an upgrade's genesis names the uploading device")
-			}
-			if !configGenesisOwner(clientSession, genesis) {
-				return configUnadmitted("an upgrade's genesis names the network's owner")
-			}
-			return nil
-		},
-	})
 	if err != nil {
 		// the caller reads only that the log is unavailable, and tries again: why stands here
 		if status := (&model.ConfigLogError{}); errors.As(err, &status) && status.Status == http.StatusServiceUnavailable {
@@ -439,7 +467,33 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 		return nil, err
 	}
 	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
-	return configPinResult(pin), nil
+	return &NetworkConfigAdoptResult{N: pin.GetVersion(), Chain: pin.GetChain()}, nil
+}
+
+func configLogAdoptionOf(args *NetworkConfigAdoptArgs, pin *bridge.AuthPin) *model.ConfigLogAdoption {
+	return &model.ConfigLogAdoption{
+		Pin:          pin,
+		Genesis:      args.Genesis,
+		Entries:      args.Entries,
+		Rows:         args.Rows,
+		ConfigPushes: args.ConfigPushes,
+	}
+}
+
+// The device a log may be handed over by: an untagged, lasting client's, an app's among them.
+func configLogHandoverDevice(clientSession *session.ClientSession) (server.Id, error) {
+	sidecarId := configClientSidecar(clientSession)
+	if sidecarId == (server.Id{}) {
+		return server.Id{}, configUnadmitted("an adoption comes from a bound device")
+	}
+	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(clientSession.Ctx, *clientSession.ByJwt.ClientId)
+	if err != nil {
+		return server.Id{}, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	if taggedOrEphemeral {
+		return server.Id{}, configUnadmitted("an adoption comes from an untagged device that is not ephemeral")
+	}
+	return sidecarId, nil
 }
 
 // POST /network/config/release: an Owner's device, whose store takes over the hosted log of a network whose plan keeps

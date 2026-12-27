@@ -47,6 +47,9 @@ type syntheticFastMedianReport struct {
 	Valid               bool                            `json:"valid"`
 	Stop                string                          `json:"stop"`
 	Error               string                          `json:"error,omitempty"`
+	LogicalCpuCount     int                             `json:"logical_cpu_count"`
+	Procs               int                             `json:"procs"`
+	InheritedProcs      int                             `json:"inherited_procs"`
 }
 
 // Validate the callback's actual five-window scalar and numeric-error boundary.

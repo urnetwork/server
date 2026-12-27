@@ -10,6 +10,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/taskworker"
@@ -87,10 +88,20 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// GOGC 400 under an 8 GiB soft memory limit, before the process builds its
+	// working set (server CPUOPT21.md do now 3, taskworker/runtime_settings.go)
+	taskworker.ApplyRuntimeSettings()
+	// 128 MiB of checked client-key records instead of the model's 32 MiB
+	// (server CPUOPT21.md do now 6)
+	model.ResizeStClientKeyRecordCache(model.ServiceStClientKeyRecordCacheMaxByteCount)
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go); init-tasks,
 	// which returns above, keeps the single port
 	server.SetServicePgBouncerPath("taskworker")
+	// one 256 MiB free-list allowance for the message pools, a ceiling the
+	// free lists grow to only as buffers come back to them, instead of the
+	// library's 2 MiB (server.ServiceMessagePoolByteCount)
+	server.ResizeServiceMessagePools(server.ServiceMessagePoolByteCount)
 	// the process's Env, operator's global one, which sidecar/work reads
 	// (QD-1027), set before anything serves: over the smallest ServiceHost
 	// taskworker's own services fill, so the db, Redis, metrics, the service
@@ -109,7 +120,9 @@ Options:
 	// (taskworker/work/taskworker_tasks_install.go)
 	feedDir, _ := opts.String("--feed_dir")
 	defer work.InstallTaskworkerTasks(ctx, &work.TaskworkerTasksInstallArgs{FeedDirectory: feedDir})()
-	if err := taskworker.Run(ctx, taskworker.RunOptions{Port: port, Count: count, BatchSize: batchSize}); err != nil {
+	// the loopback pprof listener, off with TASKWORKER_PPROF=0
+	// (internal/loopbackpprof)
+	if err := taskworker.Run(ctx, taskworker.RunOptions{Port: port, Count: count, BatchSize: batchSize, LoopbackPprof: true}); err != nil {
 		panic(err)
 	}
 }

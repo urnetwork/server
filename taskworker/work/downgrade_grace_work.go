@@ -5,6 +5,9 @@ package work
 // short hands its cursor to the next, which runs at once. sidecar.yml's downgrade_grace mode, read at each network,
 // decides whether warnings go out and deletions are queued. A binary that does not link MG2 neither schedules the
 // chain nor, should an older row run, touches anything.
+//
+// The run that ends a round also keeps the days on which plans ended (model.RunNetworkPlanEndPass; owner decision 1504),
+// where the binary links their table.
 
 import (
 	"context"
@@ -107,7 +110,27 @@ func DowngradeGracePassAt(ctx context.Context, now time.Time, downgradeGracePass
 	if glog.V(1) {
 		glog.Infof("[quota][grace]pass looked at %d: %d started, %d warned, %d cleared, %d queued\n", result.LookedCount, result.StartedCount, result.WarnedCount, result.ClearedCount, result.QueuedCount)
 	}
+	if result.LastNetworkId == nil {
+		keepNetworkPlanEnds(ctx)
+	}
 	return &DowngradeGracePassResult{DowngradeGracePassResult: result}, nil
+}
+
+// Keeps the days on which plans ended. A failure is logged and changes nothing for the grace pass; the next round does it.
+func keepNetworkPlanEnds(ctx context.Context) {
+	if !model.NetworkPlanEndLinked() {
+		return
+	}
+	server.HandleError(func() {
+		result, err := model.RunNetworkPlanEndPass(ctx, server.NowUtc(), nil, nil, controller.ReadNetworkFallEndReasonString)
+		if err != nil {
+			glog.Infof("[quota][plan end]pass did not run: %s\n", err)
+			return
+		}
+		if glog.V(1) {
+			glog.Infof("[quota][plan end]pass kept %d ends, removed %d, moved %d unpaid days, read %d reasons\n", result.EndedCount, result.RemovedCount, result.UnpaidCount, result.ReasonCount)
+		}
+	})
 }
 
 // Schedules the next run: at once from this run's cursor when it stopped short, else a pass interval from now.

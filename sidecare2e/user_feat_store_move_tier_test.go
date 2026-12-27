@@ -358,7 +358,7 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 	closing := newCaseClose(t, name, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 		usage := sidecart3.NewEvsUsageRecorder(nil)
 		settings := featTierSettings(usage)
 		settings.Configure = append(settings.Configure, closing.join)

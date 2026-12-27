@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func dialAuthenticationDeadlineClient(ctx context.Context, env *peerDiscoveryEnv
 	}
 	defer clientconnect.MessagePoolReturn(authBytes)
 	if carrier == "h3" || carrier == "h3_no_stream" {
-		conn, err := quic.DialAddr(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), &tls.Config{
+		conn, err := dialLoopbackQuic(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), &tls.Config{
 			InsecureSkipVerify: true, ServerName: "127.0.0.1", // Private fixture certificate only.
 		}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
 		if err != nil {
@@ -99,6 +100,9 @@ func authenticationDeadlineEnvironment(ctx context.Context, t testing.TB, timeou
 	env := testing_newPeerDiscoveryEnvWithAllSettings(ctx, t, func(settings *ExchangeSettings) {
 		settings.EnableNetworkPeers = false
 		settings.MemoryOwnerLedger = ledger
+		// heartbeats alone do not keep a resident, so it must not idle out
+		// while a test holds its carrier
+		settings.ExchangeResidentTtl = DefaultExchangeSettings().ExchangeResidentTtl
 	}, func(settings *ConnectHandlerSettings) {
 		settings.ReadTimeout = timeout
 		settings.ConnectionAnnounceSettings.EnableNetworkPeers = false
@@ -220,43 +224,80 @@ func TestConnectAuthenticationDeadlineBoundsQuicStreamAdmission(t *testing.T) {
 }
 
 // Successful authentication transfers lifetime to the serving handler. Keep
-// real framed traffic moving across two former authentication deadlines.
+// real framed traffic moving across two former authentication deadlines, on
+// one client of each carrier at once.
+//
+// The deadline also bounds each serving read, and authentication does all its
+// database work inside it. Its size is not the claim, so it is one that a busy
+// machine keeps: at half a second a slow query was refused, which is right,
+// and failed the test.
 func TestConnectAuthenticationDeadlinePreservesServingHandoff(t *testing.T) {
-	for _, carrier := range []string{"h1_header", "h1_frame", "h1plus", "h3"} {
-		t.Run(carrier, func(t *testing.T) {
-			server.DefaultTestEnv().Run(t, func(t testing.TB) {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				defer cancel()
-				const authTimeout = 500 * time.Millisecond
-				env, clientId, token := authenticationDeadlineEnvironment(ctx, t, authTimeout, nil)
-				defer env.Close()
-				client, err := dialAuthenticationDeadlineClient(ctx, env, carrier, token)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer client.close()
-				if err := TestingWaitForConnectCondition(ctx, 3*time.Second, time.Millisecond, func(context.Context) (bool, string) {
-					env.exchange.stateLock.Lock()
-					defer env.exchange.stateLock.Unlock()
-					return env.exchange.residents[clientId] != nil, "waiting for authenticated resident"
-				}); err != nil {
-					t.Fatal(err)
-				}
-				until := time.Now().Add(2 * authTimeout)
-				for time.Now().Before(until) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		const authTimeout = 5 * time.Second
+		env, clientId, token := authenticationDeadlineEnvironment(ctx, t, authTimeout, nil)
+		defer env.Close()
+		carriers := []string{"h1_header", "h1_frame", "h1plus", "h3"}
+		env.setClientAllowance(len(carriers))
+
+		resident := func(clientId server.Id) *Resident {
+			env.exchange.stateLock.Lock()
+			defer env.exchange.stateLock.Unlock()
+			return env.exchange.residents[clientId]
+		}
+
+		pingCtx, pingCancel := context.WithCancel(ctx)
+		var pings sync.WaitGroup
+		defer pings.Wait()
+		defer pingCancel()
+		pingErrs := make(chan error, len(carriers))
+		clientIds := map[string]server.Id{}
+		for i, carrier := range carriers {
+			if 0 < i {
+				clientId, token = env.authClient(&model.AuthNetworkClientArgs{Description: "authentication deadline fixture", DeviceSpec: "synthetic"})
+			}
+			clientIds[carrier] = clientId
+			client, err := dialAuthenticationDeadlineClient(ctx, env, carrier, token)
+			if err != nil {
+				t.Fatalf("%s: %v", carrier, err)
+			}
+			defer client.close()
+			if err := TestingWaitForConnectCondition(ctx, 2*authTimeout, time.Millisecond, func(context.Context) (bool, string) {
+				return resident(clientId) != nil, "waiting for authenticated resident"
+			}); err != nil {
+				t.Fatalf("%s: %v", carrier, err)
+			}
+			pings.Go(func() {
+				for {
 					if err := client.ping(); err != nil {
-						t.Fatal("serving carrier was canceled by authentication deadline", err)
+						if pingCtx.Err() == nil {
+							pingErrs <- fmt.Errorf("%s: %w", carrier, err)
+						}
+						return
 					}
-					time.Sleep(authTimeout / 10)
-				}
-				active := authenticationDeadlineActiveConnections(env.handler)
-				env.exchange.stateLock.Lock()
-				resident := env.exchange.residents[clientId]
-				env.exchange.stateLock.Unlock()
-				if active != 1 || resident == nil || resident.ctx.Err() != nil || resident.client.IsDone() {
-					t.Fatalf("successful handoff kept the authentication deadline as its serving lifetime: active=%d resident=%v", active, resident != nil)
+					select {
+					case <-pingCtx.Done():
+						return
+					case <-time.After(authTimeout / 50):
+					}
 				}
 			})
-		})
-	}
+		}
+
+		select {
+		case err := <-pingErrs:
+			t.Fatal("serving carrier was canceled by authentication deadline", err)
+		case <-time.After(2 * authTimeout):
+		}
+		if active := authenticationDeadlineActiveConnections(env.handler); active != len(carriers) {
+			t.Fatalf("successful handoff kept the authentication deadline as its serving lifetime: active=%d, want %d", active, len(carriers))
+		}
+		for _, carrier := range carriers {
+			resident := resident(clientIds[carrier])
+			if resident == nil || resident.ctx.Err() != nil || resident.client.IsDone() {
+				t.Fatalf("%s: successful handoff kept the authentication deadline as its serving lifetime: resident=%t", carrier, resident != nil)
+			}
+		}
+	})
 }

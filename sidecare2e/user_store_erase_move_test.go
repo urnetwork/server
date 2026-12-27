@@ -285,7 +285,7 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 			phone.close(t)
 			closing.readHeldStores("kim's phone", phone.settings.StateDir)
 		}()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 
 		// she erases both files on her laptop, and the store's job deletes what they alone named
 		repoId, core := kim.repo.RepoId(), phone.app.Core()

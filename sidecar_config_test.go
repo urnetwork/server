@@ -98,7 +98,7 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 	if format2.Purge() != SidecarFormat2Observe || format2.Drop() != SidecarFormat2Observe {
 		t.Errorf("%s: format2 deletes", name)
 	}
-	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchCommunityLocal} {
+	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchStorageMove} {
 		if config.Switch(switchName) {
 			t.Errorf("%s: %s is on", name, switchName)
 		}
@@ -584,40 +584,123 @@ func TestSidecarConfigReadsTheDnsedgeSwitch(t *testing.T) {
 	}
 }
 
-// community_local is off unless the file says on, moves with a reread, holds over a broken push, and is never listed
-// to a client.
-func TestSidecarConfigReadsCommunityLocal(t *testing.T) {
-	networkId := NewId()
-	for text, want := range map[string]bool{
-		"":                                  false,
-		"sidecar: {}\n":                     false,
-		"sidecar:\n  community_local: {}\n": false,
-		"sidecar:\n  community_local: {enabled: false}\n":                            false,
-		"sidecar:\n  push: {enabled: true}\n":                                        false,
-		"sidecar:\n  community_local: {enabled: true}\n":                             true,
-		"sidecar:\n  community_local: {enabled: true}\n  dnsedge: {enabled: true}\n": true,
+// full_sign_ins_since is an RFC 3339 time, quoted or not, that counts from when it
+// has passed. A value that is none reads as unset and costs no other key.
+func TestSidecarConfigReadsWhenSignInsAreFull(t *testing.T) {
+	since := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name  string
+		value string
+		now   time.Time
+		ok    bool
+	}{
+		{"plain", "2026-12-20T12:00:00Z", since, true},
+		{"quoted, in another zone", `"2026-12-20T13:00:00+01:00"`, since.Add(time.Hour), true},
+		{"still to come", "2026-12-20T12:00:00Z", since.Add(-time.Second), false},
+		{"no time", "yes", since, false},
+		{"empty", `""`, since, false},
 	} {
-		config, err := parseSidecarConfig([]byte(text))
+		config, err := parseSidecarConfig([]byte("sidecar:\n  reseed: true\n  full_sign_ins_since: " + test.value + "\n"))
 		if err != nil {
-			t.Fatalf("%q: %s", text, err)
+			t.Fatal(test.name, err)
 		}
-		if config.CommunityLocal() != want {
-			t.Errorf("%q: community_local %t, want %t", text, config.CommunityLocal(), want)
-		}
-		if slices.Contains(config.GatesFor(networkId), SidecarSwitchCommunityLocal) {
-			t.Errorf("%q: community_local is listed to a client", text)
+		got, ok := config.FullSignInsSince(test.now)
+		if ok != test.ok || ok && !got.Equal(since) || !config.reseed {
+			t.Errorf("%s: since = %v %t, reseed = %t", test.name, got, ok, config.reseed)
 		}
 	}
-	defer Testing_PushSidecarConfig("sidecar:\n  community_local: {enabled: false}\n")()
-	if CurrentSidecarConfig().CommunityLocal() {
+	if _, ok := (&SidecarConfig{}).FullSignInsSince(since); ok {
+		t.Error("an absent file limits a sign-in")
+	}
+}
+
+// A file that still names own_storage or community_local, whose switch is gone, reads as one that does not, whatever its
+// value: the rest of it holds, nothing of it is listed to a client, and the log says once that the key is ignored.
+func TestSidecarConfigIgnoresTheOwnStorageKey(t *testing.T) {
+	networkId := NewId()
+	for _, key := range []string{sidecarConfigOwnStorageKey, sidecarConfigCommunityLocalKey} {
+		for _, value := range []string{"{enabled: true}", "{enabled: false}", "{}", "on", "[1, 2]", ""} {
+			func() {
+				sidecarConfigOwnStorageSaid.Store(false)
+				defer Testing_PushSidecarConfig("sidecar:\n  " + key + ": " + value + "\n  mail: {enabled: true}\n")()
+				config := CurrentSidecarConfig()
+				if !config.Switch("mail") {
+					t.Errorf("%s: %s: the rest of the file does not hold", key, value)
+				}
+				if config.Switch(key) || slices.Contains(config.GatesFor(networkId), key) {
+					t.Errorf("%s: %s: the key still means something", key, value)
+				}
+				if !sidecarConfigOwnStorageSaid.Load() {
+					t.Errorf("%s: %s: the log does not say that it is ignored", key, value)
+				}
+			}()
+		}
+	}
+	sidecarConfigOwnStorageSaid.Store(false)
+	defer Testing_PushSidecarConfig("sidecar:\n  mail: {enabled: true}\n")()
+	if CurrentSidecarConfig(); sidecarConfigOwnStorageSaid.Load() {
+		t.Error("the log says that a key is ignored that the file does not name")
+	}
+}
+
+// plan_limits is the one switch that is on where nothing names it (owner decision 1496): no file, a file without it
+// and one that cannot be read leave the plans' limits as pro.yml has them, and only one that is there and off lifts
+// them.
+func TestSidecarConfigReadsThePlanLimitsSwitch(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		yaml string
+		want bool
+	}{
+		{name: "not named", yaml: "sidecar: {}", want: true},
+		{name: "another switch off", yaml: "sidecar: {push: {enabled: false}}", want: true},
+		{name: "a file that does not parse", yaml: "sidecar: [", want: true},
+		{name: "on", yaml: "sidecar: {plan_limits: {enabled: true}}", want: true},
+		{name: "off", yaml: "sidecar: {plan_limits: {enabled: false}}", want: false},
+	} {
+		pop := Testing_PushSidecarConfig(c.yaml)
+		if got := CurrentSidecarConfig().PlanLimits(); got != c.want {
+			t.Errorf("%s: the plans' limits hold = %t", c.name, got)
+		}
+		pop()
+	}
+	if !(&SidecarConfig{}).PlanLimits() {
+		t.Error("a process with no file lifts the plans' limits")
+	}
+}
+
+// storage_move is on only where the file says enabled: true, moves with a reread, holds over a broken push, and is never
+// listed to a client.
+func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
+	networkId := NewId()
+	for yaml, want := range map[string]bool{
+		"sidecar:\n  storage_move: {enabled: true}\n":  true,
+		"sidecar:\n  storage_move: {enabled: false}\n": false,
+		"sidecar:\n  storage_move: {}\n":               false,
+		"sidecar:\n  own_storage: {enabled: true}\n":   false,
+		"sidecar:\n  storage_move: {enabled: true\n":   false,
+	} {
+		func() {
+			defer Testing_PushSidecarConfig(yaml)()
+			config := CurrentSidecarConfig()
+			if config.StorageMove() != want {
+				t.Errorf("%q: storage_move %t, want %t", yaml, config.StorageMove(), want)
+			}
+			if slices.Contains(config.GatesFor(networkId), SidecarSwitchStorageMove) {
+				t.Errorf("%q: storage_move is listed to a client", yaml)
+			}
+		}()
+	}
+	defer Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: false}\n")()
+	if CurrentSidecarConfig().StorageMove() {
 		t.Fatal("off reads on")
 	}
-	defer Testing_RereadSidecarConfig("sidecar:\n  community_local: {enabled: true}\n")()
-	if !CurrentSidecarConfig().CommunityLocal() {
+	defer Testing_RereadSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")()
+	if !CurrentSidecarConfig().StorageMove() {
 		t.Fatal("the push did not turn it on")
 	}
 	defer Testing_RereadSidecarConfig("sidecar: [\n")()
-	if config := CurrentSidecarConfig(); !config.CommunityLocal() || config.FailedFirstRead() {
+	if config := CurrentSidecarConfig(); !config.StorageMove() || config.FailedFirstRead() {
 		t.Fatal("a broken push turned it off")
 	}
 }

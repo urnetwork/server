@@ -104,13 +104,14 @@ func TestReapedEphemeralSidecarsAreThoseWithNoLiveClient(t *testing.T) {
 // hold at api, the tick tasks skip a network whose grace the pass has started, by GetNetworkAclHeads's own test
 // (NetworkAclLogFrozenInGrace). A reap tick appends nothing to it, and its due activation waits, looked at again a
 // recheck interval on, the tip as it stood; a network out of a grace gets its tick as before; once the grace ends the
-// network gets both. With the rule off a grace freezes nothing.
+// network gets both.
 func TestConfigLogTicksSkipANetworkInAGrace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
-		tb.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		tb.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		grace := func(networkId server.Id, in bool) {
 			tb.Helper()
+			testingLogMoved(tb, ctx, networkId)
 			server.Tx(ctx, func(tx server.PgTx) {
 				if in {
 					connect.AssertEqual(tb, StartNetworkDowngradeGraceInTx(ctx, tx, networkId, server.NowUtc().Add(90*24*time.Hour)), true)
@@ -194,15 +195,5 @@ func TestConfigLogTicksSkipANetworkInAGrace(t *testing.T) {
 		if activated := net.run(proposalId); activated.N == nil || activated.RunAt != nil || !net.Admitted(phone) {
 			tb.Fatalf("the activation after the grace: %+v", activated)
 		}
-
-		// with the rule off a grace freezes nothing: a network in one gets its tick
-		ruleOff, ruleOffDevice := reapable("the rule off")
-		grace(server.Id(ruleOff.NetworkId()), true)
-		withoutRule := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		defer withoutRule()
-		frozen, err := NetworkAclLogFrozenInGrace(ctx, server.Id(ruleOff.NetworkId()))
-		connect.AssertEqual(tb, err, nil)
-		connect.AssertEqual(tb, frozen, false)
-		ticked("the rule off", ruleOff, ruleOffDevice)
 	})
 }

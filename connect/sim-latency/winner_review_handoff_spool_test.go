@@ -147,8 +147,7 @@ func snapshotWinnerHandoffSpool(attemptRoot string, receipt *winnerMultipassCont
 		if !ok || info.Mode()&os.ModeSymlink != 0 || len(entries) >= limits.MaximumEntries {
 			return errors.New("spool local census has an alias or exceeds its bound")
 		}
-		modified, changed := winnerHandoffStatTimes(stat)
-		entry := winnerHandoffSpoolEntry{Path: relative, Bytes: info.Size(), Device: uint64(stat.Dev), Inode: stat.Ino, Uid: stat.Uid, Gid: stat.Gid, Mode: uint32(info.Mode()), Links: uint64(stat.Nlink), Modified: modified, Changed: changed}
+		entry := winnerHandoffSpoolEntry{Path: relative, Bytes: info.Size(), Device: uint64(stat.Dev), Inode: stat.Ino, Uid: stat.Uid, Gid: stat.Gid, Mode: uint32(info.Mode()), Links: uint64(stat.Nlink), Modified: winnerHandoffModified(stat), Changed: winnerHandoffChanged(stat)}
 		if info.IsDir() {
 			if relative != "." && relative != "member-state" || info.Mode().Perm() != 0700 || relative == "." && stat.Uid != uint32(os.Geteuid()) {
 				return errors.New("spool refuses an unknown directory or changed owner")
@@ -418,11 +417,8 @@ func checkWinnerHandoffSpoolLocal(commit winnerHandoffSpoolCommit, allowMissing 
 		}
 		entry, found := expected[relative]
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !found || !ok || stat.Ino != entry.Inode || uint64(stat.Dev) != entry.Device || stat.Uid != entry.Uid || stat.Gid != entry.Gid || uint32(info.Mode()) != entry.Mode {
-			return errors.New("spool refuses cleanup of an unknown or changed local entry")
-		}
-		modified, changed := winnerHandoffStatTimes(stat)
-		if !info.IsDir() && (info.Size() != entry.Bytes || uint64(stat.Nlink) != entry.Links || modified != entry.Modified || changed != entry.Changed) {
+		if !found || !ok || stat.Ino != entry.Inode || uint64(stat.Dev) != entry.Device || stat.Uid != entry.Uid || stat.Gid != entry.Gid || uint32(info.Mode()) != entry.Mode ||
+			!info.IsDir() && (info.Size() != entry.Bytes || uint64(stat.Nlink) != entry.Links || winnerHandoffModified(stat) != entry.Modified || winnerHandoffChanged(stat) != entry.Changed) {
 			return errors.New("spool refuses cleanup of an unknown or changed local entry")
 		}
 		seen[relative] = true

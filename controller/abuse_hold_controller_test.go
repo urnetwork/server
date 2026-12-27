@@ -519,6 +519,9 @@ func TestLegalHoldDeadlinesEndOnThePass(t *testing.T) {
 			if _, err := PlaceLegalHold(ctx, args); err != nil {
 				t.Fatal(err)
 			}
+			// one after the other, as the clock places them: holds of one instant prove no order, so the pass would keep
+			// the shorter ones for the longest (possibleLegalHoldCoverageUntil)
+			world.clock.Advance(time.Second)
 		}
 		world.clock.AdvanceTo(testHoldDay(80))
 		if _, err := RenewLegalHold(ctx, networkId, renewedCase); err != nil {
@@ -533,7 +536,7 @@ func TestLegalHoldDeadlinesEndOnThePass(t *testing.T) {
 
 		endedAt := map[server.Id]int{}
 		for day := 80; day <= 370; day += 1 {
-			world.clock.AdvanceTo(testHoldDay(day))
+			world.clock.AdvanceTo(testHoldDay(day).Add(time.Minute))
 			RunAbuseHoldPass(ctx, world.passDeps())
 			for _, caseId := range []server.Id{reportCase, preserveCase, renewedCase} {
 				if _, ended := endedAt[caseId]; !ended && model.GetLegalHold(ctx, networkId, caseId) == nil {

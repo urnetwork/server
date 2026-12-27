@@ -48,7 +48,8 @@
 # commits' -timeout, past their hour, ROWS_TIMEOUT and CLAUSE_TIMEOUT those of the rows and of each clause, which run
 # 100 seeds each and for FS-1 a run more for each of its writes (on 2026-12-22, on a busy machine, FS-1 took 2 h 40 min
 # and the 55 rows 10 hours together), SIDECAR_T3_STATE_DIR where the logs and the last connect pins run are kept (a lost
-# pin only reruns the rows). FILECLUSTER_T3_DRIVE_TIMEOUT, where it is set, is what the layouts were started with
+# pin only reruns the rows). SIDECAR_T3_ROWS_DIR makes a stopped run of the rows go on (sidecart3's rows_test.go).
+# FILECLUSTER_T3_DRIVE_TIMEOUT, where it is set, is what the layouts were started with
 # (local/file-cluster-t3/README.md): the suite and the storage losses count by it.
 #
 # ROWS_PARTS and CLAUSES_PARTS split the rows and the clauses into that many parts, at most as many as there are rows
@@ -64,7 +65,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GO=${GO:-go}
 TEST_TIMEOUT=${TEST_TIMEOUT:-90m}
 CARD_COMMITS_TIMEOUT=${CARD_COMMITS_TIMEOUT:-90m}
-ROWS_TIMEOUT=${ROWS_TIMEOUT:-16h}
+ROWS_TIMEOUT=${ROWS_TIMEOUT:-24h}
 CLAUSE_TIMEOUT=${CLAUSE_TIMEOUT:-6h}
 ROWS_PARTS=${ROWS_PARTS:-1}
 ROWS_JOBS=${ROWS_JOBS:-1}

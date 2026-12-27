@@ -51,7 +51,8 @@ func TestExtenderDashboardsReadApiRouteCountersOnlyFromTheApi(t *testing.T) {
 		dashboard := readTestDashboard(t, name)
 		for _, panel := range dashboard.Panels {
 			for _, target := range panel.Targets {
-				for _, match := range extenderDashboardSelector.FindAllStringSubmatch(target.Expr, -1) {
+				// a recorded read stands for the raw query it records
+				for _, match := range extenderDashboardSelector.FindAllStringSubmatch(rawEquivalent(target.Expr), -1) {
 					metric, matchers := match[1], match[2]
 					if !slices.Contains(extenderApiRouteCounters, metric) && !strings.HasPrefix(metric, "urnetwork_extender_camouflage_") {
 						continue

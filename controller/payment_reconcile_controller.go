@@ -730,6 +730,9 @@ type paymentReconcileRun struct {
 	// how long the run has waited for store call retries, all stores together
 	// (payment_reconcile_retry.go)
 	retryDelay time.Duration
+	// the pace the Solana legs read their chain source at (solanaRpcPace); nil
+	// before the first read
+	solanaPace *cryptoRpcPace
 	// per store, the errors that hold its watermark (countStoreError)
 	watermarkErrors map[string]int
 	// per store, the time its watermark advances to when not the run's start
@@ -1322,11 +1325,13 @@ func RunPaymentReconciliationWithOptions(
 	// the run's lock and session are released: compute credits invoices the
 	// run credited or took back get their lots now (crypto_pay_compute.go),
 	// and so do x402 compute credits payments settled but not credited
-	// (x402_compute.go) and the App Store's compute tiers whose notices were
-	// lost (payment_reconcile_apple_products.go), and the compute orders
-	// Google Play voided (payment_reconcile_play_voided.go)
+	// (x402_compute.go), the agents' compute credit still waiting
+	// (x402_compute_credit_ledger.go), the App Store's compute tiers whose
+	// notices were lost (payment_reconcile_apple_products.go), and the
+	// compute orders Google Play voided (payment_reconcile_play_voided.go)
 	CryptoComputeLotSweep(clientSession.Ctx)
 	X402ComputeLotSweep(clientSession.Ctx)
+	X402ComputeCreditDrain(clientSession.Ctx)
 	appleHistoryComputeSettle(clientSession.Ctx, result.RunId, result.appleCompute)
 	playVoidedComputeSettle(clientSession.Ctx, result.RunId, result.playCompute)
 	return result, nil
@@ -2210,9 +2215,10 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 // window the invoice's credit wrote on this network: the invoice's own ledger
 // network, the subscription's network metadata, and a subscription line whose
 // period starts the window and either ends the period the credit recorded
-// (paid_end_time), or ends the window with a grace a credit wrote. paidWindow
-// false otherwise. Reuse the caller's PostgreSQL session; nil selects the outer
-// acquisition boundary.
+// (paid_end_time), or ends the window with a grace a credit wrote. A period that
+// waited for Pro paid for before it starts later, with the line's length, and
+// ends where the credit recorded. paidWindow false otherwise. Reuse the caller's
+// PostgreSQL session; nil selects the outer acquisition boundary.
 func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 	ctx context.Context,
 	renewal *model.ReconcileSubscriptionRenewal,
@@ -2245,8 +2251,13 @@ func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 		if line.Subscription != nil && *line.Subscription != invoice.Subscription.Id {
 			continue
 		}
+		periodStart := time.Unix(line.Period.Start, 0)
 		periodEnd := time.Unix(line.Period.End, 0)
-		if !renewal.StartTime.Equal(time.Unix(line.Period.Start, 0)) {
+		if periodStart.Before(renewal.StartTime) && renewal.PaidEndTime != nil &&
+			renewal.PaidEndTime.Sub(renewal.StartTime) == periodEnd.Sub(periodStart) {
+			return *renewal.PaidEndTime, true
+		}
+		if !renewal.StartTime.Equal(periodStart) {
 			continue
 		}
 		// The recorded period matches whatever grace the window runs
@@ -2604,7 +2615,7 @@ func (run *paymentReconcileRun) appleEndRevokedWindows(
 			if upgraded, _ := claims["isUpgraded"].(bool); upgraded {
 				continue
 			}
-			window := appleOpenWindow(renewals, renewal.NetworkId, transactionId, run.now)
+			window := run.appleOpenWindowOfClaims(renewals, renewal.NetworkId, transactionId, claims)
 			if window == nil {
 				continue
 			}
@@ -2641,6 +2652,36 @@ func appleOpenWindow(
 		}
 	}
 	return window
+}
+
+// The network's open window that the claims' transaction paid for: the one that names
+// it, or the one the handler from before the ledger credited, which names the app
+// transaction and ends within the second before the transaction's own end
+// (model.HasPreLedgerAppleRenewalInTx). nil when neither is open.
+func (self *paymentReconcileRun) appleOpenWindowOfClaims(
+	renewals []*model.ReconcileSubscriptionRenewal,
+	networkId server.Id,
+	transactionId string,
+	claims map[string]any,
+) *model.ReconcileSubscriptionRenewal {
+	if window := appleOpenWindow(renewals, networkId, transactionId, self.now); window != nil {
+		return window
+	}
+	expiresMillis, ok := appleControllerInt64Claim(claims, "expiresDate")
+	if !ok {
+		return nil
+	}
+	endTime := time.UnixMilli(expiresMillis).Add(SubscriptionGracePeriod)
+	for _, renewal := range renewals {
+		if renewal.NetworkId != networkId || renewal.TransactionId == "" || !renewal.EndTime.After(self.now) ||
+			!renewal.EndTime.After(endTime.Add(-time.Second)) || renewal.EndTime.After(endTime) {
+			continue
+		}
+		if _, ledger := model.GetAppleTransactionNetworkIdInConn(self.connOwner, self.clientSession.Ctx, renewal.TransactionId); !ledger {
+			return renewal
+		}
+	}
+	return nil
 }
 
 // Holds Pro through the billing grace period the store reports for the
@@ -3015,6 +3056,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 	if len(sub.LineItems) == 0 {
 		return true
 	}
+	// the purchase's last row can be one of an account it moved from, when it moved
+	// with no window open: what is repaired and recorded is the account's it is on
+	renewal.NetworkId = playFollowMoveFunc(self.connOwner, ctx, purchaseToken, sub, renewal.NetworkId, !self.dryRun)
 
 	maxExpiryTime := sub.LineItems[0].RequireExpiryTime()
 	for _, item := range sub.LineItems[1:] {
@@ -3332,7 +3376,7 @@ func playUnlinkedBoundElsewhereInConn(connOwner server.PgConn,
 		return false
 	}
 	networkId, bound := playPurchaseBindingLookupFunc(connOwner, clientSession.Ctx, renewal.PurchaseToken, subscription.LinkedPurchaseToken, false)
-	return bound && networkId != renewal.NetworkId
+	return bound && playFollowMoveFunc(connOwner, clientSession.Ctx, renewal.PurchaseToken, subscription, networkId, false) != renewal.NetworkId
 }
 
 func playRenewalMatchesSubscription(
@@ -3378,8 +3422,9 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 // decision table:
 //
 //	recorded no_intent payment whose reference NOW resolves to an open intent,
-//	    amount >= quote - tolerance -> credit (through the intent one-shot),
-//	    newest records first; under the quote -> left, with a match note
+//	    not short of its quote by more than the shortfall allowed
+//	    (crypto_pay_shortfall.go) -> credit (through the intent one-shot),
+//	    newest records first; shorter -> left, with a match note
 //	recorded no_intent payment already credited elsewhere -> clear the record
 //	recorded no_intent payment past the memo grace whose exact amount names
 //	    one intent, as a payment without a memo is matched, its network not
@@ -3446,11 +3491,6 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		if !renewal.EndTime.After(run.now) {
 			continue
 		}
-		// only re-verify well past finality, so a fresh credit is never judged
-		// missing while the index catches up
-		if renewal.StartTime.After(run.now.Add(-paymentReconcileSolanaFinalityGrace)) {
-			continue
-		}
 		// past the retention window: unlinked, or about to be
 		if renewal.StartTime.Before(linkedSince) {
 			continue
@@ -3460,6 +3500,16 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		}
 		intentNetworkId, signature, ok := model.GetSolanaPaymentIntentCompletionInConn(run.connOwner, ctx, renewal.TransactionId)
 		if !ok || intentNetworkId != renewal.NetworkId {
+			continue
+		}
+		// the payment's own time: a term that waits for paid days starts later
+		creditTime := model.GetRenewalCreditTimeInConn(run.connOwner, ctx, store, renewal)
+		if creditTime.Before(linkedSince) {
+			continue
+		}
+		// only re-verify well past finality, so a fresh credit is never judged
+		// missing while the index catches up
+		if creditTime.After(run.now.Add(-paymentReconcileSolanaFinalityGrace)) {
 			continue
 		}
 		run.examine(store)
@@ -3474,23 +3524,30 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 			return false, nil
 		}
 
-		// a transient failure is sent once more (payment_reconcile_retry.go)
+		// a transient failure is sent once more (payment_reconcile_retry.go),
+		// at the pace of the legs after it (crypto_rpc_pace.go)
 		statuses, err := paymentReconcileStoreCall(run, store, func() (*solanaSignatureStatusesResponse, error) {
-			return server.HttpPostRequireStatusOk(
-				ctx,
-				solanaRpcUrlFunc(),
-				map[string]any{
-					"jsonrpc": "2.0",
-					"id":      1,
-					"method":  "getSignatureStatuses",
-					"params": []any{
-						signatures[start:end],
-						map[string]any{"searchTransactionHistory": true},
+			var response *solanaSignatureStatusesResponse
+			err := run.solanaRpcPace().do(ctx, "getSignatureStatuses", func() error {
+				var err error
+				response, err = server.HttpPostRequireStatusOk(
+					ctx,
+					solanaRpcUrlFunc(),
+					map[string]any{
+						"jsonrpc": "2.0",
+						"id":      1,
+						"method":  "getSignatureStatuses",
+						"params": []any{
+							signatures[start:end],
+							map[string]any{"searchTransactionHistory": true},
+						},
 					},
-				},
-				server.NoCustomHeaders,
-				server.ResponseJsonObject[*solanaSignatureStatusesResponse],
-			)
+					server.NoCustomHeaders,
+					server.ResponseJsonObject[*solanaSignatureStatusesResponse],
+				)
+				return cryptoRpcHttpRefusal("getSignatureStatuses", err)
+			})
+			return response, err
 		})
 		if err == nil && len(statuses.Result.Value) != end-start {
 			err = fmt.Errorf(
@@ -4132,8 +4189,10 @@ func cryptoReconcileOrphan(
 			remainingUsd += *other.UsdValueNanoCents
 		}
 	}
-	covered := cryptoAcceptThresholdAtomic(intent.AmountAtomic, policy.acceptPercent) <= remainingAtomic
-	if usdKnown && intent.CreditedUsdNanoCents != nil && cryptoAcceptValueNanoCents(*intent.CreditedUsdNanoCents, policy.acceptPercent) <= remainingUsd {
+	// as the credit judged them: the coins against the amount, or, for a late
+	// payment, their value against what was credited
+	covered := policy.shortfall.AcceptAtomic(intent.AmountAtomic, intent.PriceUsdNanoCents) <= remainingAtomic
+	if usdKnown && intent.CreditedUsdNanoCents != nil && policy.shortfall.AcceptValueNanoCents(*intent.CreditedUsdNanoCents) <= remainingUsd {
 		covered = true
 	}
 

@@ -320,6 +320,19 @@ func snClaimRelayNetworkColdkeys(clientSession *session.ClientSession) ([][32]by
 	if err != nil {
 		return nil, err
 	}
+	earlier := [][32]byte{}
+	if domain, ok := stClientKeyHistoryDomain(); ok {
+		earlier, err = model.GetNetworkWalletMappingConsentColdkeys(clientSession.Ctx, domain, clientSession.ByJwt.NetworkId, snClaimRelayConsentsPerAnswer)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return snClaimRelayWalletColdkeys(wallets, earlier), nil
+}
+
+// snClaimRelayNetworkColdkeys' order over what it read: the effective wallet,
+// the consent's earlier generations, then every listed wallet.
+func snClaimRelayWalletColdkeys(wallets *SnGetWalletResult, earlier [][32]byte) [][32]byte {
 	coldkeys := [][32]byte{}
 	seen := map[[32]byte]bool{}
 	add := func(coldkey [32]byte) {
@@ -336,19 +349,13 @@ func snClaimRelayNetworkColdkeys(clientSession *session.ClientSession) ([][32]by
 	if wallets.Wallet != nil {
 		addSs58(wallets.Wallet.ColdkeySs58)
 	}
-	if domain, ok := stClientKeyHistoryDomain(); ok {
-		earlier, err := model.GetNetworkWalletMappingConsentColdkeys(clientSession.Ctx, domain, clientSession.ByJwt.NetworkId, snClaimRelayConsentsPerAnswer)
-		if err != nil {
-			return nil, err
-		}
-		for _, coldkey := range earlier {
-			add(coldkey)
-		}
+	for _, coldkey := range earlier {
+		add(coldkey)
 	}
 	for _, wallet := range wallets.Wallets {
 		addSs58(wallet.ColdkeySs58)
 	}
-	return coldkeys, nil
+	return coldkeys
 }
 
 // snClaimRelayColdkeyAccounts reads the relay's view of one coldkey's accounts in

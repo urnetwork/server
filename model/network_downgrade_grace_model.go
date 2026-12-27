@@ -27,6 +27,9 @@ import (
 //	                (ClearNetworkDowngradeGraceInTx): a payment's own transaction clears them
 //	                (endPaidNetworkDowngradeGraceInTx), the pass those it leaves
 //
+// A grace ends in deletion, so only a network whose hosted log the person moved home has one (owner decision 1188;
+// network_log_hosted.go).
+//
 // The pass that writes them is storage-grace-pass's; this file holds the state and its readers. A Community network's
 // hosted storage is 0 and never over a limit (networkStorageLimitByteCount), so a grace is the one way its hosted store
 // shows on the over-limit list: read-only whatever enforce_sidecar_limits says (GetQuotaOverLimit's GraceNetworks),
@@ -48,6 +51,11 @@ type NetworkDowngradeGraceSettings struct {
 	SnapshotTtl time.Duration
 	// The most networks the snapshot keeps; past it the oldest go first.
 	SnapshotMaxNetworkCount int
+}
+
+// The shorter of the two graces.
+func (self *NetworkDowngradeGraceSettings) shortest() time.Duration {
+	return min(self.LapseGrace, self.ChosenGrace)
 }
 
 func DefaultNetworkDowngradeGraceSettings() *NetworkDowngradeGraceSettings {
@@ -140,15 +148,17 @@ func GetNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *
 	return grace, nil
 }
 
-// The row's grace and hosted count, the grace nil outside one.
+// The row's grace and hosted count, the grace nil outside one, and where the person has not moved the hosted
+// log home, whose grace the pass clears (network_log_hosted.go).
 func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *NetworkDowngradeGrace, storedByteCount int64) {
 	var kind, reason *string
 	var endTime, changeTime *time.Time
+	moved := false
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time, grace_reason
+				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time, grace_reason, `+networkLogMovedSql(`network_quota_state.network_id`)+`
 				FROM network_quota_state
 				WHERE network_id = $1
 			`,
@@ -156,11 +166,11 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime, &reason))
+				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime, &reason, &moved))
 			}
 		})
 	})
-	if endTime == nil {
+	if endTime == nil || !moved {
 		return nil, storedByteCount
 	}
 	grace = &NetworkDowngradeGrace{

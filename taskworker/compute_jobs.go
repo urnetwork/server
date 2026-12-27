@@ -17,18 +17,19 @@ package taskworker
 //     account whose adapter this release enables here (compute_provider_balance.go); elsewhere its name is bound and
 //     its chain does not start, and the retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152)
 //     only acknowledge a run queued before they were retired;
-//   - compute_model_mirror is queued, once a file, by `sidecarctl compute models mirror`, and starts nothing here.
+//   - compute_direct_settle and compute_direct_topup are chains only where a provider that is called directly, or one
+//     whose balance is topped up, is open (compute_direct_settle.go, compute_direct_topup.go).
 //
 // A job no area has registered fails each run with errComputeJobNotBuilt, which waits on server/task's backoff (a
 // chain) or the loop's interval, so its schedule stands and it begins working the moment its logic lands. A binary
 // that does not link a job's group schedules nothing for it, and a run of it queued elsewhere fails and waits. Every
 // job's name is bound in the registry either way, so a queued run never finds no function.
 //
-// What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
-// settings, the model mirror's store over the process's blob store, where vault configures one, compute_storage's
-// sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log. Web
-// search's three runs are installed beside them (compute_search.go), with the enclave meter's (compute_enclave_meter.go),
-// compute_provider_prices' (compute_provider_prices.go) and compute_direct_settle's (compute_direct_settle.go).
+// What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the settings,
+// compute_storage's sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a
+// log. Web search's three runs are installed beside them (compute_search.go), with its row of compute_op_recover, the
+// enclave meter's (compute_enclave_meter.go), compute_provider_prices' (compute_provider_prices.go), compute_reconcile's
+// (compute_reconcile.go) and compute_direct_settle's (compute_direct_settle.go).
 
 import (
 	"context"
@@ -38,6 +39,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/glog"
+	operator "github.com/urnetwork/operator-core"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/work"
@@ -112,20 +114,19 @@ var registerComputeJobsOnce sync.Once
 // Installs what the jobs run on until ctx ends, binds their names, and starts their schedules.
 func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) {
 	runtime := newComputeJobRuntime(nil)
-	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}}
+	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}, ProviderTables: runtime.linked(work.ComputeJobGroupProviders)}
 	installComputeDirectTopUpRun(deps)
 	installComputeChainStopWatchRun(deps, runtime.linked)
-	installComputeReconcileRun(deps, runtime.linked)
 	installComputeProviderBalanceRun(deps, runtime.linked, NewComputeProviderBalanceRun(nil))
-	if store, ok := server.LoadBlobStore(); ok && store != nil {
-		deps.ModelMirrorStore = server.NewComputeModelBlobStore(nil)
-	}
 	// compute_storage's hourly sample of the hosted store (DESIGN-SECOND-PASS.md §48.11), where this binary links its
 	// tables
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
+	installComputeReconcileRun(ctx, lifetime, deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
-	removePrices, err := installComputeProviderPricesRun(nil, runtime.linked)
+	removePrices, err := installComputeProviderPricesRun(&controller.ComputeProviderPricesArgs{
+		TeeEligibility: computeProviderPricesGate(operator.GlobalEnv()),
+	}, runtime.linked)
 	if err != nil {
 		glog.Errorf("[computejobs]compute_provider_prices is not installed, so its runs wait: %v\n", err)
 	}
@@ -138,9 +139,10 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	if err != nil {
 		glog.Errorf("[computejobs]web search's jobs are not installed, so their runs wait: %v\n", err)
 	}
-	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
-	// (BAL-M12-11, BAL-M12-12)
+	// compute_auto_renew's Stripe and payer check, compute_refund_send's refunds, and the billing notices
+	// compute_auto_renew and compute_suspend owe (BAL-M12-11, BAL-M12-12)
 	controller.InstallComputeAutoRenew()
+	controller.InstallComputeRefunds()
 	controller.InstallComputeNotices()
 	controller.InstallComputeEnclaveWallet()
 	// compute_credit_expiry's terms time, from the file the balance route shows a date by

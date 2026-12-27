@@ -3,11 +3,15 @@ package controller
 // The weekly pay-in sweep: our crypto pay-ins become USDC with the liquidator's
 // approach, and the week's USDC goes to the demand USDC wallet.
 //
-//   - A pay-in is a credited receipt of the pay-in rail (crypto_payment_receipt
-//     in state credited), first seen at or after the config's start: the one
-//     payins.yml names, else the first Monday 00:00 UTC at or after the
-//     sweep's first run. Nothing else is sold: older balances and anything
-//     else the accounts hold stay.
+//   - A pay-in is a credited payment of the pay-in rail at or after the
+//     config's start: the one payins.yml names (midnight UTC), else the first
+//     Monday 00:00 UTC at or after the sweep's first run. A coin's is a
+//     credited receipt (crypto_payment_receipt in state credited) by when it
+//     was first seen; USDC's is a credited USDC invoice by its credit, since
+//     the rail records a USDC payment (credited by the Helius webhook, the
+//     reconcile or an operator) on its invoice and keeps no receipt of it
+//     (model.GetPayinCreditedTotals). Nothing else is sold: older balances and
+//     anything else the accounts hold stay.
 //   - BTC, ETH, SOL and TAO are received into the exchange account and sold
 //     there. USDC pay-ins land at the rail's Solana Pay receiver: when that is
 //     the destination they are delivered in place; when it is one of the
@@ -16,14 +20,18 @@ package controller
 //     sweep sends the week's ZEC to its pinned exchange deposit address, and
 //     the week's XMR to the swap venue, which sells it for BTC over the
 //     trustless XMR-BTC swap; that BTC is withdrawn to a pinned exchange
-//     deposit address and sold as the XMR's proceeds. USDC pay-ins are
+//     deposit address. Only a withdrawal the operator matched to a sent
+//     transfer with payins settle-swap sells as XMR proceeds. USDC pay-ins are
 //     credited, not sold.
 //   - Each coin's week, cut off at Monday 00:00 UTC, is sold in even slices
 //     over the next week. Each slice starts at a point of its share drawn with
 //     crypto/rand, rests as a post-only limit one tick inside the ask, repriced
 //     as the ask moves, and after the maker timeout at most a few IOCs at the
 //     bid less a tolerance take the rest; what they leave waits for the next
-//     week.
+//     week. There is no price floor: a falling market is sold at pace. But an
+//     order goes out only while the exchange's bid is near the rail's rate for
+//     the coin, which takes several sources that agree, so a thin or broken
+//     book waits.
 //   - The week's USDC goes out in one send keyed by the week, so an unknown
 //     outcome is looked up and never sent twice. A wallet coin's send whose
 //     outcome is unknown is looked up in the wallet's own history the same
@@ -31,8 +39,11 @@ package controller
 //   - Every write is journaled in the state, saved, before it is made: orders
 //     carry a UUIDv5 client order id from the slice, sends a key from the week.
 //   - Caps (owner 2026-12-10): the first full week from the start is the shadow
-//     week, whatever the mode. A coin's weekly cap is CapMultiple times the
-//     credited value of its pay-ins in that week. Live, a coin's week commits
+//     week, whatever the mode. A coin's weekly cap is the one its block in
+//     payins.yml names, else CapMultiple times the credited value of its
+//     pay-ins in that week. A coin with few pay-ins needs a named one: after a
+//     shadow week with none its cap is zero, and one below a slice's minimum
+//     never sells. Live, a coin's week commits
 //     (a batch, a wallet transfer, a USDC credit) at most its cap; the rest is
 //     held, and later weeks never take it in: it moves only when the owner
 //     releases it (bringyourctl payins release), and then goes uncapped.
@@ -42,6 +53,15 @@ package controller
 //     live, an approved config whose hash is the config's own, the shadow week
 //     behind it and the pay-ins key.
 //
+//   - The pay-ins key, once it is there, is looked at in either mode, about once
+//     a day and with reads alone: what it may do, and whether its account is the
+//     one the pay-ins arrive at. The status shows the answer, so a wrong key
+//     shows before live needs it.
+//   - Paused (bringyourctl payins pause), the live sweep starts nothing: no
+//     batch, order, transfer or send. It cancels the order that rests and
+//     follows what is already out to its end. Pay-ins are still counted, and
+//     payins resume goes on from there.
+//
 // One task chain (RunOnce "payin_sweep") drives the sweep; its state is not
 // safe for concurrent use. The state's version guards against a second writer.
 
@@ -50,6 +70,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,7 +86,11 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-const payinSweepStateVersion = 1
+// Older workers must refuse the new journal. Version 2 came with the swap
+// attribution: before it, every deposit at the swap address was taken for
+// approved proceeds. Version 3 books the network fees of the sends and holds
+// the pause: an older worker would drop the fees and sell through a pause.
+const payinSweepStateVersion = 3
 
 // What the exchange tells about a product.
 type payinSweepProduct struct {
@@ -92,6 +117,7 @@ type payinSweepOrder struct {
 type payinSweepDeposit struct {
 	Id          string
 	NetworkHash string
+	CreatedAt   time.Time
 	// the amount, a decimal of the currency
 	Amount    string
 	Completed bool
@@ -101,6 +127,19 @@ type payinSweepSendResult struct {
 	Id          string
 	Status      string
 	NetworkHash string
+	// what the exchange charged on top of the amount, micro-USDC; zero until
+	// it tells
+	FeeMicro int64
+}
+
+// errPayinSweepSendRefused: the exchange answered a send with a refusal, so
+// that request sent nothing. An earlier request under the same key may have.
+type errPayinSweepSendRefused struct {
+	Reason string
+}
+
+func (self *errPayinSweepSendRefused) Error() string {
+	return "send refused: " + self.Reason
 }
 
 // errPayinSweepWalletRefused: the wallet answered a send with an error, so
@@ -122,8 +161,16 @@ func (self *errPayinSweepOrderRefused) Error() string {
 	return "order refused: " + self.Reason
 }
 
+// What the exchange says the pay-ins key may do.
+type payinSweepKeyPermissions struct {
+	View     bool
+	Trade    bool
+	Transfer bool
+}
+
 // The exchange calls the sweep makes. Its writes are made only live.
 type payinSweepExchange interface {
+	KeyPermissions(ctx context.Context) (*payinSweepKeyPermissions, error)
 	Product(ctx context.Context, productId string) (*payinSweepProduct, error)
 	Book(ctx context.Context, productId string) (*payinSweepBook, error)
 	// the currency's available balance, a decimal
@@ -218,6 +265,7 @@ const (
 	payinSweepSlicePlanned = "planned"
 	payinSweepSliceSelling = "selling"
 	payinSweepSliceSold    = "sold"
+	payinSweepSliceReview  = "review"
 )
 
 // One order of a slice.
@@ -232,6 +280,7 @@ type payinSweepOrderRecord struct {
 	FilledValue   string    `json:"filled_value,omitempty"`
 	Fees          string    `json:"fees,omitempty"`
 	Cancelling    bool      `json:"cancelling,omitempty"`
+	CancelAskedAt time.Time `json:"cancel_asked_at,omitzero"`
 	Settled       bool      `json:"settled,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	RepricedAt    time.Time `json:"repriced_at,omitzero"`
@@ -249,12 +298,18 @@ type payinSweepSlice struct {
 	Orders      []*payinSweepOrderRecord `json:"orders,omitempty"`
 	IocAttempts int                      `json:"ioc_attempts,omitempty"`
 	// maker orders the exchange refused
-	Refusals    int       `json:"refusals,omitempty"`
+	Refusals int `json:"refusals,omitempty"`
+	// why its next order waits: the price is not one to sell at (fairBid)
+	PriceWait string `json:"price_wait,omitempty"`
+	// its last order may have been taken, but the exchange does not list it
+	Unlisted    bool      `json:"unlisted,omitempty"`
 	SoldBase8   uint64    `json:"sold_base8,omitempty"`
 	GrossMicro  int64     `json:"gross_micro,omitempty"`
 	FeesMicro   int64     `json:"fees_micro,omitempty"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	CompletedAt time.Time `json:"completed_at,omitzero"`
+	// An open order inherited from a journal without swap attribution.
+	Review bool `json:"review,omitempty"`
 }
 
 const (
@@ -271,24 +326,38 @@ const (
 // One week's send of a wallet coin: ZEC to its exchange deposit address, XMR
 // to the swap venue.
 type payinSweepTransfer struct {
-	Id         string    `json:"id"`
-	Coin       string    `json:"coin"`
-	Week       string    `json:"week"`
-	To         string    `json:"to"`
-	Base8      uint64    `json:"base8"`
-	ValueMicro int64     `json:"value_micro"`
-	Stage      string    `json:"stage"`
-	TxId       string    `json:"tx_id,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Id         string `json:"id"`
+	Coin       string `json:"coin"`
+	Week       string `json:"week"`
+	To         string `json:"to"`
+	Base8      uint64 `json:"base8"`
+	ValueMicro int64  `json:"value_micro"`
+	Stage      string `json:"stage"`
+	TxId       string `json:"tx_id,omitempty"`
+	// The venue's withdrawal attested by the operator, and the exchange
+	// deposit that actually matched it once the transfer arrived.
+	SwapTxId      string    `json:"swap_tx_id,omitempty"`
+	SwapBase8     uint64    `json:"swap_base8,omitempty"`
+	SwapDepositId string    `json:"swap_deposit_id,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
+
+// The sends are whole cents.
+const payinSweepCentMicro = 10_000
 
 const (
 	payinSweepSendSending   = "sending"
 	payinSweepSendSent      = "sent"
 	payinSweepSendCompleted = "completed"
+	// ended without sending: canceled, failed, expired or refused. Its amount
+	// goes with the next week's send, under that week's key
+	payinSweepSendCanceled = "canceled"
 )
+
+// The status of a send the exchange refused, beside the exchange's own.
+const payinSweepSendStatusRefused = "refused"
 
 // One week's send of USDC to the destination.
 type payinSweepSend struct {
@@ -300,8 +369,19 @@ type payinSweepSend struct {
 	Id          string    `json:"id,omitempty"`
 	NetworkHash string    `json:"network_hash,omitempty"`
 	Status      string    `json:"status,omitempty"`
+	FeeMicro    int64     `json:"fee_micro,omitempty"`
+	Error       string    `json:"error,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// One look at the pay-ins key (checkKey).
+type PayinSweepKeyCheck struct {
+	At time.Time `json:"at"`
+	// a digest of the key's name: another key is looked at right away
+	Key      string   `json:"key"`
+	Ok       bool     `json:"ok"`
+	Problems []string `json:"problems,omitempty"`
 }
 
 // An owner's release of what a coin's week held over its cap.
@@ -324,10 +404,15 @@ type payinSweepState struct {
 	// what waits in our own wallet for its weekly transfer, 1e-8 units
 	WalletBase8 map[string]uint64 `json:"wallet_base8"`
 	// USDC pay-ins credited but not yet committed, micro-USDC
-	UsdcPendingMicro int64                 `json:"usdc_pending_micro"`
-	Transfers        []*payinSweepTransfer `json:"transfers"`
+	UsdcPendingMicro int64 `json:"usdc_pending_micro"`
+	// pay-ins that stopped being credited after they were sold or sent, by
+	// coin, in the units of what waits: the coin's next pay-ins cover them
+	ShortfallBase8 map[string]uint64     `json:"shortfall_base8,omitempty"`
+	Transfers      []*payinSweepTransfer `json:"transfers"`
 	// exchange deposits taken in already, by their id
 	CountedDeposits map[string]bool `json:"counted_deposits"`
+	// Unattributed btc from the old journal, outside the sale plan.
+	ReviewBtcBase8 uint64 `json:"review_btc_base8,omitempty"`
 	// the week each batch last ran; for a wallet coin's transfer
 	// (key coin/transfer), its last period (payinSweepTransferPeriod)
 	BatchedWeek    map[string]string    `json:"batched_week"`
@@ -339,6 +424,8 @@ type payinSweepState struct {
 	// USDC pay-ins that landed at the destination itself, micro-USDC
 	UsdcInPlaceMicro int64 `json:"usdc_in_place_micro"`
 	SentMicro        int64 `json:"sent_micro"`
+	// the network fees the exchange charged on top of the sends, micro-USDC
+	SendFeesMicro int64 `json:"send_fees_micro,omitempty"`
 	// what each coin committed in a week, micro-USD, against its cap: key week/coin
 	CommittedMicro map[string]int64 `json:"committed_micro"`
 	// what a coin's week held over its cap, until the owner releases it, key
@@ -356,6 +443,10 @@ type payinSweepState struct {
 	ArrivedBase8 map[string]uint64 `json:"arrived_base8"`
 	// why a leg stopped for an operator, by coin
 	Stopped map[string]string `json:"stopped"`
+	// the owner's stop (payins pause): nothing starts until payins resume
+	Paused bool `json:"paused,omitempty"`
+	// the last look at the pay-ins key; nil without one
+	KeyCheck *PayinSweepKeyCheck `json:"key_check,omitempty"`
 	// the shadow state's only: the start the sweep set at its first run, when
 	// payins.yml names none
 	AutoStart time.Time `json:"auto_start,omitzero"`
@@ -369,6 +460,7 @@ func newPayinSweepState(mode string, random func() float64) *payinSweepState {
 		AttributedAtomic: map[string]string{},
 		PendingBase8:     map[string]uint64{},
 		WalletBase8:      map[string]uint64{},
+		ShortfallBase8:   map[string]uint64{},
 		CountedDeposits:  map[string]bool{},
 		BatchedWeek:      map[string]string{},
 		LastSliceStart:   map[string]time.Time{},
@@ -387,6 +479,35 @@ func decodePayinSweepState(raw []byte, mode string) (*payinSweepState, error) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, fmt.Errorf("payin sweep state: %w", err)
 	}
+	if state.Version == 1 {
+		// The old journal retained the deposit ids but no link to the
+		// venue. Preserve completed history and isolate unverified inventory.
+		if state.Mode == model.PayinSweepModeLive {
+			// A v1 worker may already have persisted the terminal reply
+			// while leaving the reservation in the sent stage.
+			for _, send := range state.Sends {
+				if send.Stage == payinSweepSendSent && send.Id != "" && send.Status == "canceled" {
+					send.Stage = payinSweepSendCanceled
+				}
+			}
+			state.ReviewBtcBase8 = state.PendingBase8["xmr"]
+			delete(state.PendingBase8, "xmr")
+			delete(state.ArrivedBase8, "xmr")
+			for _, slice := range state.Slices {
+				if slice.Coin == "xmr" && slice.Stage != payinSweepSliceSold {
+					slice.Review = true
+					if slice.Stage == payinSweepSlicePlanned {
+						slice.Stage = payinSweepSliceReview
+					}
+				}
+			}
+		}
+		state.Version = 2
+	}
+	if state.Version == 2 {
+		// no send had a fee booked
+		state.Version = payinSweepStateVersion
+	}
 	if state.Version != payinSweepStateVersion || state.Mode != mode {
 		return nil, fmt.Errorf("payin sweep state is version %d in %s mode, not version %d in %s mode", state.Version, state.Mode, payinSweepStateVersion, mode)
 	}
@@ -394,6 +515,7 @@ func decodePayinSweepState(raw []byte, mode string) (*payinSweepState, error) {
 	payinSweepFill(&state.AttributedAtomic, empty.AttributedAtomic)
 	payinSweepFill(&state.PendingBase8, empty.PendingBase8)
 	payinSweepFill(&state.WalletBase8, empty.WalletBase8)
+	payinSweepFill(&state.ShortfallBase8, empty.ShortfallBase8)
 	payinSweepFill(&state.CountedDeposits, empty.CountedDeposits)
 	payinSweepFill(&state.BatchedWeek, empty.BatchedWeek)
 	payinSweepFill(&state.LastSliceStart, empty.LastSliceStart)
@@ -630,9 +752,31 @@ func payinSweepAtomicToBase8(atomic *big.Int, decimals int) uint64 {
 	return v.Uint64()
 }
 
+// takeIn is what waits of a coin after a change of its credited pay-ins. What
+// stopped being credited comes off what waits. The part that is no longer there
+// was sold or sent: it is the coin's shortfall, and the next pay-ins make up for
+// it before any of them waits for a sale.
+func (self *payinSweepJob) takeIn(coin string, waits uint64, units uint64, credited bool) uint64 {
+	short := self.state.ShortfallBase8[coin]
+	if credited {
+		covered := min(units, short)
+		waits += units - covered
+		short -= covered
+	} else {
+		taken := min(units, waits)
+		waits -= taken
+		short += units - taken
+	}
+	if short == 0 {
+		delete(self.state.ShortfallBase8, coin)
+	} else {
+		self.state.ShortfallBase8[coin] = short
+	}
+	return waits
+}
+
 // attribute takes in each enabled coin's credited pay-ins since the start that
-// it has not taken yet. A receipt that stopped being credited is taken back
-// from what still waits, never below zero.
+// it has not taken yet, and takes back those that stopped being credited.
 func (self *payinSweepJob) attribute(ctx context.Context, now time.Time) {
 	assets := []string{}
 	for _, coin := range payinSweepCoins {
@@ -662,32 +806,100 @@ func (self *payinSweepJob) attribute(ctx context.Context, now time.Time) {
 		switch {
 		case coin.Name == "usdc":
 			micro := payinSweepAtomicToBase8(new(big.Int).Abs(delta), decimals) / 100
-			if delta.Sign() > 0 {
-				self.state.UsdcPendingMicro += int64(micro)
-			} else {
-				self.state.UsdcPendingMicro = max(0, self.state.UsdcPendingMicro-int64(micro))
-			}
+			self.state.UsdcPendingMicro = int64(self.takeIn(coin.Name, uint64(max(0, self.state.UsdcPendingMicro)), micro, delta.Sign() > 0))
 		case coin.Wallet:
 			units := payinSweepAtomicToBase8(new(big.Int).Abs(delta), decimals)
-			if delta.Sign() > 0 {
-				self.state.WalletBase8[coin.Name] += units
-			} else {
-				self.state.WalletBase8[coin.Name] -= min(units, self.state.WalletBase8[coin.Name])
-			}
+			self.state.WalletBase8[coin.Name] = self.takeIn(coin.Name, self.state.WalletBase8[coin.Name], units, delta.Sign() > 0)
 		default:
 			units := payinSweepAtomicToBase8(new(big.Int).Abs(delta), decimals)
-			if delta.Sign() > 0 {
-				self.state.PendingBase8[coin.Name] += units
-			} else {
-				self.state.PendingBase8[coin.Name] -= min(units, self.state.PendingBase8[coin.Name])
-			}
+			self.state.PendingBase8[coin.Name] = self.takeIn(coin.Name, self.state.PendingBase8[coin.Name], units, delta.Sign() > 0)
 		}
 		self.event(ctx, now, "attributed", map[string]any{"coin": coin.Name, "atomic_delta": delta.String(), "receipts": total.Count})
 	}
 }
 
-// loadCaps reads each coin's cap from the shadow week's credited value, once
-// the shadow week is over. Before it, no coin has a cap: live does not run.
+// checkKey looks at the pay-ins key with reads alone: that it may view, trade
+// and transfer, that the account holds the pay-ins credited since the start (in
+// shadow all of them, live what still waits), and that the USDC pay-ins'
+// receiver is the account's. Without this, the first signed request a new key
+// makes would be a live one. A key that passed is looked at once a day, one
+// that did not once an hour.
+func (self *payinSweepJob) checkKey(ctx context.Context, now time.Time) {
+	if self.deps.exchange == nil || self.cfg.Coinbase == nil {
+		self.state.KeyCheck = nil
+		return
+	}
+	digest := sha256.Sum256([]byte(self.cfg.Coinbase.KeyName))
+	key := hex.EncodeToString(digest[:8])
+	if last := self.state.KeyCheck; last != nil && last.Key == key {
+		interval := self.settings.KeyCheckInterval
+		if !last.Ok {
+			interval = self.settings.KeyRecheckInterval
+		}
+		if now.Sub(last.At) < interval {
+			return
+		}
+	}
+	problems := []string{}
+	permissions, err := self.ex.KeyPermissions(ctx)
+	switch {
+	case err != nil:
+		problems = append(problems, "its permissions cannot be read: "+err.Error())
+	default:
+		for _, permission := range []struct {
+			name    string
+			granted bool
+		}{{"view", permissions.View}, {"trade", permissions.Trade}, {"transfer", permissions.Transfer}} {
+			if !permission.granted {
+				problems = append(problems, "it may not "+permission.name)
+			}
+		}
+	}
+	for _, coin := range payinSweepCoins {
+		if !self.cfg.Enabled[coin.Name] || coin.Wallet {
+			continue
+		}
+		available, err := self.ex.Available(ctx, coin.Currency)
+		units := uint64(0)
+		if err == nil {
+			units, err = payinSweepUnits8(available)
+		}
+		if err != nil {
+			problems = append(problems, coin.Name+"'s balance cannot be read: "+err.Error())
+		} else if units < self.expectedBase8(coin) {
+			problems = append(problems, "its account holds less "+coin.Name+" than the pay-ins that should be there: check that it is the account they arrive at")
+		}
+	}
+	if receiver := self.usdcReceiverAddress(); self.cfg.Enabled["usdc"] && receiver != "" && receiver != self.cfg.Destination {
+		owns, err := self.ex.OwnsAddress(ctx, "USDC", receiver)
+		if err != nil {
+			problems = append(problems, "the USDC addresses cannot be read: "+err.Error())
+		} else if !owns {
+			problems = append(problems, "the USDC pay-ins' receiver is not one of its account's addresses")
+		}
+	}
+	self.state.KeyCheck = &PayinSweepKeyCheck{At: now, Key: key, Ok: len(problems) == 0, Problems: problems}
+	self.event(ctx, now, "key_checked", map[string]any{"ok": len(problems) == 0, "problems": problems})
+}
+
+// expectedBase8 is how much of a coin's pay-ins the exchange's account should
+// still hold, 1e-8 units: nothing was sold in shadow; live, what waits.
+func (self *payinSweepJob) expectedBase8(coin payinSweepCoin) uint64 {
+	if self.live() {
+		if coin.Name == "usdc" {
+			return uint64(max(0, self.state.UsdcPendingMicro)) * 100
+		}
+		return self.state.PendingBase8[coin.Name]
+	}
+	attributed, ok := new(big.Int).SetString(self.state.AttributedAtomic[coin.Name], 10)
+	if !ok {
+		return 0
+	}
+	return payinSweepAtomicToBase8(attributed, cryptoAssetDecimals(coin.Asset))
+}
+
+// loadCaps reads each coin's cap, once the shadow week is over: the one
+// payins.yml names, else from that week's credited value. Before it, no coin has a cap: live does not run.
 func (self *payinSweepJob) loadCaps(ctx context.Context, now time.Time) {
 	shadowStart, shadowEnd := payinSweepShadowWeek(self.cfg.Start)
 	self.caps = map[string]int64{}
@@ -702,14 +914,15 @@ func (self *payinSweepJob) loadCaps(ctx context.Context, now time.Time) {
 	for _, coin := range payinSweepCoins {
 		total := totals[coin.Asset]
 		value := int64(0)
-		if total != nil {
-			// nano-cents to micro-USD: 1 USD is 1e11 nano-cents and 1e6 micro
-			v := new(big.Int).Quo(total.UsdValueNanoCents, big.NewInt(100_000))
-			if v.IsInt64() {
-				value = v.Int64()
-			}
+		// the rail's nano cents (model.UsdToNanoCents) in micro-USD; a sum past
+		// int64 leaves the coin's cap at zero, so all of it is held
+		if total != nil && total.UsdValueNanoCents.IsInt64() {
+			value = model.NanoCentsToMicroUsd(total.UsdValueNanoCents.Int64())
 		}
 		self.caps[coin.Name] = value * self.settings.CapMultiple
+		if named, ok := self.cfg.WeeklyCapMicro[coin.Name]; ok {
+			self.caps[coin.Name] = named
+		}
 	}
 }
 
@@ -938,29 +1151,33 @@ func (self *payinSweepJob) batch(ctx context.Context, coin payinSweepCoin, now t
 		if err != nil {
 			return err
 		}
-		released = min(released, availableBase8)
-		take = min(take, availableBase8-released)
+		// The full week's receipts face the cap, even if some are
+		// temporarily unavailable. Wallet arrivals were capped on send.
 		if !coin.Wallet {
 			if allowed := self.allowance(coin.Name, week); allowed < payinSweepValueMicro(take, bid) {
 				capped := min(take, payinSweepUnitsFor(allowed, bid))
 				held, take = take-capped, capped
 			}
 		}
+		released = min(released, availableBase8)
+		take = min(take, availableBase8-released)
 	}
 	mark()
-	self.state.PendingBase8[coin.Name] = pending - take - held
+	self.state.PendingBase8[coin.Name] = pending - held
 	self.hold(ctx, coin.Name, week, held, payinSweepValueMicro(held, bid), now)
 	sell := (take + released) / increment * increment
 	value := payinSweepValueMicro(sell, bid)
 	if sell < minimum || value < self.settings.MinSliceMicro {
 		// too little to sell now: it waits for the next batch
-		self.state.PendingBase8[coin.Name] += take
 		self.event(ctx, now, "batch_waits", map[string]any{"coin": coin.Name, "week": week, "units": payinSweepDecimal(take + released), "value_micro": payinSweepValueMicro(take+released, bid)})
 		return nil
 	}
+	// Spend the release first. Each increment remainder keeps its
+	// original approval, and only scheduled ordinary units use the cap.
+	released = min(released, sell)
+	take = sell - released
 	self.state.ReleasedBase8[coin.Name] -= released
-	// what the increment leaves waits for the next batch
-	self.state.PendingBase8[coin.Name] += take + released - sell
+	self.state.PendingBase8[coin.Name] -= take
 	if !coin.Wallet {
 		self.commit(coin.Name, week, payinSweepValueMicro(take, bid))
 	}
@@ -1032,11 +1249,75 @@ func (self *payinSweepJob) advance(ctx context.Context, coin payinSweepCoin, now
 	return false, nil
 }
 
+// windDown is a paused run: it follows the selling slices to their orders'
+// ends, canceling what rests, and the sends that are out, and starts nothing.
+func (self *payinSweepJob) windDown(ctx context.Context, now time.Time) (active bool, returnErr error) {
+	for _, slice := range self.state.Slices {
+		if slice.Stage != payinSweepSliceSelling {
+			continue
+		}
+		returnErr = errors.Join(returnErr, self.manage(ctx, slice, now))
+		// an order that is over leaves nothing at the exchange to follow
+		if n := len(slice.Orders); slice.Stage == payinSweepSliceSelling && 0 < n && !slice.Orders[n-1].Settled {
+			active = true
+		}
+	}
+	moving, err := self.send(ctx, now)
+	return active || moving, errors.Join(returnErr, err)
+}
+
+// fairBid is whether the book is one to sell into now: its bid is at most
+// MaxRateGap below the rail's rate for what is sold. Without a rate it is not.
+// The slice says why it waits, and the ledger says so once; the next run looks
+// again.
+func (self *payinSweepJob) fairBid(ctx context.Context, slice *payinSweepSlice, book *payinSweepBook, now time.Time) bool {
+	bid, err := payinSweepPrice8(book.Bid)
+	rate := float64(0)
+	if err == nil {
+		rate, err = self.saleRate(ctx, slice)
+	}
+	wait := ""
+	if err != nil {
+		wait = err.Error()
+	} else if bidUsd, _ := new(big.Float).SetInt(bid).Float64(); bidUsd < rate*(1-self.settings.MaxRateGap)*1e8 {
+		wait = "the bid is too far below the rate"
+	}
+	if wait != "" && slice.PriceWait == "" {
+		self.event(ctx, now, "price_waits", map[string]any{"slice": slice.Id, "bid": book.Bid, "rate_usd": rate, "why": wait})
+	}
+	slice.PriceWait = wait
+	return wait == ""
+}
+
+// saleRate is the rail's rate in USD of what a slice sells: its coin, or the
+// BTC that XMR became.
+func (self *payinSweepJob) saleRate(ctx context.Context, slice *payinSweepSlice) (float64, error) {
+	coin, ok := payinSweepCoinNamed(slice.Coin)
+	if !ok || self.deps.rates == nil {
+		return 0, errors.New("no rate source")
+	}
+	asset := coin.Asset
+	if coin.Name == "xmr" {
+		asset = model.CryptoAssetBtc
+	}
+	rate, err := self.deps.rates.UsdPerUnit(ctx, asset)
+	if err != nil {
+		return 0, err
+	}
+	if !(0 < rate) || math.IsInf(rate, 0) {
+		return 0, errors.New("unusable rate")
+	}
+	return rate, nil
+}
+
 // shadowSell takes the whole slice at the bid, with no fee and no write.
 func (self *payinSweepJob) shadowSell(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	book, err := self.ex.Book(ctx, slice.Product)
 	if err != nil {
 		return err
+	}
+	if !self.fairBid(ctx, slice, book, now) {
+		return nil
 	}
 	bid, err := payinSweepPrice8(book.Bid)
 	if err != nil {
@@ -1061,6 +1342,9 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 	if err != nil {
 		return err
 	}
+	if !self.fairBid(ctx, slice, book, now) {
+		return nil
+	}
 	price, err := payinSweepMakerPrice(book, product.PriceIncrement)
 	if err != nil {
 		return err
@@ -1077,6 +1361,18 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 	if err != nil {
 		var refused *errPayinSweepOrderRefused
 		if errors.As(err, &refused) {
+			if self.settings.MaxRefusals <= slice.Refusals+1 {
+				// the last try: an earlier one may have been taken after all
+				// and listed too late, and it has the same client order id
+				order, err := self.findOrder(ctx, slice, record)
+				if err != nil {
+					return err
+				}
+				if order != nil {
+					record.OrderId, slice.Unlisted = order.OrderId, false
+					return nil
+				}
+			}
 			// nothing rests: priced afresh next run, until the exchange has
 			// refused it too often; then it waits for the next week
 			slice.Orders = slice.Orders[:len(slice.Orders)-1]
@@ -1092,37 +1388,68 @@ func (self *payinSweepJob) placeMaker(ctx context.Context, slice *payinSweepSlic
 		// unknown: looked up by its client order id next run
 		return err
 	}
-	record.OrderId, record.Status = orderId, "OPEN"
+	record.OrderId, record.Status, slice.Unlisted = orderId, "OPEN", false
 	self.event(ctx, now, "order_placed", map[string]any{"slice": slice.Id, "kind": "maker", "order_id": orderId, "client_order_id": record.ClientOrderId, "size": record.Size, "price": price, "bid": book.Bid, "ask": book.Ask})
 	return nil
+}
+
+// findOrder looks an order up by its client order id. A slice's maker order has
+// the same id each time it is tried, so it is looked for from the slice's first
+// try on.
+func (self *payinSweepJob) findOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord) (*payinSweepOrder, error) {
+	since := record.CreatedAt
+	if !slice.DueAt.IsZero() && slice.DueAt.Before(since) {
+		since = slice.DueAt
+	}
+	return self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, since.Add(-5*time.Minute))
 }
 
 // recoverOrder finds an order whose acceptance is unknown by its client order
 // id, or drops its record once the exchange cannot have it.
 func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, now time.Time) error {
-	order, err := self.ex.FindOrder(ctx, slice.Product, record.ClientOrderId, record.CreatedAt.Add(-5*time.Minute))
+	order, err := self.findOrder(ctx, slice, record)
 	if err != nil {
 		return err
 	}
 	if order != nil {
-		record.OrderId = order.OrderId
+		record.OrderId, slice.Unlisted = order.OrderId, false
 		return nil
 	}
 	if now.Sub(record.CreatedAt) > self.settings.OrderRecoverAfter {
+		if slice.Review {
+			slice.Stage = payinSweepSliceReview
+			return nil
+		}
 		slice.Orders = slice.Orders[:len(slice.Orders)-1]
 		if len(slice.Orders) == 0 {
 			slice.Stage = payinSweepSlicePlanned
 		}
+		slice.Unlisted = true
+		self.event(ctx, now, "order_not_listed", map[string]any{"slice": slice.Id, "kind": record.Kind, "client_order_id": record.ClientOrderId})
 	}
+	return nil
+}
+
+// cancelOrder asks the exchange to cancel an order, and notes when it did.
+func (self *payinSweepJob) cancelOrder(ctx context.Context, slice *payinSweepSlice, record *payinSweepOrderRecord, kind string, now time.Time) error {
+	if err := self.ex.CancelOrder(ctx, record.OrderId); err != nil {
+		return err
+	}
+	record.Cancelling, record.CancelAskedAt = true, now
+	self.event(ctx, now, kind, map[string]any{"slice": slice.Id, "order_id": record.OrderId, "filled": record.FilledSize})
 	return nil
 }
 
 // manage follows a slice's latest order: reprices a resting maker order the
 // ask has passed, cancels it after the maker timeout, and settles a finished
-// one before the next order.
+// one before the next order. An accepted cancel is only a promise: an order
+// that still rests CancelRetryInterval later is canceled again.
 func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	if len(slice.Orders) == 0 {
 		slice.Stage = payinSweepSlicePlanned
+		if slice.Review {
+			slice.Stage = payinSweepSliceReview
+		}
 		return nil
 	}
 	record := slice.Orders[len(slice.Orders)-1]
@@ -1144,16 +1471,17 @@ func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, n
 		}
 		return self.nextOrder(ctx, slice, now)
 	}
-	if record.Kind != "maker" || record.Cancelling {
+	if record.Kind != "maker" {
 		return nil
 	}
-	if now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
-		if err := self.ex.CancelOrder(ctx, record.OrderId); err != nil {
-			return err
+	if record.Cancelling {
+		if now.Sub(record.CancelAskedAt) < self.settings.CancelRetryInterval {
+			return nil
 		}
-		record.Cancelling = true
-		self.event(ctx, now, "order_timeout", map[string]any{"slice": slice.Id, "order_id": record.OrderId, "filled": record.FilledSize})
-		return nil
+		return self.cancelOrder(ctx, slice, record, "order_cancel_repeated", now)
+	}
+	if slice.Review || self.state.Paused || now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
+		return self.cancelOrder(ctx, slice, record, "order_timeout", now)
 	}
 	if now.Sub(record.RepricedAt) < self.settings.RepriceInterval {
 		return nil
@@ -1169,7 +1497,8 @@ func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, n
 	}
 	ours, err1 := payinSweepPrice8(record.LimitPrice)
 	ask, err2 := payinSweepPrice8(book.Ask)
-	if errors.Join(err1, err2) != nil || ask.Cmp(ours) >= 0 {
+	// a resting order does not follow a broken book down
+	if errors.Join(err1, err2) != nil || ask.Cmp(ours) >= 0 || !self.fairBid(ctx, slice, book, now) {
 		return nil
 	}
 	price, err := payinSweepMakerPrice(book, product.PriceIncrement)
@@ -1212,6 +1541,16 @@ func (self *payinSweepJob) settleOrder(ctx context.Context, slice *payinSweepSli
 // nextOrder completes the slice, or journals and sends a bounded IOC for its
 // remainder at the bid less the tolerance.
 func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
+	// Follow a pre-upgrade order to its final fill, with no replacement
+	// or automatic credit of its unverified proceeds.
+	if slice.Review {
+		slice.Stage = payinSweepSliceReview
+		return nil
+	}
+	// the rest of the slice waits for payins resume
+	if self.state.Paused {
+		return nil
+	}
 	product, err := self.product(ctx, slice.Product)
 	if err != nil {
 		return err
@@ -1236,6 +1575,9 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 	if err != nil {
 		return err
 	}
+	if !self.fairBid(ctx, slice, book, now) {
+		return nil
+	}
 	floor := new(big.Int).Mul(bid, big.NewInt(int64(math.Round((1-self.settings.TakerTolerance)*1_000_000))))
 	floor.Quo(floor, big.NewInt(1_000_000))
 	price, err := payinSweepFloorTo(floor, product.PriceIncrement)
@@ -1257,16 +1599,22 @@ func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice
 		}
 		return err
 	}
-	record.OrderId = orderId
+	record.OrderId, slice.Unlisted = orderId, false
 	self.event(ctx, now, "order_placed", map[string]any{"slice": slice.Id, "kind": "ioc", "order_id": orderId, "client_order_id": record.ClientOrderId, "size": record.Size, "price": price, "bid": book.Bid})
 	return nil
 }
 
 // completeSlice credits the slice's net USDC and returns what it left to
-// what waits.
+// what waits. An open shortfall is made up for first, as with a new pay-in. A
+// wallet coin's slices sell another coin than its shortfall counts.
 func (self *payinSweepJob) completeSlice(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	if slice.SizeBase8 > slice.SoldBase8 {
-		self.state.PendingBase8[slice.Coin] += slice.SizeBase8 - slice.SoldBase8
+		unsold := slice.SizeBase8 - slice.SoldBase8
+		if slices.ContainsFunc(payinSweepCoins, func(coin payinSweepCoin) bool { return coin.Name == slice.Coin && coin.Wallet }) {
+			self.state.PendingBase8[slice.Coin] += unsold
+		} else {
+			self.state.PendingBase8[slice.Coin] = self.takeIn(slice.Coin, self.state.PendingBase8[slice.Coin], unsold, true)
+		}
 	}
 	net := slice.GrossMicro - slice.FeesMicro
 	self.state.ProceedsMicro += net
@@ -1291,11 +1639,17 @@ const (
 
 const payinSweepUsdcElsewhereReason = "the USDC pay-ins' receiver is neither the destination nor one of the exchange's USDC deposit addresses: the sweep cannot send them"
 
-func (self *payinSweepJob) usdcLocation(ctx context.Context) (string, error) {
-	receiver := ""
-	if self.deps.usdcReceiver != nil {
-		receiver = strings.TrimSpace(self.deps.usdcReceiver())
+// usdcReceiverAddress is where the rail's USDC pay-ins land; "" when it names
+// none.
+func (self *payinSweepJob) usdcReceiverAddress() string {
+	if self.deps.usdcReceiver == nil {
+		return ""
 	}
+	return strings.TrimSpace(self.deps.usdcReceiver())
+}
+
+func (self *payinSweepJob) usdcLocation(ctx context.Context) (string, error) {
+	receiver := self.usdcReceiverAddress()
 	switch {
 	case receiver == "":
 		return payinSweepUsdcElsewhere, nil
@@ -1479,13 +1833,14 @@ func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, no
 	if err != nil {
 		return err
 	}
-	released = min(released, spendable)
-	take = min(take, spendable-released)
 	held := uint64(0)
 	if allowed := self.allowance(coin.Name, week); allowed < payinSweepValueMicro(take, price8) {
 		capped := min(take, payinSweepUnitsFor(allowed, price8))
 		held, take = take-capped, capped
 	}
+	// As for exchange balances, availability limits today's send only.
+	released = min(released, spendable)
+	take = min(take, spendable-released)
 	mark()
 	self.state.WalletBase8[coin.Name] = pending - take - held
 	self.state.ReleasedBase8[coin.Name] -= released
@@ -1621,9 +1976,48 @@ func settlePayinSweepTransferById(state *payinSweepState, transferId string, txI
 	return fmt.Errorf("the live sweep has no send %s", transferId)
 }
 
-// arrivals takes in, live, what reached the exchange: ZEC deposits to its
-// pinned address whose hash is a sent transfer's, and every completed BTC
-// deposit to the swap venue's pinned address as XMR's proceeds.
+// A positive, exact count of satoshis. A settlement cannot be rounded.
+func payinSwapUnits(amount string) (uint64, error) {
+	whole, fraction, _ := strings.Cut(strings.TrimSpace(amount), ".")
+	if whole == "" || len(fraction) > 8 || strings.Trim(whole+fraction, "0123456789") != "" {
+		return 0, errors.New("expected a positive btc amount with at most eight decimal places")
+	}
+	units, err := payinSweepUnits8(amount)
+	if err != nil || units == 0 {
+		return 0, errors.New("invalid btc settlement amount")
+	}
+	return units, nil
+}
+
+// The venue has no withdrawal feed. Bind one verified withdrawal to one
+// journaled wallet send, without authorizing any other deposit at the address.
+func settlePayinSweepSwap(state *payinSweepState, transferId string, txId string, amount string, now time.Time) error {
+	txId = strings.ToLower(strings.TrimSpace(txId))
+	if hash, err := hex.DecodeString(txId); err != nil || len(hash) != 32 {
+		return errors.New("expected a 64-digit hexadecimal btc transaction id")
+	}
+	units, err := payinSwapUnits(amount)
+	if err != nil {
+		return err
+	}
+	var sent *payinSweepTransfer
+	for _, transfer := range state.Transfers {
+		if strings.EqualFold(transfer.SwapTxId, txId) {
+			return errors.New("this btc withdrawal is already recorded")
+		}
+		if transfer.Id == transferId {
+			sent = transfer
+		}
+	}
+	if state.Mode != model.PayinSweepModeLive || sent == nil || sent.Coin != "xmr" || sent.Stage != payinSweepTransferSent ||
+		sent.TxId == "" || sent.Base8 == 0 || sent.SwapTxId != "" || sent.CreatedAt.IsZero() || now.Before(sent.CreatedAt) {
+		return errors.New("expected an unsettled live xmr transfer with a confirmed wallet transaction")
+	}
+	sent.SwapTxId, sent.SwapBase8, sent.UpdatedAt = txId, units, now
+	return nil
+}
+
+// Credit only deposits matched to wallet sends or verified swap withdrawals.
 func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 	if !self.live() {
 		return nil
@@ -1638,7 +2032,7 @@ func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 				continue
 			}
 			for _, deposit := range deposits {
-				if deposit.Completed && !self.state.CountedDeposits[deposit.Id] && strings.EqualFold(deposit.NetworkHash, transfer.TxId) {
+				if deposit.Completed && deposit.Id != "" && transfer.TxId != "" && !self.state.CountedDeposits[deposit.Id] && strings.EqualFold(deposit.NetworkHash, transfer.TxId) {
 					units, err := payinSweepUnits8(deposit.Amount)
 					if err != nil {
 						return err
@@ -1648,45 +2042,94 @@ func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 					self.state.ArrivedBase8["zec"] += units
 					transfer.Stage, transfer.UpdatedAt = payinSweepTransferArrived, now
 					self.event(ctx, now, "transfer_arrived", map[string]any{"transfer": transfer.Id, "deposit": deposit.Id, "units": deposit.Amount})
+					break
 				}
 			}
 		}
 	}
 	if self.cfg.Enabled["xmr"] && self.cfg.XmrAsb != nil {
+		withdrawals := map[string]*payinSweepTransfer{}
+		for _, transfer := range self.state.Transfers {
+			if transfer.Coin == "xmr" && transfer.Stage == payinSweepTransferSent && transfer.TxId != "" &&
+				transfer.SwapTxId != "" && transfer.To == self.cfg.XmrAsb.MoneroAddress && !transfer.CreatedAt.Before(self.cfg.Start) {
+				withdrawals[transfer.SwapTxId] = transfer
+			}
+		}
+		if len(withdrawals) == 0 {
+			return nil
+		}
 		deposits, err := self.ex.Deposits(ctx, "BTC", self.cfg.XmrAsb.CoinbaseBtcDepositAddress)
 		if err != nil {
 			return err
 		}
 		for _, deposit := range deposits {
-			if !deposit.Completed || self.state.CountedDeposits[deposit.Id] {
+			transfer := withdrawals[strings.ToLower(deposit.NetworkHash)]
+			if transfer == nil || !deposit.Completed || deposit.Id == "" || self.state.CountedDeposits[deposit.Id] ||
+				deposit.CreatedAt.IsZero() || deposit.CreatedAt.Before(self.cfg.Start) || deposit.CreatedAt.Before(transfer.CreatedAt) || now.Before(deposit.CreatedAt) {
 				continue
 			}
-			units, err := payinSweepUnits8(deposit.Amount)
-			if err != nil {
-				return err
+			units, err := payinSwapUnits(deposit.Amount)
+			if err != nil || units != transfer.SwapBase8 {
+				continue
 			}
+			delete(withdrawals, transfer.SwapTxId)
+			transfer.Stage, transfer.SwapDepositId, transfer.UpdatedAt = payinSweepTransferArrived, deposit.Id, now
 			self.state.CountedDeposits[deposit.Id] = true
 			self.state.PendingBase8["xmr"] += units
 			self.state.ArrivedBase8["xmr"] += units
-			self.event(ctx, now, "swap_proceeds", map[string]any{"deposit": deposit.Id, "btc": deposit.Amount})
+			self.event(ctx, now, "swap_proceeds", map[string]any{"transfer": transfer.Id, "deposit": deposit.Id, "btc": deposit.Amount})
 		}
 	}
 	return nil
 }
 
+// Only a send that ended without sending releases its reservation.
 func (self *payinSweepJob) owedMicro() int64 {
 	inflight := int64(0)
 	for _, send := range self.state.Sends {
-		if send.Stage != payinSweepSendCompleted {
+		if send.Stage != payinSweepSendCompleted && send.Stage != payinSweepSendCanceled {
 			inflight += send.Micro
 		}
 	}
-	return self.state.ProceedsMicro + self.state.UsdcPayinMicro - self.state.SentMicro - inflight
+	return self.state.ProceedsMicro + self.state.UsdcPayinMicro - self.state.SentMicro - self.state.SendFeesMicro - inflight
+}
+
+// Creation, recovery and polling can all deliver a terminal outcome.
+// The stage keeps it final across restarts and consumes the week's key.
+func (self *payinSweepJob) observeSend(ctx context.Context, send *payinSweepSend, result *payinSweepSendResult, now time.Time) error {
+	if result == nil || result.Id == "" || send.Id != "" && send.Id != result.Id {
+		return fmt.Errorf("payin sweep: no matching status for the %s send", send.Week)
+	}
+	send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, result.Id, result.Status, result.NetworkHash, now
+	switch result.Status {
+	case "completed":
+		send.Stage, send.FeeMicro = payinSweepSendCompleted, result.FeeMicro
+		self.state.SentMicro += send.Micro
+		self.state.SendFeesMicro += send.FeeMicro
+		self.event(ctx, now, "send_completed", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "fee_micro": send.FeeMicro, "network_hash": result.NetworkHash})
+	case "canceled", "failed", "expired":
+		// the exchange's documented ends of a send that did not go out
+		send.Stage = payinSweepSendCanceled
+		glog.Warningf("[payinsweep]the %s send ended %s: its amount goes with the next week's\n", send.Week, result.Status)
+		self.event(ctx, now, "send_canceled", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "send_id": send.Id, "status": result.Status})
+	}
+	return nil
+}
+
+// refuseSend ends a send the exchange refused: nothing left, and its amount
+// goes with the next week's send.
+func (self *payinSweepJob) refuseSend(ctx context.Context, send *payinSweepSend, refused *errPayinSweepSendRefused, now time.Time) {
+	send.Stage, send.Status, send.Error, send.UpdatedAt = payinSweepSendCanceled, payinSweepSendStatusRefused, refused.Reason, now
+	glog.Warningf("[payinsweep]the %s send was refused: %s\n", send.Week, refused.Reason)
+	self.event(ctx, now, "send_refused", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "reason": refused.Reason})
 }
 
 // send journals, then makes, the week's one send of USDC to the destination,
-// keyed by the week, and follows it to completion. A send whose outcome is
-// unknown is looked up by its key, never made again under a new one.
+// keyed by the week, and follows it to its end. A send whose outcome is
+// unknown is looked up by its key, never made again under a new one. The
+// exchange charges its network fee on top of the amount, so the send leaves
+// room for it, and one the exchange refuses waits for the next week instead of
+// holding every later week up.
 func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error) {
 	week := payinSweepWeek(now)
 	for _, send := range self.state.Sends {
@@ -1696,30 +2139,35 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 			if err != nil {
 				return true, err
 			}
+			// the request that may never have left is not made while paused
+			if found == nil && self.state.Paused {
+				return true, nil
+			}
+			// A crash after saving the journal can precede the request.
+			// Resume that request only under its original idempotency key.
 			if found == nil {
-				result, err := self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
+				found, err = self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
+				var refused *errPayinSweepSendRefused
+				if errors.As(err, &refused) && self.settings.SendRefusedAfter <= now.Sub(send.CreatedAt) {
+					// An earlier request may have gone out, so a refusal alone
+					// ends nothing: after this long its list would show it.
+					self.refuseSend(ctx, send, refused, now)
+					return false, nil
+				}
 				if err != nil {
 					return true, err
 				}
-				found = result
 			}
-			send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, found.Id, found.Status, found.NetworkHash, now
-			return true, nil
+			return true, self.observeSend(ctx, send, found, now)
 		case payinSweepSendSent:
 			found, err := self.ex.SendStatus(ctx, send.Id)
 			if err != nil {
 				return true, err
 			}
-			send.Status, send.NetworkHash, send.UpdatedAt = found.Status, found.NetworkHash, now
-			if found.Status == "completed" {
-				send.Stage = payinSweepSendCompleted
-				self.state.SentMicro += send.Micro
-				self.event(ctx, now, "send_completed", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "network_hash": found.NetworkHash})
-			}
-			return true, nil
+			return true, self.observeSend(ctx, send, found, now)
 		}
 	}
-	if slices.ContainsFunc(self.state.Sends, func(s *payinSweepSend) bool { return s.Week == week }) {
+	if self.state.Paused || slices.ContainsFunc(self.state.Sends, func(s *payinSweepSend) bool { return s.Week == week }) {
 		return false, nil
 	}
 	owed := self.owedMicro()
@@ -1735,10 +2183,11 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 		if err != nil {
 			return false, err
 		}
-		owed = min(owed, availableMicro)
-		if owed < self.settings.MinSendMicro {
-			return false, nil
-		}
+		owed = min(owed, availableMicro-self.settings.SendFeeReserveMicro)
+	}
+	owed -= owed % payinSweepCentMicro
+	if owed < self.settings.MinSendMicro {
+		return false, nil
 	}
 	send := &payinSweepSend{Week: week, To: self.cfg.Destination, Micro: owed, Idem: payinSweepIdem(self.state.Instance, week), Stage: payinSweepSendSending, CreatedAt: now, UpdatedAt: now}
 	self.state.Sends = append(self.state.Sends, send)
@@ -1752,11 +2201,19 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 		return true, err
 	}
 	result, err := self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
+	var refused *errPayinSweepSendRefused
+	if errors.As(err, &refused) {
+		// the key's first request, so nothing went out under it
+		self.refuseSend(ctx, send, refused, now)
+		return false, nil
+	}
 	if err != nil {
 		// unknown: looked up by its key next run
 		return true, err
 	}
-	send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, result.Id, result.Status, result.NetworkHash, now
+	if err := self.observeSend(ctx, send, result, now); err != nil {
+		return true, err
+	}
 	self.event(ctx, now, "send", map[string]any{"week": week, "usdc_micro": send.Micro, "send_id": result.Id})
 	return true, nil
 }
@@ -1765,6 +2222,7 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 // sell, send the week's USDC, and save.
 func (self *payinSweepJob) step(ctx context.Context, now time.Time) (active bool, returnErr error) {
 	self.attribute(ctx, now)
+	self.checkKey(ctx, now)
 	if self.live() {
 		self.loadCaps(ctx, now)
 	}
@@ -1774,6 +2232,12 @@ func (self *payinSweepJob) step(ctx context.Context, now time.Time) (active bool
 		}
 	}
 	collect(self.arrivals(ctx, now))
+	if self.state.Paused {
+		moving, err := self.windDown(ctx, now)
+		collect(err)
+		collect(self.save(ctx))
+		return moving, returnErr
+	}
 	for _, coin := range payinSweepCoins {
 		if !self.cfg.Enabled[coin.Name] {
 			continue

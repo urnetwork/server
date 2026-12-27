@@ -1953,7 +1953,7 @@
      "legendFormat": "p99"
     }
    ],
-   "description": "How long a verdict took after the frame finished its run (E5): p50, p90 and p99 over the trailing hour, of runs the frame finished; a run without a finish is left out, as in ops/drift-test.md 7.4. Under 2 s when every opened session's extender reports promptly (ReportPromptly, E4); a hump near 10 s is extenders without it, whose batch timer sends the report, and it shrinks as they update (ops 8); a wall at 20 s is runs completed by report_wait_ms with reports missing; over 35 s, report_wait_ms plus a sweep, is stuck (ops 9.1). The lines mark 20 s and 35 s. Each process's histogram buckets are counted as the counters are, and summed by bucket."
+   "description": "How long a verdict took after the frame finished its run (E5): p50, p90 and p99 over the trailing hour, of runs the frame finished; a run without a finish is left out, as in ops/drift-test.md 7.4. Under 2 s when every opened session's extender reports promptly (ReportPromptly, E4); a hump near 10 s is extenders without it, whose batch timer sends the report, and it shrinks as they update (ops 8); a wall at 20 s is runs completed by report_wait_ms with reports missing; over 35 s, report_wait_ms plus a sweep, is stuck (ops 9.1). The lines mark 20 s and 35 s. A process exports the histogram from its first finished run on (a process without one exports no buckets), so its buckets are counted as the counters are, a series that began within the hour read whole, and summed by bucket."
   },
   {
    "id": 37,

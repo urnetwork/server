@@ -934,7 +934,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 		hold    sidecar.SupportHold
 		resumes bool
 	}{
-		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1}, hold: sidecar.SupportHoldNewDraft},
+		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1, unnamed: true}, hold: sidecar.SupportHoldNewDraft},
 		{why: "a notice revised in place", route: userFlSupportRoute{summary: "A person on URnetwork's support team reads this message.", version: 1, revision: 1}, resumes: true},
 		{why: "a new notice Dana has not accepted", route: userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 2}, refusal: sidecar.SupportRefusalDisclosureRequired, hold: sidecar.SupportHoldNewDraft},
 	}

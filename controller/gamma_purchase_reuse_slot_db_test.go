@@ -3,7 +3,7 @@ package controller
 // The purchases' reuse slots (purchase_reuse_schema.go) in a Gamma purchase's
 // recording transaction (gammaPurchaseStart.issue): the unique index keeps one
 // open intent per purchase when two copies both looked in their recording
-// transactions before either inserted. Needs the test database and pro.yml;
+// transactions before either inserted. Needs the test database;
 // the helpers are gamma_purchase_reuse_race_db_test.go's.
 
 import (
@@ -21,7 +21,7 @@ import (
 // second committed, and the first hands out the second's intent. One intent,
 // which the deposit pays once.
 func TestGammaPurchaseCopyThatFindsItsSlotTakenHandsOutTheOther(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

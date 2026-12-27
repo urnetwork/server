@@ -381,6 +381,7 @@ func proxyOpenVpnCreatePlan(
 		return nil, nil, "", &AuthNetworkClientError{
 			UpgradeRequired: true,
 			Message:         "OpenVPN is a UR Pro feature. Upgrade to UR Pro to create OpenVPN proxies.",
+			agentMessage:    "The network's plan doesn't include OpenVPN proxies. A person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	unavailable := &AuthNetworkClientError{
@@ -578,7 +579,11 @@ func CreateProxyOpenVpnProfileWithRecord(
 	if !NetworkFeatureAllowed(ctx, networkId, FeatureOpenVpnProxy) {
 		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultNotAllowed, &ProxyOpenVpnProfileError{
 			UpgradeRequired: true,
-			Message:         "OpenVPN is a UR Pro feature. Upgrade to UR Pro to use OpenVPN.",
+			Message: planRefusalMessage(
+				clientSession,
+				"OpenVPN is a UR Pro feature. Upgrade to UR Pro to use OpenVPN.",
+				"The network's plan doesn't include OpenVPN. A person can add a plan at "+agentPlanUrl+".",
+			),
 		}), nil
 	}
 	unavailable := &ProxyOpenVpnProfileError{

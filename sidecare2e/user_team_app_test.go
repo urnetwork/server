@@ -65,7 +65,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	t := world.t
 	t.Helper()
 	defer model.Testing_SetTeamPrices(model.Testing_TeamPrices{
-		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats,
+		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats, SeatQuotas: []string{"data"},
 	})()
 
 	// 1. Ana signs in on her new phone, makes her network a team there and pays at Stripe's page.
@@ -757,7 +757,7 @@ func refuseUserTeam1Role(ctx context.Context, t testing.TB, closing *caseClose, 
 	}
 }
 
-// What the processor bills for people at work, by the seats the meter reported to it.
+// What the processor bills for the seats the team bought, which its people at work hold.
 func billUserTeam1Seats(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, storeClock *directFixtureClock, team *WorldTeam, seats int64, cents int64) {
 	t.Helper()
 	now := server.NowUtc()

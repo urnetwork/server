@@ -1,6 +1,7 @@
 package cryptosanctions
 
 import (
+	"errors"
 	"flag"
 	"io/fs"
 	"os"
@@ -280,6 +281,23 @@ func TestMatchErrors(t *testing.T) {
 		// the table was read, so the error still names it
 		if version != fixtureVersion {
 			t.Errorf("Match(%s, %q) version %q", asset, address, version)
+		}
+	}
+}
+
+// Well-formed bech32 that begins like a Zcash address, under a human-readable
+// part that is not one ("zs1", "u1", "tex1"), is an error, which holds the
+// payment. It was answered "not listed".
+func TestMatchErrorsForZcashLookalikes(t *testing.T) {
+	useFixtureConfig(t)
+	for _, address := range []string{
+		"zs11qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5z5tpwxqergd3c8g7ruszzg3rysjjvfeg9y4zkv7vq5c",
+		"u11qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5z5tpwxqergd3c8g7ruszzg3rysjjvfeg9y4zktpd9chnqvfjxv6r2d3h8qun5weu85lr7szpgfp5g32xgayyjjjtf3x5un6sgdlwze",
+		"tex11qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5m950cd",
+	} {
+		matched, version, err := Match(cryptosanctionslist.AssetZec, address)
+		if !errors.Is(err, cryptosanctionslist.ErrInvalidAddress) || matched || version != fixtureVersion {
+			t.Errorf("Match(zec, %q) = %t, %q, %v; want ErrInvalidAddress", address, matched, version, err)
 		}
 	}
 }

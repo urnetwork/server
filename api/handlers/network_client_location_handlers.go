@@ -11,7 +11,19 @@ import (
 )
 
 func NetworkGetProviderLocations(w http.ResponseWriter, r *http.Request) {
-	router.WrapNoAuth(model.GetProviderLocations, w, r)
+	serveProviderLocations(model.GetProviderLocations, w, r)
+}
+
+// Serves the initial location list, compressed for a client that takes gzip,
+// as every app does. At about 24 KB of plain JSON it is by far the largest
+// answer an app needs before it can connect, more than some networks carry on
+// one connection. The list is public.
+func serveProviderLocations(
+	getProviderLocations func(*session.ClientSession) (*model.FindLocationsResult, error),
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	router.WrapNoAuth(getProviderLocations, w, r, router.CompressedJsonFormatter[*model.FindLocationsResult](w, r))
 }
 
 // func WarmNetworkGetProviderLocations(clientSession *session.ClientSession) {
@@ -25,7 +37,17 @@ func NetworkGetProviderLocations(w http.ResponseWriter, r *http.Request) {
 // }
 
 func NetworkFindProviderLocations(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputNoAuth(model.FindProviderLocations, w, r)
+	serveFindProviderLocations(model.FindProviderLocations, w, r)
+}
+
+// Serves a search of the location list as serveProviderLocations serves the
+// list: public, and compressed for a client that takes gzip.
+func serveFindProviderLocations(
+	findProviderLocations func(*model.FindLocationsArgs, *session.ClientSession) (*model.FindLocationsResult, error),
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	router.WrapWithInputNoAuth(findProviderLocations, w, r, router.CompressedJsonFormatter[*model.FindLocationsResult](w, r))
 }
 
 // The mobile carriers of a location, by their modern providers alone and

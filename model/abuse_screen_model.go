@@ -173,6 +173,8 @@ func GetNetworkScreenFactsInTx(ctx context.Context, query server.PgCanQuery, net
 		Probation:       abuseStandingScreensAsProbation(standing.Standing),
 		AllowedNames:    GetNetworkScreenAllowedNamesInTx(ctx, query, networkId, DefaultAbuseScreenSettings()),
 	}
+	// Labels not known screen as none. The CT watch alone screens hosts by these facts, in a process that reads no
+	// scope; the writes judge scope labels by dnsJudgingScopeLabelsInTx, which waits for them.
 	if scopeLabels, ok := dnsNetworkScopeLabels(ctx, networkId); ok {
 		facts.ScopeLabels = scopeLabels
 	}

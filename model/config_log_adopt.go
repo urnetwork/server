@@ -14,7 +14,11 @@ package model
 // Who may call: an untagged, not read_only, unpaired member device whose sidecar the verified run admits standing at
 // its tip (the site loss's uploader rule). The run is written by the core (sidecar.ConfigSequencer.WriteRun), whose
 // immutable creates make a retry after a kill at any step give one adoption; the core's Answered hook raises
-// network_acl_head, and this then INCRs {acl_}v through the entry cache's script so gates load the adopted log.
+// network_acl_head, and this then INCRs {acl_}v through the entry cache's script so gates load the adopted log. An
+// adoption whose head did not rise is a 503, never an answer: without the head no gate knows that the log is here.
+//
+// A log that a device moves here, whatever its network's plan, is reserved before the device stops it
+// (network_log_arrival.go); AdoptMove takes it by the reservation, through the same write.
 
 import (
 	"bytes"
@@ -86,7 +90,7 @@ func (self *ConfigLogSequencer) Adopt(ctx context.Context, networkId server.Id, 
 		return self.adoptConfigLogHandback(ctx, networkId, handback, adoption, caller)
 	}
 	core := self.Core()
-	tip, err := self.Tip(ctx, networkId)
+	tip, err := self.adoptTip(ctx, networkId)
 	if err != nil {
 		return nil, &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	}
@@ -154,16 +158,60 @@ func (self *ConfigLogSequencer) Adopt(ctx context.Context, networkId server.Id, 
 	if err := configLogAdoptUploader(run.State(), caller.SidecarId, self.now()); err != nil {
 		return nil, err
 	}
-	if err := core.WriteRun(ctx, sidecar.Id(networkId), run); err != nil {
-		if errors.Is(err, sidecar.ErrConfigAdoptDisagrees) || errors.Is(err, sidecar.ErrConfigAdoptNoRun) {
-			return nil, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: tip, Err: err}
+	if err := self.writeAdoption(ctx, networkId, run, func(ctx context.Context, pin *bridge.AuthPin, hasDocument bool) error {
+		return self.raiseHead(ctx, networkId, pin, hasDocument)
+	}); err != nil {
+		conflict := &ConfigLogError{}
+		if errors.As(err, &conflict) && conflict.Status == http.StatusConflict {
+			conflict.Tip = tip
 		}
-		return nil, configLogCoreError(err)
+		return nil, err
 	}
 	adopted := run.Tip()
 	self.adoptedCache(ctx, networkId, run, adoption.Entries)
 	return adopted, nil
 }
+
+// The tip of the log our servers hold, nil where they hold none. Entries without a Genesis, which a write puts last,
+// are no log yet but an adoption cut half way: the same run again finishes it, and another one meets its entries.
+func (self *ConfigLogSequencer) adoptTip(ctx context.Context, networkId server.Id) (*bridge.AuthPin, error) {
+	tip, err := self.Tip(ctx, networkId)
+	if err != nil || tip == nil {
+		return nil, err
+	}
+	if _, err := self.Read(ctx, networkId, 0); errors.Is(err, ErrConfigLogGenesisMissing) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return tip, nil
+}
+
+// What stands at the end of an adoption's write in place of an append's best effort (ConfigLogSequencer.answered):
+// raising the head, whose failure fails the write, so nothing follows a log that no gate knows.
+type configLogAdoptionKey struct{}
+
+type configLogAdoptionFinish func(ctx context.Context, pin *bridge.AuthPin, hasDocument bool) error
+
+// Writes a verified run, finish ending it. It goes on after the caller has gone, for at most
+// configLogAdoptWriteMaxTime. A failure is a 503 that the same run again finishes, and a store that holds something
+// else is 409 config_adopted.
+func (self *ConfigLogSequencer) writeAdoption(ctx context.Context, networkId server.Id, run *sidecar.ConfigAdoptedRun, finish configLogAdoptionFinish) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), configLogAdoptWriteMaxTime)
+	defer cancel()
+	if err := self.Core().WriteRun(context.WithValue(ctx, configLogAdoptionKey{}, finish), sidecar.Id(networkId), run); err != nil {
+		if errors.Is(err, sidecar.ErrConfigAdoptDisagrees) || errors.Is(err, sidecar.ErrConfigAdoptNoRun) {
+			return &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Err: err}
+		}
+		return configLogCoreError(err)
+	}
+	// a run that this process had written already ends without its hook
+	return finish(ctx, run.Tip(), configLogHasDocument(run.State()))
+}
+
+// The longest one write of a handed-over log takes: it runs on after the caller has gone, so that a lost connection
+// leaves a log half written as seldom as it can.
+const configLogAdoptWriteMaxTime = 2 * time.Minute
 
 // An upgrade's adoption whose Genesis is the store's and whose run ends at the store's tip: the same adoption again,
 // after a kill between its writes or a lost answer, which WriteRun completes once. nil for any other adoption,

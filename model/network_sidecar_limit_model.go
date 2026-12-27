@@ -150,13 +150,17 @@ func NetworkSidecarLimitsInTx(ctx context.Context, tx server.PgTx, networkId ser
 
 // The network's tier and its limits, through tx when tx is not nil.
 func networkSidecarLimitsWithTier(ctx context.Context, tx server.PgTx, networkId server.Id) (NetworkTier, *ProSidecarLimits) {
-	var tier NetworkTier
+	var entitlement networkTierEntitlement
 	if tx != nil {
-		tier = NetworkTierOfInTx(ctx, tx, networkId)
+		entitlement = networkTierEntitlementOfWithQuery(ctx, tx, networkId)
 	} else {
-		tier = NetworkTierOf(ctx, networkId)
+		entitlement = networkTierEntitlementOf(ctx, networkId)
 	}
-	limits := Pro().TierFor(tier).Sidecar
+	tier := entitlement.tier
+	limits := Pro().tierForSeats(tier, entitlement.seatCount).Sidecar
+	if planLimitsLifted() {
+		limits = limits.lifted()
+	}
 	for limitKey, limitValue := range networkSidecarLimitSnapshotLocal.keyValues(ctx, tx, networkId) {
 		limits = limits.withLimit(limitKey, limitValue)
 	}
@@ -322,7 +326,8 @@ type networkSidecarLimitSnapshot struct {
 	// the sequence of the installed load, and the last one handed out
 	installedSequence uint64
 	lastSequence      uint64
-	// when the last background reload began, whether or not it succeeded
+	// when the last background reload began, whether or not it succeeded, or a
+	// writer's reload that installed, if later
 	attemptTime time.Time
 	// a background reload is running
 	reloading bool
@@ -387,8 +392,10 @@ func (self *networkSidecarLimitSnapshot) keyValues(ctx context.Context, tx serve
 }
 
 // Reads the whole table and installs it, unless a load that began later has installed
-// already. Raises on a read failure, installing nothing.
+// already. Raises on a read failure, installing nothing. What it installs is fresh for a
+// ttl, so the read after a writer's reload starts no second one.
 func (self *networkSidecarLimitSnapshot) reload(ctx context.Context) {
+	loadTime := time.Now()
 	sequence := func() uint64 {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -434,6 +441,9 @@ func (self *networkSidecarLimitSnapshot) reload(ctx context.Context) {
 	if self.installedSequence < sequence {
 		self.networkIdKeyValues = networkIdKeyValues
 		self.installedSequence = sequence
+		if self.attemptTime.Before(loadTime) {
+			self.attemptTime = loadTime
+		}
 	}
 }
 

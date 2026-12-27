@@ -26,8 +26,10 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 
 // The real list: its last migrations are an authorization code's refresh
 // family, 1065, the address a password reset code was sent to, 1066, the
-// x402 renewals' unique settle transaction index, 1067, and the OpenVPN
-// profiles a proxy's revoke revoked, 1068 (below). Before them is network_client's pages kept a tenth free and its
+// x402 renewals' unique settle transaction index, 1067, the OpenVPN
+// profiles a proxy's revoke revoked, 1068, the Embed terms acceptance without
+// an address, 1069, and the index diet's record of the
+// transfer_escrow_balance_contract drop, 1070 (below). Before them is network_client's pages kept a tenth free and its
 // vacuum at a pace of its own, 1064 (network_client_storage_schema.go), table
 // settings no binary reads; it takes no allowance, as a catalog change the
 // migrate applies within 35 s (a routine autovacuum of the table yields to it
@@ -129,21 +131,93 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // a proxy's revoke revoked, 1068 (proxy_client_openvpn_profile_revoke_schema.go),
 // a new empty table every revoke of the api that ships with it writes and a
 // repeated revoke reads; the running release never names it, so it takes no
-// allowance. The outbound campaigns' measures on the re-engagement results
-// follow, 1069 (reengagement_results_schema.go), then the early access
-// programs' tables, 1070 (early_access_schema.go), the results' two Team
-// answers, 1071, and the Team launch notice of the account's preferences, 1072:
-// the api and the taskworker that ship with each read and write it, so none
-// takes an allowance. Binaries require the full head 1072. Pinned to this list:
-// whoever appends migration 1073 updates this test, and decides there whether
-// binaries with it run against a head without it.
-//
-// A build with sidecar_pending holds the sidecar's groups after this list, none
-// in a release build, and requires them too.
+// allowance. Then the Embed terms acceptance without an address, 1069
+// (embed_terms_acceptance_address_schema.go), which clears the stored
+// addresses and installs the trigger that blanks every new one; the running
+// release still sends an address and the trigger drops it, so it takes no
+// allowance. Then the index diet's record of the operator's drop of
+// transfer_escrow_balance_contract, 1070 (db_index_diet_migrations.go), a
+// DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Then the side tables of a HOT
+// contract close, 1071 (contract_hot_close_schema.go): new tables and a
+// function, no trigger; the release that ships with them reads the state table
+// only after a catalog check, and nothing writes them until the operator's
+// triggers. Then the usage archive's capture that leaves no copy of a
+// zero-byte snapshot, 1072 (db_provider_usage_archive.go), a function body
+// only; the release that ships with it deletes zero-usage contracts at close,
+// which a head without it would archive, so it takes no allowance. Then what a
+// wallet challenge was issued for and to which network, 1073
+// (wallet_auth_challenge_binding_schema.go), two nullable columns that every
+// challenge the api that ships with it issues writes and every use reads; a
+// head without them refuses every wallet challenge, so it takes no allowance.
+// Then the partial index of the paid sweeps, 1074
+// (db_sweep_payment_paid_index.go): an index the operator prepares on Main
+// first, which no statement names, so it takes no allowance. Then the index
+// diet's record of the operator's drop of
+// transfer_escrow_sweep_payment_contract, 1075 (db_index_diet_migrations.go),
+// a DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Then a parent's active children by
+// the parent, 1076 (db_network_client_active_child_index.go), an index built
+// online, which the descendant walk of the release that ships with it reads;
+// that walk reads the parents' devices while the index is missing or invalid,
+// but a head without it leaves every walk on the devices' history, so it
+// takes no allowance. Then the network ban warnings, 1077
+// (network_ban_warning_schema.go): a new empty table that every hosted proxy
+// SMTP attempt of the proxy that ships with it writes, warning a network
+// before a ban; a head without it fails every such record, so it takes no
+// allowance. Then agents as customers, 1078 (agent_accounts_schema.go): new
+// empty tables (an agent's sign-up, agent keys' policies, the clients they
+// open, per-key day usage, x402 purchases and x402 Team periods) that the api
+// that ships with them reads and writes on every agent sign-up, agent key,
+// x402 purchase and client data usage drain; a head without them fails those,
+// so it takes no allowance. Then the latency split's stored share, 1079
+// (client_reliability_latency_share_schema.go): a nullable column on
+// client_reliability that the taskworker that ships with it writes on every
+// reliability drain of a treated subnet and every reliability sum reads; a
+// head without it fails those statements, so it takes no allowance. Then the
+// daily free grant's progress, 1080
+// (transfer_balance_grant_progress_schema.go): a new empty table that the
+// taskworker that ships with it reads and writes on every batch of the daily
+// free grant; a head without it grants no network its day, so it takes no
+// allowance. Then what a second Gamma purchase waits for, 1081
+// (gamma_second_purchase_schema.go): two nullable columns that the api and the
+// taskworker that ship with them write and read on every Gamma purchase; a head
+// without them fails those statements, so it takes no allowance.
+// Then the Google Play purchases a restore moved, 1082
+// (play_purchase_move_schema.go): a new table that the api and the taskworker
+// that ship with it read on every Google Play purchase; a head without it fails
+// those reads, so it takes no allowance.
+// Then the ids of the merged location rows, 1083 (location_merge_schema.go): a
+// new empty table that the api and the taskworker that ship with it read with
+// every load of the location directory, and the taskworker writes with every
+// merge; a head without it fails those statements, so it takes no allowance.
+// Then four of Sidecar's own, 1084 to 1087: the re-engagement results' outbound
+// measures and the two new Team answers (reengagement_results_schema.go), the
+// early access programs (early_access_schema.go) between them, and the consent to
+// the Team's launch notice. The api and the taskworker that ship with them read and
+// write each, and a head without one fails those statements, so none takes an
+// allowance. Behind them stand Sidecar's groups, once they are linked or
+// registered (local/sidecar-migrations), and none of those takes one either.
+// Binaries require the full head. The list before the groups is pinned: whoever adds
+// migration 1088 to it updates this test, and decides there whether binaries with it
+// run against a head without it. So does whoever merges a new one of main's, which
+// goes before Sidecar's four.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	pending := len(sidecarPendingMigrations())
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1072+pending || required != 1072+pending {
-		t.Fatalf("%d migrations require head %d, want 1072 requiring 1072 before %d pending", count, required, pending)
+	if version := LocationMergeSchemaMigrationVersion(); version != 1083 {
+		t.Fatalf("main's last migration, the merged location ids, stands at %d, want 1083", version)
+	}
+	if version := TeamLaunchNoticeMigrationVersion(); version != 1087 {
+		t.Fatalf("the last migration before Sidecar's groups, the launch notice's consent, stands at %d, want 1087", version)
+	}
+	count, required := MigrationCount(), MinimumRuntimeMigrationVersion()
+	if !SidecarMg0Linked() && count != 1087 {
+		t.Fatalf("%d migrations without Sidecar's groups, want 1087", count)
+	}
+	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1087+pending {
+		t.Fatalf("%d migrations, want 1087 before %d pending", count, pending)
+	}
+	if required != count {
+		t.Fatalf("%d migrations require head %d, want the full head", count, required)
 	}
 }
 

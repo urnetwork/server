@@ -99,34 +99,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/health", handlers.Health),
 		// the blocker's signed list for the apps' network updates
 		router.NewRoute("GET", "/blocker/update", handlers.BlockerUpdate),
-		// The sim-latency competition is a separate, fail-closed security
-		// domain served by this API process. Its health and published policy
-		// are public; round control and scoring use role-scoped opaque tokens.
-		router.NewRoute("GET", "/competition/healthz", handlers.CompetitionHealth),
-		router.NewRoute("GET", "/competition/readyz", handlers.CompetitionReady),
-		router.NewRoute("GET", "/competition/info", handlers.CompetitionInfo),
-		router.NewRoute("GET", "/competition/leaderboard", handlers.CompetitionLeaderboard),
-		router.NewRoute("GET", "/competition/round/([^/]+)/providers.yml", handlers.CompetitionGetRoundWorkload),
-		router.NewRoute("POST", "/competition/generate-staging-round", handlers.CompetitionGenerateStagingRound),
-		router.NewRoute("POST", "/competition/close-staging-round", handlers.CompetitionCloseStagingRound),
-		router.NewRoute("POST", "/competition/generate-round", handlers.CompetitionGenerateRound),
-		router.NewRoute("POST", "/competition/score", handlers.CompetitionSubmitScore),
-		router.NewRoute("GET", "/competition/score/([^/]+)", handlers.CompetitionGetScore),
-		router.NewRoute("POST", "/competition/v2/score", handlers.CompetitionV2SubmitScore),
-		router.NewRoute("POST", "/competition/v2/score/preflight", handlers.CompetitionV2Preflight),
-		router.NewRoute("GET", "/competition/v2/score/([^/]+)", handlers.CompetitionV2GetScore),
+		// The sim-latency competition ended on 2026-12-21. Only its published
+		// v2 round results stay, read-only and public, because the ur.xyz
+		// research page links them; /decisions is the same view's alias.
 		router.NewRoute("GET", "/competition/v2/rounds/([^/]+)/result", handlers.CompetitionV2RoundResult),
 		router.NewRoute("GET", "/competition/v2/rounds/([^/]+)/decisions", handlers.CompetitionV2Decisions),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/seal", handlers.CompetitionV2Seal),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/reviews", handlers.CompetitionV2Review),
-		router.NewRoute("GET", "/competition/v2/events", handlers.CompetitionV2Events),
-		router.NewRoute("POST", "/competition/v2/receipts", handlers.CompetitionV2Receipt),
-		router.NewRoute("POST", "/competition/v2/source/([^/]+)/readiness", handlers.CompetitionV2SourceReadiness),
-		router.NewRoute("POST", "/competition/v2/holds", handlers.CompetitionV2Hold),
-		router.NewRoute("POST", "/competition/v2/source-handoffs", handlers.CompetitionV2SourceHandoff),
-		router.NewRoute("POST", "/competition/v2/review-handoff-imports", handlers.CompetitionV2ReviewHandoffImport),
-		router.NewRoute("POST", "/competition/v2/official-review-imports", handlers.CompetitionV2OfficialReviewImport),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/incidents", handlers.CompetitionV2Incident),
 		// /stats/last-90 stays up: it serves a redis-exported blob and does not
 		// touch the db.
 		router.NewRoute("GET", "/stats/last-90", handlers.StatsLast90),
@@ -249,10 +226,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/provider-egress-health", handlers.ProviderEgressHealthResult),
 		// client-to-server, and the only route in this group that is NOT
 		// operator-secret authed: a real client network reporting that a
-		// provider carried nothing. The reporting network is taken from the
-		// session jwt, never from the body, because the quorum counts distinct
-		// networks. A met quorum only brings the provider's next probe
-		// forward -- see model.ProviderClientVerdictQuorumMet.
+		// provider carried nothing. Checked and accepted; nothing stores it
+		// until the apps report -- see model.SubmitProviderClientVerdict.
 		router.NewRoute("POST", "/network/provider-verdict", handlers.ProviderClientVerdictSubmit),
 		router.NewRoute("GET", "/network/clients", handlers.NetworkClients),
 		router.NewRoute("GET", "/network/sessions", handlers.NetworkSessions),
@@ -415,6 +390,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
+		// the monthly card plan changes to yearly: the exact amount, then the
+		// charge
+		router.NewRoute("POST", "/subscription/stripe/plan-change/preview", handlers.StripePlanChangePreview),
+		router.NewRoute("POST", "/subscription/stripe/plan-change", handlers.StripePlanChange),
 		// the "Manage subscription" screen: every store billing the network with
 		// its paid-through date and auto-renew state; cancel/resume act on
 		// Stripe, the other stores are cancelled on the store itself
@@ -439,6 +418,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/x402/skus", handlers.X402Skus),
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
 		router.NewRoute("POST", "/compute/credits/x402", computeApiWithLedger(handlers.X402ComputeCredits)),
+		// the agents' skus, one route each, 402 before sign-in, and their
+		// discovery (controller/x402_agent_purchase.go)
+		router.NewRoute("POST", "/x402/agent/([^/]+)", handlers.X402AgentPurchase),
+		router.NewRoute("GET", "/\\.well-known/x402", handlers.X402WellKnown),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
 		router.NewRoute("POST", "/device/create-share-code", handlers.DeviceCreateShareCode),
 		router.NewRoute("GET", "/device/share-code/([^/]+)/qr.png", handlers.DeviceShareCodeQR),
@@ -526,12 +509,18 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/account/api-key", handlers.CreateApiKey),
 		router.NewRoute("POST", "/account/api-key/remove", handlers.DeleteApiKey),
 		router.NewRoute("GET", "/account/api-keys", handlers.GetApiKeys),
+		// agent keys: one-switch revoke, caps and usage (sidecar DESIGN-MCP.md
+		// §51.5, §51.12)
+		router.NewRoute("POST", "/account/api-key/revoke", handlers.RevokeApiKey),
+		router.NewRoute("POST", "/account/api-key/policy", handlers.SetApiKeyPolicy),
+		router.NewRoute("GET", "/account/usage", handlers.GetApiKeyUsage),
 		// §7.8's enrollment of a sidecar's client by an auth key (TEAM-M1-04)
 		router.NewRoute("POST", "/network/enroll", handlers.NetworkEnroll),
 		// §7.8's auth keys, which enroll devices (TEAM-M1-03)
 		router.NewRoute("GET", "/network/auth-keys", handlers.GetNetworkAuthKeys),
 		router.NewRoute("POST", "/network/auth-keys", handlers.CreateNetworkAuthKey),
 		router.NewRoute("POST", "/network/auth-key-revoke", handlers.RevokeNetworkAuthKey),
+		router.NewRoute("POST", "/network/auth-key-name", handlers.NameNetworkAuthKey),
 		// §7.8's network OAuth clients, a team's CI credentials (TEAM-M6-08)
 		router.NewRoute("GET", "/network/oauth-clients", handlers.GetNetworkOauthClients),
 		router.NewRoute("POST", "/network/oauth-clients", handlers.CreateNetworkOauthClient),
@@ -542,36 +531,51 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/members", handlers.GetNetworkMembers),
 		// §7.10's member removal: the server's denial at once (TEAM-M6-11)
 		router.NewRoute("POST", "/network/member-remove", handlers.RemoveNetworkMember),
+		router.NewRoute("POST", "/network/member-leave", handlers.LeaveNetworkTeam),
+		router.NewRoute("POST", "/network/member-suspend", handlers.SuspendNetworkMember),
+		router.NewRoute("POST", "/network/member-restore", handlers.RestoreNetworkMember),
 		// §7.6's SCIM queue for admin devices (TEAM-M6-07)
 		router.NewRoute("GET", "/network/scim-changes", handlers.GetNetworkScimChanges),
 		// §7.6's SCIM bearer, issued and removed by the team's Owner (QD-828)
 		router.NewRoute("POST", "/network/scim-token", handlers.SetNetworkScimToken),
-		router.NewRoute("POST", "/network/sso-required", handlers.SetNetworkSsoRequired),
 		// §7.5's invitations and network switching (TEAM-M6-04)
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
+		// a team's open invites, and taking one back (decision 1452)
+		router.NewRoute("GET", "/network/member-invites", handlers.GetNetworkMemberInvites),
+		router.NewRoute("POST", "/network/member-invite-revoke", handlers.RevokeNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
+		// the proof an invited person's first device sends the device that invited them
+		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
+		router.NewRoute("GET", "/network/member-invite-joins", handlers.GetNetworkMemberInviteJoins),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/account/removal-teams", handlers.GetAccountRemovalTeams),
 		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
+		// owner decision 1145: whether the team pays for its members at other networks' sites
+		router.NewRoute("GET", "/network/team-charges", handlers.GetNetworkTeamCharges),
+		router.NewRoute("POST", "/network/team-charges", handlers.SetNetworkTeamCharges),
 		// §20.5's Becoming Team: the checkout that buys a team network its tier (QUOTA-M6-02)
 		router.NewRoute("POST", "/network/team-checkout", handlers.TeamCheckout),
-		// §20.9's Seats on GitHub's model (owner decision 929): the seats bought, held and waited for, and adding and
-		// removing them
-		router.NewRoute("GET", "/network/team-seats", handlers.GetNetworkTeamSeats),
-		router.NewRoute("POST", "/network/team-seat-quote", handlers.QuoteTeamSeats),
-		router.NewRoute("POST", "/network/team-seat-approve", handlers.ApproveTeamSeats),
-		router.NewRoute("POST", "/network/team-seat-remove", handlers.RemoveTeamSeats),
-		router.NewRoute("POST", "/network/team-seat-checkout", handlers.CheckoutTeamSeats),
+		// §20.9's seats: what bills a team, and adding and removing its seats
+		router.NewRoute("GET", "/network/team-billing", handlers.GetNetworkTeamBilling),
+		router.NewRoute("POST", "/network/team-seats-quote", handlers.TeamSeatsQuote),
+		router.NewRoute("POST", "/network/team-seats", handlers.TeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
+		router.NewRoute("POST", "/network/idp-secret", handlers.SetNetworkIdpSecret),
 		router.NewRoute("POST", "/network/idp-remove", handlers.RemoveNetworkIdp),
+		router.NewRoute("POST", "/network/sso-required", handlers.SetNetworkSsoRequired),
+		router.NewRoute("POST", "/network/member-readmit", handlers.ReadmitNetworkMembers),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
+		router.NewRoute("GET", "/network/domains", handlers.GetNetworkDomains),
 		router.NewRoute("POST", "/network/domain-add", handlers.AddNetworkDomain),
 		router.NewRoute("POST", "/network/domain-verify", handlers.VerifyNetworkDomain),
 		router.NewRoute("POST", "/network/domain-remove", handlers.RemoveNetworkDomain),
 		router.NewRoute("POST", "/auth/sso-discover", handlers.NetworkSsoDiscover),
+		router.NewRoute("POST", "/auth/sso-sign-in", handlers.NetworkSsoSignIn),
+		router.NewRoute("POST", "/auth/team-repair", handlers.RepairNetworkTeam),
 		// §12.8's record API for the console and network credentials (DNS-M5-12)
 		router.NewRoute("GET", "/network/dns", handlers.GetNetworkDns),
 		router.NewRoute("POST", "/network/dns/records", handlers.WriteNetworkDnsRecords),
@@ -592,6 +596,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
 		// QD-2030's single-use enrollment invite for an ordinary VM of this member.
 		router.NewRoute("POST", "/sidecar/cloud-invite", handlers.CreateCloudInvite),
+		// DESIGN-COMPUTE 11.10's single-use enrollment key of an indexer enclave that this device started.
+		router.NewRoute("POST", "/sidecar/enclave-invite", handlers.CreateEnclaveInvite),
 		router.NewRoute("GET", "/sidecar/identity/([^/]+)", handlers.GetSidecarIdentity),
 		router.NewRoute("GET", "/sidecar/identity", handlers.GetSidecarIdentityByClient),
 		// §5.15's signing key by its hash (owner decision 821; D-TEAM-44)
@@ -612,6 +618,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch
 		// (PROTO-M8-02)
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
+		// the caller's own member's devices that wait to be let in, for `ur devices` (decision 1232)
+		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
+		// a person refuses a device that waits (D-UI-69, decision 1452)
+		router.NewRoute("POST", "/sidecar/waiting-refuse", handlers.SidecarWaitingRefuse),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
@@ -620,6 +630,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §15.15's mail routes: mail on for a network, and its status; dark until MG7 and a dns root (MAIL-M7-22)
 		router.NewRoute("POST", "/mail/enable", handlers.MailEnable),
 		router.NewRoute("POST", "/mail/disable", handlers.MailDisable),
+		router.NewRoute("POST", "/mail/enable-again", handlers.MailEnableAgain),
+		// a deleted Burner address refused in DNS for good (§15.9)
+		router.NewRoute("POST", "/mail/burned", handlers.MailBurned),
 		router.NewRoute("GET", "/mail/records", handlers.GetMailRecords),
 		router.NewRoute("POST", "/mail/records/check", handlers.CheckMailRecords),
 		router.NewRoute("POST", "/mail/records/repair", handlers.RepairMailRecords),
@@ -668,7 +681,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §17.16's cross-network share tables, sealed (BRIDGE-M6-02)
 		router.NewRoute("GET", "/network/bridge/share/([^/]+)", handlers.GetNetworkBridgeShare),
 		router.NewRoute("PUT", "/network/bridge/share/([^/]+)", handlers.PutNetworkBridgeShare),
-		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.DeleteNetworkBridgeShare),
+		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.EndNetworkBridgeShare),
+		router.NewRoute("GET", "/network/bridge/shares", handlers.GetNetworkBridgeShares),
 		// §7.9's authorization log (TEAM-M2-13)
 		router.NewRoute("POST", "/network/config/delta", handlers.NetworkConfigDelta),
 		router.NewRoute("POST", "/network/config/projection", handlers.NetworkConfigProjectionPublish),
@@ -677,6 +691,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/config/projection", handlers.NetworkConfigProjection),
 		// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 		router.NewRoute("POST", "/network/config/adopt", handlers.NetworkConfigAdopt),
+		// how a network's storage moves from its devices to our servers (owner decision 1322)
+		router.NewRoute("POST", "/network/storage/move", handlers.NetworkStorageMoveReport),
+		router.NewRoute("GET", "/network/storage/move", handlers.NetworkStorageMoveGet),
 		router.NewRoute("POST", "/network/config/release", handlers.NetworkConfigRelease),
 		router.NewRoute("POST", "/account/payout-wallet", handlers.SetPayoutWallet),
 		router.NewRoute("GET", "/account/payout-wallet", handlers.GetPayoutWallet),

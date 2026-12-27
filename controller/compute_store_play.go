@@ -20,7 +20,8 @@ package controller
 //	                   paused, expired, revoked), reported to auto-renew by its purchase token as subscriptionsv2 answers
 //	                   it (sidecar/controller's ComputeMonthlyStoreReport): its plan, whether Play bills it again and the
 //	                   token it replaced, so GET api/compute/auto-renew shows it and a deletion cancels it
-//	                   (compute_store_close.go)
+//	                   (compute_store_close.go); beside a plan another store bills, one of the two is moved past the
+//	                   other's paid days (compute_plan_stores.go)
 //
 // A subscription is credited by each period's order id, never its purchase token, which renewals share: a key on the
 // token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates to the
@@ -156,6 +157,8 @@ const (
 type computePlaySubscription struct {
 	PlaySubscription
 	TestPurchase *struct{} `json:"testPurchase,omitempty"`
+	// Its version as read, which a change made of it names (compute_plan_stores.go).
+	Etag string `json:"etag,omitempty"`
 }
 
 // The RTDN message beside a subscription's and a voided purchase's
@@ -220,31 +223,32 @@ func (self *ComputePlayStore) refund(ctx context.Context, orderId string) error 
 	return nil
 }
 
-// An obfuscated account id the app never set, which no later read makes a network's.
-var errComputePlayAccountId = errors.New("compute play: an obfuscated account id that names no network")
+// An obfuscated account id that is no id: asking again changes nothing.
+var errComputePlayNoNetwork = errors.New("compute play: an obfuscated account id that names no network")
 
 // The network an obfuscated account id names, a subscription payment id or a plain network id; nil where it names
-// none; an error where it names one that is not an id.
+// none; errComputePlayNoNetwork where it names one that is not an id. Any other error is a lookup that failed, which
+// says nothing about the purchase and is tried again.
 func computePlayNamedNetworkId(ctx context.Context, obfuscatedAccountId string) (*server.Id, error) {
 	if obfuscatedAccountId == "" {
 		return nil, nil
 	}
 	named, err := server.ParseId(obfuscatedAccountId)
 	if err != nil {
-		return nil, errComputePlayAccountId
+		return nil, errComputePlayNoNetwork
 	}
 	var networkId server.Id
-	var lookupErr, returnErr error
+	var noPaymentErr error
+	var returnErr error
 	server.HandleError(func() {
-		networkId, lookupErr = model.SubscriptionGetNetworkIdForPaymentIdInConn(nil, ctx, named)
+		networkId, noPaymentErr = model.SubscriptionGetNetworkIdForPaymentIdInConn(nil, ctx, named)
 	}, func(err error) {
 		returnErr = err
 	})
 	if returnErr != nil {
-		// the database did not say
 		return nil, returnErr
 	}
-	if lookupErr != nil {
+	if noPaymentErr != nil {
 		// the obfuscated account id is a plain network id
 		networkId = named
 	}
@@ -303,6 +307,8 @@ type computePlayOutcome struct {
 	status string
 	// processed: this call credited
 	credited bool
+	// beside wrong_network: the network it belongs to was credited for it
+	held bool
 }
 
 // A gone network's purchase: refunded through Play, and recorded for support where the refund fails.
@@ -534,7 +540,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return &computePlayOutcome{status: VerifyPurchaseStatusPending}, nil
 	}
 	networkId, err := self.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
-	if errors.Is(err, errComputePlayAccountId) {
+	if errors.Is(err, errComputePlayNoNetwork) {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
 	if err != nil {
@@ -544,7 +550,21 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return nil, errors.New("compute play: a subscription no account id or binding names")
 	}
 	if reporter != nil && *networkId != *reporter {
-		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork}, nil
+		held, err := ComputeStoreHeld(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketGooglePlay, orderId, *networkId)
+		if err != nil {
+			return nil, err
+		}
+		if !held {
+			exists, err := self.deps.NetworkExists(ctx, *networkId)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				// refunded by whoever reports it, as by its notification
+				return self.gone(ctx, orderId, networkId)
+			}
+		}
+		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork, held: held}, nil
 	}
 	amount, err := self.periodGrant(ctx, product, sub, orderId)
 	if err != nil {
@@ -567,6 +587,9 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	periodStart, paidEnd, err := computePlayPaidPeriod(sub)
 	if err != nil {
 		return nil, err
+	}
+	if sub.TestPurchase == nil {
+		setBilledRegion(ctx, *networkId, periodStart, sub.RegionCode)
 	}
 	err = computeStoreGrantPro(ctx, &self.deps, &ComputeTierProPeriod{
 		NetworkId: *networkId, Tier: product.Tier, StartTime: periodStart, PaidEndTime: paidEnd,
@@ -620,9 +643,8 @@ func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.I
 	if err != nil {
 		return fmt.Errorf("compute play: the plan's report: %w", err)
 	}
-	if answer.Concurrent && !answer.Recorded {
-		// a closure cannot cancel it: Play refunds and revokes its next renewal once the network is gone
-		glog.Infof("[compute]play: a Play compute subscription of %s renews beside its other monthly plan, unrecorded\n", networkId)
+	if answer.Concurrent {
+		glog.Infof("[compute]play: a Play compute subscription of %s stands beside another plan of it, the network's: %v\n", networkId, answer.Recorded)
 	}
 	return nil
 }
@@ -672,9 +694,12 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 		return nil
 	}
 	networkId, err := self.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, nil)
-	if err != nil {
+	if errors.Is(err, errComputePlayNoNetwork) {
 		glog.Infof("[compute]play subscription status: %s\n", err)
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if networkId == nil {
 		// no report has bound it: its first grant reports it
@@ -696,6 +721,9 @@ func (self *ComputePlayStore) VerifyPurchase(args *VerifyPlayPurchaseArgs, clien
 	outcome, err := self.period(clientSession.Ctx, args.PurchaseToken, &reporter)
 	if err != nil {
 		return nil, err
+	}
+	if outcome.status == VerifyPurchaseStatusWrongNetwork {
+		return verifyWrongNetworkResult(outcome.held), nil
 	}
 	result := verifyStatusResult(outcome.status)
 	computeStoreReported(clientSession, &self.deps, result, sidecarmodel.ComputeMarketGooglePlay, args.PurchaseToken)

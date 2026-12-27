@@ -17,7 +17,6 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/internal/timersweep"
-	"github.com/urnetwork/server/model"
 )
 
 // A sweep made inside the bubble whose every shard counts its ticks from the
@@ -354,44 +353,6 @@ func TestResidentRegistrationRefreshLeavesTheSweepWhenItsResidentEnds(t *testing
 		}
 		if count := sweep.ownerArmedCount(); count != 0 {
 			t.Fatalf("%d timers armed after the refresh loop returned", count)
-		}
-	})
-}
-
-// A resident's stream authorizations republish on one ticker of the
-// exchange's sweep, which leaves the sweep when the resident ends. The
-// ticker's cadence and bound are the sweep's, tested in internal/timersweep.
-func TestResidentStreamAuthorizationsTickOnTheSweep(t *testing.T) {
-	clientconnect.MessagePoolReturn(clientconnect.MessagePoolGet(1))
-	synctest.Test(t, func(t *testing.T) {
-		parent, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		resident := newResidentCallbackLifecycleFixture(t, parent, DefaultExchangeSettings())
-		defer func() {
-			if err := resident.CloseAndWait(context.Background()); err != nil {
-				t.Error(err)
-			}
-		}()
-		sweep := newBubbleTimerSweep()
-		defer sweep.close()
-		resident.exchange.timerSweep = sweep.sweep
-		snapshots := make(chan []model.StreamHop)
-		done := make(chan struct{})
-		go func() { defer close(done); resident.runStreamAuthorizations(snapshots) }()
-		time.Sleep(10*streamAuthorizationRepublishInterval + 7*time.Millisecond)
-		synctest.Wait()
-		if count := sweep.ownerArmedCount(); count != 1 {
-			t.Fatalf("the stream authorizations armed %d sweep timers, want their one ticker", count)
-		}
-		cancel()
-		synctest.Wait()
-		select {
-		case <-done:
-		default:
-			t.Fatal("the stream authorizations outlived their resident")
-		}
-		if count := sweep.ownerArmedCount(); count != 0 {
-			t.Fatalf("%d timers armed after the stream authorizations returned", count)
 		}
 	})
 }

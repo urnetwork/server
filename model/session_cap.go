@@ -147,14 +147,15 @@ func Testing_SetMaxSessions(maxSessions int) func() {
 // (SessionCapSettings.ProviderInstallExemptTimeout), after which its intent
 // state decides.
 //
-// Where MG0 is linked the client limits also exempt a top-level client that
+// Where MG0 is linked the create cap also exempts a top-level client that
 // declares no egress (§20.8, owner decision 4), and the cap does too (QD-1622)
 // for a strict_exp one (QD-1699), for the client's life: both are marks set at
-// the mint and never changed (clientMarks), and §20.8's own sidecar_clients
-// limit bounds such clients. A client that declared no egress before its mint
-// required strict_exp counts. The mint reads them from the client's owner row, one primary key
-// read, and answers session.ClientCapExemptForLife, so each mint of the
-// client's own session records the exemption until that session's horizon.
+// the mint and never changed (clientMarks). A client that declared no egress
+// before its mint required strict_exp counts. While it is connected such a
+// client counts as a device all the same (owner decision 1515). The mint reads
+// the marks from the client's owner row, one primary key read, and answers
+// session.ClientCapExemptForLife, so each mint of the client's own session
+// records the exemption until that session's horizon.
 // The client's removal frees the session.
 
 // The session mints' exemption (session.SetClientCapExemptUntilInTx): when the

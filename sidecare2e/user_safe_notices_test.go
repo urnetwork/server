@@ -535,13 +535,13 @@ func (self *safeNoticeDesk) tryForDana(ctx context.Context, t testing.TB, id str
 // A policy whose signature does not hold replaces nothing, served or offered.
 func (self *safeNoticeDesk) serveUnsigned(ctx context.Context, t testing.TB, version uint64, notices []*sidecar.ComputePolicyDisclosure) {
 	t.Helper()
-	uncertified := self.sign(t, version, notices, computetest.FakePolicySignerUncertified)
-	self.world.tickets.Publish(uncertified)
+	unpinned := self.sign(t, version, notices, computetest.FakePolicySignerOther)
+	self.world.tickets.Publish(unpinned)
 	for i, policy := range self.policies {
 		if err := policy.Fetcher.Fetch(ctx); err != nil {
 			t.Logf("%s refused the served policy: %v", self.surfaces()[i].name, err)
 		}
-		if taken, err := policy.Store.Offer(uncertified.Document, self.signed.Signature); taken != nil || !errors.Is(err, sidecar.ErrComputePolicyRefused) {
+		if taken, err := policy.Store.Offer(unpinned.Document, self.signed.Signature); taken != nil || !errors.Is(err, sidecar.ErrComputePolicyRefused) {
 			t.Fatalf("%s took a policy under another's signature: %v", self.surfaces()[i].name, err)
 		}
 	}

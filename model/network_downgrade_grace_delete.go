@@ -6,7 +6,8 @@ package model
 // time per metadata cluster, then removes its hosted log. What it reads and writes here:
 //
 //	due      still on Community after the same fall, or on local Pro with the same first migration pass (QD-1933),
-//	         its hosted bytes on no credits (§48.11, Q-TIER-36), its kind set, its end passed,
+//	         its hosted bytes on no credits (§48.11, Q-TIER-36), the hosted log moved home by the person at least
+//	         the shortest grace ago (owner decision 1188; network_log_hosted.go), its kind set, its end passed,
 //	         and its shortest warning lead sent and given its whole lead (the pass's own rule before
 //	         deps.QueueDelete). Read again before each repo move, with the head row, so a payment mid-run keeps every
 //	         repo not yet moved (CheckDowngradeGraceDeleteDue)
@@ -110,6 +111,10 @@ func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, netwo
 		// its hosted bytes are on credits: no grace deletes them, only Q-TIER-22's path after a suspension (§48.11)
 		return nil, nil
 	}
+	if movedTime := networkLogMovedTimeInTx(ctx, tx, networkId); movedTime == nil || now.Before(movedTime.Add(networkDowngradeGraceSettings.shortest())) {
+		// what this would delete is the only copy, or was until less than a grace ago
+		return nil, nil
+	}
 	row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
 	if !downgradeGraceRowDue(row, now, settings) {
 		return nil, nil
@@ -197,10 +202,16 @@ func CheckDowngradeGraceDeleteDue(ctx context.Context, networkId server.Id, down
 // are not the hosted log's, so nothing is shredded or deleted by them.
 var ErrDowngradeGraceLogOffHead = errors.New("the store's log is not at the network's head row")
 
+// Objects stand where the network's log would, and none of them is an entry: nobody can say which repos it had, so
+// nothing is shredded or deleted by it, the objects included.
+var ErrDowngradeGraceLogUnread = errors.New("the network's log holds no entry that reads")
+
 // The repos a due network's hosted log names, for its grace's deletion: sequencer.RestoreRepoIds's read, nil with no
 // log. With a head row, the store's log is first verified to reach the row and pass through it, as the restore's heads
 // step holds a head to its log (verifiedTip); the log only grows, so the repos are then read at the row or past it.
-// ErrDowngradeGraceLogOffHead when it does not, or when a head row has no log.
+// ErrDowngradeGraceLogOffHead when it does not, or when a head row has no log. With no head row nothing says that a log
+// should be there, so one that is missing names no repo only while no object stands in its place:
+// ErrDowngradeGraceLogUnread otherwise.
 func DowngradeGraceRepoIds(ctx context.Context, sequencer *ConfigLogSequencer, due *DowngradeGraceDue) ([]sidecar.Id, error) {
 	if head := due.Head; head != nil {
 		err := sequencer.withFreshLog(ctx, due.NetworkId, func(log *sidecar.ConfigLog) error {
@@ -227,6 +238,13 @@ func DowngradeGraceRepoIds(ctx context.Context, sequencer *ConfigLogSequencer, d
 	if !found {
 		if due.Head != nil {
 			return nil, fmt.Errorf("%w: no log under a head at %d", ErrDowngradeGraceLogOffHead, due.Head.Version)
+		}
+		infos, _, err := sequencer.cluster.List(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(due.NetworkId)), "", 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(infos) != 0 {
+			return nil, ErrDowngradeGraceLogUnread
 		}
 		return nil, nil
 	}
@@ -484,8 +502,8 @@ func DeleteNetworkLogKeys(ctx context.Context, networkId server.Id, timeout time
 	})
 }
 
-// Sets the network's grace as the pass leaves it at its end: kind, end, and the shortest lead sent at warnedTime. For
-// tests.
+// Sets the network's grace as the pass leaves it at its end: kind, end, and the shortest lead sent at warnedTime, its
+// hosted log moved home a lapse's grace before the end. For tests, which turn the move on.
 func Testing_SetNetworkDowngradeGraceDue(ctx context.Context, networkId server.Id, kind string, endTime time.Time, warnedLeadDays int, warnedTime time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -506,6 +524,7 @@ func Testing_SetNetworkDowngradeGraceDue(ctx context.Context, networkId server.I
 			warnedLeadDays,
 			warnedTime.UTC(),
 		))
+		Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, endTime.Add(-networkDowngradeGraceSettings.LapseGrace))
 	})
 	networkDowngradeGraceSnapshotLocal.forget(networkId)
 }

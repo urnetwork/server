@@ -95,8 +95,7 @@ func runTierIndexer(t *testing.T, days, burst, hours int, between func(t testing
 		defer world.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), settings.CaseTimeout)
 		defer cancel()
-		// Buy hosted storage before the owner anchors its log. Community bootstrap
-		// would require an island store, which this paid network does not use.
+		// Pro before the owner anchors its log, which our servers hold (T3Network.HoldLog).
 		account, err := world.T3().AddNetwork(ctx, "acme")
 		if err != nil {
 			t.Fatal(err)

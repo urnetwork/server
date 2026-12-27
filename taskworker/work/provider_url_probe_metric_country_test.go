@@ -77,8 +77,10 @@ func TestUrlProbeClaimCountryLoadedPublication(t *testing.T) {
 			defer active.Add(-1)
 			for old := peak.Load(); old < count && !peak.CompareAndSwap(old, count); old = peak.Load() {
 			}
-			time.Sleep(5 * time.Second)
 			p := providers[0]
+			// no two turns end together, so each claim group fills at once
+			// (provider_url_probe_claim_group.go)
+			time.Sleep(5*time.Second + time.Duration(p.ClaimOrdinal%64)*2*time.Millisecond)
 			summary := prober.Summary{Attempted: 1}
 			failure := ""
 			if p.ClaimOrdinal%4 == 0 {

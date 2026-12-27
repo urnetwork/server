@@ -38,6 +38,7 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		CreationFailureSweepMinEntries: 1024,
 		NetworkBanTryCount:             5,
 		NetworkBanRetryTimeout:         5 * time.Second,
+		NetworkBanWarning:              model.DefaultNetworkBanWarningSettings(),
 		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
@@ -160,11 +161,15 @@ type ProxyDeviceManagerSettings struct {
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
 	CreationFailureSweepMinEntries int
-	// A hosted device that sends to SMTP's port 25 bans its network
-	// (proxy_device_ban.go). A failed ban record is tried this many times in
-	// all, NetworkBanRetryTimeout apart. Nonpositive tries once.
+	// A hosted device that sends to SMTP's port 25 warns its network, and
+	// bans it on a repeat (proxy_device_ban.go). A failed record is tried this
+	// many times in all, NetworkBanRetryTimeout apart. Nonpositive tries once.
 	NetworkBanTryCount     int
 	NetworkBanRetryTimeout time.Duration
+	// The windows of a network's warning
+	// (model.NetworkBanWarningSettings): its fix window, in which a repeat
+	// changes nothing, and its end, after which a repeat warns again.
+	NetworkBanWarning *model.NetworkBanWarningSettings
 	// Holds a client's opens that would build a device for a proxy whose last
 	// devices closed idle without carrying user traffic
 	// (proxy_device_unused_reopen.go). The zero value holds none.
@@ -278,6 +283,13 @@ type ProxyDeviceManager struct {
 	// manager context because its result is shared by independent callers.
 	proxyDeviceConfigReader func(context.Context, server.Id) *model.ProxyDeviceConfig
 	proxyFeatureReader      func(context.Context, server.Id, string) bool
+	// Whether the proxy's network may use hosted proxies at all
+	// (hosted_proxy_plan.go)
+	proxyHostedReader func(context.Context, server.Id) bool
+	// Whether the provider liveness lease knows a pinned proxy's provider
+	// offline (proxy_device_pinned_exit.go): model.ProviderLivenessOffline in
+	// production.
+	pinnedExitOfflineReader func(context.Context, server.Id) (bool, error)
 	// Notes a Pro feature use, in process only: settings.FeatureUses, or nil
 	// for a manager without an owner.
 	featureUseNoter func(proxyId server.Id, feature string, useTime time.Time)
@@ -300,6 +312,9 @@ type ProxyDeviceManager struct {
 	// Records the network bans its devices report (proxy_device_ban.go).
 	// Stops with the manager.
 	bans *proxyDeviceBans
+	// Counts each request's outcome for its payer (dial_payer_metrics.go):
+	// the process's one family in production.
+	dialPayers *proxyDialPayers
 	// The one contract origin notification owner every device's local
 	// authority borrows (settings.ContractOriginNotificationSettings). A
 	// device's watches are per request and closed by their requests before
@@ -363,7 +378,10 @@ type proxyLockEntry struct {
 	// hit the db on every attempt.
 	found       bool
 	lockSubnets []netip.Prefix
-	expiry      time.Time
+	// the one provider the proxy is pinned to, or nil
+	// (proxy_device_pinned_exit.go)
+	pinnedExitClientId *server.Id
+	expiry             time.Time
 }
 
 func NewProxyDeviceManagerWithDefaults(ctx context.Context) *ProxyDeviceManager {
@@ -392,6 +410,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		contractAdmission:      localclient.NewContractAdmission(settings.HostedContractConcurrency),
 		schedulerPauseDetector: connect.NewSchedulerPauseDetector(cancelCtx),
 		bans:                   newProxyDeviceBans(cancelCtx, settings),
+		dialPayers:             defaultProxyDialPayers,
 	}
 	if 0 < settings.ContractOriginNotificationSettings.MaxWaiters {
 		// its goroutines park without I/O until a request registers a watch
@@ -407,6 +426,8 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 	manager.buildLogf = glog.Infof
 	manager.proxyDeviceConfigReader = model.GetProxyDeviceConfigForAdmission
 	manager.proxyFeatureReader = model.ProxyFeatureAllowedForAdmission
+	manager.proxyHostedReader = model.ProxyHostedAllowedForAdmission
+	manager.pinnedExitOfflineReader = model.ProviderLivenessOffline
 	if settings.FeatureUses != nil {
 		manager.featureUseNoter = settings.FeatureUses.Note
 	}
@@ -556,6 +577,13 @@ func (self *ProxyDeviceManager) proxyDeviceOpenOrOpening(proxyId server.Id) bool
 func (self *ProxyDeviceManager) openProxyDevice(ctx context.Context, proxyId server.Id, cancellableCreator bool) (*ProxyDevice, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// a client's open of a proxy pinned to one provider that is offline is
+	// refused before any device or lock (proxy_device_pinned_exit.go)
+	if unusedReopenHeldPath(proxyDeviceCallerFromContext(ctx).path) {
+		if err := self.checkPinnedExit(ctx, proxyId); err != nil {
+			return nil, err
+		}
 	}
 	self.lifecycleLock.Lock()
 	if self.closed {
@@ -957,7 +985,7 @@ func (self *ProxyDeviceManager) checkCaller(proxyId server.Id, addr netip.Addr) 
 // Retains the request's deadline through cold configuration reads and preserves
 // raised database cancellation as an error, never an authorization refusal.
 func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, proxyId server.Id, addr netip.Addr) error {
-	return server.HandleError1(func() error {
+	return server.HandleRequestError1(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1001,8 +1029,10 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 
 // Checks one connection's plan under its own deadline. Model reads may raise;
 // cancellation and lookup failures must remain distinct from a denied feature.
+// A denial for want of hosted proxies in the plan says so
+// (errHostedProxyProRequired).
 func (self *ProxyDeviceManager) checkFeature(ctx context.Context, proxyId server.Id, feature string) error {
-	return server.HandleError1(func() error {
+	return server.HandleRequestError1(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1011,6 +1041,9 @@ func (self *ProxyDeviceManager) checkFeature(ctx context.Context, proxyId server
 			return err
 		}
 		if !allowed {
+			if !self.hostedProxyAllowed(ctx, proxyId) {
+				return errHostedProxyProRequired
+			}
 			return errCallerNotAuthorized
 		}
 		return nil
@@ -1047,6 +1080,7 @@ func (self *ProxyDeviceManager) proxyLock(ctx context.Context, proxyId server.Id
 	}
 	if proxyDeviceConfig != nil {
 		entry.lockSubnets = proxyDeviceConfig.LockSubnets
+		entry.pinnedExitClientId = pinnedExitClientId(proxyDeviceConfig)
 	}
 	if self.settings.ProxyLockCacheTtl <= 0 || self.settings.ProxyLockCacheMaxEntries <= 0 {
 		return entry
@@ -1471,6 +1505,10 @@ type ProxyDevice struct {
 	// False for a device built without a credential, which holds as a Pro
 	// one.
 	freePlan bool
+	// The network that pays for the device's traffic, from its hosted
+	// credential, read once at construction; nil for a device built without
+	// one.
+	networkId *server.Id
 
 	// rpcListener serves device-rpc websockets relayed from the resident to
 	// this hosted device (see PushDeviceRpc). deviceGeneration identifies this
@@ -1535,6 +1573,11 @@ type ProxyDevice struct {
 	// nil for every other device. Set once at construction.
 	uniqueExitGate *uniqueExitGate
 
+	// The location of a proxy that keeps the one it was created with
+	// (proxy_device_fixed_location.go); nil for every other device. Set once
+	// at construction.
+	fixedLocation *fixedProxyLocation
+
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
 	setup proxyDeviceSetup
@@ -1585,9 +1628,12 @@ func NewProxyDevice(
 	// the plan, read once from the hosted credential's pro claim: a free
 	// device holds for its shorter hold and builds its smaller windows
 	freePlan := !localControl.Pro()
+	networkId := localControl.NetworkId()
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, proxyDeviceConfig, settings, freePlan)
-	// a refused packet to SMTP's port 25 bans the proxy's network, with
-	// nothing of the packet (proxy_device_ban.go)
+	fixedLocation := newFixedProxyLocation(proxyDeviceConfig)
+	fixedLocation.applyTo(deviceLocalSettings)
+	// a refused packet to SMTP's port 25 warns the proxy's network, and bans
+	// it on a repeat, with nothing of the packet (proxy_device_ban.go)
 	if attempt := settings.hostedSmtpAttempt; attempt != nil {
 		clientId := proxyDeviceConfig.ClientId
 		deviceLocalSettings.HostedSmtpAttempt = func() {
@@ -1598,11 +1644,8 @@ func NewProxyDevice(
 	deviceLocalSettings.ClientControl = localControl
 	deviceLocalSettings.ProviderDiscovery = localControl
 	deviceLocalSettings.LocalApi = localControl
-	// the windows read the device's own record of user traffic, which the tun's
-	// upkeep (the DoH keepalive pings it sends through the device) never
-	// refreshes; until the device exists they read as active
 	var activityDevice atomic.Pointer[ProxyDevice]
-	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(&activityDevice)
+	setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
@@ -1641,6 +1684,8 @@ func NewProxyDevice(
 
 	var dnsResolverSettings *connect.DnsResolverSettings
 	if initialDeviceState := proxyDeviceConfig.InitialDeviceState; initialDeviceState != nil {
+		// as stored, before the plan bounds it
+		model.CountProxyP2pOnlyMinimumOpened(initialDeviceState)
 		performanceProfile := initialDeviceState.PerformanceProfile
 		if freePlan {
 			// a fixed window carries every flow alone, so it holds at most
@@ -1729,10 +1774,12 @@ func NewProxyDevice(
 		tun:                     tun,
 		settings:                settings,
 		freePlan:                freePlan,
+		networkId:               &networkId,
 		receiveMonitor:          connect.NewMonitor(),
 		rpcListener:             rpcListener,
 		deviceGeneration:        deviceGeneration,
 		tunTunnelNatUnmap:       tunTunnelNatUnmap,
+		fixedLocation:           fixedLocation,
 	}
 	proxyDevice.lastActivityNanos.Store(time.Now().UnixNano())
 	activityDevice.Store(proxyDevice)
@@ -2081,8 +2128,8 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 		if !proxyPacketMatchesReceiveAddress(packet, receiveAddr) {
 			continue
 		}
-		if !self.policeUniqueExitPacket("destination_to_client", len(packet)) {
-			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		if allowed, reason := self.policeUniqueExitPacket("destination_to_client", len(packet)); !allowed {
+			observeWireGuardDrop("destination_to_client", reason, len(packet))
 			continue
 		}
 		// an exit's syn-ack announces its own packetizer's mss; the peer must
@@ -2108,11 +2155,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 	select {
 	case <-self.ctx.Done():
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropDeviceDone, len(packet))
 		return false
 	case <-receiveNotify:
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropReturnClosed, len(packet))
 		return false
 	case receive <- sharedPacket:
 		self.UpdateActivity()
@@ -2131,11 +2178,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 	select {
 	case <-self.ctx.Done():
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropDeviceDone, len(packet))
 		return false
 	case <-receiveNotify:
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropReturnClosed, len(packet))
 		return false
 	case receive <- sharedPacket:
 		self.UpdateActivity()
@@ -2146,11 +2193,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 
 func (self *ProxyDevice) Send(packet []byte) bool {
 	if !self.UpdateActivity() {
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+		observeWireGuardDrop("client_to_destination", wireGuardDropDeviceDone, len(packet))
 		return false
 	}
-	if !self.policeUniqueExitPacket("client_to_destination", len(packet)) {
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+	if allowed, reason := self.policeUniqueExitPacket("client_to_destination", len(packet)); !allowed {
+		observeWireGuardDrop("client_to_destination", reason, len(packet))
 		return false
 	}
 	// the device's tunnel nat sends the packet from the entry the peer's
@@ -2178,7 +2225,7 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 		return true
 	}
 	connect.MessagePoolReturn(ownedPacket)
-	observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+	observeWireGuardDrop("client_to_destination", wireGuardDropNotSent, len(packet))
 	return false
 }
 
@@ -2186,7 +2233,7 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 // handing it to the asynchronous DeviceLocal group path.
 func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 	if !self.UpdateActivity() {
-		observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropDeviceDone, packets, offset)
 		return 0
 	}
 	if self.uniqueExitShare != nil {
@@ -2197,8 +2244,8 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		for _, packet := range packets {
 			byteCount += max(0, len(packet)-offset)
 		}
-		if !self.policeUniqueExitPacket("client_to_destination", byteCount) {
-			observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		if allowed, reason := self.policeUniqueExitPackets("client_to_destination", len(packets), byteCount); !allowed {
+			observeWireGuardDrops("client_to_destination", reason, packets, offset)
 			return len(packets)
 		}
 	}
@@ -2214,7 +2261,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		ownedPackets = append(ownedPackets, ownedPacket)
 	}
 	if len(ownedPackets) == 0 {
-		observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets, offset)
 		return 0
 	}
 	recorder := self.flowTrace.Load()
@@ -2234,7 +2281,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 			connect.MessagePoolReturn(ownedPacket)
 		}
 		observeWireGuardPackets("client_to_destination", "delivered", packets[:sentPacketCount], offset)
-		observeWireGuardPackets("client_to_destination", "dropped", packets[sentPacketCount:], offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets[sentPacketCount:], offset)
 		return sentPacketCount
 	}
 	// DeviceLocal's batch contract consumes every pooled packet, including
@@ -2244,7 +2291,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		recorder.CompleteDnsBatch(dnsEvents, sentPacketCount, len(ownedPackets))
 	}
 	observeWireGuardPackets("client_to_destination", "delivered", packets[:sentPacketCount], offset)
-	observeWireGuardPackets("client_to_destination", "dropped", packets[sentPacketCount:], offset)
+	observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets[sentPacketCount:], offset)
 	return sentPacketCount
 }
 
@@ -2523,10 +2570,11 @@ func (self *ProxyDevice) Active() bool {
 }
 
 // UpdateActivity records user traffic, holding the device against the idle
-// reaper for its hold (usedIdleTimeout) from now on. The first traffic after a gap
-// of proxyDeviceActivityWakeGap also wakes any window that waits for a user
-// (connect NoteUserActivity), so a window whose refill the idle hold kept
-// refills at once. False once the device is done.
+// reaper for its hold (usedIdleTimeout) from now on. The device's first
+// traffic, and the first traffic after a gap of proxyDeviceActivityWakeGap,
+// also wake any window that waits for a user (connect NoteUserActivity), so a
+// window the cold hold kept at one exit, or whose refill the idle hold kept,
+// expands at once. False once the device is done.
 func (self *ProxyDevice) UpdateActivity() bool {
 	return self.recordActivity(true)
 }
@@ -2548,24 +2596,28 @@ func (self *ProxyDevice) recordActivity(userTraffic bool) bool {
 	case <-self.ctx.Done():
 		return false
 	default:
+		firstTraffic := false
 		if userTraffic && !self.carriedTraffic.Load() && self.carriedTraffic.CompareAndSwap(false, true) {
+			firstTraffic = true
 			if self.firstTraffic != nil {
 				self.firstTraffic()
 			}
 		}
 		nowNanos := time.Now().UnixNano()
 		previousNanos := self.lastActivityNanos.Swap(nowNanos)
-		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos) && self.deviceLocal != nil {
+		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos, firstTraffic) && self.deviceLocal != nil {
 			self.deviceLocal.NoteUserActivity()
 		}
 		return true
 	}
 }
 
-// Whether activity at `nowNanos`, after the previous at `previousNanos`, ends a
-// gap long enough that a window may be waiting for it.
-func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
-	return int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
+// Whether activity at `nowNanos`, after the previous at `previousNanos`, may
+// end a window's wait: it is the device's first user traffic, which the cold
+// hold waits for however soon it follows the open that built the device, or it
+// ends a gap long enough that a window may be waiting for it.
+func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64, firstTraffic bool) bool {
+	return firstTraffic || int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
 }
 
 // Whether the device had activity, user traffic or an open, at or after `since`.
@@ -2581,6 +2633,32 @@ func proxyDeviceUserActivitySince(activityDevice *atomic.Pointer[ProxyDevice]) f
 	return func(since time.Time) bool {
 		device := activityDevice.Load()
 		return device == nil || device.userActivitySince(since)
+	}
+}
+
+// Points the windows of the device in `activityDevice` at its own records:
+//   - of user activity, which the tun's upkeep (the DoH keepalive pings it
+//     sends through the device) never refreshes; until the device exists they
+//     read as active;
+//   - of whether it has carried user traffic, which its opens do not set:
+//     until it has, its windows hold one exit between them (connect's cold
+//     hold), so a device opened and never used builds one window client and
+//     its contracts instead of every exit of its windows (server
+//     docs/DB-GROWTH-1217.md, L1). Its first traffic expands them at once
+//     (recordActivity).
+func setProxyDeviceWindowActivity(deviceLocalSettings *sdk.DeviceLocalSettings, activityDevice *atomic.Pointer[ProxyDevice]) {
+	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(activityDevice)
+	deviceLocalSettings.UserTrafficCarried = proxyDeviceUserTrafficCarried(activityDevice)
+}
+
+// The windows' read of whether the device in `activityDevice` has carried
+// user traffic since it opened, for the cold hold. Opens are not traffic.
+// Before the device is stored, while it is being created, it has carried
+// none, so its windows form cold.
+func proxyDeviceUserTrafficCarried(activityDevice *atomic.Pointer[ProxyDevice]) func() bool {
+	return func() bool {
+		device := activityDevice.Load()
+		return device != nil && device.carriedTraffic.Load()
 	}
 }
 

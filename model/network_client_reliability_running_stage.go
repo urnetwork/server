@@ -253,12 +253,13 @@ const reliabilityRunningValidReadSql = `
 		valid_counts.client_id,
 		valid_counts.network_id,
 		COUNT(*),
-		SUM(1.0/valid_counts.valid_client_count),
+		SUM(COALESCE(valid_counts.latency_share_ppb / 1000000000.0, 1.0/valid_counts.valid_client_count)),
 		0::bigint
 	FROM (
 		SELECT
 			network_id,
 			client_id,
+			latency_share_ppb,
 			COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
 		FROM client_reliability
 		WHERE
@@ -286,12 +287,13 @@ const reliabilityRunningObservedReadSql = `
 			valid_counts.network_id,
 			valid_counts.client_id,
 			COUNT(*) AS valid_row_count,
-			SUM(1.0/valid_counts.valid_client_count) AS reliability_sum,
+			SUM(COALESCE(valid_counts.latency_share_ppb / 1000000000.0, 1.0/valid_counts.valid_client_count)) AS reliability_sum,
 			COUNT(*) AS observed_row_count
 		FROM (
 			SELECT
 				network_id,
 				client_id,
+				latency_share_ppb,
 				COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
 			FROM client_reliability
 			WHERE

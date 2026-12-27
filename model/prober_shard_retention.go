@@ -45,7 +45,8 @@
 //     operator block award (each reads sweeps). The rows deleted are the
 //     contract horizon reaper's own (contractHorizonDeleteDependentsSql,
 //     contractHorizonDeleteContractsSql), and the capture trigger archives a
-//     credit-bearing contract's usage in the same statement. On Main 57% of
+//     credit-bearing contract's usage in the same statement, unless it is
+//     exactly zero bytes (server.ProviderUsageArchiveKeepsSql). On Main 57% of
 //     prober contracts are zero-byte. Every contract dropped here is one the
 //     horizon reaper deletes at its horizon; this only deletes it sooner.
 //     The walk reads the contract id range of the generation's passes, from
@@ -646,7 +647,7 @@ var (
 	})
 	proberShardRetentionArchivedCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "urnetwork_prober_retention_archived_contracts_total",
-		Help: "Credit-bearing contracts the prober shard retention deleted, each archived to st_provider_usage_archive",
+		Help: "Contracts the prober shard retention deleted whose usage the capture trigger archived to st_provider_usage_archive: credit-bearing ones, except an exactly zero-byte snapshot (owner 2026-12-17)",
 	})
 	proberShardRetentionDeletedRowsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_prober_retention_deleted_rows_total",
@@ -739,7 +740,8 @@ type ProberShardRetentionReport struct {
 	Contracts map[string]int64
 	// Contracts of any payer the walk read from the primary key.
 	Walked int64
-	// Credit-bearing contracts deleted, each archived by the capture trigger.
+	// Contracts deleted whose usage the capture trigger archived: credit-bearing
+	// ones, except an exactly zero-byte snapshot.
 	Archived int64
 	// Rows deleted, by table.
 	Deleted map[string]int64

@@ -87,7 +87,7 @@ func (self *Route) RequiresStrictExpProof() bool {
 }
 
 // Serves the handler unless the refusal applies to a verified strict_exp token's
-// request.
+// request, which is answered 403, or 401 network_deleted where its network was.
 func strictExpProofGate(refusal StrictExpProofRefusal, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if bearerToken, byJwt := requestStrictExpCredential(r); byJwt != nil {
@@ -97,6 +97,12 @@ func strictExpProofGate(refusal StrictExpProofRefusal, handler http.HandlerFunc)
 				return
 			}
 			if refused {
+				// the key that a proof is held to went with a deleted network, whose devices hear of the deletion here
+				// alone: this is the route that they confirm a refusal on
+				if err := session.DeletedNetworkRefusal(r); err != nil {
+					RaiseHttpError(authenticationHttpError(err), w)
+					return
+				}
 				RaiseHttpError(fmt.Errorf("%d %s", http.StatusForbidden, StrictExpProofRefusedMessage), w)
 				return
 			}

@@ -281,30 +281,28 @@ func TestE3aOnlyWhenTheOfferEndsWithin36Hours(t *testing.T) {
 	}
 }
 
-// T2, E5b: the last note on path B is the same template with the same
-// subject ("3 free months of Pro end tomorrow"). The emailed offer is issued
-// at E4b (day 7) and E5b runs on day 11, so a late E4b (retries, a paused
-// engine) leaves the offer more than a day past "tomorrow" at E5b. The same
-// rule applies.
+// T2, E5b: the last note on path B was the same template with the same
+// subject ("3 free months of Pro end tomorrow"), sent only when the offer
+// ended within 36 hours. The trimmed sequence (owner 2026-12-21) drops E5b:
+// it ends a row as done whether the offer ends tomorrow or in days.
 func TestE5bOnlyWhenTheOfferEndsWithin36Hours(t *testing.T) {
 	f := healthy(PathB)
-	// the offer emails go only to a network that has connected (offer_gate.go)
 	f.HasConnected = true
 	f.OfferState = OfferStateActive
-	f.OfferEndsSoon = false
-	if d := Decide(StepE5, f); d.Action != ActionSkip || d.NextStep != "" {
-		t.Errorf("e5b with the offer ending in days: %+v", d)
-	}
-	f.OfferEndsSoon = true
-	if d := Decide(StepE5, f); d.Action != ActionSend || d.Template != TemplateE3LastChance || d.Opening != OpeningLastNote || d.NextStep != "" {
-		t.Errorf("e5b with the offer ending tomorrow: %+v", d)
+	for _, endsSoon := range []bool{false, true} {
+		f.OfferEndsSoon = endsSoon
+		if d := Decide(StepE5, f); d.Action != ActionExit || d.ExitReason != ExitDone || d.Template != "" {
+			t.Errorf("e5b, the offer ending soon %t: %+v", endsSoon, d)
+		}
 	}
 }
 
-// T3: path B sends the feedback email at E3b (day 5) and path A at E4a (day
-// 6). A network that flips from B to A between day 5 and 7 (it sees the
+// T3: path B sent the feedback email at E3b (day 5) and path A at E4a (day
+// 6). A network that flipped from B to A between day 5 and 7 (it sees the
 // in-app offer late) ran both: 15 networks got two or more feedback emails
-// in 60 days on Main. The feedback step goes once per network.
+// in 60 days on Main. The feedback step goes once per network, and since the
+// trimmed sequence (owner 2026-12-21) E4a is gone: path A's day 7 sends a
+// connected network nothing.
 func TestFeedbackEmailGoesOncePerNetwork(t *testing.T) {
 	f := healthy(PathB)
 	f.HasConnected = true
@@ -324,11 +322,19 @@ func TestFeedbackEmailGoesOncePerNetwork(t *testing.T) {
 	if d := Decide(StepE3, f); d.Action != ActionSkip || d.NextStep != StepE4 {
 		t.Errorf("e3b after the feedback email: %+v", d)
 	}
-	// without an earlier feedback email, E4a is the feedback email
+	// without an earlier feedback email, path A's day 7 still sends a
+	// connected network nothing: E4a's feedback is dropped
 	f.Path = PathA
 	f.FeedbackEmailSent = false
-	if d := Decide(StepE4, f); d.Action != ActionSend || d.Template != TemplateE4Feedback || d.Variant != VariantEngaged {
+	if d := Decide(StepE4, f); d.Action != ActionSkip || d.NextStep != "" {
 		t.Errorf("e4a: %+v", d)
+	}
+	// and E3b's feedback goes only to a network that connected: the
+	// not-activated feedback email is dropped
+	f.Path = PathB
+	f.HasConnected = false
+	if d := Decide(StepE3, f); d.Action != ActionSkip || d.NextStep != StepE4 {
+		t.Errorf("e3b, never connected: %+v", d)
 	}
 }
 
@@ -341,7 +347,8 @@ func TestFeedbackEmailGoesOncePerNetwork(t *testing.T) {
 // the App Store's 2026.8.17 has none, so an iPhone reader was told to add a
 // widget the app lacks. A Mac has no home screen (it gets the desktop email
 // once uploaded, TestE2MacGetsTheDesktopEmail), and an unknown platform gets
-// neither. The not-activated variant is a connect nudge and goes everywhere.
+// neither. The not-activated variant was a connect nudge that went
+// everywhere; the trimmed sequence (owner 2026-12-21) drops it everywhere.
 func TestE2WidgetEmailOnlyWhereThereIsAWidget(t *testing.T) {
 	for _, c := range []struct {
 		platform    string
@@ -368,7 +375,7 @@ func TestE2WidgetEmailOnlyWhereThereIsAWidget(t *testing.T) {
 			t.Errorf("e2 activated on %q (widget build %t), which has no widget: %+v", platform, c.widgetBuild, d)
 		}
 		f.HasConnected = false
-		if d := Decide(StepE2, f); d.Action != ActionSend || d.Variant != VariantNotActivated {
+		if d := Decide(StepE2, f); d.Action != ActionSkip || d.NextStep != StepE3 {
 			t.Errorf("e2 not activated on %q: %+v", platform, d)
 		}
 	}

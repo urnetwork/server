@@ -25,9 +25,10 @@ func TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts(t *testin
 	if got := migrationCatalogAuthorityHead(nil); got != first-1 {
 		t.Fatalf("absent contracts certified head %d", got)
 	}
-	// a pending build's groups own contracts too (sidecarGroupMigrationContracts)
-	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); got != server.MigrationCount() {
-		t.Fatalf("current source catalog head %d differs from the linked source's %d", got, server.MigrationCount())
+	// the pending groups' versions have their contracts too (migration_group_schema.go), so a build that links them is
+	// known through its last version, and one that doesn't through the last registered one, which is then the same
+	if got, want := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()), server.MigrationCount(); got != want {
+		t.Fatalf("current source catalog head %d differs from the %d versions this build links", got, want)
 	}
 }
 

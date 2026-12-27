@@ -90,7 +90,7 @@ func TestE2eUserHome8(t *testing.T) {
 		}
 
 		// api takes no entry of a fallen network's log, so nothing a device writes on its own starts a deleted one again
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 
 		// 1. How each plan ends. Sam cancels in the App Store, Dana's card fails and its billing grace runs out, and
 		// nothing says why Acme's and Lee's ended. Ben and Kim go on paying.
@@ -102,6 +102,7 @@ func TestE2eUserHome8(t *testing.T) {
 		store.failCard(ctx, dana, server.NowUtc().Add(-time.Hour))
 		journey.endUnexplained(ctx, acme, server.NowUtc().Add(-time.Hour))
 		journey.endUnexplained(ctx, lee, server.NowUtc().AddDate(0, 0, -85))
+		journey.logsMovedHome(ctx)
 		for _, network := range journey.networks {
 			journey.count(ctx, network)
 		}

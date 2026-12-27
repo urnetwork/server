@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -270,6 +271,8 @@ func TestProxyWgConfigResentWithKeyMakesOneConfig(t *testing.T) {
 // in their order, a clock that stands still, and the network on UR Pro.
 func installIdempotencyTestUniqueExits(t testing.TB, ctx context.Context, networkId server.Id, addresses ...string) {
 	t.Helper()
+	// a best-available set asks for the caller's country, and the test config has no database of its own
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	now := server.NowUtc()
 	providerClientIds := []server.Id{}
 	for _, address := range addresses {
@@ -381,6 +384,7 @@ func TestRotateProxyExitResentWithKeyRotatesOnce(t *testing.T) {
 // A device's exit rotation resent with its key moves the exit once, and the
 // resend is answered with the new exit, as for a proxy.
 func TestRotateClientExitResentWithKeyRotatesOnce(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -683,6 +687,8 @@ func installIdempotencyTestExtenderConfig(t testing.TB) int {
 		popConfig()
 		controller.Testing_ResetExtenderConfig()
 	})
+	// the caller of these tests is on loopback
+	t.Cleanup(controller.Testing_SetExtenderActivateAddresses(func(netip.Addr) bool { return true }))
 	closedListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

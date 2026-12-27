@@ -26,16 +26,24 @@ type sidecarLimitsResult struct {
 // tier and every limit after its network_sidecar_limit rows, for local pre-checks, and
 // the reason for a grace where the caller's person may see the network's billing.
 // Client class on §7.4's strict_exp allowlist (api/route_authz.go). Reads no Postgres
-// once the tier and the row snapshot are warm (R-QUOTA-5), but for a network in a lapse
-// that a failed payment began, whose caller's role it reads.
+// once the tier and the row snapshot are warm (R-QUOTA-5), but for where the network is
+// billed, one row by its key, for a network in a lapse that a failed payment began, whose
+// caller's role it reads, and for a network whose log is with us: whether a device
+// moved it here, and if so whether its files are taken. With them how many devices the
+// network may have connected and has (NetworkDeviceLimits), one Redis read, and when its
+// first days with their lower limits end (NetworkFirstDaysLimits), one row by its key.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecarLimitsResult, error) {
 		networkId := clientSession.ByJwt.NetworkId
-		limits, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
+		counted, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
+		graceReason := model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, counted.GraceKind, clientSession.ByJwt.ClientId)
+		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, counted)
+		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))
+		limits = model.NetworkFirstDaysLimits(clientSession.Ctx, networkId, limits)
 		return &sidecarLimitsResult{
-			QuotaLimits:    limits,
+			QuotaLimits:    model.NetworkLogMoveLimits(limits),
 			StoredByteTime: storedByteTime,
-			GraceReason:    model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, limits.GraceKind, clientSession.ByJwt.ClientId),
+			GraceReason:    graceReason,
 		}, nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)

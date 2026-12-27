@@ -36,7 +36,6 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar"
-	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -232,24 +231,11 @@ func newScimRouteWorld(t testing.TB) *scimRouteWorld {
 	userId := server.NewId()
 	networkName := fmt.Sprintf("scim%s", strings.ReplaceAll(self.networkId.String(), "-", "")[:12])
 	model.Testing_CreateNetwork(ctx, self.networkId, networkName, userId)
-	// a paid network on a compute plan keeps its log at api; without them its devices look for a store of their own (§48.11)
-	now := server.NowUtc()
-	model.AddTransferBalance(ctx, &model.TransferBalance{
-		NetworkId:             self.networkId,
-		StartTime:             now,
-		EndTime:               now.Add(30 * 24 * time.Hour),
-		StartBalanceByteCount: 1024,
-		BalanceByteCount:      1024,
-		Pro:                   true,
-	})
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `
-			INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
-			VALUES ($1, $2, $3, 'scim-plan', $4, $5, $6, $4)
-		`, self.networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), now,
-			now.Add(30*24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
-	})
-	model.UpdateProNetwork(ctx, self.networkId)
+	// our servers hold the network's log, as they do a Team's: a network without a compute plan is otherwise told by its
+	// limits that its own devices do, and its Sidecars would post no statement to api (DESIGN.md §20.7, §11.13.1)
+	if err := model.Testing_HoldNetworkLog(ctx, self.networkId); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.networkId)))
 	self.root = "Bearer " + session.NewByJwt(self.networkId, userId, networkName, false, false).Testing_Sign()
 	self.transport = &scimRouteTransport{handler: router.NewRouter(ctx, Routes()), counts: map[string]int{}}

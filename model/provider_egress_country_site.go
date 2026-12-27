@@ -636,6 +636,9 @@ type ProviderEgressCountrySiteJudgement struct {
 //     A failure judged the provider's own is that provider's: the provider is
 //     excluded from every bucket and left out of this evidence.
 //
+// One that meets them all stays on probation, held, while mayGraduate is false
+// (ProviderEgressSiteSettings.CountrySitesMayGraduate).
+//
 // Scored, it is demoted to probation when any of these holds:
 //   - a TLS failure on it in the recent days is judged a site or place fault;
 //   - it collapsed in the recent days (providerEgressCountrySiteCollapse);
@@ -648,6 +651,7 @@ func JudgeProviderEgressCountrySite(
 	state *ProviderEgressCountrySite,
 	evidence []ProviderEgressCountrySiteNetworkEvidence,
 	findings []ProviderEgressCountrySiteTlsFinding,
+	mayGraduate bool,
 	now time.Time,
 ) ProviderEgressCountrySiteJudgement {
 	judged := *state
@@ -715,6 +719,9 @@ func JudgeProviderEgressCountrySite(
 	}
 	if summary.Lower < -ProviderEgressCountrySiteGraduateMargin || summary.LoadDifference < -ProviderEgressCountrySiteGraduateMargin {
 		return unchanged("worse than the general catalog for the same providers; " + evidenceText)
+	}
+	if !mayGraduate {
+		return unchanged("ready to graduate, held (country_sites_may_graduate is off); " + evidenceText)
 	}
 	graduatedTime := now
 	judged.Scored = true

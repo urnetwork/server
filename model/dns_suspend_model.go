@@ -494,8 +494,7 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 
 	rows := planDnsSuspensionRows(stored, apexes, before, suspension)
 	var communityVerified *bool
-	if before.zoneSuspended && !suspension.zoneSuspended && len(apexes) > 0 && networkId != (server.Id{}) &&
-		GetNetworkLogLocalSettings().CommunityLocal {
+	if before.zoneSuspended && !suspension.zoneSuspended && len(apexes) > 0 && networkId != (server.Id{}) {
 		if verified, community := dnsZoneVerificationWithQuery(ctx, tx, networkId, now); community {
 			communityVerified = &verified
 			rows.reconcileCommunityEdge(apexes[0], stored, verified)

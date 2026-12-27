@@ -185,34 +185,19 @@ func verifySeekerNftHolder(
 	lookup seekerHolderLookup,
 ) (*VerifySeekerNftHolderResult, error) {
 
-	isValid, err := model.VerifySolanaSignature(
-		verify.PublicKey,
-		verify.Message,
-		verify.Signature,
-	)
-
+	// a Seeker challenge issued to this network is used once, and proves the
+	// wallet by its own signature check (seeker_verify_challenge.go)
+	bound, refusal, err := useSeekerVerifyChallenge(verify, session)
 	if err != nil {
-		// A verifier error is client input -- a signature that is not base64,
-		// or not 64 bytes -- so answer it in the structured body like the
-		// !isValid case below. Returning it as a transport error made the
-		// router emit a 500 carrying the raw text instead.
-		glog.Infof("[wallet]seeker signature verification failed: %s\n", err.Error())
-		return &VerifySeekerNftHolderResult{
-			Success: false,
-			Error: &VerifySeekerNftHolderError{
-				Code:    VerifySeekerNftHolderErrorCodeInvalidSignature,
-				Message: "Invalid signature",
-			},
-		}, nil
+		return nil, err
 	}
-	if !isValid {
-		return &VerifySeekerNftHolderResult{
-			Success: false,
-			Error: &VerifySeekerNftHolderError{
-				Code:    VerifySeekerNftHolderErrorCodeInvalidSignature,
-				Message: "Invalid signature",
-			},
-		}, nil
+	if refusal != nil {
+		return refusal, nil
+	}
+	if !bound {
+		if result, err := verifySeekerUnboundSignature(verify, session); result != nil || err != nil {
+			return result, err
+		}
 	}
 
 	// A failed lookup is answered with its code in the body, as the apps
@@ -467,4 +452,45 @@ func heliusSearchAssetsSaga(
 		},
 	)
 	return result, heliusError(apiKey, err)
+}
+
+// The form from before challenges: a signature over text the app wrote, still
+// accepted (useSeekerVerifyChallenge) and counted. Answers a refusal, or nil to
+// go on.
+func verifySeekerUnboundSignature(
+	verify *VerifySeekerNftHolderArgs,
+	session *session.ClientSession,
+) (*VerifySeekerNftHolderResult, error) {
+	isValid, err := model.VerifySolanaSignature(
+		verify.PublicKey,
+		verify.Message,
+		verify.Signature,
+	)
+
+	if err != nil {
+		// A verifier error is client input -- a signature that is not base64,
+		// or not 64 bytes -- so answer it in the structured body like the
+		// !isValid case below. Returning it as a transport error made the
+		// router emit a 500 carrying the raw text instead.
+		glog.Infof("[wallet]seeker signature verification failed: %s\n", err.Error())
+		return &VerifySeekerNftHolderResult{
+			Success: false,
+			Error: &VerifySeekerNftHolderError{
+				Code:    VerifySeekerNftHolderErrorCodeInvalidSignature,
+				Message: "Invalid signature",
+			},
+		}, nil
+	}
+	if !isValid {
+		return &VerifySeekerNftHolderResult{
+			Success: false,
+			Error: &VerifySeekerNftHolderError{
+				Code:    VerifySeekerNftHolderErrorCodeInvalidSignature,
+				Message: "Invalid signature",
+			},
+		}, nil
+	}
+
+	countSeekerVerifyUnbound(session.ClientInfo, server.NowUtc())
+	return nil, nil
 }

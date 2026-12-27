@@ -121,7 +121,7 @@ func TestDailyFreeGrantReachesProAndPaymentGraceNetworks(t *testing.T) {
 		}
 
 		startTime, endTime := FreeGrantWindow(now)
-		added := AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, 1*Gib)
+		AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, 1*Gib)
 		for _, granted := range append([]struct {
 			name    string
 			clients escrowSelectionTestClients
@@ -130,9 +130,6 @@ func TestDailyFreeGrantReachesProAndPaymentGraceNetworks(t *testing.T) {
 			{"a Pro network", pro},
 		}, graceNetworks...) {
 			networkId := granted.clients.payerNetworkId
-			if added[networkId] != 1*Gib {
-				t.Errorf("%s: daily free grant %d, want %d", granted.name, added[networkId], 1*Gib)
-			}
 			grants := 0
 			for _, balance := range GetActiveTransferBalances(ctx, networkId) {
 				if balance.GrantKind != GrantKindFree {

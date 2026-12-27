@@ -604,8 +604,8 @@ func (self *directComputeWorld) addCallers(ctx context.Context, name string, cou
 // Lets a case begin with an empty ledger and fund the enrolled network later.
 func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name string, count int, initialNanoUsd int64) []*directComputeCaller {
 	self.t.Helper()
-	// The fixture hosts the config log and member vault. Establish that
-	// storage entitlement before enrollment, independently of compute funding.
+	// The fixture's member vault is paid by Pro, bought before enrollment and
+	// independently of compute funding. Our servers hold its log (T3Network.HoldLog).
 	account, err := self.T3().AddNetwork(ctx, name)
 	if err != nil {
 		self.t.Fatal(err)
@@ -763,8 +763,13 @@ func (self *directFixtureSigner) Hotkey(provider computeservice.ComputeProviderI
 	return &computeservice.ComputeHotkey{Ss58: key.Hotkey(), PublicKey: key.PublicKey(), Scheme: key.Scheme()}, nil
 }
 
+// The fixture sets no limits.
+func (self *directFixtureSigner) Permit(ctx context.Context, _ computeservice.ComputeProviderId, _ computeservice.ComputeHotkeySpend) error {
+	return ctx.Err()
+}
+
 // Signs what the stock broker and adapter send, tracking call signatures.
-func (self *directFixtureSigner) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+func (self *directFixtureSigner) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, spend *computeservice.ComputeHotkeySpend) ([]byte, error) {
 	if _, err := self.Hotkey(provider); err != nil {
 		return nil, err
 	}

@@ -18,6 +18,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// The longest name a key may be given, in runes: account_api_key.name's length.
+const MaxApiKeyNameLength = 128
+
 // Tunables of API keys; their lifetime is NetworkAuthKeySettings'
 // ApiKeyMaxLifetime.
 type AccountApiKeySettings struct {
@@ -46,6 +49,10 @@ type CreateApiKeyArgs struct {
 	// §7.8: the key's lifetime, at most 365 days, which is also the lifetime of a
 	// key created without one
 	DurationSeconds *int64 `json:"duration_seconds,omitempty"`
+	// an agent key's policy: caps, locations, expiry and payment cap
+	// (agent_key_model.go; DESIGN-MCP.md §51.5). Absent, the key is an API
+	// key as before.
+	Agent *AgentKeyPolicyArgs `json:"agent,omitempty"`
 }
 
 type CreateApiKeyError struct {
@@ -58,6 +65,7 @@ type CreateApiKeyResult struct {
 	Name       string             `json:"name,omitempty"`
 	Scopes     []string           `json:"scopes,omitempty"`
 	ExpireTime *time.Time         `json:"expire_time,omitempty"`
+	Agent      *AgentKeyPolicy    `json:"agent,omitempty"`
 	Error      *CreateApiKeyError `json:"error,omitempty"`
 }
 
@@ -128,6 +136,14 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 		}, nil
 	}
 
+	// a key with caps cannot make a key without them: an agent key mints no
+	// keys (agent_key_model.go)
+	if session.ApiKeyId != nil {
+		if policy := GetAgentKeyPolicy(session.Ctx, *session.ApiKeyId); policy != nil {
+			return nil, errApiKeySessionManagesKeys
+		}
+	}
+
 	// §7.8's scopes, expiry and creator live in MG0's columns; a binary
 	// without them makes a legacy key, and refuses to make one that asks for
 	// what it cannot store
@@ -169,6 +185,14 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 	var apiKeyId server.Id
 	var apiKey string
 	var refusal error
+	var policy *AgentKeyPolicy
+	now := server.NowUtc()
+	if createApiKey.Agent != nil {
+		// checked before the transaction, against a placeholder id
+		if _, policyErr := createApiKey.Agent.policy(server.Id{}, session.ByJwt.NetworkId, now); policyErr != nil {
+			return &CreateApiKeyResult{Error: &CreateApiKeyError{Message: policyErr.Message}}, nil
+		}
+	}
 
 	server.Tx(session.Ctx, func(tx server.PgTx) {
 		refusal = nil
@@ -180,6 +204,7 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 			return
 		}
 		apiKeyId = server.NewId()
+		policy = nil
 
 		var keyErr error
 		apiKey, keyErr = generateApiKey()
@@ -236,6 +261,17 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 			))
 		}
 
+		if createApiKey.Agent != nil {
+			// checked above; the same args give the same policy
+			policy, _ = createApiKey.Agent.policy(apiKeyId, session.ByJwt.NetworkId, now)
+			setAgentKeyPolicyInTx(session.Ctx, tx, policy)
+		}
+
+		recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+			Change:    AccountChangeApiKeyCreated,
+			SubjectId: apiKeyId.String(),
+			New:       createApiKey.Name,
+		})
 		oweSecurityApiKeyNoticeInTx(
 			session.Ctx,
 			tx,
@@ -262,6 +298,7 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 		Name:       createApiKey.Name,
 		Scopes:     scopes,
 		ExpireTime: expireTime,
+		Agent:      policy,
 	}, nil
 }
 
@@ -276,7 +313,18 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 //
 // The key's auth codes die with it (§2.8 api-11), and the network token one
 // minted names the key, so it ends with the row (session.ByJwt.ApiKeyId).
+//
+// An agent key deletes no key but itself, as it revokes no other
+// (RevokeApiKey): a key the network handed an agent must not take the
+// network's other keys away. Its refusal is ApiKeyManagementRefused. An API
+// key without a policy is the network's credential (AUTHZ1.md) and still
+// rotates the network's keys.
 func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
+	if session.ApiKeyId != nil && (apiKeyId == nil || *apiKeyId != *session.ApiKeyId) {
+		if GetAgentKeyPolicy(session.Ctx, *session.ApiKeyId) != nil {
+			return errApiKeySessionManagesKeys
+		}
+	}
 	server.Tx(session.Ctx, func(tx server.PgTx) {
 		watch := watchApiKeyDeleteInTx(session.Ctx, tx, session.ByJwt.NetworkId, apiKeyId)
 		tag := server.RaisePgResult(tx.Exec(
@@ -293,6 +341,12 @@ func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
 			if server.SidecarMg0Linked() {
 				removeApiKeyAuthCodesInTx(session.Ctx, tx, *apiKeyId)
 			}
+			endDeletedAgentKeysInTx(session.Ctx, tx, session.ByJwt.NetworkId, []server.Id{*apiKeyId})
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change:    AccountChangeApiKeyDeleted,
+				SubjectId: apiKeyId.String(),
+				Previous:  watch.name,
+			})
 			AddAdminEventInTx(
 				session.Ctx,
 				tx,
@@ -300,6 +354,9 @@ func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
 			)
 		}
 	})
+	if apiKeyId != nil {
+		forgetApiKeyUsable(*apiKeyId)
+	}
 	return nil
 }
 
@@ -332,6 +389,8 @@ type PublicAccountApiKey struct {
 	Scopes     []string   `json:"scopes,omitempty"`
 	ExpireTime *time.Time `json:"expire_time,omitempty"`
 	Creator    *server.Id `json:"creator,omitempty"`
+	// an agent key's policy, revoke included; nil for a key without one
+	Agent *AgentKeyPolicy `json:"agent,omitempty"`
 }
 
 /**
@@ -389,6 +448,12 @@ func GetAccountApiKeys(session *session.ClientSession) (apiKeys []*PublicAccount
 			apiKeys = append(apiKeys, apiKey)
 		}
 		server.Raise(result.Err())
+		result.Close()
+
+		policies := getAgentKeyPoliciesInTx(session.Ctx, tx, session.ByJwt.NetworkId)
+		for _, apiKey := range apiKeys {
+			apiKey.Agent = policies[apiKey.Id]
+		}
 	})
 	return
 }
@@ -464,10 +529,11 @@ func RemoveExpiredApiKeys(ctx context.Context, minTime time.Time) (removedCount 
 		time.Now().Add(retentionRunBudget),
 		func(tx server.PgTx) int64 {
 			apiKeyIds := []server.Id{}
+			networkApiKeyIds := map[server.Id][]server.Id{}
 			result, err := tx.Query(
 				ctx,
 				`
-					SELECT api_key_id
+					SELECT api_key_id, network_id
 					FROM account_api_key
 					WHERE expire_time < $1
 					ORDER BY expire_time
@@ -479,9 +545,10 @@ func RemoveExpiredApiKeys(ctx context.Context, minTime time.Time) (removedCount 
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
-					var apiKeyId server.Id
-					server.Raise(result.Scan(&apiKeyId))
+					var apiKeyId, networkId server.Id
+					server.Raise(result.Scan(&apiKeyId, &networkId))
 					apiKeyIds = append(apiKeyIds, apiKeyId)
+					networkApiKeyIds[networkId] = append(networkApiKeyIds[networkId], apiKeyId)
 				}
 			})
 			if len(apiKeyIds) == 0 {
@@ -489,6 +556,10 @@ func RemoveExpiredApiKeys(ctx context.Context, minTime time.Time) (removedCount 
 			}
 			for _, apiKeyId := range apiKeyIds {
 				removeApiKeyAuthCodesInTx(ctx, tx, apiKeyId)
+			}
+			// an agent key's clients end with it, as when it is deleted
+			for networkId, networkKeyIds := range networkApiKeyIds {
+				endDeletedAgentKeysInTx(ctx, tx, networkId, networkKeyIds)
 			}
 			tag := server.RaisePgResult(tx.Exec(
 				ctx,

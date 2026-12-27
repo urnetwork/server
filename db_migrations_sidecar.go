@@ -51,11 +51,12 @@ const (
 	sidecarMailPolicyMigrationId              = "sidecar_mail_dns_policy"
 	sidecarMailObservationMigrationId         = "sidecar_mail_dns_observation"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
-	sidecarInviteJoinMigrationId              = "sidecar_invite_join"
-	sidecarTeamSeatMigrationId                = "sidecar_team_seat"
-	sidecarMemberInviteMigrationId            = "sidecar_member_invite"
 	sidecarWalletDoubleKeyMigrationId         = "sidecar_wallet_double_key"
 	sidecarInviteScimUserMigrationId          = "sidecar_invite_scim_user"
+	sidecarTeamChargesMigrationId             = "sidecar_team_charges"
+	servicesInquiryMigrationId                = "services_inquiry"
+	sidecarMemberSuspensionMigrationId        = "sidecar_member_suspension"
+	sidecarPlanEndMigrationId                 = "sidecar_plan_end"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -89,11 +90,12 @@ var (
 	sidecarMailPolicyLinked              = sidecarGroupLinked(sidecarMailPolicyMigrationId)
 	sidecarMailObservationLinked         = sidecarGroupLinked(sidecarMailObservationMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
-	sidecarInviteJoinLinked              = sidecarGroupLinked(sidecarInviteJoinMigrationId)
-	sidecarTeamSeatLinked                = sidecarGroupLinked(sidecarTeamSeatMigrationId)
-	sidecarMemberInviteLinked            = sidecarGroupLinked(sidecarMemberInviteMigrationId)
 	sidecarWalletDoubleKeyLinked         = sidecarGroupLinked(sidecarWalletDoubleKeyMigrationId)
 	sidecarInviteScimUserLinked          = sidecarGroupLinked(sidecarInviteScimUserMigrationId)
+	sidecarTeamChargesLinked             = sidecarGroupLinked(sidecarTeamChargesMigrationId)
+	servicesInquiryLinked                = sidecarGroupLinked(servicesInquiryMigrationId)
+	sidecarMemberSuspensionLinked        = sidecarGroupLinked(sidecarMemberSuspensionMigrationId)
+	sidecarPlanEndLinked                 = sidecarGroupLinked(sidecarPlanEndMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -152,6 +154,39 @@ func SidecarMailObservationMigrationVersion() int {
 	return CodeMigrationVersion(sidecarMailObservationMigrationId)
 }
 
+// Whether a team holds its switch for what it pays at other networks' sites (owner decision 1145). Nothing may read or
+// write the two columns while it is false.
+func SidecarTeamChargesLinked() bool {
+	return SidecarMg6Linked() && sidecarTeamChargesLinked()
+}
+
+// Whether a membership can be suspended and brought back, and a removal can wait (owner decision 1446). Nothing may read
+// or write the two columns while it is false.
+func SidecarMemberSuspensionLinked() bool {
+	return SidecarMg6Linked() && sidecarMemberSuspensionLinked()
+}
+
+// The marker follows both columns and their index, or is zero in an unlinked binary.
+func SidecarMemberSuspensionMigrationVersion() int {
+	return CodeMigrationVersion(sidecarMemberSuspensionMigrationId)
+}
+
+// Whether this binary links network_plan_end, the day a network's plan ended (owner decision 1504). Nothing may read or
+// write the table while it is false.
+func SidecarPlanEndLinked() bool {
+	return sidecarPlanEndLinked()
+}
+
+// The marker follows the table, or is zero in an unlinked binary.
+func SidecarPlanEndMigrationVersion() int {
+	return CodeMigrationVersion(sidecarPlanEndMigrationId)
+}
+
+// The marker follows both columns, or is zero in an unlinked binary.
+func SidecarTeamChargesMigrationVersion() int {
+	return CodeMigrationVersion(sidecarTeamChargesMigrationId)
+}
+
 // The marker follows every mail DNS table, index and scheduling column.
 // Its position changes when a pending group grows. A release links none.
 func SidecarMailDnsMigrationVersion() int {
@@ -163,16 +198,10 @@ func SidecarAbuseFlaggerAttributionLinked() bool {
 	return sidecarAbuseFlaggerAttributionLinked()
 }
 
-// Whether this binary links the bought seats of a Team (§20.9; owner decision 929): the further seats Stripe bills, the
-// orders that buy them and the joins that wait for one. Nothing may read or write them while it is false, and a Team's
-// joins then ask for no seat.
-func SidecarTeamSeatLinked() bool {
-	return SidecarMg6Linked() && sidecarTeamSeatLinked()
-}
-
-// The seat marker follows the group's tables and columns, or zero in an unlinked binary.
-func SidecarTeamSeatMigrationVersion() int {
-	return CodeMigrationVersion(sidecarTeamSeatMigrationId)
+// Whether this binary links services_inquiry, the Services form's three newer kinds of request
+// (model/services_inquiry_model.go). They are refused while it is false.
+func ServicesInquiryLinked() bool {
+	return servicesInquiryLinked()
 }
 
 // Whether this binary links MG6: §7's Team tables, §8's network_acl_share, §17's
@@ -265,12 +294,6 @@ func sidecarComputeMigrationValues(parts ...[]*operator.Migration) []any {
 // overrides refuse in the same way (localEvaluationCredential).
 func sidecarPendingAllowed(env string, testBinary bool) bool {
 	return testBinary || env == "local" || env == "canary"
-}
-
-// Whether a device's identity row can hold the invite it joined a team by, beside MG6's invitations and the invite its
-// member accepted (§7.5).
-func SidecarInviteJoinLinked() bool {
-	return SidecarMg6Linked() && sidecarInviteJoinLinked() && sidecarMemberInviteLinked()
 }
 
 // Whether a sign-in wallet's row can hold the double key its network registered (DESIGN-MCP §51.5). Nothing may read or

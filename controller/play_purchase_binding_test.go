@@ -7,7 +7,8 @@ package controller
 // welcome offer, so its buyer paid and got nothing (class X of factury
 // support/pro-uncredited-1208). Owner 2026-12-08, "Yes, bind via signed-in
 // app": it is bound to the network whose signed-in app reports it, and a token
-// that belongs to another network is never moved. They drive the real
+// that belongs to another network is never moved while that account is there
+// (play_purchase_move_test.go has the accounts that are gone). They drive the real
 // VerifyPlayPurchase against the hermetic fake Android Publisher API
 // (newPlayWebhookTestEnv) with the db steps replaced by a fake transactional
 // store and a fixed offer clock, so they run without the test database.
@@ -16,6 +17,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +46,10 @@ type playBindingFakeState struct {
 	bindings map[string]playBindingFakeBinding
 	// ledger: purchase token + max expiry -> network (the overlap gate)
 	ledger map[string]server.Id
+	// the networks with a deletion record, and the guests nobody can reach
+	deleted           map[server.Id]bool
+	unreachableGuests map[server.Id]bool
+	moves             map[string]model.StorePurchaseMove
 }
 
 func (self *playBindingFakeState) clone() *playBindingFakeState {
@@ -52,6 +58,13 @@ func (self *playBindingFakeState) clone() *playBindingFakeState {
 		offers:   map[server.Id]model.OnboardingOffer{},
 		bindings: map[string]playBindingFakeBinding{},
 		ledger:   map[string]server.Id{},
+
+		deleted:           maps.Clone(self.deleted),
+		unreachableGuests: maps.Clone(self.unreachableGuests),
+		moves:             maps.Clone(self.moves),
+	}
+	if c.moves == nil {
+		c.moves = map[string]model.StorePurchaseMove{}
 	}
 	for k, v := range self.networks {
 		c.networks[k] = v
@@ -144,6 +157,8 @@ type playBindingFakeEnv struct {
 	renewals []*PlaySubscriptionRenewalArgs
 	// the support records, once per store, action and evidence
 	recorded []*model.PaymentReconciliationEvent
+	// the purchases a move recorded
+	movedPurchaseTokens []string
 }
 
 // installPlayBindingFakes stands up the fake Publisher API and swaps every db
@@ -168,6 +183,9 @@ func installPlayBindingFakes(t *testing.T) *playBindingFakeEnv {
 	previousRefresh := playPurchaseBindingProRefreshFunc
 	previousLookup := playPurchaseBindingLookupFunc
 	previousRecord := playRecordUnownedPurchaseFunc
+	previousFollowMove := playFollowMoveFunc
+	previousMoveRun := playPurchaseMoveRunFunc
+	previousBindingRow := playPurchaseBindingRowFunc
 	t.Cleanup(func() {
 		playVerifyRateLimitFunc = previousRateLimit
 		playVerifyRenewalFunc = previousRenewal
@@ -177,7 +195,31 @@ func installPlayBindingFakes(t *testing.T) *playBindingFakeEnv {
 		playPurchaseBindingProRefreshFunc = previousRefresh
 		playPurchaseBindingLookupFunc = previousLookup
 		playRecordUnownedPurchaseFunc = previousRecord
+		playFollowMoveFunc = previousFollowMove
+		playPurchaseMoveRunFunc = previousMoveRun
+		playPurchaseBindingRowFunc = previousBindingRow
 	})
+	playFollowMoveFunc = func(connOwner server.PgConn, ctx context.Context, purchaseToken string, sub *PlaySubscription, namedNetworkId server.Id, inherit bool) server.Id {
+		if move, ok := env.state.moves[purchaseToken]; ok {
+			return move.ToNetworkId
+		}
+		return namedNetworkId
+	}
+	playPurchaseMoveRunFunc = func(
+		clientSession *session.ClientSession,
+		callback func(store storePurchaseMoveTx[*playMovePurchase]) storePurchaseMoveResult,
+	) storePurchaseMoveResult {
+		staged := env.state.clone()
+		result := callback(&playMoveFakeStore{state: staged, env: env})
+		if result.commit {
+			env.state = staged
+		}
+		return result
+	}
+	playPurchaseBindingRowFunc = func(ctx context.Context, purchaseToken string) (server.Id, string, bool) {
+		binding, ok := env.state.bindings[purchaseToken]
+		return binding.networkId, binding.root, ok
+	}
 	// model.AddPaymentReconciliationEventOnce
 	playRecordUnownedPurchaseFunc = func(ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
 		for _, recorded := range env.recorded {

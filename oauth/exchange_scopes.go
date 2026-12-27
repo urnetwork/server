@@ -61,13 +61,15 @@ package oauth
 // exchangeCommunityGrant instead: sockets, dns, certs and mail tokens to any
 // active sidecar client of the network, with no admission checked, no scope,
 // no member and proj_v 0, the gates behind them checking only that both ends
-// are the network's clients (§8.10). compute's token is issued alike, as
-// sockets' is (DESIGN-COMPUTE §14.2's Auth row, D-CACL-9): the broker applies
-// its defaults to a Community caller, and until its Community rule reads one it
-// finds no state for the network and answers 503, allowing nothing. evs and
-// gkm are refused it outside a downgrade's grace (exchange.go). In a grace evs
-// and gkm come from Grant as for any network, over api's last state, the tip at
-// which api stopped writing.
+// are the network's clients (§8.10). Support's token alone has scopes and a
+// member there (exchangeCommunityFeedback; number 1552 of the release's
+// record), since the support conversation lies with URnetwork on every plan.
+// compute's token is issued as sockets' is (DESIGN-COMPUTE §14.2's Auth row,
+// D-CACL-9): the broker applies its defaults to a Community caller, and until
+// its Community rule reads one it finds no state for the network and answers
+// 503, allowing nothing. evs and gkm are refused it outside a downgrade's grace
+// (exchange.go). In a grace evs and gkm come from Grant as for any network, over
+// api's last state, the tip at which api stopped writing.
 //
 // Refused whole: a client whose sidecar the state revoked, reaped, parked or
 // suspended, whose not_after passed or whose member left (invalid_grant); an
@@ -135,6 +137,9 @@ var (
 	// whether the network's log resumed after a site loss, which ends its
 	// re-seed mode
 	exchangeReseedResumed = model.ConfigReseedResumed
+	// the client's owner row, and the member that a user is in a network
+	exchangeClientOwner   = model.GetClientOwner
+	exchangeSponsorMember = urcliTokenMemberId
 )
 
 // The real ExchangeScopeSource over a gate.
@@ -199,8 +204,11 @@ func exchangeCommunityGrant(ctx context.Context, request *ExchangeScopeRequest) 
 	if request == nil {
 		return nil, fmt.Errorf("%w: no request", ErrInvalidRequest)
 	}
+	if request.Audience == exchangeFeedbackAudience {
+		return exchangeCommunityFeedback(ctx, request)
+	}
 	if !exchangeCommunityAudiences[request.Audience] {
-		return nil, fmt.Errorf("%w: a Community network's exchange issues sockets, dns, certs, mail and compute alone", ErrInvalidTarget)
+		return nil, fmt.Errorf("%w: a Community network's exchange issues sockets, dns, certs, mail, compute and support's alone", ErrInvalidTarget)
 	}
 	if 0 < len(request.Scopes) {
 		return nil, fmt.Errorf("%w: a Community network's tokens carry no scope", ErrInvalidScope)
@@ -217,6 +225,50 @@ func exchangeCommunityGrant(ctx context.Context, request *ExchangeScopeRequest) 
 		return nil, fmt.Errorf("%w: a client bound to no sidecar is no sidecar client", ErrInvalidGrant)
 	}
 	return &ExchangeScopeGrant{Scopes: []string{}}, nil
+}
+
+// Support's grant for a client of a network whose log is in a local store
+// (DESIGN-COMPUTE §28.10): the feedback scopes of grantFeedback's table and no
+// other, by who the client is in its owner row, since api holds no log that says
+// it. A member's device sends, reports and reads in its member's thread; a
+// tagged client, an agents' enclave among them, sends and reads its own in its
+// sponsor's. Refused whole, as the table refuses them (invalid_grant): a
+// forwarding client, a client bound to no sidecar, an ephemeral device, and one
+// whose row names nobody. What only the log knows, read_only and paired, the
+// device asks its own log (sidecar's support_token_own_log.go), and a device
+// revoked there is a client removed here (§7.10), which the exchange refused.
+func exchangeCommunityFeedback(ctx context.Context, request *ExchangeScopeRequest) (*ExchangeScopeGrant, error) {
+	forwardOnly, err := exchangeScopeClientForwardOnly(ctx, request.NetworkId, request.ClientId)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the client's marks: %w", ErrExchangeUnavailable, err)
+	}
+	if forwardOnly || request.SidecarId == nil {
+		return nil, fmt.Errorf("%w: a forwarding client or a client bound to no sidecar takes no feedback token", ErrInvalidGrant)
+	}
+	owner, err := exchangeClientOwner(ctx, request.NetworkId, request.ClientId)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the client's owner: %w", ErrExchangeUnavailable, err)
+	}
+	var sender sidecar.AclFeedbackSender
+	var memberId server.Id
+	switch {
+	case owner == nil:
+		return nil, fmt.Errorf("%w: a client with no owner row", ErrInvalidGrant)
+	case owner.Tagged && owner.SponsorUserId != nil:
+		sender = sidecar.AclFeedbackSenderTagged
+		if memberId, err = exchangeSponsorMember(ctx, request.NetworkId, *owner.SponsorUserId); err != nil {
+			return nil, fmt.Errorf("%w: a tagged client with no sponsor: %w", ErrInvalidGrant, err)
+		}
+	case !owner.Tagged && !owner.Ephemeral && owner.MemberId != nil:
+		sender, memberId = sidecar.AclFeedbackSenderDevice, *owner.MemberId
+	default:
+		return nil, fmt.Errorf("%w: no member's device and no sponsored client", ErrInvalidGrant)
+	}
+	feedbackGrant := sidecar.AclFeedbackSenderGrant(sender, sidecar.Id(memberId), request.Scopes)
+	if len(feedbackGrant.Scopes) == 0 {
+		return nil, fmt.Errorf("%w: none of the scopes is a feedback scope of this client's", ErrInvalidScope)
+	}
+	return &ExchangeScopeGrant{Scopes: feedbackGrant.Scopes, MemberId: &memberId}, nil
 }
 
 // One repo scope parsed, false for a scope that is not repo:<id>:<role>.
@@ -299,7 +351,7 @@ const exchangeFeedbackAudience = "feedback"
 // the indexer enclave reports alone in no thread. A forwarding client, a client
 // bound to no sidecar and a sidecar the table refuses get no token
 // (invalid_grant); a request the table grants none of is invalid_scope. A
-// Community network's exchange issues none (exchangeCommunityAudiences).
+// Community network's comes from exchangeCommunityFeedback.
 func grantFeedback(snapshot *sidecar.AclGateSnapshot, request *ExchangeScopeRequest, forwardOnly bool, now time.Time) (*ExchangeScopeGrant, error) {
 	sidecarId := sidecar.Id{}
 	if request.SidecarId != nil {

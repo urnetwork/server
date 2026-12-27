@@ -16,7 +16,7 @@ package controller
 //     received amounts by coin and day, the pay-in sweep's week, the revenue
 //     and the data the subscription metrics count.
 //
-// Needs the test database (server.DefaultTestEnv) and pro.yml.
+// Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -488,7 +488,7 @@ func (self *cryptoUnlinkTestPayments) redeemCode(t testing.TB, ctx context.Conte
 // names it is a day, and no account's revenue is its own amount. What the
 // payments bought stays: Pro, the data, the code and the gift order's cards.
 func TestCryptoCreditLeavesNoLinkToTheAccount(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -604,7 +604,7 @@ func TestCryptoCreditLeavesNoLinkToTheAccount(t *testing.T) {
 // a crypto invoice's plan, a data code, a gift order and a data pack of the
 // old Solana Pay endpoints.
 func TestCryptoRefundClaimWithTheRefundCode(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
@@ -777,7 +777,7 @@ func cryptoUnlinkTestReadTotals(t testing.TB, ctx context.Context, now time.Time
 // job leaves them linked. A plan credited and unlinked in one scan adds
 // exactly its own amounts.
 func TestCryptoUnlinkKeepsAccountingTotals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)

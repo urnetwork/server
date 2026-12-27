@@ -56,6 +56,10 @@ func testFeatureBaseHeader(t testing.TB, world *sidecartest.ConfigLogSuiteWorld,
 		t.Fatal(err)
 	}
 	rowsSha256 := sha256.Sum256(rows)
+	authFeatures, err := sidecar.ProjectionHeaderAuthFeatures(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return world.SignAsOwner(bridge.SignedType_SIGNED_PROJECTION_HEADER, &bridge.ProjectionHeader{
 		NetworkId:        baseOne.GetNetworkId(),
 		Version:          prev.GetVersion() + 1,
@@ -65,6 +69,7 @@ func testFeatureBaseHeader(t testing.TB, world *sidecartest.ConfigLogSuiteWorld,
 		ConfigHeadSha256: baseOne.GetConfigHeadSha256(),
 		RowsSha256:       rowsSha256[:],
 		RowsByteCount:    uint32(len(rows)),
+		AuthFeatures:     authFeatures,
 	})
 }
 
@@ -175,6 +180,46 @@ func TestConfigProjectionRefusesUnsupportedFeature(t *testing.T) {
 	})
 }
 
+// A team's own roles hold rights only once every service that reads the log knows them: while one doesn't name
+// team_roles, the base that turns it on is refused and the log stays as it was, so no service takes such a role for
+// something else. Once all name it, the base lands. A bit nobody knows is refused also then.
+func TestConfigProjectionRefusesTeamRolesUntilEveryServiceKnowsThem(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession, _, world, baseOneHeader, baseOneRows, base := testFeatureNetwork(t, ctx, "config-log-team-roles")
+		networkId := clientSession.ByJwt.NetworkId
+		tip := &bridge.AuthPin{Version: base.N, Chain: base.Chain}
+		publish := func(rows []byte) (*NetworkConfigPinResult, error) {
+			header := testFeatureBaseHeader(t, world, baseOneHeader, tip, rows)
+			return NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: header, Rows: rows}, clientSession)
+		}
+		refused := func(name string, rows []byte) {
+			t.Helper()
+			_, err := publish(rows)
+			if status, code, refusalTip := testFeatureRefusal(err); status != http.StatusForbidden || code != configFeatureUnsupported || !proto.Equal(refusalTip, tip) {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		rows := testFeatureRows(t, baseOneRows, sidecar.AuthFeatureTeamRoles)
+		refused("no service names team_roles", rows)
+		serves := func(evs string) string {
+			return "sidecar:\n  auth_features: {api: [team_roles], evs: [" + evs + "]}\n  evs: {enabled: true, networks: [" + networkId.String() + "]}\n"
+		}
+		func() {
+			defer server.Testing_PushSidecarConfig(serves(""))()
+			refused("the storage service doesn't name team_roles", rows)
+		}()
+		defer server.Testing_PushSidecarConfig(serves("team_roles"))()
+		func() {
+			defer server.Testing_SetSidecarAuthFeaturesImplemented(0)()
+			refused("an older api", rows)
+		}()
+		if landed, err := publish(rows); err != nil || landed.N != base.N+1 {
+			t.Fatalf("every service knows team_roles: %v %+v", err, landed)
+		}
+	})
+}
+
 // A second client of the network, bound to a fresh sidecar, which the log admits as a Member's device.
 func testFeatureMemberDevice(t testing.TB, ctx context.Context, ownerSession *session.ClientSession, userId server.Id, label string, world *sidecartest.ConfigLogSuiteWorld) (*session.ClientSession, server.Id) {
 	t.Helper()
@@ -229,18 +274,22 @@ func TestSidecarSyncCoreKeepsNothingOfACommunityNetwork(t *testing.T) {
 		}
 		networkId := clientSession.ByJwt.NetworkId
 		for _, check := range []struct {
-			communityLocal bool
-			statedCount    int
-		}{{true, 0}, {false, 1}} {
-			restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: check.communityLocal})
+			hosted      bool
+			statedCount int
+		}{{false, 0}, {true, 1}} {
+			if check.hosted {
+				// our servers hold its log already, which its plan takes from nobody
+				if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, make([]byte, 32), false); err != nil {
+					t.Fatal(err)
+				}
+			}
 			core, err := SidecarSyncTopicWithFeatures(sidecar.PushTopicCore, "", "agent_repos", clientSession)
-			restore()
 			if err != nil || core.Revoked {
-				t.Fatalf("a core sync with Community's rules %t: %+v %v", check.communityLocal, core, err)
+				t.Fatalf("a core sync, the log hosted %t: %+v %v", check.hosted, core, err)
 			}
 			stated, err := model.GetSidecarStatedAuthFeatures(ctx, model.DefaultSidecarFeaturesSettings(), networkId)
 			if err != nil || len(stated) != check.statedCount {
-				t.Fatalf("with Community's rules %t api keeps %v, %v", check.communityLocal, stated, err)
+				t.Fatalf("with the log hosted %t api keeps %v, %v", check.hosted, stated, err)
 			}
 		}
 	})

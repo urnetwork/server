@@ -32,6 +32,13 @@
 // same inputs (stEpochUsageFingerprint): the pool, the epoch, its earning
 // start, the span, an amended epoch's amendment and measurement networks, the
 // split, and this reader's version.
+//
+// Reading an epoch from its start can take longer than its commit window, so a
+// read does that only when its store was read and holds no checkpoint it can
+// use (findStEpochUsageStart). A store that cannot be read is an error, never
+// an empty one, and a damaged checkpoint costs only the slices since the one
+// before it. Either is reported to the read's owner
+// (StEpochUsageCheckpoints.Report).
 package model
 
 import (
@@ -70,6 +77,10 @@ const stEpochUsageCheckpointMaxEntries = 1 << 26
 // context's end.
 const stEpochUsageCheckpointFinalSaveTimeout = 2 * time.Minute
 
+// How long one try of a read from the checkpoint store may take, so that a
+// store that hangs is tried again like one that fails.
+var stEpochUsageCheckpointReadTimeout = 2 * time.Minute
+
 // What one epoch's checkpointed read reads. A build and the precompute that
 // prepares it read the same spec, so that one resumes the other.
 type StEpochUsageSpec struct {
@@ -104,19 +115,49 @@ type StEpochUsageCheckpoints struct {
 	// stamped, so a checkpoint holds only final slices. The read reads on, and
 	// the next read reads again what this one did not save.
 	SaveThrough time.Time
+	// Report, when set, is called with each problem a read has with the
+	// stored checkpoints, as it meets it.
+	Report func(problem *StEpochUsageCheckpointProblem)
+}
+
+// The problems a read can have with its stored checkpoints.
+const (
+	// none of its inputs is stored, so the epoch is read from its start: every
+	// epoch's first read, or checkpoints that are gone
+	StEpochUsageCheckpointMissing = "missing"
+	// some are stored and none can be used, so the epoch is read from its start
+	StEpochUsageCheckpointRefused = "refused"
+	// one could not be used, and the read resumes from an older one
+	StEpochUsageCheckpointPassedOver = "passed_over"
+	// the store could not be read, so the read did not start
+	StEpochUsageCheckpointStoreUnreadable = "store_unreadable"
+)
+
+// One problem a read had with its stored checkpoints.
+type StEpochUsageCheckpointProblem struct {
+	Kind         string
+	Epoch        uint64
+	EarningStart time.Time
+	// passed_over: the end of reading of the checkpoint not used
+	Through time.Time
+	// passed_over and store_unreadable: why
+	Err error
 }
 
 // Durable checkpoints of epoch usage reads, by key. Checkpoints are written
 // once each and never replaced; a key's newest is the one read furthest.
 type StEpochUsageCheckpointStore interface {
-	// The newest checkpoint stored under key, its end of reading and its
-	// bytes; ok is false when none is stored.
-	Newest(ctx context.Context, key string) (through time.Time, data []byte, ok bool, err error)
-	// The end of reading of the newest checkpoint stored under key, without
-	// reading its bytes.
-	NewestThrough(ctx context.Context, key string) (through time.Time, ok bool, err error)
-	// Stores data as key's checkpoint through through.
-	Put(ctx context.Context, key string, through time.Time, data []byte) error
+	// The ends of reading of the checkpoints stored under key, newest first,
+	// without reading their bytes. None stored is an empty list; a store that
+	// cannot be read is an error, never an empty list.
+	Throughs(ctx context.Context, key string) ([]time.Time, error)
+	// The bytes of key's checkpoint through through; ok is false when it is
+	// not stored any more.
+	Read(ctx context.Context, key string, through time.Time) (data []byte, ok bool, err error)
+	// Stores data as key's checkpoint through through. One already stored is
+	// kept, since it holds the same totals, unless replace says that it cannot
+	// be used.
+	Put(ctx context.Context, key string, through time.Time, data []byte, replace bool) error
 }
 
 // One epoch's usage, read through its checkpoints.
@@ -231,8 +272,175 @@ func StEpochUsageCheckpointThrough(ctx context.Context, spec *StEpochUsageSpec, 
 	earningStart, _ = stEpochUsageEarningWindow(transition, spec.StartTime, nil)
 	plain := !spec.Amendment.InForce(spec.Epoch)
 	key := stEpochUsageCheckpointKey(spec.Epoch, stEpochUsageFingerprint(spec, slicing.Checkpoints.Scope, earningStart, slicing.Span, plain))
-	through, ok, err = slicing.Checkpoints.Store.NewestThrough(ctx, key)
-	return through, earningStart, ok, err
+	throughs, err := stEpochUsageStoreRead(ctx, slicing, func(ctx context.Context) ([]time.Time, error) {
+		return slicing.Checkpoints.Store.Throughs(ctx, key)
+	})
+	if err != nil {
+		return time.Time{}, earningStart, false, slicing.Checkpoints.unreadable(ctx, spec.Epoch, earningStart, err)
+	}
+	if len(throughs) == 0 {
+		return time.Time{}, earningStart, false, nil
+	}
+	return throughs[0], earningStart, true, nil
+}
+
+// ErrStEpochUsageCheckpointStore is a read that did not start because its
+// stored checkpoints could not be read. Its owner tries again: the checkpoints
+// are most likely still there, and a root's build publishes its rows to the
+// same store.
+var ErrStEpochUsageCheckpointStore = errors.New("st epoch usage: the checkpoint store cannot be read")
+
+// How many of a key's checkpoints a read may fail to get before it asks whether
+// the store answers at all (stEpochUsageStoreAnswers).
+const stEpochUsageCheckpointUnreadMax = 2
+
+// How long a read goes on trying older checkpoints while the store answers but
+// they cannot be got. A failing get returns at once; one that hangs takes its
+// whole timeout, and a hundred of those would outlast a commit window.
+var stEpochUsageCheckpointOlderTimeout = 10 * time.Minute
+
+func (self *StEpochUsageCheckpoints) report(problem *StEpochUsageCheckpointProblem) {
+	if self.Report != nil {
+		self.Report(problem)
+	}
+}
+
+// Reports a store that could not be read, unless it is the read that ended,
+// and returns the read's error.
+func (self *StEpochUsageCheckpoints) unreadable(ctx context.Context, epoch uint64, earningStart time.Time, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	glog.Errorf("[st]epoch %d usage checkpoints could not be read, so the epoch is not read: %s\n", epoch, err)
+	self.report(&StEpochUsageCheckpointProblem{Kind: StEpochUsageCheckpointStoreUnreadable, Epoch: epoch, EarningStart: earningStart, Err: err})
+	return fmt.Errorf("%w: epoch %d: %w", ErrStEpochUsageCheckpointStore, epoch, err)
+}
+
+// Reads from the checkpoint store up to slicing.Attempts times, RetryDelay
+// apart, as a slice is read, each try within its own timeout.
+func stEpochUsageStoreRead[R any](ctx context.Context, slicing StEpochUsageSlices, read func(ctx context.Context) (R, error)) (R, error) {
+	for attempt := 1; ; attempt++ {
+		result, err := func() (R, error) {
+			readCtx, cancel := context.WithTimeout(ctx, stEpochUsageCheckpointReadTimeout)
+			defer cancel()
+			return read(readCtx)
+		}()
+		if err == nil || ctx.Err() != nil || max(1, slicing.Attempts) <= attempt {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case <-time.After(slicing.RetryDelay):
+		}
+	}
+}
+
+// Whether the checkpoint store answers reads: it is asked for the checkpoint
+// that ends at the read's start, which no read ever saves, so a store that
+// answers says there is none.
+func stEpochUsageStoreAnswers(ctx context.Context, key string, blank *stEpochUsageCheckpoint, slicing StEpochUsageSlices) error {
+	_, err := stEpochUsageStoreRead(ctx, slicing, func(ctx context.Context) (bool, error) {
+		_, ok, err := slicing.Checkpoints.Store.Read(ctx, key, blank.earningStart)
+		return ok, err
+	})
+	return err
+}
+
+// Finds where a read of blank's inputs starts: at the newest stored checkpoint
+// it can use, at an older one when a newer cannot be used, and at blank, the
+// epoch's start, only once the store was read and holds none it can use. A
+// store that cannot be read is ErrStEpochUsageCheckpointStore. passedOver holds
+// the ends of the newer checkpoints it could not use, in nanoseconds: the read
+// saves those again when it reaches them.
+//
+// Checkpoints that cannot be got while the store answers other reads are
+// themselves unreadable. They are tried once more, and the older ones after
+// them, for up to stEpochUsageCheckpointOlderTimeout, and are then passed over
+// like damaged ones, so two bad objects never keep an epoch from being read.
+func findStEpochUsageStart(ctx context.Context, key string, blank *stEpochUsageCheckpoint, newReader func() *stEpochAmendedUsage, earningEnd *time.Time, cut *time.Time, slicing StEpochUsageSlices) (start *stEpochUsageCheckpoint, passedOver map[int64]bool, returnErr error) {
+	checkpoints := slicing.Checkpoints
+	throughs, err := stEpochUsageStoreRead(ctx, slicing, func(ctx context.Context) ([]time.Time, error) {
+		return checkpoints.Store.Throughs(ctx, key)
+	})
+	if err != nil {
+		return nil, nil, checkpoints.unreadable(ctx, blank.epoch, blank.earningStart, err)
+	}
+	passedOver = map[int64]bool{}
+	passOver := func(through time.Time, err error) {
+		passedOver[through.UnixNano()] = true
+		glog.Errorf("[st]epoch %d usage checkpoint through %s is not used; trying the one before it: %s\n", blank.epoch, through.UTC().Format(time.RFC3339), err)
+		checkpoints.report(&StEpochUsageCheckpointProblem{Kind: StEpochUsageCheckpointPassedOver, Epoch: blank.epoch, EarningStart: blank.earningStart, Through: through, Err: err})
+	}
+	// tries each checkpoint not passed over yet, newest first, until one can be
+	// used or unreadMax could not be got
+	unread := map[int64]error{}
+	try := func(ctx context.Context, slicing StEpochUsageSlices, unreadMax int) *stEpochUsageCheckpoint {
+		clear(unread)
+		for _, through := range throughs {
+			if passedOver[through.UnixNano()] {
+				continue
+			}
+			var data []byte
+			var ok bool
+			_, err := stEpochUsageStoreRead(ctx, slicing, func(ctx context.Context) (bool, error) {
+				var err error
+				data, ok, err = checkpoints.Store.Read(ctx, key, through)
+				return ok, err
+			})
+			if err != nil {
+				unread[through.UnixNano()] = err
+				if ctx.Err() != nil || unreadMax <= len(unread) {
+					return nil
+				}
+				continue
+			}
+			if !ok {
+				// gone since the listing
+				continue
+			}
+			stored, err := decodeStEpochUsageCheckpoint(data, blank, newReader)
+			if err == nil && !stored.through.Equal(through) {
+				err = fmt.Errorf("it holds the totals through %s", stored.through.UTC().Format(time.RFC3339Nano))
+			} else if err == nil && !stored.usableFor(earningEnd, cut) {
+				err = errors.New("it does not fit the epoch's window")
+			}
+			if err == nil {
+				return stored
+			}
+			passOver(through, err)
+		}
+		return nil
+	}
+	start = try(ctx, slicing, stEpochUsageCheckpointUnreadMax)
+	if start == nil && 0 < len(unread) {
+		if err := stEpochUsageStoreAnswers(ctx, key, blank, slicing); err != nil {
+			return nil, nil, checkpoints.unreadable(ctx, blank.epoch, blank.earningStart, err)
+		}
+		once := slicing
+		once.Attempts = 1
+		olderCtx, cancel := context.WithTimeout(ctx, stEpochUsageCheckpointOlderTimeout)
+		start = try(olderCtx, once, len(throughs)+1)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+	}
+	for _, through := range throughs {
+		if err := unread[through.UnixNano()]; err != nil {
+			passOver(through, err)
+		}
+	}
+	if start != nil {
+		return start, passedOver, nil
+	}
+	kind := StEpochUsageCheckpointMissing
+	if 0 < len(passedOver) {
+		kind = StEpochUsageCheckpointRefused
+	}
+	glog.Infof("[st]epoch %d usage checkpoints: %d stored, none used; reading from the start\n", blank.epoch, len(throughs))
+	checkpoints.report(&StEpochUsageCheckpointProblem{Kind: kind, Epoch: blank.epoch, EarningStart: blank.earningStart})
+	return blank, passedOver, nil
 }
 
 // What one advance read and where it stands.
@@ -266,7 +474,8 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 	var scope string
 	var saveEvery time.Duration
 	var saveThrough time.Time
-	if checkpoints := slicing.Checkpoints; checkpoints != nil {
+	checkpoints := slicing.Checkpoints
+	if checkpoints != nil {
 		store, scope, saveEvery, saveThrough = checkpoints.Store, checkpoints.Scope, checkpoints.SaveEvery, checkpoints.SaveThrough
 	}
 	// whether the totals through a slice end may be saved
@@ -304,22 +513,10 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 	if cut != nil && !earningStart.Before(*cut) {
 		checkpoint.hasBefore, checkpoint.before = true, map[server.Id]*StProviderUsage{}
 	}
+	var passedOver map[int64]bool
 	if store != nil {
-		// a store that cannot be read costs the resume, never the read
-		if through, data, ok, err := store.Newest(ctx, key); err != nil {
-			glog.Infof("[st]epoch %d usage checkpoint unreadable; reading from the start: %s\n", spec.Epoch, err)
-		} else if ok {
-			stored, err := decodeStEpochUsageCheckpoint(data, checkpoint, newReader)
-			switch {
-			case err != nil:
-				glog.Infof("[st]epoch %d usage checkpoint through %s refused; reading from the start: %s\n", spec.Epoch, through.UTC().Format(time.RFC3339), err)
-			case !stored.through.Equal(through):
-				glog.Infof("[st]epoch %d usage checkpoint stored as through %s holds %s; reading from the start\n", spec.Epoch, through.UTC().Format(time.RFC3339), stored.through.UTC().Format(time.RFC3339))
-			case !stored.usableFor(earningEnd, cut):
-				glog.Infof("[st]epoch %d usage checkpoint through %s does not fit the epoch's window; reading from the start\n", spec.Epoch, through.UTC().Format(time.RFC3339))
-			default:
-				checkpoint = stored
-			}
+		if checkpoint, passedOver, err = findStEpochUsageStart(ctx, key, checkpoint, newReader, earningEnd, cut, slicing); err != nil {
+			return nil, err
 		}
 	}
 	progress := &stEpochUsageProgress{checkpoint: checkpoint, earningStart: earningStart, earningEnd: earningEnd, resumedFrom: checkpoint.through}
@@ -331,7 +528,9 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 		}
 		data, err := encodeStEpochUsageCheckpoint(checkpoint)
 		if err == nil {
-			err = store.Put(saveCtx, key, checkpoint.through, data)
+			// a stored one this read could not use would stay the newest and be
+			// passed over again, its slices read again by every later read
+			err = store.Put(saveCtx, key, checkpoint.through, data, passedOver[checkpoint.through.UnixNano()])
 		}
 		if err != nil {
 			glog.Infof("[st]epoch %d usage checkpoint through %s not saved: %s\n", spec.Epoch, checkpoint.through.UTC().Format(time.RFC3339), err)

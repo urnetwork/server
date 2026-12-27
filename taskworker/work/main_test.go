@@ -5,11 +5,16 @@
 package work
 
 import (
+	"net/netip"
 	"os"
 	"testing"
+
+	"github.com/urnetwork/server"
 )
 
 func TestMain(m *testing.M) {
 	os.Unsetenv("WARP_CONFIG_VERSION")
-	os.Exit(m.Run())
+	// the extenders of these tests are on loopback and documentation addresses
+	extenderProbeAddressAllowed = func(addr netip.Addr) (bool, error) { return true, nil }
+	os.Exit(server.RunTests(m))
 }

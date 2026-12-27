@@ -6,7 +6,8 @@ package oauth
 //
 //	accounts   any signed-in URnetwork account but a guest or a lag guest: the visitor's own network credential, a
 //	           person's sign-in (edgeAuthorizingUser), whose network it signs in to still and, where that is a Team
-//	           requiring its IdP, through that IdP. The token names the visitor's own network and user
+//	           requiring its IdP, through that IdP. A sign-in that a Team's IdP gave serves the sites of that Team
+//	           alone. The token names the visitor's own network and user
 //	invited    such an account one of whose verified emails, hashed with the origin by sidecar.TlsInviteHash, is among
 //	           the request's ur_invite values (the owner's answer to tls-signin-plan-invite-identity, QD-1503), refused
 //	           otherwise with not_invited, which the consent page names; a visitor with no verified email is never
@@ -40,9 +41,9 @@ import (
 // front and the issuer compare byte for byte, not a bound.
 const edgeInviteHashByteCount = 16
 
-// The account an accounts or invited endpoint signs in: the visitor's own network credential, never a guest's, a lag
+// The account an accounts or invited endpoint of networkId signs in: the visitor's own network credential, never a guest's, a lag
 // guest's or one whose network the user no longer signs in to.
-func edgeAccountSignIn(ctx context.Context, user *AuthorizingUser, audience string) (*edgeVisitor, error) {
+func edgeAccountSignIn(ctx context.Context, networkId server.Id, user *AuthorizingUser, audience string) (*edgeVisitor, error) {
 	if user == nil || user.NetworkId == (server.Id{}) || user.UserId == (server.Id{}) {
 		return nil, ErrEdgeVisitorRefused
 	}
@@ -56,14 +57,8 @@ func edgeAccountSignIn(ctx context.Context, user *AuthorizingUser, audience stri
 	if signIn == nil {
 		return nil, ErrEdgeVisitorRefused
 	}
-	if signIn.SsoRequired {
-		sso, err := user.edgeCredential.AuthenticatedWithTeamIdp(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !sso {
-			return nil, ErrEdgeVisitorRefused
-		}
+	if err := refuseEdgeTeamSignIn(ctx, networkId, user, signIn); err != nil {
+		return nil, err
 	}
 	return &edgeVisitor{
 		audience:    audience,
@@ -158,14 +153,17 @@ func describeEdgeConsent(ctx context.Context, origin *EdgeOrigin, request *Autho
 	if err != nil {
 		return nil, err
 	}
+	// a team that doesn't pay at other networks' sites (owner decision 1145): a site that asks is read as asking
+	// nothing, and one that requires it signs no one in. The page says both, so it is always shown for the second
+	teamChargesOff := endpoint.asksCharge() && !model.NetworkPaysAtSitesOf(ctx, visitor.networkId, origin.NetworkId)
 	// with no charge grant to issue, a site that requires one signs no one in, and one that asks is read as asking
 	// nothing
-	chargeUnavailable := endpoint.asksCharge() && !edgeChargeAvailable(user)
+	chargeUnavailable := endpoint.asksCharge() && !teamChargesOff && !edgeChargeAvailable(user)
 	if chargeUnavailable && endpoint.requiresCharge() {
 		return nil, ErrEdgeAcceptChargeUnavailable
 	}
 	asked := endpoint
-	if chargeUnavailable {
+	if chargeUnavailable || teamChargesOff {
 		asked = endpoint.withoutCharge()
 	}
 	endpointNetworkName := visitor.networkName
@@ -178,10 +176,11 @@ func describeEdgeConsent(ctx context.Context, origin *EdgeOrigin, request *Autho
 		Scopes:                  []string{EdgeScopeOpenid},
 		NetworkName:             visitor.networkName,
 		Issuer:                  Issuer(),
-		ConsentRequired:         edgeConsentRequired(ctx, origin, asked, visitor, prompt),
+		ConsentRequired:         teamChargesOff && endpoint.requiresCharge() || edgeConsentRequired(ctx, origin, asked, visitor, prompt),
 		EdgeAudience:            visitor.audience,
 		VisitorPays:             endpoint.visitorPaysText(),
 		AcceptChargeUnavailable: chargeUnavailable,
+		TeamChargesOff:          teamChargesOff,
 		EndpointName:            origin.Name(),
 		EndpointNetworkName:     endpointNetworkName,
 	}, nil

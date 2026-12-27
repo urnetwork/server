@@ -224,14 +224,16 @@ func TestAddWalletAuthDoesNotSilentlyReplaceABoundWallet(t *testing.T) {
 		second := newSolanaAcceptanceWalletSigner(t)
 
 		err := addWalletAuth(&AddWalletAuthArgs{
-			WalletAuth: signedAcceptanceWalletChallenge(t, ctx, first),
+			WalletAuth: signedAddWalletChallengeForTest(t, ctx, first, networkId),
 			UserId:     userId,
+			NetworkId:  networkId,
 		}, ctx)
 		connect.AssertEqual(t, err, nil)
 
 		err = addWalletAuth(&AddWalletAuthArgs{
-			WalletAuth: signedAcceptanceWalletChallenge(t, ctx, second),
+			WalletAuth: signedAddWalletChallengeForTest(t, ctx, second, networkId),
 			UserId:     userId,
+			NetworkId:  networkId,
 		}, ctx)
 		connect.AssertNotEqual(t, err, nil)
 		if !strings.Contains(err.Error(), "A different wallet is already linked to this account.") {
@@ -250,8 +252,9 @@ func TestAddWalletAuthDoesNotSilentlyReplaceABoundWallet(t *testing.T) {
 
 		// re-adding the SAME wallet stays idempotent
 		err = addWalletAuth(&AddWalletAuthArgs{
-			WalletAuth: signedAcceptanceWalletChallenge(t, ctx, first),
+			WalletAuth: signedAddWalletChallengeForTest(t, ctx, first, networkId),
 			UserId:     userId,
+			NetworkId:  networkId,
 		}, ctx)
 		connect.AssertEqual(t, err, nil)
 	})
@@ -277,8 +280,9 @@ func TestAddWalletAuthSeesLegacyLowercaseBlockchainRow(t *testing.T) {
 		writeWalletAuthRowForTest(t, ctx, firstUserId, signer.address, AuthTypeSolana)
 
 		err := addWalletAuth(&AddWalletAuthArgs{
-			WalletAuth: signedAcceptanceWalletChallenge(t, ctx, signer),
+			WalletAuth: signedAddWalletChallengeForTest(t, ctx, signer, secondNetworkId),
 			UserId:     secondUserId,
+			NetworkId:  secondNetworkId,
 		}, ctx)
 		connect.AssertNotEqual(t, err, nil)
 		if !strings.Contains(err.Error(), "already linked to another account") {

@@ -38,6 +38,7 @@ func TestDeletedNetworkBackfillRecordsGoneAppStoreNetworks(t *testing.T) {
 		renewalGoneId := server.NewId()
 		stripeGoneId := server.NewId()
 		recordedGoneId := server.NewId()
+		playGoneId := server.NewId()
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			for i, networkId := range []server.Id{liveNetworkId, ledgerGoneId, {}, recordedGoneId} {
@@ -60,6 +61,9 @@ func TestDeletedNetworkBackfillRecordsGoneAppStoreNetworks(t *testing.T) {
 			}{
 				{renewalGoneId, SubscriptionMarketApple},
 				{stripeGoneId, SubscriptionMarketStripe},
+				{playGoneId, SubscriptionMarketGoogle},
+				{liveNetworkId, SubscriptionMarketGoogle},
+				{recordedGoneId, SubscriptionMarketGoogle},
 			} {
 				server.RaisePgResult(tx.Exec(
 					ctx,
@@ -100,6 +104,19 @@ func TestDeletedNetworkBackfillRecordsGoneAppStoreNetworks(t *testing.T) {
 		connect.AssertEqual(t, IsNetworkDeleted(ctx, liveNetworkId), false)
 		connect.AssertEqual(t, IsNetworkDeleted(ctx, stripeGoneId), false)
 		connect.AssertEqual(t, IsNetworkDeleted(ctx, server.Id{}), false)
+
+		// the Play renewals' accounts came later, with their own backfill
+		connect.AssertEqual(t, IsNetworkDeleted(ctx, playGoneId), false)
+		for range 2 {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, server.PlayDeletedNetworkBackfillSql))
+			})
+		}
+		connect.AssertEqual(t, IsNetworkDeleted(ctx, playGoneId), true)
+		connect.AssertEqual(t, deletedNetworkSource(t, ctx, playGoneId), NetworkDeletionSourceBackfill)
+		connect.AssertEqual(t, deletedNetworkSource(t, ctx, recordedGoneId), NetworkDeletionSourceAccount)
+		connect.AssertEqual(t, IsNetworkDeleted(ctx, liveNetworkId), false)
+		connect.AssertEqual(t, IsNetworkDeleted(ctx, stripeGoneId), false)
 	})
 }
 

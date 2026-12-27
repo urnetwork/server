@@ -33,10 +33,9 @@ import (
 //
 // Why: on 2026-11-04/05 the two proxy hosts ran at 99.6% CPU with 91,000
 // installed hosted devices. Every live hosted proxy is a device on a proxy
-// host that keeps finding providers and reserving contracts. One network held
-// 123,295 active hosted proxies; another created about 17,000 an hour and
-// removed them within minutes, so a cap on active proxies alone never refused
-// it.
+// host that keeps finding providers and reserving contracts. A network can hold
+// very many active hosted proxies. One that creates them quickly and removes
+// them within minutes is never refused by a cap on active proxies alone.
 //
 // Free is 1 since 2026-11-24 (owner: free plan, 1 hosted proxy per network;
 // block new creates only). It was 5 while the browser extensions created 5
@@ -278,15 +277,20 @@ func proxyClientLimitLockKey(networkId server.Id) string {
 
 // The cap's refusal, the same from the first count and from the recount.
 func proxyClientLimitRefusal(limit int, isPro bool) *AuthNetworkClientError {
-	return &AuthNetworkClientError{
+	refusal := &AuthNetworkClientError{
 		ClientLimitExceeded: true,
 		UpgradeRequired:     !isPro,
 		Message:             proxyClientLimitMessage(limit, isPro),
 	}
+	if !isPro {
+		refusal.agentMessage = proxyClientLimitMessage(limit, true) + proxyClientLimitAgentPlan
+	}
+	return refusal
 }
 
 // The recount's refusal, raised in the create's transaction so that it rolls
-// back the rows the create wrote (recoverProxyClientLimitRefusal).
+// back the rows the create wrote (recoverProxyClientLimitRefusal). The refusal
+// of a client whose agent key ended is raised so too (recordApiKeyClientInTx).
 type proxyClientLimitRefusalError struct {
 	refusal *AuthNetworkClientError
 }
@@ -347,6 +351,10 @@ func Testing_SetProxyClientLimitHooks(
 // ur.io).
 const proxyClientLimitProxiesPageUrl = "https://ur.io/app/proxies"
 
+// Ends the cap's and the rate's refusals for an agent, after the text that
+// offers no upgrade.
+const proxyClientLimitAgentPlan = " For more, a person can add a plan at " + agentPlanUrl + "."
+
 // proxyClientLimitMessage is the cap refusal's message: the limit, where to
 // remove proxies, and the upgrade when one lifts the limit. It asks to remove
 // proxies, not one proxy: a network keeps the proxies it held over a lowered
@@ -367,6 +375,17 @@ func proxyClientLimitMessage(limit int, isPro bool) string {
 // per network and unix minute, `cl-<network_id>-<block>`. It is a single key,
 // so a single cluster slot. Each create refreshes the key's ttl, which outlives
 // its minute.
+//
+// A create that needs a search of the provider pool is counted before the
+// search (unique_exit and exit_class, proxy_unique_exit_model.go and
+// proxy_exit_class_model.go), so one refused because its location has no exit
+// left spends the rate like one that is created, and one over the rate is
+// refused with no search. Until 2026-12-22 the search came first: a network
+// asking again and again for locations without supply was held to nothing, at
+// up to three searches a request. A refusal counts as one create, no less: a
+// customer who tries four locations in a row has used 4 of Pro's 20 (unique
+// exits and exit classes are Pro only, so the free rate of 5 is never spent
+// on one).
 const proxyClientCreateKeyTtl = 120 * time.Second
 
 // proxyClientCreateNow is the clock the rate's minutes are read from.
@@ -429,14 +448,25 @@ func proxyClientCreateRateMessage(perMinute int, isPro bool) string {
 	return fmt.Sprintf("Your plan allows %d new %s a minute. Try again in a minute, or upgrade to UR Pro for more.", perMinute, proxies)
 }
 
-func proxyClientCreateRateRefusal(isPro bool) *AuthNetworkClientResult {
-	return &AuthNetworkClientResult{
-		Error: &AuthNetworkClientError{
-			ClientLimitExceeded: true,
-			UpgradeRequired:     !isPro,
-			Message:             proxyClientCreateRateMessage(proxyClientCreatesPerMinute(isPro), isPro),
-		},
+// The seconds from `now` to the start of the next minute, 1 to 60: when a
+// network over its rate at `now` may create again.
+func proxyClientCreateRetryAfterSeconds(now time.Time) int {
+	return int((proxyClientCreateBlock(now)+1)*60 - now.Unix())
+}
+
+// The rate's refusal of a create counted at `countedAt`.
+func proxyClientCreateRateRefusal(isPro bool, countedAt time.Time) *AuthNetworkClientError {
+	perMinute := proxyClientCreatesPerMinute(isPro)
+	refusal := &AuthNetworkClientError{
+		ClientLimitExceeded: true,
+		UpgradeRequired:     !isPro,
+		RetryAfterSeconds:   proxyClientCreateRetryAfterSeconds(countedAt),
+		Message:             proxyClientCreateRateMessage(perMinute, isPro),
 	}
+	if !isPro {
+		refusal.agentMessage = proxyClientCreateRateMessage(perMinute, true) + proxyClientLimitAgentPlan
+	}
+	return refusal
 }
 
 // Testing_SetProxyClientLimits sets the active hosted proxy caps (0 or less: no

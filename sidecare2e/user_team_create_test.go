@@ -769,9 +769,16 @@ func issueUserTeam1Invite(ctx context.Context, t testing.TB, world *World, team 
 	if err != nil || status != http.StatusOK || json.Unmarshal(answer, &result) != nil || result.Error != nil || result.ExpireTime == nil {
 		t.Fatalf("Ana invites %s: HTTP %d, %v", person.Name, status, err)
 	}
-	link, err := laptop.Sidecar().IssueMemberInvite(&sidecar.MemberInviteIssue{Bearer: result.InviteBearer, Role: role, ExpireTime: *result.ExpireTime})
+	inviter, err := laptop.Sidecar().Inviter()
+	if err != nil {
+		t.Fatalf("Ana's laptop invites %s: %v", person.Name, err)
+	}
+	link, err := inviter.Link(result.InviteBearer)
 	if err != nil {
 		t.Fatalf("Ana's laptop makes %s's link: %v", person.Name, err)
+	}
+	if err := laptop.Sidecar().KeepMemberInvite(link, person.Email, role, *result.ExpireTime); err != nil {
+		t.Fatalf("Ana's laptop keeps %s's link: %v", person.Name, err)
 	}
 	return keepUserTeam1Invite(t, person, role, link)
 }

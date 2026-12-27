@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/solana-foundation/solana-go/v2"
+	"github.com/urnetwork/connect/protocol"
 	// "github.com/urnetwork/server/ulid"
 )
 
@@ -165,8 +166,11 @@ func AuthLogin(
 		 * we allow the login and associate the new SSO auth
 		 */
 
-		authJwt := parseSsoAuthJwt("login", *login.AuthJwt, AuthType(*login.AuthJwtType))
+		authJwt, expired := parseSsoAuthJwt("login", *login.AuthJwt, AuthType(*login.AuthJwtType))
 
+		if expired {
+			return &AuthLoginResult{Error: &AuthLoginResultError{Message: appleSignInExpiredMessage}}, nil
+		}
 		if authJwt == nil {
 			return ssoAuthJwtRejectedLoginResult(), nil
 		}
@@ -342,16 +346,34 @@ func ssoAuthJwtRejectedLoginResult() *AuthLoginResult {
 	}
 }
 
+// The answer to an Apple id token presented more than an hour after its issue
+// (session.AppleJwtSettings), which a person meets who stays longer at the step
+// that names a new network. Every app and ur.io show the message.
+const appleSignInExpiredMessage = "Your sign-in with Apple has expired. Please sign in with Apple again."
+
+// The `error.code` of that refusal on network create and add-auth, where the
+// person is past the sign-in and is led back to it. Login has no code for it:
+// a coded refusal there is an HTTP 401 for a client that reads no codes
+// (controller.authLogin), and the person is at the sign-in already.
+const SignInErrorCodeExpired = "sign_in_expired"
+
+// signInTokenExpired says whether ParseAuthJwt refused a genuine token because it
+// is past its use.
+func signInTokenExpired(err error) bool {
+	return errors.Is(err, session.ErrAppleTokenTooOld)
+}
+
 // parseSsoAuthJwt verifies a provider id token and logs why it was rejected.
 // The token and its claims (email, name) are never logged: the verification
 // errors are fixed reason strings (issuer, audience, expiry, signature, ...).
-func parseSsoAuthJwt(op string, authJwt string, authJwtType AuthType) *AuthJwt {
+// expired is a genuine token past its use (signInTokenExpired).
+func parseSsoAuthJwt(op string, authJwt string, authJwtType AuthType) (parsed *AuthJwt, expired bool) {
 	parsed, err := ParseAuthJwt(authJwt, authJwtType)
 	if err != nil {
 		glog.Infof("[auth]%s sso jwt rejected (type=%q): %q\n", op, authJwtType, err.Error())
-		return nil
+		return nil, signInTokenExpired(err)
 	}
-	return parsed
+	return parsed, false
 }
 
 type HandleLoginParsedAuthJwtArgs struct {
@@ -685,7 +707,22 @@ func handleLoginParsedAuthJwtWithStore(
 	// session_limit_reached) links no provider and sends no notice of one.
 	// The link came first and committed while the response said refused
 	// (session1118 C).
-	signed := store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName)
+	var signed string
+	var refusal *session.SessionError
+	var refusalErr error
+	server.HandleError(func() {
+		signed = store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName)
+	}, func(err error) {
+		if !errors.As(err, &refusal) {
+			panic(err)
+		}
+		// the session cap's, or a team's that takes its IdP alone: the answer,
+		// not a failure of the route
+		refusalErr = err
+	})
+	if refusalErr != nil {
+		return nil, refusalErr
+	}
 
 	if !matchingSso {
 
@@ -926,6 +963,10 @@ func VerifyEthereumSignature(publicKey string, message string, signature string)
 	if sig[64] >= 27 {
 		sig[64] -= 27
 	}
+	// the recovery code is 0 to 3
+	if 3 < sig[64] {
+		return false, fmt.Errorf("signature recovery code is out of range")
+	}
 
 	pubKey, err := crypto.SigToPub(msgHash.Bytes(), sig)
 	if err != nil {
@@ -975,12 +1016,10 @@ func VerifySolanaSignature(publicKeyStr string, message string, signatureStr str
 		return false, fmt.Errorf("%w: signature must be 64 bytes", ErrWalletSignatureEncoding)
 	}
 
-	// Convert signature bytes to the expected format
-	var signature solana.Signature
-	copy(signature[:], signatureBytes)
-
-	// Verify the signature against the message and public key
-	return solana.SignatureFromBytes(signature[:]).Verify(publicKey, []byte(message)), nil
+	// Verify the signature against the message and public key. A small-order
+	// or non-canonical key, whose private key no one holds, never verifies
+	// (connect/protocol/ed25519_public_key.go).
+	return protocol.VerifyEd25519(publicKey[:], []byte(message), signatureBytes), nil
 }
 
 type AuthLoginWithPasswordArgs struct {
@@ -1238,7 +1277,7 @@ func AuthVerify(
 		return result, nil
 	}
 
-	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
+	userAuthAttemptId, allow := userAuthCodeTryAttempt(userAuth, clientSession)
 	if !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
@@ -1356,10 +1395,20 @@ func AuthVerify(
 	// counted toward the session cap and refused there (session1118 C). Any
 	// other caller starts a session, as before. Both credentials are
 	// allocated outside the retryable transaction.
+	// The code is a sign-in of its own, so the renewal is a full one also when
+	// the caller presents a limited sign-in (session/limited_sign_in.go). One
+	// that is limited by its first time, which a renewal keeps, starts a session
+	// instead.
 	presented := presentedNetworkCredential(clientSession, networkId, userId)
 	var renewal *session.ByJwt
 	if presented != nil {
 		renewal = presented.Renew()
+		renewal.Limited = false
+		if renewal.LimitedSignIn() {
+			presented, renewal = nil, nil
+		}
+	}
+	if presented != nil {
 		renewal.NetworkName = networkName
 		renewal.GuestMode = false
 		renewal.Pro = isPro
@@ -1385,7 +1434,7 @@ func AuthVerify(
 	outcome := authVerifySignIn
 	var signed string
 	var signedCredential *session.ByJwt
-	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+	verifyInTx := func(tx server.PgTx) {
 		// a rerun starts over
 		newAccount = false
 		invalid = false
@@ -1495,7 +1544,19 @@ func AuthVerify(
 		}
 
 		signed, signedCredential = signAuthVerifyInTx(clientSession.Ctx, tx, presented, renewal, fresh)
-	}, server.TxReadCommitted)
+	}
+	refusal := withTeamSignInRefusal(func() {
+		server.Tx(clientSession.Ctx, verifyInTx, server.TxReadCommitted)
+	}, func(refusal error) error {
+		if outcome == authVerifyTakeOver {
+			// the account changes hands with a sign-in alone
+			return nil
+		}
+		return offerTeamRepairForCode(clientSession.Ctx, fresh, *userAuthVerifyId, refusal)
+	})
+	if refusal != nil {
+		return nil, refusal
+	}
 
 	if invalid {
 		return invalidCode()
@@ -1744,8 +1805,9 @@ func AuthVerifyCreateCode(
 
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
-	// Each send intentionally consumes attempt budget (not marked success).
-	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+	// Each send intentionally consumes its attempt budget, that of the codes sent
+	// (not marked success).
+	if userAuthAttemptId, allow := userAuthCodeSendAttempt(userAuth, clientSession); !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
@@ -1895,8 +1957,9 @@ func AuthPasswordResetCreateCode(
 
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
-	// Each send intentionally consumes attempt budget (not marked success).
-	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+	// Each send intentionally consumes its attempt budget, that of the codes sent
+	// (not marked success).
+	if userAuthAttemptId, allow := userAuthCodeSendAttempt(userAuth, clientSession); !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
@@ -2055,6 +2118,8 @@ func AuthPasswordSet(
 	// is the team its own converted into in place (NetworkOfOwnSignInSql), where
 	// the reset is of the person's own account alone (QD-1716)
 	var admin bool
+	// the account's emails and phones, whose attempt histories the reset clears
+	var passwordUserAuths []string
 
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -2183,9 +2248,30 @@ func AuthPasswordSet(
 
 		// the password-changed notice commits with the change
 		addPasswordSetNoticeInTx(clientSession.Ctx, tx, networkId, admin, userId, *userAuthResetId)
+
+		// a rerun starts over
+		passwordUserAuths = nil
+		result, err := tx.Query(
+			clientSession.Ctx,
+			`
+				SELECT user_auth FROM network_user_auth_password
+				WHERE user_id = $1
+			`,
+			userId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var userAuth string
+				server.Raise(result.Scan(&userAuth))
+				passwordUserAuths = append(passwordUserAuths, userAuth)
+			}
+		})
 	}, server.TxReadCommitted)
 
 	SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+	// the reset proved the account's address: its earlier failed sign-ins and
+	// reset sends no longer refuse the sign-in that follows
+	setUserAuthAttemptsResetSuccess(clientSession, passwordUserAuths)
 
 	result := &AuthPasswordSetResult{
 		NetworkId: networkId,
@@ -2256,6 +2342,13 @@ func AuthCodeCreate(
 	// 	return
 	// }
 
+	// the code signs in as the network (AuthCodeLogin), with none of an agent
+	// key's caps: a key the network handed an agent never gets one
+	// (agent_key_model.go)
+	if agentKeySession(clientSession) {
+		return nil, errAgentKeyCreatesNoAuthCode
+	}
+
 	roles, principal, message := validateClientIdentityArgs(codeCreate.Roles, codeCreate.Principal, clientSession)
 	if message != "" {
 		codeCreateResult = &AuthCodeCreateResult{
@@ -2264,6 +2357,12 @@ func AuthCodeCreate(
 			},
 		}
 		return
+	}
+
+	limited := clientSession.LimitedSignIn()
+	if limited && !server.SidecarMg0Linked() {
+		// the code could not say that its sign-in is limited
+		return nil, session.SignInAgainRequired()
 	}
 
 	authCodeId := server.NewId()
@@ -2390,6 +2489,14 @@ func AuthCodeCreate(
 				apiKeyId,
 			))
 		}
+		// the code of a limited sign-in signs in with a limited one
+		if limited {
+			server.RaisePgResult(tx.Exec(
+				clientSession.Ctx,
+				`UPDATE auth_code SET limited = true WHERE auth_code_id = $1`,
+				authCodeId,
+			))
+		}
 
 		if 0 < len(roles) {
 			server.BatchInTx(clientSession.Ctx, tx, func(batch server.PgBatch) {
@@ -2461,24 +2568,22 @@ func RemoveExpiredAuthCodes(ctx context.Context, minTime time.Time) (authCodeCou
 				return
 			}
 
-			server.CreateTempTableInTx(ctx, tx, "temp_auth_code_id(auth_code_id uuid)", authCodeIds...)
-
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 				DELETE FROM auth_code
-				USING temp_auth_code_id
-				WHERE auth_code.auth_code_id = temp_auth_code_id.auth_code_id
+				WHERE auth_code_id = ANY($1::uuid[])
 				`,
+				authCodeIds,
 			))
 
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 				DELETE FROM auth_code_role
-				USING temp_auth_code_id
-				WHERE auth_code_role.auth_code_id = temp_auth_code_id.auth_code_id
+				WHERE auth_code_id = ANY($1::uuid[])
 				`,
+				authCodeIds,
 			))
 		})
 

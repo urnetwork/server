@@ -392,15 +392,18 @@ func exitClassProviderSpecs(location *sdk.ConnectLocation) ([]*ProviderSpec, err
 }
 
 // planExitClassCreate decides the exit options of a hosted proxy create
-// without unique_exit, before the create is counted (planUniqueExitCreate
+// without unique_exit, before anything is created (planUniqueExitCreate
 // decides a unique-exit proxy's): exit_location_ids only with unique_exit, a
 // known exit class, UR Pro for a lock, and at least one exit of the class
-// where the proxy's device will draw. A refusal here spends neither the
-// network's proxy cap nor its create rate. Nil admits the create.
+// where the proxy's device will draw. admitSearch counts the create toward the
+// network's create rate before that supply search, and refuses it over the
+// rate. So a refusal without supply spends the rate, as a create does, and any
+// other refusal here spends nothing. Nil admits the create.
 func planExitClassCreate(
 	clientSession *session.ClientSession,
 	proxyConfig *ProxyConfig,
 	deviceState *ProxyDeviceState,
+	admitSearch func() *AuthNetworkClientError,
 ) *AuthNetworkClientError {
 	if 0 < len(proxyConfig.ExitLocationIds) {
 		return &AuthNetworkClientError{
@@ -418,6 +421,7 @@ func planExitClassCreate(
 		return &AuthNetworkClientError{
 			UpgradeRequired: true,
 			Message:         "Residential-only exits are a UR Pro feature. Upgrade to UR Pro to lock a proxy to residential exits.",
+			agentMessage:    "The network's plan doesn't include residential-only exits. A person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	var location *sdk.ConnectLocation
@@ -427,6 +431,9 @@ func planExitClassCreate(
 	specs, err := exitClassProviderSpecs(location)
 	if err != nil {
 		return &AuthNetworkClientError{Message: err.Error()}
+	}
+	if refusal := admitSearch(); refusal != nil {
+		return refusal
 	}
 	supplied, err := exitClassSupplySource(clientSession, specs, proxyConfig.ExitClass)
 	if err != nil {
@@ -474,6 +481,10 @@ func FindProviders2ExitClassRefusal(clientSession *session.ClientSession, exitCl
 	}
 	return &FindProviders2Error{
 		UpgradeRequired: true,
-		Message:         "Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.",
+		Message: planRefusalMessage(
+			clientSession,
+			"Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.",
+			"The network's plan doesn't include residential-only exits (exit_class). A person can add a plan at "+agentPlanUrl+".",
+		),
 	}
 }

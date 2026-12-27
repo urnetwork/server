@@ -2,9 +2,10 @@ package taskworker
 
 // compute_storage's sample (DESIGN-SECOND-PASS.md §48.11, D-TIER-25, Q-TIER-23; tier-storage-charge): what this
 // process gives sidecar/work's hourly storage charge through work.ComputeJobDeps.StorageSampler, the networks whose
-// hosted storage is on credits with their logical stored bytes, read by model.NetworkStorageChargeSampleNetworks from
-// network_quota_state, which evs's nightly count and usage batches keep (§20.7). A binary that links neither MG2's
-// quota state nor MG-C1's ledger gives none, so compute_storage stays bound and queued-only there.
+// hosted storage is on credits and holds more than their plan includes, with the logical stored bytes above it
+// (model/network_storage_included.go), read by model.NetworkStorageChargeSampleNetworks from network_quota_state, which
+// evs's nightly count and usage batches keep (§20.7). A binary that links neither MG2's quota state nor MG-C1's ledger
+// gives none, so compute_storage stays bound and queued-only there.
 
 import (
 	"context"

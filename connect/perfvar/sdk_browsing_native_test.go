@@ -16,6 +16,7 @@ import (
 
 	clientconnect "github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 )
 
 // Different origin destinations may concurrently reuse a local TCP source port.
@@ -208,6 +209,22 @@ func (self *sdkBrowsingOriginConn) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
+// The NAT half-closes the origin after the application's FIN. Without this it
+// ends the flow with no FIN to the device, which goes on counting it.
+func (self *sdkBrowsingOriginConn) CloseWrite() error {
+	return closeOriginWrite(self.Conn)
+}
+
+// Closes only the sending side, as on the *net.TCPConn that a provider dials.
+// An embedded net.Conn hides that method from the NAT.
+func closeOriginWrite(connection net.Conn) error {
+	closeWriter, ok := connection.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return closeWriter.CloseWrite()
+}
+
 // Pointer equality prevents a late close from removing another socket owner.
 func (self *sdkBrowsingOriginConn) Close() error {
 	self.closeOnce.Do(func() {
@@ -222,8 +239,9 @@ func (self *sdkBrowsingOriginConn) Close() error {
 	return self.closeErr
 }
 
-// Public probe traffic keeps its ordinary dialer. Only named documentation
-// endpoints translate; old-provider refusal is an actual NAT dial error.
+// Only named documentation endpoints translate; every other destination, such
+// as a public one the device probes, is refused. Old-provider refusal is an
+// actual NAT dial error.
 func (self *sdkBrowsingNative) dialProvider(ordinal int, ctx context.Context, network, address string) (net.Conn, error) {
 	if self.scenario.rejectNavigationDial(ordinal, address) {
 		return nil, errors.New("synthetic old-provider new-navigation refusal")
@@ -237,7 +255,7 @@ func (self *sdkBrowsingNative) dialProvider(ordinal int, ctx context.Context, ne
 		return nil, err
 	}
 	if !netip.MustParsePrefix("203.0.113.0/24").Contains(ip) {
-		return (&net.Dialer{}).DialContext(ctx, network, address)
+		return nil, loopbackexittest.Refuse(network, address)
 	}
 	self.stateLock.Lock()
 	destination := ""

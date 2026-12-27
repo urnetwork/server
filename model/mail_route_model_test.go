@@ -188,6 +188,10 @@ func TestMailEnablePublishesTheMtaStsPolicysChangeTime(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("the receivers' handler answered %d", recorder.Code)
 		}
+		// the id is the time of the zone's last change of policy (mailPolicyZone reads it so), never one of the text
+		if want := `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`; published != want {
+			t.Errorf("_mta-sts holds %s, want %s", published, want)
+		}
 	})
 }
 

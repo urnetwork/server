@@ -13,6 +13,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +60,20 @@ func (self *hostTestGauge) Set(value float64, labelValues ...string) {
 	self.values <- value
 }
 
+// The signer's Redis, which says once the held compute policy's state is asked for.
+type hostTestPolicyRedis struct {
+	sidecar.Redis
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (self *hostTestPolicyRedis) HashGet(ctx context.Context, key string, field string) ([]byte, bool, error) {
+	if key == computeservice.ComputePolicyRedisKey() {
+		self.once.Do(func() { close(self.asked) })
+	}
+	return self.Redis.HashGet(ctx, key, field)
+}
+
 // Runs callback on a database of the test's own holding no server migration, with the test store's Redis.
 func runHostTestDatabase(t *testing.T, callback func(t testing.TB, ctx context.Context)) {
 	if !server.SidecarMgS1Linked() {
@@ -89,7 +104,8 @@ func TestSearchSignerBlockServesOnThePrivateStores(t *testing.T) {
 		signerAddress := signerListener.Addr().String()
 		metrics := &hostTestMetrics{Metrics: world.metrics, ready: make(chan float64, 64), leader: make(chan float64, 64)}
 		deps := world.deps(core.NewDb())
-		deps.Redis = sidecarhost.NewRedis(nil)
+		policyRedis := &hostTestPolicyRedis{Redis: sidecarhost.NewRedis(nil), asked: make(chan struct{})}
+		deps.Redis = policyRedis
 		deps.SchemaReady = nil
 		deps.Metrics = metrics
 		deps.WarpStatus = &router.WarpStatusState{}
@@ -119,13 +135,19 @@ func TestSearchSignerBlockServesOnThePrivateStores(t *testing.T) {
 		if status := deps.WarpStatus.Status(); status != "ok" {
 			t.Fatalf("/status %q once ready", status)
 		}
+		// the block looks for the newest signed policy itself, in its own Redis first; none is there, so none is held
+		select {
+		case <-policyRedis.asked:
+		case <-time.After(hostTestStepTimeout):
+			t.Fatal("the block never looked for a compute policy")
+		}
 		transport := &http.Transport{TLSClientConfig: world.brokerTlsConfig(), ForceAttemptHTTP2: true}
 		defer transport.CloseIdleConnections()
 		client, err := computeservice.NewSearchSignerHttpClient("https://"+signerAddress, &http.Client{Transport: transport}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := client.Sign(ctx, &protocol.SearchSignRequest{Ticket: hostTestBytes("ticket"), Amount: 10_000, MinuteS: world.clock.Now().Truncate(time.Minute).Unix(), SealedPayee: []byte{1}})
+		response, err := client.Sign(ctx, &protocol.SearchSignRequest{Ticket: hostTestBytes("ticket"), Amount: 10_000, MinuteS: world.clock.Now().Truncate(time.Minute).Unix(), SealedPayee: []byte{1}, Engine: sidecar.WebSearchEngineParallel})
 		if err != nil || response.GetRefusal() != protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED {
 			t.Fatalf("a sign with signing off answered %v %v", response, err)
 		}

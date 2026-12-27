@@ -1022,9 +1022,11 @@ func TestAuthNetworkClientProvideIntentExemptFromCaps(t *testing.T) {
 		})
 		Testing_ClearNetworkPeersEnabledCache()
 
-		// fill the top-level cap without connecting anyone
+		// fill an Embed row's create cap without connecting anyone
 		defer Testing_SetConcurrentClientsLimit(0, 0)()
-		for range LimitTopLevelClientIdsPerNetwork {
+		const createCap = 3
+		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, networkId, createCap), nil)
+		for range createCap {
 			result, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "synthetic"}, userSession)
 			connect.AssertEqual(t, err, nil)
 			if result.Error != nil {
@@ -1041,6 +1043,7 @@ func TestAuthNetworkClientProvideIntentExemptFromCaps(t *testing.T) {
 		if result.Error != nil {
 			t.Fatalf("provider refused by the top-level cap: %s", result.Error.Message)
 		}
+		ClearNetworkTopLevelClientLimit(ctx, networkId)
 
 		// the concurrent connected check: one connected client of a limit of one
 		defer Testing_SetConcurrentClientsLimit(1, 1)()
@@ -1057,28 +1060,28 @@ func TestAuthNetworkClientProvideIntentExemptFromCaps(t *testing.T) {
 	})
 }
 
-// A network with more than the top-level client limit of provider installs
-// (top-level clients created with provide intent) keeps its peer list for its
-// other clients: installs are not counted by the peer valve, nor by the
-// top-level client cap a normal client creation is held to.
+// A network with more provider installs (top-level clients created with provide
+// intent) than its peer list may hold keeps the list for its other clients:
+// installs are not counted by the peer valve, nor by an Embed row's create cap.
 func TestNetworkProviderInstallsKeepPeerList(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		defer Testing_SetEnforceConcurrentClients(true)()
-		// no connected client limit, so only the top-level cap can refuse
+		// no connected client limit, so only the row's create cap can refuse
 		defer Testing_SetConcurrentClientsLimit(0, 0)()
 
 		networkId := server.NewId()
 		userId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "test", userId)
+		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, networkId, 1), nil)
 		userSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
 			NetworkId: networkId,
 			UserId:    userId,
 		})
 
 		installIds := []server.Id{}
-		for i := range LimitTopLevelClientIdsPerNetwork + 5 {
+		for i := range NetworkPeersMaxRecentClients + 5 {
 			result, err := AuthNetworkClient(&AuthNetworkClientArgs{
 				Description:   fmt.Sprintf("install %d", i),
 				ProvideIntent: true,
@@ -1113,7 +1116,7 @@ func TestNetworkProviderInstallsKeepPeerList(t *testing.T) {
 		connect.AssertNotEqual(t, profile, nil)
 
 		// the valve still counts the normal clients
-		for i := range LimitTopLevelClientIdsPerNetwork {
+		for i := range NetworkPeersMaxRecentClients {
 			Testing_CreateDevice(ctx, networkId, server.NewId(), server.NewId(), fmt.Sprintf("normal %d", i), "synthetic")
 		}
 		Testing_ClearNetworkPeersEnabledCache()

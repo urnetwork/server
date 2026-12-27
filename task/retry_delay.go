@@ -199,6 +199,12 @@ func Testing_TargetErrorRetryDelay(target Target, err error, errorCount int) tim
 	return delay
 }
 
+// The args the worker gives the retry of a task whose target returned err, or
+// nil for the task's own args. For tests of a target's checkpoint.
+func Testing_RetryArgsJson(err error) *string {
+	return taskRetryArgsJson(err)
+}
+
 // Drain/version-skew precedence and ordinary jitter are unchanged. Only a root
 // wrapper can supply a hint; cancellation remains ordinary backoff even inside it.
 func taskErrorRetryDelay(err error, errorCount int, randomUnit float64) (time.Duration, int) {

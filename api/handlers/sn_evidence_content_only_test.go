@@ -16,7 +16,7 @@ import (
 // with a pointer to the content route; an indexed kind is still served.
 func TestSnEvidenceHistoryRefusesContentOnlyKinds(t *testing.T) {
 	config, artifactKey := configureSnEvidenceHandler(t)
-	for _, kind := range []string{startifact.ClientKeyRegistrationEvidenceKind, startifact.ClientKeyObservationEvidenceKind} {
+	for _, kind := range []string{startifact.ClientKeyRegistrationEvidenceKind, startifact.ClientKeyObservationEvidenceKind, startifact.ClientKeyAbsenceEvidenceKind, startifact.ClientKeyUnservedEvidenceKind} {
 		base := "/sn/evidence/history?deployment_id=" + url.QueryEscape(config.DeploymentId) +
 			"&netuid=7&kind=" + url.QueryEscape(kind) +
 			"&run_id=" + url.QueryEscape(startifact.EvidenceDeploymentHistoryRunID)
@@ -49,7 +49,7 @@ func TestSnEvidenceHistoryRefusesContentOnlyKinds(t *testing.T) {
 // whose receipt names a history key: nothing reaches the store.
 func TestSnEvidencePostRefusesContentOnlyKinds(t *testing.T) {
 	config, artifactKey := configureSnEvidenceHandler(t)
-	for _, kind := range []string{startifact.ClientKeyRegistrationEvidenceKind, startifact.ClientKeyObservationEvidenceKind} {
+	for _, kind := range []string{startifact.ClientKeyRegistrationEvidenceKind, startifact.ClientKeyObservationEvidenceKind, startifact.ClientKeyAbsenceEvidenceKind, startifact.ClientKeyUnservedEvidenceKind} {
 		evidence := signedSnEvidence(t, config, artifactKey)
 		evidence.Kind = kind
 		evidence.RunID = ""

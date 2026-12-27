@@ -17,7 +17,8 @@ import (
 // The provider report's rows for one provider and two closed days.
 type computeT3ReconcileFixture struct {
 	*computeT3
-	job      computeservice.ComputeProviderReconcileJob
+	job      *computeservice.ComputeReconcileRun
+	clock    *sidecartest.FakeClock
 	metrics  *sidecartest.FakeMetrics
 	provider int16
 	day      time.Time
@@ -27,7 +28,8 @@ func newComputeT3ReconcileFixture(t3 *computeT3) *computeT3ReconcileFixture {
 	t3.t.Helper()
 	// a Saturday, so the next day closes the ISO week
 	day := time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
-	clock := sidecartest.NewFakeClock(day.Add(52 * time.Hour))
+	// the first day it is compared from, on Sunday
+	clock := sidecartest.NewFakeClock(day.AddDate(0, 0, 1).Add(computeservice.DefaultGammaReconcileSettings().TimeOfDay))
 	metrics := sidecartest.NewFakeMetrics(nil)
 	env, err := core.NewEnv(&sidecar.ServiceHost{Redis: t3.redis, Clock: clock, Metrics: metrics}, &core.Grants{Db: true})
 	if err != nil {
@@ -40,9 +42,12 @@ func newComputeT3ReconcileFixture(t3 *computeT3) *computeT3ReconcileFixture {
 	if err != nil {
 		t3.t.Fatal(err)
 	}
+	job, err := computeservice.NewComputeReconcileRun(&computeservice.ComputeReconcileRunArgs{Env: env, Config: config, Clock: clock})
+	if err != nil {
+		t3.t.Fatal(err)
+	}
 	return &computeT3ReconcileFixture{
-		computeT3: t3, metrics: metrics, provider: int16(computeservice.ComputeProviderCodeLium), day: day,
-		job: computeservice.ComputeProviderReconcileJob{Env: env, Config: config, Clock: clock},
+		computeT3: t3, metrics: metrics, provider: int16(computeservice.ComputeProviderCodeLium), day: day, job: job, clock: clock,
 	}
 }
 
@@ -83,9 +88,16 @@ func (self *computeT3ReconcileFixture) credit(payment *model.ComputePayment, at 
 	}
 }
 
-// A provider without a bill export is compared by the balance the hourly check read at the day's two midnights. The gap
-// past 1% opens one review however often the day runs, the week's margin is reported once Sunday closes, and a day that
-// balances clears the gap.
+// The reads on either side of a midnight at which the balance stood at amount.
+func (self *computeT3ReconcileFixture) midnight(at time.Time, amount int64) {
+	self.t.Helper()
+	self.balance(at, amount)
+	self.balance(at.Add(time.Minute), amount)
+}
+
+// A provider without a bill export is compared by the balance the hourly check read around the day's two midnights. The
+// gap past 1% opens one review however often the day runs, the week's margin is reported once Sunday closes, and a day
+// that balances clears the gap. The gauges are set by Publish, from the newest day due.
 func TestComputeReconcileJobReviewsAndPagesAGap(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		f := newComputeT3ReconcileFixture(t3)
@@ -94,17 +106,20 @@ func TestComputeReconcileJobReviewsAndPagesAGap(t *testing.T) {
 		f.charge(f.day.Add(time.Hour), 6*usd)
 		f.charge(f.day.Add(20*time.Hour), 4*usd)
 		f.charge(sunday.Add(time.Hour), 10*usd)
-		f.balance(f.day.Add(-time.Minute), 50*usd)
+		f.midnight(f.day, 50*usd)
 		f.credit(f.pay("fixture-topup", f.day.Add(2*time.Hour), 18*usd), f.day.Add(3*time.Hour))
 		// $10.20 fell, not the $10 charged, then a day that agrees
-		f.balance(sunday, 50*usd+18*usd-10*usd-usd/5)
-		f.balance(sunday.AddDate(0, 0, 1), 50*usd+18*usd-20*usd-usd/5)
+		f.midnight(sunday, 50*usd+18*usd-10*usd-usd/5)
+		f.midnight(sunday.AddDate(0, 0, 1), 50*usd+18*usd-20*usd-usd/5)
 
 		lium := string(computeservice.ComputeProviderIdLium)
 		for range 2 {
 			if err := f.job.Run(f.ctx, f.day); err != nil {
 				f.t.Fatal(err)
 			}
+		}
+		if err := f.job.Publish(f.ctx); err != nil {
+			f.t.Fatal(err)
 		}
 		if gap := f.metrics.Value(computeservice.ComputeReconcileGapMetric, lium); gap < 0.0199 || 0.0201 < gap {
 			f.t.Fatalf("the day's gap gauge is %v, want 2%%", gap)
@@ -115,7 +130,11 @@ func TestComputeReconcileJobReviewsAndPagesAGap(t *testing.T) {
 		if reviews != 1 {
 			f.t.Fatalf("%d open reviews of the gap, want one", reviews)
 		}
+		f.clock.Advance(24 * time.Hour)
 		if err := f.job.Run(f.ctx, sunday); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := f.job.Publish(f.ctx); err != nil {
 			f.t.Fatal(err)
 		}
 		if gap := f.metrics.Value(computeservice.ComputeReconcileGapMetric, lium); gap != 0 {
@@ -131,46 +150,54 @@ func TestComputeReconcileJobReviewsAndPagesAGap(t *testing.T) {
 	})
 }
 
-// The fall of a balance is a bill only when both midnights were read and every credit between them is known.
+// The fall of a balance is a bill only when each midnight was read on both sides and every payment made by then is
+// credited: the balance at a midnight is taken between its two reads, and a credit counts for the day it reached the
+// provider's balance on.
 func TestComputeProviderBalanceDayNeedsSettledCredits(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		f := newComputeT3ReconcileFixture(t3)
 		usd := model.ComputeCreditNanoUsd
 		end := f.day.AddDate(0, 0, 1)
-		maxAge := computeservice.DefaultGammaReconcileSettings().BalanceReadMaxAge
-		read := func() *model.ComputeProviderBalanceDay {
+		maxGap := computeservice.DefaultGammaReconcileSettings().BalanceReadMaxGap
+		read := func(day time.Time) *model.ComputeProviderBalanceDay {
 			f.t.Helper()
-			balances, err := model.ComputeProviderBalanceDayOf(f.env, f.ctx, f.provider, f.day, maxAge)
+			balances, err := model.ComputeProviderBalanceDayRead(f.env, f.ctx, f.provider, day, maxGap)
 			if err != nil {
 				f.t.Fatal(err)
 			}
 			return balances
 		}
-		requireNone := func(why string) {
+		requireNone := func(why string, day time.Time) {
 			f.t.Helper()
-			if balances := read(); balances != nil {
+			if balances := read(day); balances != nil {
 				f.t.Fatalf("%s gave %+v", why, balances)
 			}
 		}
-		f.balance(f.day.Add(-maxAge), 30*usd)
-		f.balance(f.day.Add(time.Second), 29*usd)
-		f.balance(end.Add(-time.Minute), 20*usd)
-		requireNone("a day whose opening read is too old")
-		f.balance(f.day.Add(-maxAge).Add(time.Second), 28*usd)
-		if balances := read(); balances == nil || *balances != (model.ComputeProviderBalanceDay{OpeningNanoUsd: 28 * usd, ClosingNanoUsd: 20 * usd}) {
-			f.t.Fatalf("the day's balances are %+v", balances)
+		requireDay := func(why string, want model.ComputeProviderBalanceDay) {
+			f.t.Helper()
+			if balances := read(f.day); balances == nil || *balances != want {
+				f.t.Fatalf("%s: the day's balances are %+v, want %+v", why, balances, want)
+			}
 		}
+		f.balance(f.day.Add(-maxGap).Add(-time.Second), 30*usd)
+		f.balance(f.day.Add(time.Minute), 29*usd)
+		f.balance(end.Add(-time.Minute), 21*usd)
+		requireNone("a day with no read after it", f.day)
+		f.balance(end.Add(time.Minute), 19*usd)
+		requireNone("a day whose opening read is too old", f.day)
+		requireNone("the next day, whose end nobody read", end)
+		f.balance(f.day.Add(-time.Minute), 29*usd)
+		// halfway between the two reads of its end
+		requireDay("both midnights read", model.ComputeProviderBalanceDay{OpeningNanoUsd: 29 * usd, ClosingNanoUsd: 20 * usd})
 		payment := f.pay("fixture-late-credit", f.day.Add(time.Hour), 5*usd)
-		requireNone("a payment the provider has not credited")
-		f.credit(payment, end)
-		requireNone("a credit recorded after the closing read")
+		requireNone("a payment the provider has not credited", f.day)
+		f.credit(payment, end.Add(time.Hour))
+		requireDay("a credit after the closing read", model.ComputeProviderBalanceDay{OpeningNanoUsd: 29 * usd, ClosingNanoUsd: 20 * usd})
 		settled := f.pay("fixture-credit", f.day.Add(2*time.Hour), 3*usd)
 		f.credit(settled, f.day.Add(3*time.Hour))
-		f.balance(end, 21*usd)
-		if balances := read(); balances == nil || *balances != (model.ComputeProviderBalanceDay{
-			OpeningNanoUsd: 28 * usd, ClosingNanoUsd: 21 * usd, CreditedNanoUsd: 8 * usd,
-		}) {
-			f.t.Fatalf("the credited day's balances are %+v", balances)
-		}
+		requireDay("a credit on the day", model.ComputeProviderBalanceDay{OpeningNanoUsd: 29 * usd, ClosingNanoUsd: 20 * usd, CreditedNanoUsd: 3 * usd})
+		// the nearer read, above the one before it with no credit to say why
+		f.balance(f.day.Add(time.Second), 40*usd)
+		requireNone("a balance that rose by itself across a midnight", f.day)
 	})
 }

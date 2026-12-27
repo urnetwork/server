@@ -2,10 +2,11 @@ package api
 
 // §7.5's roles at the routes (R-TEAM-2, D-TEAM-3, I-6; TEAM-M6-03): every
 // route route_authz.go classifies Network or AppAdmin names the permission it
-// asks of a team member's role (model.RolePermission). A team member's
+// asks of a team member's role, and of the rights the team's own roles give
+// them (model.RolePermission, model.NetworkMemberAccess). A team member's
 // credential, a network or client token naming a member, an API key whose
 // creator is a member, or an admin token of a member, reaches such a route only
-// where its role, cut by its scopes, holds the permission; otherwise 403
+// where its role or rights, cut by its scopes, hold the permission; otherwise 403
 // RolePermissionRefused, before the handler runs (router.RequireRolePermission).
 //
 // A route the table does not map asks RolePermissionOwner: owner-only, failing
@@ -26,8 +27,8 @@ package api
 // The gate decides on the credential's claims as sent, before the handler
 // authenticates it: a refusal answers 403 at once, and a credential the gate
 // passes is still authenticated by the handler, so a forged claim gains
-// nothing. Only a member credential's role is read from Postgres, mirrored from
-// the config repo (model.MemberRole). A token naming no member passes as a
+// nothing. Only a member credential's role and rights are read from Postgres,
+// mirrored from the config repo (model.MemberRole). A token naming no member passes as a
 // personal network's, reading no store; where the handler's state check adopts
 // it as a converted network's first Owner's membership, its member_id the
 // token's user (owner decision 854), the request's authentication asks the gate
@@ -72,10 +73,17 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// its charge grants, which its own account consented to (§7.8)
 	"GET /oauth/charge-grants":        model.RolePermissionAccount,
 	"POST /oauth/charge-grant-revoke": model.RolePermissionAccount,
+	// and the applications it approved, which it ends whatever its role is by
+	// now; the model shows and ends another member's only for a role holding
+	// RolePermissionMembers (oauth/application.go)
+	"GET /oauth/applications":        model.RolePermissionAccount,
+	"POST /oauth/application-revoke": model.RolePermissionAccount,
 	// a BR5 visitors-pay Off cutover's last step, after the publishing device's
 	// approved re-file is current: every role that may enroll its own devices
-	// may end the charges at an endpoint one of them published, which only
-	// moves the endpoint's bytes back to the network's own lease (QD-1868)
+	// may end the charges at an endpoint one of them published (QD-1868). That
+	// moves the visitors' bytes to the network's own balance, so the handler
+	// refuses it while the endpoint still asks visitors to pay
+	// (oauth/charge_grant.go's endpointChargesEndRefusal)
 	"POST /oauth/endpoint-charges-end": model.RolePermissionOwnDevices,
 	// a test environment's drain of the network's balance, the Owner's
 	"POST /test/balance-drain":   model.RolePermissionOwner,
@@ -84,13 +92,17 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// the Owner's: deletion and the network's sessions
 	"POST /network/team-delete":  model.RolePermissionOwner,
 	"POST /network/idp":          model.RolePermissionOwner,
+	"POST /network/idp-secret":   model.RolePermissionOwner,
 	"POST /network/idp-remove":   model.RolePermissionOwner,
-	"POST /network/scim-token":   model.RolePermissionOwner,
 	"POST /network/sso-required": model.RolePermissionOwner,
+	// whom the caller may not invite stays out (ReadmitNetworkMembers)
+	"POST /network/member-readmit": model.RolePermissionMembers,
+	"POST /network/scim-token":     model.RolePermissionOwner,
 	// Only the Owner may request an Embed pack and accept its terms.
 	"POST /network/embed/request": model.RolePermissionOwner,
 	"POST /network/embed/accept":  model.RolePermissionOwner,
 	// where the team's sign-ins route, and where its admin events are sent
+	"GET /network/domains":                    model.RolePermissionOwner,
 	"POST /network/domain-add":                model.RolePermissionOwner,
 	"POST /network/domain-verify":             model.RolePermissionOwner,
 	"POST /network/domain-remove":             model.RolePermissionOwner,
@@ -110,21 +122,30 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-create":                  model.RolePermissionSelf,
 	// a person's own joining and switching (§7.5)
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
+	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
 	// the networks the person may switch to, for the switcher (AN-12)
-	"GET /account/networks": model.RolePermissionSelf,
+	"GET /account/networks":      model.RolePermissionSelf,
+	"GET /account/removal-teams": model.RolePermissionAccount,
 
-	// members, roles and invitations
-	"GET /network/members":        model.RolePermissionMembers,
-	"POST /network/member-invite": model.RolePermissionMembers,
-	"POST /network/member-remove": model.RolePermissionMembers,
-	"GET /network/scim-changes":   model.RolePermissionMembers,
+	// members and invitations: whom a caller may remove, and as which role they
+	// may invite, the handler and the model ask further of one who holds people
+	// alone (network_member_remove_controller.go, network_invite_model.go)
+	"GET /network/members":               model.RolePermissionPeople,
+	"POST /network/member-invite":        model.RolePermissionPeople,
+	"POST /network/member-remove":        model.RolePermissionPeople,
+	"POST /network/member-suspend":       model.RolePermissionPeople,
+	"POST /network/member-restore":       model.RolePermissionPeople,
+	"GET /network/scim-changes":          model.RolePermissionMembers,
+	"GET /network/member-invites":        model.RolePermissionPeople,
+	"POST /network/member-invite-revoke": model.RolePermissionPeople,
 	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
 	"GET /network/team-settings": model.RolePermissionMembers,
-
-	// the seats, read by the roles that manage members and by those that pay: the gate asks the least, and
-	// model.GetTeamSeatCaller either of the two
-	"GET /network/team-seats": model.RolePermissionSelf,
+	// whether the team pays at other networks' sites: every member reads it, and
+	// the model asks RolePermissionTeamCharges of a change, which it refuses with
+	// a code of its own (network_team_charges_model.go)
+	"GET /network/team-charges":  model.RolePermissionSelf,
+	"POST /network/team-charges": model.RolePermissionSelf,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,
@@ -177,6 +198,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/auth-keys":       model.RolePermissionOwnDevices,
 	"GET /network/auth-keys":        model.RolePermissionOwnDevices,
 	"POST /network/auth-key-revoke": model.RolePermissionOwnDevices,
+	// a key's sealed name, by whoever may revoke the key
+	"POST /network/auth-key-name": model.RolePermissionOwnDevices,
 	// Every role can check whether its network permits enrolling its own device.
 	"GET /sidecar/availability": model.RolePermissionOwnDevices,
 
@@ -184,6 +207,9 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /account/api-keys":             model.RolePermissionKeys,
 	"POST /account/api-key":             model.RolePermissionKeys,
 	"POST /account/api-key/remove":      model.RolePermissionKeys,
+	"POST /account/api-key/revoke":      model.RolePermissionKeys,
+	"POST /account/api-key/policy":      model.RolePermissionKeys,
+	"GET /account/usage":                model.RolePermissionKeys,
 	"GET /network/oauth-clients":        model.RolePermissionKeys,
 	"POST /network/oauth-clients":       model.RolePermissionKeys,
 	"POST /network/oauth-client-revoke": model.RolePermissionKeys,
@@ -195,36 +221,37 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /oauth/device_approve": model.RolePermissionKeys,
 
 	// billing, payouts and wallets
-	"GET /account/balance-codes":              model.RolePermissionBilling,
-	"GET /account/payments":                   model.RolePermissionBilling,
-	"GET /account/payout-wallet":              model.RolePermissionBilling,
-	"POST /account/payout-wallet":             model.RolePermissionBilling,
-	"POST /account/wallet":                    model.RolePermissionBilling,
-	"GET /account/wallets":                    model.RolePermissionBilling,
-	"POST /account/wallets/remove":            model.RolePermissionBilling,
-	"POST /account/wallets/verify-seeker":     model.RolePermissionBilling,
-	"POST /compute/paygo":                     model.RolePermissionBilling,
-	"POST /stripe/payment-intent":             model.RolePermissionBilling,
-	"POST /subscription/stripe/payment-sheet": model.RolePermissionBilling,
-	"POST /stripe/customer-portal":            model.RolePermissionBilling,
-	"POST /network/team-checkout":             model.RolePermissionBilling,
-	"POST /network/team-seat-quote":           model.RolePermissionBilling,
-	"POST /network/team-seat-approve":         model.RolePermissionBilling,
-	"POST /network/team-seat-remove":          model.RolePermissionBilling,
-	"POST /network/team-seat-checkout":        model.RolePermissionBilling,
-	"GET /subscription/details":               model.RolePermissionBilling,
-	"POST /subscription/cancel":               model.RolePermissionBilling,
-	"POST /subscription/resume":               model.RolePermissionBilling,
-	"GET /wallet/balance":                     model.RolePermissionBilling,
-	"POST /wallet/circle-init":                model.RolePermissionBilling,
-	"POST /wallet/circle-transfer-out":        model.RolePermissionBilling,
-	"POST /sn/fleet/authorization":            model.RolePermissionBilling,
-	"GET /sn/fleet/claim":                     model.RolePermissionBilling,
-	"POST /sn/fleet/hotkey-signatures":        model.RolePermissionBilling,
-	"POST /sn/fleet/top-up":                   model.RolePermissionBilling,
-	"POST /sn/wallet/hotkey-consent":          model.RolePermissionBilling,
-	"POST /sn/wallet/hotkey-delegation":       model.RolePermissionBilling,
-	"POST /sn/wallet/network-consent":         model.RolePermissionBilling,
+	"GET /account/balance-codes":                    model.RolePermissionBilling,
+	"GET /account/payments":                         model.RolePermissionBilling,
+	"GET /account/payout-wallet":                    model.RolePermissionBilling,
+	"POST /account/payout-wallet":                   model.RolePermissionBilling,
+	"POST /account/wallet":                          model.RolePermissionBilling,
+	"GET /account/wallets":                          model.RolePermissionBilling,
+	"POST /account/wallets/remove":                  model.RolePermissionBilling,
+	"POST /account/wallets/verify-seeker":           model.RolePermissionBilling,
+	"POST /compute/paygo":                           model.RolePermissionBilling,
+	"POST /stripe/payment-intent":                   model.RolePermissionBilling,
+	"POST /subscription/stripe/payment-sheet":       model.RolePermissionBilling,
+	"POST /stripe/customer-portal":                  model.RolePermissionBilling,
+	"POST /network/team-checkout":                   model.RolePermissionBilling,
+	"GET /network/team-billing":                     model.RolePermissionBilling,
+	"POST /network/team-seats-quote":                model.RolePermissionBilling,
+	"POST /network/team-seats":                      model.RolePermissionBilling,
+	"GET /subscription/details":                     model.RolePermissionBilling,
+	"POST /subscription/cancel":                     model.RolePermissionBilling,
+	"POST /subscription/resume":                     model.RolePermissionBilling,
+	"POST /subscription/stripe/plan-change":         model.RolePermissionBilling,
+	"POST /subscription/stripe/plan-change/preview": model.RolePermissionBilling,
+	"GET /wallet/balance":                           model.RolePermissionBilling,
+	"POST /wallet/circle-init":                      model.RolePermissionBilling,
+	"POST /wallet/circle-transfer-out":              model.RolePermissionBilling,
+	"POST /sn/fleet/authorization":                  model.RolePermissionBilling,
+	"GET /sn/fleet/claim":                           model.RolePermissionBilling,
+	"POST /sn/fleet/hotkey-signatures":              model.RolePermissionBilling,
+	"POST /sn/fleet/top-up":                         model.RolePermissionBilling,
+	"POST /sn/wallet/hotkey-consent":                model.RolePermissionBilling,
+	"POST /sn/wallet/hotkey-delegation":             model.RolePermissionBilling,
+	"POST /sn/wallet/network-consent":               model.RolePermissionBilling,
 	// main's: the payout wallet's disconnect and its re-auth code, and Pay
 	// with Gamma's automatic charges
 	"POST /sn/wallet/disconnect-code": model.RolePermissionBilling,
@@ -244,6 +271,9 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /abuse/appeal": model.RolePermissionAdmin,
 	// §14.8's appeal of a mail halt: an Owner or an Admin
 	"POST /smtp/appeal": model.RolePermissionAdmin,
+	// §15.15's mail turned off for the whole network, and on again: the owner, or a Team's Owner or Admin
+	"POST /mail/disable":      model.RolePermissionAdmin,
+	"POST /mail/enable-again": model.RolePermissionAdmin,
 	// §15.15's direct MX of a Team, which its model gives an Owner or an Admin
 	"POST /mail/direct-mx":   model.RolePermissionAdmin,
 	"DELETE /mail/direct-mx": model.RolePermissionAdmin,
@@ -285,10 +315,23 @@ func init() {
 	}
 }
 
+// Routes that every credential of a personal network reaches, a device's client
+// token and an API key of any scope included, and that ask a team member's
+// role all the same: no team member opens a page to pay on for the network
+// without the right to its billing.
+var memberPermissionByRoute = map[string]model.RolePermission{
+	"POST /stripe/create-checkout-session": model.RolePermissionBilling,
+	"POST /solana/payment-intent":          model.RolePermissionBilling,
+	"POST /subscription/create-payment-id": model.RolePermissionBilling,
+}
+
 // The permission routeKey asks: its table entry, and the Owner's for a route
-// the table does not map.
+// the tables do not map.
 func routePermissionFor(routeKey string) model.RolePermission {
 	if permission, ok := routePermissionByRoute[routeKey]; ok {
+		return permission
+	}
+	if permission, ok := memberPermissionByRoute[routeKey]; ok {
 		return permission
 	}
 	return model.RolePermissionOwner
@@ -383,8 +426,16 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 	return nil, false
 }
 
+// Whether a route of memberPermissionByRoute refuses the request: a team
+// member's credential alone is asked, as refuseRolePermission asks it. A
+// personal network's passes, whatever its scopes.
+func refuseMemberPermission(r *http.Request, routeKey string) bool {
+	credential, ok := roleCredentialOf(r)
+	return ok && credential.memberId != nil && refuseRolePermission(r, routeKey)
+}
+
 // Whether the role gate refuses the request on routeKey: a member credential
-// whose role, cut by its scopes, lacks the route's permission, or a scoped
+// whose role and rights, cut by its scopes, lack the route's permission, or a scoped
 // credential of a personal network whose scopes lack it. A member whose role
 // cannot be read is refused.
 func refuseRolePermission(r *http.Request, routeKey string) bool {
@@ -398,8 +449,8 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 		// a personal network's owner, within its credential's scopes
 		refused = !model.ScopesPermit(credential.scopes, permission)
 	} else {
-		role, ok := model.MemberRole(r.Context(), credential.networkId, *credential.memberId)
-		refused = !ok || !model.RoleAndScopesPermit(role, credential.scopes, permission)
+		access, ok := model.MemberRole(r.Context(), credential.networkId, *credential.memberId)
+		refused = !ok || !model.AccessAndScopesPermit(access, credential.scopes, permission)
 		// The same two routes also sign a visitor in to a first-party members site.
 		// Only that distinct OIDC request may proceed to the destination's membership check.
 		if refused && ok && credential.signedInPerson &&
@@ -412,7 +463,7 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 		// the admin token it leads to creates only that key, which the auth key
 		// model holds to the member's own devices (oauth/urcli_own_key.go).
 		if refused && ok && credential.signedInPerson &&
-			model.RoleAndScopesPermit(role, credential.scopes, model.RolePermissionOwnDevices) {
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionOwnDevices) {
 			switch routeKey {
 			case "POST /oauth/consent", "POST /oauth/authorize":
 				if oauth.IsUrcliOwnKeyRequest(r) {
@@ -420,6 +471,21 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				}
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
 				if oauth.IsUrcliOwnKeyDeviceRequest(r) {
+					return false
+				}
+			}
+		}
+		// And `ur`'s one command that ends the person's own membership of this
+		// team, which every role may (oauth/urcli_own_leave.go).
+		if refused && ok && credential.signedInPerson &&
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) {
+					return false
+				}
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) {
 					return false
 				}
 			}

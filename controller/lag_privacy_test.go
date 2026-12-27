@@ -47,9 +47,12 @@ type lagTestCityBlock struct {
 }
 
 // Writes a GeoLite2 City database with one record per block and makes the
-// GeoLite2 City lookup read it for the rest of the test.
+// GeoLite2 City lookup read it for the rest of the test. No ip override of the
+// config home answers in its place: a portable fixture places the documentation
+// addresses at zz.
 func useLagTestCityDb(t testing.TB, blocks map[string]lagTestCityBlock) {
 	t.Helper()
+	server.UseNoIpOverridesForTest(t)
 	writer, err := mmdbwriter.New(mmdbwriter.Options{
 		DatabaseType:            "GeoLite2-City",
 		IncludeReservedNetworks: true,

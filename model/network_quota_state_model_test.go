@@ -152,6 +152,12 @@ func TestQuotaOverLimitDarkKeepsSpent(t *testing.T) {
 		connect.AssertEqual(t, len(overLimit.SpentNetworkIdRefusals), 2)
 		_, ok := overLimit.SpentNetworkIdRefusals[connect.Id(over)]
 		connect.AssertEqual(t, ok, false)
+
+		// a closed plan_limits lifts the storage refusals, and no spent network's, which is money
+		defer server.Testing_PushSidecarConfig("sidecar: {plan_limits: {enabled: false}}")()
+		overLimit = testingOverLimit(t, ctx)
+		connect.AssertEqual(t, len(overLimit.StorageNetworkIdRefusals), 0)
+		connect.AssertEqual(t, len(overLimit.SpentNetworkIdRefusals), 2)
 	})
 }
 
@@ -375,7 +381,9 @@ func TestNetworkStorageLimitForTeam(t *testing.T) {
 
 // Entry 23's limit (DESIGN-SECOND-PASS.md §48.11): a store on credits, a compute plan's, a Team's or the copies kept
 // after a fall from either, answers none, the balance its bound in place of Team's pool and its 2 TiB; Pro on none
-// answers 0, no hosted quota; Community on none keeps the plan's; a row binds wherever hosted bytes may be.
+// answers 0, no hosted quota, but none while our servers hold its log: 10 GB are included, and its credit bounds what
+// lies above them (owner decision 1341; TestStorageIncludedByPlanWithoutCredit); Community on none keeps the plan's; a
+// row binds wherever hosted bytes may be.
 func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 	limits := ProSidecarLimits{}.withLimit("storage", 200*1024*1024*1024)
 	team := &ProTeamConfig{StorageOverageMax: ByteCount(2 * 1024 * 1024 * 1024 * 1024)}
@@ -385,6 +393,9 @@ func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 	fallenComputePlan := &networkStorageHosting{computePlanEver: true}
 	fallenTeam := &networkStorageHosting{teamEver: true}
 	teamNow := &networkStorageHosting{teamEver: true}
+	stays := &networkStorageHosting{logStays: true}
+	staysAfterComputePlan := &networkStorageHosting{computePlanEver: true, logStays: true}
+	staysOnComputePlan := &networkStorageHosting{computePlan: true, computePlanEver: true, logStays: true}
 	for _, c := range []struct {
 		name    string
 		tier    NetworkTier
@@ -404,6 +415,11 @@ func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
 		{"Community after a fall from a compute plan", NetworkTierFree, fallenComputePlan, false, -1},
 		{"Community after a fall from a Team", NetworkTierFree, fallenTeam, false, -1},
 		{"Community after a fall, under a row", NetworkTierFree, fallenTeam, true, 200 * 1024 * 1024 * 1024},
+		{"Community, its log still hosted", NetworkTierFree, stays, false, -1},
+		{"Pro, its log still hosted", NetworkTierPro, stays, false, -1},
+		{"Pro, its log still hosted, under a row", NetworkTierPro, stays, true, 200 * 1024 * 1024 * 1024},
+		{"Pro, its log still hosted, after a fall from a compute plan", NetworkTierPro, staysAfterComputePlan, false, -1},
+		{"a compute plan's hosted log", NetworkTierPro, staysOnComputePlan, false, -1},
 	} {
 		if limit := networkStorageLimitByteCount(c.tier, &limits, team, c.hosting, c.hasRow); limit != c.limit {
 			t.Errorf("%s: %d", c.name, limit)

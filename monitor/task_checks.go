@@ -616,8 +616,8 @@ func taskObservationUnavailable(ctx context.Context, findings []finding, target,
 }
 
 // taskCanaryProbe is SIGNALS.md 1.2: the cheapest end-to-end redis probes.
-// UpdateClientLocations runs ~every 30s and writes redis across many slots; if
-// redis is sick anywhere on the write path it errors within a minute. It also
+// UpdateClientLocations runs once a minute and writes redis across many slots; if
+// redis is sick anywhere on the write path it errors within two minutes. It also
 // reports parked tasks (the exponential-backoff gotcha: a quiet failing task
 // is indistinguishable from a healthy one unless run_at is checked).
 type taskCanaryProbe struct{}
@@ -633,7 +633,7 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 	}
 	findings := []finding{}
 
-	// canary completions in the last 3 minutes (healthy 12–25, broken 0)
+	// canary completions in the last 3 minutes (healthy 2–4, broken 0)
 	rows, err := env.runner.pg(ctx, `
 		SELECT count(*) FROM finished_task
 		WHERE function_name LIKE '%UpdateClientLocations%'
@@ -651,14 +651,14 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		findings = append(findings, finding{
 			probeId: "pg/canary-dead", tier: tierPage,
 			class: "canary-dead", target: target, sustain: 1,
-			symptom:   fmt.Sprintf("UpdateClientLocations completions in last 3m = 0 (healthy 12–25) on %s", target),
+			symptom:   fmt.Sprintf("UpdateClientLocations completions in last 3m = 0 (healthy 2–4) on %s", target),
 			mechanism: "No scheduled canary reached finished_task across the taskworker, PostgreSQL scheduler/lease, and Redis write path. Redis failure is one cause, but zero completions alone is not proof of Redis failure: PostgreSQL admission exhaustion, a database-wide wait pileup, or lost taskworker execution can prevent the canary from reaching Redis at all.",
-			baseline:  "12–25 completions / 3 min, with the scheduler/lease, direct PostgreSQL capacity, and Redis cluster independently observable.",
+			baseline:  "2–4 completions / 3 min, with the scheduler/lease, direct PostgreSQL capacity, and Redis cluster independently observable.",
 			observed:  "locations_completions_3m=0",
 			evidence:  taskErrorBattery(ctx, env) + "\n\n" + taskCanaryLifecycleBattery(ctx, env),
 			context:   "The 2026-09-01 production recurrence proved the discriminator: completions were normal through 19:16Z, fell to one at 19:17Z, then were zero for four minutes while direct PostgreSQL reached 1,023 client backends / 995 active, including 803 active loopback sessions waiting on transactionid, BufferContent, WALInsert, and WALWrite during a legacy contract_close reindex. PostgreSQL then logged 602 statements over 30 seconds, 163 client-loss records, and 164 cancellations in one minute. Completions resumed without a Redis repair after the rebuild attempt ended. Treat the canary as end-to-end evidence and use companion signals to locate the failed layer.",
 			action:    "Immediately compare §1.3a direct PostgreSQL capacity, §2.2 active reindex progress, §1.4 Redis cluster state, and the bounded canary lifecycle evidence. If PostgreSQL is saturated behind a legacy large-table rebuild, protect the current operation until it reaches its bounded outcome, then deploy the Taskworker maintenance exclusion/lease fixes before another epoch; do not restart Redis or manually kick the canary. If PostgreSQL is healthy and Redis names a failed node, repair that exact Redis boundary. If both are healthy, attribute the pending claim and taskworker lifecycle before scheduling duplicate work.",
-			verify:    "UpdateClientLocations returns to 12-25 completions in every rolling three-minute window for ten minutes; direct PostgreSQL retains more than 25% headroom; no excluded large/high-churn table appears in reindex progress; Redis remains cluster_state:ok with every node responsive; and no duplicate canary was manually scheduled.",
+			verify:    "UpdateClientLocations returns to 2-4 completions in every rolling three-minute window for ten minutes; direct PostgreSQL retains more than 25% headroom; no excluded large/high-churn table appears in reindex progress; Redis remains cluster_state:ok with every node responsive; and no duplicate canary was manually scheduled.",
 			playbook:  "SIGNALS.md §1.2, §1.3a, §1.4, and §2.2",
 		})
 	} else {

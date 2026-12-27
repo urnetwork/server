@@ -280,6 +280,11 @@ func EndVoidedPlayPurchaseInConn(connOwner server.PgConn,
 		if err = LockPlaySubscriptionPurchaseInTx(tx, ctx, networkId, purchaseToken); err != nil {
 			return
 		}
+		if move := GetPlayPurchaseMoveInTx(tx, ctx, purchaseToken); move != nil && move.ToNetworkId != networkId {
+			// it moved while this end waited for the lock, with its window
+			err = ErrPlayPurchaseMoved
+			return
+		}
 		if !PlayOrderVoidedInTx(tx, ctx, []string{voidEvent.Evidence}) {
 			event := voidEvent
 			if paymentGoodwillKeepsPurchaseInTx(tx, ctx, SubscriptionMarketGoogle, &networkId, purchaseToken, now) {

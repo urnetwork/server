@@ -55,13 +55,16 @@ type SessionError struct {
 var sessionErrorMessages = map[string]string{
 	"session_limit_reached":           "Too many active sessions. Sign out of sessions you no longer use in Account → Sessions, then try again.",
 	"session_retention_limit_reached": "Too many recently signed-out sessions. Try again later.",
-	teamSsoRequiredCode:               "This team signs in only through its IdP.",
+	TeamSsoRequiredCode:               "This team signs in only through its IdP.",
 	"network_banned":                  "This account is suspended.",
+	networkDeletedCode:                "This account or team was deleted.",
+	SignInAgainCode:                   "Sign in again to do this.",
+	OwnSignInCode:                     "Sign in to your own URnetwork account to do this.",
 }
 
 // The code of a sign-in refused because its team takes its IdP's alone
 // (RefuseOutsideTeamIdpInTx).
-const teamSsoRequiredCode = "team_sso_required"
+const TeamSsoRequiredCode = "team_sso_required"
 
 func (self *SessionError) Error() string { return fmt.Sprintf("%d %s", self.Status, self.Code) }
 func (self *SessionError) HttpErrorResultBody() any {
@@ -90,7 +93,7 @@ func sessionError(code string) error {
 		status = 401
 	case "session_quota_exceeded":
 		status = 429
-	case "network_credential_required", teamSsoRequiredCode, "network_banned":
+	case "network_credential_required", TeamSsoRequiredCode, "network_banned", SignInAgainCode, OwnSignInCode:
 		status = 403
 	case "invalid_request":
 		status = 400
@@ -987,8 +990,9 @@ if action=='others' or action=='reset' or action=='delete' then
  for i=1,count do if live[i]~=ARGV[8+i] then return fail('session_snapshot_changed') end end
  if action=='others' then local kept=redis.call('ZSCORE',KEYS[1],keep);if not kept or tonumber(kept)<=now then return fail('current_session_required') end end
 end
+local keepdevice=ARGV[10+count]
 local function eligible(sid,base)
- if sid==keep then return false end
+ if sid==keep or sid==keepdevice then return false end
  if action=='reset' or action=='others' then
   local kind=redis.call('HGET',KEYS[base+1],'kind')
   if kind=='legacy_proxy' or kind=='hosted_proxy' then return false end
@@ -1072,6 +1076,13 @@ func enforceSessionRevoke(ctx context.Context, networkId, operationId server.Id,
 		} else {
 			args = append(args, now.UTC().Format("2006-01-02T15:04:05.000000000Z"))
 		}
+		// a sign-out of the others keeps the caller's device as well
+		// (RevokeOtherSessionsArgs.DeviceSessionId)
+		keepDeviceValue := ""
+		if action == "others" && target != nil {
+			keepDeviceValue = target.String()
+		}
+		args = append(args, keepDeviceValue)
 		var receipt sessionReceipt
 		err := sessionEval(ctx, sessionRevokeLua, keys, args, &receipt)
 		if err != nil {
@@ -1081,7 +1092,7 @@ func enforceSessionRevoke(ctx context.Context, networkId, operationId server.Id,
 			}
 			return nil, err
 		}
-		receipt.SessionId = target
+		receipt.SessionId = sessionOperationTarget(action, target)
 		receipt.KeptSessionId = keep
 		receipt.TargetSessionIds = receipt.Targets
 		receipt.RetainUntil = time.UnixMilli(receipt.Retention).UTC()

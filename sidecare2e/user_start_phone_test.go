@@ -280,11 +280,7 @@ func newUserStart1Base(t testing.TB, closing *caseClose, variant string) *userVa
 	world := newUserVariantBase(t, settings)
 	// an app keeps each network it is in apart, under that network's own instance, and takes a recovery code for no other
 	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
-		networkId, err := sdk.IdFromBytes(world.NetworkId().Bytes())
-		if err != nil {
-			t.Fatal(err)
-		}
-		phone.settings.Instance = sdk.SidecarInstanceForNetwork(networkId)
+		phone.settings.Instance = sidecar.SidecarInstanceForNetwork(sidecar.Id(world.NetworkId()))
 		return openUserSdkApp(t, phone)
 	}
 	return world

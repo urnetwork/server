@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -19,20 +20,17 @@ import (
 )
 
 // Tests of the GeoLite2 City lookup: samples read from the deployed build when
-// the checkout has it, and hand-built MaxMind DB files for the exact record
-// decode and the database type check. Every sample address comes from
+// there is a config checkout, and hand-built MaxMind DB files for the exact
+// record decode and the database type check. Every sample address comes from
 // MaxMind's own published test data (the MaxMind-DB repository), or is a
 // documentation address where the lookup must find nothing.
 
-// The newest GeoLite2 City build of the config checkout beside this one,
-// skipping the test when there is none.
-func requireGeoLite2TestDatabase(t testing.TB) string {
+// The path of the config checkout's newest GeoLite2 City build and the build's
+// directory name. Skips the test when there is no checkout.
+func requireGeoLite2TestDatabase(t testing.TB) (path string, build string) {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", "config"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return RequireNewestIpResourceForTest(t, root, GeoLite2CityResourcePath)
+	path = Testing_ConfigCheckoutMmdb(t, "geolite2.mmdb")
+	return path, filepath.Base(filepath.Dir(path))
 }
 
 // Makes GetIpInfo read the database at path for the rest of the test, resolved
@@ -89,31 +87,42 @@ type geoLite2Sample struct {
 	ipInfo IpInfo
 }
 
-// What the 2026-09-22 build held for 81.2.69.142: the location the hand-built
-// record below decodes to.
-var geoLite2TestRecordIpInfo = IpInfo{
-	ContinentCode:    "eu",
-	Continent:        "Europe",
-	CountryCode:      "gb",
-	Country:          "United Kingdom",
-	Region:           "England",
-	Regions:          []string{"England", "Barnet"},
-	City:             "East Finchley",
-	Latitude:         51.5967,
-	Longitude:        -0.1593,
-	AccuracyRadiusKm: 200,
-	Timezone:         "Europe/London",
-	CityGeonameId:    2650444,
-	RegionGeonameId:  6269131,
-	CountryGeonameId: 2635167,
-}
+// The directory name of the build the samples' values were read from.
+const geoLite2SamplesBuild = "2026.12.20+1129941130"
 
-// Addresses whose whole record was the same in every one of the 51 builds the
-// config repository held from 2026-10-18 to 2026-12-16. 2a02:d1c0::1 has two
-// subdivisions (a region, then a province), 24.48.0.1 one, and 67.43.156.1 is
-// located only to its country, at a 1000 km radius with no city or region. If
-// a new build moves one, check that build's own record before changing it here
+// Read from geoLite2SamplesBuild, at addresses of MaxMind's published test
+// data, and compared with the newest build. A build that moves one fails the
+// test, and that is meant: it tells us that the data is unstable (owner,
+// 2026-12-22). Find out whether the new value is right before changing the one
+// here.
+//
+// 81.2.69.142 and 2a02:d1c0::1 each have two subdivisions (a country part or
+// region, then a county or a province); 67.43.156.1 is located only to its
+// country, at a 1000 km radius with no city or region.
+//
+// A break is usual for 81.2.69.142: over the 56 builds from 2026.10.18 to
+// 2026.12.20 it moved between cities of England in five, 2026.11.14,
+// 2026.11.28, 2026.12.3, 2026.12.8 and 2026.12.16. The other two never moved.
 var geoLite2Samples = []geoLite2Sample{
+	{
+		ip: "81.2.69.142",
+		ipInfo: IpInfo{
+			ContinentCode:    "eu",
+			Continent:        "Europe",
+			CountryCode:      "gb",
+			Country:          "United Kingdom",
+			Region:           "England",
+			Regions:          []string{"England", "Cheshire"},
+			City:             "Chester",
+			Latitude:         53.1636,
+			Longitude:        -2.8164,
+			AccuracyRadiusKm: 100,
+			Timezone:         "Europe/London",
+			CityGeonameId:    2653228,
+			RegionGeonameId:  6269131,
+			CountryGeonameId: 2635167,
+		},
+	},
 	{
 		ip: "2a02:d1c0::1",
 		ipInfo: IpInfo{
@@ -169,8 +178,30 @@ var geoLite2Samples = []geoLite2Sample{
 }
 
 // An address of MaxMind's published test data that builds move between towns:
-// five of them, from Ipswich to Chester, in the builds above.
+// five of them, from Ipswich to Chester, in the builds of 2026-10-18 to 2026-12-16.
 const geoLite2MovingIp = "81.2.69.142"
+
+// Fails when ipInfo, read from build, is not what the sample was in
+// geoLite2SamplesBuild, and names each field that moved.
+func requireGeoLite2SampleIpInfo(t testing.TB, sample geoLite2Sample, ipInfo IpInfo, build string) {
+	t.Helper()
+	expected := reflect.ValueOf(sample.ipInfo)
+	actual := reflect.ValueOf(ipInfo)
+	moves := []string{}
+	for i := range expected.NumField() {
+		was := expected.Field(i).Interface()
+		is := actual.Field(i).Interface()
+		if !reflect.DeepEqual(was, is) {
+			moves = append(moves, fmt.Sprintf("%s was %+v and is %+v", expected.Type().Field(i).Name, was, is))
+		}
+	}
+	if 0 < len(moves) {
+		t.Errorf(
+			"%s moved between GeoLite2 build %s and build %s:\n%s\nEither the lookup changed or the data is unstable. Find out whether the new values are right before changing the expected ones; don't just overwrite them",
+			sample.ip, geoLite2SamplesBuild, build, strings.Join(moves, "\n"),
+		)
+	}
+}
 
 // TEST-NET-3 (RFC 5737): never announced, so never in the database
 const geoLite2NotFoundIp = "203.0.113.5"
@@ -227,7 +258,7 @@ func geoLite2IpInfoByPath(t testing.TB, db *mmdb.Reader, addr netip.Addr) IpInfo
 // to what this build's record holds, through every entry point and the
 // v4-mapped form.
 func TestIpInfoGeoLite2City(t *testing.T) {
-	path := requireGeoLite2TestDatabase(t)
+	path, build := requireGeoLite2TestDatabase(t)
 	useIpDbFile(t, path)
 	db, _ := ipDb()
 
@@ -238,7 +269,7 @@ func TestIpInfoGeoLite2City(t *testing.T) {
 		}
 		ipInfo, err := GetIpInfo(addr)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, *ipInfo, sample.ipInfo)
+		requireGeoLite2SampleIpInfo(t, sample, *ipInfo, build)
 		connect.AssertEqual(t, *ipInfo, geoLite2IpInfoByPath(t, db, addr))
 	}
 
@@ -270,6 +301,7 @@ func TestIpInfoGeoLite2City(t *testing.T) {
 	} {
 		ipInfo, err := lookup()
 		connect.AssertEqual(t, err, nil)
+		requireGeoLite2SampleIpInfo(t, geoLite2Samples[0], *ipInfo, build)
 		connect.AssertEqual(t, *ipInfo, want)
 	}
 }
@@ -344,7 +376,7 @@ func (self *ipResourceTestSkip) Skipf(format string, args ...any) {
 // onboarding), and GetLocationForIp fails on it in GuessLocationType, so such
 // a connection is located only by a fresh egress probe, if it has one.
 func TestIpInfoGeoLite2CityNotFound(t *testing.T) {
-	path := requireGeoLite2TestDatabase(t)
+	path, _ := requireGeoLite2TestDatabase(t)
 	useIpDbFile(t, path)
 
 	addr := netip.MustParseAddr(geoLite2NotFoundIp)
@@ -359,7 +391,7 @@ func TestIpInfoGeoLite2CityNotFound(t *testing.T) {
 // The record for 81.2.69.142 names its country and continent in all eight
 // database languages; the lookup keeps English and nothing else.
 func TestIpInfoGeoLite2CityEnglishNamesOnly(t *testing.T) {
-	path := requireGeoLite2TestDatabase(t)
+	path, _ := requireGeoLite2TestDatabase(t)
 	useIpDbFile(t, path)
 
 	db, _ := ipDb()
@@ -387,7 +419,7 @@ func TestIpInfoGeoLite2CityEnglishNamesOnly(t *testing.T) {
 // (for example decoding every language of every name); the rate is printed
 // for comparison. BenchmarkIpInfoGeoLite2City measures it properly.
 func TestIpInfoGeoLite2CityPerf(t *testing.T) {
-	path := requireGeoLite2TestDatabase(t)
+	path, _ := requireGeoLite2TestDatabase(t)
 	useIpDbFile(t, path)
 
 	addrs := []netip.Addr{netip.MustParseAddr(geoLite2MovingIp)}
@@ -415,7 +447,7 @@ func TestIpInfoGeoLite2CityPerf(t *testing.T) {
 
 // The cost and allocations of a lookup over the samples.
 func BenchmarkIpInfoGeoLite2City(b *testing.B) {
-	path := requireGeoLite2TestDatabase(b)
+	path, _ := requireGeoLite2TestDatabase(b)
 	useIpDbFile(b, path)
 
 	addrs := []netip.Addr{netip.MustParseAddr(geoLite2MovingIp)}
@@ -671,6 +703,24 @@ func geoLite2TestRecord(data *mmdbTestData) any {
 
 // in 0.0.0.0/1, the half of an mmdbTestFile that holds its record
 const geoLite2TestRecordIp = "81.2.69.142"
+
+// The IpInfo geoLite2TestRecord decodes to.
+var geoLite2TestRecordIpInfo = IpInfo{
+	ContinentCode:    "eu",
+	Continent:        "Europe",
+	CountryCode:      "gb",
+	Country:          "United Kingdom",
+	Region:           "England",
+	Regions:          []string{"England", "Barnet"},
+	City:             "East Finchley",
+	Latitude:         51.5967,
+	Longitude:        -0.1593,
+	AccuracyRadiusKm: 200,
+	Timezone:         "Europe/London",
+	CityGeonameId:    2650444,
+	RegionGeonameId:  6269131,
+	CountryGeonameId: 2635167,
+}
 
 // Decodes record, written after whatever build wrote into the data section
 // first, the way GetIpInfo does: from a one-record GeoLite2 City database,

@@ -173,7 +173,7 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 		}
 		return &computeservice.ComputeSearchHoldRequest{NetworkId: networkId, RequestId: requestId, Attempt: 1,
 			OpKey: key, Minute: minute, SidecarId: payerId.SidecarId, MemberId: &payerDevice.MemberId,
-			CatalogVersion: 3, HoldNanoUsd: searchValue}
+			CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: searchValue}
 	}
 	refusePromoOnly := func(request *computeservice.ComputeSearchHoldRequest) {
 		t.Helper()

@@ -124,6 +124,55 @@ func TestClientScorePageCacheBoundsBytesLeastRecentlyUsed(t *testing.T) {
 	}
 }
 
+// A service's bound keeps a working set of 1,000 pages of 256 KiB, the size
+// production's pages average, so a second round of searches decodes nothing.
+// The 64 MiB bound every process had before 2026-12-22 kept 256 of them, and a
+// round over more pages than that evicted each page before it was read again
+// (server CPUOPT21.md, do now 4).
+func TestResizeClientScorePageCacheKeepsAServiceWorkingSet(t *testing.T) {
+	const pageCount = 1000
+	const pageBytes = 256 * 1024
+	cache := withClientScorePageCacheForTest(t, clientScorePageCacheMaxBytes)
+	// the pages of the second round that had to be decoded again
+	secondRoundMisses := func() (misses int) {
+		for round := range 2 {
+			for i := range pageCount {
+				checksum := sha256.Sum256(fmt.Appendf(nil, "page %d", i))
+				if _, ok := cache.get(checksum); ok {
+					continue
+				}
+				if round == 1 {
+					misses += 1
+				}
+				cache.put(checksum, []*ClientScore{}, pageBytes)
+			}
+		}
+		return
+	}
+
+	if misses := secondRoundMisses(); misses != pageCount {
+		t.Fatalf("the unsized cache decoded %d of %d pages again, want all", misses, pageCount)
+	}
+
+	ResizeClientScorePageCache(ServiceClientScorePageCacheMaxBytes)
+	cache.clear()
+	if misses := secondRoundMisses(); misses != 0 {
+		t.Fatalf("a service's cache decoded %d of %d pages again", misses, pageCount)
+	}
+	if pages, bytes := cache.size(); pages != pageCount || ServiceClientScorePageCacheMaxBytes < bytes {
+		t.Fatalf("a service's cache holds %d pages, %d bytes", pages, bytes)
+	}
+
+	// a lower bound holds at once, and keeps the pages used last
+	ResizeClientScorePageCache(10 * pageBytes)
+	if pages, bytes := cache.size(); pages != 10 || bytes != 10*pageBytes {
+		t.Fatalf("a bound of 10 pages holds %d pages, %d bytes", pages, bytes)
+	}
+	if _, ok := cache.get(sha256.Sum256(fmt.Appendf(nil, "page %d", pageCount-1))); !ok {
+		t.Fatal("a lower bound evicted the page used last")
+	}
+}
+
 // Concurrent readers of the same and different pages, with evictions, each
 // get the page's scores, and what they do to their copies stays theirs.
 func TestClientScorePageCacheConcurrentReaders(t *testing.T) {

@@ -5,12 +5,20 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"regexp"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/sidecart3"
 )
+
+// The one request `ur login --device` asks its person's yes for.
+const site1LoginKeyPath = "/network/auth-keys"
 
 // Has api sign and keep device sign-ins for the test's time, as its config does: the grant `ur login --device` asks for
 // and the consent page answers.
@@ -30,6 +38,30 @@ func installSite1DeviceGrant(t testing.TB) func() {
 	return func() {
 		restoreStore()
 		restoreKeys()
+	}
+}
+
+var site1LoginPrompt = regexp.MustCompile(`On a device with a browser, open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
+
+// Wait for the terminal to show both codes, with an early exit on process failure.
+func awaitSite1LoginPrompt(ctx context.Context, path string, done <-chan struct{}) ([]string, error) {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		output, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if match := site1LoginPrompt.FindStringSubmatch(string(output)); match != nil {
+			return match, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-done:
+			return nil, fmt.Errorf("login ended before its consent prompt: %s", strings.TrimSpace(string(output)))
+		case <-tick.C:
+		}
 	}
 }
 

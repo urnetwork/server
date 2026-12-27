@@ -18,6 +18,10 @@ func CreateNetworkAuthKey(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.CreateAuthKey, w, r)
 }
 
+func NameNetworkAuthKey(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.NameAuthKey, w, r)
+}
+
 func RevokeNetworkAuthKey(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RevokeAuthKey, w, r)
 }

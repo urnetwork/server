@@ -6,7 +6,7 @@ package controller
 // code's data, exactly like a sign-up without one: a balance code is data only
 // (pro = false, no subscription renewal), so it never takes a network out of
 // the free grant (pro.yml free.data). The daily run grants both again. Needs
-// the test database and pro.yml.
+// the test database.
 
 import (
 	"context"
@@ -54,7 +54,7 @@ func freeGrantTestSignup(t testing.TB, ctx context.Context, name string, balance
 }
 
 func TestSignupFreeGrantWithBalanceCode(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		messages := newOutboxTestSender()
@@ -101,10 +101,18 @@ func TestSignupFreeGrantWithBalanceCode(t *testing.T) {
 		connect.AssertEqual(t, codeData, codeByteCount)
 		connect.AssertEqual(t, model.IsPro(ctx, &withCode.Network.NetworkId), false)
 
-		// the daily run grants both networks again
-		startTime, endTime := model.FreeGrantWindow(server.NowUtc())
-		added := model.AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, freeData)
-		connect.AssertEqual(t, added[withCode.Network.NetworkId], freeData)
-		connect.AssertEqual(t, added[withoutCode.Network.NetworkId], freeData)
+		// the daily run adds nothing to the day of the sign-up, and grants both
+		// networks the next day
+		signupStartTime := freeGrantTestGrants(ctx, withoutCode.Network.NetworkId)[0].StartTime
+		for days, wantGrants := range []int{1, 2} {
+			startTime, endTime := model.FreeGrantWindow(signupStartTime.AddDate(0, 0, days))
+			day := model.AddFreeTransferBalanceToAllNetworks(ctx, startTime, endTime, freeData)
+			connect.AssertEqual(t, day.Complete(), true)
+			for _, networkId := range []server.Id{withCode.Network.NetworkId, withoutCode.Network.NetworkId} {
+				if grants := freeGrantDayTestCount(ctx, []server.Id{networkId}); grants != wantGrants {
+					t.Errorf("day %d: network %s holds %d daily free grants, want %d", days, networkId, grants, wantGrants)
+				}
+			}
+		}
 	})
 }

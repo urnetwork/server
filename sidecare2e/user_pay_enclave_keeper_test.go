@@ -364,7 +364,7 @@ func (self *payEnclaves) requirePaidRefusal(ctx context.Context) {
 	}
 	search, err := computeservice.NewComputeSearchLedger(w.env, w.settings).Hold(ctx, &computeservice.ComputeSearchHoldRequest{
 		NetworkId: owner.NetworkId, RequestId: request, Attempt: 1, OpKey: key, Minute: minute,
-		SidecarId: owner.SidecarId, MemberId: &self.device.MemberId, CatalogVersion: 3, HoldNanoUsd: 1,
+		SidecarId: owner.SidecarId, MemberId: &self.device.MemberId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: 1,
 	})
 	if err != nil || search == nil || search.Admitted || search.Refusal == nil || search.Refusal.Reason != string(computeledger.ComputeRefusalBalance) {
 		w.t.Fatalf("balance refusal for search: %v", err)

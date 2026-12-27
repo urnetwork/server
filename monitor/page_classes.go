@@ -86,7 +86,7 @@ const (
 	pageRowLbMap            = "an interface map-stale, or a custom host pending past 20 min (W1)"
 	pageActionLbMap         = "that interface's lbmap and reload logs; else drain it (W1), naming its hosts"
 	pageRowDropIntegrity    = "a drop job refused {verify} or {mismatch}, or a late mark of a candidate whose bounds the horizon had passed (storage integrity)"
-	pageActionDropIntegrity = "19.10's drop rows: on {verify} or a late mark, format2's drop to observe (19.11)"
+	pageActionDropIntegrity = "19.10's drop rows: on {verify} or a late mark, `warpctl switches close <env> format2.deletes --why=...` (19.11)"
 )
 
 var pageClasses = []pageClass{
@@ -308,15 +308,27 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-policy-expiring",
-		row:            "the compute policy within 14 days of its not_after",
+		row:            computePolicyExpiringRow,
 		firstMilestone: "M12",
-		action:         "call a sitting of the compute-policy key's holders",
+		action:         computePolicyExpiringAction,
+	},
+	{
+		class:          "compute-ticket-unpublished",
+		row:            computeTicketUnpublishedRow,
+		firstMilestone: "M12",
+		action:         computeTicketUnpublishedAction,
 	},
 	{
 		class:          "compute-ticket-horizon",
-		row:            "the newest signed ticket within 7 days of its horizon",
+		row:            computeTicketHorizonRow,
 		firstMilestone: "M12",
-		action:         "call the tickets' sitting; past the horizon remote calls, enclave creates and searches stop",
+		action:         computeTicketHorizonAction,
+	},
+	{
+		class:          "compute-policy-held",
+		row:            computePolicyHeldRow,
+		firstMilestone: "M12",
+		action:         computePolicyHeldAction,
 	},
 	{
 		class:          "compute-reconcile-gap",
@@ -335,6 +347,12 @@ var pageClasses = []pageClass{
 		row:            "a day's spend rollup differing from its charges, or a network's totals from its day rows and pruned sums",
 		firstMilestone: "M12",
 		action:         "compute_rollup_day's alarm names the day; take no partition by hand, and file the difference with the rows that show it",
+	},
+	{
+		class:          "compute-other-plan",
+		row:            "another compute plan's renewal, or the new plan's next bill, that its store has not changed in eight tries",
+		firstMilestone: "M12",
+		action:         "compute_other_plan's rows of 8 tries and more name the network, the store and the days owed; do it in the store's console before it bills, and refund a month billed twice",
 	},
 	{
 		class:          "compute-suspend-missed",
@@ -356,21 +374,21 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-search-lapses",
-		row:            "lapsed search authorizations above 5% for 10 minutes",
+		row:            "lapsed search authorizations above 5% for 10 minutes, or all of an hour's lapsed",
 		firstMilestone: "M13",
-		action:         "the search signer's Base sources and the facilitator's settlements; holds lapse on their own through compute_search_tickets",
+		action:         "which engine they are for (Brave takes its payment only once a search ran); else the search signer's Base sources and the facilitator's settlements; holds lapse on their own through compute_search_tickets",
 	},
 	{
 		class:          "compute-search-float-low",
-		row:            "the search payer float under one day of searches",
+		row:            "the search payer float under one day of searches, or under $25",
 		firstMilestone: "M13",
-		action:         "compute_search_float's last refill and Coinbase's withdrawal to the payer address",
+		action:         "compute_search_float's last refill and Coinbase's withdrawal to the payer address, or the transfer by hand",
 	},
 	{
 		class:          "compute-search-failure-rate",
-		row:            "the search provider's failure rate above 5% in an hour of at least 100 searches",
+		row:            "one search engine's failure rate above 5% in an hour of at least 100 searches, or all of at least 5 failed",
 		firstMilestone: "M13",
-		action:         "the provider's status; nothing is retried elsewhere; the month's rates go to the owner",
+		action:         "that engine's status; if it stays, close it alone and the other goes on; the month's rates go to the owner",
 	},
 	{
 		class:          "compute-search-payer-transfer",

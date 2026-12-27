@@ -172,3 +172,66 @@ func TestAppleOAuthCallbackHandler(t *testing.T) {
 		t.Errorf("status %d, want 405", rec.Code)
 	}
 }
+
+// A sign-in that ur.io started returns to ur.io's callback page, with the
+// result in the fragment and no more than the page signs in with.
+func TestAppleOAuthReturnsToTheWebPage(t *testing.T) {
+	state := appleOAuthTestState("web")
+	post := func(form url.Values) (int, *url.URL) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/auth/apple/callback", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recorder := httptest.NewRecorder()
+		AppleOAuthCallback(recorder, request)
+		location, err := url.Parse(recorder.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recorder.Code, location
+	}
+	for _, c := range []struct {
+		name string
+		form url.Values
+		want url.Values
+	}{
+		{
+			name: "a token",
+			form: url.Values{"state": {state}, "id_token": {"h.p.s"}, "code": {"c0de"}, "user": {`{"email":"ada@example.com"}`}},
+			want: url.Values{"state": {state}, "id_token": {"h.p.s"}},
+		},
+		{
+			name: "a cancel",
+			form: url.Values{"state": {state}, "error": {"user_cancelled_authorize"}, "id_token": {"h.p.s"}},
+			want: url.Values{"state": {state}, "error": {"user_cancelled_authorize"}},
+		},
+		{
+			name: "no token",
+			form: url.Values{"state": {state}, "code": {"c0de"}},
+			want: url.Values{"state": {state}, "error": {"Apple did not return an identity token."}},
+		},
+	} {
+		status, location := post(c.form)
+		if status != http.StatusFound {
+			t.Errorf("%s: status %d, want 302", c.name, status)
+		}
+		if location.Scheme != "https" || location.Host != "ur.io" || location.Path != "/auth/apple/callback" || location.RawQuery != "" {
+			t.Errorf("%s: returns to %q", c.name, location.Redacted())
+		}
+		got, err := url.ParseQuery(location.EscapedFragment())
+		if err != nil || got.Encode() != c.want.Encode() {
+			t.Errorf("%s: fragment %v, want %v (%v)", c.name, got, c.want, err)
+		}
+	}
+
+	// a state cannot send the token to another page
+	for _, claims := range []string{
+		`{"platform":"web","return_url":"https://example.com/"}`,
+		`{"platform":"https://example.com/"}`,
+		`{"platform":"web.example.com"}`,
+	} {
+		_, location := post(url.Values{"state": {base64.RawURLEncoding.EncodeToString([]byte(claims))}, "id_token": {"h.p.s"}})
+		if location.Host != "ur.io" && location.Scheme != "ur" {
+			t.Errorf("%s: returns to %q", claims, location.Redacted())
+		}
+	}
+}

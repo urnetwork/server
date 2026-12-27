@@ -34,6 +34,8 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 			{"entitlement_missing", "apple", "1", "7200", "7200"},
 			{"orphan_renewal", "google", "2", "5400", "1200"},
 			{"refund_unmatched", "stripe", "3", "3600", "60"},
+			{"second_subscription", "stripe", "1", "1200", "1200"},
+			{"other_renewal_left_on", "google", "1", "900", "900"},
 			{"solana_unfulfilled", "no_intent", "4", "1800", "120"},
 			{"solana_unfulfilled", "underpaid", "1", "600", "600"},
 		}, nil
@@ -49,6 +51,8 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 		"payment-solana-unfulfilled",
 		"payment-credit-unfulfillable",
 		"payment-gift-mismatch",
+		"payment-second-subscription",
+		"payment-other-renewal-left-on",
 	} {
 		alert := requireAlertClass(t, alerts, class)
 		for _, forbidden := range []string{
@@ -62,6 +66,9 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 	}
 	if mismatch := requireAlertClass(t, alerts, "payment-gift-mismatch"); mismatch.Severity != SeverityWarn {
 		t.Fatalf("gift mismatch severity = %s, want warn", mismatch.Severity)
+	}
+	if second := requireAlertClass(t, alerts, "payment-second-subscription"); second.Severity != SeverityWarn {
+		t.Fatalf("second subscription severity = %s, want warn", second.Severity)
 	}
 	if entitlement := requireAlertClass(t, alerts, "payment-entitlement-missing"); entitlement.Severity != SeverityPage {
 		t.Fatalf("entitlement severity = %s, want page", entitlement.Severity)
@@ -307,7 +314,7 @@ func TestPaymentCreditUnfulfillableCoversStorePurchases(t *testing.T) {
 	}
 
 	for target, wants := range map[string][]string{
-		"apple":  {"paid App Store purchase(s)", "no appAccountToken and no offer-code binding", "App Store Connect order lookup", "Never credit a network on an email or name match"},
+		"apple":  {"paid App Store purchase(s)", "no appAccountToken and no offer-code binding", "App Store Connect order lookup", "credit_unknown_before_ledger the account is known", "bringyourctl upgrade-plan", "Never credit a network on an email or name match"},
 		"google": {"paid Google Play purchase(s)", "bound to a different network", "order id on the customer's receipt", "Never credit a network on an email or name match"},
 	} {
 		unfulfillable, err := paymentFailureFinding("credit_unfulfillable", target, 1, 1800, 1800)

@@ -5,8 +5,8 @@ package controller
 // and 8241; owner queue OQ-26), the credit made exactly once, every refusal,
 // a Helius redelivery or a reconcile run racing or following the credit, two
 // commits racing, a digest that no longer matches, and the credit rolled back
-// with its record. Needs the test database (server.DefaultTestEnv) and
-// pro.yml; the pure pieces are in crypto_pay_operator_usdc_test.go.
+// with its record. Needs the test database (server.DefaultTestEnv); the
+// pure pieces are in crypto_pay_operator_usdc_test.go.
 
 import (
 	"context"
@@ -168,21 +168,21 @@ func cryptoUsdcHasRefusal(plan *CryptoUsdcCreditPlan, refusal string) bool {
 // and no tool could credit it. Once the owner approves, `crypto credit-usdc`
 // credits it, once.
 func TestCryptoUsdcOverpaidMemolessPaymentStaysUncreditedUntilTheOperatorCredit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
-		fixture := newCryptoUsdcMemoless(t, ctx, "usdcrootcause", 5505, 87_604)
+		fixture := newCryptoUsdcMemoless(t, ctx, "usdcrootcause", 1234, 55_555)
 		solanaEnv.onChain[fixture.signature] = true
-		connect.AssertEqual(t, model.SolanaUsdToMicro(fixture.amountUsd), int64(40_093_109))
+		connect.AssertEqual(t, model.SolanaUsdToMicro(fixture.amountUsd), int64(40_056_789))
 
-		// the webhook: no reference, and no intent was quoted 40.093109 USDC
+		// the webhook: no reference, and no intent was quoted 40.056789 USDC
 		fixture.send(t, ctx)
 		recorded, err := model.GetUnfulfilledSolanaPayment(ctx, fixture.signature)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, *recorded.MatchNote, "memo-less: no intent was quoted 40.093109 USDC")
+		connect.AssertEqual(t, *recorded.MatchNote, "memo-less: no intent was quoted 40.056789 USDC")
 		cryptoUsdcUncredited(t, ctx, fixture)
 		// a redelivery decides the same
 		fixture.send(t, ctx)
@@ -216,13 +216,13 @@ func TestCryptoUsdcOverpaidMemolessPaymentStaysUncreditedUntilTheOperatorCredit(
 // digest writes nothing first; after the credit, a Helius redelivery and a
 // reconcile run credit nothing more, and the same commit again is refused.
 func TestCryptoOperatorUsdcCreditCreditsAnOverpaidMemolessPaymentOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
-		fixture := newCryptoUsdcMemoless(t, ctx, "usdccreditonce", 5505, 87_604)
+		fixture := newCryptoUsdcMemoless(t, ctx, "usdccreditonce", 1234, 55_555)
 		solanaEnv.onChain[fixture.signature] = true
 		fixture.send(t, ctx)
 		intent := fixture.intent
@@ -234,11 +234,11 @@ func TestCryptoOperatorUsdcCreditCreditsAnOverpaidMemolessPaymentOnce(t *testing
 		connect.AssertEqual(t, plan.Refusals, []string(nil))
 		connect.AssertEqual(t, plan.Late, false)
 		connect.AssertEqual(t, plan.UsdNanoCents, intent.PriceUsdNanoCents)
-		connect.AssertEqual(t, plan.OverQuoteAtomic, int64(87_604))
+		connect.AssertEqual(t, plan.OverQuoteAtomic, int64(55_555))
 		connect.AssertEqual(t, plan.Invoice.AmountAtomic, intent.AmountAtomic)
 		connect.AssertEqual(t, *plan.Invoice.NetworkId, fixture.networkId)
 		connect.AssertEqual(t, plan.Invoice.NetworkExists, true)
-		connect.AssertEqual(t, plan.Payment.AmountAtomic, intent.AmountAtomic+87_604)
+		connect.AssertEqual(t, plan.Payment.AmountAtomic, intent.AmountAtomic+55_555)
 		connect.AssertEqual(t, plan.Payment.TransactionTime.Unix(), fixture.payment.Timestamp)
 		connect.AssertEqual(t, len(plan.Digest), 64)
 		cryptoUsdcUncredited(t, ctx, fixture)
@@ -306,7 +306,7 @@ func TestCryptoOperatorUsdcCreditCreditsAnOverpaidMemolessPaymentOnce(t *testing
 // Every refusal writes nothing: the invoice stays open, the record stays,
 // and the network gets no Pro.
 func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -324,7 +324,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 		}
 
 		// the invoice is missing
-		fixture := newCryptoUsdcMemoless(t, ctx, "usdcrefusemissing", 6001, 87_604)
+		fixture := newCryptoUsdcMemoless(t, ctx, "usdcrefusemissing", 6001, 55_555)
 		fixture.send(t, ctx)
 		refused(fixture, server.NewId(), fixture.signature, "no invoice has id")
 		cryptoUsdcUncredited(t, ctx, fixture)
@@ -337,7 +337,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 
 		// the invoice is credited: the buyer paid the exact quote afterwards,
 		// which the webhook matched by its unique amount
-		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusecredited", 6002, 87_604)
+		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusecredited", 6002, 55_555)
 		fixture.send(t, ctx)
 		exact := solanaMemolessPayment("sig-usdc-credit-exact", solanaReceiverAddresses[0], model.SolanaMicroToUsd(fixture.intent.AmountAtomic), fixture.intent.QuotedAt.Add(2*time.Minute))
 		webhook, err := HeliusWebhook([]*SolanaTransaction{exact}, session.Testing_CreateClientSession(ctx, nil))
@@ -349,7 +349,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 
 		// the invoice is void
-		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusevoid", 6003, 87_604)
+		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusevoid", 6003, 55_555)
 		fixture.send(t, ctx)
 		voided, err := CryptoOperatorVoid(ctx, fixture.intent.IntentId)
 		connect.AssertEqual(t, err, nil)
@@ -358,14 +358,14 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 		cryptoUsdcUncredited(t, ctx, fixture)
 
 		// the invoice is unlinked from its network
-		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefuseunlinked", 6004, 87_604)
+		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefuseunlinked", 6004, 55_555)
 		fixture.send(t, ctx)
 		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET network_id = NULL, unlinked_at = $2 WHERE intent_id = $1`, fixture.intent.IntentId, server.NowUtc())
 		refused(fixture, fixture.intent.IntentId, fixture.signature, "the invoice is unlinked from its network")
 		cryptoUsdcUncredited(t, ctx, fixture)
 
 		// the payment is not recorded
-		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusenorecord", 6005, 87_604)
+		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusenorecord", 6005, 55_555)
 		refused(fixture, fixture.intent.IntentId, fixture.signature, "no unfulfilled Solana payment is recorded with signature "+fixture.signature)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, fixture.intent.IntentId).CreditedAt, (*time.Time)(nil))
 
@@ -388,7 +388,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 		// the payment is tied to a different network: by its record's network,
 		// and by its match note
 		otherNetworkId, _, _ := cryptoDbTestNetwork(t, ctx, "usdcrefuseother")
-		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusetied", 6008, 87_604)
+		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusetied", 6008, 55_555)
 		err = model.RecordUnfulfilledSolanaPayment(ctx, &model.UnfulfilledSolanaPayment{
 			TxSignature:    fixture.signature,
 			Reason:         model.SolanaUnfulfilledReasonNoIntent,
@@ -399,7 +399,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 		refused(fixture, fixture.intent.IntentId, fixture.signature, "ties it to network "+otherNetworkId.String()+", not the invoice's network")
 		cryptoUsdcUncredited(t, ctx, fixture)
 		noteSignature := fixture.signature + "-note"
-		note := "memo-less: intent OtherReference (network " + otherNetworkId.String() + ", plan yearly, quoted 40.093109 USDC) was already paid by sig-earlier"
+		note := "memo-less: intent OtherReference (network " + otherNetworkId.String() + ", plan yearly, quoted 40.056789 USDC) was already paid by sig-earlier"
 		err = model.RecordUnfulfilledSolanaPayment(ctx, &model.UnfulfilledSolanaPayment{
 			TxSignature:    noteSignature,
 			Reason:         model.SolanaUnfulfilledReasonNoIntent,
@@ -411,7 +411,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 
 		// the signature is credited elsewhere: it paid another Solana Pay
 		// intent, a renewal names it, a balance was bought with it
-		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusesignature", 6009, 87_604)
+		fixture = newCryptoUsdcMemoless(t, ctx, "usdcrefusesignature", 6009, 55_555)
 		fixture.send(t, ctx)
 		otherSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: otherNetworkId, UserId: server.NewId()})
 		connect.AssertEqual(t, model.CreateSolanaPaymentIntent("usdc-credit-other-reference", 5, model.SolanaPlanMonthly, otherSession), nil)
@@ -462,7 +462,7 @@ func TestCryptoOperatorUsdcCreditRefusals(t *testing.T) {
 // next reconcile run, as the reconciler clears any record of a credited
 // signature.
 func TestCryptoOperatorUsdcCreditRacesCreditOnce(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -470,7 +470,7 @@ func TestCryptoOperatorUsdcCreditRacesCreditOnce(t *testing.T) {
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
 
 		race := func(name string, suffixMicro int64, other func(fixture *cryptoUsdcMemoless, digest string) error) {
-			fixture := newCryptoUsdcMemoless(t, ctx, name, suffixMicro, 87_604)
+			fixture := newCryptoUsdcMemoless(t, ctx, name, suffixMicro, 55_555)
 			solanaEnv.onChain[fixture.signature] = true
 			fixture.send(t, ctx)
 			plan, err := CryptoOperatorPlanUsdcCredit(ctx, fixture.intent.IntentId, fixture.signature)
@@ -533,11 +533,11 @@ func TestCryptoOperatorUsdcCreditRacesCreditOnce(t *testing.T) {
 // dry run and the commit moves the expiry, and the old digest is refused
 // with nothing written. A new dry run's digest credits.
 func TestCryptoOperatorUsdcCreditDigestMismatchRefuses(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
-		fixture := newCryptoUsdcMemoless(t, ctx, "usdcdigestmismatch", 7201, 87_604)
+		fixture := newCryptoUsdcMemoless(t, ctx, "usdcdigestmismatch", 7201, 55_555)
 		fixture.send(t, ctx)
 		plan, err := CryptoOperatorPlanUsdcCredit(ctx, fixture.intent.IntentId, fixture.signature)
 		connect.AssertEqual(t, err, nil)
@@ -563,11 +563,11 @@ func TestCryptoOperatorUsdcCreditDigestMismatchRefuses(t *testing.T) {
 // resolves a record no longer there is rolled back whole, with nothing
 // written, and the same credit with its record commits both.
 func TestCryptoUsdcCreditRollsBackWithoutItsRecord(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
-		fixture := newCryptoUsdcMemoless(t, ctx, "usdcrollback", 7301, 87_604)
+		fixture := newCryptoUsdcMemoless(t, ctx, "usdcrollback", 7301, 55_555)
 		credit := func() *cryptoCredit {
 			return &cryptoCredit{
 				usdNanoCents:        fixture.intent.PriceUsdNanoCents,

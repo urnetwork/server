@@ -7,18 +7,26 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
+	"github.com/urnetwork/sidecar/model"
 )
 
 // The existing invoice controller applies the guest, sales and billing limits.
 var computeApiInvoice = controller.CreateCryptoPaymentIntent
 
 // Only a presently admitted member device on this network can start the
-// invoice. A request never authorizes a spend or a broker purchase.
+// invoice, or the person's own sign-in where the network keeps its own storage
+// and api knows no device's member. A request never authorizes a spend or a
+// broker purchase.
 func computeApiBindInvoice(client *session.ClientSession, caller *handler.ComputeApiCaller) {
 	jwt := client.ByJwt
-	if jwt == nil || jwt.ClientId == nil || client.ApiKeyAuthenticated || client.UnsignedIdentity ||
-		jwt.GuestMode || jwt.LagGuest || caller.Credential != handler.ComputeApiCredentialSidecar ||
+	if jwt == nil || client.ApiKeyAuthenticated || jwt.ApiKeyId != nil || client.UnsignedIdentity ||
+		jwt.GuestMode || jwt.LagGuest ||
 		caller.MemberId == nil || caller.NetworkId != jwt.NetworkId || !caller.MayBuy() {
+		return
+	}
+	device := jwt.ClientId != nil && caller.Credential == handler.ComputeApiCredentialSidecar
+	person := jwt.ClientId == nil && caller.Credential == handler.ComputeApiCredentialNetwork && caller.Community
+	if !device && !person {
 		return
 	}
 	caller.CryptoInvoice = computeApiCryptoInvoice(client)
@@ -34,7 +42,11 @@ func computeApiCryptoInvoice(client *session.ClientSession) func(asset string, q
 			return nil, &handler.ComputeApiRefusal{Status: http.StatusServiceUnavailable, Code: handler.ComputeApiRefusalUnavailable}
 		}
 		if result.Error != nil {
-			return nil, &handler.ComputeApiRefusal{Status: http.StatusBadRequest, Code: result.Error.Code}
+			// past a limit, the most that works now is told with it
+			return nil, &handler.ComputeApiRefusal{
+				Status: http.StatusBadRequest, Code: result.Error.Code,
+				MaxNanoUsd: result.Error.MaxQuantity * model.DefaultComputeLedgerSettings().CreditStepNanoUsd,
+			}
 		}
 		if result.Asset != asset || result.ItemId != controller.CryptoItemComputeCredits || result.Quantity != quantity ||
 			result.ExpiresAt == nil || result.ExpiresAt.IsZero() || result.Network == "" || result.NetworkWarning == "" ||

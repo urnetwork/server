@@ -3,10 +3,12 @@ package controller
 // What tells a member's devices that a new one waits (DESIGN §5.6; START-2; model/sidecar_member_devices_model.go): the
 // core topic names the newest devices bound under the caller's member, and a device's first binding prompts the others
 // to read it. In a team whose self_admit is off an Owner's or Admin's device lets in every member's, so it is named
-// theirs and prompted too. A new member's first device, which joined by an invite and has no other to let it in, is
-// named to them and prompts them whatever self_admit says, with the invite's id: the device that issued that invite
-// checks its join (§7.5's invite block; sidecar's member_invite_join.go). Both are best effort: a failure is logged, the core answer or the binding stands without
-// it, and the devices learn at their hourly sync.
+// theirs and prompted too. A new member's first device, which asks to join by the invite its member accepted
+// (POST /network/member-invite-join) and has no other to let it in, is named with the invite's id whatever self_admit
+// says: to an Owner's or Admin's devices, and to those of whoever made the invite while they may still invite, whose
+// device checks the join (§7.5's invited clause). Each post prompts them, one sent again after a lost answer too. All of
+// it is best effort: a failure is logged, the core answer, the binding or the join stands without it, and the devices
+// learn at their hourly sync.
 
 import (
 	"context"
@@ -24,7 +26,7 @@ import (
 type SidecarSyncCoreDeviceResult struct {
 	SidecarId server.Id `json:"sidecar_id"`
 	MemberId  server.Id `json:"member_id"`
-	// the invite it joined the team by, left out for none
+	// the invite it asks to join the team by, left out for none
 	InviteId *server.Id `json:"invite_id,omitempty"`
 }
 
@@ -34,6 +36,8 @@ type sidecarMemberStanding struct {
 	memberId server.Id
 	// an Owner or Admin of a team
 	teamAdmin bool
+	// one whose role or rights may invite to it
+	inviter bool
 	// nil on a network whose log a device of its own holds
 	state *sidecar.ConfigState
 }
@@ -48,6 +52,7 @@ func readSidecarMemberStanding(ctx context.Context, byJwt *session.ByJwt) (*side
 	if signIn.MemberId != nil {
 		standing.memberId = *signIn.MemberId
 		standing.teamAdmin = signIn.Role == model.NetworkMemberRoleOwner || signIn.Role == model.NetworkMemberRoleAdmin
+		standing.inviter = signIn.Access().Permits(model.RolePermissionPeople)
 	}
 	local, inGrace, err := model.NetworkLogLocal(ctx, byJwt.NetworkId)
 	if err != nil {
@@ -81,9 +86,9 @@ func sidecarMembersWithDevices(state *sidecar.ConfigState) map[server.Id]bool {
 
 // The devices a core answer names to the caller's sidecar: those bound under its member, or under any member for an
 // Owner's or Admin's device while self_admit is off, but not itself or one api's log admits already. With self_admit
-// on, an Owner's or Admin's device is named another member's only when it joined by an invite and its member has no
-// device in the log. None for a tagged
-// caller, nor, where api holds the log, for one the log does not admit.
+// on, an Owner's or Admin's device is named another member's only when it asks to join by an invite and its member has no
+// device in the log, and so is another inviter's device, under either, for the invites its member made. None for a
+// tagged caller, nor, where api holds the log, for one the log does not admit.
 func sidecarSyncCoreMemberDevices(ctx context.Context, byJwt *session.ByJwt, caller *model.SidecarIdentityView) []*SidecarSyncCoreDeviceResult {
 	if caller.Tagged == nil || *caller.Tagged {
 		return nil
@@ -106,12 +111,13 @@ func sidecarSyncCoreMemberDevices(ctx context.Context, byJwt *session.ByJwt, cal
 			return
 		}
 		everyMember := standing.teamAdmin && standing.state != nil && !standing.state.SelfAdmit()
-		invited := standing.teamAdmin && standing.state != nil && !everyMember
+		invited := standing.inviter && standing.state != nil && !everyMember
 		var devices []*model.SidecarMemberDevice
 		devices, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, &model.SidecarMemberDevicesOf{
-			MemberId:    standing.memberId,
-			EveryMember: everyMember,
-			Invited:     invited,
+			MemberId:     standing.memberId,
+			EveryMember:  everyMember,
+			Invited:      invited && standing.teamAdmin,
+			InvitedByOwn: invited && !standing.teamAdmin,
 		}, server.NowUtc())
 		if invited && 0 < len(devices) {
 			withDevices := sidecarMembersWithDevices(standing.state)
@@ -132,9 +138,20 @@ func sidecarSyncCoreMemberDevices(ctx context.Context, byJwt *session.ByJwt, cal
 	return named
 }
 
-// Prompts the devices that may let sidecarId in, once it is bound for the first time, to read the core topic: its
-// member's, and a team's Owners' and Admins' while self_admit is off or for one that joins by an invite. A device the listing leaves out, a tagged or
-// ephemeral client's or a browser's, prompts none.
+// POST /network/member-invite-join (model/network_invite_join_model.go), which prompts the devices that may let the new
+// one in.
+func NetworkMemberInviteJoin(args *model.NetworkMemberInviteJoinArgs, clientSession *session.ClientSession) (*model.NetworkMemberInviteJoinResult, error) {
+	result, err := model.NetworkMemberInviteJoin(args, clientSession)
+	if err == nil {
+		hintSidecarMemberDevices(clientSession.Ctx, clientSession.ByJwt, args.SidecarId, true)
+	}
+	return result, err
+}
+
+// Prompts the devices that may let sidecarId in, once it is bound for the first time or asks to join by an invite
+// (invited), to read the core topic: its member's, a team's Owners' and Admins' while self_admit is off or for one that
+// asks to join, and then the inviter's too. A device the listing leaves out, a tagged or ephemeral client's or a
+// browser's, prompts none.
 func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecarId server.Id, invited bool) {
 	settings := model.DefaultSidecarMemberDevicesSettings()
 	ctx, cancel := context.WithTimeout(ctx, settings.ListTimeout)
@@ -147,10 +164,14 @@ func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecar
 			return
 		}
 		var devices []*model.SidecarMemberDevice
-		devices, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, &model.SidecarMemberDevicesOf{
+		of := &model.SidecarMemberDevicesOf{
 			MemberId: standing.memberId,
 			Admins:   standing.state != nil && (invited || !standing.state.SelfAdmit()),
-		}, server.NowUtc())
+		}
+		if invited {
+			of.InviterOf = &sidecarId
+		}
+		devices, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, of, server.NowUtc())
 		if err != nil {
 			return
 		}

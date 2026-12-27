@@ -52,7 +52,7 @@ func TestStCloseRunwayPanelShape(t *testing.T) {
 	for _, target := range panel.Targets {
 		expressions += target.Expr + "\n"
 	}
-	for _, metric := range []string{"urnetwork_st_close_runway_epochs", "urnetwork_st_close_horizon_sample_timestamp_seconds"} {
+	for _, metric := range []string{"urnetwork_st_close_runway_epochs", "urnetwork_st_close_runway_highest_fee_epochs", "urnetwork_st_close_horizon_sample_timestamp_seconds"} {
 		if !strings.Contains(expressions, metric+selector) {
 			t.Errorf("panel %d does not read %s on the taskworker", stCloseRunwayPanel, metric)
 		}

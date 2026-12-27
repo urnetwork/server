@@ -28,7 +28,10 @@ func programShareEndpoint(snapshot *sidecar.AclGateSnapshot, network server.Id, 
 }
 
 // The fixed page's description is public. Its signed-in routes never
-// charge visitors, and the network's team-only setting narrows access.
+// charge visitors. One host serves all of a member's shares, each with an
+// audience of its own, so the endpoint's is the widest the network's setting
+// allows any of them, and each sign-in takes the narrower of that and what
+// its front's request asks (withAudience).
 func programShareAudience(evidence *sidecar.ProgramShareEvidence, host string) *EdgeEndpoint {
 	if !evidence.Holds(host) {
 		return nil
@@ -37,5 +40,5 @@ func programShareAudience(evidence *sidecar.ProgramShareEvidence, host string) *
 	if err != nil {
 		return nil
 	}
-	return &EdgeEndpoint{Audience: audience, VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, OpenRoutes: true}
+	return &EdgeEndpoint{Audience: audience, VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, OpenRoutes: true, ProgramShare: true}
 }

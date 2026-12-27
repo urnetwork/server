@@ -183,8 +183,7 @@ func stripeReconcileOtherTeamSubscriptions(run *paymentReconcileRun, rejected ma
 		return true, err
 	}
 	for _, listed := range subs {
-		if rejected[listed.Id] || stripeSubscriptionTerminal(listed.Status) || stripeTeamSeatsOnly(listed.Metadata) {
-			// one that sells further seats alone stands beside the Team's own
+		if rejected[listed.Id] || stripeSubscriptionTerminal(listed.Status) {
 			continue
 		}
 		networkId, err := server.ParseId(listed.Metadata[stripeMetadataNetworkId])

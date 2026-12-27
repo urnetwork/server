@@ -750,7 +750,7 @@ func TestPageClassesHoldSection19_8sM5Rows(t *testing.T) {
 // list file its own, each paging one person first at any hour.
 func TestPageClassesHoldSection19_8sM10Rows(t *testing.T) {
 	integrityRow := "a drop job refused {verify} or {mismatch}, or a late mark of a candidate whose bounds the horizon had passed (storage integrity)"
-	integrityAction := "19.10's drop rows: on {verify} or a late mark, format2's drop to observe (19.11)"
+	integrityAction := "19.10's drop rows: on {verify} or a late mark, `warpctl switches close <env> format2.deletes --why=...` (19.11)"
 	for class, want := range map[string]pageClass{
 		"evs-drop-refused":   {class: "evs-drop-refused", row: integrityRow, firstMilestone: "M10", action: integrityAction},
 		"evs-drop-late-mark": {class: "evs-drop-late-mark", row: integrityRow, firstMilestone: "M10", action: integrityAction},

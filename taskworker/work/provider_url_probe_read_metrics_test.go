@@ -26,6 +26,7 @@ func TestUrlProbeFleetReadIdleHasOnlyCapability(t *testing.T) {
 func TestUrlProbeFleetReadCancellationKeepsAdmittedPhaseAndOldQuota(t *testing.T) {
 	registry := prometheus.NewPedanticRegistry()
 	readMetrics := newProviderUrlProbeFleetReadCollector(registry)
+	readMetrics.now = func() time.Time { return time.Unix(2, 0) } // scraped while its synthetic census is current
 	collector := newProviderUrlProbeFleetCollector()
 	collector.readMetrics = readMetrics
 	collector.refreshMetrics = newProviderUrlProbeFleetRefreshCollectors(prometheus.NewRegistry())
@@ -91,6 +92,7 @@ func TestUrlProbeFleetReadSuccessAndFailuresHaveFixedPrivateFreeDomain(t *testin
 	} {
 		registry := prometheus.NewPedanticRegistry()
 		readMetrics := newProviderUrlProbeFleetReadCollector(registry)
+		readMetrics.now = func() time.Time { return time.Unix(5, 0) } // scraped while its synthetic census is current
 		collector := newProviderUrlProbeFleetCollector()
 		collector.readMetrics = readMetrics
 		collector.refreshMetrics = newProviderUrlProbeFleetRefreshCollectors(prometheus.NewRegistry())
@@ -142,6 +144,7 @@ func TestUrlProbeFleetReadSuccessAndFailuresHaveFixedPrivateFreeDomain(t *testin
 
 func TestUrlProbeFleetReadScrapeAndLateOwnerKeepOneAttempt(t *testing.T) {
 	collector := newProviderUrlProbeFleetReadCollector(prometheus.NewPedanticRegistry())
+	collector.now = func() time.Time { return time.Unix(9, 0) } // scraped while its synthetic census is current
 	old := collector.begin(time.Unix(1, 0))
 	old.BeginAcquire()
 	metricKey := func(metric prometheus.Metric) (string, float64) {

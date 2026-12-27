@@ -78,10 +78,12 @@ func TestCountedSeriesLookBackPastAPauseOfThePushes(t *testing.T) {
 	}
 }
 
-// The settings with families enabled.
+// The settings with families enabled. The policy family's source is where devices fetch the policy, not Mimir
+// (signal_compute_policy.go), so here it is an address nothing answers at: no test reads the published one.
 func computeTestSettings(families ...string) *ComputeMonitorSettings {
 	settings := DefaultComputeMonitorSettings()
 	settings.Families = families
+	settings.PolicyServingUrl = "http://127.0.0.1:0"
 	return settings
 }
 
@@ -162,7 +164,8 @@ func TestComputeSignalsAreOffWithoutTheirBlock(t *testing.T) {
 }
 
 // An enabled family with no current liveness series reads its visibility class, which holds its pages open; one whose
-// query fails reads it too; and with the liveness current, a rule whose own series is absent reads unobservable.
+// query fails reads it too, as the policy's does where its source does not answer; and with the liveness current, a rule
+// whose own series is absent reads unobservable.
 func TestComputeSignalReadsUnobservableWithoutSeries(t *testing.T) {
 	for _, family := range computeTestFamilies() {
 		settings := computeTestSettings(family.family)
@@ -228,7 +231,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	}
 }
 
-// No family's query keeps a label but a catalog provider or cache alert model, or matches on one that could name a network, member,
+// No family's query keeps a label but a catalog provider, a search engine or cache alert model, or matches on one that could name a network, member,
 // sidecar or request: its matchers are the environment and closed sets (I-13).
 func TestComputeQueriesHoldNoNetworkLabel(t *testing.T) {
 	for _, family := range computeTestFamilies() {
@@ -237,7 +240,8 @@ func TestComputeQueriesHoldNoNetworkLabel(t *testing.T) {
 			if group[1] == "model" && family.family == computeFamilyLedger && strings.Count(query, "by (model)") == 1 && strings.Contains(query, "max by (model) (("+computeMetricCacheDay) {
 				continue
 			}
-			if group[1] != "provider" {
+			// web search's engines are the build's own two names
+			if group[1] != "provider" && !(group[1] == "engine" && family.family == computeFamilySearch) {
 				t.Errorf("%s keeps %q", family.key, group[1])
 			}
 		}
@@ -271,8 +275,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 54 {
-		t.Errorf("the families report %d classes, want 54: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
+	if len(ruleClasses) != 59 {
+		t.Errorf("the families report %d classes, want 59: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
 	if want := []string{
@@ -281,9 +285,11 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 		"compute-direct-mismatch",
 		"compute-direct-substitution",
 		"compute-purchase-review",
+		"compute-search-engine-closed",
 		"compute-search-float-refill",
 		"compute-search-not-returned",
 		"compute-search-outcomes-lost",
+		"compute-search-payee-changed",
 		"compute-search-report-pull",
 	}; !slices.Equal(warnClasses, want) {
 		t.Errorf("the rules that warn and page nobody are %v, want %v", warnClasses, want)

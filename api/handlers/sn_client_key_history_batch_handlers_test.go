@@ -59,9 +59,16 @@ func (self *snClientKeyBatchDeadlineWriter) SetReadDeadline(deadline time.Time) 
 // Every request describes the same actual decision and a distinct client.
 func snClientKeyBatchTestBody(t testing.TB, count int) []byte {
 	t.Helper()
+	return snClientKeyBatchTestBodyOf(t, 6, 0, count)
+}
+
+// The clients from first to end, asked for with one read's nonce. A reader that
+// sends a failed batch again keeps its nonces, and a later read has new ones.
+func snClientKeyBatchTestBodyOf(t testing.TB, nonce byte, first int, end int) []byte {
+	t.Helper()
 	batch := protocol.ClientKeyObservationBatchRequest{MaximumResponseBytes: protocol.MaxClientKeyObservationBatchResponseBytes}
-	for index := 0; index < count; index++ {
-		item := protocol.ClientKeyObservationRequest{ValidatorHotkey: [32]byte{1}, NativeBlock: 101, NativeHash: [32]byte{2}, NativeEpoch: 3, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Epoch: 4, Block: 100, Hash: [32]byte{5}}, Nonce: [32]byte{6}}
+	for index := first; index < end; index++ {
+		item := protocol.ClientKeyObservationRequest{ValidatorHotkey: [32]byte{1}, NativeBlock: 101, NativeHash: [32]byte{2}, NativeEpoch: 3, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Epoch: 4, Block: 100, Hash: [32]byte{5}}, Nonce: [32]byte{nonce}}
 		binary.BigEndian.PutUint64(item.ClientID[8:], uint64(index+1))
 		batch.Requests = append(batch.Requests, item)
 	}
@@ -72,7 +79,10 @@ func snClientKeyBatchTestBody(t testing.TB, count int) []byte {
 	return body
 }
 
-// One transport containing two logical clients cannot consume one reservation.
+// One transport containing two logical clients cannot consume one reservation,
+// and a batch that does not fit is charged nothing. This test once required the
+// first member's charge to stay spent: such a batch did no work, yet it drained
+// what was left of the hour for every other upload of the account.
 func TestSnClientKeyHistoryBatchChargesEveryMemberBeforeController(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		_, identity := snAttemptUploadTestIdentity(tb)
@@ -86,8 +96,11 @@ func TestSnClientKeyHistoryBatchChargesEveryMemberBeforeController(t *testing.T)
 		if response.Code != http.StatusTooManyRequests {
 			tb.Fatalf("two logical clients escaped a one-item quota: status=%d body=%s", response.Code, response.Body.String())
 		}
+		if err := controller.StReserveAttemptUpload(tb.Context(), identity.UserId, protocol.MaxClientKeyHistoryResponseBytes); err != nil {
+			tb.Fatal("a batch that did not fit spent the hour's one charge", err)
+		}
 		if err := controller.StReserveAttemptUpload(tb.Context(), identity.UserId, protocol.MaxClientKeyHistoryResponseBytes); err == nil {
-			tb.Fatal("failed batch refunded its first admitted logical item")
+			tb.Fatal("the hour holds more than its one charge")
 		}
 	})
 }
@@ -230,6 +243,53 @@ func TestSnClientKeyHistoryBatchSharesExactActiveAdmissionWithSingleton(t *testi
 		}
 		if err := controller.StReserveAttemptUpload(tb.Context(), identity.UserId, protocol.MaxClientKeyHistoryResponseBytes); err != nil {
 			tb.Fatal("busy observation consumed quota", err)
+		}
+	})
+}
+
+// The members header selects the reader's contract at the real handler. A
+// batch naming another client's child is refused whole (404) for a reader that
+// did not ask for every member form, or that names a version this handler does
+// not know, as before the header existed. For one that asks, the child is one
+// member, so the request goes on to the operator authority, which is not
+// configured here (503).
+func TestSnClientKeyObservationsMembersHeaderSelectsTheContract(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		_, identity := snAttemptUploadTestIdentity(tb)
+		// room for each of the four requests below
+		budget := model.StAttemptUploadBudget{RequestsPerHour: 4, BytesPerHour: 4 * protocol.MaxClientKeyHistoryResponseBytes, AccountRequestsPerHour: 4, AccountBytesPerHour: 4 * protocol.MaxClientKeyHistoryResponseBytes}
+		controller.SetStConfig(&controller.StConfig{Enabled: true, ChainId: 945, ContractAddress: [20]byte{2}, AttemptUploadBudget: budget})
+		tb.Cleanup(func() { controller.SetStConfig(nil) })
+		networkId, userId, parent, child := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(tb.Context(), networkId, "key-members-"+networkId.String(), userId)
+		model.Testing_CreateDevice(tb.Context(), networkId, server.NewId(), parent, "device", "test")
+		model.Testing_CreateDevice(tb.Context(), networkId, server.NewId(), child, "window", "test")
+		server.Tx(tb.Context(), func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(tb.Context(), `UPDATE network_client SET source_client_id = $2 WHERE client_id = $1`, child, parent))
+		})
+		body, err := json.Marshal(protocol.ClientKeyObservationBatchRequest{MaximumResponseBytes: protocol.MaxClientKeyObservationBatchResponseBytes, Requests: []protocol.ClientKeyObservationRequest{{ClientID: [16]byte(child), ValidatorHotkey: [32]byte{1}, NativeBlock: 101, NativeHash: [32]byte{2}, NativeEpoch: 3, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Epoch: 4, Block: 100, Hash: [32]byte{5}}, Nonce: [32]byte{6}}}})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		for _, reader := range []struct {
+			members []string
+			status  int
+		}{
+			{members: nil, status: http.StatusNotFound},
+			{members: []string{"v0"}, status: http.StatusNotFound},
+			{members: []string{protocol.ClientKeyObservationMembersV1, protocol.ClientKeyObservationMembersV1}, status: http.StatusNotFound},
+			{members: []string{protocol.ClientKeyObservationMembersV1}, status: http.StatusServiceUnavailable},
+		} {
+			request := snAttemptUploadTestRequest(tb, identity.Testing_Sign(), "metadata", body)
+			request.URL.Path = "/sn/client-key/observations"
+			for _, value := range reader.members {
+				request.Header.Add(protocol.ClientKeyObservationMembersHeader, value)
+			}
+			response := &snClientKeyBatchTestRecorder{snAttemptUploadRecorder: snAttemptUploadTestRecorder()}
+			SnClientKeyObservations(response, request)
+			if response.Code != reader.status {
+				tb.Fatalf("members header %q was answered %d, not %d: %s", reader.members, response.Code, reader.status, response.Body.String())
+			}
 		}
 	})
 }

@@ -112,6 +112,10 @@ WITH active_supporter AS (
            extract(epoch FROM now() - max(event.event_time))::bigint AS newest_age
     FROM payment_reconciliation_event event
     WHERE (event.action = 'refund_unmatched'
+           -- a card subscription credited beside another one that bills
+           OR event.action = 'second_subscription'
+           -- a renewal the server could not turn off after a coin plan's credit
+           OR (event.action = 'other_renewal_left_on' AND event.store IN ('stripe', 'google', 'gamma', 'apple'))
            OR (event.action = 'credit_unfulfillable' AND event.store IN ('apple', 'google', 'stripe'))
            -- a gift order's Checkout payment that did not match its order's
            -- total in usd; no other gift record
@@ -394,6 +398,32 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.mechanism = "The processor withdrew or disputed funds, but the webhook could not find the idempotency ledger or purchase record that names what entitlement/data should be clawed back. Guessing would affect the wrong account."
 		common.action = "Correlate the processor object with the immutable Stripe invoice/data-pack ledger using privileged tooling, repair the missing identity link, and apply the normal idempotent clawback. Do not guess from email or manually edit balances."
 		common.verify = "Each unmatched event has an authorized resolution, future refunds resolve through immutable IDs, and the 24-hour aggregate returns to zero without duplicate clawback."
+	case "second_subscription":
+		if target != "stripe" {
+			return finding{}, fmt.Errorf("payment failures returned an unknown second-subscription store")
+		}
+		common.tier = tierWarn
+		common.class = "payment-second-subscription"
+		common.symptom = fmt.Sprintf("%d free trial(s) of a card subscription started beside another card subscription of the same account, in 24 hours", count)
+		common.mechanism = "The customer will pay two card plans that renew. A checkout is refused while another card subscription bills the account, but only when it is made, so two checkouts opened before either was finished can both be. The credit of the second one's first invoice finds the first (controller stripeRecordSecondSubscriptionInTx), credits the trial and records this. A second one that is paid records nothing: its days start after the other's, whose renewal is turned off."
+		common.context = "The durable event (payment_reconciliation_event, store=stripe, action=second_subscription, evidence=the new subscription's first invoice) carries the new subscription and the market of the other one. Written once per invoice; a renewal or a plan switch writes none. A subscription that was canceled at once, with days left, is counted as the other one too. The count is distinct invoices."
+		common.baseline = "An account is billed by one recurring subscription at a time."
+		common.action = "Read at Stripe whether the other subscription still bills; if it was canceled, nothing is left to do. Bring each other one to the owner, who decides with the customer which subscription stays: the other is canceled where it was bought, and its unused payment is refunded only on the owner's go. Nothing is refunded or canceled by itself. If they come in number, check that the checkout's refusal (stripeNewSubscriptionRefusal) still runs."
+		common.verify = "Each account has one subscription that renews, with the second payment refunded or kept by a documented decision. The 24-hour count can remain until its window expires; aging out does not prove disposition."
+	case "other_renewal_left_on":
+		switch target {
+		case "stripe", "google", "gamma", "apple":
+		default:
+			return finding{}, fmt.Errorf("payment failures returned an unknown other-renewal store")
+		}
+		common.tier = tierWarn
+		common.class = "payment-other-renewal-left-on"
+		common.symptom = fmt.Sprintf("%d plan(s) at %s could not be read, turned off or given their next charge for an hour after a plan was credited beside another one, in 24 hours", count, target)
+		common.mechanism = "A plan is credited beside a plan that renews, and a task then turns that renewal off (controller TurnOffOtherRenewals). A card plan credited beside days already paid for starts after them, and a task moves its next charge at Stripe to the end of its own period (controller MoveStripeRenewal). The store refused or did not answer every attempt of the first hour, so it may charge the customer again, or too early."
+		common.context = "The durable event (payment_reconciliation_event, action=other_renewal_left_on, evidence=the network and the credit's day) is written once per day and store. The task goes on, at least hourly. urnetwork_crypto_pay_other_renewals_total counts the attempts by store and outcome. A plan in the App Store that only the customer can cancel records nothing."
+		common.baseline = "Every plan the server can turn off is off, and every charge it moves is moved, within minutes of the payment."
+		common.action = "Read the task's log lines ([cryptopay]could not turn off, could not read; [stripe]could not move the next charge) for the store's answer: a revoked key, a missing permission or an outage. Repair that; the next attempt does it. If the store has charged the customer meanwhile, bring it to the owner. Nothing is refunded by itself."
+		common.verify = "The task's next run logs that it turned the renewal off, and the count of new events stops. The 24-hour count can remain until its window expires."
 	case "credit_unfulfillable":
 		if target == "gift" {
 			// the gift store's only credit_unfulfillable record: a gift order's
@@ -417,9 +447,9 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 			storeName := map[string]string{"apple": "App Store", "google": "Google Play"}[target]
 			common.symptom = fmt.Sprintf("%d paid %s purchase(s) were not credited because no live account can be credited for them, in 24 hours", count, storeName)
 			common.mechanism = "The store confirmed a paid purchase that names no live network: an App Store transaction with no appAccountToken and no offer-code binding, or a token naming a deleted network; a Play purchase with no account identifiers and no binding, an account link naming a deleted network, or a purchase bound to a different network than the one it renewed for. The server credits nobody on a guess; the notification webhook or the payment reconciler recorded the purchase once. A purchase the app later binds and credits (an offer or promo code) drops out of this count. Family-shared App Store transactions are not the customer's own purchase and are not recorded."
-			common.context = "The durable event (payment_reconciliation_event, store=apple or google, action=credit_unfulfillable, evidence=transaction id or purchase token) carries the reason (destination_unresolved, destination_deleted or bound_to_another_network), product and dates; Play events carry the order id on the customer's receipt. The count is distinct purchases."
-			common.action = "Match the purchase to its payer with authorized store tooling (App Store Connect order lookup, Play Console order id) and the support thread. For a verified owner, have the customer restore or re-verify the purchase from the app while signed in to that network, or refund it in the store. Never credit a network on an email or name match, and never edit balances by hand."
-			common.verify = "Each recorded purchase is credited once through its store ledger after the owner restores it, or has a documented refund or support disposition. The aggregate can remain until its 24-hour window expires; aging out does not prove disposition."
+			common.context = "The durable event (payment_reconciliation_event, store=apple or google, action=credit_unfulfillable, evidence=transaction id or purchase token) carries the reason (destination_unresolved, destination_deleted, bound_to_another_network, or credit_unknown_before_ledger for a plan that a restore moved to another account while nothing tells whether its period was ever credited), product and dates; Play events carry the order id on the customer's receipt. The count is distinct purchases."
+			common.action = "Match the purchase to its payer with authorized store tooling (App Store Connect order lookup, Play Console order id) and the support thread. For a verified owner, have the customer restore or re-verify the purchase from the app while signed in to that network, or refund it in the store. For credit_unknown_before_ledger the account is known and another restore changes nothing: look up whether the period was ever credited, on this account or the one it moved from (the subscription_moved event names it), and only if it never was, grant the days that are left with bringyourctl upgrade-plan. Never credit a network on an email or name match, and never edit balances by hand."
+			common.verify = "Each recorded purchase is credited once through its store ledger after the owner restores it, or has a documented refund or support disposition; for credit_unknown_before_ledger that is the lookup and, where due, the one grant by hand. The aggregate can remain until its 24-hour window expires; aging out does not prove disposition."
 			break
 		}
 		common.symptom = fmt.Sprintf("%d paid Stripe invoice(s) were not credited because they name no live account, in 24 hours", count)

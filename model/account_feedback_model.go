@@ -1,6 +1,8 @@
 package model
 
 import (
+	"strings"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
@@ -8,9 +10,10 @@ import (
 )
 
 type FeedbackSendArgs struct {
-	Uses      FeedbackSendUses  `json:"uses"`
-	Needs     FeedbackSendNeeds `json:"needs"`
-	StarCount int               `json:"star_count"`
+	Uses  FeedbackSendUses  `json:"uses"`
+	Needs FeedbackSendNeeds `json:"needs"`
+	// 1 to 5 stars; anything else is stored as no rating (feedbackStarCount)
+	StarCount int `json:"star_count"`
 	// the answer the campaign email's feedback link carried (its why=), when
 	// the link opened the form; stored only as one of the emails' reason ids
 	// (feedbackEmailReason)
@@ -38,6 +41,13 @@ type FeedbackSendNeeds struct {
 	Other            *string `json:"other"`
 }
 
+// The star rating's scale (sdk feedback_view_controller.go feedbackRatingMin,
+// feedbackRatingMax).
+const (
+	feedbackStarCountMin = 1
+	feedbackStarCountMax = 5
+)
+
 type FeedbackSendResult struct {
 	FeedbackId server.Id `json:"feedback_id"`
 }
@@ -58,6 +68,31 @@ func feedbackEmailReason(reason string) string {
 		return code
 	}
 	return ""
+}
+
+// The rating a feedback stores (account_feedback.star_count): 1 to 5 stars as
+// sent, and anything else as 0, no rating, which is the column's default and
+// what the apps send for none. A rating is never a reason to refuse a
+// feedback: older Windows and Linux builds send their cleared rating control's
+// -1, and the feedback's text counts whatever came with it. A mean of ratings
+// reads 1 to 5 only: 0 is no rating, and rows from before this rule hold
+// whatever number was sent.
+func feedbackStarCount(starCount int) int {
+	if starCount < feedbackStarCountMin || feedbackStarCountMax < starCount {
+		return 0
+	}
+	return starCount
+}
+
+// The text a feedback stores (account_feedback.needs_other): as sent, without
+// the NUL characters JSON can carry and a PostgreSQL text cannot hold, which
+// would fail the insert and lose the whole feedback.
+func feedbackText(text *string) *string {
+	if text == nil {
+		return nil
+	}
+	stored := strings.ReplaceAll(*text, "\x00", "")
+	return &stored
 }
 
 func FeedbackSend(
@@ -124,8 +159,8 @@ func FeedbackSend(
 			feedbackSend.Needs.Audit,
 			feedbackSend.Needs.ZeroTrust,
 			feedbackSend.Needs.Visualize,
-			feedbackSend.Needs.Other,
-			feedbackSend.StarCount,
+			feedbackText(feedbackSend.Needs.Other),
+			feedbackStarCount(feedbackSend.StarCount),
 			emailReason,
 		)
 		server.Raise(err)

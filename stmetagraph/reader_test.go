@@ -87,7 +87,10 @@ func newTestChain(t *testing.T) *testChain {
 
 func (self *testChain) key(name string, args ...[]byte) string {
 	self.t.Helper()
-	item := items[name]
+	item, ok := items[name]
+	if !ok {
+		item = hotkeyItems[name]
+	}
 	key, err := types.CreateStorageKey(self.meta, item.pallet, item.name, args...)
 	if err != nil {
 		self.t.Fatal(err)
@@ -293,6 +296,39 @@ func TestReadCensusRefusesAChangedShape(t *testing.T) {
 	if refusal := VerifyShapes(meta); refusal != "Incentive changed shape" {
 		t.Fatalf("refusal %q", refusal)
 	}
+}
+
+// A hotkey's UID is found by the hotkey, which is all anyone knows of one that has just
+// registered: the census reads the holder of a UID it's given, and nobody can give this
+// one. A hotkey with no UID is absent, not UID 0.
+func TestReadHotkeyIdentitiesFindsAUidNobodyNamed(t *testing.T) {
+	chain := newTestChain(t)
+	chain.subnet(25)
+	registered, absent := [32]byte{0x46, 0x01}, [32]byte{0x77}
+	chain.set("Uids", types.U16(6), le16(25), registered[:])
+	reader := NewReader()
+	census, err := reader.ReadCensus(t.Context(), chain, testGenesis, 25, testCensusOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := census.Identities[6]; ok {
+		t.Fatal("the census already reads UID 6, so this test shows nothing")
+	}
+	identities, used, err := reader.ReadHotkeyIdentities(t.Context(), chain, census.Checkpoint, 25, [][32]byte{absent, registered}, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(identities) != 1 || identities[6].Hotkey != registered || identities[6].BlockAtRegistration != 1006 {
+		t.Fatalf("identities %+v", identities)
+	}
+	if used <= 0 || 100 < used {
+		t.Fatalf("read %d response bytes for two hotkeys", used)
+	}
+	if identities, used, err := reader.ReadHotkeyIdentities(t.Context(), chain, census.Checkpoint, 25, nil, 1_000); err != nil || len(identities) != 0 || used != 0 {
+		t.Fatalf("no hotkeys: %+v, %d bytes, %v", identities, used, err)
+	}
+	_, _, err = reader.ReadHotkeyIdentities(t.Context(), chain, census.Checkpoint, 25, [][32]byte{absent, registered}, 5)
+	requireReason(t, err, ReasonBudget)
 }
 
 // Every reviewed item has its shape in both recorded runtimes 482 and 486.

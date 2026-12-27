@@ -139,6 +139,11 @@ type FeedbackServiceDeps struct {
 	SourceAddress func(request *http.Request) (netip.Addr, bool)
 	// Whether the block's stores are ready: its group linked and reachable. nil: ready.
 	Ready func() bool
+	// The model that drafts replies for a person at support (model.go). nil: none, and people answer alone.
+	Model SupportModel
+	// The newest verified compute policy, whose support line says who may read (draft.go). nil, or an answer of nil:
+	// nobody was told of a reader, so the model gets nothing.
+	Policy func() *sidecar.ComputePolicy
 	// The current recovery hold. The host supplies its own reader. A test may omit it.
 	RestoreHeld func(ctx context.Context) bool
 }
@@ -196,7 +201,10 @@ func NewFeedbackService(ctx context.Context, settings *FeedbackSettings, deps *F
 	mux.HandleFunc("GET /v1/triage/entries/{id}", self.triageRoute(self.serveTriageShow))
 	mux.HandleFunc("POST /v1/triage/entries/{id}/status", self.triageRoute(self.serveTriageWrite))
 	mux.HandleFunc("POST /v1/triage/entries/{id}/notes", self.triageRoute(self.serveTriageWrite))
+	mux.HandleFunc("POST /v1/triage/entries/{id}/draft", self.triageRouteWithin(self.settings.DraftTimeout, self.serveTriageDraft))
 	mux.HandleFunc("POST /v1/triage/pause", self.triageRoute(self.serveTriagePause))
+	mux.HandleFunc("GET /v1/triage/duty", self.triageRoute(self.serveDutyList))
+	mux.HandleFunc("POST /v1/triage/duty/read", self.triageRoute(self.serveDutyRead))
 	// /status belongs to sidecarhost. Everything mounted here, including an
 	// entry's status and triage, is protected data. Check before credentials,
 	// counters or routing. Requests already admitted can finish (QD-2005).
@@ -413,7 +421,11 @@ func feedbackPlainField(value string, maxLength int) bool {
 
 // The entry an {id} path names, false for one FB's ids do not take.
 func feedbackEntryOfPath(request *http.Request) (int64, bool) {
-	text := request.PathValue("id")
+	return feedbackEntryIdOf(request.PathValue("id"))
+}
+
+// The entry id that text writes, false for one FB's ids do not take.
+func feedbackEntryIdOf(text string) (int64, bool) {
 	if !feedbackEntryPattern.MatchString(text) {
 		return 0, false
 	}

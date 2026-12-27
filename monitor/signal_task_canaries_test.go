@@ -350,7 +350,7 @@ func TestTaskCanariesSignalSyntheticDeadCanary(t *testing.T) {
 		"602 statements over 30 seconds",
 		"compare §1.3a direct PostgreSQL capacity",
 		"do not restart Redis",
-		"12-25 completions",
+		"2-4 completions",
 	} {
 		if markdown := alert.Markdown(); !strings.Contains(markdown, want) {
 			t.Fatalf("dead-canary alert missing %q:\n%s", want, markdown)

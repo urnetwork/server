@@ -2,11 +2,11 @@ package sidecarhost
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"sync"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/urnetwork/server"
 )
 
 // What a Redis keeps past its memory, as every node of it says.
@@ -23,28 +23,15 @@ func (self *Redis) Persistence(ctx context.Context) (*RedisPersistence, error) {
 	persistence := &RedisPersistence{}
 	var stateLock sync.Mutex
 	read := func(ctx context.Context, client redis.Cmdable) error {
-		save, err := client.ConfigGet(ctx, "save").Result()
+		snapshots, appendOnly, err := server.RedisPersistence(ctx, client)
 		if err != nil {
 			return err
-		}
-		appendOnly, err := client.ConfigGet(ctx, "appendonly").Result()
-		if err != nil {
-			return err
-		}
-		saveRules, saveOk := save["save"]
-		appendOnlyValue, appendOnlyOk := appendOnly["appendonly"]
-		if !saveOk || !appendOnlyOk {
-			return errors.New("the Redis answered without its persistence settings")
 		}
 		// a cluster's shards are read at once
 		stateLock.Lock()
 		defer stateLock.Unlock()
-		if strings.TrimSpace(saveRules) != "" {
-			persistence.Snapshots = true
-		}
-		if !strings.EqualFold(strings.TrimSpace(appendOnlyValue), "no") {
-			persistence.AppendOnly = true
-		}
+		persistence.Snapshots = persistence.Snapshots || snapshots
+		persistence.AppendOnly = persistence.AppendOnly || appendOnly
 		return nil
 	}
 	err := self.retrying(ctx, func(ctx context.Context, client redis.UniversalClient) error {

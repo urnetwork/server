@@ -44,7 +44,7 @@ type appleHistoryComputeTransaction struct {
 // goes on with. more is false when the budget ran out before the transaction's current state was read.
 func (self *paymentReconcileRun) reconcileAppleHistoryProduct(claims map[string]any, transactionId string, refund bool, seenIds map[string]bool) (ours bool, more bool) {
 	productId := appleClaimProductId(claims)
-	team := teamStoreProductOf(productId)
+	team := sidecar.TeamStoreProductFamilyOf(productId)
 	if !team && !sidecar.ComputeStoreProductFamilyOf(productId) {
 		return false, true
 	}
@@ -98,7 +98,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryProduct(claims map[string]
 // every later run and every report from crediting it, so the Team stayed without the months it pays for. false when the
 // budget ran out before the transaction's current state was read.
 func (self *paymentReconcileRun) reconcileAppleHistoryReversal(claims map[string]any, transactionId string, seenIds map[string]bool) bool {
-	if transactionId == "" || seenIds[transactionId] || !teamStoreProductOf(appleClaimProductId(claims)) {
+	if transactionId == "" || seenIds[transactionId] || !sidecar.TeamStoreProductFamilyOf(appleClaimProductId(claims)) {
 		return true
 	}
 	if ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
@@ -168,18 +168,16 @@ func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, clai
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketApple
 	details := appleHistoryProductDetails(claims, "team")
-	transaction, err := validateAppleTransactionAccount(AppleNotificationDecodedPayload{
-		SignedDate: self.now.UnixMilli(), TransactionInfo: claims,
-	}, model.Pro().Team.StoreProductIds(), true, true)
-	if err == nil && transaction.unboundAccountToken {
+	transaction, err := teamAppleTransactionOf(claims)
+	if err == nil && transaction.networkId == nil {
 		networkId, bound := appleOfferCodeBindingLookupFunc(self.connOwner, ctx, transaction.originalTransactionId)
 		if bound {
-			transaction.networkId = networkId
+			transaction.networkId = &networkId
 		} else {
 			err = errAppleAccountTokenInvalid
 		}
 	}
-	if errors.Is(err, errAppleAccountTokenInvalid) {
+	if errors.Is(err, errAppleAccountTokenInvalid) || errors.Is(err, errAppleStoreNoNetwork) {
 		// nothing names its network until the app's report binds it
 		details["reason"] = "destination_unresolved"
 		self.recordCreditUnfulfillableOnce(store, nil, transactionId, details)
@@ -190,14 +188,18 @@ func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, clai
 		self.recordOnce(store, model.PaymentReconcileActionError, nil, transactionId, details)
 		return
 	}
-	networkId := transaction.networkId
-	if appleSandboxCreditRefused(transaction, networkId) {
+	networkId := *transaction.networkId
+	if transaction.refusedSandbox(networkId) {
 		return
 	}
 	if self.appleHistoryPeriodEnded(claims) {
 		// the first pass reads months back, and what a payment gave is deleted a while past its end: a month the network
 		// had is no payment for support
-		if !model.TeamStorePaymentCreditedInConn(self.connOwner, ctx, networkId, store, transactionId) {
+		held, err := model.TeamStoreTransactionHeldInConn(self.connOwner, ctx, store, transactionId, networkId)
+		if err != nil {
+			details["error"] = err.Error()
+			self.record(store, model.PaymentReconcileActionError, &networkId, transactionId, details)
+		} else if !held {
 			details["reason"] = appleHistoryPeriodEndedReason
 			self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
 		}
@@ -207,12 +209,14 @@ func (self *paymentReconcileRun) appleHistoryTeamSale(transactionId string, clai
 		self.record(store, self.creditAction(), &networkId, transactionId, details)
 		return
 	}
-	credit := model.AddTeamStorePeriodInConn
+	credit := model.CreditTeamStorePeriodInConn
 	if reversed {
-		credit = model.RestoreTeamStorePaymentInConn
+		credit = model.RestoreTeamStorePeriodInConn
 		details["notification_type"] = appleHistoryRefundReversedType
 	}
-	added, err := credit(self.connOwner, ctx, teamApplePeriod(transaction, networkId), self.now)
+	period := transaction.period(networkId, true)
+	period.RenewsUnknown = true
+	added, err := credit(self.connOwner, ctx, period, self.now)
 	switch {
 	case errors.Is(err, model.ErrTeamStoreRefunded):
 		// the refund's own reversal gives it back (reconcileAppleHistoryReversal)
@@ -243,11 +247,7 @@ func (self *paymentReconcileRun) appleHistoryTeamRefund(transactionId string, cl
 		}
 		return
 	}
-	if networkId == nil {
-		model.AddTeamStoreRefundInConn(self.connOwner, ctx, store, transactionId, nil, appleHistoryRefundType)
-		return
-	}
-	ended, err := teamStoreProcess().endInConn(self.connOwner, ctx, *networkId, store, transactionId, appleHistoryRefundType)
+	ended, err := teamStoreRefundInConn(self.connOwner, ctx, store, transactionId, networkId, appleHistoryRefundType, self.now)
 	if err != nil {
 		details["error"] = err.Error()
 		self.record(store, model.PaymentReconcileActionError, networkId, transactionId, details)

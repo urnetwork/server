@@ -85,6 +85,11 @@ func (self computeLedgerStripeBuyer) Spendable(_ operator.Env, _ context.Context
 	return self.networkId == networkId, nil
 }
 
+// The buyer is sold the Compute plans too. See controller.ComputePlanService.
+func (self computeLedgerStripeBuyer) RunsWithPlan(env operator.Env, ctx context.Context, networkId operator.Id, _ computeledger.ComputeSalesUse) (bool, error) {
+	return self.Spendable(env, ctx, networkId)
+}
+
 // Installs only test-generated resources for the production Stripe adapter.
 func (self *computeLedgerWorld) installStripe(stripe *computetest.FakeStripe) {
 	self.closes = append(self.closes,

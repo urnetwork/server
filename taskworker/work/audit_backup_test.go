@@ -19,7 +19,7 @@ func TestTransferAuditRollupDefersBackupWithoutLosingDays(t *testing.T) {
 		t.Fatal("backup deferral opened the rollup read path")
 		return false
 	}
-	result := rollupTransferAuditEvents(ctx, &RollupTransferAuditEventsArgs{}, first, backup, noAdvance)
+	result := rollupTransferAuditEvents(ctx, &RollupTransferAuditEventsArgs{}, first, rollupTestFirstDay, backup, noAdvance)
 	wantMin := first.Add(-3 * 24 * time.Hour)
 	if !result.Deferred || result.DayCount != 0 || result.MinTime == nil || !result.MinTime.Equal(wantMin) || result.Day != nil {
 		t.Fatalf("first deferral=%+v, want no completed days and lower bound %s", result, wantMin)
@@ -34,7 +34,7 @@ func TestTransferAuditRollupDefersBackupWithoutLosingDays(t *testing.T) {
 	// A pathological multi-day delay must not discard the earlier days simply
 	// because they are no longer in the normal three-day refresh window.
 	resumed := first.Add(5 * 24 * time.Hour)
-	result = rollupTransferAuditEvents(ctx, args, resumed, backup, noAdvance)
+	result = rollupTransferAuditEvents(ctx, args, resumed, rollupTestFirstDay, backup, noAdvance)
 	if result.MinTime == nil || !result.MinTime.Equal(wantMin) {
 		t.Fatalf("repeat deferral lost first lower bound: %+v", result)
 	}
@@ -42,7 +42,7 @@ func TestTransferAuditRollupDefersBackupWithoutLosingDays(t *testing.T) {
 	calls := 0
 	wantDay := wantMin.UTC().Truncate(24 * time.Hour)
 	for index := range 8 {
-		result = rollupTransferAuditEvents(ctx, args, resumed, func(context.Context) bool { return false }, func(gotCtx context.Context, day *model.TransferCloseByteSum, chunkCount int) bool {
+		result = rollupTransferAuditEvents(ctx, args, resumed, rollupTestFirstDay, func(context.Context) bool { return false }, func(gotCtx context.Context, day *model.TransferCloseByteSum, chunkCount int) bool {
 			calls++
 			if gotCtx != ctx || !day.Start.Equal(wantDay) || !day.End.Equal(wantDay.Add(24*time.Hour)) || day.TerminalOnly {
 				t.Fatalf("resumed day=[%s,%s) terminal_only=%t, want the day of %s", day.Start, day.End, day.TerminalOnly, wantDay)
@@ -73,7 +73,7 @@ func TestTransferAuditRollupQuietPathPreservesNormalWindow(t *testing.T) {
 		wantDay := now.Add(-3 * 24 * time.Hour).Truncate(24 * time.Hour)
 		for index := range 3 {
 			checks, calls := 0, 0
-			result := rollupTransferAuditEvents(context.Background(), args, now, func(context.Context) bool { checks++; return false }, func(_ context.Context, day *model.TransferCloseByteSum, _ int) bool {
+			result := rollupTransferAuditEvents(context.Background(), args, now, rollupTestFirstDay, func(context.Context) bool { checks++; return false }, func(_ context.Context, day *model.TransferCloseByteSum, _ int) bool {
 				calls++
 				if !day.Start.Equal(wantDay) || !day.End.Equal(wantDay.Add(24*time.Hour)) {
 					t.Fatalf("ordinary day changed: [%s,%s)", day.Start, day.End)
@@ -113,7 +113,7 @@ func TestTransferAuditRollupCarriesPartialDayCheckpoint(t *testing.T) {
 	}
 	idle := func(context.Context) bool { return false }
 
-	result := rollupTransferAuditEvents(ctx, nil, now, idle, advance)
+	result := rollupTransferAuditEvents(ctx, nil, now, rollupTestFirstDay, idle, advance)
 	if result.DayCount != 0 || result.MinTime == nil || !result.MinTime.Equal(dayStart) ||
 		result.Day == nil || result.Day.ContractCount != 1 || !model.IsTransferAuditRollupDay(result.Day, dayStart) {
 		t.Fatalf("unfinished day did not checkpoint: %+v", result)
@@ -124,7 +124,7 @@ func TestTransferAuditRollupCarriesPartialDayCheckpoint(t *testing.T) {
 	}
 
 	// a backup deferral keeps the checkpoint for the retry
-	result = rollupTransferAuditEvents(ctx, args, now, func(context.Context) bool { return true }, func(context.Context, *model.TransferCloseByteSum, int) bool {
+	result = rollupTransferAuditEvents(ctx, args, now, rollupTestFirstDay, func(context.Context) bool { return true }, func(context.Context, *model.TransferCloseByteSum, int) bool {
 		t.Fatal("backup deferral advanced the day")
 		return false
 	})
@@ -138,12 +138,12 @@ func TestTransferAuditRollupCarriesPartialDayCheckpoint(t *testing.T) {
 	server.Raise(err)
 	var stored RollupTransferAuditEventsArgs
 	server.Raise(json.Unmarshal(argsJson, &stored))
-	result = rollupTransferAuditEvents(ctx, &stored, now, idle, advance)
+	result = rollupTransferAuditEvents(ctx, &stored, now, rollupTestFirstDay, idle, advance)
 	if result.Day == nil || result.Day.ContractCount != 2 || !result.Day.AfterCloseTime.Equal(dayStart.Add(2*time.Hour)) {
 		t.Fatalf("stored checkpoint did not resume in place: %+v", result)
 	}
 	args, _ = nextTransferAuditRollup(now, result)
-	result = rollupTransferAuditEvents(ctx, args, now, idle, advance)
+	result = rollupTransferAuditEvents(ctx, args, now, rollupTestFirstDay, idle, advance)
 	if result.DayCount != 1 || result.Day != nil || result.MinTime == nil || !result.MinTime.Equal(dayStart.Add(24*time.Hour)) {
 		t.Fatalf("completed day did not move to the next day: %+v", result)
 	}
@@ -156,7 +156,7 @@ func TestTransferAuditRollupCarriesPartialDayCheckpoint(t *testing.T) {
 	terminal.ContractCount = 7
 	for _, checkpoint := range []*model.TransferCloseByteSum{foreign, terminal} {
 		minTime := dayStart
-		result = rollupTransferAuditEvents(ctx, &RollupTransferAuditEventsArgs{MinTime: &minTime, Day: checkpoint}, now, idle, advance)
+		result = rollupTransferAuditEvents(ctx, &RollupTransferAuditEventsArgs{MinTime: &minTime, Day: checkpoint}, now, rollupTestFirstDay, idle, advance)
 		if result.Day == nil || result.Day.ContractCount != 1 || !model.IsTransferAuditRollupDay(result.Day, dayStart) {
 			t.Fatalf("resumed a checkpoint of another window: %+v", result.Day)
 		}
@@ -229,7 +229,7 @@ func TestTransferAuditRollupBackupObservationFailureDoesNotWrite(t *testing.T) {
 			t.Fatalf("catalog failure=%v, want original failure", got)
 		}
 	}()
-	rollupTransferAuditEvents(t.Context(), nil, time.Now(), func(context.Context) bool { panic(want) }, func(context.Context, *model.TransferCloseByteSum, int) bool {
+	rollupTransferAuditEvents(t.Context(), nil, time.Now(), rollupTestFirstDay, func(context.Context) bool { panic(want) }, func(context.Context, *model.TransferCloseByteSum, int) bool {
 		t.Fatal("failed catalog observation entered rollup read path")
 		return false
 	})

@@ -298,10 +298,10 @@ func TestConnectionTimerCensus(t *testing.T) {
 			}
 			// rounds, test schedule, verify refresh (a provider's connection
 			// only), passive samples, lease horizon and rechecks, resident
-			// idle watch, refresh and stream
-			// authorizations, forward idle watch, and the resident's stream
-			// hop and network peer listener polls
-			if want := 12 * timerCensusConnectionCount; sweepRegistrations != want {
+			// idle watch and refresh, forward idle watch, and the resident's
+			// stream hop and network peer listener polls. None has a stream,
+			// so none has a timer for its stream authorizations.
+			if want := 11 * timerCensusConnectionCount; sweepRegistrations != want {
 				t.Fatalf("%d sweep timers armed for %d connections, want %d", sweepRegistrations, timerCensusConnectionCount, want)
 			}
 		}

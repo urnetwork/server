@@ -423,6 +423,31 @@ func TestRevocationRecordLossCannotReviveRevokedCredentials(t *testing.T) {
 	})
 }
 
+// A sign-out of the others that is still being applied holds up every session
+// but the two it keeps: the caller's, and its device's as the operation's target.
+func TestPreparedSignOutOfTheOthersLeavesTheCallersDevice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetRevocationRecordEnabled(true)()
+		ctx := t.Context()
+		network := newTestingStateRefusalNetwork(ctx)
+		current, device, other := network.sessionCredential(), network.sessionCredential(), network.sessionCredential()
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,target_session_id,kept_session_id,status,create_time,update_time,retain_until) VALUES($1,$2,'others','fixture','{}',$3,$4,$5,'prepared',$3,$3,$6)`,
+				network.networkId, server.NewId(), now, *device.SessionId, *current.SessionId, now.Add(24*time.Hour)))
+		})
+		testingDropRevocationRecords(ctx, t, network.networkId)
+		for _, kept := range []*ByJwt{current, device} {
+			if err := ValidateByJwtState(ctx, kept, false); err != nil {
+				t.Errorf("a kept session: %v", err)
+			}
+		}
+		if err := ValidateByJwtState(ctx, other, false); !errors.Is(err, ErrAuthUnavailable) {
+			t.Errorf("a session the operation may revoke was answered: %v", err)
+		}
+	})
+}
+
 // A projection never replaces a tombstone, is never built from a read older
 // than the freshness bound, and never lowers a credential cutoff.
 func TestRevocationRecordProjectionKeepsTombstonesAndRefusesStaleReads(t *testing.T) {

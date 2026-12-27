@@ -56,11 +56,17 @@ type syntheticFastOwnedDohReport struct {
 // Two loopback listeners preserve the requested upstream address family.
 // Immutable endpoint keys derive only from DefaultUpgradeMuxSettings.
 type syntheticFastOwnedDoh struct {
-	endpoints        map[netip.AddrPort]bool
-	clientTls        *tls.Config
-	listeners        [2]net.Listener
-	server           *http.Server
-	responseTtl      uint32
+	endpoints map[netip.AddrPort]bool
+	clientTls *tls.Config
+	// DER, the one certificate clientTls trusts
+	rootCertificate []byte
+	listeners       [2]net.Listener
+	server          *http.Server
+	responseTtl     uint32
+	// the names a test's pages use, and the address each has; unset, every
+	// other name is answered empty
+	pageDomain       string
+	pageAddress      [4]byte
 	answered         chan struct{}
 	answeredOnce     sync.Once
 	missingRoute     chan struct{}
@@ -117,6 +123,7 @@ func newSyntheticFastOwnedDoh(t testing.TB) (*syntheticFastOwnedDoh, error) {
 		return nil, err
 	}
 	owner.clientTls = clientTls
+	owner.rootCertificate = serverTls.Certificates[0].Certificate[1]
 	// A genuine SYN-only qualification probe can close before TLS. Match the
 	// existing owned-origin fixture's quiet stdlib server logger; actual TLS,
 	// wire-response and Serve/handler failure evidence remains checked.
@@ -191,6 +198,23 @@ func (self *syntheticFastOwnedDoh) matches(ip net.IP, port int) bool {
 	}
 	address, ok := netip.AddrFromSlice(ip)
 	return ok && self.endpoints[netip.AddrPortFrom(address.Unmap(), uint16(port))]
+}
+
+// Whether a provider dial, "ip:port" as its NAT passes it, is to an endpoint of
+// the default resolver.
+func (self *syntheticFastOwnedDoh) serves(network, address string) bool {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return false
+	}
+	endpoint, err := syntheticFastOwnedDohEndpoint(address)
+	return err == nil && self.endpoints[endpoint]
+}
+
+// Has the resolver know every name under domain, "example.", with one address.
+func (self *syntheticFastOwnedDoh) servePages(domain string, address [4]byte) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.pageDomain, self.pageAddress = domain, address
 }
 
 // This is the provider's upstream substitution, not its carrier/API fallback.
@@ -323,6 +347,10 @@ func (self *syntheticFastOwnedDoh) ServeHTTP(writer http.ResponseWriter, request
 	name := strings.ToLower(question.Name.String())
 	warm := name == "example.com." && question.Type == dnsmessage.TypeA
 	control := name == syntheticFastOwnedDohControlName
+	self.stateLock.Lock()
+	page := self.pageDomain != "" && strings.HasSuffix(name, "."+self.pageDomain)
+	pageDomain, pageAddress := self.pageDomain, self.pageAddress
+	self.stateLock.Unlock()
 	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: header.ID, Response: true,
 		RecursionDesired: header.RecursionDesired, RecursionAvailable: true})
 	if err := builder.StartQuestions(); err != nil {
@@ -344,6 +372,17 @@ func (self *syntheticFastOwnedDoh) ServeHTTP(writer http.ResponseWriter, request
 			err = builder.AResource(resource, dnsmessage.AResource{A: syntheticFastOwnedDohAnswer4()})
 		case dnsmessage.TypeAAAA:
 			err = builder.AAAAResource(resource, dnsmessage.AAAAResource{AAAA: syntheticFastOwnedDohAnswer6()})
+		}
+	} else if page && question.Type == dnsmessage.TypeA {
+		err = builder.AResource(resource, dnsmessage.AResource{A: pageAddress})
+	} else if page {
+		// the name exists and has no such record, which its zone says itself
+		// (RFC 2308): an empty answer without that is asked of a second server
+		zone, zoneErr := dnsmessage.NewName(pageDomain)
+		err = errors.Join(zoneErr, builder.StartAuthorities())
+		if err == nil {
+			err = builder.SOAResource(dnsmessage.ResourceHeader{Name: zone, Class: dnsmessage.ClassINET, TTL: self.responseTtl},
+				dnsmessage.SOAResource{NS: zone, MBox: zone, Serial: 1, Refresh: 3600, Retry: 600, Expire: 86400, MinTTL: self.responseTtl})
 		}
 	}
 	if err != nil {

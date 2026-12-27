@@ -9,7 +9,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -580,8 +579,7 @@ func TestExtenderBlockReportRouteRecordsOnlyWhileProbed(t *testing.T) {
 		if result := report(keyHex); result.Recorded || result.Error != "" {
 			t.Fatalf("a report against a failing extender = %+v, want not recorded", result)
 		}
-		otherKey := make([]byte, ed25519.PublicKeySize)
-		if result := report(hex.EncodeToString(otherKey)); result.Recorded || result.Error != "" {
+		if result := report(newTestExtenderPublicKeyHex(t)); result.Recorded || result.Error != "" {
 			t.Fatalf("a report against an unknown key = %+v", result)
 		}
 	})

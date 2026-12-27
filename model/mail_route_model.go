@@ -2,7 +2,8 @@ package model
 
 // §15.15's route projection (MAIL-M7-22; D-MAIL-1, I-13, I-14, QD-480): Redis
 // {mxr_<net>}, what mxedge's router routes an SNI by, so a connection never
-// queries Postgres (I-12), and POST /mail/enable's write.
+// queries Postgres (I-12), and the writes of POST /mail/enable, POST
+// /mail/disable and POST /mail/enable-again.
 //
 //   - <net> is the SNI's routable part (MailRouteName): a network's label or
 //     its alias, which mx.<net>.<root> names, or a Team scope's <scope>.<net>,
@@ -41,7 +42,7 @@ package model
 //     deleted, so a suspended, direct-MX, tombstoned or mail-off network
 //     closes in the handshake.
 //   - ProjectMailRoutes writes one network's keys: after POST /mail/enable,
-//     a host key's change and a direct MX's change, by their callers. The
+//     POST /mail/enable-again, POST /mail/disable, a host key's change and a direct MX's change, by their callers. The
 //     pass (ProjectMailRoutesPass, work.MailRouteProjection) follows the label
 //     map's changes (DnsLabelMapSince), which every suspension, alias change
 //     and network deletion moves, and rewrites every mail network's keys a
@@ -57,6 +58,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -71,6 +73,7 @@ import (
 	"github.com/urnetwork/sidecar/mxedgeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // MailRoute.Flags' bits.
@@ -644,6 +647,8 @@ func projectMailRoutesPass(ctx context.Context, root string, cursor *MailRouteCu
 // and its create_time and writes no record. A restoring root answers
 // dnsservice.ErrDnsRestoring and a suspended zone ErrDnsZoneSuspended, with
 // nothing written; a binary without MG2, MG5 and MG7 answers ErrMailUnlinked.
+// While an Owner's or Admin's off stands it answers ErrMailTurnedOff, and their
+// own act, EnableMailAgain, is what turns mail on (owner decision 1257).
 // The M8 MTA-STS publish is in this transaction (MAIL-M8-08): the row §13.9's
 // ValidateListen asks before a receiver serves the policy, and §12.7's
 // _mta-sts among the mail records, the id of the policy the receivers serve.
@@ -668,6 +673,8 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 				panic(dnsWriteRefusal{err: err})
 			}
 			mailNetwork = enabled
+			// read committed, which the refusal rests on: EnableMailInTx's insert waits for a disable that runs meanwhile, and
+			// only a read that takes its commit sees the off it left
 		}, server.TxReadCommitted)
 	})
 	if err != nil {
@@ -679,6 +686,169 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 	return mailNetwork, nil
 }
 
+// The actions of the admin events that a network's mail turned off, and on again by an Owner or Admin, add (§7.11).
+const (
+	AdminEventActionMailDisable = "mail.disable"
+	AdminEventActionMailEnable  = "mail.enable"
+)
+
+func init() {
+	// the one command (§7.8) of ur admin mail disable and enable, whose use mailAdminAct spends in its transaction
+	session.RegisterAdminCommandRoute(http.MethodPost, "/mail/disable")
+	session.RegisterAdminCommandRoute(http.MethodPost, "/mail/enable-again")
+}
+
+// The caller may not turn mail off for the whole network, nor on again after that.
+var ErrMailAdminRefused = errors.New("mail: not the network's owner or an admin")
+
+// POST /mail/disable's write (§15.15; owner decision 1166): the way back from EnableMail, for the whole network, in one
+// transaction, so mail is never off in one table and on in the other. Answers whether this call turned it off; mail that
+// is off already, or was never on, changes nothing and records nothing.
+//
+//	goes   the mail_network row, so a send to the internet is refused from then on and a later enable starts §14.7's
+//	       24 h again; §12's mail records in the network's zone and its Team scopes, whose MX becomes RFC 7505's null
+//	       MX; every direct-MX row; and, once it commits, the {mxr_} routes and the system publish's *
+//	stays  each receiver's published key with its TLSA, and each sender's DKIM selectors. A device publishes its key
+//	       once and a retired selector is never published again, so taking them here would leave a network that turns
+//	       mail on again with no receiver and no signature, and would fail mail that is still on its way. A device's
+//	       removal takes them in either state (I-15). SPF's -all and _dmarc stay too, and so does all stored mail,
+//	       which this server can't read
+//	new    the mail_network_off row, who and when: until an Owner's or Admin's own act takes it back (EnableMailAgain),
+//	       no device turns mail on (owner decision 1257)
+//
+// Its caller, a repeat of its command and its refusals are mailAdminAct's.
+func DisableMail(clientSession *session.ClientSession, root string) (disabled bool, err error) {
+	return mailAdminAct(clientSession, root, func(ctx context.Context, tx server.PgTx, networkId server.Id) (disabled bool, changed bool, err error) {
+		disabled, err = disableMailInTx(ctx, tx, networkId, clientSession.ByJwt.UserId, root)
+		if err != nil {
+			return false, false, err
+		}
+		if disabled {
+			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionMailDisable, AdminEventTargetNetwork, &networkId))
+		}
+		return disabled, disabled, nil
+	})
+}
+
+// POST /mail/enable-again's write (§15.15; owner decision 1257): turns mail on for the whole network as EnableMail does,
+// and takes back the off that keeps the network's devices from it. The same person's act as DisableMail, its caller, a
+// repeat of its command and its refusals mailAdminAct's. Mail that is on already keeps its row and its create_time.
+func EnableMailAgain(clientSession *session.ClientSession, root string) (*MailNetwork, error) {
+	return mailAdminAct(clientSession, root, func(ctx context.Context, tx server.PgTx, networkId server.Id) (*MailNetwork, bool, error) {
+		mailNetwork, created := enableMailByAdminInTx(ctx, tx, networkId)
+		if _, err := DnsSetMailRecordsInTx(ctx, tx, networkId, root, true, nil); err != nil {
+			return nil, false, err
+		}
+		if created {
+			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionMailEnable, AdminEventTargetNetwork, &networkId))
+		}
+		return mailNetwork, true, nil
+	})
+}
+
+// Runs act, which turns the whole network's mail off or on, in one transaction, and answers what it answered. The mail
+// routes and the system publish follow once it commits, where act says that it changed something.
+//
+// It asks for a person: the owner's or a Team admin's own sign-in, or the one-command admin token they approved (§7.8).
+// An API key, a connected app and a device's or agent's token are refused with ErrMailAdminRefused, whatever their
+// scopes. A repeat of an admin token's command answers its first use, so it never undoes what was done since. A
+// restoring root answers dnsservice.ErrDnsRestoring and a suspended zone ErrDnsZoneSuspended, with nothing written; a
+// binary without MG2, MG5 and MG7 answers ErrMailUnlinked.
+func mailAdminAct[T any](clientSession *session.ClientSession, root string, act func(ctx context.Context, tx server.PgTx, networkId server.Id) (answer T, changed bool, err error)) (T, error) {
+	var none, answer T
+	if !mailRouteLinked() {
+		return none, ErrMailUnlinked
+	}
+	if root == "" {
+		return none, ErrDnsUnlinked
+	}
+	if !mailIsAPersonsAct(clientSession) {
+		return none, ErrMailAdminRefused
+	}
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	changed := false
+	err := dnsCatchRefusal(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			refuse := func(err error) {
+				panic(dnsWriteRefusal{err: err})
+			}
+			// a rerun starts over
+			answer, changed = none, false
+			if !personalNetworkOwnerInTx(ctx, tx, clientSession) && !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionAdmin) {
+				refuse(ErrMailAdminRefused)
+			}
+			adminCommand := clientSession.AdminCommand
+			if adminCommand != nil {
+				replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, server.NowUtc(), &answer)
+				if err != nil {
+					refuse(err)
+				}
+				if replay {
+					return
+				}
+			}
+			var err error
+			if answer, changed, err = act(ctx, tx, networkId); err != nil {
+				refuse(err)
+			}
+			if adminCommand != nil {
+				if err := StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer); err != nil {
+					refuse(err)
+				}
+			}
+		}, server.TxReadCommitted)
+	})
+	if err != nil {
+		return none, err
+	}
+	if changed {
+		// the system publish's * reads the row this wrote or deleted; a sync that fails waits for the hourly pass, and the
+		// routes for theirs, within its round: the zone's write moved the network in the label map
+		followMailChange(ctx, networkId, root, true, "routes of a network whose mail was turned on or off just now wait for the pass")
+	}
+	return answer, nil
+}
+
+// Whether the credential is a person's own: a sign-in, or an admin token approved for this one command.
+func mailIsAPersonsAct(clientSession *session.ClientSession) bool {
+	byJwt := clientSession.ByJwt
+	if byJwt == nil || byJwt.ClientId != nil || byJwt.ApiKeyId != nil || byJwt.GuestMode || byJwt.LagGuest || clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil {
+		return false
+	}
+	if clientSession.AdminCommand != nil {
+		return requireAdminCommandTeamScope(clientSession) == nil
+	}
+	return !clientSession.UnsignedIdentity
+}
+
+// Takes the network's mail off in tx, false when it is off already. The mail_network row's lock comes first, as an
+// enable's insert and a direct MX's naming take it, then the label's and the zone's with the records. userId is who did.
+func disableMailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, root string) (disabled bool, err error) {
+	tag := server.RaisePgResult(tx.Exec(ctx, `DELETE FROM mail_network WHERE network_id = $1`, networkId))
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		INSERT INTO mail_network_off (network_id, user_id, off_time)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (network_id) DO UPDATE SET user_id = excluded.user_id, off_time = excluded.off_time
+		`,
+		networkId,
+		userId,
+		server.NowUtc(),
+	))
+	if _, err := RemoveMailDirectMxInTx(ctx, tx, networkId); err != nil {
+		return false, err
+	}
+	if _, err := DnsSetMailRecordsInTx(ctx, tx, networkId, root, false, nil); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // GET /mail/status's body (QD-478): what a receiver reads at most every 30 s
 // for RCPT's 452 4.2.2, what a device that missed a receiver_needed hint
 // reads direct_mx from, and what a sending sidecar reads the network's strict
@@ -686,6 +856,10 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 type MailStatus struct {
 	// The network has a mail_network row.
 	Enabled bool `json:"enabled"`
+	// When an Owner or Admin turned mail off for the network, in Unix milliseconds; absent while it is on and where
+	// nobody turned it off. Until their own act takes it back POST /mail/enable is refused (owner decision 1257). Not
+	// who: a Team's admin events say that to its admins.
+	TurnedOffTime int64 `json:"turned_off_time,omitempty"`
 	// The network is at or past its storage limit (§20.7), or in a downgrade's grace its hosted mail repos take no
 	// deposit: a chosen downgrade's at all, a lapse's past the storage limit the network had while paying (D-MAIL-20,
 	// D-MAIL-21), so a receiver that still serves them answers RCPT 452 4.2.2. A Community receiver whose mail repos
@@ -734,7 +908,22 @@ func GetMailReceiverStatus(ctx context.Context, networkId server.Id, receiverId 
 	if !server.SidecarMg7Linked() {
 		return status, nil
 	}
-	status.Enabled = GetMailNetwork(ctx, networkId) != nil
+	server.Db(ctx, func(conn server.PgConn) {
+		// one statement, so an off or on meanwhile is read wholly or not at all
+		var offTime *time.Time
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+			SELECT
+				EXISTS (SELECT 1 FROM mail_network WHERE network_id = $1),
+				(SELECT off_time FROM mail_network_off WHERE network_id = $1)
+			`,
+			networkId,
+		).Scan(&status.Enabled, &offTime))
+		if offTime != nil {
+			status.TurnedOffTime = offTime.UnixMilli()
+		}
+	})
 	rows := ListMailDirectMx(ctx, networkId)
 	status.DirectMx = len(rows) != 0
 	for _, row := range rows {

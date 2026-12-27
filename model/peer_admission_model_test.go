@@ -222,7 +222,7 @@ func TestNetworkPeerGateReleaseOfAFailedConnect(t *testing.T) {
 				values, err = networkPeerAdmitScript.Run(
 					ctx,
 					r,
-					providerIntentKeys(networkId),
+					networkPeerAdmitKeys(networkId),
 					string(clientIds[2].Bytes()),
 					now.UnixMilli(),
 					now.UnixMilli()+1,
@@ -231,6 +231,8 @@ func TestNetworkPeerGateReleaseOfAFailedConnect(t *testing.T) {
 					int64(3600),
 					providerIntentExemptBuildLimit,
 					int64(64),
+					0,
+					int64(3600),
 				).Int64Slice()
 				if err != nil {
 					panic(err)
@@ -314,8 +316,8 @@ func TestNetworkPeerRegistrationTakesOverTheHold(t *testing.T) {
 // Every exemption the gate had still holds, and writes nothing: enforcement dark, with no
 // I/O; a client that is not top level; an unknown client; a connection with provide intent,
 // judged by its intent state; a network without a limit. An exchange whose peers are off
-// registers no client: there the gate holds nothing and only checks, as it did, refusing a
-// network already full. A network whose peers are off registers only its providers (owner,
+// registers no client: there the gate holds nothing and only checks, refusing a full
+// network's clients. A network whose peers are off registers only its providers (owner,
 // 2026-12-06): there an ordinary connection is neither counted nor checked against them, and
 // a provider install without intent is only checked.
 func TestNetworkPeerGateKeepsItsExemptions(t *testing.T) {

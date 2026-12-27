@@ -349,7 +349,7 @@ func TestProberShardWindowStepControl(t *testing.T) {
 		windows := []server.Id{proberRetentionTestChild(t, ctx, owner), proberRetentionTestChild(t, ctx, owner)}
 		server.Raise(DrainProberShard(ctx, owner.Key))
 		server.Raise(SettleProberShard(ctx, owner.Key))
-		settings := DefaultProberShardRetentionSettings()
+		settings := proberRetentionTestDefaultSettings()
 		settings.DefaultMaxWindowShardsPerMinute = settings.MaxWindowShardsPerMinute
 		later := owner.Deadline.Add(settings.WindowMinDeadlineAge + time.Minute)
 		defer func() {

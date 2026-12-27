@@ -292,8 +292,8 @@ func TestRemoveNetworkOfTheLastOwnerAfterAnotherIsMadeOwner(t *testing.T) {
 
 		// a verified AdminSet names the Admin Owner, which the server mirrors
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.Raise(mirrorConfigMemberRolesInTx(ctx, tx, teamNetworkId, map[server.Id]bridge.MemberRole{
-				adminMember.MemberId: bridge.MemberRole_MEMBER_ROLE_OWNER,
+			server.Raise(mirrorConfigMemberAccessesInTx(ctx, tx, teamNetworkId, map[server.Id]configMemberAccess{
+				adminMember.MemberId: {role: bridge.MemberRole_MEMBER_ROLE_OWNER, roleSet: true},
 			}))
 		})
 		if team := GetLastOwnerTeam(ctx, owner.userId, owner.networkId); team != nil {
@@ -519,8 +519,8 @@ func TestRemoveNetworkWaitsForAnOwnersRoleChange(t *testing.T) {
 		mirrorDone := runPaymentModelTest(func() error {
 			var returnErr error
 			server.Tx(ctx, func(tx server.PgTx) {
-				server.Raise(mirrorConfigMemberRolesInTx(ctx, tx, teamNetworkId, map[server.Id]bridge.MemberRole{
-					otherMember.MemberId: bridge.MemberRole_MEMBER_ROLE_ADMIN,
+				server.Raise(mirrorConfigMemberAccessesInTx(ctx, tx, teamNetworkId, map[server.Id]configMemberAccess{
+					otherMember.MemberId: {role: bridge.MemberRole_MEMBER_ROLE_ADMIN, roleSet: true},
 				}))
 				mirrorPids <- lastOwnerTestBackendPid(ctx, tx)
 				select {

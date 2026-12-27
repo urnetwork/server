@@ -100,6 +100,11 @@ type SecurityNoticeSettings struct {
 	// person signs in at few: one per kind of sign-in. Non-positive bounds
 	// nothing.
 	TeamRecipientMemberMaxCount int
+	// The most recovery code notices a day to one address about one Team that
+	// go out at once (security_notice_recovery_code.go): 5, more than a person
+	// starts by mistake, so that nobody who holds the code can flood the
+	// mailbox. The next one waits for the day to pass. Below 1 it is 1.
+	RecoveryCodeDayMaxCount int
 	// The shortest time between two default-level reports of notices that
 	// could not be owed: 1 minute, so a failing outbox shows in the log
 	// without flooding it; each report counts the ones suppressed since the
@@ -128,6 +133,7 @@ func DefaultSecurityNoticeSettings() *SecurityNoticeSettings {
 		ChangeMaxCount:              10,
 		RecipientMaxCount:           8,
 		TeamRecipientMemberMaxCount: 50,
+		RecoveryCodeDayMaxCount:     5,
 		FailureReportInterval:       1 * time.Minute,
 		WalletMaskEndLength:         4,
 		WalletMaskMinLength:         12,
@@ -742,7 +748,7 @@ func GetTeamBillingRecipientsInTx(ctx context.Context, tx server.PgTx, networkId
 	}
 	billingRoles := []NetworkMemberRole{}
 	for role := range networkMemberRolePermissions {
-		if role.Permits(RolePermissionBilling) {
+		if role.BuiltInPermits(RolePermissionBilling) {
 			billingRoles = append(billingRoles, role)
 		}
 	}

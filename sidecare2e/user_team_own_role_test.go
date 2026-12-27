@@ -1,11 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// TEAM-3's address ranges: a role of the team's own (DESIGN.md 7.5, 8.5, 17.4; owner decisions 909 and 911), which Ana,
-// the Owner, makes at a stock `ur`, whose people get their devices' addresses in its range and reach what its rule
-// allows. Her phone adds the second person, and at her terminal she gives a third person's laptop its address. She then
-// puts herself and that third person in the role, whose devices stand outside its range: each moves into it by itself,
-// and what was open to the old address ends. The role goes at the terminal again, and the devices keep the addresses
-// they hold then, since no range is left for them to stand in.
+// TEAM-3's address ranges: a role of the team's own (DESIGN.md 7.5, 8.5, 17.4; owner decisions 909, 911 and 1286), which
+// Ana, the Owner, makes at a stock `ur`, an entry of the access policy with its people in a group, whose devices get
+// their addresses in its range and reach what the group's rule allows. Her phone adds the second person, and at her
+// terminal she gives a third person's laptop its address. She then puts herself and that third person in the role, whose
+// devices stand outside its range: each moves into it by itself, and what was open to the old address ends. The role goes
+// at the terminal again: the devices keep the addresses they hold then, since no range is left for them to stand in, and
+// its people keep what its group's rule allows until she takes that rule away too.
 package sidecare2e
 
 import (
@@ -28,6 +29,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -45,8 +47,8 @@ const (
 // Cleo and Eli stand in the role's range and reach the one port its rule allows, Eli once Ana's phone put him in it.
 // Fay, in no role, stands outside the range and reaches nothing, until Ana puts Fay and herself in it: Fay's laptop and
 // build1 move into the range, build1's port is reached there and no more at its old address, and an open connection of
-// Cleo's ends. When Ana takes the role away the next one ends, nobody reaches the port, and every device keeps the
-// address it holds. Under chaos api's answer to one of the two saves is lost: Ana is told so, and finds the change in
+// Cleo's ends. When Ana takes the role away every device keeps the address it holds and the next one goes on; when she
+// takes the rule away it ends, and nobody reaches the port. Under chaos api's answer to one of the two saves is lost: Ana is told so, and finds the change in
 // force once.
 func TestE2eUserTeam3OwnRole(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -93,56 +95,60 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 
 		role := &userTeam3Role{closing: closing, team: team, base: base, ana: ana, laptop: laptop, addresses: map[*itBridgeDevice]netip.Addr{}}
 		role.openBridges(ctx, t, map[string]*sidecart3.T3Device{"build1": build1, "cleo": cleoLaptop, "eli": eliLaptop, "fay": fayLaptop})
-		if words := laptop.Terminal(ctx, t, "admin", "roles").Finish(); !strings.Contains(words, "no role of the team's own") {
-			t.Fatalf("ur admin roles of a team that made none: %q", words)
+		if words := laptop.Terminal(ctx, t, "acl", "role").Finish(); !strings.Contains(words, "no role of its own yet") {
+			t.Fatalf("ur acl role of a team that made none: %q", words)
 		}
 		role.claim(ctx, t, "build1")
 		role.version = role.standing(ctx, t)
 		role.requireReach(ctx, t, "cleo", userTeam3RolePort, false)
 
-		// 1. Ana makes the role at her terminal, for Cleo, with the one port of build1 it reaches.
+		// 1. Ana makes the role at her terminal, puts Cleo in it, and gives its group the one port of build1 it reaches.
 		to := "sidecar:" + build1.Sidecar().Identity().SidecarId.String()
 		over := run.Disturb(t, world, 0, 2, userLostConfigBase())
-		words, err := role.change(ctx, t, "add", userTeam3RoleName, "--range=/24", "--person="+cleo.Email, fmt.Sprintf("--reach=%s#tcp:%d", to, userTeam3RolePort))
+		words, err := role.change(ctx, t, false, "role", "add", userTeam3RoleName, "--range=24")
 		over()
 		if lost := run.Picks(0, 2); lost != (err != nil) {
-			t.Fatalf("ur admin roles add with its answer lost %t: %v\n%s", lost, err, words)
+			t.Fatalf("ur acl role add with its answer lost %t: %v\n%s", lost, err, words)
 		} else if lost {
 			// she is told that no answer came, and her list shows the role all the same
 			role.adopted(ctx, t, role.standing(ctx, t), laptop.Binding.SidecarId)
 		} else {
 			role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
 		}
-		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Count(listed, "group:"+userTeam3RoleName) != 1 {
-			t.Fatalf("ur admin roles lists the role as %q", listed)
-		}
-		shown := regexp.MustCompile(regexp.QuoteMeta(userTeam3RoleName) + ` (\S+), 0 of 254 addresses in use`).FindStringSubmatch(words)
-		if shown == nil {
-			t.Fatalf("ur admin roles add shows no range: %q", words)
-		}
-		closing.Screens().Showed("ana's laptop", "ur admin roles add", words)
+		words = role.save(ctx, t, laptop.Binding.SidecarId, true, "group", "add", userTeam3RoleName, cleo.Email)
+		closing.Screens().Showed("ana's laptop", "ur acl group add", words)
 		// she signs for the member the server's directory says Cleo's email is, so the change names it before she confirms
-		closing.Screens().Says("ana's laptop", "ur admin roles add", userTeam3RoleName, strings.ToLower(cleo.Email), fmt.Sprintf("tcp:%d", userTeam3RolePort),
-			fmt.Sprintf("user %s is member %s (member)", strings.ToLower(cleo.Email), cleo.MemberId))
-		ranged := netip.MustParsePrefix(shown[1])
+		closing.Screens().Says("ana's laptop", "ur acl group add", userTeam3RoleName, strings.ToLower(cleo.Email), fmt.Sprintf("is member %s", cleo.MemberId))
+		words = role.save(ctx, t, laptop.Binding.SidecarId, false, "rule", "add", "--src=group:"+userTeam3RoleName, "--dst="+to, "--allow=dial",
+			fmt.Sprintf("--ports=tcp:%d", userTeam3RolePort))
+		closing.Screens().Showed("ana's laptop", "ur acl rule add", words)
+		closing.Screens().Says("ana's laptop", "ur acl rule add", userTeam3RoleName, fmt.Sprintf("tcp:%d", userTeam3RolePort))
+		listed := laptop.Terminal(ctx, t, "acl", "role").Finish()
+		shown := regexp.MustCompile(regexp.QuoteMeta(userTeam3RoleName)+` \(\S+\)  1 person, 1 device, addresses (\S+)`).FindAllStringSubmatch(listed, -1)
+		if len(shown) != 1 {
+			t.Fatalf("ur acl role lists the role as %q", listed)
+		}
 		block := role.bridges.block
+		blockBytes := block.Addr().As4()
+		// the policy writes a range without the block's own two numbers
+		ranged := netip.MustParsePrefix(fmt.Sprintf("%d.%d.%s", blockBytes[0], blockBytes[1], shown[0][1]))
 		if ranged.Bits() != 24 || !block.Contains(ranged.Addr()) || ranged.Addr() == block.Addr() {
 			t.Fatalf("the role's range is %s in %s", ranged, block)
 		}
 
 		// 2. Her phone's Team screen shows the same role, and puts Eli in it.
-		role.awaitOnPhone(ctx, t, phone, ranged, 1, 0, false)
+		roleKey := role.awaitOnPhone(ctx, t, phone, ranged, 1, 0, false)
 		over = run.Disturb(t, world, 1, 2, userLostConfigBase())
-		version := role.addOnPhone(ctx, t, phone, eli, run.Picks(1, 2))
+		version := role.addOnPhone(ctx, t, phone, roleKey, eli, run.Picks(1, 2))
 		over()
 		role.adopted(ctx, t, version, phone.app.Core().Identity().SidecarId)
 
 		// 3. A device's first address is in its first role's range, and one in no role's stays out of it.
 		for _, name := range []string{"cleo", "eli"} {
-			before := role.seenBy(ctx, name)
+			before := role.seenBy(name)
 			if address := role.claim(ctx, t, name); !ranged.Contains(address) {
 				t.Fatalf("%s's laptop stands at %s, outside %s; it read %s before its claim and reads %s", name, address, ranged,
-					before, role.seenBy(ctx, name))
+					before, role.seenBy(name))
 			}
 		}
 		// Fay's laptop takes none for itself: Ana gives it one at her terminal
@@ -164,14 +170,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		// 5. Ana puts herself and Fay in the role: build1 and Fay's laptop, which stood outside its range, move into it by
 		// themselves. The connection open to build1 ends, nothing answers at its old address, and all of them reach it at
 		// its new one. Cleo's and Eli's laptops stay where they stood.
-		if words, err = role.change(ctx, t, "set", userTeam3RoleName, "--person="+fay.Email, "--person="+team.Owner.Email); err != nil {
-			t.Fatalf("ur admin roles set: %v\n%s", err, words)
-		}
-		// no device of the team lacks moves, so ur says of none that it keeps its address (DESIGN.md 17.4's Move row)
-		if strings.Contains(words, "keeps the address it has") {
-			t.Fatalf("ur admin roles set lets no address move: %q", words)
-		}
-		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
+		role.save(ctx, t, laptop.Binding.SidecarId, true, "group", "add", userTeam3RoleName, fay.Email, team.Owner.Email)
 		left := role.addresses[role.wires["build1"]]
 		role.awaitMoved(ctx, t, ranged, "build1", "fay")
 		role.requireEnded(t, "cleo", open, reader, userTeam3RolePort)
@@ -186,25 +185,28 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 			role.requireReach(ctx, t, name, userTeam3PrivatePort, false)
 		}
 		role.awaitOnPhone(ctx, t, phone, ranged, 4, 4, true)
-		if listed := laptop.Terminal(ctx, t, "admin", "roles").Finish(); strings.Contains(listed, "from before the role") || strings.Contains(listed, "keeps the address") {
-			t.Errorf("ur admin roles after the moves: %q", listed)
-		}
 		moved, movedReader := role.dial(ctx, t, "cleo", userTeam3RolePort)
 		defer moved.Close()
 
-		// 6. The role goes: the open connection ends, the port is shut to all, and no device's address moves.
-		if words, err = role.change(ctx, t, "rm", userTeam3RoleName); err != nil {
-			t.Fatalf("ur admin roles rm: %v\n%s", err, words)
+		// 6. The role goes: no device's address moves, and its group's rule stands, so the open connection goes on. The rule
+		// goes: the connection ends, and the port is shut to all.
+		if words = role.save(ctx, t, laptop.Binding.SidecarId, false, "role", "remove", userTeam3RoleName); !strings.Contains(words, "the rules that name them stay") {
+			t.Errorf("ur acl role remove does not say what stays: %q", words)
 		}
-		role.adopted(ctx, t, userTeam4SavedAt(t, words), laptop.Binding.SidecarId)
+		if words := laptop.Terminal(ctx, t, "acl", "role").Finish(); !strings.Contains(words, "no role of its own yet") {
+			t.Errorf("ur acl role after the role went: %q", words)
+		}
+		role.requireAddresses(ctx, t)
+		if err := net3RoundTrip(moved, movedReader, role.bridges, "cleo", role.services[userTeam3RolePort].owner,
+			netip.AddrPortFrom(role.addresses[role.wires["build1"]], userTeam3RolePort)); err != nil {
+			t.Errorf("Cleo's open connection after the role alone went: %v", err)
+		}
+		role.save(ctx, t, laptop.Binding.SidecarId, false, "rule", "remove", role.ruleId(t))
 		role.requireEnded(t, "cleo", moved, movedReader, userTeam3RolePort)
 		for _, name := range []string{"cleo", "eli", "fay"} {
 			role.requireReach(ctx, t, name, userTeam3RolePort, false)
 		}
 		role.requireAddresses(ctx, t)
-		if words := laptop.Terminal(ctx, t, "admin", "roles").Finish(); !strings.Contains(words, "no role of the team's own") {
-			t.Errorf("ur admin roles after the role went: %q", words)
-		}
 		closing.finish(ctx, t)
 		run.Complete()
 	})
@@ -338,14 +340,14 @@ func (self *userTeam3Role) assign(ctx context.Context, t testing.TB, name string
 }
 
 // The team's roles as name's own device reads them, and the log's version it reads them at, for a failure's words.
-func (self *userTeam3Role) seenBy(ctx context.Context, name string) string {
+func (self *userTeam3Role) seenBy(name string) string {
 	device := self.wires[name].t3
 	version := device.Follower().Client().Pin().GetVersion()
-	views, err := device.Sidecar().TeamRoles(ctx)
+	access, err := device.Sidecar().TeamAccess()
 	if err != nil {
 		return fmt.Sprintf("no roles at %d: %v", version, err)
 	}
-	words, err := json.Marshal(sidecar.TeamRolesAnswerOf(views))
+	words, err := json.Marshal(slices.DeleteFunc(access.Roles, func(role *sidecar.TeamAccessRole) bool { return role.Kind != sidecar.TeamAccessRoleOwn }))
 	if err != nil {
 		return fmt.Sprintf("no roles at %d: %v", version, err)
 	}
@@ -366,16 +368,46 @@ func (self *userTeam3Role) requireAddresses(ctx context.Context, t testing.TB) {
 	})
 }
 
-// `ur admin roles` with a change on Ana's laptop, which she confirms. The team's rules name people by email, so ur first
-// asks to read the team's members, which she approves at the page it names once the page shows her terminal's code; a
-// change that leaves nobody named asks for none. The answer is the change as it showed it, and what it did.
-func (self *userTeam3Role) change(ctx context.Context, t testing.TB, arguments ...string) (string, error) {
+// The id of the one rule that names the role's group, as Ana's laptop reads the policy in force.
+func (self *userTeam3Role) ruleId(t testing.TB) string {
 	t.Helper()
-	terminal := self.laptop.Terminal(ctx, t, append([]string{"admin", "roles"}, arguments...)...)
-	if arguments[0] != "rm" {
+	access, err := self.ana.Sidecar().TeamAccess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{}
+	for _, rule := range access.Rules {
+		if slices.Contains(rule.Src, "group:"+userTeam3RoleName) {
+			ids = append(ids, rule.RuleId.String())
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("%d rules name the role's group", len(ids))
+	}
+	return ids[0]
+}
+
+// A change that must be saved, which every device then takes, and what ur said of it.
+func (self *userTeam3Role) save(ctx context.Context, t testing.TB, signer sidecar.Id, names bool, arguments ...string) string {
+	t.Helper()
+	words, err := self.change(ctx, t, names, arguments...)
+	if err != nil {
+		t.Fatalf("ur acl %s: %v\n%s", strings.Join(arguments[:2], " "), err, words)
+	}
+	self.adopted(ctx, t, userTeam4SavedAt(t, words), signer)
+	return words
+}
+
+// `ur acl` with a change on Ana's laptop, which she confirms. The team's rules name people by email, so for one that
+// names somebody new to them ur first asks to read the team's members, which she approves at the page it names once the
+// page shows her terminal's code. The answer is the change as it showed it, and what it did.
+func (self *userTeam3Role) change(ctx context.Context, t testing.TB, names bool, arguments ...string) (string, error) {
+	t.Helper()
+	terminal := self.laptop.Terminal(ctx, t, append([]string{"acl"}, arguments...)...)
+	if names {
 		prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
 		if prompt == nil {
-			t.Fatalf("ur admin roles shows no page and code: %q", terminal.screen())
+			t.Fatalf("ur acl %s shows no page and code: %q", strings.Join(arguments[:2], " "), terminal.screen())
 		}
 		owner := self.team.Owner
 		signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, owner.UserId, server.Id(owner.MemberId)), "Bearer ")
@@ -420,70 +452,93 @@ func (self *userTeam3Role) adopted(ctx context.Context, t testing.TB, version ui
 }
 
 // Ana's phone lists the role in the range her terminal showed, with its people and the addresses in use, once it has read
-// the log that far, and with moved that the team's addresses move with their devices' roles.
-func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int, held int, moved bool) {
+// the log that far, and with moved that the team's addresses move with their devices' roles. The answer is the role's key
+// on its pages.
+func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, ranged netip.Prefix, people int64, held int64, moved bool) string {
 	t.Helper()
+	page := phone.app.OpenTeamRolesViewController(phone.space.GetApi())
+	defer page.Close()
+	key := ""
 	userRecoveryWait(ctx, t, "the role on Ana's phone", func() (bool, error) {
-		shown, err := phone.app.Team().OwnRoles()
-		if err != nil {
-			return false, err
+		snapshot := page.GetSnapshot()
+		own := []*sdk.SidecarTeamAccessRoleRow{}
+		for i := range snapshot.Rows.Len() {
+			if row := snapshot.Rows.Get(i); row.KindId == sdk.SidecarTeamAccessOwn {
+				own = append(own, row)
+			}
 		}
-		answer := &struct {
-			Ok           bool                            `json:"ok"`
-			Roles        []*sidecar.TeamRoleAnswer       `json:"roles"`
-			AddressMoves *sidecar.TeamAddressMovesAnswer `json:"address_moves"`
-		}{}
-		if err := json.Unmarshal([]byte(shown), answer); err != nil {
-			return false, err
+		if len(own) != 1 || own[0].Name != userTeam3RoleName || own[0].Range != ranged.String() || own[0].PersonCount != people || own[0].RangeTaken != held {
+			// the page reads the log again as the person asks
+			page.Refresh()
+			words, err := json.Marshal(own)
+			return false, errors.Join(err, fmt.Errorf("it shows %s", words))
 		}
-		if !answer.Ok || len(answer.Roles) != 1 || answer.Roles[0].Name != userTeam3RoleName || answer.Roles[0].Range != ranged.String() ||
-			len(answer.Roles[0].People) != people || answer.Roles[0].HeldCount != held ||
-			moved && (answer.AddressMoves == nil || answer.AddressMoves.State != sidecar.TeamAddressMovesOn) {
-			return false, fmt.Errorf("it shows %s", shown)
+		if moves, err := phone.app.Core().TeamAddressMoves(); err != nil || moved && (moves == nil || !moves.On) {
+			return false, errors.Join(err, fmt.Errorf("the addresses move: %+v", moves))
 		}
+		key = own[0].Key
 		return true, nil
 	})
+	return key
 }
 
-// Ana puts person in the role on her phone's Team screen, which plans the change, shows it with the one member it newly
-// names, and saves it. The answer is the version it is in force from; with the save's answer lost the phone says that
-// none came.
-func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, person *WorldTeamMember, lost bool) uint64 {
+// Ana puts person in the role on her phone's page of its people, which plans the change, shows it with the one member it
+// newly names, and saves it once she confirms it. The answer is the version it is in force from; with the save's answer
+// lost the phone says that none came, or finds the change made as it reads the rules again.
+func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *userSdkPhone, roleKey string, person *WorldTeamMember, lost bool) uint64 {
 	t.Helper()
-	request := &sidecar.TeamRoleRequest{Name: userTeam3RoleName, AddPeople: []string{person.Email}}
-	ask := func(call func(requestJson string) (string, error), reply any) (string, error) {
-		encoded, err := json.Marshal(request)
-		if err != nil {
-			t.Fatal(err)
+	page := phone.app.OpenTeamGroupViewController(phone.space.GetApi(), roleKey)
+	defer page.Close()
+	await := func(what string, shows func(page *sdk.SidecarTeamGroupSnapshot) bool) *sdk.SidecarTeamGroupSnapshot {
+		t.Helper()
+		var snapshot *sdk.SidecarTeamGroupSnapshot
+		userRecoveryWait(ctx, t, what+" on the phone's page of the role's people", func() (bool, error) {
+			snapshot = page.GetSnapshot()
+			if !shows(snapshot) {
+				words, err := json.Marshal(snapshot)
+				return false, errors.Join(err, fmt.Errorf("it shows %s", words))
+			}
+			return true, nil
+		})
+		return snapshot
+	}
+	email := strings.ToLower(person.Email)
+	marked := func(snapshot *sdk.SidecarTeamGroupSnapshot) bool {
+		for i := range snapshot.Rows.Len() {
+			if row := snapshot.Rows.Get(i); strings.ToLower(row.Email) == email {
+				return row.MarkId == sdk.SidecarTeamRulesMarkAdded && row.MemberId == person.MemberId.String()
+			}
 		}
-		words, err := call(string(encoded))
-		if err != nil {
-			t.Fatal(err)
+		return false
+	}
+	await("the role", func(snapshot *sdk.SidecarTeamGroupSnapshot) bool {
+		return snapshot.Role != nil && snapshot.EditReasonId == ""
+	})
+	// the server's list of the team's members comes on its own
+	await("the added person", func(snapshot *sdk.SidecarTeamGroupSnapshot) bool {
+		if marked(snapshot) {
+			return true
 		}
-		return words, json.Unmarshal([]byte(words), reply)
+		page.AddPerson(person.Email)
+		return false
+	})
+	page.Review()
+	planned := await("the change", func(snapshot *sdk.SidecarTeamGroupSnapshot) bool {
+		return snapshot.Change != nil && snapshot.Change.StateId != sdk.SidecarTeamRulesStepReading
+	}).Change
+	if planned.StateId != sdk.SidecarTeamRulesStepConfirm || !planned.CanConfirm || planned.People.Len() != 1 ||
+		strings.ToLower(planned.People.Get(0).Email) != email || planned.People.Get(0).MemberId != person.MemberId.String() {
+		words, _ := json.Marshal(planned)
+		t.Fatalf("the phone's plan: %s", words)
 	}
-	planned := &struct {
-		Ok   bool                        `json:"ok"`
-		Plan *sidecar.TeamRolePlanAnswer `json:"plan"`
-	}{}
-	if words, err := ask(phone.app.Team().PlanOwnRole, planned); err != nil || !planned.Ok || planned.Plan == nil ||
-		planned.Plan.Role == nil || len(planned.Plan.Role.People) != 2 || planned.Plan.PreviewOnly || planned.Plan.Rules == nil ||
-		len(planned.Plan.Rules.Resolutions) != 1 || planned.Plan.Rules.Resolutions[0].Text != strings.ToLower(person.Email) ||
-		planned.Plan.Rules.Resolutions[0].Id != person.MemberId.String() {
-		t.Fatalf("the phone's plan: %s, %v", words, err)
+	page.ConfirmChange(planned.Id)
+	saved := await("the save's end", func(snapshot *sdk.SidecarTeamGroupSnapshot) bool {
+		return snapshot.Change != nil && snapshot.Change.StateId != sdk.SidecarTeamRulesStepConfirm && snapshot.Change.StateId != sdk.SidecarTeamRulesStepSaving
+	}).Change
+	if saved.StateId != sdk.SidecarTeamRulesStepDone && !(lost && saved.StateId == sdk.SidecarTeamRulesStepFailed) {
+		t.Fatalf("the phone's save with its answer lost %t: %s %s", lost, saved.StateId, saved.ErrorId)
 	}
-	request.Digest = planned.Plan.Digest
-	saved := &struct {
-		Ok    bool                        `json:"ok"`
-		Saved *sidecar.TeamRoleSaveAnswer `json:"saved"`
-	}{}
-	if words, err := ask(phone.app.Team().SaveOwnRole, saved); err != nil || saved.Ok == lost || saved.Ok != (saved.Saved != nil) {
-		t.Fatalf("the phone's save with its answer lost %t: %s, %v", lost, words, err)
-	}
-	if lost {
-		return self.standing(ctx, t)
-	}
-	return saved.Saved.EntryVersion
+	return self.standing(ctx, t)
 }
 
 // A connection of name's device to build1's port, a line having gone each way.

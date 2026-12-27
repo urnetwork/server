@@ -15,7 +15,7 @@ import (
 
 // GammaServices is the services document, readable by any web app.
 func GammaServices(w http.ResponseWriter, r *http.Request) {
-	controller.GammaServicesCors(w)
+	controller.GammaServicesCors(w, r)
 	router.WrapNoAuth(controller.GammaServices, w, r)
 }
 

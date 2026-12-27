@@ -878,16 +878,22 @@ func GetNetworkPointsLeaderboardSettings(ctx context.Context, networkId server.I
 // SetNetworkPointsLeaderboardPublic is the points leaderboard opt-in.
 func SetNetworkPointsLeaderboardPublic(ctx context.Context, networkId server.Id, isPublic bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE network
 				SET points_leaderboard_public = $1
-				WHERE network_id = $2
+				WHERE network_id = $2 AND points_leaderboard_public <> $1
 			`,
 			isPublic,
 			networkId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change: AccountChangePointsRankingVisibility,
+				New:    accountChangeSwitch(isPublic),
+			})
+		}
 	})
 }
 
@@ -898,16 +904,22 @@ func SetNetworkEmojiTag(ctx context.Context, networkId server.Id, emojiTag strin
 		if emojiTag != "" {
 			value = &emojiTag
 		}
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE network
 				SET emoji_tag = $1
-				WHERE network_id = $2
+				WHERE network_id = $2 AND emoji_tag IS DISTINCT FROM $1
 			`,
 			value,
 			networkId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change: AccountChangeEmojiTag,
+				New:    emojiTag,
+			})
+		}
 	})
 }
 

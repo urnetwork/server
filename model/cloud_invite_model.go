@@ -1,6 +1,6 @@
 // POST /sidecar/cloud-invite (QD-1539, QD-2030). The proof gate checks the current ClientKey and spends the
 // proof's jti. In the key's transaction the bound client must still belong to this same member.
-// The network's key administration routes and the authority for tagged indexer enclaves stay separate.
+// The network's key administration routes and the authority for tagged indexer enclaves (enclave_invite_model.go) stay separate.
 
 package model
 
@@ -51,18 +51,9 @@ type CloudInviteResult struct {
 // Creates one short-lived, untagged, single-use key without preapproval. The API's proof gate precedes this call.
 func CreateCloudInvite(args *CloudInviteArgs, clientSession *session.ClientSession) (*CloudInviteResult, error) {
 	refused := fmt.Errorf("%d %s", http.StatusForbidden, "A bound sidecar of your own membership is required.")
-	if clientSession == nil || clientSession.Ctx == nil || clientSession.ByJwt == nil ||
-		clientSession.UnsignedIdentity || clientSession.ApiKeyAuthenticated || clientSession.AdminCommand != nil || clientSession.OauthClient != nil {
-		return nil, refused
-	}
-	if err := clientSession.Ctx.Err(); err != nil {
+	if ok, err := inviteSession(clientSession); err != nil {
 		return nil, err
-	}
-	caller := clientSession.ByJwt
-	if caller.ClientId == nil || caller.DeviceId == nil || caller.UserId == (server.Id{}) || caller.NetworkId == (server.Id{}) ||
-		*caller.ClientId == (server.Id{}) || *caller.DeviceId == (server.Id{}) || caller.GuestMode || caller.LagGuest || caller.ApiKeyId != nil ||
-		!caller.StrictExp || !caller.AdminRefused || caller.EgressWindow ||
-		!SidecarPreviewAllowed(caller.NetworkId) {
+	} else if !ok {
 		return nil, refused
 	}
 	settings := DefaultNetworkAuthKeySettings()
@@ -71,7 +62,12 @@ func CreateCloudInvite(args *CloudInviteArgs, clientSession *session.ClientSessi
 		return nil, fmt.Errorf("%d %s", http.StatusBadRequest, "The cloud invite lifetime is outside the allowed range.")
 	}
 	create := &CreateAuthKeyArgs{DurationSeconds: args.DurationSeconds, MaxUses: 1}
-	key, err := createAuthKeyCheckedAt(create, clientSession, settings, authKeyNow(), cloudInviteCallerInTx)
+	key, err := createAuthKeyCheckedAt(create, clientSession, settings, authKeyNow(), func(ctx context.Context, tx server.PgTx, _ server.Id) bool {
+		_, ok := cloudInviteCallerInTx(ctx, tx, clientSession, func(access NetworkMemberAccess) bool {
+			return AccessAndScopesPermit(access, clientSession.CredentialScopes(), RolePermissionOwnDevices)
+		})
+		return ok
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +77,29 @@ func CreateCloudInvite(args *CloudInviteArgs, clientSession *session.ClientSessi
 	return &CloudInviteResult{AuthKey: key.AuthKey}, nil
 }
 
-// Lock the same principal, active client, owner and identity that the credential names until the key is written.
+// Whether the session is a device's own, in a network with sidecars, as every invite needs. An error is a call that ended.
+func inviteSession(clientSession *session.ClientSession) (bool, error) {
+	if clientSession == nil || clientSession.Ctx == nil || clientSession.ByJwt == nil ||
+		clientSession.UnsignedIdentity || clientSession.ApiKeyAuthenticated || clientSession.AdminCommand != nil || clientSession.OauthClient != nil {
+		return false, nil
+	}
+	if err := clientSession.Ctx.Err(); err != nil {
+		return false, err
+	}
+	caller := clientSession.ByJwt
+	return caller.ClientId != nil && caller.DeviceId != nil && caller.UserId != (server.Id{}) && caller.NetworkId != (server.Id{}) &&
+		*caller.ClientId != (server.Id{}) && *caller.DeviceId != (server.Id{}) && !caller.GuestMode && !caller.LagGuest && caller.ApiKeyId == nil &&
+		caller.StrictExp && caller.AdminRefused && !caller.EgressWindow &&
+		SidecarPreviewAllowed(caller.NetworkId), nil
+}
+
+// Lock the same principal, active client, owner and identity that the credential names until the key is written, and
+// return the sidecar it is bound to. permits judges a Team member's access. A personal network's owner needs none.
 // An enrollment key alone may suffice for a first bind. It never suffices for this operation.
 // An app's sidecar is a child of its device's client, so a direct child of a live device may call too, where its token
 // names that device as its root and the child is itself the bound sidecar. Any other child is refused: a window, a
 // forwarding client and a child of a child.
-func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
+func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession, permits func(NetworkMemberAccess) bool) (sidecarId server.Id, bound bool) {
 	caller := clientSession.ByJwt
 	memberId := caller.UserId
 	if caller.MemberId == nil {
@@ -98,31 +111,32 @@ func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *s
 		rows, err := tx.Query(ctx, query+" FOR SHARE", caller.NetworkId, caller.UserId)
 		server.WithPgResult(rows, err, func() { owner = rows.Next() })
 		if !owner {
-			return false
+			return server.Id{}, false
 		}
 	} else {
 		if !server.SidecarMg6Linked() {
-			return false
+			return server.Id{}, false
 		}
 		memberId = *caller.MemberId
-		var role string
+		var access NetworkMemberAccess
+		var live bool
 		rows, err := tx.Query(ctx, `
-			SELECT role FROM network_member
+			SELECT role, rights FROM network_member
 			WHERE network_id = $1 AND member_id = $2 AND user_id = $3 AND NOT pending
 			FOR SHARE
 		`, caller.NetworkId, memberId, caller.UserId)
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
-				server.Raise(rows.Scan(&role))
+				server.Raise(rows.Scan(&access.Role, &access.Rights))
+				live = true
 			}
 		})
-		if !RoleAndScopesPermit(NetworkMemberRole(role), clientSession.CredentialScopes(), RolePermissionOwnDevices) {
-			return false
+		if !live || !permits(access) {
+			return server.Id{}, false
 		}
 	}
-	var bound bool
 	rows, err := tx.Query(ctx, `
-		SELECT 1
+		SELECT i.sidecar_id
 		FROM network_client c
 		JOIN network_client_owner o ON o.client_id = c.client_id
 		JOIN sidecar_identity_binding b ON b.client_id = c.client_id
@@ -144,6 +158,11 @@ func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *s
 			)
 		FOR SHARE OF c, o, i
 	`, caller.NetworkId, *caller.ClientId, *caller.DeviceId, caller.UserId, memberId, caller.MemberId == nil, SidecarIdentityStatusActive, caller.RootClientId)
-	server.WithPgResult(rows, err, func() { bound = rows.Next() })
-	return bound && !readClientMarksInTx(ctx, tx, caller.NetworkId, *caller.ClientId).forwardOnly
+	server.WithPgResult(rows, err, func() {
+		if rows.Next() {
+			server.Raise(rows.Scan(&sidecarId))
+			bound = true
+		}
+	})
+	return sidecarId, bound && !readClientMarksInTx(ctx, tx, caller.NetworkId, *caller.ClientId).forwardOnly
 }

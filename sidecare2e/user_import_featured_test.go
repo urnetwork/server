@@ -604,9 +604,9 @@ func TestE2eUserImp23(t *testing.T) {
 	shows("before the delisting is signed", "stackpack@"+setup.Commit)
 	delisting := sidecar.ProgramFeaturedDelisting{Name: "stackpack", Commits: []string{setup.Commit}, Code: queue[0].Reason,
 		Reason: "Its setup fetches from a host no one reviewed.", Advice: "Remove it, or update when a fixed version is featured.", Date: queue[0].Date}
-	forged := policy.delist(computetest.FakePolicySignerUncertified, delisting)
+	forged := policy.delist(computetest.FakePolicySignerOther, delisting)
 	policy.host.Publish(forged)
-	batch, err := policy.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: forged.Version, Revocation: true, Signer: computetest.FakePolicySignerUncertified})
+	batch, err := policy.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: forged.Version, Revocation: true, Signer: computetest.FakePolicySignerOther})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestE2eUserImp23Panel(t *testing.T) {
 		shows("before the delisting is signed", stackpackPin, docsPin)
 		delisting := sidecar.ProgramFeaturedDelisting{Name: "stackpack", Commits: []string{stackpack.Commit}, Code: queue[0].Reason,
 			Reason: "Its setup fetches from a host no one reviewed.", Advice: "Remove it, or update when a fixed version is featured.", Date: queue[0].Date}
-		dana.delistBy(t, computetest.FakePolicySignerUncertified, delisting)
+		dana.delistBy(t, computetest.FakePolicySignerOther, delisting)
 		imp23Refuses(ctx, t, dana.policies...)
 		shows("under a forged delisting", stackpackPin, docsPin)
 		dana.delist(t, delisting)

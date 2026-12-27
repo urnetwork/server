@@ -143,6 +143,11 @@ func TestSearchSignerScreenAndFloatOnT3(t *testing.T) {
 		if err != nil || refill.DailyRate != 10_000 || refill.Balance != 10_000 || refill.Withdrawn != 10_000 || len(funder.withdrawals) != 1 {
 			t.Fatalf("the refill came to %+v (%v), the funder holding %d", refill, err, len(funder.withdrawals))
 		}
+		// what the pass read is what an operator is told
+		state, err := searchsigner.NewSearchSignerOperator(t3.db, world.clock).State(t3.ctx)
+		if err != nil || state.Payer != world.payer || state.FloatBalance != 10_000 || !state.FloatTime.Equal(world.clock.Now()) {
+			t.Fatalf("the operator reads %+v (%v)", state, err)
+		}
 
 		// the next day at 04:00 the day balances on PostgreSQL's rows
 		world.clock.AdvanceTo(time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC))

@@ -19,6 +19,16 @@ func ComputeEnclaveChargeMigrationVersion() int {
 	return computeEnclaveMigrationVersion("compute_enclave_charge")
 }
 
+// The version carrying the chip an incarnation was started on.
+func ComputeEnclaveTermsMigrationVersion() int {
+	return computeEnclaveMigrationVersion("compute_enclave_terms")
+}
+
+// The version carrying how an indexer's incarnation started and ended, and its one enrollment key.
+func ComputeEnclaveIndexerMigrationVersion() int {
+	return computeEnclaveMigrationVersion("compute_enclave_indexer")
+}
+
 // The version of the enclave's pending step named id, 0 where this binary links none.
 func computeEnclaveMigrationVersion(id string) int {
 	if SidecarMgC3Linked() {

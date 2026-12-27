@@ -123,8 +123,8 @@ func tierTokens(count int64) string {
 
 // Chutes' stand-in: its public model list and its count of each chute's
 // instances, which the hourly read asks for without a key. No capture of the
-// live answers names the chute, the prices or the count, so those names are the
-// test's own (tierChutesSettings).
+// live answers names the count, so its names are the test's own
+// (tierChutesSettings).
 type tierPriceSeller struct {
 	stateLock sync.Mutex
 	models    []*tierPriceModel
@@ -160,10 +160,7 @@ func (self *tierPriceSeller) droppedCount() int {
 func tierChutesSettings() *computeservice.ComputeChutesProviderSettings {
 	settings := computeservice.DefaultComputeChutesProviderSettings()
 	settings.Tee.InvocationIdHeader = "X-Tier-Invocation-Id"
-	settings.Catalog.Names = computeservice.ComputeChutesCatalogNames{
-		ChuteId: "tier_chute", InputPrice: "tier_price.input", OutputPrice: "tier_price.output", CachedInputPrice: "tier_price.cached",
-		Chutes: ".", CountChuteId: "tier_chute", InstanceCount: "tier_active",
-	}
+	settings.Instances.Names = computeservice.ComputeChutesInstancesNames{Chutes: ".", ChuteId: "tier_chute", InstanceCount: "tier_active"}
 	return settings
 }
 
@@ -174,10 +171,10 @@ func (self *tierPriceSeller) RoundTrip(request *http.Request) (*http.Response, e
 	if request.Method != http.MethodGet || request.Header.Get("Authorization") != "" {
 		return nil, fmt.Errorf("the hourly read sent %s with a key: %t", request.Method, request.Header.Get("Authorization") != "")
 	}
-	addresses := computeservice.DefaultComputeChutesCatalogSettings()
+	settings := computeservice.DefaultComputeChutesProviderSettings()
 	var answer any
 	switch request.URL.String() {
-	case addresses.ModelsUrl:
+	case settings.ModelsUrl:
 		if self.down {
 			self.dropped++
 			return nil, errors.New("the seller's connection dropped")
@@ -188,13 +185,13 @@ func (self *tierPriceSeller) RoundTrip(request *http.Request) (*http.Response, e
 		for _, listed := range self.models {
 			dollars := func(listedCents int64) json.Number { return json.Number(tierCredits(tierPriceCost(listedCents))) }
 			models = append(models, map[string]any{
-				"id": listed.id, "confidential_compute": true, "tier_chute": tierChuteId(listed.id),
+				"id": listed.id, "confidential_compute": true, "chute_id": tierChuteId(listed.id),
 				"context_length": listed.context, "max_output_length": listed.maxOutput, "supported_features": []string{"tools"},
-				"tier_price": map[string]any{"input": dollars(listed.input), "output": dollars(listed.output), "cached": dollars(listed.cached)},
+				"pricing": map[string]any{"prompt": dollars(listed.input), "completion": dollars(listed.output), "input_cache_read": dollars(listed.cached)},
 			})
 		}
 		answer = map[string]any{"object": "list", "data": models}
-	case addresses.InstancesUrl:
+	case settings.Instances.Url:
 		counts := []map[string]any{}
 		for _, listed := range self.models {
 			counts = append(counts, map[string]any{"tier_chute": tierChuteId(listed.id), "tier_active": 2})

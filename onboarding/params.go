@@ -327,6 +327,12 @@ func BuildParams(in ParamsInput) map[string]string {
 		p["daily_data_gb"] = FormatGb(in.DailyDataGb)
 		p["platform"] = in.Platform
 		p["update"] = flagParam(in.Update)
+		// the one-tap "what got in the way?" reasons, the not-activated
+		// feedback email's, which the trimmed sequence dropped (owner
+		// 2026-12-21)
+		for i, code := range onboardingReasonCodes {
+			p["reason_url_"+strconv.Itoa(i+1)] = FeedbackUrl(in.SiteUrl, in.Token, "why="+code)
+		}
 	case TemplateE4Feedback:
 		if in.Variant == VariantEngaged {
 			p["connect_days"] = FormatCount(connectDaysOfFirst(in.ConnectDays, daysActive), in.Locale)

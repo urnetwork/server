@@ -103,7 +103,7 @@ func addWalletThroughAddAuth(
 ) *AddAuthMethodResult {
 	t.Helper()
 	result, err := AddAuth(AddAuthMethod{
-		WalletAuth: signedAcceptanceWalletChallenge(t, ctx, signer),
+		WalletAuth: signedAddWalletChallengeForTest(t, ctx, signer, clientSession.ByJwt.NetworkId),
 	}, clientSession)
 	if err != nil {
 		t.Fatalf("AddAuth returned a transport error: %v", err)
@@ -290,7 +290,7 @@ func TestAddWalletAuthRequiresAFreshChallenge(t *testing.T) {
 				userId, _, clientSession := authParityAccount(t, ctx, "replay")
 				signer := chain.newSigner(t)
 
-				walletAuth := signedAcceptanceWalletChallenge(t, ctx, signer)
+				walletAuth := signedAddWalletChallengeForTest(t, ctx, signer, clientSession.ByJwt.NetworkId)
 				first, err := AddAuth(AddAuthMethod{WalletAuth: walletAuth}, clientSession)
 				if err != nil {
 					t.Fatal(err)

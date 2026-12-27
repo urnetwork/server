@@ -206,12 +206,20 @@ func (self *testConfigLogBudgetWorld) configHead(version uint64) []byte {
 // naming the config head at configVersion, with the pushes after fromVersion that reach it: what a config writer's
 // save publishes.
 func (self *testConfigLogBudgetWorld) base(tip *bridge.AuthPin, rows []byte, fromVersion uint64, configVersion uint64) *ConfigLogBase {
+	return self.baseWithTail(tip, tip.GetVersion(), nil, rows, fromVersion, configVersion)
+}
+
+// base, but folding through foldedThrough alone: tailVerdicts are those of the entries after it.
+func (self *testConfigLogBudgetWorld) baseWithTail(tip *bridge.AuthPin, foldedThrough uint64, tailVerdicts []byte, rows []byte,
+	fromVersion uint64, configVersion uint64,
+) *ConfigLogBase {
 	rowsSha256 := sha256.Sum256(rows)
 	signedHeader := self.world.SignAsOwner(bridge.SignedType_SIGNED_PROJECTION_HEADER, &bridge.ProjectionHeader{
 		NetworkId:        self.world.NetworkId().Bytes(),
 		Version:          tip.GetVersion() + 1,
 		PrevChain:        tip.GetChain(),
-		FoldedThrough:    tip.GetVersion(),
+		FoldedThrough:    foldedThrough,
+		TailVerdicts:     tailVerdicts,
 		ConfigVersion:    configVersion,
 		ConfigHeadSha256: self.configHead(configVersion),
 		RowsSha256:       rowsSha256[:],
@@ -220,20 +228,14 @@ func (self *testConfigLogBudgetWorld) base(tip *bridge.AuthPin, rows []byte, fro
 	return &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, ConfigPushes: self.world.ConfigPushes(fromVersion, configVersion)}
 }
 
-// Base 1's rows with a member row of memberId's added: the rows of a base folding in that member's admission.
-func (self *testConfigLogBudgetWorld) rowsWithMember(memberId sidecar.Id) []byte {
+// The rows of a base folding every entry through the world's tip: the log's own, members admitted since base 1 among them.
+func (self *testConfigLogBudgetWorld) foldRows() []byte {
 	self.t.Helper()
-	_, baseOneRows, _, _ := self.world.BaseOne()
-	rows := &bridge.ProjectionRows{}
-	if err := proto.Unmarshal(baseOneRows, rows); err != nil {
-		self.t.Fatal(err)
-	}
-	rows.Members = append(rows.Members, &bridge.MemberRow{MemberId: memberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER})
-	rowsBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(rows)
+	rows, err := self.world.FoldRows()
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	return rowsBytes
+	return rows
 }
 
 // The owner's MemberAdmit of memberId at the world's tip.
@@ -433,6 +435,7 @@ func TestConfigLogLostPositionSpendsNothingForIt(t *testing.T) {
 	if _, err := self.world.PostMemberAdmit(testConfigLogSuiteSequencer{sequencer: second}); err != nil {
 		t.Fatal(err)
 	}
+	rows := self.foldRows()
 	// first's verifier is at base 1: it sends the statement to position 2, which second took
 	pin, err := first.AppendStatement(ctx, self.networkId(), statement)
 	if err != nil || pin.GetVersion() != 3 {
@@ -447,7 +450,6 @@ func TestConfigLogLostPositionSpendsNothingForIt(t *testing.T) {
 	self.checkSpent("a lost position", firstBudget, secondBudget)
 
 	// second's verifier is at 2, its own entry: a base signed there loses position 3 to first's statement
-	rows := self.rowsWithMember(sidecar.NewId())
 	rowsSha256 := sha256.Sum256(rows)
 	rowsKey := sidecar.ConfigRowsKey(self.world.NetworkId(), rowsSha256[:])
 	if _, err := second.AppendBase(ctx, self.networkId(), self.base(self.entryPin(2), rows, 1, 2)); testConfigLogBudgetStatus(err) != http.StatusConflict {
@@ -458,7 +460,8 @@ func TestConfigLogLostPositionSpendsNothingForIt(t *testing.T) {
 	}
 	self.checkSpent("a base whose position was lost", firstBudget, secondBudget)
 
-	pin, err = second.AppendBase(ctx, self.networkId(), self.base(pin, rows, 1, 2))
+	// signed again over the same rows, which hold the log through 2: first's statement at 3, which took effect, is its tail
+	pin, err = second.AppendBase(ctx, self.networkId(), self.baseWithTail(pin, 2, []byte{1}, rows, 1, 2))
 	if err != nil || pin.GetVersion() != 4 {
 		t.Fatalf("the base signed again at the new tip: %v, %v", pin, err)
 	}
@@ -477,13 +480,12 @@ func TestConfigLogRowsWithAnUnsettledOutcomeSpendOnce(t *testing.T) {
 	if err := self.world.Start(testConfigLogSuiteSequencer{sequencer: sequencer}); err != nil {
 		t.Fatal(err)
 	}
-	memberId := sidecar.NewId()
-	pin, err := sequencer.AppendStatement(ctx, self.networkId(), self.memberAdmit(memberId))
+	pin, err := sequencer.AppendStatement(ctx, self.networkId(), self.memberAdmit(sidecar.NewId()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.world.SetTip(pin)
-	rows := self.rowsWithMember(memberId)
+	rows := self.foldRows()
 	rowsSha256 := sha256.Sum256(rows)
 	rowsKey := sidecar.ConfigRowsKey(self.world.NetworkId(), rowsSha256[:])
 	base := self.base(pin, rows, 1, 2)
@@ -570,8 +572,7 @@ func TestConfigLogAppendsSpendOncePerObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	self.checkSpent("base 1", budget)
-	memberId := sidecar.NewId()
-	pin, err := sequencer.AppendStatement(ctx, self.networkId(), self.memberAdmit(memberId))
+	pin, err := sequencer.AppendStatement(ctx, self.networkId(), self.memberAdmit(sidecar.NewId()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +582,7 @@ func TestConfigLogAppendsSpendOncePerObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	self.checkSpent("another statement", budget)
-	pin, err = sequencer.AppendBase(ctx, self.networkId(), self.base(pin, self.rowsWithMember(memberId), 1, 2))
+	pin, err = sequencer.AppendBase(ctx, self.networkId(), self.base(pin, self.foldRows(), 1, 2))
 	if err != nil {
 		t.Fatal(err)
 	}

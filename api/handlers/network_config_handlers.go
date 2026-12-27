@@ -57,6 +57,16 @@ func NetworkConfigAdopt(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(controller.NetworkConfigAdopt, w, r)
 }
 
+// POST /network/storage/move: what a device tells of the move of its storage to our servers (owner decision 1322).
+func NetworkStorageMoveReport(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(controller.NetworkStorageMoveReport, w, r)
+}
+
+// GET /network/storage/move: what each device of the network last told, and whether its files are taken.
+func NetworkStorageMoveGet(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(controller.NetworkStorageMoveGet, w, r)
+}
+
 // POST /network/config/release: the hosted log stops at its tip for the store of the network's own that takes it over
 // (§7.9's downgrade row).
 func NetworkConfigRelease(w http.ResponseWriter, r *http.Request) {

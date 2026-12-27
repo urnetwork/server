@@ -5,7 +5,6 @@ package monitor
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -23,76 +22,24 @@ func migrationCurrentSuffixTestContract(t testing.TB, version int) snMainnetMigr
 	return snMainnetMigrationContract{}
 }
 
-// The versions whose contracts are read from their own statements. Each is
-// held to its step alone (TestSidecarStepContractsHoldFromTheirStepOn), without
-// the census the others cost.
-func migrationSidecarStepVersionsForTest() map[int]bool {
-	written := map[int]bool{}
-	for _, contract := range sidecarWrittenMigrationContracts() {
-		written[contract.artifact.requiredVersion] = true
-	}
-	versions := map[int]bool{}
-	for _, step := range server.SidecarGroupSteps() {
-		if !written[step.Version] {
-			versions[step.Version] = true
-		}
-	}
-	return versions
-}
-
-// Every published head, and of the tail a pending build links the heads around
-// each contract written by hand there, and the last. Each head costs a whole
-// census.
-func migrationCurrentSuffixHeadsForTest() []int {
-	registered, linked := server.RegisteredMigrationCount(), server.MigrationCount()
-	derived := migrationSidecarStepVersionsForTest()
-	heads := []int{linked}
-	for head := 793; head <= registered; head++ {
-		heads = append(heads, head)
-	}
-	for _, contract := range migrationCurrentSuffixContracts() {
-		if derived[contract.artifact.requiredVersion] {
-			continue
-		}
-		for _, version := range []int{contract.artifact.requiredVersion, contract.artifact.removedVersion} {
-			for head := version - 2; head <= version; head++ {
-				if registered < head {
-					heads = append(heads, head)
-				}
-			}
-		}
-	}
-	slices.Sort(heads)
-	return slices.Compact(heads)
-}
-
 func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
-		ctx := t.Context()
+	checkMigrationVersions(t, 793, func(t testing.TB, ctx context.Context, head int, row Row, drift string) {
 		poolRoleSuperuser := migrationPoolRoleSuperuserForTest(t, ctx)
-		derived := migrationSidecarStepVersionsForTest()
-		for _, head := range migrationCurrentSuffixHeadsForTest() {
-			server.ApplyDbMigrationsUpTo(ctx, head)
-			row, drift := migrationPingDatabaseCheck(t, ctx)
-			if drift != "" {
-				t.Fatalf("published prefix %d reports schema drift: %s", head, drift)
+		if drift != "" {
+			t.Fatalf("published prefix %d reports schema drift: %s", head, drift)
+		}
+		for _, contract := range migrationCurrentSuffixContracts() {
+			artifact := contract.artifact
+			if len(row) <= artifact.rowColumn {
+				t.Fatalf("prefix %d omitted artifact column %d", head, artifact.rowColumn)
 			}
-			for _, contract := range migrationCurrentSuffixContracts() {
-				artifact := contract.artifact
-				if len(row) <= artifact.rowColumn {
-					t.Fatalf("prefix %d omitted artifact column %d", head, artifact.rowColumn)
-				}
-				if artifact.removedVersion != 0 && artifact.removedVersion <= head {
-					// a later migration supersedes this contract and republishes
-					// what it keeps
-					continue
-				}
-				if derived[artifact.requiredVersion] {
-					continue
-				}
-				if present := migrationBool(row[artifact.rowColumn]); present != migrationCurrentSuffixExpectedPresenceForTest(artifact, head, poolRoleSuperuser) {
-					t.Fatalf("prefix %d artifact %d=%t", head, artifact.requiredVersion, present)
-				}
+			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
+				// a later migration supersedes this contract and republishes
+				// what it keeps
+				continue
+			}
+			if present := migrationBool(row[artifact.rowColumn]); present != migrationCurrentSuffixExpectedPresenceForTest(artifact, head, poolRoleSuperuser) {
+				t.Fatalf("prefix %d artifact %d=%t", head, artifact.requiredVersion, present)
 			}
 		}
 	})
@@ -371,6 +318,8 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 		{name: "dropped sweep payment index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietSweepPaymentIndexDrop), sql: `CREATE INDEX transfer_escrow_sweep_payment_id ON transfer_escrow_sweep (payment_id)`},
 		{name: "dropped contract create-time index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietCreateTimeIndexDrop), sql: `CREATE INDEX transfer_contract_create_time ON transfer_contract (create_time, open, contract_id)`},
 		{name: "dropped open payer contract index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietOpenPayerIndexDrop), sql: `CREATE INDEX transfer_contract_open_payer_network_id_transfer_byte_count ON transfer_contract (open, payer_network_id, transfer_byte_count)`},
+		{name: "dropped full escrow balance index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), sql: `CREATE INDEX transfer_escrow_balance_contract ON transfer_escrow (balance_id, contract_id)`},
+		{name: "dropped full sweep payment index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietSweepPaymentContractIndexDrop), sql: `CREATE INDEX transfer_escrow_sweep_payment_contract ON transfer_escrow_sweep (payment_id, contract_id)`},
 		// The retired queue's guard, function and key stay gone; its empty
 		// table keeps the published shape.
 		{name: "retired legacy settlement guard function restored", version: server.LegacySettlementIntentRetirementMigrationVersion(),
@@ -604,6 +553,44 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `DROP INDEX proxy_exit_assignment_network_id_live`},
 		{name: "network live exit index includes released assignments", version: server.ProxyExitAssignmentNetworkLiveIndexMigrationVersion(),
 			sql: `DROP INDEX proxy_exit_assignment_network_id_live; CREATE INDEX proxy_exit_assignment_network_id_live ON proxy_exit_assignment (network_id)`},
+		// A reliability block's latency share is nullable with no default, so a
+		// row the running release stores keeps an equal share, never a share of 0.
+		{name: "missing latency share", version: server.ClientReliabilityLatencyShareSchemaMigrationVersion(),
+			sql: `ALTER TABLE client_reliability DROP COLUMN latency_share_ppb`},
+		{name: "latency share defaults to zero", version: server.ClientReliabilityLatencyShareSchemaMigrationVersion(),
+			sql: `ALTER TABLE client_reliability ALTER COLUMN latency_share_ppb SET DEFAULT 0`},
+		// A day's grant has one row of progress, which says how far each pass is.
+		{name: "missing daily grant progress", version: server.TransferBalanceGrantProgressSchemaMigrationVersion(),
+			sql: `DROP TABLE transfer_balance_grant_progress`},
+		{name: "daily grant progress without its key", version: server.TransferBalanceGrantProgressSchemaMigrationVersion(),
+			sql: `ALTER TABLE transfer_balance_grant_progress DROP CONSTRAINT transfer_balance_grant_progress_pkey`},
+		{name: "daily grant pass nullable", version: server.TransferBalanceGrantProgressSchemaMigrationVersion(),
+			sql: `ALTER TABLE transfer_balance_grant_progress ALTER COLUMN pass DROP NOT NULL`},
+		// What a Gamma purchase waits for is nullable with no default: a purchase
+		// that waits for nothing, as the running release stores it, reads null.
+		{name: "missing lifetime after a Gamma purchase's wait", version: server.GammaSecondPurchaseSchemaMigrationVersion(),
+			sql: `ALTER TABLE gamma_payment_intent DROP COLUMN after_wait_expires_at`},
+		{name: "lifetime after a Gamma purchase's wait of another type", version: server.GammaSecondPurchaseSchemaMigrationVersion(),
+			sql: `ALTER TABLE gamma_payment_intent ALTER COLUMN after_wait_expires_at TYPE timestamptz`},
+		{name: "a Gamma purchase's awaited purchases default to none", version: server.GammaSecondPurchaseSchemaMigrationVersion(),
+			sql: `ALTER TABLE gamma_payment_intent ALTER COLUMN beside_intent_ids SET DEFAULT '{}'::uuid[]`},
+		{name: "a Gamma purchase's awaited purchases required", version: server.GammaSecondPurchaseSchemaMigrationVersion(),
+			sql: `ALTER TABLE gamma_payment_intent ALTER COLUMN beside_intent_ids SET NOT NULL`},
+		// A Play purchase has one move, and one that was never credited reads null,
+		// not a time.
+		{name: "missing Play purchase moves", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
+			sql: `DROP TABLE play_purchase_move`},
+		{name: "Play purchase moved twice", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
+			sql: `ALTER TABLE play_purchase_move DROP CONSTRAINT play_purchase_move_pkey`},
+		{name: "uncredited Play purchase reads as credited", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
+			sql: `ALTER TABLE play_purchase_move ALTER COLUMN credited_expiry_time SET DEFAULT now()`},
+		// A merged location id leads to one row.
+		{name: "missing merged location ids", version: server.LocationMergeSchemaMigrationVersion(),
+			sql: `DROP TABLE location_merge`},
+		{name: "merged location id led to two rows", version: server.LocationMergeSchemaMigrationVersion(),
+			sql: `ALTER TABLE location_merge DROP CONSTRAINT location_merge_pkey`},
+		{name: "merged location id without its row", version: server.LocationMergeSchemaMigrationVersion(),
+			sql: `ALTER TABLE location_merge ALTER COLUMN location_id DROP NOT NULL`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.
@@ -620,19 +607,25 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 		if _, drift := migrationPingDatabaseCheck(t, t.Context()); drift != "" {
 			t.Fatalf("healthy suffix reports drift: %s", drift)
 		}
+		session := newMigrationPlannedSession(t, t.Context())
+		defer session.close(t)
+		kinds := map[string]bool{}
 		for _, fault := range faults {
-			snMainnetMigrationFaultTx(t, func(ctx context.Context, tx server.PgTx) {
-				if _, err := tx.Exec(ctx, fault.sql); err != nil {
-					t.Fatalf("apply %s: %v", fault.name, err)
-				}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(&snMainnetMigrationTxSource{tx: tx}))
-				if err != nil {
-					t.Fatalf("inspect %s: %v", fault.name, err)
-				}
-				artifact := migrationCurrentSuffixTestContract(t, fault.version).artifact
-				observed = append(observed, snMainnetMigrationAlertObservation{
-					alerts: alerts, want: fmt.Sprintf("%s@v%d", artifact.name, fault.version),
-				})
+			kind := migrationChangeKind(fault.sql)
+			first := !kinds[kind]
+			kinds[kind] = true
+			// the first fault of a kind also comes between two checks of one
+			// transaction, and gets production's form in a session of its own
+			change := migrationSchemaChange{sql: fault.sql, between: first}
+			ctx, cancel := snMainnetMigrationFixtureContext(t)
+			result := session.check(t, ctx, change)
+			if first {
+				result.requireEqual(t, fault.name, migrationProductionCheck(t, ctx, change))
+			}
+			cancel()
+			artifact := migrationCurrentSuffixTestContract(t, fault.version).artifact
+			observed = append(observed, snMainnetMigrationAlertObservation{
+				alerts: result.alerts, want: fmt.Sprintf("%s@v%d", artifact.name, fault.version),
 			})
 		}
 		if _, drift := migrationPingDatabaseCheck(t, t.Context()); drift != "" {
@@ -730,6 +723,8 @@ func TestMigrationsCurrentSuffixConcurrentIndexReadiness(t *testing.T) {
 				{server.IndexDietMigrationVersion(server.IndexDietSweepPaymentIndexDrop), "transfer_escrow_sweep", "transfer_escrow_sweep_payment_id"},
 				{server.IndexDietMigrationVersion(server.IndexDietCreateTimeIndexDrop), "transfer_contract", "transfer_contract_create_time"},
 				{server.IndexDietMigrationVersion(server.IndexDietOpenPayerIndexDrop), "transfer_contract", "transfer_contract_open_payer_network_id_transfer_byte_count"},
+				{server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), "transfer_escrow", "transfer_escrow_balance_contract"},
+				{server.IndexDietMigrationVersion(server.IndexDietSweepPaymentContractIndexDrop), "transfer_escrow_sweep", "transfer_escrow_sweep_payment_contract"},
 			} {
 				guard := migrationCurrentSuffixTestContract(t, index.version).query
 				var absent bool
@@ -759,10 +754,10 @@ func TestMigrationsCurrentSuffixConcurrentIndexReadiness(t *testing.T) {
 // replacement.
 func TestMigrationsDeviceClientVersionPublicationBoundary(t *testing.T) {
 	const published = 852
-	known := server.RegisteredMigrationCount()
+	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
 	head := server.MigrationCount()
 	if known < published || head < known {
-		t.Fatalf("device version %d requires a registered migration, got registered=%d linked=%d", published, known, head)
+		t.Fatalf("device version %d requires a known migration, got known=%d linked=%d", published, known, head)
 	}
 	artifact := migrationCurrentSuffixTestContract(t, published).artifact
 	observe := func(version int, present bool) Alerts {

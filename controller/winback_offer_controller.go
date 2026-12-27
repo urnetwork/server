@@ -49,9 +49,6 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/coupon"
-	"github.com/stripe/stripe-go/v85/customer"
-	"github.com/stripe/stripe-go/v85/promotioncode"
 )
 
 var reengagementWinbackOffersTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -425,7 +422,7 @@ var stripeWinbackCouponCache sync.Map
 // discounted and every later one is the regular price. A coupon of any other
 // shape under the id is refused, never applied. Monthly and yearly prices
 // share one product, so the coupon cannot name the monthly price: the server
-// applies it to monthly purchases only. stripe.Key must be set.
+// applies it to monthly purchases only.
 func StripeWinbackCouponId() (string, error) {
 	cfg := model.Reengagement()
 	id := strings.TrimSpace(cfg.WinbackOffer.StripeCouponId)
@@ -435,7 +432,8 @@ func StripeWinbackCouponId() (string, error) {
 	if cached, ok := stripeWinbackCouponCache.Load(id); ok {
 		return cached.(string), nil
 	}
-	existing, err := coupon.Get(id, nil)
+	stripeApi := stripeClient()
+	existing, err := stripeApi.Coupons.Get(id, nil)
 	if err == nil && existing != nil && existing.Valid {
 		if refusal := stripeWinbackCouponRefusal(existing, cfg.WinbackOffer.PercentOff); refusal != "" {
 			return "", fmt.Errorf("coupon %s %s", id, refusal)
@@ -447,7 +445,7 @@ func StripeWinbackCouponId() (string, error) {
 	if err != nil && !(errors.As(err, &stripeErr) && stripeErr.HTTPStatusCode == http.StatusNotFound) {
 		return "", err
 	}
-	created, err := coupon.New(&stripe.CouponParams{
+	created, err := stripeApi.Coupons.New(&stripe.CouponParams{
 		ID:         stripe.String(id),
 		Name:       stripe.String(fmt.Sprintf("Comeback offer: %d%% off the first month", cfg.WinbackOffer.PercentOff)),
 		PercentOff: stripe.Float64(float64(cfg.WinbackOffer.PercentOff)),
@@ -482,7 +480,6 @@ func stripeWinbackCouponRefusal(c *stripe.Coupon, percentOff int) string {
 // renewal's invoice's), else one made (metadata network_id) like the payment
 // sheet's. Either way it is recorded for the network (stripe_customer), so the
 // network's next checkout is made for that customer and the code applies.
-// stripe.Key must be set.
 func stripeWinbackCustomerIdForNetwork(ctx context.Context, networkId server.Id, now time.Time) (string, error) {
 	existing, err := stripeCustomerIdForNetwork(ctx, networkId, now, stripeDunningSettingsFunc())
 	if err != nil {
@@ -498,7 +495,7 @@ func stripeWinbackCustomerIdForNetwork(ctx context.Context, networkId server.Id,
 		}
 		return existing, nil
 	}
-	created, err := customer.New(&stripe.CustomerParams{
+	created, err := stripeClient().Customers.New(&stripe.CustomerParams{
 		Metadata: map[string]string{stripeMetadataNetworkId: networkId.String()},
 	})
 	if err != nil {
@@ -517,13 +514,12 @@ func stripeWinbackCustomerIdForNetwork(ctx context.Context, networkId server.Id,
 // stripeCreateWinbackPromotionCode makes an offer's promotion code: the
 // comeback coupon, for one customer, redeemable once, expiring with the offer.
 // The code is applied by the server and never shown, so Stripe names it.
-// stripe.Key must be set.
 func stripeCreateWinbackPromotionCode(customerId string, networkId server.Id, expiresAt time.Time) (string, error) {
 	couponId, err := StripeWinbackCouponId()
 	if err != nil {
 		return "", err
 	}
-	created, err := promotioncode.New(&stripe.PromotionCodeParams{
+	created, err := stripeClient().PromotionCodes.New(&stripe.PromotionCodeParams{
 		Promotion: &stripe.PromotionCodePromotionParams{
 			Type:   stripe.String(string(stripe.PromotionCodePromotionTypeCoupon)),
 			Coupon: stripe.String(couponId),
@@ -546,7 +542,6 @@ func stripeCreateWinbackPromotionCode(customerId string, networkId server.Id, ex
 // offer about to be issued: the network's customer (made if it has none) and
 // a code on the comeback coupon expiring at expiresAt. Tests replace it.
 var stripeWinbackPromotionCodeForNetworkFunc = func(ctx context.Context, networkId server.Id, expiresAt time.Time) (string, error) {
-	stripe.Key = stripeApiToken()
 	customerId, err := stripeWinbackCustomerIdForNetwork(ctx, networkId, server.NowUtc())
 	if err != nil {
 		return "", fmt.Errorf("customer: %w", err)
@@ -569,11 +564,10 @@ func stripeWinbackPromotionCodeUsable(promo *stripe.PromotionCode, customerId st
 // checkout by customerId. A code a checkout used up without paying (a payment
 // sheet abandoned after its subscription was made), or one made for another
 // customer, is replaced by a fresh one with the offer's own expiry, so the
-// offer stays redeemable until its deadline and never past it. stripe.Key must
-// be set.
+// offer stays redeemable until its deadline and never past it.
 func stripeEnsureWinbackPromotionCode(ctx context.Context, offer *model.WinbackOffer, customerId string, now time.Time) (string, error) {
 	if offer.StripePromotionCodeId != nil && *offer.StripePromotionCodeId != "" {
-		promo, err := promotioncode.Get(*offer.StripePromotionCodeId, nil)
+		promo, err := stripeClient().PromotionCodes.Get(*offer.StripePromotionCodeId, nil)
 		if err == nil && stripeWinbackPromotionCodeUsable(promo, customerId, now) {
 			return promo.ID, nil
 		}
@@ -620,7 +614,7 @@ func stripeWinbackOfferForPurchase(clientSession *session.ClientSession, plan st
 // at priceUsd by customerId: the network's active Stripe win-back offer's
 // (stripeWinbackOfferForPurchase), else "". A code that cannot be made
 // applies no discount and is logged; the offer stays active for the next
-// attempt. stripe.Key must be set.
+// attempt.
 func stripeWinbackDiscount(clientSession *session.ClientSession, plan string, priceUsd float64, customerId string) (promotionCodeId string, offer *model.WinbackOffer) {
 	now := server.NowUtc()
 	offer = stripeWinbackOfferForPurchase(clientSession, plan, priceUsd, now)

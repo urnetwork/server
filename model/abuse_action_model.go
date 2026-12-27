@@ -131,16 +131,17 @@ const abuseActionBaseColumns = `
 	abuse_action.create_time
 `
 
-// abuseActionColumns for a read that names no flagger: a mail breaker's, which smtpedge's role runs with no grant of
-// flagger_id (db/roles/smtpedge.sql).
-const abuseActionUnflaggedColumns = abuseActionBaseColumns + `, ''`
-
 var abuseActionColumns = func() string {
 	if server.SidecarAbuseFlaggerAttributionLinked() {
 		return abuseActionBaseColumns + `, COALESCE(abuse_action.flagger_id, '')`
 	}
-	return abuseActionUnflaggedColumns
+	return abuseActionUnattributedColumns
 }()
+
+// abuseActionColumns without the attribution, for rows that never carry one (addAbuseActionInTx takes a flagger for a
+// host kill alone): the mail breaker's, which smtpedge reads under its own database role, and that role is granted no
+// column of a flagger's (db/roles/smtpedge.sql).
+const abuseActionUnattributedColumns = abuseActionBaseColumns + `, ''`
 
 // One row of abuseActionColumns.
 func scanAbuseAction(result server.PgResult) *AbuseAction {

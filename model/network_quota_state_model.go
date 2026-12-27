@@ -39,9 +39,9 @@ import (
 // GetQuotaOverLimit is Quota.OverLimit's answer, which evs and sockets re-read every 5 s. Storage
 // refusals ship dark: while enforce_sidecar_limits is false the storage map holds no network over its
 // limit and no limit row is read. The spent map never goes dark, since an empty balance refuses as escrow
-// does (§20.5), and neither does a network whose hosted storage is on credits while its compute account
-// is suspended (DESIGN-SECOND-PASS.md §48.11, network_storage_charge_model.go), which the storage map
-// names whatever the switch says. A network over storage but holding balance is in the storage map only,
+// does (§20.5), and neither does a network that stores more than its plan includes and has no credit to
+// pay for it (DESIGN-SECOND-PASS.md §48.11, network_storage_included.go), which the storage map names
+// whatever the switch says. A network over storage but holding balance is in the storage map only,
 // so a Find does not answer it quota (SOCK reading 9).
 
 // Refused: this binary does not link MG2, so network_quota_state does not exist for it.
@@ -165,8 +165,10 @@ func networkPlanStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits
 // (§20.7's limit row as entry 23 amends it; DESIGN-SECOND-PASS.md §48.11; network_storage_plan_model.go):
 // with nil hosting the plan's own limit (networkPlanStorageLimitByteCount); else a network whose hosted bytes
 // are on credits answers none, the balance's own bound in place of Team's pool and its 2 TiB refusal, and a
-// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A
-// network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted bytes, as it did.
+// Pro network on none answers 0, its storage being on its own devices, while Community keeps its none. A Pro network
+// whose log our servers hold answers none too: past what Pro includes its credit pays (owner decision 1341;
+// network_storage_included.go), until the person moved it home (owner decision 1188; network_log_hosted.go). A network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted
+// bytes, as it did.
 func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig, hosting *networkStorageHosting, hasRow bool) int64 {
 	if hosting == nil {
 		return networkPlanStorageLimitByteCount(tier, limits, team)
@@ -177,7 +179,7 @@ func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, te
 		return networkPlanStorageLimitByteCount(tier, limits, team)
 	case hasRow:
 		return limits.Limit(quotaStorageLimitKey)
-	case onCredits:
+	case onCredits || hosting.logStays:
 		return proSidecarLimitNone
 	default:
 		return 0
@@ -337,7 +339,8 @@ func ApplyStoredByteDeltaInTx(ctx context.Context, tx server.PgTx, networkId ser
 // The nightly pass's absolute write (§20.7's count row): the network's stored count is byteCount, and
 // storage_over follows it. server/taskworker/evs_nightly.go's closing job calls it once a night for each
 // network, with the sum of every shard of every metadata cluster (owner decision 198; EVSB-M2-26), so
-// Quota keeps §20.7's five methods.
+// Quota keeps §20.7's five methods. A deleted account has no count: its row went with it, and the sums of a night its
+// repos were still being shredded in do not bring the row back (deleted_network_storage_model.go).
 func SetNetworkStoredByteCount(ctx context.Context, networkId server.Id, storedByteCount int64) (returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return ErrNetworkQuotaStateUnavailable
@@ -351,7 +354,8 @@ func SetNetworkStoredByteCount(ctx context.Context, networkId server.Id, storedB
 			ctx,
 			`
 				INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over)
-				VALUES ($1, $2, $3)
+				SELECT $1::uuid, $2::bigint, $3::boolean
+				WHERE NOT EXISTS (SELECT 1 FROM deleted_network WHERE network_id = $1::uuid)
 				ON CONFLICT (network_id) DO UPDATE
 				SET
 					stored_byte_count = EXCLUDED.stored_byte_count,
@@ -567,7 +571,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 		return nil, ErrNetworkQuotaStateUnavailable
 	}
 	settings := networkQuotaStateSettings
-	enforced := Pro().EnforceSidecarLimits
+	// a closed plan_limits lifts the storage refusals, and never a spent network's, which is money
+	enforced := Pro().EnforceSidecarLimits && !planLimitsLifted()
 	type overRow struct {
 		networkId       server.Id
 		storedByteCount int64
@@ -642,10 +647,11 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 			overLimit.SpentNetworkIdRefusals[connect.Id(row.networkId)] = networkSpentRefusal()
 		}
 	}
-	// a suspended compute account's hosted store is read-only whatever the switch says (§48.11)
-	addQuotaStorageSuspended(overLimit, getQuotaStorageSuspended(ctx))
-	// and so is one whose retention reserve the balance did not fund (§48.11's retention reserve)
-	addQuotaStorageSuspended(overLimit, getQuotaStorageReserveUnfunded(ctx))
+	// what lies above the plan's included storage is read-only whatever the switch says, while the compute account is
+	// suspended or its credit does not fund the retention reserve (§48.11; owner decision 1341)
+	addQuotaStorageUnpaid(overLimit, getQuotaStorageUnpaid(ctx))
+	// and all of it where neither a plan nor credit pays
+	addQuotaStorageUnpaid(overLimit, getQuotaStorageWithoutPlan(ctx))
 	for networkId, grace := range getQuotaOverLimitGraces(ctx) {
 		overLimit.GraceNetworks[connect.Id(networkId)] = grace
 	}
@@ -656,7 +662,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 // enforce_sidecar_limits says, through the grace's partial index, kept only while NetworkTierOf reads the network
 // Community, so paying lifts it within the tier cache, and while its hosted bytes are on no credits (§48.11,
 // Q-TIER-36): a store charged on credits takes no grace, so one the pass has not yet cleared is left out. A lapse's
-// mail room reads the paid limit from the snapshot.
+// mail room reads the paid limit from the snapshot. A network whose hosted log is not moved home is in no grace
+// (network_log_hosted.go), so nothing makes its store read-only.
 func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGrace {
 	settings := networkQuotaStateSettings
 	type graceRow struct {
@@ -682,7 +689,7 @@ func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGr
 				`
 					SELECT network_id, stored_byte_count, grace_kind, grace_end_time
 					FROM network_quota_state
-					WHERE grace_end_time IS NOT NULL`+cursor+`
+					WHERE grace_end_time IS NOT NULL AND `+networkLogMovedSql(`network_quota_state.network_id`)+cursor+`
 					ORDER BY grace_end_time, network_id
 					LIMIT $1
 				`,

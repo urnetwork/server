@@ -34,6 +34,20 @@ func TestComputeEnclaveBalanceMigration(t *testing.T) {
 	})
 }
 
+// A default that called every room a keeper's start, or none of them stopped by a person, would be a wrong answer about
+// who acted, so each one fails, as does a second key's place taken by default.
+func TestComputeEnclaveIndexerMigration(t *testing.T) {
+	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(tb testing.TB) {
+		checkComputeEnclaveMigration(tb, server.ComputeEnclaveIndexerMigrationVersion(), []string{
+			"ALTER TABLE compute_enclave ALTER COLUMN keeper_start SET DEFAULT true",
+			"ALTER TABLE compute_enclave ALTER COLUMN keeper_start DROP NOT NULL",
+			"ALTER TABLE compute_enclave ALTER COLUMN stop_asked SET DEFAULT true",
+			"ALTER TABLE compute_enclave ALTER COLUMN stop_asked DROP NOT NULL",
+			"ALTER TABLE compute_enclave ALTER COLUMN auth_key_id SET DEFAULT gen_random_uuid()",
+		})
+	})
+}
+
 // The contract at version holds from its own step on, and not after any of faults.
 func checkComputeEnclaveMigration(tb testing.TB, version int, faults []string) {
 	tb.Helper()

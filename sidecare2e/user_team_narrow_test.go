@@ -580,9 +580,9 @@ func (self *userTeam4Narrow) headsInForce() ([]sidecar.AclLogEntry, error) {
 // The position `ur acl push` says the rules are in force from.
 func userTeam4SavedAt(t testing.TB, words string) uint64 {
 	t.Helper()
-	saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
+	saved := regexp.MustCompile(`[Ii]n force from the base at ([0-9]+)`).FindStringSubmatch(words)
 	if saved == nil {
-		t.Fatalf("ur acl push saved nothing: %q", words)
+		t.Fatalf("ur acl saved nothing: %q", words)
 	}
 	version, err := strconv.ParseUint(saved[1], 10, 64)
 	if err != nil {

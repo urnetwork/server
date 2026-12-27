@@ -233,7 +233,7 @@ func TestRestoreStepRegeneratesTheCustomHostMap(t *testing.T) {
 // dns_root.restoring goes up as the dump loads.
 var dnsT3DumpedTables = []string{
 	"dns_label", "dns_root", "network_dns_zone", "network_dns_record", "network_dns_custom_host",
-	"dns_custom_host_map_applied", "dns_restore_incident",
+	"dns_custom_host_map_applied", "dns_restore_incident", "network_dns_burned_label",
 }
 var dnsT3UndumpedTables = []string{"dns_zone_journal", "dns_custom_host_map"}
 

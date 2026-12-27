@@ -34,21 +34,23 @@ package model
 //	notice   from three days before the chain's end, TeamPlan.RenewNotice names
 //	         the date and the sku, for each call's result
 //
-// Server main sells the skus (track A's controller/x402_agent_skus.go on
-// feat/agents-accounts-1218) and, with no Team there, marks a month with its
-// own team_x402_period table. The exported names here are main's, so at the
-// forward merge main's x402 controller calls these and its own model file
-// gives way to this one. Whether a network is agent-only is main's network_agent
-// table, which this branch does not have: teamX402AgentOnlyInTx reads false
-// here until the merge wires it (main's network_agent_model.go), and tests set
-// it.
+// controller/x402_agent_skus.go sells the skus. Whether a network is agent-only
+// is its network_agent row (network_agent_model.go); tests set it.
 //
-// Nothing here runs unless the binary links MG6, whose network_team,
-// transfer_balance.tier and team_subscription it reads.
+// All of this needs MG6, whose network_team, transfer_balance.tier and
+// team_subscription it reads. A binary that does not link MG6 has no Team: there
+// a month is marked by its own team_x402_period row, and grants the Pro
+// entitlement and Pro's data for its window, as Team includes Pro's caps
+// (grantTeamX402MonthBeforeTeamsInTx). A month bought that way stays a live month
+// to its end once MG6 is linked, on a network that never becomes a Team too:
+// GetTeamPlan reads both, and it takes further seats as it did. A month or a
+// seat paid before MG6 was linked and granted after it gives the same
+// (GrantSettledTeamX402MonthInTx, GrantSettledTeamX402SeatInTx).
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -125,8 +127,10 @@ func Testing_SetTeamX402Prices(prices *TeamX402Prices) func() {
 }
 
 // Whether the network is agent-only: its account an agent's, no person
-// attached (§51.5, §51.6). nil reads false. See the file header.
-var teamX402AgentOnlyInTx func(ctx context.Context, tx server.PgTx, networkId server.Id) bool
+// attached (§51.5, §51.6). See the file header.
+var teamX402AgentOnlyInTx func(ctx context.Context, tx server.PgTx, networkId server.Id) bool = func(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	return getNetworkAgentWithQuery(ctx, tx, networkId).AgentOnly()
+}
 
 // Sets whether networks are agent-only for a test, returning the restore.
 func Testing_SetTeamX402AgentOnly(agentOnly func(ctx context.Context, tx server.PgTx, networkId server.Id) bool) func() {
@@ -139,7 +143,7 @@ func teamX402AgentOnly(ctx context.Context, tx server.PgTx, networkId server.Id)
 	return teamX402AgentOnlyInTx != nil && teamX402AgentOnlyInTx(ctx, tx, networkId)
 }
 
-// team_x402_period.kind on main; here which renewal type a period is.
+// team_x402_period.kind, and which renewal type a period of a Team is.
 const (
 	TeamX402KindMonth = 1
 	TeamX402KindSeat  = 2
@@ -244,40 +248,102 @@ func teamPlanFromPeriods(periods []*teamX402Period, now time.Time) *TeamPlan {
 	return plan
 }
 
-// The network's x402 months and seats that end at or after since.
-func getTeamX402PeriodsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, since time.Time) (periods []*teamX402Period) {
-	includedSeats := GetTeamX402Prices().IncludedSeats
+// The network's x402 months and seats that end at or after since, by their
+// start: what a binary without MG6 sold, and with MG6 a Team's own.
+func getTeamX402PeriodsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, since time.Time) []*teamX402Period {
+	periods := getTeamX402PeriodRowsWithQuery(ctx, query, networkId, since)
+	if server.SidecarMg6Linked() {
+		periods = append(periods, getTeamX402RenewalPeriodsWithQuery(ctx, query, networkId, since)...)
+		slices.SortStableFunc(periods, func(a *teamX402Period, b *teamX402Period) int {
+			return a.startTime.Compare(b.startTime)
+		})
+	}
+	return periods
+}
+
+// The months and seats of team_x402_period (the file header).
+func getTeamX402PeriodRowsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, since time.Time) (periods []*teamX402Period) {
 	result, err := query.Query(
 		ctx,
 		`
-			SELECT COALESCE(transaction_id, ''), subscription_type, start_time, end_time
-			FROM subscription_renewal
-			WHERE
-				network_id = $1 AND
-				market = $2 AND
-				subscription_type IN ($3, $4) AND
-				$5 <= end_time
+			SELECT transaction_id, kind, seats, start_time, end_time
+			FROM team_x402_period
+			WHERE network_id = $1 AND $2 <= end_time
 			ORDER BY start_time, transaction_id
+		`,
+		networkId,
+		since,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			period := &teamX402Period{}
+			server.Raise(result.Scan(&period.transactionId, &period.kind, &period.seats, &period.startTime, &period.endTime))
+			period.startTime = period.startTime.UTC()
+			period.endTime = period.endTime.UTC()
+			periods = append(periods, period)
+		}
+	})
+	return
+}
+
+func addTeamX402PeriodInTx(ctx context.Context, tx server.PgTx, networkId server.Id, period *teamX402Period) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO team_x402_period (transaction_id, network_id, kind, seats, start_time, end_time)
+			VALUES ($1, $2, $3, $4, $5, $6)
+		`,
+		period.transactionId,
+		networkId,
+		period.kind,
+		period.seats,
+		period.startTime,
+		period.endTime,
+	))
+}
+
+// The months and seats of a Team, as subscription_renewal records them.
+func getTeamX402RenewalPeriodsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, since time.Time) (periods []*teamX402Period) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT
+				COALESCE(renewal.transaction_id, ''),
+				renewal.subscription_type,
+				renewal.start_time,
+				renewal.end_time,
+				-- a month with no seats of its own was bought before seats were sold
+				COALESCE(team_seat.seat_count, CASE WHEN renewal.subscription_type = $3 THEN $6 ELSE 1 END)
+			FROM subscription_renewal renewal
+			LEFT JOIN team_seat ON
+				team_seat.market = renewal.market AND
+				team_seat.subscription_ref = renewal.transaction_id AND
+				team_seat.network_id = renewal.network_id
+			WHERE
+				renewal.network_id = $1 AND
+				renewal.market = $2 AND
+				renewal.subscription_type IN ($3, $4) AND
+				$5 <= renewal.end_time
+			ORDER BY renewal.start_time, renewal.transaction_id
 		`,
 		networkId,
 		SubscriptionMarketX402,
 		SubscriptionTypeTeam,
 		SubscriptionTypeTeamSeat,
 		since,
+		int(teamFixedIncludedSeats),
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			period := &teamX402Period{}
 			var subscriptionType string
-			server.Raise(result.Scan(&period.transactionId, &subscriptionType, &period.startTime, &period.endTime))
+			server.Raise(result.Scan(&period.transactionId, &subscriptionType, &period.startTime, &period.endTime, &period.seats))
 			period.startTime = period.startTime.UTC()
 			period.endTime = period.endTime.UTC()
 			if subscriptionType == SubscriptionTypeTeam {
 				period.kind = TeamX402KindMonth
-				period.seats = includedSeats
 			} else {
 				period.kind = TeamX402KindSeat
-				period.seats = 1
 			}
 			periods = append(periods, period)
 		}
@@ -298,6 +364,46 @@ func GetTeamPlan(ctx context.Context, networkId server.Id, now time.Time) (plan 
 
 func getTeamPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) *TeamPlan {
 	return teamPlanFromPeriods(getTeamX402PeriodsWithQuery(ctx, tx, networkId, now.Add(-TeamLapseEnclaveGrace)), now)
+}
+
+// Refuses a Team month or a further seat that its grant would refuse after the
+// payment settled, so it is asked before any payment: a network with a person
+// that is no Team yet, a Team whose card subscription renews it, and a seat with
+// no live month (the file header).
+func CheckTeamX402Purchase(ctx context.Context, networkId server.Id, seat bool, now time.Time) (returnErr error) {
+	if seat && !GetTeamPlan(ctx, networkId, now).Live {
+		return ErrTeamX402NotLive
+	}
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		returnErr = nil
+		if getNetworkTeamWithQuery(ctx, tx, networkId) != nil {
+			if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil {
+				returnErr = ErrTeamX402CardSubscription
+			}
+			return
+		}
+		if seat {
+			return
+		}
+		if !teamX402AgentOnly(ctx, tx, networkId) {
+			returnErr = ErrTeamX402NotTeam
+			return
+		}
+		var adminUserId *server.Id
+		result, err := tx.Query(ctx, `SELECT admin_user_id FROM network WHERE network_id = $1`, networkId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&adminUserId))
+			}
+		})
+		if adminUserId == nil || getNetworkMemberWithQuery(ctx, tx, *adminUserId) != nil {
+			returnErr = ErrTeamX402NotConvertible
+		}
+	}, server.TxReadCommitted)
+	return
 }
 
 // Makes the network a Team for its first x402 month, in tx: nil when it is one
@@ -382,6 +488,9 @@ func GrantTeamX402MonthInTx(
 	netRevenue NanoCents,
 	now time.Time,
 ) (startTime time.Time, endTime time.Time, returnErr error) {
+	if !server.SidecarMg6Linked() {
+		return grantTeamX402MonthBeforeTeamsInTx(ctx, tx, networkId, transactionId, prices, netRevenue, now)
+	}
 	if err := teamX402RequireTeamInTx(ctx, tx, networkId, now); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
@@ -404,11 +513,61 @@ func GrantTeamX402MonthInTx(
 	}); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if _, err := AddTeamPrepaidGrantInTx(ctx, tx, networkId, startTime, endTime, netRevenue); err != nil {
+	seat := teamX402SeatOf(networkId, transactionId, int64(max(prices.IncludedSeats, 1)), startTime, endTime)
+	seat.BaseSeatCount = seat.SeatCount
+	if err := PutTeamSeatInTx(ctx, tx, seat); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if _, _, err := GrantTeamSeatMonthInTx(ctx, tx, seat, netRevenue, startTime); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
 	// the seats it bought let in who waits for one
-	SettleTeamSeatsInTx(ctx, tx, networkId, now)
+	AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
+	return startTime, endTime, nil
+}
+
+// A Team month where the binary links no Team (the file header): the month's own
+// row, the Pro renewal and Pro's data for the same window.
+func grantTeamX402MonthBeforeTeamsInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	transactionId string,
+	prices *TeamX402Prices,
+	netRevenue NanoCents,
+	now time.Time,
+) (startTime time.Time, endTime time.Time, returnErr error) {
+	plan := getTeamPlanInTx(ctx, tx, networkId, now)
+	startTime = now
+	if plan.Live && plan.EndTime != nil {
+		startTime = *plan.EndTime
+	}
+	endTime = startTime.Add(TeamX402PeriodDuration)
+	addTeamX402PeriodInTx(ctx, tx, networkId, &teamX402Period{
+		transactionId: transactionId,
+		kind:          TeamX402KindMonth,
+		seats:         prices.IncludedSeats,
+		startTime:     startTime,
+		endTime:       endTime,
+	})
+	paidEndTime := endTime
+	if err := AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
+		NetworkId:          networkId,
+		SubscriptionType:   SubscriptionTypeSupporter,
+		StartTime:          startTime,
+		EndTime:            endTime,
+		NetRevenue:         netRevenue,
+		SubscriptionMarket: SubscriptionMarketX402,
+		TransactionId:      transactionId,
+		PaidEndTime:        &paidEndTime,
+	}); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if data := Pro().DataAmount(true); 0 < data {
+		if err := AddProTransferBalanceInTx(tx, ctx, networkId, data, startTime, endTime); err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+	}
 	return startTime, endTime, nil
 }
 
@@ -423,10 +582,11 @@ func GrantTeamX402SeatInTx(
 	transactionId string,
 	now time.Time,
 ) (startTime time.Time, endTime time.Time, returnErr error) {
-	if !server.SidecarMg6Linked() {
-		return time.Time{}, time.Time{}, ErrTeamGrantUnavailable
+	if !LockTeamBillingInTx(ctx, tx, networkId) {
+		// no Team, or none here yet: the live month was bought before Teams
+		return grantTeamX402SeatBeforeTeamsInTx(ctx, tx, networkId, transactionId, now)
 	}
-	if LockTeamBillingInTx(ctx, tx, networkId) && GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil {
+	if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil {
 		return time.Time{}, time.Time{}, ErrTeamX402CardSubscription
 	}
 	if !getTeamPlanInTx(ctx, tx, networkId, now).Live {
@@ -446,7 +606,96 @@ func GrantTeamX402SeatInTx(
 	}); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	// the seats it bought let in who waits for one
-	SettleTeamSeatsInTx(ctx, tx, networkId, now)
+	seat := teamX402SeatOf(networkId, transactionId, 1, startTime, endTime)
+	if err := PutTeamSeatInTx(ctx, tx, seat); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if Pro().Team.SeatQuota(teamSeatQuotaData) {
+		if _, _, err := GrantTeamSeatMonthInTx(ctx, tx, seat, 0, startTime); err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+	}
+	// the seat it bought lets in who waits for one
+	AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
 	return startTime, endTime, nil
+}
+
+// A further seat as a binary without MG6 sells it: one more seat of the live
+// month, by its own team_x402_period row.
+func grantTeamX402SeatBeforeTeamsInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	transactionId string,
+	now time.Time,
+) (startTime time.Time, endTime time.Time, returnErr error) {
+	if !getTeamPlanInTx(ctx, tx, networkId, now).Live {
+		return time.Time{}, time.Time{}, ErrTeamX402NotLive
+	}
+	startTime = now
+	endTime = now.Add(TeamX402PeriodDuration)
+	addTeamX402PeriodInTx(ctx, tx, networkId, &teamX402Period{
+		transactionId: transactionId,
+		kind:          TeamX402KindSeat,
+		seats:         1,
+		startTime:     startTime,
+		endTime:       endTime,
+	})
+	return startTime, endTime, nil
+}
+
+// Whether a settled payment's Team month or seat is refused for what the network
+// is. CheckTeamX402Purchase refuses these before any payment, so a settled one was
+// paid before MG6 was linked, or the network changed while it was paid.
+func teamX402RefusesNetwork(err error) bool {
+	return errors.Is(err, ErrTeamX402NotTeam) || errors.Is(err, ErrTeamX402NotConvertible) || errors.Is(err, ErrTeamX402CardSubscription)
+}
+
+// Grants a Team month whose payment has settled. Where the Team's grant refuses the
+// network, the month gives what one bought before Teams gives, so nobody pays for
+// nothing.
+func GrantSettledTeamX402MonthInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	transactionId string,
+	prices *TeamX402Prices,
+	netRevenue NanoCents,
+	now time.Time,
+) (startTime time.Time, endTime time.Time, returnErr error) {
+	startTime, endTime, returnErr = GrantTeamX402MonthInTx(ctx, tx, networkId, transactionId, prices, netRevenue, now)
+	if teamX402RefusesNetwork(returnErr) {
+		return grantTeamX402MonthBeforeTeamsInTx(ctx, tx, networkId, transactionId, prices, netRevenue, now)
+	}
+	return
+}
+
+// Grants a further seat whose payment has settled, as GrantSettledTeamX402MonthInTx.
+func GrantSettledTeamX402SeatInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	transactionId string,
+	now time.Time,
+) (startTime time.Time, endTime time.Time, returnErr error) {
+	startTime, endTime, returnErr = GrantTeamX402SeatInTx(ctx, tx, networkId, transactionId, now)
+	if teamX402RefusesNetwork(returnErr) {
+		return grantTeamX402SeatBeforeTeamsInTx(ctx, tx, networkId, transactionId, now)
+	}
+	return
+}
+
+// The seats a settlement bought for exactly [startTime, endTime).
+func teamX402SeatOf(networkId server.Id, transactionId string, seatCount int64, startTime time.Time, endTime time.Time) *TeamSeat {
+	return &TeamSeat{
+		Market:          SubscriptionMarketX402,
+		SubscriptionRef: transactionId,
+		NetworkId:       networkId,
+		SeatCount:       seatCount,
+		NextSeatCount:   seatCount,
+		StartTime:       startTime,
+		PeriodStartTime: startTime,
+		PeriodEndTime:   endTime,
+		EndTime:         &endTime,
+	}
 }

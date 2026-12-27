@@ -364,7 +364,7 @@ func TestStrictProxyExitFailureIsWhatTheSweepWouldHoldFor(t *testing.T) {
 		restoreResidential := Testing_SetResidentialExitRead(func(ctx context.Context, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
 			return only(test.residential), test.residentialErr
 		})
-		reason, err := strictProxyExitFailure(ctx, provider, test.exitClass, server.NowUtc())
+		reason, err := heldProxyExitFailure(ctx, provider, test.exitClass, server.NowUtc())
 		if reason != test.reason || !errors.Is(err, test.err) {
 			t.Errorf("%s: %q, %v, want %q, %v", test.name, reason, err, test.reason, test.err)
 		}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 
 	operator "github.com/urnetwork/operator-core"
@@ -51,7 +52,11 @@ func (self *testDirectSettleSigner) Hotkey(computeservice.ComputeProviderId) (*c
 	return &computeservice.ComputeHotkey{Ss58: "synthetic", PublicKey: self.publicKey, Scheme: computeservice.ComputeBtauthSchemeSr25519}, nil
 }
 
-func (self *testDirectSettleSigner) SignBtauth(context.Context, computeservice.ComputeProviderId, []byte) ([]byte, error) {
+func (self *testDirectSettleSigner) Permit(context.Context, computeservice.ComputeProviderId, computeservice.ComputeHotkeySpend) error {
+	return errors.New("a synthetic signer permits nothing")
+}
+
+func (self *testDirectSettleSigner) SignBtauth(context.Context, computeservice.ComputeProviderId, []byte, *computeservice.ComputeHotkeySpend) ([]byte, error) {
 	return nil, errors.New("a synthetic signer signs nothing")
 }
 
@@ -83,11 +88,54 @@ func testDirectSettleEngyGamma() string {
 		testComputeGammaAccount(2) + "\n    api_key_hotkey: " + testComputeGammaAccount(3) + "\n    floor_usd: 1\n"
 }
 
-// Taskworker installs the run where it links the ledger, and a deployment that names no direct provider has a quiet
-// job, which asks for no store.
+// While no provider that is called directly is enabled, the worker neither schedules the direct settlement nor the
+// top-up of a provider's balance, so neither fails; a worker where one is enabled starts the settlement's chain.
+func TestTheDirectJobsWaitForAProvider(t *testing.T) {
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	queuedNames := func() map[string]int {
+		runtime, tasks := newTestComputeJobRuntime(clock, testComputeGroupsLinked, map[string]*work.Job{})
+		deps := &work.ComputeJobDeps{Settings: runtime.settings}
+		installComputeDirectTopUpRun(deps)
+		remove := work.InstallComputeJobDeps(deps)
+		defer remove()
+		ctx, cancel := context.WithCancel(t.Context())
+		var lifetime sync.WaitGroup
+		runtime.start(ctx, &lifetime)
+		cancel()
+		lifetime.Wait()
+		names := map[string]int{}
+		for _, request := range tasks.queued() {
+			names[request.Name] += 1
+		}
+		return names
+	}
+
+	for _, env := range []string{"local", "canary", "main"} {
+		providers := computeservice.DefaultComputeProviderSettings()
+		providers.Environment = env
+		remove := installComputeDirectSettleRun(testComputeGroupsLinked, NewComputeDirectSettleRun(&ComputeDirectSettleArgs{Providers: providers}))
+		names := queuedNames()
+		remove()
+		if names[work.ComputeJobTaskName(work.ComputeJobDirectSettle)] != 0 || names[work.ComputeJobTaskName(work.ComputeJobDirectTopUp)] != 0 {
+			t.Fatalf("in %s a direct job started with no provider open: %v", env, names)
+		}
+		if names[work.ComputeJobTaskName(work.ComputeJobOpRecover)] != 1 {
+			t.Fatalf("in %s compute_op_recover, which releases holds left open, did not start: %v", env, names)
+		}
+	}
+
+	engy := []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy}
+	defer installComputeDirectSettleRun(testComputeGroupsLinked, NewComputeDirectSettleRun(testDirectSettleArgs(t, newTestDirectSettleEnv(t), "providers: {}\n", engy)))()
+	if names := queuedNames(); names[work.ComputeJobTaskName(work.ComputeJobDirectSettle)] != 1 {
+		t.Fatalf("the settlement did not start where a direct provider is open: %v", names)
+	}
+}
+
+// Taskworker installs the run where it links the ledger and a direct provider is open, and one its policy names no
+// line of has a quiet job, which asks for no store.
 func TestComputeDirectSettleIsInstalledInTaskworker(t *testing.T) {
 	env := newTestDirectSettleEnv(t)
-	run := NewComputeDirectSettleRun(testDirectSettleArgs(t, env, "providers: {}\n", nil))
+	run := NewComputeDirectSettleRun(testDirectSettleArgs(t, env, "providers: {}\n", []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy}))
 	remove := installComputeDirectSettleRun(func(string) bool { return false }, run)
 	if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); !errors.Is(err, work.ErrComputeJobDepsNotInstalled) {
 		t.Fatalf("it ran in a binary without the ledger's tables: %v", err)
@@ -95,10 +143,10 @@ func TestComputeDirectSettleIsInstalledInTaskworker(t *testing.T) {
 	remove()
 	remove = installComputeDirectSettleRun(func(group string) bool { return group == work.ComputeJobGroupLedger }, run)
 	if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); err != nil {
-		t.Fatalf("a deployment that names no direct provider: %v", err)
+		t.Fatalf("a policy that names no direct provider: %v", err)
 	}
 	if env.redisCount != 0 {
-		t.Fatalf("a deployment that names no direct provider asked for Redis %d times", env.redisCount)
+		t.Fatalf("a policy that names no direct provider asked for Redis %d times", env.redisCount)
 	}
 	remove()
 	if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); !errors.Is(err, work.ErrComputeJobDepsNotInstalled) {

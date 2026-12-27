@@ -73,7 +73,7 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 		if err := json.Unmarshal(event.Data.Object, session); err != nil {
 			return true, err
 		}
-		return true, self.paygoSetup(ctx, session)
+		return true, self.paygoSetupFinished(ctx, session, event.Created)
 	case "customer.subscription.deleted":
 		personal := computeStripeMarked(object.Metadata) && object.Metadata[computeStripePaygo] == "1"
 		team := stripeTeamMarked(object.Metadata)
@@ -89,7 +89,7 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 			return personal, err
 		}
 		return personal, sidecarcontroller.ComputePaygoEnded(self.deps.Env(), ctx, self.deps.Ledger, networkId, object.Id)
-	case "invoice.paid", "invoice.payment_failed", "invoice.voided", "invoice.marked_uncollectible":
+	case "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "invoice.voided", "invoice.marked_uncollectible":
 	default:
 		return false, nil
 	}
@@ -137,9 +137,12 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	if err != nil || item == nil {
 		return personal, err
 	}
+	// One that waits for the payer to confirm it with their bank is unpaid as a
+	// failed one is, and Stripe may send no failed attempt for it.
+	unpaid := event.Type == "invoice.payment_failed" || event.Type == "invoice.payment_action_required"
 	// The normal API mount already installs the notifier. A standalone
 	// webhook must also have its billing outbox before binding a failure.
-	if personal && event.Type == "invoice.payment_failed" && sidecarcontroller.ComputeRegisteredNotifier() == nil {
+	if personal && unpaid && sidecarcontroller.ComputeRegisteredNotifier() == nil {
 		InstallComputeNotices()
 	}
 	return personal, sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item)

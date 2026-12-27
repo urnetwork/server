@@ -92,9 +92,9 @@ type p2OriginEndpoint struct {
 	client                *clientconnect.Client
 	resident              *Resident
 	payload               *clientconnect.TransferPayloadOwnerLedger
-	toClient              chan []byte
-	toResident            chan []byte
-	incomingForward       chan []byte
+	toClient              *messageQueue
+	toResident            *messageQueue
+	incomingForward       *messageQueue
 	removeTransport       func()
 	removeIncomingForward func()
 }
@@ -188,7 +188,7 @@ func runP2RealOriginRefusal(t *testing.T, warm, noAck bool) {
 			t.Fatal("actual cold source frame did not reach the real allowance seam")
 		}
 		queue := f.source.resident.forwardIngress[int(f.cold.id[15])%len(f.source.resident.forwardIngress)].queue
-		capacity := cap(queue)
+		capacity := queue.capacity()
 		if capacity != (f.settings.ResidentForwardQueueSize+f.settings.ResidentForwardQueueShardCount-1)/f.settings.ResidentForwardQueueShardCount {
 			t.Fatalf("actual configured shard capacity=%d settings=%+v", capacity, f.settings)
 		}
@@ -207,7 +207,7 @@ func runP2RealOriginRefusal(t *testing.T, warm, noAck bool) {
 			f.expected[label] = 1
 		}
 		// Sole consumer is explicitly held: this is a stable invariant, not polling.
-		if len(queue) != capacity {
+		if queue.len() != capacity {
 			t.Fatal("actual callback shard was not full at its held cold owner")
 		}
 		f.send(f.source, f.victim, "victim", noAck)
@@ -351,10 +351,14 @@ func (self *p2OriginFixture) newEndpoint(suffix byte) *p2OriginEndpoint {
 	if err != nil {
 		self.t.Fatal(err)
 	}
+	toClientRoute, toClientQueue := endpoint.toClient.peerReceiveRouteForTest()
 	endpoint.client.RouteManager().UpdateTransportWithProperties(
 		clientconnect.NewReceiveGatewayTransportWithType(clientconnect.TransportTypeH1),
-		[]clientconnect.Route{endpoint.toClient},
-		clientconnect.TransferCarrierProperties{ReceiveReliability: clientconnect.CarrierReliabilityReliable},
+		[]clientconnect.Route{toClientRoute},
+		clientconnect.TransferCarrierProperties{
+			ReceiveReliability: clientconnect.CarrierReliabilityReliable,
+			RouteQueue:         toClientQueue,
+		},
 	)
 	endpoint.client.AddReceiveCallback(func(source clientconnect.TransferPath, frames []*protocol.Frame, peer clientconnect.Peer) {
 		for _, frame := range frames {
@@ -526,9 +530,7 @@ func (self *p2OriginFixture) link(source, destination *p2OriginEndpoint) {
 				if self.deliverOutgoing != nil && self.deliverOutgoing(source, wire) {
 					continue
 				}
-				select {
-				case source.toResident <- wire:
-				case <-self.ctx.Done():
+				if source.toResident.sendWait(wire, self.ctx.Done(), nil, nil) != messageQueueSent {
 					clientconnect.MessagePoolReturn(wire)
 					return
 				}
@@ -548,9 +550,7 @@ func (self *p2OriginFixture) link(source, destination *p2OriginEndpoint) {
 			}
 			shared := clientconnect.MessagePoolShareReadOnly(wire)
 			forward.releasePayload(wire)
-			select {
-			case destination.incomingForward <- shared:
-			case <-self.ctx.Done():
+			if destination.incomingForward.sendWait(shared, self.ctx.Done(), nil, nil) != messageQueueSent {
 				clientconnect.MessagePoolReturn(shared)
 				return
 			}
@@ -1035,8 +1035,12 @@ func (self *p2OriginFixture) close() {
 			returnReadyPooledMessages(route)
 		}
 		for _, endpoint := range self.endpoints {
-			returnReadyPooledMessages(endpoint.toClient)
-			returnReadyPooledMessages(endpoint.toResident)
+			// a configured endpoint may bridge one direction elsewhere
+			for _, queue := range []*messageQueue{endpoint.toClient, endpoint.toResident} {
+				if queue != nil {
+					returnQueuedPooledMessages(queue)
+				}
+			}
 		}
 	}
 	if self.exchange != nil {

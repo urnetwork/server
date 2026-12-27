@@ -19,7 +19,10 @@ import (
 // A pair keeps its first PairSampleReservoir samples, and after that a uniform
 // sample of all it has seen (reservoir sampling): the median of that sample
 // stands for the median of them all, and the pair's memory stays bounded
-// however many pings a day brings. The choice of which sample a new one
+// however many pings a day brings. The minimum (EdgeAggregateMin) is kept
+// exactly instead, as one running sample: a reservoir would forget the least
+// sample as soon as it replaced it, and the least sample is the pair's
+// tightest bound. The choice of which sample a new one
 // replaces is drawn from the pair's own identity -- its source and target ids,
 // never the order this aggregator happened to meet them in -- and how many it
 // has seen, so a pair's samples depend only on its own sequence of pings: not
@@ -86,7 +89,13 @@ func (self *Aggregator) Add(source string, target string, rttMs float64) bool {
 		self.pairs = append(self.pairs, aggregatorPair{key: key, seed: identity.Sum64()})
 	}
 	pair := &self.pairs[pairIndex]
-	if len(pair.rtts) < self.reservoirSize {
+	if self.edgeAggregate == EdgeAggregateMin {
+		if len(pair.rtts) == 0 {
+			pair.rtts = append(pair.rtts, rttMs)
+		} else {
+			pair.rtts[0] = min(pair.rtts[0], rttMs)
+		}
+	} else if len(pair.rtts) < self.reservoirSize {
 		pair.rtts = append(pair.rtts, rttMs)
 	} else {
 		// A uniform draw from the samples seen so far, this one included,

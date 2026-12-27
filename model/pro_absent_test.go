@@ -53,21 +53,26 @@ func TestProAbsent(t *testing.T) {
 		connect.AssertEqual(t, true, 0 < c.MaxReferrals)
 		connect.AssertEqual(t, true, 1.0 <= c.SeekerDataMultiplier())
 
-		// the sidecar limits ship dark, with every tier's block read and its storage in GiB: none
-		// hosted on Community, whose stores are local (§20.4; D-QUOTA-13; owner decision 816)
-		connect.AssertEqual(t, false, c.EnforceSidecarLimits)
+		// the sidecar limits are enforced from the release's first day (owner decision 1496), with
+		// every tier's block read and its storage: none hosted on Community, whose stores
+		// are local (§20.4; owner decision 816)
+		connect.AssertEqual(t, true, c.EnforceSidecarLimits)
 		connect.AssertEqual(t, true, 0 < c.EvsUnpaidReadRate)
 		for _, tier := range []NetworkTier{NetworkTierFree, NetworkTierPro, NetworkTierTeam} {
 			limits := &c.TierFor(tier).Sidecar
-			connect.AssertEqual(t, int64(0), limits.Limit("storage")%Gib)
 			connect.AssertEqual(t, tier != NetworkTierFree, 0 < limits.Limit("storage"))
-			connect.AssertEqual(t, true, 0 < limits.Limit("sidecar_clients"))
+			// no limit on any plan: a device counts in concurrent_clients while it is connected (owner
+			// decisions 1515 and 1530)
+			connect.AssertEqual(t, int64(-1), limits.Limit("sidecar_clients"))
+			connect.AssertEqual(t, int64(-1), limits.Limit("top_level_client_limit"))
 			connect.AssertEqual(t, true, 0 < limits.Limit("config_admissions"))
-			connect.AssertEqual(t, true, 0 < limits.Limit("top_level_client_limit"))
 			connect.AssertEqual(t, true, 0 < limits.Limit("directory_requests_pending"))
 		}
 		connect.AssertEqual(t, true, 0 < c.Team.PriceBaseUsd)
+		connect.AssertEqual(t, true, 0 < c.Team.PriceBaseYearUsd)
 		connect.AssertEqual(t, true, 0 < c.Team.PriceSeatUsd)
+		connect.AssertEqual(t, true, 0 < c.Team.PriceSeatYearUsd)
+		connect.AssertEqual(t, true, 0 < len(c.Team.SeatQuotas))
 		connect.AssertEqual(t, true, 0 < c.Team.IncludedSeats)
 		_, transferPriced := c.Team.OverageTransferTibUsd()
 		connect.AssertEqual(t, true, transferPriced)
@@ -151,20 +156,12 @@ func TestProAbsent(t *testing.T) {
 
 	// 8. Team sells nothing, and each overage is withheld rather than free.
 	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
 	connect.AssertEqual(t, 0.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, 0, len(c.Team.SeatQuotas))
 	_, transferPriced := c.Team.OverageTransferTibUsd()
 	connect.AssertEqual(t, false, transferPriced)
 	_, storagePriced := c.Team.OverageStorageGibMonthUsd()
 	connect.AssertEqual(t, false, storagePriced)
-}
-
-// skipWithoutProYml skips a test that asserts the CONFIGURED product spec (caps,
-// amounts, prices from pro.yml) when this environment has no pro.yml -- the stripped
-// harness described in TestProAbsent, which owns the absent contract. Without this,
-// running the suite in that harness reads as a wall of defects when the runtime is
-// doing exactly what it should: noop grants, refused purchases, uncapped referrals.
-func skipWithoutProYml(t testing.TB) {
-	if Pro().MaxConcurrentClients(true) == 0 {
-		t.Skip("pro.yml is not present in this environment; see TestProAbsent")
-	}
 }

@@ -3,7 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
-	"reflect"
+	"maps"
 	"testing"
 	"time"
 
@@ -95,6 +95,22 @@ type scoreSourceKey struct {
 	Client   server.Id
 	Lookback int
 }
+
+// A nullable column by value, so that a row's values compare with ==. The old
+// statement returns 1.6 million rows and each is compared with the first of its
+// provider and lookback: reflect.DeepEqual took most of the test's time there.
+type scoreSourceNullable[T comparable] struct {
+	Valid bool
+	Value T
+}
+
+func newScoreSourceNullable[T comparable](value *T) (nullable scoreSourceNullable[T]) {
+	if value != nil {
+		nullable = scoreSourceNullable[T]{Valid: true, Value: *value}
+	}
+	return
+}
+
 type scoreSourceValue struct {
 	Network                     server.Id
 	NetType, SpeedType, Latency int
@@ -104,9 +120,9 @@ type scoreSourceValue struct {
 	Public                      bool
 	Reputation                  string
 	IPv4, IPv6                  bool
-	EgressIndex                 *int
-	EgressQuality               *bool
-	Country                     *string
+	EgressIndex                 scoreSourceNullable[int]
+	EgressQuality               scoreSourceNullable[bool]
+	Country                     scoreSourceNullable[string]
 }
 type scoreSourceCapture struct {
 	Values  map[scoreSourceKey]scoreSourceValue
@@ -126,6 +142,9 @@ func scoreSourceRead(ctx context.Context, query string, aggregate bool) scoreSou
 				var v scoreSourceValue
 				var groups [3][]server.Id
 				var old [3]*server.Id
+				var egressIndex *int
+				var egressQuality *bool
+				var country *string
 				var target [3]any
 				for i := range target {
 					if aggregate {
@@ -134,11 +153,15 @@ func scoreSourceRead(ctx context.Context, query string, aggregate bool) scoreSou
 						target[i] = &old[i]
 					}
 				}
-				server.Raise(rows.Scan(target[0], target[1], target[2], &k.Client, &v.Network, &v.NetType, &v.SpeedType, &v.Latency, &v.Bytes, &v.HasLatency, &v.HasSpeed, &k.Lookback, &v.Reliability, &v.Independent, &v.Public, &v.Reputation, &v.IPv4, &v.IPv6, &v.EgressIndex, &v.EgressQuality, &v.Country))
-				if prior, ok := capture.Values[k]; ok && !reflect.DeepEqual(prior, v) {
+				server.Raise(rows.Scan(target[0], target[1], target[2], &k.Client, &v.Network, &v.NetType, &v.SpeedType, &v.Latency, &v.Bytes, &v.HasLatency, &v.HasSpeed, &k.Lookback, &v.Reliability, &v.Independent, &v.Public, &v.Reputation, &v.IPv4, &v.IPv6, &egressIndex, &egressQuality, &country))
+				v.EgressIndex = newScoreSourceNullable(egressIndex)
+				v.EgressQuality = newScoreSourceNullable(egressQuality)
+				v.Country = newScoreSourceNullable(country)
+				if prior, ok := capture.Values[k]; !ok {
+					capture.Values[k] = v
+				} else if prior != v {
 					panic("fixture has conflicting provider/lookback score values")
 				}
-				capture.Values[k] = v
 				if capture.Groups[k] == nil {
 					capture.Groups[k] = map[server.Id]bool{}
 				}
@@ -189,7 +212,7 @@ ANALYZE;`)
 		cohortTestExec(ctx, `ANALYZE provide_key;`)
 		before := scoreSourceRead(ctx, scoreSourceProductSQL, false)
 		after := scoreSourceRead(ctx, clientScoreLocationGroupSourceSQL, true)
-		if !reflect.DeepEqual(before.Values, after.Values) || !reflect.DeepEqual(before.Groups, after.Groups) {
+		if !maps.Equal(before.Values, after.Values) || !maps.EqualFunc(before.Groups, after.Groups, maps.Equal[map[server.Id]bool, map[server.Id]bool]) {
 			t.Fatal("source aggregation changed cohort, fields, lookbacks, or group memberships")
 		}
 		if after.Rows != len(after.Values) || before.Rows <= 4*after.Rows {

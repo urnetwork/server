@@ -154,11 +154,15 @@ func clientExitCaller(clientSession *session.ClientSession) (networkId server.Id
 	return clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId, nil
 }
 
-func clientExitUpgradeRequired() *ClientExitResult {
+func clientExitUpgradeRequired(clientSession *session.ClientSession) *ClientExitResult {
 	return &ClientExitResult{
 		Error: &ClientExitError{
 			UpgradeRequired: true,
-			Message:         "A unique exit IP is a UR Pro feature. Upgrade to UR Pro to use an exit IP no other device on your account shares.",
+			Message: planRefusalMessage(
+				clientSession,
+				"A unique exit IP is a UR Pro feature. Upgrade to UR Pro to use an exit IP no other device on your account shares.",
+				"The network's plan doesn't include a unique exit IP. A person can add a plan at "+agentPlanUrl+".",
+			),
 		},
 	}
 }
@@ -171,15 +175,16 @@ func clientExitInactive() *ClientExitResult {
 
 // clientExitSpecs is what a device's exit is drawn from, as it is kept: its
 // location or group, or best available as itself, never the caller's
-// country. A location that names no location is a 400.
+// country. A location whose row was merged away is kept as the one it was
+// merged into, and one that names no location is a 400.
 func clientExitSpecs(ctx context.Context, args *ClientExitArgs) ([]*ProviderSpec, error) {
 	switch {
 	case args.LocationId != nil:
-		if location, ok := GetLocations(ctx, []server.Id{*args.LocationId})[*args.LocationId]; !ok || location == nil {
+		location := GetLocation(ctx, *args.LocationId)
+		if location == nil {
 			return nil, errors.New("400 location_id names no location.")
 		}
-		locationId := *args.LocationId
-		return []*ProviderSpec{{LocationId: &locationId}}, nil
+		return []*ProviderSpec{{LocationId: &location.LocationId}}, nil
 	case args.LocationGroupId != nil:
 		locationGroupId := *args.LocationGroupId
 		return []*ProviderSpec{{LocationGroupId: &locationGroupId}}, nil
@@ -421,7 +426,7 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 		return nil, fmt.Errorf("400 %w", err)
 	}
 	if !clientExitPro(ctx, networkId, true) {
-		return clientExitUpgradeRequired(), nil
+		return clientExitUpgradeRequired(clientSession), nil
 	}
 	if !uniqueExitProxyActive(ctx, clientId, networkId) {
 		return clientExitInactive(), nil
@@ -439,6 +444,8 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 	var current *proxyExitAssignment
 	if config != nil && config.NetworkId == networkId {
 		current = loadLiveProxyExitAssignment(ctx, clientId)
+		// a place that was merged since it was kept is the one this set names
+		config.Specs = getKeptLocationSpecs(ctx, config.Specs)
 	}
 	if current != nil && config.ExitClass == args.ExitClass && sameClientExitDraw(clientExitKeptSpecs(config, current), specs, drawSpecs, current) {
 		if config.ReplaceMode != replaceMode || config.SpecsInExitCountry || !sameClientExitSpecs(config.Specs, specs) {
@@ -501,7 +508,7 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 		glog.Infof("[upe]draw for device %s: %s\n", clientId, err)
 	}
 	noSupply := func() *ClientExitResult {
-		proxyUniqueExitAllocations.WithLabelValues("no_supply").Inc()
+		countUniqueExitNoSupply(ctx, drawSpecs)
 		message := uniqueExitNoSupplyError(args.ExitClass).Message
 		if current != nil {
 			message += " The device keeps its current exit."
@@ -584,7 +591,7 @@ func GetClientExit(clientSession *session.ClientSession) (*ClientExitResult, err
 		return nil, err
 	}
 	if !clientExitPro(clientSession.Ctx, networkId, false) {
-		return clientExitUpgradeRequired(), nil
+		return clientExitUpgradeRequired(clientSession), nil
 	}
 	return &ClientExitResult{Exit: getClientExit(clientSession.Ctx, networkId, clientId)}, nil
 }
@@ -600,7 +607,7 @@ func RotateClientExit(args *ClientExitRotateArgs, clientSession *session.ClientS
 	}
 	ctx := clientSession.Ctx
 	if !clientExitPro(ctx, networkId, false) {
-		return clientExitUpgradeRequired(), nil
+		return clientExitUpgradeRequired(clientSession), nil
 	}
 	noExit := &ClientExitResult{
 		Error: &ClientExitError{Message: "This device has no unique exit."},

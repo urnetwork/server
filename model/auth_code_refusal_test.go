@@ -139,3 +139,33 @@ func TestAuthCodeLoginKeepsInvalidForAnUnknownCode(t *testing.T) {
 		}
 	})
 }
+
+// A code made with nothing asked for redeems once and lives a minute: a page
+// opened with one signs in at once, and the code is worth nothing after.
+func TestAuthCodeRedeemsOnceWithinAMinuteByDefault(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		restore := session.Testing_SetSessionCreationEnabled(true)
+		defer restore()
+		creator := authCodeSessionCreator(t)
+		result, err := AuthCodeCreate(&AuthCodeCreateArgs{}, creator)
+		if err != nil || result == nil || result.Error != nil {
+			t.Fatalf("code creation = %+v, %v", result, err)
+		}
+		if result.Uses != 1 || result.DurationMinutes != 1 {
+			t.Fatalf("a default code has %d uses in %g minutes, want 1 in 1", result.Uses, result.DurationMinutes)
+		}
+		var endTime time.Time
+		server.Db(t.Context(), func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(t.Context(), `SELECT end_time FROM auth_code WHERE auth_code = $1`, result.AuthCode).Scan(&endTime))
+		})
+		if left := endTime.Sub(server.NowUtc()); left <= 0 || time.Minute < left {
+			t.Fatalf("a default code has %s left, want at most a minute", left)
+		}
+		authCodeRedeem(t, result.AuthCode)
+		if message := authCodeRefusalMessage(t, result.AuthCode); message != authCodeUsedMessage {
+			t.Fatalf("a used code is answered %q, want %q", message, authCodeUsedMessage)
+		}
+	})
+}

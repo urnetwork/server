@@ -12,8 +12,10 @@ package controller
 // gate closed, as it is in every env until the owner opens it, nothing is fetched and no policy is answered. Until a pass confirms the
 // policy the price list names no private model, and compute_provider_prices leaves the published catalog as it stands.
 //
-// No process here installs a TEE provider's production gate (ComputePolicyArgs.TeeEligibility): each waits for its own
-// approved verifiers, K-112's two for Chutes, and until one is installed a production policy lists no TEE model.
+// No process here installs a TEE provider's production gate with the policy (ComputePolicyArgs.TeeEligibility): each waits
+// for its own approved verifiers, K-112's two for Chutes, and until one is installed a production policy lists no TEE
+// model. taskworker gives compute_provider_prices alone the gate the compute hosts ask, where compute_gamma.yml pays
+// Chutes in gamma (taskworker/compute_provider_prices.go).
 
 import (
 	"context"
@@ -120,6 +122,8 @@ type ComputeProviderPricesArgs struct {
 	Env operator.Env
 	// Changes the registry's args before it is built: a test stands its sellers in. nil changes nothing.
 	Registry func(args *computeservice.ComputeProviderRegistryArgs) error
+	// Under a production policy, until when each TEE provider's own gate passes. nil: the gate installed with the policy.
+	TeeEligibility computeservice.ComputeCatalogTeeEligibility
 	// D-CACHE-25's monthly check of each TEE seller's bill. nil: the bills this environment's operator enters
 	// (compute_seller_bill.go).
 	CachedPriceCheck *computeservice.ComputeCachedPriceCheckArgs
@@ -154,6 +158,10 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 	if cachedPriceCheck == nil {
 		cachedPriceCheck = computeSellerBillCheck(env)
 	}
+	teeEligibility := args.TeeEligibility
+	if teeEligibility == nil {
+		teeEligibility = installedComputeTeeEligibility
+	}
 	registryArgs := &computeservice.ComputeProviderRegistryArgs{
 		Settings: computeTierProviderSettings(),
 		Db:       env.Db,
@@ -180,7 +188,7 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 		Db:               db,
 		Policy:           InstalledComputePolicy,
 		CurrentPolicy:    installedComputePolicyCurrent,
-		TeeEligibility:   installedComputeTeeEligibility,
+		TeeEligibility:   teeEligibility,
 		Metrics:          metrics,
 		Clock:            args.Clock,
 		Log:              log,

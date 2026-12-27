@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -45,13 +46,15 @@ func DefaultOauthHandlerSettings() *OauthHandlerSettings {
 }
 
 // The error codes of an edge login's refusals that the consent page names
-// (owner decisions 811, 812): the visitor is not on an invited endpoint's list,
-// a visitors-pay required endpoint's condition of entry was not accepted, and no
-// charge grant can be issued now.
+// (owner decisions 811, 812, 1145): the visitor is not on an invited endpoint's
+// list, a visitors-pay required endpoint's condition of entry was not accepted,
+// no charge grant can be issued now, and the visitor's team doesn't pay at other
+// networks' sites.
 const (
 	edgeNotInvitedError              = "not_invited"
 	edgeAcceptChargeRequiredError    = "accept_charge_required"
 	edgeAcceptChargeUnavailableError = "accept_charge_unavailable"
+	edgeTeamChargesOffError          = "team_charges_off"
 )
 
 // rfc 6749 section 5.2 error envelope.
@@ -126,6 +129,8 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeOauthError(w, http.StatusForbidden, edgeNotInvitedError, "Your account is not invited to this site.")
 	case errors.Is(err, ErrEdgeAcceptChargeRequired):
 		writeOauthError(w, http.StatusForbidden, edgeAcceptChargeRequiredError, "This site asks you to pay for your own data to enter.")
+	case errors.Is(err, ErrEdgeTeamChargesOff):
+		writeOauthError(w, http.StatusForbidden, edgeTeamChargesOffError, "Your team doesn't pay for data on other people's sites.")
 	case errors.Is(err, ErrUnauthorizedUser):
 		// a declared reason tells the user what to do; any other detail is logged
 		description := ErrUnauthorizedUser.Error()
@@ -159,16 +164,29 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.PostFormValue("grant_type") == ExchangeGrantType {
+	grantType := r.PostFormValue("grant_type")
+	// rfc 6749 5.2: a request that leaves out a required parameter is
+	// invalid_request; unsupported_grant_type names a grant type this server
+	// does not support
+	if grantType == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "grant_type is required.")
+		return
+	}
+	if grantType == ExchangeGrantType {
 		ExchangeHandler(w, r)
 		return
 	}
-	if r.PostFormValue("grant_type") == ClientCredentialsGrantType {
+	if grantType == ClientCredentialsGrantType {
 		// a network OAuth client's credentials, in the form or HTTP Basic
-		// (client_credentials.go)
+		// (client_credentials.go), or an agent key's confidential client
+		// (agent_client_credentials.go), which answers every other client id
 		clientId, clientSecret, basic := r.BasicAuth()
 		if !basic {
 			clientId, clientSecret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
+		}
+		if !strings.HasPrefix(clientId, model.NetworkOauthClientIdPrefix) {
+			AgentClientCredentialsHandler(w, r)
+			return
 		}
 		response, err := ExchangeClientCredentials(r.Context(), &ClientCredentialsArgs{
 			ClientId:     clientId,
@@ -196,7 +214,7 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	clientId := client.ClientId
 
-	switch r.PostFormValue("grant_type") {
+	switch grantType {
 	case "authorization_code":
 		// the network an exact resend must come from to be answered with
 		// the exchange's answer (code_replay.go); unknown on an error, which
@@ -382,11 +400,17 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusCreated, response)
 }
 
-// Token revocation (rfc 7009). Always answers 200: per the rfc, a client must
-// not be able to distinguish an unknown token from a revoked one.
+// Token revocation (rfc 7009). Answers 200 for any token: per the rfc, a
+// client must not be able to distinguish an unknown token from a revoked one.
+// A request without a token is invalid_request (rfc 7009 2.1 requires it).
 func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The form could not be parsed.")
+		return
+	}
+	token := r.PostFormValue("token")
+	if token == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "token is required.")
 		return
 	}
 
@@ -401,9 +425,7 @@ func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if token := r.PostFormValue("token"); token != "" {
-		RevokeRefreshToken(r.Context(), token)
-	}
+	RevokeRefreshToken(r.Context(), token)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -425,6 +447,14 @@ func UserinfoHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		writeOauthError(w, http.StatusUnauthorized, "invalid_token", "The token is invalid or expired.")
+		return
+	}
+	if err := CheckApplicationStands(r.Context(), claims); errors.Is(err, ErrApplicationUnread) {
+		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
+		return
+	} else if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		writeOauthError(w, http.StatusUnauthorized, "invalid_token", "The application was disconnected.")
 		return
 	}
 	if !HasScope(ParseScope(claims.Scope), ScopeOpenid) {
@@ -481,6 +511,11 @@ type ConsentRequest struct {
 	// as its front sent it, which the page passes through unchanged; read only
 	// for a local network's endpoint, which no grant answers (QD-1712)
 	UrVisitorPays string `json:"ur_visitor_pays,omitempty"`
+	// an edge login's alone (edge_login.go's program shares row): the audience
+	// the authorization request's ur_audience asks, members or accounts, as its
+	// front sent it, which the page passes through unchanged; read only for a
+	// program share host, where it narrows and never widens
+	UrAudience string `json:"ur_audience,omitempty"`
 	// an edge login's alone, on approval: the visitor's answer to "pay for
 	// your own data", true to accept and false to decline, absent to keep
 	// what the visitor's remembered sign-in consented to; refused where the
@@ -526,9 +561,13 @@ type ConsentResult struct {
 	VisitorPays  string `json:"visitor_pays,omitempty"`
 	// visitor_pays is ask and no charge grant can be issued now: the page says
 	// so in place of the checkbox, and the visitor signs in without it
-	AcceptChargeUnavailable bool   `json:"accept_charge_unavailable,omitempty"`
-	EndpointName            string `json:"endpoint_name,omitempty"`
-	EndpointNetworkName     string `json:"endpoint_network_name,omitempty"`
+	AcceptChargeUnavailable bool `json:"accept_charge_unavailable,omitempty"`
+	// the visitor's network is a team that doesn't pay at other networks' sites
+	// (owner decision 1145). Under visitor_pays ask the page says so in place of
+	// the checkbox and the site pays; under required the visitor can't enter
+	TeamChargesOff      bool   `json:"team_charges_off,omitempty"`
+	EndpointName        string `json:"endpoint_name,omitempty"`
+	EndpointNetworkName string `json:"endpoint_network_name,omitempty"`
 }
 
 // Describes an authorization request to the consent page.
@@ -537,6 +576,12 @@ type ConsentResult struct {
 // request never reaches a screen that could be used to phish approval. An
 // invalid request is reported to the USER rather than redirected: a redirect
 // uri is only trustworthy once it has matched the registered set.
+//
+// The request is validated before the sign-in is checked, so the page shows a
+// request that can never be approved (an unknown client, an unregistered
+// redirect_uri, no S256 challenge) as its error and does not ask a signed out
+// visitor to sign in first. A valid request without a sign-in is answered
+// login_required, and nothing about the account is read until then.
 func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	clientSession, err := session.NewClientSessionFromRequest(r)
 	if err != nil {
@@ -544,15 +589,6 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
-		return
-	}
-	if !signedInUser(clientSession) {
-		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
-		return
-	}
 
 	var consentRequest ConsentRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, DefaultOauthHandlerSettings().ConsentRequestMaxByteCount)).Decode(&consentRequest); err != nil {
@@ -565,6 +601,9 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	if origin, edge, err := resolveEdgeOrigin(clientSession.Ctx, authorizationRequest.ClientId); edge || err != nil {
 		if err != nil {
 			writeGrantError(w, err)
+			return
+		}
+		if !requireSignedInUser(w, r, clientSession) {
 			return
 		}
 		// asked only where the endpoint's audience or its visitor_pays calls
@@ -582,6 +621,10 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	client, err := ValidateAuthorizationRequest(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest)
 	if err != nil {
 		writeGrantError(w, err)
+		return
+	}
+
+	if !requireSignedInUser(w, r, clientSession) {
 		return
 	}
 
@@ -626,6 +669,31 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusOK, result)
 }
 
+// Signs the consent page's request in, or answers it with the sign-in's refusal
+// and returns false.
+func requireSignedInUser(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession) bool {
+	if err := clientSession.Auth(r); err != nil {
+		writeSignInRequired(w, err)
+		return false
+	}
+	if !signedInUser(clientSession) {
+		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
+		return false
+	}
+	return true
+}
+
+// Answers a request to the consent page's routes that did not authenticate. An
+// agent key is a credential, and no signed-in user: 403, as signedInUser's
+// refusal of an API key is.
+func writeSignInRequired(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
+		return
+	}
+	writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+}
+
 type AuthorizeResult struct {
 	// where the consent page should send the user agent
 	RedirectUri string `json:"redirect_uri"`
@@ -646,7 +714,7 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	defer clientSession.Cancel()
 
 	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+		writeSignInRequired(w, err)
 		return
 	}
 	if !signedInUser(clientSession) {
@@ -661,6 +729,10 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	authorizationRequest := consentRequest.authorizationRequest()
+
+	if refuseLimitedSignInApproval(w, clientSession, authorizationRequest) {
+		return
+	}
 
 	byJwt := clientSession.ByJwt
 	var code string
@@ -780,6 +852,7 @@ func (self *ConsentRequest) authorizationRequest() *AuthorizationRequest {
 		AuthorizationDetails: self.AuthorizationDetails,
 		UrInvites:            self.UrInvites,
 		UrVisitorPays:        self.UrVisitorPays,
+		UrAudience:           self.UrAudience,
 		AcceptCharge:         self.AcceptCharge,
 	}
 }
@@ -845,8 +918,7 @@ func DeviceConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+	if !requireSignedInUser(w, r, clientSession) {
 		return
 	}
 	var consentRequest DeviceConsentRequest
@@ -877,8 +949,7 @@ func DeviceApproveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+	if !requireSignedInUser(w, r, clientSession) {
 		return
 	}
 	var consentRequest DeviceConsentRequest

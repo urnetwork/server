@@ -18,6 +18,8 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/connect/perfvardevice"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
@@ -73,6 +75,8 @@ type sdkBrowsingSetupFixture struct {
 	callerToken      string
 	scenario         *sdkBrowsingScenario
 	native           atomic.Pointer[sdkBrowsingNative]
+	// Answers the device's warm DNS behind every provider.
+	ownedDoh *syntheticFastOwnedDoh
 }
 
 // Retain the public factory and its default multi-client/profile construction.
@@ -100,6 +104,11 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	fixture.environment = newRouteEnvironmentWithNetworkPeers(ctx, t, plan.profile, false)
 	fixture.environment.deviceAccessProfile = plan.profile
 	fixture.environment.providerAccessProfile = plan.provider
+	ownedDoh, err := newSyntheticFastOwnedDoh(t)
+	if err != nil {
+		return fixture, err
+	}
+	fixture.ownedDoh = ownedDoh
 	for ordinal := range fixture.providers {
 		if ordinal != 4 {
 			if err := fixture.buildProvider(ordinal, plan); err != nil {
@@ -129,7 +138,7 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	}
 	byJwt := session.NewByJwt(fixture.environment.networkId, fixture.environment.userId, fmt.Sprintf("sdk-browsing-%s", fixture.environment.networkId), false, false).Client(deviceId, clientId).Testing_Sign()
 	fixture.callerToken = byJwt
-	fixture.discovery = newSdkBrowsingSetupDiscovery(fixture.readyProviderIds, &sdkBrowsingSetupApiDiscovery{strategy: fixture.deviceStrategy, apiUrl: apiUrl})
+	fixture.discovery = newSdkBrowsingSetupDiscovery(fixture.readyProviderIds, &perfvardevice.ApiDiscovery{Strategy: fixture.deviceStrategy, ApiUrl: apiUrl})
 	if fixture.scenario != nil {
 		fixture.discovery.page1Timeline = fixture.scenario.page1Timeline
 	}
@@ -161,14 +170,17 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 		device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	}
 	device.SetRouteLocal(false)
+	device.SetUpgradeMuxSettings(fixture.ownedDoh.settings())
 	// Keep post-quantum encryption off for comparison with the baseline,
 	// which used the app default before 2026-11-24.
 	device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto})
 	specs := sdk.NewProviderSpecList()
 	specs.Add(&sdk.ProviderSpec{BestAvailable: true})
 	device.SetDestination(&sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{BestAvailable: true}}, specs)
+	// the SDK takes its connect and flows ledgers out of the transfer root
+	// (sdk efbf9f07), so the root is the client share less them
 	memory := device.MemoryUsed()
-	if settings.GeneratorFunc != nil || settings.MultiClientIdentityStore != nil || fixture.space.GetAsyncLocalState() != nil || settings.SendBufferSettings.ApplicationPacing || memory.TargetByteCount != 32*1024*1024 || memory.TransferRootBudgetByteCount != 21810380 || memory.ClientTransferBudgetByteCount != 21810380 || memory.PackQueueCapacityByteCount != 2181038 {
+	if settings.GeneratorFunc != nil || settings.MultiClientIdentityStore != nil || fixture.space.GetAsyncLocalState() != nil || settings.SendBufferSettings.ApplicationPacing || memory.TargetByteCount != 32*1024*1024 || memory.TransferRootBudgetByteCount <= 0 || memory.TransferRootBudgetByteCount+memory.DialLedgerBudgetByteCount+memory.FlowLedgerBudgetByteCount != memory.ClientTransferBudgetByteCount || memory.ClientTransferBudgetByteCount != 21810380 || memory.PackQueueCapacityByteCount != 2181038 {
 		return fixture, errors.New("public SDK32 factory or shared mobile admission policy changed")
 	}
 	constructed = true
@@ -227,14 +239,18 @@ func (self *sdkBrowsingSetupFixture) buildProvider(ordinal int, plan *nativeBrow
 	}
 	localSettings := sdkBrowsingProviderNatSettings(plan)
 	provider.returnRecoveryPacketLimitForTest = c48ReturnFlightConfiguredPacketLimit(localSettings.TcpBufferSettings)
-	if self.scenario != nil {
-		localSettings.TcpBufferSettings.DialContextSettings = &clientconnect.DialContextSettings{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if native := self.native.Load(); native != nil {
-				return native.dialProvider(ordinal, ctx, network, address)
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		}}
-	}
+	// A provider reaches the owned DoH and the owned origins, nothing else: the
+	// device's probes of public resolvers and sites are refused here.
+	loopbackexittest.Restrict(localSettings)
+	localSettings.TcpBufferSettings.DialContextSettings = &clientconnect.DialContextSettings{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if self.ownedDoh.serves(network, address) {
+			return self.ownedDoh.dial(ctx, network, address)
+		}
+		if native := self.native.Load(); native != nil {
+			return native.dialProvider(ordinal, ctx, network, address)
+		}
+		return nil, loopbackexittest.Refuse(network, address)
+	}}
 	provider.localNat = clientconnect.NewLocalUserNat(provider.client.Ctx(), clientId.String(), localSettings)
 	natSettings := clientconnect.DefaultRemoteUserNatProviderSettings()
 	natSettings.ReturnSendObserver = provider.returns.observe
@@ -439,6 +455,9 @@ func (self *sdkBrowsingSetupFixture) close() error {
 			if remaining != 0 || native.bridgeInvalid.Load() || native.bridgeStarted.Load() != native.bridgeCompleted.Load() || native.bridgeCompleted.Load() != native.bridgeAccepted.Load()+native.bridgeRefused.Load() {
 				self.closeErr = errors.Join(self.closeErr, errors.New("SDK native input or upstream socket ownership remained after join"))
 			}
+		}
+		if self.ownedDoh != nil {
+			self.closeErr = errors.Join(self.closeErr, self.ownedDoh.close(joinCtx))
 		}
 		if self.environment != nil {
 			self.environment.close()

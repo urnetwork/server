@@ -93,7 +93,9 @@ func TestAggregatorTerms(t *testing.T) {
 // 1 000 samples each, a sample's chance of being kept does not depend on when
 // it came, and each pair's median stays near the median of all it saw.
 func TestAggregatorReservoir(t *testing.T) {
+	// the reservoir is the median's; the minimum keeps one exact sample
 	settings := DefaultSettings()
+	settings.EdgeAggregate = EdgeAggregateMedian
 	aggregator := NewAggregator(settings)
 	const pairCount = 400
 	const seenCount = 1000

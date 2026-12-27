@@ -163,7 +163,6 @@ func installApiLegalHolds(host *sidecar.ServiceHost, first sidecar.BlobCluster) 
 // at §11.13's create row for each object it creates and its delete row for each its retention deletes, by the table
 // the budget, built with evsservice's default settings, prices with.
 func NewHostedConfigLogSequencer(host *sidecar.ServiceHost, first sidecar.BlobCluster, settings *model.ConfigLogSettings) *model.ConfigLogSequencer {
-	settings.AclSpendCheck = sidecar.NewSpendCheck(nil)
 	settings.Clock = host.Clock
 	sequencer := model.NewConfigLogSequencer(first, settings, model.AdvanceNetworkAclHead)
 	sequencer.SetWriteBudget(host.Budget, nil)
@@ -183,6 +182,8 @@ func installApiProjection(ctx context.Context, host *sidecar.ServiceHost) (func(
 	model.SetConfigLogSequencer(NewHostedConfigLogSequencer(host, first, model.NewApiConfigLogSettings()))
 	restoreApprovals := model.SetApprovalGateStates(model.ApprovalGateStatesOf(cache))
 	restoreDnsScopes := model.SetDnsScopeLabelSource(model.DnsScopeLabelSourceOf(cache))
+	// §17.16's end of a share and the hosts its list names, without which DELETE answers 503
+	restoreShareStates := model.SetNetworkBridgeShareStates(cache)
 	// §14.14's mail_send and report read, without which POST /smtp/dkim-keys and GET /smtp/reports answer 503
 	restoreSmtpChecks := model.SetSmtpApiGate(model.SmtpApiGateOf(cache))
 	// §14.8's report seal key from the same cache and gkm, without which the internal report-key route answers 503
@@ -198,6 +199,7 @@ func installApiProjection(ctx context.Context, host *sidecar.ServiceHost) (func(
 		apiAclCache.CompareAndSwap(cache, nil)
 		restoreReportKeys()
 		restoreSmtpChecks()
+		restoreShareStates()
 		restoreDnsScopes()
 		restoreApprovals()
 		model.SetConfigLogSequencer(nil)

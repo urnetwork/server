@@ -14,12 +14,13 @@ package controller
 //   - credited elsewhere (its signature consumed an intent): the record is
 //     cleared;
 //   - its reference resolves to exactly one open intent made before the
-//     payment was sent (solana_reference_guard.go) and it is not under the
-//     quote: credited through the intent's one-shot (solanaChainCredit), its
+//     payment was sent (solana_reference_guard.go) and it is not short of the
+//     quote by more than the shortfall allowed (crypto_pay_shortfall.go):
+//     credited through the intent's one-shot (solanaChainCredit), its
 //     onboarding recorded on the run's session (the price tier and the welcome
 //     offer, as the webhook records them after its credit), and the record
 //     cleared;
-//   - its reference resolves but it is under the quote, or it names more
+//   - its reference resolves but it is short by more, or it names more
 //     than one open intent: left, with a match note saying so
 //     (solanaNoteUnfulfilledPayment);
 //   - otherwise left as it is.
@@ -139,9 +140,9 @@ func solanaReconcileUnfulfilledReference(
 		return
 	}
 	searchResult := searchResults[0]
-	// the webhook's amount rule: underpaying the resolved quote still buys
-	// nothing
-	if solanaAmountTolerance < searchResult.ExpectedAmountUsd-payment.TokenAmountUsd {
+	// the webhook's amount rule: underpaying the resolved quote by more than
+	// the shortfall allowed still buys nothing
+	if !cryptoPayConfigFunc().Quote.Shortfall.AcceptsUsdc(searchResult.ExpectedAmountUsd, payment.TokenAmountUsd) {
 		networkId := "(none)"
 		if searchResult.NetworkId != nil {
 			networkId = searchResult.NetworkId.String()

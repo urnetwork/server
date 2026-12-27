@@ -312,7 +312,7 @@ func RefuseOutsideTeamIdpInTx(ctx context.Context, tx server.PgTx, credential *B
 		}
 	})
 	if ssoRequired && !(credential.TeamSso && teamIdpKnowsWithQuery(ctx, tx, credential.NetworkId, credential.UserId)) {
-		return sessionError(teamSsoRequiredCode)
+		return sessionError(TeamSsoRequiredCode)
 	}
 	return nil
 }
@@ -340,10 +340,44 @@ func teamIdpKnowsWithQuery(ctx context.Context, query server.PgCanQuery, network
 	return
 }
 
+// RefuseOutsideTeamIdpInTx's refusal: 403 with {"error": ..., "code":
+// "team_sso_required"}.
+func TeamSsoRequired() error {
+	return sessionError(TeamSsoRequiredCode)
+}
+
+// What becomes of the refusal of a fresh sign-in that the person made their own
+// way and their team does not take: the refusal, or one that says more
+// (model's network_team_repair_model.go). It never becomes a sign-in.
+type TeamSignInRefusal func(ctx context.Context, credential *ByJwt, refusal error) error
+
+var teamSignInRefusal atomic.Pointer[TeamSignInRefusal]
+
+// Installs what completes the refusal.
+func SetTeamSignInRefusal(refuse TeamSignInRefusal) {
+	teamSignInRefusal.Store(&refuse)
+}
+
+// Completes the refusal err of the fresh sign-in credential, which the person
+// made their own way. Any other error stays as it is.
+func CompleteTeamSignInRefusal(ctx context.Context, credential *ByJwt, err error) error {
+	refuse := teamSignInRefusal.Load()
+	if refuse == nil || credential.TeamSso || credential.GuestMode || credential.LagGuest || credential.ClientId != nil || !IsTeamSignInRefusal(err) {
+		return err
+	}
+	return (*refuse)(ctx, credential, err)
+}
+
+// Whether err is how a fresh sign-in of the person's own is refused at a team
+// that keeps them out: it takes its IdP alone, or their membership is not live.
+func IsTeamSignInRefusal(err error) bool {
+	return IsTeamSsoRequired(err) || errors.Is(err, ErrByJwtInactive)
+}
+
 // Whether err is RefuseOutsideTeamIdpInTx's refusal.
 func IsTeamSsoRequired(err error) bool {
 	var refusal *SessionError
-	return errors.As(err, &refusal) && refusal.Code == teamSsoRequiredCode
+	return errors.As(err, &refusal) && refusal.Code == TeamSsoRequiredCode
 }
 
 // Independent successful password/SSO/wallet/verification/seedphrase sign-ins.
@@ -363,6 +397,9 @@ func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (si
 		signed, err = RegisterAndSignInTx(ctx, tx, credential, kind, nil, false)
 		return err
 	})
+	if err != nil {
+		err = CompleteTeamSignInRefusal(ctx, credential, err)
+	}
 	if err == nil {
 		if observation, ok := ctx.Value(clientObservationContextKey{}).(*ClientSession); ok {
 			observation.WithByJwt(credential).ObserveAuthenticatedUse()
@@ -383,12 +420,26 @@ func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (si
 // A non-nil clientLimitUpgrade replaces the presented token's
 // client_limit_upgrade claim (ByJwt.ClientLimitUpgrade); nil keeps it.
 func RenewSessionCredential(clientSession *ClientSession, networkName string, pro bool, clientLimitUpgrade *bool) (signed string, err error) {
+	return renewSessionCredential(clientSession, networkName, pro, clientLimitUpgrade, false)
+}
+
+// RenewSessionCredential for a caller that asks for a limited sign-in
+// (limited_sign_in.go): the renewal carries the limited claim. The presented
+// credential stays as it is, in the same session.
+func RenewLimitedSessionCredential(clientSession *ClientSession, networkName string, pro bool) (signed string, err error) {
+	return renewSessionCredential(clientSession, networkName, pro, nil, true)
+}
+
+func renewSessionCredential(clientSession *ClientSession, networkName string, pro bool, clientLimitUpgrade *bool, limited bool) (signed string, err error) {
 	if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return "", sessionError("current_session_required")
 	}
 	credential := clientSession.ByJwt.Renew()
 	credential.NetworkName = networkName
 	credential.Pro = pro
+	if limited {
+		credential.Limited = true
+	}
 	if clientLimitUpgrade != nil {
 		credential.ClientLimitUpgrade = cloneClientLimitUpgrade(clientLimitUpgrade)
 	}
@@ -558,7 +609,7 @@ func hostedSessionJournalFence(ctx context.Context, conn server.PgCanQuery, netw
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1
 			AND status IN ('enforced','complete') AND target_session_ids ? $2),
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1 AND status='prepared'
-			AND ((action='single' AND target_session_id=$2::uuid) OR action='delete'))`,
+			AND ((action IN ('single','removal') AND target_session_id=$2::uuid) OR action='delete'))`,
 		networkId, sessionId.String())
 	if err == nil {
 		if rows.Next() {
@@ -608,8 +659,8 @@ func sessionJournalFence(ctx context.Context, conn server.PgCanQuery, networkId,
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1
 			AND status IN ('enforced','complete') AND target_session_ids ? $2),
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1 AND status='prepared'
-			AND ((action='single' AND target_session_id=$2::uuid)
-				OR (action='others' AND kept_session_id IS DISTINCT FROM $2::uuid)
+			AND ((action IN ('single','removal') AND target_session_id=$2::uuid)
+				OR (action='others' AND kept_session_id IS DISTINCT FROM $2::uuid AND target_session_id IS DISTINCT FROM $2::uuid)
 				OR action='delete' OR (action='reset' AND ($3::timestamp IS NULL OR credential_epoch>$3))))`,
 		networkId, sessionId.String(), lineage)
 	if err == nil {

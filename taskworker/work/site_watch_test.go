@@ -441,6 +441,9 @@ func TestSiteWatchSlowResponse(t *testing.T) {
 		case <-r.Context().Done():
 		case <-world.release:
 		}
+		// a return would answer 200, and a client that is closing its
+		// connection can still read it
+		panic(http.ErrAbortHandler)
 	})
 	settings.Check.RequestTimeout = time.Second
 	dependencies.clock = time.Now

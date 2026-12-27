@@ -785,6 +785,7 @@ func TestJitMembershipWritesAnAdminEvent(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		teamId, _ := newTestSignInTeam(t, ctx, false)
+		testWriteTeamDomain(ctx, teamId, "team.example")
 		idp := &NetworkIdp{IdpId: testSsoRequiredIdp(ctx, teamId), NetworkId: teamId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
 		userId := server.NewId()
 		Testing_CreateNetwork(ctx, server.NewId(), "password-account-"+userId.String(), userId)

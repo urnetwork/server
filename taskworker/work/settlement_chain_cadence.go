@@ -40,7 +40,8 @@ type SettlementChainSettings struct {
 	// Consecutive passes that must find the partition empty before the chain
 	// backs off. Values below one back off at the first empty pass.
 	EmptyPassesBeforeBackOff int
-	// Bound of one run.
+	// Bound of one run. A debit run starts another page only while this keeps
+	// a whole page's budget (flushTransferDebitPages).
 	MaxTime time.Duration
 	// The debit chains' idle marks.
 	Wake *task.IdleWakeSettings

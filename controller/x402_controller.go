@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -77,9 +78,10 @@ const (
 // X402Versions are the versions this server speaks, newest first.
 var X402Versions = []int{X402VersionV2, X402VersionV1}
 
-// X402 sku ids. Prices and amounts come from pro.yml. x402.yml turns on the
-// Pro month; the data skus are pro.yml's data packs sold over x402
-// (data_code.skus with rails x402): data_1tib, data_10tib and data_256gib.
+// X402 sku ids. Prices and amounts come from pro.yml. The data skus are pro.yml's
+// data packs sold over x402 (data_code.skus with rails x402): data_1tib,
+// data_10tib and data_256gib. The Pro month is not sold: agents don't buy it. Its
+// id stays for the payments of earlier versions' quotes (x402_agent_refusal.go).
 const (
 	X402SkuProMonth  = "pro_1month"
 	X402SkuData1Tib  = "data_1tib"
@@ -88,6 +90,15 @@ const (
 	// over x402 and Gamma only (pro.yml)
 	X402SkuData256Gib = "data_256gib"
 )
+
+// The least a sku costs for the purchase that makes a network with it, a paid
+// agent sign-up or an agent's purchase with no account, to skip the per-source
+// sign-up limit (owner 2026-12-20: "Minimum $3 to skip limit"). A cheaper sku,
+// such as data_256gib at $0.75, makes its network under the per-source limit
+// as a free sign-up does, and a purchase signed in to a network is under no
+// sign-up limit. The paid sign-ups' daily budget holds either way. Compared
+// in nano cents, as the prices are (x402SkuSkipsSignupLimit).
+const X402SkipSignupLimitMinUsd = 3.0
 
 // UsdcDecimals is the atomic-unit scale for USDC. Terms quote integer atomic units,
 // so $5.00 is "5000000".
@@ -166,6 +177,9 @@ type X402Config struct {
 	Skus          map[string]x402SkuConfig `yaml:"skus"`
 	MaxPaymentUsd float64                  `yaml:"max_payment_usd"`
 	Receipt       x402ReceiptConfig        `yaml:"receipt"`
+	// the PNG icon the Bazaar's discovery names (x402_agent_purchase.go);
+	// X402IconUrlDefault when unset
+	IconUrl string `yaml:"icon_url"`
 }
 
 // x402ConfigProblem says why a config cannot take money, or nil when it can.
@@ -317,6 +331,9 @@ type X402PaymentRequired struct {
 	X402Version int          `json:"x402Version"`
 	Error       string       `json:"error"`
 	Accepts     []X402Accept `json:"accepts"`
+	// our own field: which plan rule asks for the payment, as the JSON refusal
+	// names it in error.reason (WriteX402UpgradeRequired)
+	Reason string `json:"reason,omitempty"`
 }
 
 // X402ResourceInfo describes what is being paid for, once per x402 v2
@@ -325,6 +342,12 @@ type X402ResourceInfo struct {
 	Url         string `json:"url"`
 	Description string `json:"description,omitempty"`
 	MimeType    string `json:"mimeType,omitempty"`
+	// the Bazaar's service metadata (x402 extensions/bazaar.md): a PNG icon
+	// (the Bazaar takes no SVG), the service's name and tags; set on the
+	// agents' sku routes (x402_agent_purchase.go)
+	IconUrl     string   `json:"iconUrl,omitempty"`
+	ServiceName string   `json:"serviceName,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
 }
 
 // X402AcceptV2 is one quoted way to pay in x402 v2, its PaymentRequirements
@@ -348,6 +371,9 @@ type X402PaymentRequiredV2 struct {
 	Error       string           `json:"error,omitempty"`
 	Resource    X402ResourceInfo `json:"resource"`
 	Accepts     []X402AcceptV2   `json:"accepts"`
+	// x402 extensions, the Bazaar's discovery among them (extensions.bazaar:
+	// info and schema), which a client echoes in its PaymentPayload
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 // X402Terms are the terms of one quote in both protocol versions: the same
@@ -419,9 +445,9 @@ func (self *X402Terms) withError(v1Error string, v2Error string) *X402Terms {
 	return terms
 }
 
-// X402Sku is a thing an agent can buy, with price and amount from pro.yml. The Pro
-// month is on when x402.yml lists it; a data sku is on when pro.yml sells its pack over
-// x402.
+// X402Sku is a thing an agent can buy, with price and amount from pro.yml. A data
+// sku is on when pro.yml sells its pack over x402, and an agent sku when x402.yml
+// lists it (x402_agent_skus.go).
 type X402Sku struct {
 	SkuId       string  `json:"sku_id"`
 	Description string  `json:"description"`
@@ -430,14 +456,25 @@ type X402Sku struct {
 	// quote: USDC has 6 decimals, so $5.00 is "5000000". An agent sets its
 	// client's per-payment cap from it.
 	Amount string `json:"amount,omitempty"`
-	// Pro is true for the Pro-month sku: it grants the Pro entitlement. The data
-	// skus grant data only and never confer Pro.
+	// Pro is true for the Pro-month sku, which grants the Pro entitlement and is
+	// in no catalog (x402QuotedProMonthSku). The data skus grant data only and
+	// never confer Pro.
 	Pro       bool            `json:"pro"`
 	ByteCount model.ByteCount `json:"byte_count,omitempty"`
 	// compute_credits alone (x402_compute.go): how many of the compute ledger's $5 steps the sku is quoted for, and
 	// the most steps one payment buys.
 	Quantity    int64 `json:"quantity,omitempty"`
 	QuantityMax int64 `json:"quantity_max,omitempty"`
+	// Kind is what the sku buys: pro, data, team, team_seat or
+	// compute_credit (x402_agent_skus.go)
+	Kind string `json:"kind,omitempty"`
+	// a Team month's included seats, or a further seat's one
+	Seats int `json:"seats,omitempty"`
+	// compute credit: the dollars of compute the sku credits
+	CreditUsd float64 `json:"credit_usd,omitempty"`
+	// Note is what the sku leaves out that its buyer may expect
+	// (x402HostedProxyNote), in the catalog only
+	Note string `json:"note,omitempty"`
 }
 
 // X402Skus is everything purchasable over x402, with prices and amounts from pro.yml
@@ -453,41 +490,31 @@ func X402SkuById(skuId string) *X402Sku {
 func x402SkusForConfig(c *X402Config) []*X402Sku {
 	skus := []*X402Sku{}
 
-	// x402.yml turns on the Pro month; pro.yml is the only place a PRICE lives, and the
-	// only list of data packs and where each is sold.
+	// pro.yml is the only place a PRICE lives, and the only list of data packs and where
+	// each is sold.
 	//
 	// The price used to be duplicated in x402.yml, so it could drift from pro.yml and an
 	// agent would be quoted a different number than a human paying by card for the same
 	// thing. There is one price.
-	if _, ok := c.Skus[X402SkuProMonth]; ok {
-		priceUsd := model.Pro().PriceMonthlyUsd()
-		byteCount := model.Pro().DataAmount(true)
-		// Never offer it for nothing. With no pro.yml both of these are zero, and a sku
-		// quoted at $0.00 is not merely odd -- the terms would settle against a payment of
-		// nothing, and an agent would get a Pro month free. An unpriced sku is not for
-		// sale. (The data skus below already do this; the Pro one used to not.)
-		if priceUsd <= 0 || byteCount <= 0 {
-			glog.Errorf("[x402]no price/amount in pro.yml for %s; not offering it\n", X402SkuProMonth)
-		} else {
-			skus = append(skus, &X402Sku{
-				SkuId:       X402SkuProMonth,
-				Description: "UR Pro, 1 month",
-				PriceUsd:    priceUsd,
-				Amount:      usdToAtomic(priceUsd),
-				Pro:         true,
-				ByteCount:   byteCount,
-			})
-		}
-	}
-
+	//
+	// The Pro month is not here, whatever x402.yml lists: agents don't buy UR Pro (owner
+	// 2026-12-18; x402_agent_refusal.go). It was, so every agent that read the catalog,
+	// asked for its terms or was refused at a plan's limit was offered it.
+	//
 	// The data skus are pro.yml's data packs that its rails sell over x402
 	// (data_code.skus, model.DataRailX402), in pro.yml order, so the catalog is stable
 	// across calls: data_1tib, data_10tib and data_256gib, the 256 GiB pack at $0.75 for
 	// clients with a $1 per-payment cap. A pack pro.yml does not sell over x402 is not
 	// in the catalog, so it is never quoted or settled. x402.yml does not list them: an
 	// x402.yml written before rails still names data_1tib and data_10tib, which change
-	// nothing.
+	// nothing. While pro.yml gives data no duration, no pack is in the catalog: a
+	// settled payment cannot be taken back, and the data it bought would end as it
+	// starts (data_pack_rails.go).
 	for _, dataSku := range model.Pro().DataCodeSkusOn(model.DataRailX402) {
+		if !dataPackDurationSet() {
+			glog.Errorf("[x402]no data_code.duration in pro.yml; not offering %s\n", dataSku.Sku)
+			continue
+		}
 		// the price comes from pro.yml data_code.skus -- the same number every rail
 		// that sells the pack quotes
 		if dataSku.PriceUsd <= 0 || dataSku.Data <= 0 {
@@ -501,6 +528,7 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 			Amount:      usdToAtomic(dataSku.PriceUsd),
 			Pro:         false,
 			ByteCount:   dataSku.Data,
+			Kind:        X402SkuKindData,
 		})
 	}
 
@@ -509,8 +537,20 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 	if sku := x402ComputeSkuForConfig(c, 0); sku != nil {
 		skus = append(skus, sku)
 	}
+	// the agents' skus: a Team month, a further seat's month and compute
+	// credit in $5 steps (x402_agent_skus.go; DESIGN-MCP.md §51.8)
+	skus = append(skus, x402AgentSkusForConfig(c)...)
 
 	return skus
+}
+
+// Whether the purchase that makes a network with sku skips the per-source
+// sign-up limit: sku costs at least X402SkipSignupLimitMinUsd. Both sides are
+// compared in nano cents (model.UsdToNanoCents, 1e9 a dollar), as the prices
+// are recorded and capped, so a price pro.yml writes as 3 or 3.00 is at the
+// minimum, whatever float the yaml parse makes of it.
+func x402SkuSkipsSignupLimit(sku *X402Sku) bool {
+	return sku != nil && model.UsdToNanoCents(X402SkipSignupLimitMinUsd) <= model.UsdToNanoCents(sku.PriceUsd)
 }
 
 func x402SkuByIdForConfig(c *X402Config, skuId string) *X402Sku {
@@ -519,7 +559,8 @@ func x402SkuByIdForConfig(c *X402Config, skuId string) *X402Sku {
 			return sku
 		}
 	}
-	return nil
+	// compute credit in any number of $5 steps, though the catalog lists a few
+	return x402ComputeCreditSkuForConfig(c, skuId)
 }
 
 // usdToAtomic converts a USD price to the integer atomic units the terms quote.
@@ -587,12 +628,12 @@ func x402TermsForConfig(
 	if sku == nil {
 		return nil, fmt.Errorf("unknown x402 sku: %s", skuId)
 	}
-	return x402TermsForSkuConfig(c, resource, sku, reason)
+	return x402TermsForSku(c, resource, sku, reason)
 }
 
-// x402TermsForSkuConfig is x402TermsForConfig for a sku already resolved, as a
-// compute credits purchase's quantity resolves it (x402_compute.go).
-func x402TermsForSkuConfig(
+// The terms of sku, which a payment for it is checked against, whether or not
+// the catalog has it (x402PaymentSkuById). To quote, use X402TermsFor.
+func x402TermsForSku(
 	c *X402Config,
 	resource string,
 	sku *X402Sku,
@@ -601,14 +642,13 @@ func x402TermsForSkuConfig(
 	if !c.Enabled {
 		return nil, fmt.Errorf("x402 is not enabled")
 	}
-	skuId := sku.SkuId
 	if sku.PriceUsd <= 0 {
-		return nil, fmt.Errorf("x402 sku %s has no price set", skuId)
+		return nil, fmt.Errorf("x402 sku %s has no price set", sku.SkuId)
 	}
 	if 0 < c.MaxPaymentUsd && c.MaxPaymentUsd < sku.PriceUsd {
 		return nil, fmt.Errorf(
 			"x402 sku %s price %.2f exceeds max_payment_usd %.2f",
-			skuId, sku.PriceUsd, c.MaxPaymentUsd,
+			sku.SkuId, sku.PriceUsd, c.MaxPaymentUsd,
 		)
 	}
 
@@ -886,6 +926,10 @@ type X402PurchaseArgs struct {
 	// For compute_credits alone: how many of the compute ledger's $5 steps to
 	// buy; 0 is one (x402_compute.go). Every other sku is sold one at a time.
 	Quantity int64 `json:"quantity,omitempty"`
+	// the agent key the purchase is made with, from the caller's session,
+	// never from the body: its payment and spend caps hold the purchase, and
+	// the purchase counts to its usage (agent_key_model.go)
+	ApiKeyId *server.Id `json:"-"`
 }
 
 type X402PurchaseResult struct {
@@ -900,6 +944,8 @@ type X402PurchaseResult struct {
 	Payer string `json:"payer,omitempty"`
 	// the protocol version of the payment, which its receipt is written in
 	X402Version int `json:"x402_version,omitempty"`
+	// what the sku bought (X402Sku.Kind)
+	Kind string `json:"kind,omitempty"`
 }
 
 // SettlementResponse is the purchase's SettlementResponse in the version the
@@ -944,10 +990,24 @@ type X402PaymentError struct {
 	// for a failed settlement: its response, in the payment's version
 	version    int
 	settlement *x402SettlementResponse
+	// for a settlement the facilitator broadcast and could not confirm: its
+	// answer, recorded for the network it was for (x402RecordSettlementPending)
+	pending *X402SettleResponse
 }
 
 func (self *X402PaymentError) Error() string {
 	return self.Message
+}
+
+// The settlement of a payment error for a settlement the facilitator
+// broadcast and could not confirm, or nil for any other error. The money may
+// still move, and the reconciler grants it once its chain confirms it.
+func x402PendingSettlement(err error) *X402SettleResponse {
+	paymentError := &X402PaymentError{}
+	if !errors.As(err, &paymentError) {
+		return nil
+	}
+	return paymentError.pending
 }
 
 // SettlementResponse is the failed settlement's SettlementResponse, in the
@@ -976,13 +1036,22 @@ func writeX402PurchaseError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	terms := paymentError.QuotedTerms()
-	if terms == nil {
-		http.Error(w, paymentError.Message, paymentError.Status)
-		return
-	}
 	if paymentError.settlement != nil {
 		writeX402Settlement(w, paymentError.version, paymentError.settlement)
+	}
+	terms := paymentError.QuotedTerms()
+	switch {
+	case terms != nil:
+	case paymentError.Reason == CryptoComputeErrorCodeSalesClosed || paymentError.Reason == CryptoComputeErrorCodeAgentSalesClosed:
+		// with its code, which a device's gateway passes on to its agents
+		w.Header().Set("Cache-Control", x402TermsCacheControl)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(paymentError.Status)
+		json.NewEncoder(w).Encode(map[string]string{"error": paymentError.Message, "reason": paymentError.Reason})
+		return
+	default:
+		http.Error(w, paymentError.Message, paymentError.Status)
+		return
 	}
 	WriteX402PaymentRequired(w, terms)
 }
@@ -1165,9 +1234,11 @@ func x402ExtraContains(extra map[string]any, want map[string]any) bool {
 //
 // It is the ONLY place an x402 payment turns into an entitlement, and it grants only
 // after the facilitator confirms settlement. The grants reuse the same seams as the
-// card/crypto flows, so an agent's Pro month is indistinguishable from a human's:
-//   - pro_1month -> a subscription renewal + a Pro balance (pro = true) for the month
+// card/crypto flows:
 //   - data_*     -> a data balance (pro = false), valid for pro.yml data_code.duration
+//   - pro_1month -> a subscription renewal + a Pro balance (pro = true) for the month,
+//     only for a payment of terms an earlier version quoted (x402PaymentSkuById)
+//   - the agents' skus -> x402_agent_skus.go
 func X402Purchase(
 	ctx context.Context,
 	networkId server.Id,
@@ -1193,11 +1264,79 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 		return nil, err
 	}
 
-	// rebuild the terms we would have quoted, so the payment is checked against OUR
-	// price and OUR merchant address -- never against anything the agent supplied
-	terms, err := x402TermsForSkuConfig(c, resource, sku, "")
+	// what the purchase may not do is refused before anything moves: the
+	// key's payment and spend caps, a seat without a live Team month, the
+	// day's load of compute credit (x402_agent_skus.go)
+	if err := x402PreSettleCheck(ctx, networkId, sku, purchase.ApiKeyId); err != nil {
+		return nil, err
+	}
+
+	verified, err := x402VerifyPayment(ctx, &networkId, payment, purchase, sku, resource)
 	if err != nil {
 		return nil, err
+	}
+	if beforeSettlement != nil {
+		beforeSettlement()
+	}
+	settled, err := x402SettleVerifiedPayment(ctx, &networkId, verified)
+	if err != nil {
+		return nil, err
+	}
+	return x402GrantSettledPayment(ctx, networkId, purchase, settled)
+}
+
+// A payment verified and settled for a sku, not yet granted.
+type x402SettledPayment struct {
+	sku            *X402Sku
+	prepared       *x402PreparedPayment
+	verifyResponse *X402VerifyResponse
+	settleResponse *X402SettleResponse
+}
+
+// A payment matched to the terms of its sku and verified by the facilitator,
+// not yet settled: nothing has moved.
+type x402VerifiedPayment struct {
+	sku *X402Sku
+	// what a settlement that fails is quoted again; nil for the Pro month
+	quotedTerms    *X402Terms
+	prepared       *x402PreparedPayment
+	verifyResponse *X402VerifyResponse
+}
+
+// The paying wallet, as the facilitator reported it at verify.
+func (self *x402VerifiedPayment) payer() string {
+	if self.verifyResponse == nil {
+		return ""
+	}
+	return self.verifyResponse.Payer
+}
+
+// Matches payment to the terms resource quotes for sku and has the
+// facilitator verify it. Nothing moves: a purchase that makes what it buys
+// (a paid agent sign-up's network, agent_signup.go; an agent's purchase with
+// no account, x402_agent_purchase.go) verifies first, makes it, and settles
+// only then (x402SettleVerifiedPayment), so a payment never settles for
+// something that was not made. networkId is the buyer's, or nil before its
+// network exists, and is only logged here.
+func x402VerifyPayment(
+	ctx context.Context,
+	networkId *server.Id,
+	payment string,
+	purchase *X402PurchaseArgs,
+	sku *X402Sku,
+	resource string,
+) (*x402VerifiedPayment, error) {
+	// rebuild the terms we would have quoted, so the payment is checked against OUR
+	// price and OUR merchant address -- never against anything the agent supplied
+	terms, err := x402TermsForSku(X402(), resource, sku, "")
+	if err != nil {
+		return nil, err
+	}
+	// what a payment that fails is quoted again: never the Pro month, whose
+	// terms only a payment made for an earlier version's quote is checked against
+	quotedTerms := terms
+	if sku.Pro {
+		quotedTerms = nil
 	}
 
 	// the header is base64 of the signed PaymentPayload; one that is not an x402
@@ -1214,14 +1353,14 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 		return nil, &X402PaymentError{
 			Status:  http.StatusPaymentRequired,
 			Message: err.Error(),
-			Terms:   terms,
+			Terms:   quotedTerms,
 		}
 	}
 
 	verifyResponse, err := x402Verify(ctx, prepared)
 	if err != nil {
 		// the facilitator's error quotes its answer, which stays in the log
-		glog.Errorf("[x402]verify failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
+		glog.Errorf("[x402]verify failed network=%s sku=%s v%d: %s\n", x402LogNetwork(networkId), sku.SkuId, prepared.version, err)
 		x402CountPayment(prepared.version, "facilitator_error")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 verify failed"}
 	}
@@ -1232,13 +1371,32 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 			Status:  http.StatusPaymentRequired,
 			Message: fmt.Sprintf("x402 payment invalid: %s", reason),
 			Reason:  reason,
-			Terms:   terms,
+			Terms:   quotedTerms,
 		}
 	}
 
-	if beforeSettlement != nil {
-		beforeSettlement()
-	}
+	return &x402VerifiedPayment{
+		sku:            sku,
+		quotedTerms:    quotedTerms,
+		prepared:       prepared,
+		verifyResponse: verifyResponse,
+	}, nil
+}
+
+// Settles a verified payment: from here on the money can move. A settlement
+// the facilitator could not confirm is recorded for networkId
+// (x402RecordSettlementPending), and its error carries the settlement
+// (x402PendingSettlement).
+func x402SettleVerifiedPayment(
+	ctx context.Context,
+	networkId *server.Id,
+	verified *x402VerifiedPayment,
+) (*x402SettledPayment, error) {
+	sku := verified.sku
+	terms := verified.quotedTerms
+	prepared := verified.prepared
+	verifyResponse := verified.verifyResponse
+
 	// From the settle on, the money can move whatever the agent does, so the
 	// settlement, the grant and the record of a grant that failed run on a
 	// context the request's end does not cancel. Each keeps its own bound: the
@@ -1251,7 +1409,7 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 
 	settleResponse, err := x402Settle(ctx, prepared)
 	if err != nil {
-		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
+		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", x402LogNetwork(networkId), sku.SkuId, prepared.version, err)
 		x402CountPayment(prepared.version, "facilitator_error")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 settle failed"}
 	}
@@ -1276,6 +1434,7 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 			Terms:      terms,
 			version:    prepared.version,
 			settlement: x402SettlementFor(prepared.version, settleResponse, settleResponse.Network, verifyResponse.Payer),
+			pending:    settleResponse,
 		}
 	}
 	if !settleResponse.Success {
@@ -1292,6 +1451,30 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 			settlement: x402SettlementFor(prepared.version, &failed, settleResponse.Network, verifyResponse.Payer),
 		}
 	}
+
+	return &x402SettledPayment{
+		sku:            sku,
+		prepared:       prepared,
+		verifyResponse: verifyResponse,
+		settleResponse: settleResponse,
+	}, nil
+}
+
+// Grants a settled payment to networkId: the grant, the Stripe record and the
+// result. The context the settle ran on, which the request's end does not
+// cancel, carries the grant.
+func x402GrantSettledPayment(
+	ctx context.Context,
+	networkId server.Id,
+	purchase *X402PurchaseArgs,
+	settled *x402SettledPayment,
+) (*X402PurchaseResult, error) {
+	c := X402()
+	sku := settled.sku
+	prepared := settled.prepared
+	verifyResponse := settled.verifyResponse
+	settleResponse := settled.settleResponse
+	ctx = withX402PurchaseApiKey(context.WithoutCancel(ctx), purchase.ApiKeyId)
 
 	// paid. grant it. The receipt, when one was asked for, commits with the
 	// grant in the account message outbox.
@@ -1342,6 +1525,7 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 		SkuId:       sku.SkuId,
 		Pro:         sku.Pro,
 		ByteCount:   sku.ByteCount,
+		Kind:        sku.Kind,
 		Transaction: settleResponse.Transaction,
 		Network:     settleResponse.Network,
 		Payer:       payer,
@@ -1358,14 +1542,14 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 // written leaves the log line as the only trace.
 func x402RecordSettlementPending(
 	ctx context.Context,
-	networkId server.Id,
+	networkId *server.Id,
 	sku *X402Sku,
 	prepared *x402PreparedPayment,
 	settleResponse *X402SettleResponse,
 ) {
 	glog.Errorf(
 		"[x402]SETTLEMENT PENDING network=%s sku=%s tx=%s network=%s v%d: not granted; check the transaction on chain\n",
-		networkId, sku.SkuId, settleResponse.Transaction, settleResponse.Network, prepared.version,
+		x402LogNetwork(networkId), sku.SkuId, settleResponse.Transaction, settleResponse.Network, prepared.version,
 	)
 	details := x402SettledNotGrantedDetails(sku, settleResponse, errors.New(x402SettlementPending))
 	details["x402_version"] = prepared.version
@@ -1373,7 +1557,7 @@ func x402RecordSettlementPending(
 	if err := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
 		RunId:     server.NewId(),
 		Store:     model.SubscriptionMarketX402,
-		NetworkId: &networkId,
+		NetworkId: networkId,
 		Action:    model.PaymentReconcileActionSettlementPending,
 		Evidence:  settleResponse.Transaction,
 		Details:   details,
@@ -1411,11 +1595,14 @@ func x402GrantSettled(
 	// other: the payment is recorded for the reconciler, not lost with the
 	// request
 	server.HandleError(func() {
-		if sku.SkuId == X402SkuComputeCredits {
+		switch {
+		case sku.SkuId == X402SkuComputeCredits:
 			err = x402GrantComputeCreditsFunc(ctx, networkId, sku, settleResponse)
-		} else if sku.Pro {
+		case sku.Pro:
 			err = x402GrantProMonthFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
-		} else {
+		case x402AgentSku(sku):
+			err = x402GrantAgentSkuFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
+		default:
 			err = x402GrantDataFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
 		}
 	}, func(grantErr error) {
@@ -1432,29 +1619,45 @@ func x402GrantSettled(
 
 	}
 	if err != nil {
-		glog.Errorf(
-			"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
-			networkId, sku.SkuId, settleResponse.Transaction, err,
-		)
-		recordErr := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
-			// a fresh provenance id, like the other webhook-time events
-			RunId:     server.NewId(),
-			Store:     model.SubscriptionMarketX402,
-			NetworkId: &networkId,
-			Action:    model.PaymentReconcileActionSettledNotGranted,
-			Evidence:  settleResponse.Transaction,
-			Details:   x402SettledNotGrantedDetails(sku, settleResponse, err),
-		})
-		if recordErr != nil {
-			// the log line above is now the only record
-			glog.Errorf(
-				"[x402]SETTLED BUT NOT GRANTED tx=%s could not be recorded for the reconciler: %s\n",
-				settleResponse.Transaction, recordErr,
-			)
-		}
+		x402RecordSettledNotGranted(ctx, networkId, sku, settleResponse, err)
 		return fmt.Errorf("x402 grant failed after settlement: %w", err)
 	}
 	return nil
+}
+
+// Records a settled payment that bought nothing yet for networkId, keyed by
+// its settle transaction, as a settled_not_granted reconciliation event: the
+// payment reconciler grants it from there (idempotent on the transaction),
+// and until it does the payment counts on the x402 rail of
+// urnetwork_subscription_payments_uncredited (PaymentsUncredited). A record
+// that cannot be written leaves the log line as the only trace.
+func x402RecordSettledNotGranted(
+	ctx context.Context,
+	networkId server.Id,
+	sku *X402Sku,
+	settleResponse *X402SettleResponse,
+	err error,
+) {
+	glog.Errorf(
+		"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
+		networkId, sku.SkuId, settleResponse.Transaction, err,
+	)
+	recordErr := addPaymentReconciliationEvent(nil, context.WithoutCancel(ctx), &model.PaymentReconciliationEvent{
+		// a fresh provenance id, like the other webhook-time events
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketX402,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionSettledNotGranted,
+		Evidence:  settleResponse.Transaction,
+		Details:   x402SettledNotGrantedDetails(sku, settleResponse, err),
+	})
+	if recordErr != nil {
+		// the log line above is now the only record
+		glog.Errorf(
+			"[x402]SETTLED BUT NOT GRANTED tx=%s could not be recorded for the reconciler: %s\n",
+			settleResponse.Transaction, recordErr,
+		)
+	}
 }
 
 // x402SettledNotGrantedDetails is what the reconciler needs to retry the grant
@@ -1487,13 +1690,13 @@ func x402SkuFromSettledNotGrantedDetails(details map[string]any) (*X402Sku, stri
 	}
 	// a compute credits payment's steps; absent for every other sku
 	quantity, _ := details["quantity"].(float64)
-	return &X402Sku{
+	return x402RestoreSkuKind(&X402Sku{
 		SkuId:     skuId,
 		PriceUsd:  priceUsd,
 		Pro:       pro,
 		ByteCount: model.ByteCount(byteCount),
 		Quantity:  int64(quantity),
-	}, network, nil
+	}), network, nil
 }
 
 // x402TransactionGranted reports, in its own read, whether the settle
@@ -1511,13 +1714,18 @@ func x402TransactionGrantedInConn(connOwner server.PgConn, ctx context.Context, 
 }
 
 // WriteX402UpgradeRequired turns an "upgrade required" auth result into a 402 with
-// payment terms, so an agent that asked for them can pay for a Pro month inline
-// and retry the SAME request. Returns true when it wrote the response.
+// payment terms, so an agent that asked for them can pay for a Team month inline,
+// which has Pro's limits and features, and retry the SAME request. Returns true when
+// it wrote the response.
 //
 // It is a no-op (false) when the result is not upgrade-required, when the caller
-// did not ask for terms (X402QuotesClient), or when x402 is off or cannot quote --
-// and then the normal JSON body with `upgrade_required` is written instead, which
-// is what the apps, the browser extensions and ur.io show an upgrade prompt from.
+// did not ask for terms (X402QuotesClient), or when x402 is off, sells no Team month
+// or cannot quote -- and then the normal JSON body with `upgrade_required` is written
+// instead, which is what the apps, the browser extensions and ur.io show an upgrade
+// prompt from, and which AnswerAgentRefusal words for an agent. Nothing else x402
+// sells lifts the refusal, so nothing else is quoted for it.
+//
+// Before, the terms were a Pro month's, which agents don't buy (owner 2026-12-18).
 func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *model.AuthNetworkClientResult) bool {
 	if result == nil || result.Error == nil || !result.Error.UpgradeRequired {
 		return false
@@ -1529,16 +1737,23 @@ func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *mo
 		return false
 	}
 
+	skuId := X402FetchProxyCapSkuId()
+	if skuId == "" {
+		return false
+	}
 	terms, err := X402TermsFor(
 		x402AuthClientResource,
-		X402SkuProMonth,
-		result.Error.Message,
+		skuId,
+		result.Error.AgentMessage(),
 	)
 	if err != nil {
-		// cannot quote (e.g. the Pro price is not filled in) -- fall back to the
+		// cannot quote (e.g. no network can be quoted now) -- fall back to the
 		// normal error body rather than emitting broken terms
 		glog.Errorf("[x402]could not quote upgrade terms: %s\n", err)
 		return false
+	}
+	if terms.V1 != nil {
+		terms.V1.Reason = result.Error.Reason
 	}
 
 	WriteX402PaymentRequired(w, terms)
@@ -1559,7 +1774,7 @@ func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *mo
 // the published browser extensions (no client info at all), which showed
 // "HTTP error! status: 402" at the free plan's hosted proxy cap (support inbox
 // 8244). Every client reads the JSON refusal, and an agent that did not ask can
-// still buy Pro at /x402/purchase and pay on its retry here.
+// still buy at /x402/purchase and retry.
 //
 // A request that already carries a payment (settled before the auth ran) is
 // never quoted again, so a refusal after a payment never asks for a second one.
@@ -1575,8 +1790,10 @@ const x402AuthClientResource = "/network/auth-client"
 
 // X402SettleInlineUpgrade settles a payment presented on a gated request: the
 // agent was quoted 402, signed a payment, and retried the same request with it
-// in PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). Settling grants Pro, so the
-// handler that runs next sees an upgraded network and simply succeeds.
+// in PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). The payment is for the Team month
+// WriteX402UpgradeRequired quotes, or for the Pro month an earlier version quoted.
+// Either grants Pro, so the handler that runs next sees an upgraded network and
+// simply succeeds.
 //
 // Returns true to continue handling the request (no payment presented, or the payment
 // settled). Returns false when it has already written an error response.
@@ -1618,18 +1835,18 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	// nothing is verified or settled for a guest network
-	// (purchase_guest_guard.go)
-	if err := X402RefuseGuest(clientSession); err != nil {
-		writeX402PurchaseError(w, err)
-		return false
+	skuIds := []string{}
+	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
+		skuIds = append(skuIds, skuId)
 	}
-
-	result, err := X402Purchase(
+	skuIds = append(skuIds, X402SkuProMonth)
+	result, err := X402PurchaseMatching(
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		payment,
-		&X402PurchaseArgs{SkuId: X402SkuProMonth},
+		// the key behind the caller's credential holds the payment to its caps
+		&X402PurchaseArgs{ApiKeyId: model.AgentKeyOfSession(clientSession)},
+		skuIds,
 		x402AuthClientResource,
 	)
 	if err != nil {
@@ -1689,6 +1906,13 @@ const (
 	x402SettleTransactionUsedReason  = "payment_already_used"
 )
 
+// Whether err is a purchase's refusal of a settle transaction another network
+// was granted, or first recorded for (x402GrantSettledPayment).
+func x402SettleTransactionUsedError(err error) bool {
+	paymentError := &X402PaymentError{}
+	return errors.As(err, &paymentError) && paymentError.Reason == x402SettleTransactionUsedReason
+}
+
 // The reconciliation events that record a settle transaction for the network
 // that presented it before any grant: the settlement the facilitator could
 // not confirm, and the settled payment whose grant failed. The reconciler
@@ -1742,6 +1966,9 @@ func x402SettleTransactionUseInTx(
 		UNION ALL
 		SELECT network_id FROM transfer_balance
 		WHERE purchase_token = $2
+		UNION ALL
+		SELECT network_id FROM x402_purchase
+		WHERE transaction_id = $2
 		`,
 		model.SubscriptionMarketX402,
 		transaction,
@@ -1899,6 +2126,8 @@ func x402GrantProMonthInTx(
 	if returnErr != nil {
 		return false, returnErr
 	}
+	// the purchase by its settle transaction, with the key it was made with
+	x402RecordPurchaseInTx(ctx, tx, networkId, sku, settleResponse, startTime)
 	addX402ReceiptInTx(ctx, tx, networkId, receipt, sku, settleResponse)
 	// the settle transaction had no grant: a new payment, posted once the
 	// transaction commits
@@ -1988,6 +2217,11 @@ func x402GrantDataInConn(connOwner server.PgConn,
 // x402GrantDataInTx is one attempt of the data grant, in the caller's
 // ReadCommitted transaction: the settle-transaction gate, then the data
 // balance, the receipt and the sales notice of the new payment.
+//
+// Data that would end as it starts is refused, not granted: the payment has
+// settled, so the caller records it and the payment reconciler grants it once
+// pro.yml has a duration (x402GrantSettled). The gate comes first, so a retry
+// of a payment that already has its data is still answered as granted.
 func x402GrantDataInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -2006,6 +2240,9 @@ func x402GrantDataInTx(
 	if grant, err := x402SettleTransactionGrantableInTx(ctx, tx, networkId, settleResponse.Transaction); !grant {
 		return false, err
 	}
+	if !startTime.Before(endTime) {
+		return false, fmt.Errorf("data code duration is not configured (pro.yml)")
+	}
 
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
 		NetworkId:             networkId,
@@ -2016,6 +2253,8 @@ func x402GrantDataInTx(
 		NetRevenue:            netRevenue,
 		PurchaseToken:         settleResponse.Transaction,
 	})
+	// the purchase by its settle transaction, with the key it was made with
+	x402RecordPurchaseInTx(ctx, tx, networkId, sku, settleResponse, startTime)
 	addX402ReceiptInTx(ctx, tx, networkId, receipt, sku, settleResponse)
 	// the settle transaction had no grant: a new payment, posted once the
 	// transaction commits
@@ -2113,64 +2352,119 @@ const x402PurchaseResource = "/x402/purchase"
 // No payment                         -> 402 + terms for the requested sku
 // PAYMENT-SIGNATURE or X-PAYMENT     -> verify, settle, grant, 200 + receipt header
 func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
-	x402PurchaseHandler(w, r, false)
-}
-
-// A separate computation-only entry under the device credential (QD-1940).
-func X402ComputeCreditsHandler(w http.ResponseWriter, r *http.Request) {
-	x402PurchaseHandler(w, r, true)
-}
-
-// Both entries quote and settle the same /x402/purchase resource.
-func x402PurchaseHandler(w http.ResponseWriter, r *http.Request, device bool) {
 	if !X402Enabled() {
 		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
 		return
 	}
+	clientSession, ok := x402PurchaseSession(w, r)
+	if !ok {
+		return
+	}
+	purchase, ok := x402ReadPurchaseArgs(w, r)
+	if !ok {
+		return
+	}
+	// 402 before sign-in (owner 2026-12-18): with no credential, the agents'
+	// skus are quoted, and a payment makes an agent-only network
+	// (x402_agent_purchase.go)
+	if r.Header.Get("Authorization") == "" {
+		if purchase.SkuId == "" {
+			// a probe with no body is quoted the agents' first offer
+			purchase.SkuId = x402AgentFirstSkuId(r.Context())
+		}
+		x402UnauthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
+		return
+	}
+	if purchase.SkuId == "" {
+		http.Error(w, "sku_id is required.", http.StatusBadRequest)
+		return
+	}
+	x402AuthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
+}
 
-	clientSession, err := session.NewClientSessionFromRequest(r)
-	if err != nil {
-		glog.Infof("[x402]client session error: %s\n", err)
-		http.Error(w, router.UnexpectedErrorMessage, http.StatusInternalServerError)
+// A separate computation-only entry under the device credential (QD-1940). It
+// quotes and settles the same /x402/purchase resource.
+func X402ComputeCreditsHandler(w http.ResponseWriter, r *http.Request) {
+	if !X402Enabled() {
+		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
+		return
+	}
+	clientSession, ok := x402PurchaseSession(w, r)
+	if !ok {
 		return
 	}
 	if err := clientSession.Auth(r); err != nil {
 		http.Error(w, "Not authorized.", http.StatusUnauthorized)
 		return
 	}
-
 	purchase := &X402PurchaseArgs{}
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 	if err != nil {
 		http.Error(w, "Could not read body.", http.StatusBadRequest)
 		return
 	}
-	if device {
-		if !x402ComputeDeviceBody(body, purchase) {
-			http.Error(w, "Compute credits require only sku_id and quantity.", http.StatusBadRequest)
-			return
-		}
-	} else if 0 < len(body) {
-		if err := json.Unmarshal(body, purchase); err != nil {
-			http.Error(w, "Could not parse body.", http.StatusBadRequest)
-			return
-		}
+	if !x402ComputeDeviceBody(body, purchase) {
+		http.Error(w, "Compute credits require only sku_id and quantity.", http.StatusBadRequest)
+		return
 	}
 	if purchase.SkuId == "" {
 		http.Error(w, "sku_id is required.", http.StatusBadRequest)
 		return
 	}
+	if clientSession.ByJwt.ClientId == nil || !clientSession.ByJwt.StrictExp {
+		http.Error(w, "A device credential is required.", http.StatusForbidden)
+		return
+	}
+	if !x402ComputeDeviceArgs(purchase, r.Header) {
+		http.Error(w, "Only compute credits are sold here.", http.StatusBadRequest)
+		return
+	}
+	x402SignedInPurchase(w, r, clientSession, purchase, x402PurchaseResource, true)
+}
 
-	if device {
-		if clientSession.ByJwt.ClientId == nil || !clientSession.ByJwt.StrictExp {
-			http.Error(w, "A device credential is required.", http.StatusForbidden)
-			return
-		}
-		if !x402ComputeDeviceArgs(purchase, r.Header) {
-			http.Error(w, "Only compute credits are sold here.", http.StatusBadRequest)
-			return
+// The request's session, before its credential is read: a peer address that
+// does not parse makes none, answered with the router's fixed text, never the
+// session's error, which quotes the address. false when it was answered.
+func x402PurchaseSession(w http.ResponseWriter, r *http.Request) (*session.ClientSession, bool) {
+	clientSession, err := session.NewClientSessionFromRequest(r)
+	if err != nil {
+		glog.Infof("[x402]client session error: %s\n", err)
+		http.Error(w, router.UnexpectedErrorMessage, http.StatusInternalServerError)
+		return nil, false
+	}
+	return clientSession, true
+}
+
+// The purchase's body, which may be empty; false when it was answered.
+func x402ReadPurchaseArgs(w http.ResponseWriter, r *http.Request) (*X402PurchaseArgs, bool) {
+	purchase := &X402PurchaseArgs{}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	if err != nil {
+		http.Error(w, "Could not read body.", http.StatusBadRequest)
+		return nil, false
+	}
+	if 0 < len(bytes.TrimSpace(body)) {
+		if err := json.Unmarshal(body, purchase); err != nil {
+			http.Error(w, "Could not parse body.", http.StatusBadRequest)
+			return nil, false
 		}
 	}
+	return purchase, true
+}
+
+// A purchase by a signed-in network, as before: its key's caps hold it.
+func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession, purchase *X402PurchaseArgs, resource string) {
+	if err := clientSession.Auth(r); err != nil {
+		http.Error(w, "Not authorized.", http.StatusUnauthorized)
+		return
+	}
+	x402SignedInPurchase(w, r, clientSession, purchase, resource, false)
+}
+
+// Quotes or settles purchase for clientSession, whose credential was read.
+func x402SignedInPurchase(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession, purchase *X402PurchaseArgs, resource string, device bool) {
+	// the key behind the caller's credential holds the purchase to its caps
+	purchase.ApiKeyId = model.AgentKeyOfSession(clientSession)
 
 	payment, err := x402PresentedPayment(r.Header)
 	if err != nil {
@@ -2179,6 +2473,10 @@ func x402PurchaseHandler(w http.ResponseWriter, r *http.Request, device bool) {
 	}
 
 	if payment == "" {
+		if purchase.SkuId == X402SkuProMonth {
+			http.Error(w, x402NotSoldMessage(), http.StatusBadRequest)
+			return
+		}
 		// not paid yet: quote the terms, for a compute credits purchase only
 		// once the network's limits would take it (x402_compute.go)
 		sku, err := x402PurchaseSku(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase)
@@ -2186,23 +2484,34 @@ func x402PurchaseHandler(w http.ResponseWriter, r *http.Request, device bool) {
 			writeX402PurchaseError(w, err)
 			return
 		}
-		terms, err := x402TermsForSkuConfig(
+		// a key's caps refuse before a quote: an agent is never offered what
+		// its key would not let it pay
+		if purchase.ApiKeyId != nil {
+			if err := x402PreSettleCheck(clientSession.Ctx, clientSession.ByJwt.NetworkId, sku, purchase.ApiKeyId); err != nil {
+				writeX402PurchaseError(w, err)
+				return
+			}
+		}
+		terms, err := x402TermsForSku(
 			X402(),
-			x402PurchaseResource,
+			resource,
 			sku,
-			fmt.Sprintf("payment required for %s", purchase.SkuId),
+			x402NetworkQuoteText(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase.SkuId, server.NowUtc()),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		WriteX402PaymentRequired(w, terms)
+		WriteX402PaymentRequired(w, x402WithAgentDiscovery(terms, purchase.SkuId))
 		return
 	}
 
-	// nothing is verified or settled for a guest network
-	// (purchase_guest_guard.go)
-	guestRefusal := X402RefuseGuest(clientSession)
+	// nothing is verified or settled for compute credits of a network nobody
+	// can sign in to again (compute_buyer_guest.go)
+	var guestRefusal error
+	if purchase.SkuId == X402SkuComputeCredits {
+		guestRefusal = x402RefuseComputeGuest(clientSession)
+	}
 	if guestRefusal != nil && !device {
 		writeX402PurchaseError(w, guestRefusal)
 		return
@@ -2212,7 +2521,7 @@ func x402PurchaseHandler(w http.ResponseWriter, r *http.Request, device bool) {
 	if device {
 		result, err = x402ComputeDevicePurchase(clientSession.Ctx, clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId, payment, purchase, guestRefusal)
 	} else {
-		result, err = X402Purchase(clientSession.Ctx, clientSession.ByJwt.NetworkId, payment, purchase, x402PurchaseResource)
+		result, err = X402Purchase(clientSession.Ctx, clientSession.ByJwt.NetworkId, payment, purchase, resource)
 	}
 	if err != nil {
 		x402LogPurchaseFailure("purchase", err)
@@ -2251,6 +2560,10 @@ func X402SkusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := X402()
+	skus := X402Skus()
+	for _, sku := range skus {
+		sku.Note = x402HostedProxyNote(sku, server.NowUtc())
+	}
 	networkIds := map[string]string{}
 	for _, network := range c.Networks {
 		if caip2, ok := x402Caip2Network(network); ok {
@@ -2263,7 +2576,7 @@ func X402SkusHandler(w http.ResponseWriter, r *http.Request) {
 		Networks:     c.Networks,
 		NetworkIds:   networkIds,
 		Asset:        c.Asset,
-		Skus:         X402Skus(),
+		Skus:         skus,
 	})
 	if err != nil {
 		http.Error(w, "Could not encode skus.", http.StatusInternalServerError)

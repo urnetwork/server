@@ -1313,6 +1313,10 @@ func TestRedisLeaseCoordinatorDialsThroughProcessGuard(t *testing.T) {
 // Integration setup pins its PostgreSQL resource through the process guard,
 // before any orphan sweep, CREATE DATABASE or Redis lease.
 func TestTestEnvSetupResolvesThroughProcessGuard(t *testing.T) {
+	// The refused setup leaves a pool on this test's own resources. Registered
+	// first, so that the reset runs last and the next pool opens on the resources
+	// of the environment.
+	t.Cleanup(PgReset)
 	childTestResources(t)
 	t.Setenv("BRINGYOUR_POSTGRES_HOSTNAME", "pg.fixture.invalid")
 	resolver := useTestEnvUnattestedNameGuard(t, "pg.fixture.invalid")

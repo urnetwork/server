@@ -70,12 +70,16 @@ func SnClientKeyObservations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, errors.New("400 Client-key batch request is invalid.")
 		}
-		for range request.Requests {
-			if err := controller.StReserveAttemptUpload(clientSession.Ctx, clientSession.ByJwt.UserId, protocol.MaxClientKeyHistoryResponseBytes); err != nil {
-				return nil, err
-			}
+		if err := controller.StReserveClientKeyObservations(clientSession.Ctx, clientSession.ByJwt.UserId, request.Requests); err != nil {
+			return nil, err
 		}
-		result, err := controller.SnClientKeyObservations(&request, clientSession)
+		// a reader that takes every member form says so; any other gets the
+		// contract it was built for
+		observe := controller.SnClientKeyObservations
+		if members := r.Header.Values(protocol.ClientKeyObservationMembersHeader); len(members) == 1 && members[0] == protocol.ClientKeyObservationMembersV1 {
+			observe = controller.SnClientKeyObservationMembers
+		}
+		result, err := observe(&request, clientSession)
 		if errors.Is(err, stabi.ErrClientKeyAuthorityRpcWork) {
 			w.Header().Set("X-Ur-Client-Key-Batch-Admission", "work")
 			return nil, errors.New("413 Client-key batch work admission refused.")

@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/internal/privateprovidercapture"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
@@ -49,11 +50,34 @@ var quiesceContractCompensations = model.QuiesceRedisContractCompensations
 
 const contractCompensationQuiesceTimeout = 5 * time.Second
 
+// Waits, within a bound, for the names that the network name checks compare
+// with. A test observes the call through this seam.
+var waitForNetworkNames = model.WaitForNetworkNames
+
+// Starts what the process keeps in memory and runs beside its routes, once it is
+// ready to; it waits for no load. A test replaces it through this seam.
+var startApiBackground = func(processCtx context.Context) *stats.Stats {
+	server.Warmup(apiWarmupTargets()...)
+	// the key-history and extender directory signers (G6, G8, connect
+	// PLATFORM-AUTH.md §11, §12); none without WARP_HOST
+	controller.StartApiPlatformSigners(processCtx)
+	statsHandle := stats.Enable(processCtx, nil)
+	if _, err := statsHandle.StartUpload(nil); err != nil {
+		glog.Infof("[api]stats upload init err=%s\n", err)
+	}
+	oauth.NewReaperWithDefaults(processCtx)
+	return statsHandle
+}
+
 type RunOptions struct {
 	Port int
 	// Optional owners for a process composing multiple service runners.
 	WarpStatus       *router.WarpStatusState
 	StartStatsPusher func(context.Context) func()
+	// Serves pprof on a loopback port for the run (internal/loopbackpprof),
+	// unless API_PPROF turns it off. The api command sets it; a process
+	// composing several services leaves it off.
+	LoopbackPprof bool
 }
 
 // The lb streams the request body of a `streamable_paths` route through at
@@ -110,6 +134,9 @@ func (self RunOptions) Validate() error {
 // readiness, warmup, metrics, and drain behavior cannot diverge.
 func Run(ctx context.Context, options RunOptions) error {
 	controller.InstallComputeEnclaveWallet()
+	controller.InstallComputeAbuseHoldRooms()
+	// the model files config holds are checked beside the start, not before it: until its check ends a file answers 503
+	server.ConfigComputeModelStore().Check()
 	startStatsPusher := options.StartStatsPusher
 	if startStatsPusher == nil {
 		startStatsPusher = server.StartStatsPusher
@@ -131,6 +158,16 @@ func runWithDependencies(
 	}
 	if err := options.Validate(); err != nil {
 		return err
+	}
+	if options.LoopbackPprof {
+		// up before readiness, so a stuck start can be profiled, and closed
+		// last, after the drain
+		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Api, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+		if err != nil {
+			// Optional diagnostics must not gate serving.
+			glog.Errorf("[api]loopback pprof unavailable (%s); continuing primary startup\n", err)
+		}
+		defer pprofListener.Close()
 	}
 
 	processCtx, processCancel := context.WithCancel(context.Background())
@@ -167,16 +204,17 @@ func runWithDependencies(
 	admitted := false
 	flushStats := func() {}
 	if err := activateAfterReadiness(ctx, readiness, func() {
-		server.Warmup(apiWarmupTargets()...)
-		controller.StartMetrics(processCtx)
-		// the key-history and extender directory signers (G6, G8, connect
-		// PLATFORM-AUTH.md §11, §12); none without WARP_HOST
-		controller.StartApiPlatformSigners(processCtx)
-		statsHandle = stats.Enable(processCtx, nil)
-		if _, err := statsHandle.StartUpload(nil); err != nil {
-			glog.Infof("[api]stats upload init err=%s\n", err)
+		statsHandle = startApiBackground(processCtx)
+		// A process that serves before its names are loaded cannot answer a name
+		// check (model/network_name_load.go), so the process it replaces serves
+		// until then. Past the bound it serves without them, and only the name
+		// checks wait.
+		startTime := time.Now()
+		if waitForNetworkNames(ctx) {
+			glog.Infof("[api]network names loaded, the start waited %s\n", time.Since(startTime).Round(time.Millisecond))
+		} else {
+			glog.Infof("[api]network names not loaded after %s\n", time.Since(startTime).Round(time.Millisecond))
 		}
-		oauth.NewReaperWithDefaults(processCtx)
 	}); err != nil {
 		glog.Infof("[api]not ready (%s)\n", err)
 		options.WarpStatus.SetNotReady(err)

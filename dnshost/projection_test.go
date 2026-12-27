@@ -157,18 +157,20 @@ func TestHostedDnsGatesUseTheVerifiedProjection(t *testing.T) {
 	}
 }
 
-// The tier fact beside api's local_store marker (owner decision of 2026-12-08; storage-community-gates, D-ACL-26):
-// the block's own source reads the network's plan from Postgres (model.AclGateCommunityTier), so api's marker for a
-// Community network, or a Pro one whose store is its own devices' (owner, 2026-12-22), loads it as a local store. The
-// marker for a network whose log api holds, a misanswer, still fails the load; such a network loads as before
-// (TestHostedDnsGatesUseTheVerifiedProjection).
+// Where the network's storage is, beside api's local_store marker (owner decision of 2026-12-08;
+// storage-community-gates, D-ACL-26): the block's own source reads it from Postgres (model.AclGateCommunityTier), so
+// api's marker for a Community network loads it as a local store, where the marker failed every load before, and so it
+// does for a Pro network without a compute plan, which keeps its own storage too (DESIGN.md §11.13.1). The marker for a
+// Pro network whose log api holds, which stays api's (owner decision 1188), is a misanswer and still fails the load; a
+// network api answers with its log loads as before (TestHostedDnsGatesUseTheVerifiedProjection).
 func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
 		communityId := sidecar.Id(server.NewId())
-		proId, hostedId := sidecar.Id(server.NewId()), sidecar.Id(server.NewId())
+		proId := sidecar.Id(server.NewId())
+		proHeldId := sidecar.Id(server.NewId())
 		now := server.NowUtc()
-		for _, networkId := range []sidecar.Id{proId, hostedId} {
+		for _, networkId := range []sidecar.Id{proId, proHeldId} {
 			model.AddTransferBalance(ctx, &model.TransferBalance{
 				NetworkId:             server.Id(networkId),
 				StartTime:             now.Add(-time.Hour),
@@ -180,10 +182,8 @@ func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 				Pro:                   true,
 			})
 		}
-		if server.SidecarMg2Linked() {
-			if _, err := model.AdvanceNetworkAclHead(ctx, server.Id(hostedId), 1, make([]byte, 32), false); err != nil {
-				t.Fatal(err)
-			}
+		if err := model.Testing_HoldNetworkLog(ctx, server.Id(proHeldId)); err != nil {
+			tb.Fatal(err)
 		}
 		bearer := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x29}, 32))
 		// api's marker for every network, as it answers a Community network's
@@ -239,13 +239,10 @@ func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		if err := load(communityId); err != nil {
 			t.Fatalf("the Community network: %v", err)
 		}
-		// a binary with no compute plans to read keeps every Pro network's log at api
-		if model.GetNetworkStoragePlan(ctx, server.Id(proId)).PlanRules {
-			if err := load(proId); err != nil {
-				t.Fatalf("the Pro network whose store is its own devices': %v", err)
-			}
+		if err := load(proId); err != nil {
+			t.Fatalf("the Pro network without a compute plan: %v", err)
 		}
-		if err := load(hostedId); !errors.Is(err, sidecar.ErrAclGateApiReply) || errors.Is(err, sidecar.ErrAclGateLocalStore) {
+		if err := load(proHeldId); !errors.Is(err, sidecar.ErrAclGateApiReply) || errors.Is(err, sidecar.ErrAclGateLocalStore) {
 			t.Fatalf("the Pro network whose log api holds: %v", err)
 		}
 	})

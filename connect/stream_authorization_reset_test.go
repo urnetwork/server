@@ -91,7 +91,7 @@ func authorizedResetHop(t testing.TB, clientId server.Id, version uint32) model.
 	networkId, userId := server.NewId(), server.NewId()
 	for _, id := range []server.Id{clientId, peerId} {
 		credential := session.NewByJwt(networkId, userId, "synthetic-stream-reset", false, false).Client(server.NewId(), id)
-		if err := session.PublishConnectionAuthority(ctx, credential, server.NewId(), version, server.NowUtc().Add(time.Minute)); err != nil {
+		if err := session.PublishConnectionAuthority(ctx, credential, server.NewId(), version, server.NowUtc().Add(time.Minute), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 	}
