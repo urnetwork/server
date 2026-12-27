@@ -7,7 +7,7 @@ package sidecare2e
 // The apps are processes of their own and reach it as they reach the real one.
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
-// sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
+// sign-up's code, a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
 // (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
 // (alone_world_mail_test.go); and, with the internet's names
 // in its container, what a scripted model says (alone_world_compute_test.go), what a person does at a git host
@@ -59,11 +59,11 @@ func TestAloneWorld(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
-			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
-			// one, as at the release (session/AUTH.md, section 4). The services read the features that the apps' first record
-			// turns on, without which no network whose storage is with us starts. The storage format is the release's only one
-			// (owner decision 1583): with the earlier one no secret, calendar or provider key can be saved on our storage. What was
-			// replaced is deleted for real from the first day (owner decision 1585)
+			// Sidecar is open for everybody, and an earlier sign-in is a limited one, as at the release (session/AUTH.md,
+			// section 4). The services read the features that the apps' first record turns on, without which no network whose
+			// storage is with us starts. The storage format is the release's only one (owner decision 1583): with the earlier
+			// one no secret, calendar or provider key can be saved on our storage. What was replaced is deleted for real from
+			// the first day (owner decision 1585)
 			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
 				"  format2: {enabled: true, percent: 100, purge: on, drop: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
@@ -78,7 +78,8 @@ func TestAloneWorld(t *testing.T) {
 		freeData := model.Pro().Free.Data
 		model.Pro().Free.Data = 30 * model.Gib
 		t.Cleanup(func() { model.Pro().Free.Data = freeData })
-		beta := newAloneBeta(t)
+		// api is built with stage 2's tag at the release: every network can set up a device
+		t.Cleanup(model.Testing_SetSidecarStage2Live(true))
 		settings.world = func(settings *WorldSettings) {
 			if settings.T3.Exchange == nil {
 				settings.T3.Exchange = sidecart3.DefaultExchangeSettings()
@@ -103,7 +104,7 @@ func TestAloneWorld(t *testing.T) {
 		web := newAloneWeb(ctx, world)
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
-		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
+		parts := []aloneControlled{people, rest, newAloneCompany(t, world), aloneAsked{}, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
 		search, service := (*aloneSearch)(nil), (*aloneService)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)

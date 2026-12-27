@@ -188,8 +188,6 @@ type SidecarConfigSettings struct {
 	// service, so a gate moves everywhere within a minute of a config push.
 	// Non-positive rereads on every call.
 	RereadInterval time.Duration
-	// Bound each independent database read. Non-positive expires immediately.
-	AdmissionTimeout time.Duration
 }
 
 // §19.11's interval.
@@ -197,7 +195,6 @@ func DefaultSidecarConfigSettings() *SidecarConfigSettings {
 	return &SidecarConfigSettings{
 		RereadInterval:         60 * time.Second,
 		SwitchesRereadInterval: 20 * time.Second,
-		AdmissionTimeout:       5 * time.Second,
 	}
 }
 
@@ -287,8 +284,6 @@ type SidecarConfig struct {
 
 	// the networks that may hold strict_exp clients before stage 2 (D-TRUST-3)
 	previewNetworkIds map[Id]bool
-	// Share the immutable member set with the service gates.
-	admittedNetworkIds map[Id]bool
 
 	// sign-ins first made before it are limited; zero for a file that sets none
 	fullSignInsSince time.Time
@@ -325,9 +320,9 @@ type SidecarConfig struct {
 	downgradeGraceMode SidecarDowngradeGraceMode
 }
 
-// Whether the network is listed for preview or admitted to the beta.
+// Whether the network is listed for preview.
 func (self *SidecarConfig) PreviewNetwork(networkId Id) bool {
-	return self.previewNetworkIds[networkId] || self.admittedNetworkIds[networkId]
+	return self.previewNetworkIds[networkId]
 }
 
 // The time from which a sign-in without the limited claim is a full one, false
@@ -525,6 +520,11 @@ func ReadSidecarConfigFile(path string) (*SidecarConfig, error) {
 	return parseSidecarConfig(data)
 }
 
+// ParseSidecarConfigText is ReadSidecarConfigFile for a text that is in no file.
+func ParseSidecarConfigText(data []byte) (*SidecarConfig, error) {
+	return parseSidecarConfig(data)
+}
+
 // Parses the text of a sidecar.yml as a read of the file does.
 func parseSidecarConfig(data []byte) (*SidecarConfig, error) {
 	y := &sidecarConfigYaml{}
@@ -659,7 +659,7 @@ var defaultSidecarConfigReader = newSidecarConfigReader(DefaultSidecarConfigSett
 
 // The current sidecar.yml.
 func CurrentSidecarConfig() *SidecarConfig {
-	return sidecarAdmissions.get(defaultSidecarConfigReader.get(), false)
+	return defaultSidecarConfigReader.get()
 }
 
 // Stands in for sidecar.yml until the returned pop. The next read answers with it

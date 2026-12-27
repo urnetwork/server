@@ -223,13 +223,13 @@ func TestListOverdueLegalRequests(t *testing.T) {
 			t.Fatalf("overdue before its 8 h: %d", len(overdue))
 		}
 		overdue := ListOverdueLegalRequests(ctx, now.Add(9*time.Hour), 10)
-		if len(overdue) != 1 || overdue[0].RequestId != order.RequestId {
+		if len(overdue) != 1 || overdue[0].RequestId != order.RequestId || CountOverdueLegalRequests(ctx, now.Add(9*time.Hour)) != 1 {
 			t.Fatalf("overdue past its 8 h: %+v", overdue)
 		}
 		if _, err := CloseLegalRequest(ctx, order.RequestId, now.Add(10*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if overdue := ListOverdueLegalRequests(ctx, now.Add(11*time.Hour), 10); len(overdue) != 0 {
+		if overdue := ListOverdueLegalRequests(ctx, now.Add(11*time.Hour), 10); len(overdue) != 0 || CountOverdueLegalRequests(ctx, now.Add(11*time.Hour)) != 0 {
 			t.Fatalf("a closed request overdue: %d", len(overdue))
 		}
 	})

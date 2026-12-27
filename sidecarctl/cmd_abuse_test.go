@@ -282,6 +282,10 @@ func testAbuseKindCases() []*testAbuseKindCase {
 			},
 		},
 		{
+			kind:     "legal_requests_overdue",
+			wantBody: map[string]any{"kind": "legal_requests_overdue"},
+		},
+		{
 			kind: "file_notice",
 			args: []string{"-class=registrar", "-target= sidecarctl-test.example ", "-category= phishing ", "-barred"},
 			wantBody: map[string]any{
@@ -784,7 +788,7 @@ func TestAbuseStaffKindsMatchTheRoute(t *testing.T) {
 			t.Errorf("%s sends %v, and bringyour.yml documents %v", kindSpec.kind, sentFields, documentedFields)
 		}
 	}
-	if len(abuseStaffKindSpecs()) != 19 {
-		t.Fatalf("%d kinds, want the seven ABUSE-M5-12 documents, file_notice (owner decision 612) and the eleven about network names", len(abuseStaffKindSpecs()))
+	if len(abuseStaffKindSpecs()) != 20 {
+		t.Fatalf("%d kinds, want the seven ABUSE-M5-12 documents, file_notice (owner decision 612), legal_requests_overdue and the eleven about network names", len(abuseStaffKindSpecs()))
 	}
 }
