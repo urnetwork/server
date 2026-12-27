@@ -79,9 +79,9 @@ type OperatorBlockTrafficRollupSettings struct {
 	StatementTimeout time.Duration
 }
 
-// Eight hours of sweep time a run, each statement about 6 s on Main
-// (operatorBlockPointsSweepReadDuration): a week's backlog, such as the open
-// block when the rollup first runs, takes about a day of hourly runs.
+// Eight hours of sweep time a run, unless its budget ends first: a week's
+// backlog, such as the open block when the rollup first runs, takes about a day
+// of hourly runs.
 func DefaultOperatorBlockTrafficRollupSettings() *OperatorBlockTrafficRollupSettings {
 	return &OperatorBlockTrafficRollupSettings{
 		SettleTime:       OperatorBlockPointsSettleTime,

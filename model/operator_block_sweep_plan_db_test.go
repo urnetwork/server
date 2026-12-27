@@ -44,6 +44,58 @@ var sweepPlanTestJoinSql = `
 	GROUP BY sweep.network_id
 `
 
+// The same sweeps with each contract looked up in a subquery of its own. It
+// shows that the test sees lookups that the parallel workers don't make.
+var sweepPlanTestSubquerySql = `
+	SELECT
+		sweep.network_id,
+		SUM(sweep.payout_byte_count)::bigint,
+		MIN(sweep.sweep_time),
+		COUNT(*)
+	FROM transfer_escrow_sweep AS sweep
+	CROSS JOIN LATERAL (
+		SELECT contract.contract_id
+		FROM transfer_contract AS contract
+		WHERE
+			contract.contract_id = sweep.contract_id AND
+			$3 <= contract.close_time AND
+			contract.outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination')
+		OFFSET 0
+	) AS settled_contract
+	WHERE
+		$1 <= sweep.sweep_time AND
+		sweep.sweep_time < $2 AND
+		sweep.payment_id IS NULL AND
+		` + pointsPaidSweepSql("sweep") + `
+	GROUP BY sweep.network_id
+`
+
+// The contract days of `leaves` that a plan reads in the session's own process
+// alone, and whether it starts parallel workers at all.
+func sweepPlanTestLeaderDays(t testing.TB, raw []byte, leaves []string) (leader []string, parallel bool) {
+	t.Helper()
+	var plans []map[string]any
+	server.Raise(json.Unmarshal(raw, &plans))
+	var inspect func(node map[string]any, gathered bool)
+	inspect = func(node map[string]any, gathered bool) {
+		if kind, _ := node["Node Type"].(string); kind == "Gather" || kind == "Gather Merge" {
+			gathered = true
+			parallel = true
+		}
+		if relation, _ := node["Relation Name"].(string); !gathered && slices.Contains(leaves, relation) && !slices.Contains(leader, relation) {
+			leader = append(leader, relation)
+		}
+		if children, ok := node["Plans"].([]any); ok {
+			for _, child := range children {
+				inspect(child.(map[string]any), gathered)
+			}
+		}
+	}
+	inspect(plans[0]["Plan"].(map[string]any), false)
+	slices.Sort(leader)
+	return
+}
+
 // The contract days of `leaves` that a plan reads by anything but one contract
 // id at a time.
 func sweepPlanTestWholeDays(t testing.TB, raw []byte, leaves []string) (whole []string) {
@@ -86,6 +138,9 @@ func sweepPlanTestWholeDays(t testing.TB, raw []byte, leaves []string) (whole []
 // large share of the index. As a plain join the statement then reads every
 // contract of every day instead: here the join looks up its contracts while
 // the days are full, and reads whole days once the oldest is nearly empty.
+//
+// And the parallel workers make the lookups. In a subquery of its own a lookup
+// is left to the session's own process, one contract after the other.
 func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -104,6 +159,13 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 			// the pool hands the connection to the next test
 			server.RaisePgResult(conn.Exec(ctx, `RESET random_page_cost`))
 			server.RaisePgResult(conn.Exec(ctx, `RESET effective_cache_size`))
+			server.RaisePgResult(conn.Exec(ctx, `
+				RESET parallel_setup_cost;
+				RESET parallel_tuple_cost;
+				RESET min_parallel_table_scan_size;
+				RESET min_parallel_index_scan_size;
+				RESET max_parallel_workers_per_gather
+			`))
 			conn.Release()
 		}()
 		// production's page cost, and a cache far smaller than the contract
@@ -191,6 +253,27 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 		server.Raise(err)
 		if whole := sweepPlanTestWholeDays(t, results[0].Rows[0][0], leaves); 0 < len(whole) {
 			problems = append(problems, fmt.Sprintf("planned for any values it reads all of %v", whole))
+		}
+
+		// workers cost nothing here, as for a window with far more sweeps
+		server.RaisePgResult(conn.Exec(ctx, `
+			SET parallel_setup_cost = 0;
+			SET parallel_tuple_cost = 0;
+			SET min_parallel_table_scan_size = 0;
+			SET min_parallel_index_scan_size = 0;
+			SET max_parallel_workers_per_gather = 4
+		`))
+		explainLeader := func(sql string) (leader []string, parallel bool) {
+			t.Helper()
+			var raw []byte
+			server.Raise(conn.QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+sql, windowStart, windowEnd, oldDay).Scan(&raw))
+			return sweepPlanTestLeaderDays(t, raw, leaves)
+		}
+		if leader, parallel := explainLeader(sweepPlanTestSubquerySql); !parallel || len(leader) == 0 {
+			t.Fatalf("lookups in a subquery run in the session's own process for %v (parallel %t), so this test shows nothing", leader, parallel)
+		}
+		if leader, parallel := explainLeader(operatorBlockPointsSweepSql); !parallel || 0 < len(leader) {
+			problems = append(problems, fmt.Sprintf("the session's own process alone looks up the contracts of %v (parallel %t)", leader, parallel))
 		}
 		if 0 < len(problems) {
 			t.Fatalf("the operator block sweeps do not look up their contracts: %s", strings.Join(problems, "; "))
