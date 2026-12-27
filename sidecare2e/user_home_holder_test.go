@@ -121,8 +121,11 @@ func configureUserHomeStore(ctx context.Context, t testing.TB, world *World, net
 	if writer == nil {
 		t.Fatal("the owner has no confirmed config writer")
 	}
-	keyPin, err := writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		return head.WithFile(sidecar.ConfigHeadSocketKeyPath, wire)
+	// another device's writer may be turning the socket key for a removal just before this
+	keyPin, err := saveWorldBase(ctx, world.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadSocketKeyPath, wire)
+		})
 	})
 	if err != nil {
 		t.Fatal(err)
