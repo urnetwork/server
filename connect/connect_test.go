@@ -1064,6 +1064,7 @@ func testConnect(
 			select {
 			case <-ack:
 			case <-time.After(5 * time.Second):
+				t.Logf("client A: provide modes not acknowledged after 5s, going on")
 			}
 		}()
 
@@ -1081,6 +1082,7 @@ func testConnect(
 			select {
 			case <-ack:
 			case <-time.After(5 * time.Second):
+				t.Logf("client B: provide modes not acknowledged after 5s, going on")
 			}
 		}()
 

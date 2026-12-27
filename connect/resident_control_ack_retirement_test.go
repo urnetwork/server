@@ -238,3 +238,93 @@ func testResidentAcknowledgedControlQueueSurvivesRetirement(t *testing.T, idleEx
 		t.Fatal("controller context remained live after resident client join")
 	}
 }
+
+// A receive sequence of the resident's client can be between taking a control
+// and handing it over when the resident retires. What it hands over then is
+// acknowledged like any other, so the retiring resident must apply it: a lost
+// provide registration leaves the client without permission for good. The held
+// callback is the exact barrier; no sleeps or database are used.
+func TestResidentAppliesControlDeliveredWhileRetiring(t *testing.T) {
+	testCtx, testCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer testCancel()
+	settings := DefaultExchangeSettings()
+	resident := newResidentCallbackLifecycleFixture(t, testCtx, settings)
+	resident.client.ContractManager().AddNoContractPeer(clientconnect.Id(resident.clientId))
+	var handled atomic.Int32
+	resident.residentController.beforeHandleControlFramesForTest = func() { handled.Add(1) }
+
+	delivering := make(chan struct{})
+	release := make(chan struct{})
+	var deliveringOnce sync.Once
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	resident.clientReceiveUnsub = resident.client.AddReceiveCallback(func(source clientconnect.TransferPath, frames []*protocol.Frame, peer clientconnect.Peer) {
+		for _, frame := range frames {
+			// the client also announces its own key; only this test's control counts
+			if frame.MessageType == protocol.MessageType_TestSimpleMessage {
+				deliveringOnce.Do(func() { close(delivering) })
+				<-release
+				resident.handleClientReceive(source, []*protocol.Frame{frame}, peer)
+			}
+		}
+	})
+	residentSend, residentReceive, closeTransport, err := resident.AddTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sourceSettings := clientconnect.DefaultClientSettings()
+	sourceSettings.EncryptionSettings.Mode = clientconnect.EncryptionModeOff
+	sourceSettings.ControlPingTimeout = 0
+	sourceSettings.Log = clientconnect.NewNoopLogger()
+	sourceClient := clientconnect.NewClient(
+		testCtx,
+		clientconnect.Id(resident.clientId),
+		clientconnect.NewNoContractClientOob(),
+		sourceSettings,
+	)
+	sourceClient.ContractManager().AddNoContractPeer(clientconnect.ControlId)
+	sourceSendTransport := clientconnect.NewSendGatewayTransport()
+	sourceReceiveTransport := clientconnect.NewReceiveGatewayTransport()
+	sourceClient.RouteManager().UpdateTransport(sourceSendTransport, []clientconnect.Route{residentReceive})
+	sourceClient.RouteManager().UpdateTransport(sourceReceiveTransport, []clientconnect.Route{residentSend})
+	defer func() {
+		unblock()
+		sourceClient.RouteManager().RemoveTransport(sourceSendTransport)
+		sourceClient.RouteManager().RemoveTransport(sourceReceiveTransport)
+		sourceClient.CloseAndWait(testCtx)
+		resident.CloseAndWait(testCtx)
+		closeTransport()
+	}()
+
+	acked := make(chan error, 1)
+	frame := clientconnect.RequireToFrameWithDefaultProtocolVersion(
+		&protocol.SimpleMessage{Content: "control delivered while retiring"},
+	)
+	if !sourceClient.SendWithTimeout(frame, clientconnect.ControlId, func(err error) { acked <- err }, time.Second) {
+		clientconnect.MessagePoolReturn(frame.MessageBytes)
+		t.Fatal("the control was not admitted")
+	}
+	select {
+	case <-delivering:
+	case <-testCtx.Done():
+		t.Fatal("the control did not reach the resident's client")
+	}
+
+	resident.Close()
+	unblock()
+	if err := resident.CloseAndWait(testCtx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-acked:
+		if err != nil {
+			t.Fatal("the control was not acknowledged", err)
+		}
+	case <-testCtx.Done():
+		t.Fatal("the control was not acknowledged")
+	}
+	if got := handled.Load(); got != 1 {
+		t.Fatalf("the retiring resident acknowledged a control and applied it %d times, want 1", got)
+	}
+}
