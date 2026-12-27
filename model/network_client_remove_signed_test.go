@@ -641,7 +641,7 @@ func letTestDevicesIn(ctx context.Context, networkId server.Id, devices ...*test
 		seeds = append(seeds, &sidecarLetInSeed{sidecarId: device.sidecarId})
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
-		seedSidecarLetInsInTx(ctx, tx, networkId, seeds, server.NowUtc())
+		seedSidecarLetInsInTx(ctx, tx, networkId, seeds, 1, server.NowUtc())
 	})
 }
 

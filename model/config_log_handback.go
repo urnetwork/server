@@ -178,7 +178,7 @@ func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin
 			setNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc())
 			if !waits || version < int64(pin.GetVersion()) {
 				// asked again at the same end, the devices may have said more since
-				seedSidecarLetInsInTx(ctx, tx, networkId, letIn, server.NowUtc())
+				seedSidecarLetInsInTx(ctx, tx, networkId, letIn, pin.GetVersion(), server.NowUtc())
 			}
 			stopped = true
 		})
