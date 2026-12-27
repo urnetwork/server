@@ -158,40 +158,55 @@ func TestDnsCustomHostAddRefusals(t *testing.T) {
 	})
 }
 
-// A personal network can map a verified domain. Pending rows reserve both quotas exactly once, even at
-// capacity on a replay. Increasing just one limit cannot admit a new mapping while the other is full.
+// A personal network can map a verified domain. A pending row takes one DNS entry exactly once, even at capacity on a
+// replay, and no published name of the plan, whose limit is full here (owner decision 1509): the plan's DNS entries
+// are what holds the count of own hosts, on Free and on Team alike.
 func TestDnsCustomHostPersonalLimitsAndReplay(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		world := newTestDnsCustomHostWorld(t, ctx)
-		testDnsSetTeam(t, map[server.Id]bool{})
-		world.limits.set(DnsEntriesLimitKey, 1)
-		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 1)
-		first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
-		second := &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: first.Owner}
-		for range 2 {
-			answer, err := world.add(ctx, first)
-			if err != nil || answer.CustomHost.State != sidecar.DnsCustomHostStatePending || DnsEntryCount(ctx, world.networkId) != 1 {
-				t.Fatalf("pending host after add: %+v, %v", answer, err)
+		for _, team := range []bool{false, true} {
+			world := newTestDnsCustomHostWorld(t, ctx)
+			testDnsSetTeam(t, map[server.Id]bool{world.networkId: team})
+			world.limits.set(DnsEntriesLimitKey, 1)
+			world.limits.set(sidecar.AclTlsEndpointsLimitKey, 0)
+			first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
+			second := &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: first.Owner}
+			for range 2 {
+				answer, err := world.add(ctx, first)
+				if err != nil || answer.CustomHost.State != sidecar.DnsCustomHostStatePending || DnsEntryCount(ctx, world.networkId) != 1 {
+					t.Fatalf("pending host after add: %+v, %v", answer, err)
+				}
 			}
-		}
-		// The test plan can buy more DNS entries. Its endpoint limit has no upgrade.
-		for _, want := range []struct {
-			status  int
-			refusal sidecar.QuotaRefusal
-		}{
-			{http.StatusPaymentRequired, sidecar.QuotaRefusal{LimitKey: DnsEntriesLimitKey, Limit: 1, Used: 1, Upgrade: true}},
-			{http.StatusTooManyRequests, sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, Used: 1}},
-		} {
 			_, err := world.add(ctx, second)
 			e := testDnsApiError(t, err)
-			if e.Status != want.status || e.Refusal == nil || *e.Refusal != want.refusal || world.row(ctx, second.Host) != nil {
-				t.Fatalf("want %d %+v, got %d %+v", want.status, want.refusal, e.Status, e.Refusal)
+			want := sidecar.QuotaRefusal{LimitKey: DnsEntriesLimitKey, Limit: 1, Used: 1, Upgrade: true}
+			if e.Status != http.StatusPaymentRequired || e.Refusal == nil || *e.Refusal != want || world.row(ctx, second.Host) != nil {
+				t.Fatalf("want %+v, got %d %+v", want, e.Status, e.Refusal)
 			}
-			world.limits.set(want.refusal.LimitKey, 2)
+			world.limits.set(DnsEntriesLimitKey, 2)
+			if _, err := world.add(ctx, second); err != nil || DnsEntryCount(ctx, world.networkId) != 2 {
+				t.Fatalf("second host with room for one more DNS entry: %v", err)
+			}
 		}
-		if _, err := world.add(ctx, second); err != nil || DnsEntryCount(ctx, world.networkId) != 2 {
-			t.Fatalf("second host with room in both limits: %v", err)
+	})
+}
+
+// No address of the person's own is outside the count: a wildcard is no custom host, and neither is a host under a
+// domain the network has not proved, so neither gets a row, and the map tlsedge routes by holds rows alone.
+func TestDnsCustomHostWildcardAndUnprovenHostTakeNoRow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		owner := "shop." + world.apex
+		for _, mode := range []string{sidecar.DnsCustomHostModeStrong, sidecar.DnsCustomHostModeWeak} {
+			for _, host := range []string{"*." + world.domain, "*", "a.*." + world.domain, "www.other-" + world.domain, "other.example"} {
+				if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: owner, Mode: mode, WeakDisclosureAccepted: true}); err == nil {
+					t.Errorf("%s host %s was mapped", mode, host)
+				}
+			}
+		}
+		if count := DnsEntryCount(ctx, world.networkId); count != 0 || len(DnsCustomHostActiveRows(ctx)) != 0 {
+			t.Fatalf("refused hosts left %d DNS entries", count)
 		}
 	})
 }
@@ -220,16 +235,19 @@ func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
 	})
 }
 
-// Community's current listener takes one unit even without a hosted log. The pending mapping takes the other,
-// including at the listen gate. Replaying that mapping is safe during a listing outage, adding a new one is not.
-func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
+// The cap of a network's first days counts own hosts beside its published names (§21.7), whatever its plan has: the
+// page's name takes the one place, so its own domain waits, and the refusal says until when. A replay of a mapping
+// that stands reads nothing, and where the published names do not read a new one is refused, since this cap guards
+// against abuse. Once no cap holds, own hosts are the plan's DNS entries alone and nothing is listed for them.
+func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
 		testDnsScopeSource(t, world.networkId)
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 2})()
-		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 2)
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 3})()
+		standing := int64(2)
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return standing, nil })()
 		available := true
 		SetTlsLiveNamesSource(func(ctx context.Context, networkId server.Id) ([]string, error) {
 			if !available || networkId != world.networkId {
@@ -246,11 +264,15 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 		}
 		facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
 		if err != nil || facts.TlsEndpoints != 1 {
-			t.Fatalf("listen facts with one custom host: %+v, %v", facts, err)
+			t.Fatalf("listen facts under a cap of two with one own host: %+v, %v", facts, err)
 		}
 		_, err = world.add(ctx, second)
-		if e := testDnsApiError(t, err); e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Used != 2 {
-			t.Fatalf("custom host past the shared limit: %+v", e)
+		e := testDnsApiError(t, err)
+		if e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Limit != 2 || e.Refusal.Used != 2 || e.Refusal.Upgrade {
+			t.Fatalf("own host past the standing's cap: %+v", e)
+		}
+		if endTime := NetworkFirstDaysEndTime(ctx, world.networkId); endTime == nil || e.Refusal.UntilMs != endTime.UnixMilli() {
+			t.Fatalf("the refusal ends at %d, the first days at %v", e.Refusal.UntilMs, endTime)
 		}
 		available = false
 		if _, err := world.add(ctx, first); err != nil {
@@ -259,6 +281,16 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 		_, err = world.add(ctx, second)
 		if e := testDnsApiError(t, err); e.Status != http.StatusServiceUnavailable || world.row(ctx, second.Host) != nil {
 			t.Fatalf("second host during an outage: %+v", e)
+		}
+
+		// past the first days: no name is read, and the plan's three stay whole for its pages
+		standing = -1
+		if _, err := world.add(ctx, second); err != nil {
+			t.Fatalf("own host past the first days: %v", err)
+		}
+		facts, err = GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
+		if err != nil || facts.TlsEndpoints != 3 {
+			t.Fatalf("listen facts past the first days with two own hosts: %+v, %v", facts, err)
 		}
 	})
 }

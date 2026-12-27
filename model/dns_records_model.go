@@ -631,12 +631,16 @@ func applyDnsRecordsInTx(
 			if !enforced || limit == proSidecarLimitNone || usedCount+addCount <= limit {
 				continue
 			}
-			return nil, sidecar.NewDnsQuotaError(&sidecar.QuotaRefusal{
+			refusal := &sidecar.QuotaRefusal{
 				LimitKey: limitKey,
 				Limit:    limit,
 				Used:     usedCount,
 				Upgrade:  limitKey == DnsEntriesLimitKey && limits.UpgradeInTx(ctx, tx, networkId, limitKey, usedCount+addCount-1),
-			})
+			}
+			if limitKey == DnsProbationEntriesLimitKey {
+				refusal.UntilMs = quotaRefusalUntilMs(networkFirstDaysEndTimeWithConn(ctx, tx, networkId, now))
+			}
+			return nil, sidecar.NewDnsQuotaError(refusal)
 		}
 	}
 

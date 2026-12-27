@@ -47,7 +47,7 @@ func (self *DeviceRoom) Refusal() *sidecar.QuotaRefusal {
 // after its last sign of life, where it ended without closing its connection.
 func NetworkDeviceRoom(ctx context.Context, networkId server.Id, without []server.Id) *DeviceRoom {
 	none := &DeviceRoom{Limit: proSidecarLimitNone}
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return none
 	}
 	room := &DeviceRoom{}

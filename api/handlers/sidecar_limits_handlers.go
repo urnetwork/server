@@ -16,12 +16,14 @@ import (
 // once the tier and the row snapshot are warm (R-QUOTA-5), but for where the network is
 // billed, one row by its key, and for a network whose log is with us: whether a device
 // moved it here, and if so whether its files are taken. With them how many devices the
-// network may have connected and has (NetworkDeviceLimits), one Redis read.
+// network may have connected and has (NetworkDeviceLimits), one Redis read, and when its
+// first days with their lower limits end (NetworkFirstDaysLimits), one row by its key.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecar.QuotaLimits, error) {
 		networkId := clientSession.ByJwt.NetworkId
 		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, model.NetworkQuotaLimits(clientSession.Ctx, networkId))
 		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))
+		limits = model.NetworkFirstDaysLimits(clientSession.Ctx, networkId, limits)
 		return model.NetworkLogMoveLimits(limits), nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)

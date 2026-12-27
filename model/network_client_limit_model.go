@@ -428,7 +428,7 @@ func networkConcurrentClientLimitTier(ctx context.Context, networkId server.Id) 
 // connection's gate decides.
 func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.Id) (refusal *AuthNetworkClientError) {
 	// dark, or no pro.yml at all -> no limit, and no i/o to find that out
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return nil
 	}
 	if err := server.HandleError(func() {
@@ -582,12 +582,20 @@ func concurrentClientLimitRefusal(override bool, isPro bool, limit int, proLimit
 	return refusal
 }
 
+// ConcurrentClientsEnforced reports whether the plan's limit of devices refuses
+// anybody now: pro.yml's enforce_concurrent_clients, unless the live switch
+// plan_limits is closed. The create cap (top_level_client_limit) is a guard
+// against abuse, and goes by enforce_concurrent_clients alone.
+func ConcurrentClientsEnforced() bool {
+	return Pro().EnforceConcurrentClients && !planLimitsLifted()
+}
+
 // concurrentClientLimitExceeded reports whether a network with `connectedCount`
 // connected top-level clients has no room for one more under `limit`. Like
 // ProConfig.ConcurrentClientsExceeded it folds in the enforce_concurrent_clients
 // rollout switch, so while enforcement is dark it is always false.
 func concurrentClientLimitExceeded(limit int, connectedCount int) bool {
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return false
 	}
 	if limit <= 0 {

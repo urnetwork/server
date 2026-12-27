@@ -105,3 +105,31 @@ func TestTlsEndpointsLimitTakesTheLowerOfTierAndStanding(t *testing.T) {
 		t.Error("a standing that could not be read gave a limit")
 	}
 }
+
+// The plan counts published names alone and the standing's cap counts own hosts too, and the one that leaves less room
+// is the limit a refusal names (owner decision 1509).
+func TestTlsEndpointsRoomCountsOwnHostsUnderTheStandingAlone(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		tierLimit       int64
+		standing        int64
+		customHostCount int64
+		remaining       int64
+		room            tlsEndpointsRoom
+	}{
+		{name: "Free past its first days, five own hosts", tierLimit: 1, standing: -1, customHostCount: 5, remaining: 1, room: tlsEndpointsRoom{Limit: 1}},
+		{name: "Team past its first days, more own hosts than pages", tierLimit: 200, standing: -1, customHostCount: 900, remaining: 200, room: tlsEndpointsRoom{Limit: 200}},
+		{name: "first days", tierLimit: 20, standing: 1, remaining: 1, room: tlsEndpointsRoom{Limit: 1, StandingBinds: true}},
+		{name: "first days on Free", tierLimit: 1, standing: 1, remaining: 1, room: tlsEndpointsRoom{Limit: 1, StandingBinds: true}},
+		{name: "first days, the place taken by an own host", tierLimit: 20, standing: 1, customHostCount: 1, remaining: 0, room: tlsEndpointsRoom{Limit: 1, CustomHostCount: 1, StandingBinds: true}},
+		{name: "a plan lower than the cap", tierLimit: 1, standing: 5, customHostCount: 2, remaining: 1, room: tlsEndpointsRoom{Limit: 1}},
+		{name: "a cap that own hosts bring under the plan", tierLimit: 3, standing: 5, customHostCount: 4, remaining: 1, room: tlsEndpointsRoom{Limit: 5, CustomHostCount: 4, StandingBinds: true}},
+		{name: "no limit at all", tierLimit: -1, standing: -1, customHostCount: 7, remaining: -1, room: tlsEndpointsRoom{Limit: -1}},
+		{name: "no plan limit under a cap", tierLimit: -1, standing: 1, remaining: 1, room: tlsEndpointsRoom{Limit: 1, StandingBinds: true}},
+	} {
+		room := newTlsEndpointsRoom(c.tierLimit, c.standing, c.customHostCount)
+		if *room != c.room || room.Remaining() != c.remaining {
+			t.Errorf("%s: %+v with %d left, want %+v with %d", c.name, *room, room.Remaining(), c.room, c.remaining)
+		}
+	}
+}

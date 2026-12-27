@@ -211,7 +211,7 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 		ConnectedCount: -1,
 	}
 	// dark, or no pro.yml at all: admitted, and no i/o to find that out
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return admission
 	}
 	// an unknown or inactive client reads as not top level, and passes
