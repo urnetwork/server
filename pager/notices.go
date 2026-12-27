@@ -42,6 +42,8 @@ const (
 	NoticeKindLawEnforcementEmergency NoticeKind = "law_enforcement_emergency"
 	NoticeKindEuRemovalOrder          NoticeKind = "eu_removal_order"
 	NoticeKindProductionOrder         NoticeKind = "production_order"
+	// a filed legal request past its due time and not closed (§21.10): no new notice, so its page has a key of its own
+	NoticeKindLegalRequestOverdue NoticeKind = "legal_request_overdue"
 )
 
 // §19.8's notice row. Monitor's page table carries the same row
@@ -64,6 +66,7 @@ var noticeKindHandlers = map[NoticeKind]string{
 	NoticeKindEuRemovalOrder:          "the rota handles it",
 	NoticeKindLawEnforcementEmergency: "the rota routes it to counsel's out-of-hours contact unless it is a removal order",
 	NoticeKindProductionOrder:         "the rota routes it to counsel's out-of-hours contact",
+	NoticeKindLegalRequestOverdue:     "its due time has passed, and the rota reaches counsel, who produces or closes it,",
 }
 
 // One notice to page.
@@ -107,8 +110,13 @@ func noticePage(notice Notice) (Page, error) {
 	if environment == "" {
 		environment = "unknown"
 	}
+	dedupKey := NoticeDedupKey(notice.CaseId)
+	if notice.Kind == NoticeKindLegalRequestOverdue {
+		// the case's first notice may still be open at the pager, and must not swallow this
+		dedupKey += "-overdue"
+	}
 	return Page{
-		DedupKey: NoticeDedupKey(notice.CaseId),
+		DedupKey: dedupKey,
 		Class:    NoticePageClass,
 		Summary: fmt.Sprintf(
 			"[%s] %s (%s): %s. Then: %s. This one: %s within 1 h. Case %s.",

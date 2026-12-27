@@ -1,6 +1,7 @@
 // `sidecarctl abuse <kind>`: the abuse role's client of POST /abuse/action (§21.10, §21.16; ABUSE-M5-12; QD-126,
 // QD-896, owner decision 532), one subcommand per kind connect/api/bringyour.yml documents for the route: lookup_case,
-// lookup_join, action, lift, review, decide_appeal, clear_restore_flag and file_notice (§21.8; owner decision 612).
+// lookup_join, action, lift, review, decide_appeal, clear_restore_flag, file_notice (§21.8; owner decision 612) and
+// legal_requests_overdue, which the pager's word of a late legal request sends counsel to.
 // Each builds {kind, ...} from its flags, one flag per field of the kind's body, posts it to <api>/abuse/action with
 // the staff bearer, and prints the answer's result as JSON. There is no web UI (owner rule 6). The route decides what
 // a body asks and refuses what it cannot do; this checks only what building a body needs: each required flag given,
@@ -292,6 +293,14 @@ func abuseStaffKindSpecs() []*abuseStaffKindSpec {
 					}
 					body.set("barred", *barred)
 				}
+			},
+		},
+		{
+			kind:    "legal_requests_overdue",
+			usage:   "",
+			summary: "List the open legal requests past their due time, oldest due first (§21.10), as the legal role: export one with `abuse production`, or end it with POST /abuse/action's close_legal_request.",
+			register: func(flags *flag.FlagSet) func(body *abuseStaffKindBody) {
+				return func(body *abuseStaffKindBody) {}
 			},
 		},
 	}

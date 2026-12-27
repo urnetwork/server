@@ -282,6 +282,10 @@ func testAbuseKindCases() []*testAbuseKindCase {
 			},
 		},
 		{
+			kind:     "legal_requests_overdue",
+			wantBody: map[string]any{"kind": "legal_requests_overdue"},
+		},
+		{
 			kind: "file_notice",
 			args: []string{"-class=registrar", "-target= sidecarctl-test.example ", "-category= phishing ", "-barred"},
 			wantBody: map[string]any{
@@ -746,7 +750,9 @@ func TestAbuseStaffKindsMatchTheRoute(t *testing.T) {
 	for _, match := range regexp.MustCompile("`([a-z_]+)` \\{([^}]*)\\}").FindAllStringSubmatch(operation.Description, -1) {
 		fields := []string{}
 		for _, field := range strings.Split(match[2], ",") {
-			fields = append(fields, strings.TrimSpace(field))
+			if field := strings.TrimSpace(field); field != "" {
+				fields = append(fields, field)
+			}
 		}
 		slices.Sort(fields)
 		kindDocumentedFields[match[1]] = fields
@@ -781,7 +787,7 @@ func TestAbuseStaffKindsMatchTheRoute(t *testing.T) {
 			t.Errorf("%s sends %v, and bringyour.yml documents %v", kindSpec.kind, sentFields, documentedFields)
 		}
 	}
-	if len(abuseStaffKindSpecs()) != 8 {
-		t.Fatalf("%d kinds, want the seven ABUSE-M5-12 documents and file_notice (owner decision 612)", len(abuseStaffKindSpecs()))
+	if len(abuseStaffKindSpecs()) != 9 {
+		t.Fatalf("%d kinds, want the seven ABUSE-M5-12 documents, file_notice (owner decision 612) and legal_requests_overdue", len(abuseStaffKindSpecs()))
 	}
 }
