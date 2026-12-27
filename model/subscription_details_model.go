@@ -148,6 +148,15 @@ func GetLastSubscriptionRenewal(
 // market says why the paid tier ended (controller.ReadNetworkFallEndReason; storage-grace-pass, D-QUOTA-18). nil with
 // none.
 func GetNetworkFallSubscriptionRenewal(ctx context.Context, networkId server.Id) *ActiveSubscriptionRenewal {
+	return networkFallSubscriptionRenewal(ctx, networkId, "")
+}
+
+// The same but for the Pro that came with a compute plan, whose rows say nothing of why it ended.
+func GetNetworkOwnFallSubscriptionRenewal(ctx context.Context, networkId server.Id) *ActiveSubscriptionRenewal {
+	return networkFallSubscriptionRenewal(ctx, networkId, SubscriptionMarketComputeTier)
+}
+
+func networkFallSubscriptionRenewal(ctx context.Context, networkId server.Id, exceptMarket string) *ActiveSubscriptionRenewal {
 	var renewal *ActiveSubscriptionRenewal
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -163,12 +172,14 @@ func GetNetworkFallSubscriptionRenewal(ctx context.Context, networkId server.Id)
 			WHERE
 				network_id = $1
 				AND subscription_type IN ($2, $3)
+				AND ($4 = '' OR COALESCE(market, '') <> $4)
 			ORDER BY end_time DESC, start_time DESC
 			LIMIT 1
 			`,
 			networkId,
 			SubscriptionTypeSupporter,
 			SubscriptionTypeTeam,
+			exceptMarket,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
