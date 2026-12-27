@@ -126,9 +126,9 @@ func CloseUnmet(sidecarYml string, facts *Facts) (string, []string, error) {
 				held = "mode: observe"
 			}
 		}
-		if deletion := closing[GateDeletion]; match[1] == server.SidecarGateFormat2 && deletion != "" {
+		if deletion := closing[GateDeletion]; match[1] == "format2" && deletion != "" {
 			held = strings.NewReplacer("purge: on", "purge: observe", "drop: on", "drop: observe").Replace(held)
-			why = strings.TrimPrefix(why+"; purge and drop "+deletion, "; ")
+			why = "purge and drop " + deletion
 		}
 		if why == "" {
 			continue
