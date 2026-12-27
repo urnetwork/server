@@ -17,6 +17,7 @@ import (
 var egressCountrySiteNetworkAgeTestCatalog = []byte(`schema_version: 1
 settings:
   country_sites_may_graduate: true
+  country_checks: true
 destinations:
   - name: general-one
     class: site
@@ -92,7 +93,7 @@ func TestEgressCountrySitesYoungNetworksCanNeitherGraduateNorDemote(t *testing.T
 		scored := map[string]bool{"fr-collapse-young": true, "fr-collapse-unknown": true, "fr-collapse-aged": true, "fr-tls-young": true, "fr-tls-aged": true}
 		states := []*model.ProviderEgressCountrySite{}
 		for _, key := range listed {
-			state := &model.ProviderEgressCountrySite{ProviderEgressCountrySiteKey: key, Url: urls[key], ProbationSince: now.Add(-8 * 24 * time.Hour)}
+			state := &model.ProviderEgressCountrySite{ProviderEgressCountrySiteKey: key, Url: urls[key], ProbationSince: now.Add(-8 * 24 * time.Hour), TrialVersion: model.ProviderEgressCountryTrialVersion}
 			if scored[key.Name] {
 				graduated := now.Add(-20 * 24 * time.Hour)
 				state.Scored, state.ProbationSince, state.GraduatedTime = true, now.Add(-30*24*time.Hour), &graduated
@@ -142,7 +143,13 @@ func TestEgressCountrySitesYoungNetworksCanNeitherGraduateNorDemote(t *testing.T
 						} else if i%2 == 1 && j == 0 {
 							ok = 23
 						}
-						server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_egress_country_site_tally
+						// a scored site is judged on its draws, one on trial on its
+						// country checks
+						tallyTable := "provider_egress_country_trial_tally"
+						if scored[name] {
+							tallyTable = "provider_egress_country_site_tally"
+						}
+						server.RaisePgResult(tx.Exec(ctx, `INSERT INTO `+tallyTable+`
 							(tally_day, name, country_code, client_id, network_id, load_count, ok_count, paired_load_count, paired_ok_count, expected_ok_sum, update_time)
 							SELECT $1::date, $2::varchar, 'fr', client.client_id, client.network_id, 30, $4::integer, 30, $4::integer, 24, $5::timestamp
 							FROM network_client AS client WHERE client.client_id = $3`, day, name, clientId, ok, now))

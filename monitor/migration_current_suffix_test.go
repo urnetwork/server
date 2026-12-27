@@ -395,6 +395,15 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE provider_egress_country_site_tally DROP COLUMN network_id`},
 		{name: "country site pair tally pages filled", version: server.ProviderEgressUrlSourceVersion(),
 			sql: `ALTER TABLE provider_egress_country_site_tally RESET (fillfactor)`},
+		// Without the trial's tally the ingest of a turn with a country check
+		// fails, and without the comparison its trial began under a site could be
+		// judged on pairs that compare different things.
+		{name: "country site trial tally missing", version: server.ProviderEgressCountryTrialMigrationVersion(),
+			sql: `DROP TABLE provider_egress_country_trial_tally`},
+		{name: "country site trial comparison missing", version: server.ProviderEgressCountryTrialMigrationVersion(),
+			sql: `ALTER TABLE provider_egress_country_site DROP COLUMN trial_version`},
+		{name: "country site trial taken for a current one", version: server.ProviderEgressCountryTrialMigrationVersion(),
+			sql: `ALTER TABLE provider_egress_country_site ALTER COLUMN trial_version SET DEFAULT 1`},
 		// A zero-carry verdict excludes only until its expiry, one row per
 		// provider: without the expiry every reader fails, and without the
 		// key a provider could hold two verdicts.

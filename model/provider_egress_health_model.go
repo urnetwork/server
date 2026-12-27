@@ -111,6 +111,11 @@ type ProviderEgressHealth struct {
 	// general destination the pool holds on probation, or a country site that
 	// has not graduated. Recorded and in the rolling quota, never counted.
 	UrlProbation bool
+	// CountryCheckCountryCode is the country whose list the site of the
+	// evidence's country check is on (egresshealth url_country_check.go), empty
+	// without one, when the catalog lists the site for none, or while country
+	// checks are off: then the check is kept with the evidence alone.
+	CountryCheckCountryCode string
 }
 
 // Takes out of a submitted run's counts every failed load the pool says must
@@ -305,6 +310,35 @@ func recordStoredProviderEgressHealth(ctx context.Context, now time.Time, health
 	recordProviderEgressHealthFullTest(ctx, health, stored)
 	networkId := providerFullTestNetworkId(ctx, health, stored)
 	recordProviderEgressHealthDownloadSite(ctx, now, networkId, health, stored)
+	recordProviderEgressHealthCountryCheck(ctx, health, stored)
+}
+
+// Records what one request learned of a URL's TLS identity through the provider.
+func setProviderEgressUrlSecurityInTx(ctx context.Context, tx server.PgTx, clientId server.Id, event egresshealth.UrlProbeSecurityEvent) {
+	destinationJson, err := json.Marshal(event.Destination)
+	server.Raise(err)
+	// A new or resolved finding is pending and decided nothing. A
+	// finding that fails again keeps its verdict, and the failure
+	// that verdict decided, until the judge reads the newer
+	// failure: a judged one does not lapse into pending, and so
+	// out of quarantine, on its own next failure.
+	server.RaisePgResult(tx.Exec(ctx, `
+		INSERT INTO provider_egress_url_security(client_id,url_key,destination,measured_at,tls_failure,tls_verdict,tls_verdict_measured_at)
+		VALUES($1,$2,$3::jsonb,$4,$5,$6,NULL)
+		ON CONFLICT(client_id,url_key) DO UPDATE SET
+			destination=EXCLUDED.destination,
+			measured_at=EXCLUDED.measured_at,
+			tls_failure=CASE WHEN provider_egress_url_security.measured_at=EXCLUDED.measured_at
+				THEN provider_egress_url_security.tls_failure OR EXCLUDED.tls_failure ELSE EXCLUDED.tls_failure END,
+			tls_verdict=CASE WHEN provider_egress_url_security.tls_failure
+				AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
+				THEN provider_egress_url_security.tls_verdict ELSE EXCLUDED.tls_verdict END,
+			tls_verdict_measured_at=CASE WHEN provider_egress_url_security.tls_failure
+				AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
+				THEN provider_egress_url_security.tls_verdict_measured_at ELSE NULL END
+		WHERE provider_egress_url_security.measured_at <= EXCLUDED.measured_at`,
+		clientId, egresshealth.UrlProbeDestinationKey(event.Destination), string(destinationJson), event.MeasuredAt.UTC(), event.TlsFailure,
+		int16(ProviderEgressTlsVerdictPending)))
 }
 
 // The store's transaction (see SetProviderEgressHealth).
@@ -455,30 +489,7 @@ func storeProviderEgressHealth(
 		}
 		if health.UrlProbeEvidence != nil {
 			for _, event := range health.UrlProbeEvidence.Security {
-				destinationJson, err := json.Marshal(event.Destination)
-				server.Raise(err)
-				// A new or resolved finding is pending and decided nothing. A
-				// finding that fails again keeps its verdict, and the failure
-				// that verdict decided, until the judge reads the newer
-				// failure: a judged one does not lapse into pending, and so
-				// out of quarantine, on its own next failure.
-				server.RaisePgResult(tx.Exec(ctx, `
-					INSERT INTO provider_egress_url_security(client_id,url_key,destination,measured_at,tls_failure,tls_verdict,tls_verdict_measured_at)
-					VALUES($1,$2,$3::jsonb,$4,$5,$6,NULL)
-					ON CONFLICT(client_id,url_key) DO UPDATE SET
-						destination=EXCLUDED.destination,
-						measured_at=EXCLUDED.measured_at,
-						tls_failure=CASE WHEN provider_egress_url_security.measured_at=EXCLUDED.measured_at
-							THEN provider_egress_url_security.tls_failure OR EXCLUDED.tls_failure ELSE EXCLUDED.tls_failure END,
-						tls_verdict=CASE WHEN provider_egress_url_security.tls_failure
-							AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
-							THEN provider_egress_url_security.tls_verdict ELSE EXCLUDED.tls_verdict END,
-						tls_verdict_measured_at=CASE WHEN provider_egress_url_security.tls_failure
-							AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
-							THEN provider_egress_url_security.tls_verdict_measured_at ELSE NULL END
-					WHERE provider_egress_url_security.measured_at <= EXCLUDED.measured_at`,
-					health.ClientId, egresshealth.UrlProbeDestinationKey(event.Destination), string(destinationJson), event.MeasuredAt.UTC(), event.TlsFailure,
-					int16(ProviderEgressTlsVerdictPending)))
+				setProviderEgressUrlSecurityInTx(ctx, tx, health.ClientId, event)
 			}
 		}
 		server.RaisePgResult(tx.Exec(

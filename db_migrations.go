@@ -12582,6 +12582,11 @@ var migrations = []any{
 	// every connection it writes and keeps its journal. The monitor pins the
 	// body, so update it first.
 	newSqlMigration(providerWorkSessionMutationOptInSql),
+
+	// The evidence of the country sites on trial, each load paired with its own
+	// turn's general load, and the comparison each site's trial began under
+	// (db_provider_egress_country_trial.go).
+	providerEgressCountryTrialMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

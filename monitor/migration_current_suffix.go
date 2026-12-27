@@ -1307,6 +1307,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{locationMergeMigrationContract()},
 		// the day a guest account was last used, versioned by its position
 		[]snMainnetMigrationContract{guestUseDayMigrationContract()},
+		[]snMainnetMigrationContract{providerEgressCountryTrialMigrationContract()},
 	))
 })
 

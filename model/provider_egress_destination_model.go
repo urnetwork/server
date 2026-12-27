@@ -1023,6 +1023,11 @@ type ProviderEgressSiteSettings struct {
 	// one that would graduate stays on probation, held; it graduates at the
 	// first refresh after this is true. A site already scored is not changed.
 	CountrySitesMayGraduate bool `yaml:"country_sites_may_graduate"`
+	// CountryChecks loads the country sites that are not scored yet, beside the
+	// turns of their country's providers (egresshealth url_country_check.go).
+	// While false they are loaded by nobody, and none of their trials runs; the
+	// sites already scored are not changed.
+	CountryChecks bool `yaml:"country_checks"`
 }
 
 // The rules of connect/GEOMAP.md §11.4.
