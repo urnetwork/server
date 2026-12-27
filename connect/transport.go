@@ -5,7 +5,6 @@ package connect
 import (
 	"bufio"
 	"context"
-	cryptorand "crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -2312,24 +2311,6 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					model.ClientError(handleCtx, byJwt.NetworkId, clientId, *connectionId, "write", err)
 				}
 			}
-			write := func(message []byte, returnToPool bool) error {
-				if returnToPool {
-					defer connect.MessagePoolReturn(message)
-				}
-				err := setConnectH1WriteDeadline(ws, self.settings.WriteTimeout)
-				if err == nil {
-					err = ws.WriteMessage(websocket.BinaryMessage, message)
-				}
-				if err != nil {
-					recordWriteError(err)
-					return err
-				}
-				announce.SendMessage(ByteCount(len(message)))
-				if glog.V(2) {
-					glog.Infof("[ts] ->%s\n", clientId)
-				}
-				return nil
-			}
 
 			// the client limit exceeded close ends the writer and the connection
 			writeKick := func(cause string) {
@@ -2340,151 +2321,18 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			writeBatchConn := connectH1WriteBatchForConn(ws.UnderlyingConn())
-			writeUser := func(message []byte, ok bool) bool {
-				open, err := writeConnectH1UserReadyBatch(
-					handleCtx,
-					ws,
-					writeBatchConn,
-					residentTransport.receive,
-					message,
-					ok,
-					self.settings.WriteTimeout,
-					func(sentByteCount ByteCount) {
-						announce.SendMessage(sentByteCount)
-						if glog.V(2) {
-							glog.Infof("[ts] ->%s\n", clientId)
-						}
-					},
-				)
-				if err != nil {
-					recordWriteError(err)
-					return false
-				}
-				return open
-			}
-
-			// speed test state: when non-zero, the writer is driving a speed
-			// test and should interleave chunk writes with user traffic so
-			// user packets aren't blocked. mirrors the client-side behavior.
-			var speedTestId uint32
-			speedTestChunksRemaining := 0
-			chunk := make([]byte, speedTestProbeByteCount)
-
-			// reusable ping timer (hot-path timer reuse): the slow select arms a
-			// timer each iteration user traffic is briefly idle between bursts.
-			pingTimer := time.NewTimer(0)
-			defer pingTimer.Stop()
-
-			for {
-				if 0 < speedTestChunksRemaining {
-					// drive the speed test in parallel with user traffic.
-					// each iteration writes exactly one chunk (guaranteed
-					// forward progress on the test even under heavy user
-					// traffic), then opportunistically drains any pending
-					// user messages before returning to the top.
-					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
-					case cause := <-kickRequest:
-						writeKick(cause)
-						return
-					default:
-					}
-					cryptorand.Read(chunk)
-					setSpeedTestProbeHeader(chunk, speedTestId)
-					chunkCopy := connect.MessagePoolCopy(chunk)
-					if write(chunkCopy, true) != nil {
-						return
-					}
-					speedTestChunksRemaining -= 1
-					if speedTestChunksRemaining == 0 {
-						stopMessage := connect.MessagePoolGet(5)
-						stopMessage[0] = connect.TransportControlSpeedStop
-						binary.BigEndian.PutUint32(stopMessage[1:5], speedTestId)
-						if write(stopMessage, true) != nil {
-							return
-						}
-					}
-					// One bounded ready batch lets user traffic progress without
-					// postponing the next speed chunk under a continuous backlog.
-					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
-					default:
-					}
-					if message, result := residentTransport.receive.tryReceive(); result != messageQueueEmpty {
-						if !writeUser(message, result == messageQueueReceived) {
-							return
-						}
-					}
-					continue
-				}
-
-				// fast path without arming the ping timer. A pending kick is
-				// checked first, so continuous traffic cannot starve it.
-				select {
-				case cause := <-kickRequest:
-					writeKick(cause)
-					return
-				default:
-				}
-				if message, result := residentTransport.receive.tryReceive(); result != messageQueueEmpty {
-					if !writeUser(message, result == messageQueueReceived) {
-						return
-					}
-					continue
-				}
-
-				resetConnectPingTimer(pingTimer, self.settings.heartbeatInterval(pingTracker), server.TimerCensusSiteH1PingTimer)
-				select {
-				case <-handleCtx.Done():
-					return
-				case <-residentTransport.Done():
-					return
-				case cause := <-kickRequest:
-					writeKick(cause)
-					return
-				case message, ok := <-residentTransport.receive.head():
-					residentTransport.receive.received()
-					if !writeUser(message, ok) {
-						return
-					}
-
-				case <-pingTimer.C:
-					if write(make([]byte, 0), false) != nil {
-						return
-					}
-				case latencyTest := <-announce.PendingLatencyTest:
-					if announce.SendLatency(latencyTest) {
-						message := latencyTest.TestId.Bytes()
-						if write(message, false) != nil {
-							return
-						}
-					}
-				case speedTest := <-announce.PendingSpeedTest:
-					// client should echo control values and packets in speed test mode.
-					// after starting, the writer interleaves chunk writes with
-					// user traffic above so user packets aren't blocked. on the
-					// reader side, only the echoed probes of the test count
-					// toward its total.
-
-					if announce.SendSpeed(speedTest) {
-						startMessage := connect.MessagePoolGet(5)
-						startMessage[0] = connect.TransportControlSpeedStart
-						binary.BigEndian.PutUint32(startMessage[1:5], speedTest.TestId)
-						if write(startMessage, true) != nil {
-							return
-						}
-						speedTestId = speedTest.TestId
-						speedTestChunksRemaining = int((speedTest.TotalByteCount + model.ByteCount(len(chunk)-1)) / model.ByteCount(len(chunk)))
-					}
-				}
-			}
+			(&connectH1Writer{
+				settings:         self.settings,
+				ws:               ws,
+				clientId:         clientId,
+				source:           residentTransport.receive,
+				sourceDone:       residentTransport.Done(),
+				announce:         announce,
+				pingTracker:      pingTracker,
+				kickRequest:      kickRequest,
+				writeKick:        writeKick,
+				recordWriteError: recordWriteError,
+			}).run(handleCtx)
 		})
 
 		select {
