@@ -35,10 +35,12 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("requires Git LFS")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = true
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)

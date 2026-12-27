@@ -75,6 +75,7 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 | `tmux` | `UR_E2E_TMUX` | Debian's packages of tmux and of the one library it needs that the image lacks, by the checksums in `testdata/tmux/packages.sha256`. SCRUB-12 unpacks them in the worker | the folder that `--debian` names |
 | `life6-older`, `life6-newer` | `UR_LIFE6_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_SHA256` and the same for `NEWER` | the `ur` and the evs of the two releases that LIFE-6 goes between | the commits in `testdata/life6-stock/workspaces.tsv` |
 | `life6-before-format` | `UR_LIFE6_BEFORE_FORMAT_BINARY` | the last `ur` without the `enclaves` feature | the same table's commits |
+| `older-git` | `UR_E2E_OLDER_GIT` | a stock git older than the worker's, with its own commands and templates (`older-git.sh`), made only with `--older-git` | the package that `--older-git` names |
 
 The rows come from the suite's source: a test gets a row for each of these variables that its code can read, so a new test needs no list. `test_worker.py` fails when a scheduled test asks for a variable that no part gives, no row of `needs.tsv` builds and the worker does not set. `UR_SITE3_UR`, the desktop whose local model a case scripts, is not among them because the driver builds it from its `model-ur` row.
 
@@ -84,6 +85,17 @@ The rows come from the suite's source: a test gets a row for each of these varia
 - A part that this host cannot build ends with a line that says what is missing, and its rows are left out. The command then exits 1. `--part NAME` builds that part alone afterwards and keeps the others.
 - `--jobs` is how many Go builds run side by side, 1 by default. The largest packages take 11 GB to compile, so raise it only where `GO` names a wrapper that holds compiles back. The site parts run beside them, one at a time.
 - `logs/` in the output folder has each part's build.
+
+### An older git for the laptop
+
+STORE-1 asks for a laptop with the oldest stock git the design serves, 2.34 (`DESIGN.md` 22.9), and a desktop with the current one. The image holds one git. `--older-git` takes a distribution's git package for the worker's platform, which is Ubuntu 22.04's `git_2.34.1-1ubuntu1.20_arm64.deb` for 2.34, and gives the git in it to the laptop of STORE-1, STORE-3, STORE-5 and STORE-2's folder:
+
+```sh
+sidecare2e/container/make-inputs.py /path/to/inputs --older-git /path/to/git_2.34.1-1ubuntu1.20_arm64.deb
+sidecare2e/container/make-inputs.py /path/to/inputs --part older-git --older-git /path/to/git_2.34.1-1ubuntu1.20_arm64.deb
+```
+
+The second line adds it to inputs that are made already. The laptop's `ur`, its daemon and its `git` commands then run that git, and git-lfs stays the image's. The case's log says which git each device has, and the case fails if the one it was given is not older than the image's or takes its commands from elsewhere. Without the package every device has the image's git, no case fails for it, and the log says so. `older-git.sh GIT_DEB FOLDER` makes the folder alone, for a run that hands files in by itself: `UR_E2E_OLDER_GIT` names the folder's place in the container.
 
 ## The image
 
