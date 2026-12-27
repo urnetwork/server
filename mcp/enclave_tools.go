@@ -6,8 +6,8 @@ package mcp
 // agent-only network's enclave:<provider> disclosure, the one it must
 // acknowledge before its enclave exists (Q-AG-20, Q-AG-22).
 //
-// In a network with a person their own computer serves the private tools, and
-// they turn that on and off there, so enclave_create and enclave_stop tell
+// In a network with a person their own computer or cloud computer serves the
+// private tools, and they turn that on and off themselves, so enclave_create and enclave_stop tell
 // what the person does and change nothing. In an agent-only
 // network, whose agent is its account, they ask the orchestrator.
 //
@@ -234,11 +234,13 @@ func (self *enclaveTools) current(ctx context.Context, networkId server.Id) (age
 
 const (
 	msgEnclaveUnread = "The enclave's state couldn't be read. Please try again."
-	msgEnclavePerson = "The person's own computer serves this network's private tools, on every plan and at no extra price, " +
-		"and only they turn that on or off, on that computer."
+	msgEnclavePerson = "The person's own computer or cloud computer serves this network's private tools, on every plan and at no extra price, " +
+		"and only they turn that on or off."
 	msgEnclavePersonStart = "Tell them: in URnetwork on a computer that stays on, under Settings, Assistants, or there with `ur assistants on`. " +
+		"For a cloud computer of theirs they do it in URnetwork on any of their devices. " +
 		"Then call one of the private tools for its address."
-	msgEnclavePersonStop = "Tell them: in URnetwork on that computer, under Settings, Assistants, or there with `ur assistants off`."
+	msgEnclavePersonStop = "Tell them: in URnetwork on that computer, under Settings, Assistants, or there with `ur assistants off`. " +
+		"For a cloud computer they do it in URnetwork on any of their devices."
 )
 
 func (self *enclaveTools) status(ctx context.Context, req *mcpsdk.CallToolRequest, args EnclaveStatusArgs) (*mcpsdk.CallToolResult, *EnclaveResult, error) {
