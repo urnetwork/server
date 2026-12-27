@@ -877,12 +877,15 @@ func mirrorConfigMemberAccessesInTx(ctx context.Context, tx server.PgTx, network
 }
 
 // Applies one entry's effects in tx and records its admin event, once: an
-// entry whose event exists is skipped. Reports whether this call applied it,
-// and the sign-ins it ended, whose sessions are refused once tx committed
-// (removedSignIns.enforce).
+// entry whose event exists is skipped, but for the sign-ins it ends where it
+// is from after the backup of a restore's walk, which end again: the event
+// may come from a newer dump than the one that holds the sessions' ends.
+// Reports whether this call applied it, and the sign-ins it ended, whose
+// sessions are refused once tx committed (removedSignIns.enforce).
 func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkId server.Id, effect *configLogEntryEffect) (bool, *removedSignIns, error) {
 	requestId := configLogEffectRequestId(networkId, effect.n, effect.chain)
-	if configLogEffectAppliedInTx(ctx, tx, networkId, requestId) {
+	applied := configLogEffectAppliedInTx(ctx, tx, networkId, requestId)
+	if applied && !effect.sinceBackup {
 		return false, nil, nil
 	}
 	// taken whatever the entry does, so that nothing is owed for it any more
@@ -894,6 +897,10 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 			signerSidecarId:    effect.signerSidecarId,
 			admittedSidecarIds: effect.admittedSidecarIds,
 		})
+	}
+	if applied {
+		signIns.endInTx(withSessionFreePath(ctx, session.SessionFreePathRemoveClient), tx)
+		return false, signIns, nil
 	}
 	at := time.UnixMilli(effect.timeMs).UTC()
 	// the entry's event, recorded last; a removal's auth_key.revoke events
@@ -1141,14 +1148,16 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		}); r != nil {
 			return nil, fmt.Errorf("effects of entry %d: %v", effect.n, r)
 		}
-		if applied {
-			result.AppliedCount += 1
+		if signIns != nil {
 			signIns.enforce(ctx)
 			for _, clientId := range signIns.deviceClientIds {
 				server.HandleError(func() {
 					releaseRemovedClientSlot(ctx, networkId, clientId)
 				})
 			}
+		}
+		if applied {
+			result.AppliedCount += 1
 			if err := closeConfigLogSubjectContracts(ctx, networkId, effect.contractSubjectIds); err != nil {
 				// the task the transaction scheduled closes them
 				glog.Warningf("[config]%s contracts of entry %d's subjects not closed yet: %v\n", networkId, effect.n, err)
@@ -1291,14 +1300,23 @@ func scheduleConfigLogEffectsInTx(tx server.PgTx, owner *session.ClientSession, 
 	)
 }
 
+// A restore holds api's routes, and its own walk comes first.
+var errConfigLogEffectsRestoreHold = errors.New("a restore is applying the removals since its backup")
+
 // One run of the network's effects through this process's worker sequencer,
 // taskworker's, or api's where the process holds none
-// (CurrentWorkerConfigLogSequencer). Without either it retries RetryDelay on.
+// (CurrentWorkerConfigLogSequencer). Without either it retries RetryDelay on,
+// and so it does while a restore holds api's routes: a walk here would write
+// the admin events of the removals since the backup and sign nobody out, for
+// only the restore's own walk knows the backup's time (ReapplyRemovalEffects).
 func ApplyConfigLogEffectsTask(
 	applyConfigLogEffects *ApplyConfigLogEffectsArgs,
 	clientSession *session.ClientSession,
 ) (*ApplyConfigLogEffectsResult, error) {
 	settings := DefaultConfigLogEffectsSettings()
+	if server.CurrentSidecarConfig().RestoreHold() {
+		return nil, task.WithRetryDelay(errConfigLogEffectsRestoreHold, settings.RetryDelay)
+	}
 	sequencer, err := CurrentWorkerConfigLogSequencer()
 	if err != nil {
 		return nil, task.WithRetryDelay(err, settings.RetryDelay)

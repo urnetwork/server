@@ -19,9 +19,10 @@ package sidecarrestore
 //	effects  §7.10's effects again for every removal or revocation the log records past what the restored rows show,
 //	         behind the head too (model.ReapplyRemovalEffects), each applied once, by its admin event; one from after the
 //	         older dump's snapshot ends its device's sign-in again too
-//	since    sidecar.yml's restored_since holds the older dump's snapshot time, which GET /sidecar/limits tells every device:
-//	         on a network that keeps its own log only the device that signed a removal can send it again, and it does
-//	         (sidecar's identity_remove_again.go). The step doesn't end before the file holds it, and names the line
+//	since    sidecar.yml's restored_since holds the older dump's snapshot time, or an earlier restore's, which GET
+//	         /sidecar/limits tells every device: on a network that keeps its own log only the device that signed a removal
+//	         can send it again, and it does (sidecar's identity_remove_again.go). The step doesn't end before the file holds
+//	         one, and names the line
 //	rev      rev/ objects owed again for every client and sidecar the restored rows record as removed within rev/'s
 //	         20 minutes (model.RecreateRecentRevocations), which WriteSidecarRevTask lands
 //	tokens   every sidecar_push_token row's rev raised by 2^32 and its update_time set to now, once per incident
@@ -77,7 +78,7 @@ var (
 	ErrRestoreHoldOpen = errors.New("restore_hold does not hold api's routes, the token exchange and CreateContract")
 	// sidecar.yml doesn't tell the sidecars since when the database lacks what was written, so on a network that keeps
 	// its own log the removals after the backup would stay undone.
-	ErrRestoredSinceUnset = errors.New("sidecar.yml's restored_since is not the older dump's snapshot time")
+	ErrRestoredSinceUnset = errors.New("sidecar.yml's restored_since is unset or later than the older dump's snapshot time")
 	// The restored database holds sidecar_push_token and this binary does not link MG8, so it cannot raise the rows:
 	// the step must run from a sidecarctl that links MG8, or each restored row's next apply is refused as stale.
 	ErrPushTokensUnlinked = errors.New("the restored database holds MG8's sidecar_push_token, which this binary does not link")
@@ -276,10 +277,12 @@ func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
 
 	// whole seconds, as a person types the line; the device looks a few minutes further back
 	since := older.Truncate(time.Second)
-	if !deps.RestoredSince().Equal(since) {
+	// an earlier restore's time does too: a device that was away through both sends what it signed since the first again
+	restoredSince := deps.RestoredSince()
+	if restoredSince.IsZero() || restoredSince.After(since) {
 		return fmt.Errorf("%w: set restored_since: %s in sidecar.yml beside restore_hold, keep it after the hold is cleared, and run the step again", ErrRestoredSinceUnset, since.Format(time.RFC3339))
 	}
-	if err := incident.Append(&ListRow{Kind: ListKindRestoredSince, Table: "restored_since", RowId: incident.IncidentId().String(), Detail: since.Format(time.RFC3339)}); err != nil {
+	if err := incident.Append(&ListRow{Kind: ListKindRestoredSince, Table: "restored_since", RowId: incident.IncidentId().String(), Detail: restoredSince.UTC().Format(time.RFC3339)}); err != nil {
 		return err
 	}
 

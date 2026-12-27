@@ -6,10 +6,12 @@ package model
 // decision 1592), on Postgres and Redis: the binding's columns, a device that rested for more than 30 days, one that took
 // another's place on the same app, who may ask, and why; that what is told before a removal comes true; and where our
 // servers hold the log, a new removal alone, never one that a restart, a base or a store that moves here reads again, and
-// after a restore one from after the backup.
+// after a restore one from after the backup, also where the restored rows know the removal and not that its session ended.
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -293,6 +295,69 @@ func TestRemoveClientSignedByAnAuthKeysDevice(t *testing.T) {
 	})
 }
 
+// Loses the ends of the network's sessions alone, as a restore does whose older dump holds them and whose newer one holds
+// the removals, with the sessions' store empty.
+func testLoseSessionEnds(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_session_operation WHERE network_id = $1`, networkId))
+	})
+	testingLoseRedis(ctx)
+}
+
+// Requires the session of the app's sign-in to stand in the stores, or to be over.
+func (self *testSignedInApp) requireSession(t testing.TB, name string, stands bool) {
+	t.Helper()
+	byJwt := self.signIn.ByJwt
+	if err := session.CheckSession(self.device.Ctx, byJwt.NetworkId, *byJwt.SessionId); (err == nil) != stands {
+		t.Errorf("%s: the session: %v", name, err)
+	}
+}
+
+// How many admin events the network has.
+func testAdminEventCount(ctx context.Context, networkId server.Id) int {
+	return countRows(ctx, `SELECT COUNT(*) FROM network_admin_event WHERE network_id = $1`, networkId)
+}
+
+// A removal that the restored rows know, and whose session's end they lost, ends it again as its device sends it again,
+// with no second event. Without a restore since it, the same bytes do nothing, and what was tidied away stays signed in.
+func TestRemoveClientSignedEndsTheSessionAgainAfterARestore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		owner := newClientOwnerFixture(t)
+		owner.pushPreview(t)
+		defer session.Testing_SetSessionCreationEnabled(true)()
+		keeper, lost, stale := newTestSignedInApp(t, owner), newTestSignedInApp(t, owner), newTestSignedInApp(t, owner)
+		lostSigned := keeper.sidecar.sidecarRevoke(t, owner.networkId, lost.sidecar.sidecarId, testReasonLost)
+		staleSigned := keeper.sidecar.sidecarRevoke(t, owner.networkId, stale.sidecar.sidecarId, testReasonRemoved)
+		keeper.sidecar.remove(t, lostSigned)
+		keeper.sidecar.remove(t, staleSigned)
+		lost.requireSession(t, "removed as lost", false)
+		eventCount := testAdminEventCount(owner.ctx, owner.networkId)
+
+		restoredSince := func(since time.Time) func() {
+			return server.Testing_PushSidecarConfig(fmt.Sprintf(
+				"sidecar:\n  preview_networks: [%q]\n  restored_since: %s\n", owner.networkId, since.UTC().Format(time.RFC3339),
+			))
+		}
+		testLoseSessionEnds(owner.ctx, owner.networkId)
+		lost.requireSession(t, "as the older dump holds it", true)
+		keeper.sidecar.remove(t, lostSigned)
+		lost.requireSession(t, "sent again with no restore", true)
+		func() {
+			defer restoredSince(server.NowUtc().Add(time.Hour))()
+			keeper.sidecar.remove(t, lostSigned)
+			lost.requireSession(t, "sent again after a restore of a later backup", true)
+		}()
+
+		defer restoredSince(server.NowUtc().Add(-time.Hour))()
+		keeper.sidecar.remove(t, lostSigned)
+		keeper.sidecar.remove(t, staleSigned)
+		lost.requireSession(t, "sent again after a restore", false)
+		stale.requireSignedIn(t, "tidied away, and sent again after a restore", true)
+		keeper.requireSignedIn(t, "the device that removed them", true)
+		connect.AssertEqual(t, testAdminEventCount(owner.ctx, owner.networkId), eventCount)
+	})
+}
+
 // A log that our servers hold, whose sequencer names each new removal as api's does, and the network's owner signed in on
 // the device that signs.
 type testOwedLog struct {
@@ -539,6 +604,66 @@ func TestARestoredBackupEndsTheSignInsRemovedSince(t *testing.T) {
 		// and the walks of the processes that start after the restore find every entry applied
 		self.apply(t, self.process(self.cluster))
 		self.requireStands(t, "after a restart", old, true)
+	})
+}
+
+// The dump that holds the removals' events may be newer than the one that holds the sessions' ends. The restore's walk ends
+// those sessions again, with no second event, and any other walk leaves an entry that was applied alone.
+func TestARestoreEndsTheSessionsOfRemovalsItKnows(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestOwedLog(t)
+		before := self.app(t)
+		self.revoke(t, before.sidecar, testReasonLost)
+		self.apply(t, self.sequencer)
+		self.world.Clock().Advance(time.Hour)
+		backupTime := self.world.Clock().Now()
+		self.world.Clock().Advance(time.Hour)
+		since := self.app(t)
+		self.revoke(t, since.sidecar, testReasonLost)
+		self.apply(t, self.sequencer)
+		since.requireSession(t, "removed after the backup", false)
+		eventCount := testAdminEventCount(self.ctx, self.networkId)
+
+		testLoseSessionEnds(self.ctx, self.networkId)
+		self.apply(t, self.process(self.cluster))
+		since.requireSession(t, "walked with no restore", true)
+		self.reapply(t, backupTime)
+		since.requireSession(t, "removed after the backup, applied again", false)
+		before.requireSession(t, "removed before the backup", true)
+		self.requireStands(t, "the device that removed them", self.keeper, true)
+		connect.AssertEqual(t, testAdminEventCount(self.ctx, self.networkId), eventCount)
+	})
+}
+
+// While a restore holds api's routes the task applies nothing, so that the restore's own walk finds every entry new. Once
+// the hold is cleared it applies what is left.
+func TestTheEffectsTaskWaitsForTheRestore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestOwedLog(t)
+		defer InstallWorkerConfigLogSequencer(self.sequencer)()
+		app := self.app(t)
+		self.apply(t, self.sequencer)
+		self.revoke(t, app.sidecar, testReasonLost)
+		eventCount := testAdminEventCount(self.ctx, self.networkId)
+		run := func() error {
+			_, err := ApplyConfigLogEffectsTask(&ApplyConfigLogEffectsArgs{NetworkId: self.networkId}, self.owner.root)
+			return err
+		}
+		func() {
+			defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n  restore_hold: true\n", self.networkId))()
+			if err := run(); !errors.Is(err, errConfigLogEffectsRestoreHold) {
+				t.Errorf("under the hold: %v", err)
+			}
+		}()
+		connect.AssertEqual(t, testAdminEventCount(self.ctx, self.networkId), eventCount)
+		connect.AssertEqual(t, self.owedCount(t), 1)
+		app.requireSignedIn(t, "under the hold", true)
+
+		if err := run(); err != nil {
+			t.Fatalf("after the hold: %v", err)
+		}
+		connect.AssertEqual(t, self.owedCount(t), 0)
+		app.requireSignedIn(t, "after the hold", false)
 	})
 }
 
