@@ -102,6 +102,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/embed/request": model.RolePermissionOwner,
 	"POST /network/embed/accept":  model.RolePermissionOwner,
 	// where the team's sign-ins route, and where its admin events are sent
+	"GET /network/domains":                    model.RolePermissionOwner,
 	"POST /network/domain-add":                model.RolePermissionOwner,
 	"POST /network/domain-verify":             model.RolePermissionOwner,
 	"POST /network/domain-remove":             model.RolePermissionOwner,
