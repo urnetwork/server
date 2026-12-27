@@ -96,16 +96,9 @@ func (self *Facts) reach(name string) Reach {
 		return on(self.Next.Service(name).Enabled())
 	}
 	if slices.Contains(byNetwork, name) {
-		return gateReach(self.gate(self.Next, name))
+		return gateReach(self.Next.Service(name))
 	}
 	return on(self.Next.Switch(name))
-}
-
-func (self *Facts) gate(config *server.SidecarConfig, name string) *server.SidecarServiceGate {
-	if name == server.SidecarGateFormat2 {
-		return config.Format2().Gate()
-	}
-	return config.Service(name)
 }
 
 func gateReach(gate *server.SidecarServiceGate) Reach {
@@ -161,7 +154,7 @@ func Check(facts *Facts) *Report {
 			continue
 		}
 		if reach == Share {
-			refuse("%s is open for %d percent of the networks. The release opens for our own test networks, then for everybody", gate.Name, facts.gate(facts.Next, gate.Name).Percent())
+			refuse("%s is open for %d percent of the networks. The release opens for our own test networks, then for everybody", gate.Name, facts.Next.Service(gate.Name).Percent())
 		}
 		for _, missing := range state.Missing {
 			refuse("%s is open without %s: %s", gate.Name, missing.Need, missing.Text)

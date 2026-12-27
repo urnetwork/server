@@ -71,8 +71,7 @@ var Gates = []Gate{
 	{Name: "wake", File: SidecarFile, Gives: "a closed phone hears of a mail or an approval", Needs: []string{"new_servers", "push_keys"}, Brake: liveSwitch},
 	{Name: "bridge", File: SidecarFile, Gives: "one's own devices reach each other's names and ports", Needs: []string{"new_servers"}, Brake: liveSwitch},
 	{Name: "gkm", File: SidecarFile, Gives: "the keys of what our servers store", Needs: []string{"new_servers", "storage_computers"}, NeedsForAll: []string{"own_networks"}, Brake: liveSwitch},
-	{Name: "format2", File: SidecarFile, Gives: "the storage format of this release, without which no key, calendar or sign-in is saved", Needs: []string{"new_servers"}, Brake: "none: an older format is no way back"},
-	{Name: "evs", File: SidecarFile, Gives: "storage with us", After: []string{"gkm", "format2"}, Needs: []string{"new_servers", "storage_computers", "evs_blocks", "auth_features"}, NeedsForAll: []string{"own_networks"},
+	{Name: "evs", File: SidecarFile, Gives: "storage with us", After: []string{"gkm"}, Needs: []string{"new_servers", "storage_computers", "evs_blocks", "auth_features"}, NeedsForAll: []string{"own_networks"},
 		Brake: "whoever is on duty: warpctl switches close <env> evs.writes --why=<why>, within a minute; files are still read"},
 	{Name: GateDeletion, File: SidecarFile, Gives: "what a person deletes is gone and counts no more", After: []string{"evs"}, Needs: []string{"storage_checked"},
 		Brake: "whoever is on duty: warpctl switches close <env> format2.deletes --why=<why>, within a minute, and nothing more is deleted"},
@@ -99,7 +98,7 @@ var Gates = []Gate{
 }
 
 // The gates that open by network, which a file for our own test networks names them in.
-var byNetwork = []string{"evs", "format2", "gkm", "sockets", "tlsedge", "mxedge", "smtpedge", "compute"}
+var byNetwork = []string{"evs", "gkm", "sockets", "tlsedge", "mxedge", "smtpedge", "compute"}
 
 // The gate of that name, nil for none.
 func GateOf(name string) *Gate {

@@ -307,7 +307,7 @@ func TestOurOwnNetworksComeFirst(t *testing.T) {
 		t.Errorf("the wrong networks can enroll")
 	}
 	for _, name := range byNetwork {
-		gate := facts.gate(facts.Next, name)
+		gate := facts.Next.Service(name)
 		if !gate.Admits(own) || gate.Admits(other) {
 			t.Errorf("%s: own %v, other %v", name, gate.Admits(own), gate.Admits(other))
 		}
