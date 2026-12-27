@@ -419,11 +419,14 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/team-seats":                      routeAccessNetwork, // adds seats, which charges, or removes them (§20.9), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"POST /network/idp-secret":                      routeAccessNetwork, // a new secret for a team's IdP, the Owner's by its role gate
+	"POST /network/idp-key":                         routeAccessNetwork, // makes the key a team signs in to its IdP with, the Owner's by its role gate
+	"POST /network/idp-key-use":                     routeAccessNetwork, // the team's next key takes over, the Owner's by its role gate
 	"POST /network/idp-remove":                      routeAccessNetwork, // removes a team's IdP, the Owner's by its role gate
 	"POST /network/sso-required":                    routeAccessNetwork, // whether a team takes its IdP's sign-ins alone, the Owner's by its role gate
 	"POST /network/member-readmit":                  routeAccessNetwork, // lets members in again whose IdP is gone, Owners and Admins by the role gate
 	"POST /auth/team-repair":                        routeAccessPublic,  // reads the repair in its body and no credential (model/network_team_repair_model.go)
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once; answers the app a code, no credential (§7.6)
+	"GET /auth/sso/keys/([^/]+)":                    routeAccessPublic,  // a team's public sign-in keys for its IdP; 404 alike for no team and one without keys (§7.6)
 	"GET /network/domains":                          routeAccessNetwork, // the network's own domains with their records, the Owner's by its role gate
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
 	"POST /network/domain-verify":                   routeAccessNetwork, // looks a domain's TXT record up, which routes its sign-ins once found
@@ -458,6 +461,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /sidecar/sync/([^/]+)":                     routeAccessClient,   // core: the bearer's own client's state (§6.8)
 	"GET /sidecar/limits":                           routeAccessClient,   // the caller's network's limits (§20.7)
 	"GET /sidecar/label":                            routeAccessClient,   // the bearer's own network's label, allocated on first need, and alias (§12.5; QD-935)
+	"GET /sidecar/directory-groups":                 routeAccessClient,   // the groups at the team's sign-in provider, to its Owners' and Admins' devices and the scim_signer, by the model (§7.6)
 	"GET /sidecar/scim-changes":                     routeAccessClient,   // SCIM's removals outside the AdminSet, to the indexer scim_signer names alone, by the model (§7.6; QD-829)
 	"GET /internal/gate/limits/([^/]+)":             routeAccessPublic,   // a host's internal bearer, verified by hash, is its credential (QD-055)
 	"GET /internal/gate/over-limit":                 routeAccessPublic,   // a host's internal bearer (QD-055)
@@ -700,6 +704,9 @@ var strictExpRoutes = map[string]bool{
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names; every other client token is refused 403 by
 	// the model (QD-829)
 	"GET /sidecar/scim-changes": true,
+	// §7.6's groups at the sign-in provider; every device of somebody who is no Owner or Admin is refused 403 by the
+	// model
+	"GET /sidecar/directory-groups": true,
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token": true,
 	// §6.16's summons of a silent own app host (PROTO-M8-02)

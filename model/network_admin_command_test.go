@@ -76,10 +76,8 @@ func TestIdpByAdminTokenOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, ownerSession := newTestIdpTeam(t, ctx)
-		previous := networkIdpPrivateKeyJwtAvailable
-		networkIdpPrivateKeyJwtAvailable = func() bool { return true }
-		defer func() { networkIdpPrivateKeyJwtAvailable = previous }()
 		defer Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{7}, 32))()
+		testMakeIdpKey(t, ownerSession)
 		args := &CreateNetworkIdpArgs{Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: NetworkIdpClientAuthPrivateKeyJwt}
 		idpCount := func() int {
 			return testTeamCount(ctx, `SELECT COUNT(*) FROM network_idp WHERE network_id = $1`, networkId)
@@ -153,9 +151,6 @@ func TestIdpByAdminTokenTakesTheSecretItCommitsTo(t *testing.T) {
 		ctx := t.Context()
 		networkId, ownerSession := newTestIdpTeam(t, ctx)
 		defer Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{7}, 32))()
-		previous := networkIdpPrivateKeyJwtAvailable
-		networkIdpPrivateKeyJwtAvailable = func() bool { return true }
-		defer func() { networkIdpPrivateKeyJwtAvailable = previous }()
 		newSecret := func(text string) *sidecar.AdminCommandSecret {
 			secret, err := sidecar.NewAdminCommandSecret(rand.Reader, []byte(text))
 			if err != nil {

@@ -82,6 +82,8 @@ func TestAuditAndDomainRoutesAtTheRoleGate(t *testing.T) {
 				"POST /network/domain-remove",
 				"POST /network/idp",
 				"POST /network/idp-secret",
+				"POST /network/idp-key",
+				"POST /network/idp-key-use",
 				"POST /network/idp-remove",
 				"POST /network/sso-required",
 				"POST /network/audit-webhook",

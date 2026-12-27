@@ -80,8 +80,8 @@ func newTestIdpTeam(t testing.TB, ctx context.Context) (networkId server.Id, own
 }
 
 // A client secret is sealed under the vault key, bound to its idp_id, and
-// opens again; with no vault key, or for private_key_jwt, whose assertion key
-// is not built, the IdP is refused; a personal network has none.
+// opens again; with no vault key an IdP of either kind is refused; a personal
+// network has none.
 func TestCreateNetworkIdpSealsTheSecret(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

@@ -296,6 +296,7 @@ var configLogEffectTypes = map[bridge.SignedType]bool{
 	bridge.SignedType_SIGNED_ADMIN_SET:          true,
 	bridge.SignedType_SIGNED_MEMBER_ADMIT:       true,
 	bridge.SignedType_SIGNED_ROLE_RIGHTS:        true,
+	bridge.SignedType_SIGNED_ROLE_LEAVE:         true,
 	bridge.SignedType_SIGNED_SPONSOR_SET:        true,
 	bridge.SignedType_SIGNED_DELEGATION:         true,
 	bridge.SignedType_SIGNED_DELEGATION_REVOKE:  true,
