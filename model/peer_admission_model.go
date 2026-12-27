@@ -106,8 +106,8 @@ func DefaultNetworkPeerAdmissionSettings() *NetworkPeerAdmissionSettings {
 var networkPeerAdmissionSettings = DefaultNetworkPeerAdmissionSettings()
 
 // How long the client last let in past the limit as the storage's device is known, from the network's
-// last gate on: far longer than a network with a connection goes without one.
-const networkPeerStorePlaceTtl = 30 * 24 * time.Hour
+// last gate on, a refused one too. The key names a device, so it goes a week after an account does.
+const networkPeerStorePlaceTtl = 7 * 24 * time.Hour
 
 // string: the client id bytes of the client that the gate last let in past the limit, as the device
 // that holds the network's storage.

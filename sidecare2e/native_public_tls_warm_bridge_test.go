@@ -815,6 +815,9 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 	return proxy.URL, caPath
 }
 
+// As long as a real one: in some journeys days pass for the apps that check it.
+const platformCertificateTime = 90 * 24 * time.Hour
+
 // On P-384, as the service's own chain: a sidecar refuses a service whose chain holds a P-256 key (service_tls.go).
 func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
@@ -824,7 +827,7 @@ func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (
 	}
 	now := time.Now()
 	// each has a name: OpenSSL, which a browser's driver asks, takes a certificate whose issuer and subject are both empty for its own issuer
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "the test platform's authority"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(4 * time.Hour),
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "the test platform's authority"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(platformCertificateTime),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
 	if err != nil {

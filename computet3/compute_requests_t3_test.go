@@ -12,6 +12,7 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -66,6 +67,19 @@ func TestComputePlanRequestsFollowTheCurrentRoleAndPlan(t *testing.T) {
 		}
 		if plan := read(bridge.MemberRole_MEMBER_ROLE_MEMBER, 0).NetworkPlan; plan != "community" {
 			t.Fatalf("a Community network's plan is %q", plan)
+		}
+		// credit and the plans have an answer each
+		computeT3SpendableOnce.Do(func() {
+			controller.RegisterComputeSpendableService("computet3_test_spendable", computeT3SpendableSale)
+		})
+		for _, sale := range []struct{ credit, enclaves bool }{{}, {credit: true}, {credit: true, enclaves: true}} {
+			if sale.credit {
+				computeT3SpendableSale.open(network)
+			}
+			computeT3SpendableSale.enclaves(network, sale.enclaves)
+			if tiers := read(bridge.MemberRole_MEMBER_ROLE_MEMBER, 0); tiers.CreditOpen != sale.credit || tiers.SalesOpen != sale.enclaves {
+				t.Fatalf("with %+v: plans on sale %t, credit %t", sale, tiers.SalesOpen, tiers.CreditOpen)
+			}
 		}
 		// a tier nobody read: the sheet is refused, and says no plan
 		unread := *caller
