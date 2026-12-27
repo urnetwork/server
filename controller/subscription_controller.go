@@ -233,8 +233,6 @@ type SubscriptionBalanceResult struct {
 	// program's W1, winback_offer_controller.go). Omitted when there is none,
 	// or it expired or was redeemed, and from an older server.
 	WinbackOffer *WinbackOfferResult `json:"winback_offer,omitempty"`
-	// The signed-in account's beta state, only for open programs.
-	EarlyAccess *EarlyAccessPlan `json:"early_access,omitempty"`
 	// Experiments is the caller's variant per experiment surface. Absent when
 	// no experiment runs, and for an app that does not use it
 	// (planAnswerNoExperimentDeviceTypes).

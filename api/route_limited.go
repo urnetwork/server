@@ -173,8 +173,6 @@ var limitedSignInRoutes = map[string]bool{
 
 	// what a person asks us for
 	"POST /abuse/appeal":          true,
-	"POST /early-access/leave":    true,
-	"POST /early-access/request":  true,
 	"POST /lag/drift-test":        true,
 	"POST /network/embed/request": true,
 	"POST /smtp/appeal":           true,
