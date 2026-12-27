@@ -153,7 +153,7 @@ func TestE2eUserEnc2(t *testing.T) {
 	settings := newUserEncSettings("dana-enc2")
 	closing := newCaseClose(t, "ENC-2", nil)
 	settings.ConfigureWorld = closing.join
-	settings.Measured, settings.SignsAgents, settings.Timeout = newUserTeeEnclaves(t), true, 9*time.Minute
+	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
 	settings.Models = userEncWideModels()
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (

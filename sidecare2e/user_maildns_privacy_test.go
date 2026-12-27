@@ -505,7 +505,7 @@ func newMaildnsPrivateCanary(t testing.TB, hosts *WorldDnsHosts) *maildnsPrivate
 	settings.Dns = &dnsSettings
 	domain := "operators." + strings.TrimSuffix(hosts.world.dnssec.root, ".")
 	settings.MailAuth = &monitor.MailAuthSettings{
-		Socket: filepath.Join(folder, "s"), NetworkDomain: domain, BurnerDomain: "reply." + domain,
+		Socket: filepath.Join(folder, "s"), NetworkDomain: domain,
 		Gmail: "gmail.example", Outlook: "outlook.example", Yahoo: "yahoo.example",
 	}
 	return &maildnsPrivateCanary{
@@ -551,10 +551,10 @@ func (self *maildnsPrivateCanary) SendOnce(_ context.Context, day string, route 
 	return &maildnsPrivateReceipt{canary: self, day: day, route: route}, nil
 }
 
-// Every route of a day was used once: the network's own address and a burner, at three providers.
+// Every route of a day was used once: the network's own address, at three providers.
 func (self *maildnsPrivateCanary) check(t testing.TB) {
 	t.Helper()
-	if count := len(self.deliveryCounts); count == 0 || count%6 != 0 {
+	if count := len(self.deliveryCounts); count == 0 || count%3 != 0 {
 		t.Errorf("the mailbox canary sent %v", self.deliveryCounts)
 	}
 	for delivery, count := range self.deliveryCounts {
@@ -579,9 +579,6 @@ func (self *maildnsPrivateReceipt) Delivery() (string, monitor.MailAuthRoute) {
 // The field a provider adds to a message that passes.
 func (self *maildnsPrivateReceipt) AuthenticationResults(context.Context) (string, bool, error) {
 	domain := self.canary.settings.MailAuth.NetworkDomain
-	if self.route.Burner {
-		domain = self.canary.settings.MailAuth.BurnerDomain
-	}
 	return self.route.Provider + ".example; spf=pass; dkim=pass header.d=" + domain + "; dmarc=pass", false, nil
 }
 

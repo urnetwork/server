@@ -110,10 +110,6 @@ type userImportRoomWorldSettings struct {
 	Guest func(*sidecar.SidecarSettings)
 	// No room of the case enrolls, so api mints none of them an auth key.
 	EnrollsNone bool
-	// The desk and the rooms seal what an agent files under the agent's own subkey, a setting a release leaves off
-	// (AgentSubkeys.SignRecordEntries). Another device starts an agent for a run, and a held version is released, only
-	// where the run's entries prove whose they are.
-	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
 	// Whether the rooms' containers run the image's own workers, which read and write the files in there for the daemon: a
@@ -316,9 +312,6 @@ func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.Sid
 	}
 	if self.settings.Product {
 		device.Enclave.Client.Provision = self.provision
-	}
-	if self.settings.SignsAgents {
-		device.AgentSubkeys.SignRecordEntries = true
 	}
 	if 0 < self.settings.ApprovalTimeout {
 		device.Mcp.ApprovalRequestTimeout = self.settings.ApprovalTimeout
@@ -541,9 +534,6 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			made := &userImportRoom{world: self, room: room, served: make(chan struct{})}
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
-			}
-			if self.settings.SignsAgents {
-				settings.AgentSubkeys.SignRecordEntries = true
 			}
 			if self.settings.Guest != nil {
 				self.settings.Guest(settings)

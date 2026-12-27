@@ -173,6 +173,8 @@ func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
 // devices that wait say of themselves: both are sidecar.DaemonApprovalListMethod's arguments.
 func userPendingApprovals(core *sidecar.Sidecar) (pending func(ctx context.Context, network string) ([]*sidecar.SidecarApprovalItem, error),
 	claims func(ctx context.Context, network string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]sidecar.SidecarAdmissionClaims,
+	signsOut func(ctx context.Context, network string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]*sidecar.SidecarSignsOut,
+	signOuts func(ctx context.Context, network string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]string,
 ) {
 	pending = func(_ context.Context, network string) ([]*sidecar.SidecarApprovalItem, error) {
 		if id, err := sidecar.ParseId(network); err == nil && core.NetworkId() != nil && id != *core.NetworkId() {
@@ -183,7 +185,13 @@ func userPendingApprovals(core *sidecar.Sidecar) (pending func(ctx context.Conte
 	claims = func(ctx context.Context, _ string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]sidecar.SidecarAdmissionClaims {
 		return core.AdmissionClaims(ctx, items)
 	}
-	return pending, claims
+	signsOut = func(ctx context.Context, _ string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]*sidecar.SidecarSignsOut {
+		return core.AdmissionSignsOut(ctx, items)
+	}
+	signOuts = func(ctx context.Context, _ string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]string {
+		return core.ApprovalSignOuts(ctx, items)
+	}
+	return pending, claims, signsOut, signOuts
 }
 
 // The same, with a device's own request asked of the presence check that stands when the person answers.
