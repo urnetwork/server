@@ -331,8 +331,8 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 			server.Raise(conn.QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+sql, windowStart, windowEnd, oldDay).Scan(&raw))
 			return sweepPlanTestLeaderDays(t, raw, leaves)
 		}
-		if leader, parallel := explainLeader(sweepPlanTestSubquerySql); !parallel || len(leader) == 0 {
-			t.Fatalf("lookups in a subquery run in the session's own process for %v (parallel %t), so this test shows nothing", leader, parallel)
+		if leader, parallel := explainLeader(sweepPlanTestSubquerySql); len(leader) != len(leaves) {
+			t.Fatalf("the session's own process looks up only %v of a subquery's contracts (parallel %t), so this test shows nothing", leader, parallel)
 		}
 		if leader, parallel := explainLeader(operatorBlockPointsSweepSql); !parallel || 0 < len(leader) {
 			problems = append(problems, fmt.Sprintf("the session's own process alone looks up the contracts of %v (parallel %t)", leader, parallel))
