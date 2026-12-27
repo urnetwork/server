@@ -64,10 +64,9 @@ import (
 // The agents' sku routes: /x402/agent/<sku>.
 const x402AgentRoutePrefix = "/x402/agent/"
 
-// The icon the Bazaar shows: a PNG, as it takes no SVG. Until x402.yml's
-// icon_url names another, ur.io serves it here (the PNG logo the urnetwork/mcp
-// listing prepares; to publish at this path).
-const X402IconUrlDefault = "https://ur.io/icon-512.png"
+// The icon the Bazaar shows: a PNG, as it takes no SVG. ur.io serves it here
+// (mmm's ur.io/astro/public/images), until x402.yml's icon_url names another.
+const X402IconUrlDefault = "https://ur.io/images/icon-512.png"
 
 const x402ServiceName = "URnetwork"
 
