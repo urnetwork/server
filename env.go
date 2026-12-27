@@ -18,6 +18,7 @@ import (
 	"maps"
 
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/server/yamlerror"
 
 	"github.com/coreos/go-semver/semver"
 	"gopkg.in/yaml.v3"
@@ -1027,7 +1028,7 @@ type SimpleResource struct {
 	path     string
 	override []byte
 	// a decode error quotes the content: a config file's, never a vault file's
-	// (ResourceDecodeError)
+	// (yamlerror.Decode)
 	quoteErrors bool
 	version     ResourceVersion
 	parsedObj   map[string]any
@@ -1112,7 +1113,7 @@ func (self *SimpleResource) decodeError(raw []byte, value any, err error) error 
 	if self.quoteErrors {
 		return fmt.Errorf("%s: %w", self.path, err)
 	}
-	return ResourceDecodeError(self.path, raw, value, err)
+	return yamlerror.Decode(self.path, raw, value, err)
 }
 
 func (self *SimpleResource) UnmarshalYaml(value any) {

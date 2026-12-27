@@ -139,17 +139,29 @@ func TestConfigDecodeErrorKeepsTheDecodersWords(t *testing.T) {
 	}
 }
 
-// Content too large to look for the line in still has an error that names the
-// file, and holds nothing of it.
-func TestVaultDecodeErrorWithoutALine(t *testing.T) {
-	content := []byte(strings.Repeat("- a\n", 5000) + "- *Zqxjk-synthetic\n")
-	var values []string
-	decoderErr := yaml.Unmarshal(content, &values)
-	if decoderErr == nil {
-		t.Fatal("the content decodes")
-	}
-	err := ResourceDecodeError("synthetic.yml", content, &values, decoderErr)
-	if err.Error() != "synthetic.yml: does not decode" {
-		t.Fatalf("the error is %v", err)
+// The database url holds the password. One that does not parse is reported by
+// the file's name, with nothing of the url.
+func TestPgUrlThatDoesNotParseIsNotQuoted(t *testing.T) {
+	for name, password := range map[string]string{
+		"a slash":             "Zqxjk/synthetic",
+		"a question mark":     "Zqxjk?synthetic",
+		"a number sign":       "Zqxjk#synthetic",
+		"a broken percent":    "Zqxjk%zzsynthetic",
+		"a control character": "Zqxjk\x01synthetic",
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer Vault.PushSimpleResource("synthetic_pg.yml", []byte(fmt.Sprintf("user: synthetic\npassword: %q\nauthority: 192.0.2.1:5432\ndb: synthetic\n", password)))()
+			defer Vault.PushSimpleResource(DefaultPgVaultResourceName, []byte("user: synthetic\npassword: synthetic\nauthority: 192.0.2.1:5432\ndb: synthetic\n"))()
+			defer Config.PushSimpleResource(DefaultPgConfigResourceName, []byte("min_connections: 0\nmax_connections: 1\n"))()
+			text := ""
+			log := captureProcessStderr(t, func() {
+				text = decodeErrorTestPanic(t, func() {
+					(&safePgPool{ctx: t.Context(), vaultResourceName: "synthetic_pg.yml", configResourceName: DefaultPgConfigResourceName}).open()
+				})
+			})
+			if !strings.Contains(text, "synthetic_pg.yml") || strings.Contains(text+log, "Zqxjk") || strings.Contains(text+log, "zzs") {
+				t.Errorf("the panic is %q, the log %q", text, log)
+			}
+		})
 	}
 }

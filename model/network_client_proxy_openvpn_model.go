@@ -39,6 +39,7 @@ import (
 	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // The proxy.yml service name of a block's OpenVPN port, which serves udp and
@@ -192,7 +193,7 @@ func LoadOpenVpnVaultConfig() (*OpenVpnVaultConfig, error) {
 	// cannot seem to choose what is locked (the key exchange, for one)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&config); err != nil {
-		return nil, fmt.Errorf("openvpn.yml does not parse: %w", err)
+		return nil, yamlerror.Decode("openvpn.yml", configBytes, &config, err)
 	}
 	if config.CaCert == "" || len(config.TlsCryptV2ServerKeys) == 0 {
 		return nil, errors.New("openvpn.yml has no ca_cert or no tls_crypt_v2_server_keys")

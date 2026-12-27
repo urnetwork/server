@@ -30,6 +30,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"gopkg.in/yaml.v3"
 
+	"github.com/urnetwork/server/yamlerror"
+
 	"github.com/urfoundation/sn/amendment"
 )
 
@@ -119,7 +121,7 @@ func stCtfParse(cfg *StConfig, node *yaml.Node) (StCtfConfig, error) {
 	}
 	var file stCtfFile
 	if err := node.Decode(&file); err != nil {
-		return ctf, err
+		return ctf, yamlerror.Decode("st.yml", nil, &file, err)
 	}
 	switch StCtfMode(file.Mode) {
 	case "", StCtfModeOff:
