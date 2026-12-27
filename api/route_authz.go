@@ -501,6 +501,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
 	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // the invited network's sealed table (§17.16)
 	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a device of an Owner or Admin of either network ends the share (§17.16)
+	"PUT /network/bridge/share/([^/]+)/statement":   routeAccessClient,   // what a device of an Owner or Admin of either network signed of the share (§17.16)
 	"GET /network/bridge/shares":                    routeAccessClient,   // a sidecar's own network's shares (§17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
@@ -804,6 +805,9 @@ var strictExpRoutes = map[string]bool{
 	"POST /compute/reserve":        true,
 	"GET /compute/overruns":        true,
 	"POST /compute/overruns":       true,
+
+	// what a network signed of a share (§17.16)
+	"PUT /network/bridge/share/([^/]+)/statement": true,
 }
 
 // The only routes a forward_only bearer reaches (§7.4's mark row, owner
@@ -1023,6 +1027,8 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		}
 		access := routeAccessFor(route)
 		routeKey := routeAccessKey(route)
+		// a public route that reads no credential has no gate that would read one; any other route keeps them all
+		credentialUnread := credentialUnreadRoutes[routeKey] && access == routeAccessPublic
 		if strictExpProofRoutes[routeKey] {
 			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
 				holds, err := strictExpProofHolds(r, bearerToken, byJwt)
@@ -1041,7 +1047,7 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		if teamSignInRefused(routeKey) {
 			route = router.RefuseTeamSignIns(route)
 		}
-		if terminalSignInRefused(routeKey) {
+		if !credentialUnread && terminalSignInRefused(routeKey) {
 			route = router.RefuseTerminalSignIns(route)
 		}
 		if limitedSignInRefused(routeKey, access) {
@@ -1074,8 +1080,6 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 				return refuseClientAdmin(ctx, routeKey, byJwt)
 			})
 		}
-		// a public route that reads no credential has no gate that would read one; any other route keeps them all
-		credentialUnread := credentialUnreadRoutes[routeKey] && access == routeAccessPublic
 		switch {
 		case credentialUnread:
 		case !strictExpRoutes[routeKey]:

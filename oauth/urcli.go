@@ -502,12 +502,13 @@ func ExchangeUrcliCode(ctx context.Context, args *ExchangeCodeArgs, proofs []str
 	}
 	settings := DefaultUrcliSettings()
 	token, expiry, err := MintAdminToken(&MintAdminTokenArgs{
-		NetworkId: code.NetworkId,
-		MemberId:  memberId,
-		Scopes:    scopes,
-		Jkt:       jkt,
-		Cmd:       cmd,
-		Duration:  settings.tokenDuration(scopes),
+		NetworkId:  code.NetworkId,
+		MemberId:   memberId,
+		Scopes:     scopes,
+		Jkt:        jkt,
+		Cmd:        cmd,
+		SignInTime: code.AuthTime,
+		Duration:   settings.tokenDuration(scopes),
 	})
 	if err != nil {
 		return nil, err

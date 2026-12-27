@@ -10,15 +10,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
-// The routes that a terminal's sign-in is refused, written out: what would outlive it as a sign-in, or allow another.
+// What a terminal's sign-in is refused whatever `ur` learns: what would outlive it as a sign-in, allow another one, change
+// how the person signs in, share a device or say where money goes.
 var terminalSignInRefusedRouteList = []string{
+	"POST /account/payout-wallet",
+	"POST /account/wallet",
+	"POST /account/wallets/remove",
+	"POST /auth/add-auth",
 	"POST /auth/code-create",
+	"POST /auth/email-change",
+	"POST /auth/email-change/confirm",
+	"POST /auth/generate-seedphrase",
 	"POST /auth/network-refresh",
+	"POST /auth/regenerate-seedphrase",
+	"POST /auth/remove-auth",
+	"POST /device/confirm-share",
+	"POST /device/create-share-code",
 	"POST /network/auth-client",
 	"POST /network/member-invite-accept",
 	"POST /network/register-client-v1",
@@ -26,27 +40,33 @@ var terminalSignInRefusedRouteList = []string{
 	"POST /oauth/consent",
 	"POST /oauth/device_approve",
 	"POST /oauth/device_consent",
+	"POST /sn/wallet",
+	"POST /wallet/circle-init",
+	"POST /wallet/circle-transfer-out",
 }
 
-// Every route's own gate refuses a terminal's sign-in exactly where the list says, before the handler, and lets any
-// other sign-in by.
-func TestATerminalsSignInIsRefusedWhatOutlivesIt(t *testing.T) {
+// Every route that reads a credential refuses a terminal's sign-in before its handler, but for the ones that `ur` asks
+// for, and lets any other sign-in by.
+func TestATerminalsSignInReachesWhatUrAsksForAlone(t *testing.T) {
 	terminal := session.NewByJwt(server.NewId(), server.NewId(), "terminal", false, false)
 	if err := terminal.EndTerminalSignIn(server.NowUtc().Add(15 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	terminalToken, ownToken := terminal.Testing_Sign(), session.NewByJwt(server.NewId(), server.NewId(), "own", false, false).Testing_Sign()
-	seen := []string{}
+	taken, asked, seen := []string{}, sidecar.TerminalSignInRoutes(), map[string]bool{}
 	for _, route := range Routes() {
 		key := routeAccessKey(route)
-		refused := slices.Contains(terminalSignInRefusedRouteList, key)
-		if terminalSignInRefused(key) != refused || route.RefusesTerminalSignIns() != refused {
-			t.Errorf("%s: refused to a terminal's sign-in = %t, gate = %t, listed = %t", key, terminalSignInRefused(key), route.RefusesTerminalSignIns(), refused)
+		seen[key] = true
+		if !route.RefusesTerminalSignIns() {
+			if slices.Contains(asked, key) {
+				taken = append(taken, key)
+			} else if !credentialUnreadRoutes[key] {
+				t.Errorf("%s takes a terminal's sign-in, and ur has no use for it", key)
+			}
 		}
-		if !refused {
+		if !slices.Contains(terminalSignInRefusedRouteList, key) {
 			continue
 		}
-		seen = append(seen, key)
 		method, path, _ := strings.Cut(key, " ")
 		for token, admitted := range map[string]bool{terminalToken: false, ownToken: true} {
 			reached := false
@@ -63,8 +83,16 @@ func TestATerminalsSignInIsRefusedWhatOutlivesIt(t *testing.T) {
 			}
 		}
 	}
-	slices.Sort(seen)
-	if !slices.Equal(seen, terminalSignInRefusedRouteList) {
-		t.Errorf("the routes are %v", seen)
+	slices.Sort(taken)
+	if !slices.Equal(taken, asked) {
+		t.Errorf("ur asks for %v\nand the api takes %v", asked, taken)
+	}
+	for _, key := range terminalSignInRefusedRouteList {
+		if !seen[key] {
+			t.Errorf("there is no %s: name what took its place", key)
+		}
+		if !terminalSignInRefused(key) {
+			t.Errorf("%s takes a terminal's sign-in", key)
+		}
 	}
 }

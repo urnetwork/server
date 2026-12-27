@@ -112,6 +112,8 @@ func TestATerminalsSignInTokenSaysHowThePersonSignedIn(t *testing.T) {
 		defer SetDeviceAuthorizationStore(nil)
 		ctx := context.Background()
 		for _, teamIdp := range []bool{false, true} {
+			user := newTestUrcliUser(t, ctx)
+			user.TeamIdp = teamIdp
 			scope := UrcliScopeSignIn
 			if teamIdp {
 				scope = model.AdminTokenScopeSignInTeam
@@ -127,6 +129,9 @@ func TestATerminalsSignInTokenSaysHowThePersonSignedIn(t *testing.T) {
 				if lifetime := claims.ExpiresAt.Sub(claims.IssuedAt.Time); lifetime != 5*time.Minute {
 					t.Errorf("%s: the token lives %s", grant, lifetime)
 				}
+				if since := claims.SignInTime.Sub(user.AuthTime); since < -time.Millisecond || time.Millisecond < since {
+					t.Errorf("%s: the token is from a sign-in at %s, not %s", grant, claims.SignInTime, user.AuthTime)
+				}
 				for _, permission := range []model.RolePermission{
 					model.RolePermissionAccount, model.RolePermissionOwner, model.RolePermissionKeys, model.RolePermissionRead,
 					model.RolePermissionOwnDevices, model.RolePermissionBilling,
@@ -136,9 +141,6 @@ func TestATerminalsSignInTokenSaysHowThePersonSignedIn(t *testing.T) {
 					}
 				}
 			}
-			user := newTestUrcliUser(t, ctx)
-			user.TeamIdp = teamIdp
-
 			login := newTestUrcliSignIn(t, testSignInCommand())
 			code := login.authorize(t, ctx, user)
 			response, err := login.exchange(ctx, code, []string{login.tokenProof(code)})

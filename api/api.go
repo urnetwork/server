@@ -693,6 +693,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/bridge/share/([^/]+)", handlers.GetNetworkBridgeShare),
 		router.NewRoute("PUT", "/network/bridge/share/([^/]+)", handlers.PutNetworkBridgeShare),
 		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.EndNetworkBridgeShare),
+		router.NewRoute("PUT", "/network/bridge/share/([^/]+)/statement", handlers.PutNetworkShareStatement),
 		router.NewRoute("GET", "/network/bridge/shares", handlers.GetNetworkBridgeShares),
 		// §7.9's authorization log (TEAM-M2-13)
 		router.NewRoute("POST", "/network/config/delta", handlers.NetworkConfigDelta),

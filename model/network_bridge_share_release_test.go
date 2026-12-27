@@ -41,14 +41,17 @@ func TestNetworkBridgeSharesAreUnavailableWithoutMg6(t *testing.T) {
 		if _, err := EndNetworkBridgeShareForSidecar(shareId, clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
 			t.Fatalf("end: %v", err)
 		}
-		if _, err := GetNetworkBridgeSharesForSidecar(clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
+		if _, err := GetNetworkBridgeSharesForSidecar(true, clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
 			t.Fatalf("list: %v", err)
+		}
+		if _, err := PutNetworkShareStatementForSidecar(shareId, &PutNetworkShareStatementArgs{Statement: []byte{1}}, clientSession); err == nil || !strings.HasPrefix(err.Error(), "503 ") {
+			t.Fatalf("a statement: %v", err)
+		}
+		if NetworkBridgeShareCovers(ctx, &NetworkBridgeSharePair{SharingNetworkId: server.NewId(), InvitedNetworkId: server.NewId()}, server.NowUtc()) {
+			t.Fatal("a share covers a pair with no table of shares")
 		}
 		if err := EndNetworkBridgeShare(ctx, shareId, server.NewId()); !errors.Is(err, ErrNetworkBridgeShareUnavailable) {
 			t.Fatalf("end in the model: %v", err)
-		}
-		if NetworkBridgeShareBinds(ctx, server.NewId(), server.NewId()) {
-			t.Fatal("a share binds two networks without MG6")
 		}
 		if _, err := GetNetworkBridgeShare(ctx, shareId); !errors.Is(err, ErrNetworkBridgeShareUnavailable) {
 			t.Fatalf("get: %v", err)

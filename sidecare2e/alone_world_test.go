@@ -108,7 +108,7 @@ func TestAloneWorld(t *testing.T) {
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
-			parts = append(parts, edge)
+			parts = append(parts, edge, newAloneAssistants(edge))
 			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			serveAloneEngine(t, ctx, internet)

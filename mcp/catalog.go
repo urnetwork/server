@@ -14,16 +14,13 @@ package mcp
 //     catalog's name (RegisterControlPlaneTool). One no package has
 //     registered yet answers not_available_yet, naming the milestone it lands
 //     at on server main.
-//   - every other row needs the network's keys, which only the network's MCP
-//     enclave holds, so here it answers needs_enclave, naming enclave_create
-//     and the one-line `ur` install. Content tools never run here.
+//   - every other row needs the network's keys, so it never runs here: it
+//     answers with the person's own addresses, where it does
+//     (private_tools.go).
 //
-// Both answers are the one JSON-RPC error the catalog's answers section
-// gives, the same in both modes.
-//
-// The list is behind a gate, mcp.yml's `catalog`, read once per process:
-// absent or false, the server lists what it listed before the catalog,
-// providerLocations and fetch, unchanged. fetch is no catalog row: it runs on
+// The list has a brake, mcp.yml's `catalog: false`, read once per process:
+// with it the server lists what it listed before the catalog,
+// providerLocations and fetch. fetch is no catalog row: it runs on
 // this server and retires at Bot launch (sidecar DESIGN-SECOND-PASS.md entry
 // 30 item 2), so the catalog's list carries it beside the rows until then.
 
@@ -31,6 +28,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -182,48 +180,36 @@ func (self *CatalogEntry) Tool() (*mcpsdk.Tool, error) {
 	return tool, nil
 }
 
-// The answer for a row this server lists and can't serve: needs_enclave for a
-// content row, not_available_yet, with its milestone on server main, for a
-// control-plane row no package has registered.
+// The answer for a control-plane row no package has registered:
+// not_available_yet, with its milestone on server main.
 func (self *CatalogDocument) answerError(entry *CatalogEntry) *jsonrpc.Error {
-	data := CatalogAnswerData{Retryable: false, Tool: entry.Name}
-	message := ""
-	if entry.Hosted == CatalogNeedsEnclave {
-		data.Answer = CatalogNeedsEnclave
-		data.NextTool = self.Answers.EnclaveTool
-		data.Install = self.Answers.Install
-		message = self.Answers.NeedsEnclave
-	} else {
-		data.Answer = CatalogNotAvailableYet
-		data.Milestone = entry.HostedMilestone
-		message = self.Answers.NotAvailableYet
-	}
+	data := CatalogAnswerData{Tool: entry.Name, Answer: CatalogNotAvailableYet, Milestone: entry.HostedMilestone}
 	encoded, _ := json.Marshal(&data)
-	return &jsonrpc.Error{Code: self.Answers.Code, Message: message, Data: encoded}
+	return &jsonrpc.Error{Code: self.Answers.Code, Message: self.Answers.NotAvailableYet, Data: encoded}
 }
 
 // ----- the gate -----
 
 type mcpConfigYaml struct {
 	Mcp struct {
-		// list the whole catalog (this file's doc)
-		Catalog bool `yaml:"catalog"`
+		// false lists no catalog (this file's doc)
+		Catalog *bool `yaml:"catalog"`
 	} `yaml:"mcp"`
 }
 
 var mcpCatalogListedConfig = sync.OnceValue(func() bool {
-	// OPTIONAL: absent, the catalog is not listed and the server lists what
-	// it did before it
+	// OPTIONAL: absent, the catalog is listed. One that is there and doesn't
+	// read may be the brake, so it stops the list
 	resource, err := server.Config.SimpleResource("mcp.yml")
 	if err != nil {
-		return false
+		return errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable)
 	}
 	var config mcpConfigYaml
 	if err := resource.UnmarshalYamlE(&config); err != nil {
 		glog.Errorf("[mcp]mcp.yml could not be parsed; the catalog is not listed. err = %s\n", err)
 		return false
 	}
-	return config.Mcp.Catalog
+	return config.Mcp.Catalog == nil || *config.Mcp.Catalog
 })
 
 var mcpCatalogListedOverride atomic.Pointer[bool]
@@ -301,23 +287,25 @@ var builtInControlPlaneTools = map[string]func(mcpServer *mcpsdk.Server, tool *m
 }
 
 // Lists every row of the catalog on mcpServer: this package's control-plane
-// tools, those registered by name, and an answer for every other row.
-func registerCatalogTools(mcpServer *mcpsdk.Server) {
+// tools, those registered by name, and for every private one where it runs.
+func registerCatalogTools(mcpServer *mcpsdk.Server, places AssistantPlaces) {
 	document := Catalog()
 	for _, entry := range document.Tools {
 		tool, err := entry.Tool()
 		if err != nil {
 			panic(fmt.Sprintf("[mcp]catalog row: %s", err))
 		}
-		if entry.Hosted == CatalogControlPlane {
-			if register, builtIn := builtInControlPlaneTools[entry.Name]; builtIn {
-				register(mcpServer, tool)
-				continue
-			}
-			if handler := registeredControlPlaneHandler(entry.Name); handler != nil {
-				mcpServer.AddTool(tool, handler)
-				continue
-			}
+		if entry.Hosted == CatalogNeedsEnclave {
+			addPrivateTool(mcpServer, places, tool)
+			continue
+		}
+		if register, builtIn := builtInControlPlaneTools[entry.Name]; builtIn {
+			register(mcpServer, tool)
+			continue
+		}
+		if handler := registeredControlPlaneHandler(entry.Name); handler != nil {
+			mcpServer.AddTool(tool, handler)
+			continue
 		}
 		answer := document.answerError(entry)
 		mcpServer.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {

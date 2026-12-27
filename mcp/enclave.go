@@ -4,32 +4,32 @@ package mcp
 // DESIGN-MCP.md §51.7 to §51.10; CO-149, CO-150, CO-151, CO-161; D-AG-7,
 // D-AG-8, D-AG-9, D-AG-11, D-AG-12).
 //
-// mcp.bringyour.com is the canonical address. An agent signs in here, uses
-// the control-plane tools, and creates, checks or stops its network's one
-// MCP enclave with enclave_create, enclave_status and enclave_stop. Content
-// never runs here: the enclave serves the whole catalog at its own address,
-// https://mcp.<net>.<root>/mcp, TLS ending inside it.
+// An assistant signs in here and uses the control-plane tools. Content never
+// runs here: a private tool answers with the person's own addresses, their
+// computers' and, while it runs, the enclave's https://mcp.<net>.<root>/mcp,
+// TLS ending on the computer that serves (private_tools.go). No request is
+// redirected or relayed there, and no token of this server opens it: the
+// enclave issues its own after the person approved the assistant (owner
+// decision 1596).
 //
-// While the network's enclave runs, a request to the MCP root here is
-// answered 307 to the enclave's address, with the enclave's protected
-// resource metadata named (enclave_handoff.go). A client that can't follow
-// may use the plain front at /front, which ends TLS here and relays each
-// message to the enclave, reading it in memory and keeping none; it is
-// behind G-MCP-front, closed until counsel reviews its disclosure.
+// An enclave is a device of the network that holds its keys, so in a network
+// with a person only a device of theirs can start one, with their approval
+// of its price. enclave_create says how. In an agent-only network, which has
+// no such device, the agent's call starts it through the orchestrator.
 //
-// What this package does not own comes in through interfaces, each with a
-// default that answers what it needs rather than pretending:
-//   - the orchestrator that runs MCP enclaves (computeservice, M14);
-//   - Team plans and their x402 offer (track A: Team billing, item 1);
-//   - the network's agent_only flag (track A: agent sign-up, item 2);
-//   - disclosure texts and acknowledgments (the enclave's audit).
+// What this package does not own comes in through interfaces:
+//   - the orchestrator that runs agent-only networks' enclaves
+//     (computeservice's; computehost/mcp_enclave.go);
+//   - Team plans and the network's agent_only flag, model's by default;
+//   - disclosure texts and an agent's acknowledgments (the enclave's audit);
+//   - where a person's private tools run, model's by default.
 
 import (
 	"context"
 	"errors"
-	"net/http"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // The states of a network's MCP enclave.
@@ -154,40 +154,27 @@ type Disclosures interface {
 	RecordAcknowledgment(ctx context.Context, acknowledgment *DisclosureAcknowledgment) error
 }
 
-// The feature gates of the endpoint's agent parts (config/<env>/sidecar.yml,
-// §51.14; G-MCP-front, §19.2).
-type McpEnclaveGates struct {
-	// the MCP enclave feature; closed, enclave_create answers
-	// not_available_yet naming M14
-	Enclaves bool
-	// G-MCP-front: counsel's review of the plain front's disclosure, with
-	// the no-logs switch. Closed, /front answers the handoff's instructions
-	// and relays nothing
-	PlainFront bool
-}
-
 // What the endpoint's agent parts are built from.
 type McpEnclaveDependencies struct {
 	Orchestrator McpEnclaveOrchestrator
 	Plans        TeamPlans
 	Networks     AgentNetworks
 	Disclosures  Disclosures
-	Gates        McpEnclaveGates
-	// the plain front's client to enclave endpoints; nil, a default client
-	FrontClient *http.Client
+	Places       AssistantPlaces
 }
 
-var errMcpEnclaveNotAvailable = errors.New("the MCP enclave is not available yet")
+var errMcpEnclaveUnavailable = errors.New("no enclave can be started from here")
 
-// The defaults: every gate closed and no orchestrator, so enclave_create
-// answers not_available_yet (M14), enclave_status answers that there is no
-// enclave, no request is handed off, and the plain front relays nothing.
+// What the service runs with: the plan, the network's kind and the addresses
+// from the server's own stores, and no orchestrator, which only an agent-only
+// network needs.
 func DefaultMcpEnclaveDependencies() *McpEnclaveDependencies {
 	return &McpEnclaveDependencies{
 		Orchestrator: unavailableMcpEnclaveOrchestrator{},
-		Plans:        unavailableTeamPlans{},
-		Networks:     unavailableAgentNetworks{},
+		Plans:        modelTeamPlans{},
+		Networks:     modelAgentNetworks{},
 		Disclosures:  unavailableDisclosures{},
+		Places:       modelAssistantPlaces{},
 	}
 }
 
@@ -198,7 +185,7 @@ func (unavailableMcpEnclaveOrchestrator) Status(ctx context.Context, networkId s
 }
 
 func (unavailableMcpEnclaveOrchestrator) Create(ctx context.Context, args *McpEnclaveCreateArgs) (*McpEnclaveStatus, error) {
-	return nil, errMcpEnclaveNotAvailable
+	return nil, errMcpEnclaveUnavailable
 }
 
 func (unavailableMcpEnclaveOrchestrator) Stop(ctx context.Context, networkId server.Id) (*McpEnclaveStatus, error) {
@@ -209,26 +196,37 @@ func (unavailableMcpEnclaveOrchestrator) Providers(ctx context.Context) []string
 	return nil
 }
 
-type unavailableTeamPlans struct{}
+type modelTeamPlans struct{}
 
-func (unavailableTeamPlans) HasLiveTeamPlan(ctx context.Context, networkId server.Id) (bool, error) {
-	return false, errMcpEnclaveNotAvailable
+func (modelTeamPlans) HasLiveTeamPlan(ctx context.Context, networkId server.Id) (live bool, returnErr error) {
+	if r := server.HandleError(func() {
+		live = model.NetworkTierOf(ctx, networkId) == model.NetworkTierTeam
+	}); r != nil {
+		return false, errMcpEnclaveUnavailable
+	}
+	return live, ctx.Err()
 }
 
-func (unavailableTeamPlans) TeamOffer(ctx context.Context, networkId server.Id) (*TeamOffer, error) {
-	return nil, errMcpEnclaveNotAvailable
+// None here: a person buys the plan in an app or on ur.io.
+func (modelTeamPlans) TeamOffer(ctx context.Context, networkId server.Id) (*TeamOffer, error) {
+	return nil, nil
 }
 
-type unavailableAgentNetworks struct{}
+type modelAgentNetworks struct{}
 
-func (unavailableAgentNetworks) AgentOnly(ctx context.Context, networkId server.Id) (bool, error) {
-	return false, errMcpEnclaveNotAvailable
+func (modelAgentNetworks) AgentOnly(ctx context.Context, networkId server.Id) (agentOnly bool, returnErr error) {
+	if r := server.HandleError(func() {
+		agentOnly = model.IsAgentOnlyNetwork(ctx, networkId)
+	}); r != nil {
+		return false, errMcpEnclaveUnavailable
+	}
+	return agentOnly, ctx.Err()
 }
 
 type unavailableDisclosures struct{}
 
 func (unavailableDisclosures) Disclosure(ctx context.Context, id string) (*Disclosure, error) {
-	return nil, errMcpEnclaveNotAvailable
+	return nil, errMcpEnclaveUnavailable
 }
 
 func (unavailableDisclosures) Acknowledged(ctx context.Context, networkId server.Id, id string) (*DisclosureAcknowledgment, error) {
@@ -236,7 +234,7 @@ func (unavailableDisclosures) Acknowledged(ctx context.Context, networkId server
 }
 
 func (unavailableDisclosures) RecordAcknowledgment(ctx context.Context, acknowledgment *DisclosureAcknowledgment) error {
-	return errMcpEnclaveNotAvailable
+	return errMcpEnclaveUnavailable
 }
 
 // The provider for a network's MCP enclave: an attested provider past its
