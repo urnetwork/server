@@ -11,8 +11,9 @@ package model
 //	           sidecarRemovesAtApi posts; every header it holds names the caller's network
 //	signer     the caller's own sidecar: signer_id names the sidecar the caller's client is bound to, with no key_id,
 //	           and the signature verifies under that sidecar's identity key as api's sidecar_identity holds it
-//	caller     a client token of an untagged, non-ephemeral, top-level client of the network, active and bound to a
-//	           sidecar of the network whose identity is active
+//	caller     a client token of an untagged, non-ephemeral client of the network, active and bound to a sidecar of
+//	           the network whose identity is active: top-level, as a browser's and ur's are, or the child of its
+//	           device's client, as every other app's is, but never the child of another sidecar's client
 //	network    one whose log is in a local store (NetworkLogLocal), a downgrade's grace included, since api's frozen
 //	           copy takes no revocation either; a network whose log is api's applies its revocations from that log
 //	           (config_log_effects.go) and refuses one here
@@ -109,8 +110,9 @@ type removeClientSignedCaller struct {
 	memberId    server.Id
 }
 
-// The caller's client as a signed removal takes it: an active, top-level, untagged and non-ephemeral client of the
-// network, with the current binding of an active sidecar. The effect transaction holds the identity lock and
+// The caller's client as a signed removal takes it: an active, untagged and non-ephemeral client of the network that no
+// sidecar's client minted, with the current binding of an active sidecar. An app's sidecar is the child of its device's
+// client (sidecar_client_count_model.go), so a child signs too. The effect transaction holds the identity lock and
 // share-locks both client records until it commits.
 func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, networkId server.Id, clientId server.Id, lockClient bool) (caller *removeClientSignedCaller) {
 	lock := ""
@@ -130,11 +132,12 @@ func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, 
 				INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
 				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.client_id = network_client.client_id
 				INNER JOIN sidecar_identity ON sidecar_identity.sidecar_id = sidecar_identity_binding.sidecar_id
+				LEFT JOIN network_client_owner parent_owner ON parent_owner.client_id = network_client.source_client_id
 				WHERE
 					network_client.client_id = $1 AND
 					network_client.network_id = $2 AND
 					network_client.active AND
-					network_client.source_client_id IS NULL AND
+					NOT COALESCE(parent_owner.strict_exp, false) AND
 					NOT network_client_owner.tagged AND
 					NOT network_client_owner.ephemeral AND
 					sidecar_identity.network_id = $2 AND

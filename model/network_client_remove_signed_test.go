@@ -30,8 +30,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// A device of a network: a sidecar's top-level client, minted with a sidecar's marks, bound to a sidecar of its own
-// whose identity key signs its statements, and its token's session.
+// A device of a network: a sidecar's client, minted with a sidecar's marks, bound to a sidecar of its own whose identity
+// key signs its statements, and its token's session. It is top-level where a sign-in mints it, as a browser's is, and a
+// device's child where the device's client does, as an app's is.
 type testRemoveSignedDevice struct {
 	clientId    server.Id
 	sidecarId   server.Id
@@ -58,11 +59,12 @@ func newTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *s
 func bindTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64, boundAs *server.Id) *testRemoveSignedDevice {
 	t.Helper()
 	result, err := AuthNetworkClient(&AuthNetworkClientArgs{
-		Description:  "device",
-		DeviceSpec:   "test",
-		AdminRefused: true,
-		StrictExp:    true,
-		Ephemeral:    ephemeral,
+		SourceClientId: mintSession.ByJwt.ClientId,
+		Description:    "device",
+		DeviceSpec:     "test",
+		AdminRefused:   true,
+		StrictExp:      true,
+		Ephemeral:      ephemeral,
 	}, mintSession)
 	if err != nil || result.Error != nil || result.ByClientJwt == nil || result.ClientId == nil {
 		t.Fatalf("mint: %v %+v", err, result)
@@ -259,6 +261,58 @@ func TestRemoveClientSignedRemovesTheSubjectAtOnce(t *testing.T) {
 
 		// the device's retry after a lost answer
 		signer.remove(t, signed)
+		connect.AssertEqual(t, len(testRemoveSignedEvents(t, ctx, networkId)), 1)
+	})
+}
+
+// An app's sidecar is the child of its device's client, and its removals land as a top-level one's do: it removes another
+// app's sidecar, whose device keeps its own client. The child of a sidecar's client signs none, even bound to a sidecar.
+func TestRemoveClientSignedByAnAppsSidecar(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, userId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "remove-signed-app", userId)
+		newTestRemoveSignedNetwork(t, ctx, networkId)
+		owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "remove-signed-app"})
+		t.Cleanup(owner.Cancel)
+		app := func() (deviceId server.Id, device *testRemoveSignedDevice) {
+			result, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"}, owner)
+			if err != nil || result.Error != nil || result.ByClientJwt == nil || result.ClientId == nil {
+				t.Fatalf("mint: %v %+v", err, result)
+			}
+			byJwt, err := session.ParseByJwt(ctx, *result.ByClientJwt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deviceSession := session.Testing_CreateClientSession(ctx, byJwt)
+			t.Cleanup(deviceSession.Cancel)
+			return *result.ClientId, newTestRemoveSignedDevice(t, ctx, deviceSession, false)
+		}
+		_, signer := app()
+		subjectDeviceId, subject := app()
+
+		signer.remove(t, signer.sidecarRevoke(t, networkId, subject.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		if clientActive, identityActive := subject.standing(t, ctx); clientActive || identityActive {
+			t.Errorf("the removed sidecar's client active %v, its identity active %v", clientActive, identityActive)
+		}
+		if session.ValidateByJwtState(ctx, subject.byJwt, true) == nil {
+			t.Error("the removed sidecar's token passes the state check")
+		}
+		if !testEffectsClientActive(t, ctx, subjectDeviceId) {
+			t.Error("the removed sidecar's device lost its own client")
+		}
+		if clientActive, identityActive := signer.standing(t, ctx); !clientActive || !identityActive {
+			t.Errorf("the signer's client active %v, its identity active %v", clientActive, identityActive)
+		}
+
+		// a client that a sidecar's client minted, put on a sidecar
+		child := newTestRemoveSignedDevice(t, ctx, owner, false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET source_client_id = $2 WHERE client_id = $1`, child.clientId, signer.clientId))
+		})
+		requireRemoveSignedRefused(t, "a sidecar's child", &RemoveNetworkClientArgs{
+			Signed: child.sidecarRevoke(t, networkId, signer.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED),
+		}, child.session, RemoveClientSignedCodeCallerRefused)
 		connect.AssertEqual(t, len(testRemoveSignedEvents(t, ctx, networkId)), 1)
 	})
 }
