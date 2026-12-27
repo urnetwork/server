@@ -90,6 +90,10 @@ const (
 	// A dry run of the won-dispute pass read a clawed-back dispute won and
 	// would give back what its clawback took; nothing was written.
 	PaymentReconcileActionWouldRestore = "would_restore"
+	// The server canceled the subscription of a card payment that went back
+	// whole and ended its plan (controller stripe_refund_cancel.go), or found it
+	// canceled. Evidence is the subscription; written once per subscription.
+	PaymentReconcileActionSubscriptionCanceled = "subscription_canceled"
 	// a store revoked an entitlement (Apple REFUND/REVOKE, Play
 	// SUBSCRIPTION_REVOKED) and the entitlement was ended
 	PaymentReconcileActionRevoked = "revoked"

@@ -4,7 +4,8 @@ package controller
 
 // A Team's card payment that goes back, by a refund or by a bank's chargeback, and a chargeback won back later, against
 // the fake Stripe on Postgres with MG6 (owner decision 1603; DESIGN.md 20.9): what each payment paid for ends at once
-// and once, nothing else does, and what a won chargeback had taken comes back.
+// and once, nothing else does, and what a won chargeback had taken comes back. A plan of which nothing is left is
+// canceled at Stripe, too (owner decision 1627; refundCancelTestRun is in stripe_refund_cancel_db_test.go).
 
 import (
 	"context"
@@ -136,9 +137,20 @@ func testCountStripeEvents(t testing.TB, ctx context.Context, action string, evi
 	return countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, action, evidence)
 }
 
+// Requires that the end of the plan whose last payment is the invoice's isn't taken for one that the Team chose: what is
+// stored stays 90 days.
+func requireTestTeamPaymentReversed(t testing.TB, ctx context.Context, team *testPaidSeats, invoiceId string) {
+	t.Helper()
+	reason, err := readRenewalEndReason(ctx, team.networkId, &model.ActiveSubscriptionRenewal{Market: model.SubscriptionMarketStripe, TransactionId: invoiceId})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, reason, MarketEndReasonPaymentReversed)
+	kind, _ := model.DowngradeGraceKindOfEndReason(model.DefaultDowngradeGraceSettings(), string(reason))
+	connect.AssertEqual(t, kind, model.NetworkDowngradeGraceKindLapse)
+}
+
 // The first plan's payment: part of it back, or a bank's inquiry, ends nothing. The rest of it back ends the seats,
-// their data and the credit line at once, however often Stripe says so. Nobody is removed, and what Stripe goes on
-// billing brings nothing back until its next invoice is paid.
+// their data and the credit line at once, however often Stripe says so, and has the subscription canceled once. Nobody is
+// removed, and what Stripe bills until then brings nothing back but by an invoice that is paid.
 func TestTeamFirstPaymentRefundEndsThePlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -161,7 +173,8 @@ func TestTeamFirstPaymentRefundEndsThePlan(t *testing.T) {
 		requireTestPaidSeats(t, ctx, team, now, 4, 40*model.Tib)
 		requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, team.end)
 		connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, now), 1)
-		connect.AssertEqual(t, model.TeamCardPaymentTakenBack(ctx, invoiceId), false)
+		connect.AssertEqual(t, model.CardPaymentTakenBack(ctx, team.networkId, invoiceId), false)
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
 
 		env.setCharge(invoiceId, 2000, 2000)
 		for _, eventType := range []string{"charge.refunded", "refund.created", "charge.refunded"} {
@@ -173,15 +186,12 @@ func TestTeamFirstPaymentRefundEndsThePlan(t *testing.T) {
 		connect.AssertEqual(t, testTeamRenewals(t, ctx, team.networkId, model.SubscriptionTypeTeam)[0].netRevenue, revenue)
 		connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionRefunded, "re_first_rest"), 1)
 		connect.AssertEqual(t, team.seats(ctx, now).Used, int64(2))
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 1)
 
 		// a cancellation that comes with the refund is no downgrade that was chosen: what is stored stays 90 days
-		reason, err := readRenewalEndReason(ctx, team.networkId, &model.ActiveSubscriptionRenewal{Market: model.SubscriptionMarketStripe, TransactionId: invoiceId})
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, reason, MarketEndReasonPaymentReversed)
-		kind, _ := model.DowngradeGraceKindOfEndReason(model.DefaultDowngradeGraceSettings(), string(reason))
-		connect.AssertEqual(t, kind, model.NetworkDowngradeGraceKindLapse)
+		requireTestTeamPaymentReversed(t, ctx, team, invoiceId)
 
-		// Stripe bills on: no seat comes back for nothing, now or with the next month
+		// Stripe bills on until it is canceled there: no seat comes back for nothing, now or with the next month
 		refused := team.quote(t, 5)
 		if refused.Error == nil {
 			t.Fatalf("a seat was offered beside a plan that ended: %+v", refused.Quote)
@@ -194,7 +204,7 @@ func TestTeamFirstPaymentRefundEndsThePlan(t *testing.T) {
 		connect.AssertEqual(t, len(model.AdvanceTeamSeatPeriods(ctx, december)), 0)
 		requireTestPaidSeats(t, ctx, team, december, 0, 0)
 
-		// its next invoice, once paid, starts the plan again
+		// an invoice that Stripe took before the cancellation starts the plan again: it was paid
 		defer testSetTeamSeatsNow(december)()
 		env.setSubscriptionSeats(team.subscriptionId, false, true, 1, team.end, team.end.AddDate(0, 1, 0))
 		setTestSeatsInvoice(env, "in_refund_first_december", team.subscriptionId, "paid", "subscription_cycle", false, true, 1, team.end, team.end.AddDate(0, 1, 0))
@@ -204,11 +214,19 @@ func TestTeamFirstPaymentRefundEndsThePlan(t *testing.T) {
 			connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, december), 1)
 		}
 		connect.AssertEqual(t, team.seats(ctx, december).Used, int64(2))
+
+		// and it is the last: the seats stay to its end
+		connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+		connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+		env.deliverSubscriptionDeleted(t, team.clientSession, team.subscriptionId)
+		requireTestPaidSeats(t, ctx, team, december, 4, 40*model.Tib)
+		requireTestPaidSeats(t, ctx, team, team.end.AddDate(0, 1, 2), 0, 0)
+		requireTestTeamPaymentReversed(t, ctx, team, "in_refund_first_december")
 	})
 }
 
-// A renewal's payment ends the period it paid for. That of the period before, refunded as late, ends nothing. The
-// charge names no invoice, as Stripe's newer versions send it.
+// A renewal's payment ends the period it paid for, and the subscription. That of the period before, refunded as late,
+// ends neither. The charge names no invoice, as Stripe's newer versions send it.
 func TestTeamRenewalRefundEndsItsPeriod(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -226,9 +244,10 @@ func TestTeamRenewalRefundEndsItsPeriod(t *testing.T) {
 			invoiceId string
 			seats     int64
 			endTime   time.Time
+			canceled  int
 		}{
-			{"in_first_refund_renewal", 3, team.end},
-			{"in_refund_renewal_december", 0, december},
+			{"in_first_refund_renewal", 3, team.end, 0},
+			{"in_refund_renewal_december", 0, december, 1},
 		} {
 			env.setCharge(refunded.invoiceId, 1000, 1000)
 			env.unnameChargeInvoice(refunded.invoiceId)
@@ -238,6 +257,7 @@ func TestTeamRenewalRefundEndsItsPeriod(t *testing.T) {
 				requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, refunded.invoiceId, refunded.endTime)
 			}
 			connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionRefunded, "re_"+refunded.invoiceId), 1)
+			connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), refunded.canceled)
 		}
 		requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, "in_first_refund_renewal", team.end)
 	})
@@ -264,6 +284,7 @@ func TestTeamAddedSeatRefundEndsThatSeat(t *testing.T) {
 			requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeamSeat, invoiceId, now)
 		}
 		requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, "in_first_refund_added", team.end)
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
 		connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, now), 1)
 
 		env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
@@ -344,10 +365,41 @@ func TestTeamPeriodRefundKeepsASeatPaidApart(t *testing.T) {
 		}
 		env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
 		requireTestPaidSeats(t, ctx, team, now, 1, 5*model.Tib)
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
 
 		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_period_added", "re_refund_period_added", 500)
 		requireTestPaidSeats(t, ctx, team, now, 0, 0)
 		requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeamSeat, "in_refund_period_added", now)
+		connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+		connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+		connect.AssertEqual(t, model.CardPaymentTakenBack(ctx, team.networkId, "in_first_refund_period"), true)
+	})
+}
+
+// Seats that Stripe sold alone, beside a store's plan, are no plan: their refund ends them and cancels nothing.
+func TestTeamSeatsAloneRefundCancelsNothing(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := &testPaidSeats{
+			subscriptionId: "sub_synthetic_refund_alone",
+			start:          time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+			end:            time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		}
+		team.networkId, team.clientSession = newTeamStripeTestNetwork(t, ctx)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		env.setSubscription(team.subscriptionId, team.networkId, true, "active")
+		env.setSubscriptionSeats(team.subscriptionId, false, false, 2, team.start, team.end)
+		setTestSeatsInvoice(env, "in_refund_alone", team.subscriptionId, "paid", "subscription_create", false, false, 2, team.start, team.end)
+		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_refund_alone")
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(2))
+
+		env.setCharge("in_refund_alone", 2000, 2000)
+		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_alone", "re_refund_alone", 2000)
+		requireTestPaidSeats(t, ctx, team, now, 0, 0)
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
 	})
 }
 
@@ -382,57 +434,111 @@ func TestTeamPaymentRefundedBeforeItsCredit(t *testing.T) {
 		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, team.networkId, model.SubscriptionTypeTeam)), 0)
 		connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionCreditWithheld, invoiceId), 1)
 		connect.AssertEqual(t, env.confirmedCancellations()[pro], 0)
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
 	})
 }
 
-// A chargeback ends the plan when the bank takes the money, once for its two events. Won, it gives back the seats, what
-// was left of their data, the credit line and the time paid for, once, and lets in who waits. A refund after that ends
-// it all again.
+// A chargeback ends the plan when the bank takes the money, once for its two events, and cancels its subscription. Won,
+// it gives back the seats, what was left of their data and the time paid for, once, and lets in who waits, whether Stripe
+// has taken the cancellation by then or not. The plan doesn't renew, and can be bought again. A refund after that ends it.
 func TestTeamChargebackWonBack(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		env := newTeamStripeTestEnv(t)
 		defer model.Testing_SetEscrowDrawOrder(true)()
-		team := newTestPaidSeats(t, ctx, env, "won", false, 0)
-		const invoiceId, disputeId = "in_first_won", "dp_synthetic_won"
-		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-		defer testSetTeamSeatsNow(now)()
-		testSetTeamDataLeft(ctx, team, team.start, 18*model.Tib)
+		for _, c := range []struct {
+			name          string
+			canceledFirst bool
+		}{
+			{"canceled_won", true},
+			{"won_canceled", false},
+		} {
+			team := newTestPaidSeats(t, ctx, env, c.name, false, 0)
+			invoiceId, disputeId := "in_first_"+c.name, "dp_synthetic_"+c.name
+			now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+			restore := testSetTeamSeatsNow(now)
+			testSetTeamDataLeft(ctx, team, team.start, 18*model.Tib)
 
-		env.setCharge(invoiceId, 1000, 0)
-		env.unnameChargeInvoice(invoiceId)
-		env.setDispute(invoiceId, disputeId, "needs_response")
-		for _, eventType := range []string{"charge.dispute.created", "charge.dispute.funds_withdrawn"} {
-			deliverTestTeamDispute(t, env, team, eventType, disputeId)
-			requireTestPaidSeats(t, ctx, team, now, 0, 0)
-			requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, now)
-			connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, now), 0)
+			env.setCharge(invoiceId, 1000, 0)
+			env.unnameChargeInvoice(invoiceId)
+			env.setDispute(invoiceId, disputeId, "needs_response")
+			for _, eventType := range []string{"charge.dispute.created", "charge.dispute.funds_withdrawn"} {
+				deliverTestTeamDispute(t, env, team, eventType, disputeId)
+				requireTestPaidSeats(t, ctx, team, now, 0, 0)
+				requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, now)
+				connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, now), 0)
+			}
+			connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionDisputed, disputeId), 1)
+			connect.AssertEqual(t, model.CardPaymentTakenBack(ctx, team.networkId, invoiceId), true)
+			waitingId, _ := testAddTeamMember(t, ctx, team.networkId, model.NetworkMemberRoleMember, 0)
+			testSetTeamMemberWaiting(ctx, team.networkId, waitingId, now)
+
+			cancel := func() {
+				t.Helper()
+				env.stateLock.Lock()
+				env.rejectNextCancellation = true
+				env.stateLock.Unlock()
+				if err := refundCancelTestRun(t, ctx, team.networkId); err == nil {
+					t.Fatalf("a refused cancellation was taken for done")
+				}
+				connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+				env.deliverSubscriptionDeleted(t, team.clientSession, team.subscriptionId)
+			}
+			if c.canceledFirst {
+				cancel()
+			}
+			restore()
+
+			won := now.AddDate(0, 0, 4)
+			restore = testSetTeamSeatsNow(won)
+			restoreCheckout := testSetTeamCheckoutNow(won)
+			env.setDispute(invoiceId, disputeId, "won")
+			deliverTestTeamDispute(t, env, team, "charge.dispute.closed", disputeId)
+			requireWon := func() {
+				t.Helper()
+				requireTestPaidSeats(t, ctx, team, won, 3, 18*model.Tib)
+				requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, team.end)
+				// transfer past the pool would be billed later
+				connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, won), 0)
+				billing, err := GetNetworkTeamBilling(team.clientSession)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, len(billing.Subscriptions), 1)
+				connect.AssertEqual(t, *billing.Subscriptions[0], NetworkTeamSubscription{
+					Market: "stripe", Term: "month", Seats: 3, NextSeats: 0, Renews: false, EndTime: team.end, Metered: true,
+				})
+			}
+			requireWon()
+			connect.AssertEqual(t, testTeamMemberPending(ctx, waitingId), false)
+			connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionDisputeWon, disputeId), 1)
+			if !c.canceledFirst {
+				env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
+				requireWon()
+				cancel()
+				requireWon()
+			}
+			connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+			connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionSubscriptionCanceled, team.subscriptionId), 1)
+			// it ends with the paid time because we canceled it, which nobody of the Team chose
+			requireTestTeamPaymentReversed(t, ctx, team, invoiceId)
+			again, err := TeamCheckout(&TeamCheckoutArgs{}, team.clientSession)
+			if err != nil || again.Error != nil || again.SessionId == "" {
+				t.Fatalf("the plan can't be bought again: %+v %v", again, err)
+			}
+			// Stripe's late word of the dispute's start takes nothing again
+			env.setDispute(invoiceId, disputeId, "needs_response")
+			deliverTestTeamDispute(t, env, team, "charge.dispute.funds_withdrawn", disputeId)
+			requireWon()
+
+			env.setCharge(invoiceId, 1000, 1000)
+			env.unnameChargeInvoice(invoiceId)
+			deliverTestTeamRefund(t, env, team, "refund.created", invoiceId, "re_after_"+c.name, 1000)
+			requireTestPaidSeats(t, ctx, team, won, 0, 0)
+			requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, won)
+			connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+			connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+			restoreCheckout()
+			restore()
 		}
-		connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionDisputed, disputeId), 1)
-		connect.AssertEqual(t, model.TeamCardPaymentTakenBack(ctx, invoiceId), true)
-		waitingId, _ := testAddTeamMember(t, ctx, team.networkId, model.NetworkMemberRoleMember, 0)
-		testSetTeamMemberWaiting(ctx, team.networkId, waitingId, now)
-
-		won := now.AddDate(0, 0, 4)
-		defer testSetTeamSeatsNow(won)()
-		env.setDispute(invoiceId, disputeId, "won")
-		deliverTestTeamDispute(t, env, team, "charge.dispute.closed", disputeId)
-		requireTestPaidSeats(t, ctx, team, won, 3, 18*model.Tib)
-		requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, team.end)
-		connect.AssertEqual(t, testTeamCreditLineCount(t, ctx, team, won), 1)
-		connect.AssertEqual(t, testTeamMemberPending(ctx, waitingId), false)
-		connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionDisputeWon, disputeId), 1)
-		connect.AssertEqual(t, model.TeamCardPaymentTakenBack(ctx, invoiceId), false)
-		// Stripe's late word of the dispute's start takes nothing again
-		env.setDispute(invoiceId, disputeId, "needs_response")
-		deliverTestTeamDispute(t, env, team, "charge.dispute.funds_withdrawn", disputeId)
-		requireTestPaidSeats(t, ctx, team, won, 3, 18*model.Tib)
-
-		env.setCharge(invoiceId, 1000, 1000)
-		env.unnameChargeInvoice(invoiceId)
-		deliverTestTeamRefund(t, env, team, "refund.created", invoiceId, "re_after_won", 1000)
-		requireTestPaidSeats(t, ctx, team, won, 0, 0)
-		requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, won)
 	})
 }
 
@@ -615,6 +721,10 @@ func TestTeamPaymentReversalsFoundByTheReconciliation(t *testing.T) {
 		}
 		connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionRefunded, refundId), 1)
 		connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionDisputed, disputeId), 1)
+		for _, team := range []*testPaidSeats{refunded, disputed} {
+			connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+			connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+		}
 
 		env.setDispute(disputedInvoiceId, disputeId, "won")
 		for range 2 {

@@ -22,10 +22,12 @@ import (
 //	added seats    those seats and what they added to this month's data; the plan's row ends with its
 //	               last seat
 //
-// Stripe goes on billing the seats it holds. refunded_seat_count keeps them apart, so a sync with Stripe
-// doesn't bring them back for nothing (stripeSyncTeamSeatsInConn), and the next paid invoice starts its
-// period with all of them. Nobody loses a seat to a refund that leaves fewer seats than people: nobody
-// else joins until there are enough. What was stored stays for the time a lapse gives.
+// Once the plan ended, its subscription is canceled at Stripe (owner decision 1627; controller
+// stripe_refund_cancel.go). While some of it stands, Stripe goes on billing the seats it holds.
+// refunded_seat_count keeps those that ended apart, so a sync with Stripe doesn't bring them back for
+// nothing (stripeSyncTeamSeatsInConn), and the next paid invoice starts its period with all of them.
+// Nobody loses a seat to a refund that leaves fewer seats than people: nobody else joins until there are
+// enough. What was stored stays for the time a lapse gives.
 //
 // What was taken is kept with the reversal's event, so that a chargeback won later gives back the same
 // (RestoreTeamCardPaymentInTx).
@@ -125,6 +127,9 @@ func (self *TeamCardPayment) moveEndInTx(ctx context.Context, tx server.PgTx, en
 type TeamCardPaymentEnd struct {
 	SubscriptionRef string `json:"subscription"`
 	Added           bool   `json:"added,omitempty"`
+	// nothing of the plan was left, so its subscription is canceled at Stripe. Seats that Stripe sold beside
+	// a store's plan are none
+	PlanEnded bool `json:"plan_ended,omitempty"`
 	// the seats that ended; 0 in a Team made before seats were sold
 	SeatCount int64 `json:"seats,omitempty"`
 	// the payment's end before, and when it was cut
@@ -399,6 +404,7 @@ func EndTeamCardPaymentInTx(ctx context.Context, tx server.PgTx, payment *TeamCa
 	}
 	end.DataByteCount, end.LinesEnded = endTeamCardGrantsInTx(ctx, tx, seat, grants, lineIds, now)
 	held.moveEndInTx(ctx, tx, now)
+	end.PlanEnded = whole && 0 < seat.BaseSeatCount
 	if whole {
 		// the row keeps its last seats, as the row of a plan that ended does
 		seat.EndTime = &now
@@ -443,6 +449,7 @@ func endFixedTeamPeriodInTx(ctx context.Context, tx server.PgTx, payment *TeamCa
 	if payment.Added || len(grants) == 0 {
 		return nil
 	}
+	end.PlanEnded = true
 	end.PeriodStartTime, end.MonthStartTime = payment.StartTime, payment.StartTime
 	for _, grant := range grants {
 		grant.takenSeatCount = grant.seatCount
@@ -456,7 +463,7 @@ func endFixedTeamPeriodInTx(ctx context.Context, tx server.PgTx, payment *TeamCa
 
 // The subscription of a payment that came back, as Stripe holds it.
 type TeamCardSubscription struct {
-	// it bills no more
+	// it bills no more, or is being canceled for the payment
 	Ended bool
 	// it renews at the period's end
 	Renews bool
@@ -592,36 +599,4 @@ func GetDisputeTeamCardPaymentEndInTx(ctx context.Context, tx server.PgTx, dispu
 		}
 	}
 	return nil
-}
-
-// Whether the invoice was a Team's and a refund or a chargeback of its payment ended what it bought. One
-// that was won since doesn't count.
-func TeamCardPaymentTakenBack(ctx context.Context, invoiceId string) (takenBack bool) {
-	if invoiceId == "" {
-		return false
-	}
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
-			ctx,
-			`
-				SELECT EXISTS (
-					SELECT 1
-					FROM payment_reconciliation_event event
-					WHERE
-						event.store = $1 AND
-						event.action IN ($2, $3) AND
-						NOT event.dry_run AND
-						event.details::jsonb ->> 'invoice' = $4 AND
-						event.details::jsonb ? 'team' AND
-						NOT EXISTS (SELECT 1 FROM stripe_refund won WHERE won.refund_id = $5 || event.evidence)
-				)
-			`,
-			SubscriptionMarketStripe,
-			PaymentReconcileActionRefunded,
-			PaymentReconcileActionDisputed,
-			invoiceId,
-			StripeRefundLedgerDisputeWonPrefix,
-		).Scan(&takenBack))
-	})
-	return
 }

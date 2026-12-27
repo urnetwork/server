@@ -1560,6 +1560,9 @@ func runPaymentReconciliation(
 //	    refunded nor disputed                                                  -> nothing
 //	    until the paid period ends, then end (a cancel gives no money back,
 //	    and the manual-payment grace is for renewals that may yet be paid)
+//	over, inside the invoice's paid period, which a won dispute gave back      -> nothing
+//	    until the paid period ends, then end (the server cancels the
+//	    subscription with the chargeback, stripe_refund_cancel.go)
 //	unpaid, or canceled for payment_failed, exact paid window whose invoice
 //	    took payment                                                           -> nothing
 //	    through the manual-payment grace
@@ -2144,6 +2147,16 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 		}
 		if reason := fullInvoice.Subscription.CancellationDetails.Reason; reason != "" {
 			details["cancellation_reason"] = reason
+		}
+		// A won dispute gave the paid period back, and its charge stays marked
+		// disputed at Stripe, so our own record of it decides.
+		if paidWindow && self.now.Before(paidPeriodEnd) &&
+			model.StripePaymentWonBackInConn(self.connOwner, ctx, renewal.NetworkId, renewal.TransactionId) {
+			self.countCanceledPaidThrough(store)
+			details["paid_period_end"] = paidPeriodEnd.UTC().Format(time.RFC3339)
+			details["dispute_won"] = true
+			self.repairEntitlement(store, renewal, fullInvoice.Subscription.Id, details)
+			return true
 		}
 		// A cancel inside the paid period keeps the window this invoice
 		// paid for until the period ends, unless its charge gave money back.

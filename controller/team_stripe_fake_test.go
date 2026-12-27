@@ -332,6 +332,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		env.cancellations[id]++
 		env.cancellationQueries[id] = append(env.cancellationQueries[id], r.URL.Query())
 		sub["status"] = "canceled"
+		sub["cancellation_details"] = map[string]any{"reason": stripeCancellationReasonRequested}
 		writeJson(w, http.StatusOK, sub)
 	})
 	mux.HandleFunc("POST /v1/checkout/sessions/{sessionId}/expire", func(w http.ResponseWriter, r *http.Request) {

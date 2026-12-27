@@ -1917,13 +1917,17 @@ func stripeHandleDisputeFunds(
 //   - the dispute's own clawback ended it (its disputed event says so). A window
 //     cut for another reason stays cut.
 //   - the charge is not refunded in full.
-//   - Stripe still bills the subscription: the hourly reconcile ends a window
-//     whose subscription is over, so a restore there would not last.
-//   - the paid period, with its manual-payment grace, is still running.
+//   - the paid period is still running, with its manual-payment grace while
+//     Stripe bills the subscription.
+//
+// The subscription can be over: the server cancels it with a chargeback that
+// ends the plan (stripe_refund_cancel.go), and a won one doesn't renew it. The
+// time paid for comes back all the same, and the hourly reconcile leaves such a
+// window to the end of its paid period (model.StripePaymentWonBackInConn).
 //
 // A Team's payment gives back its period or its added seats by the record its
-// dispute's event keeps, also once the subscription ended, since a Team's paid
-// period runs to its end then (model.RestoreTeamCardPaymentInTx).
+// dispute's event keeps, to the end of the paid period, too
+// (model.RestoreTeamCardPaymentInTx).
 //
 // The renewal and its Pro balance get the end the invoice's credit computes. A
 // balance retention already removed has a zero-byte Pro marker in its place
@@ -2110,9 +2114,7 @@ func stripeRestoreWonDisputeInConn(
 		if credit.team != nil {
 			teamSubscription.Ended = stripeSubscriptionTerminal(sub.Status)
 			teamSubscription.Renews = !sub.CancelAtPeriodEnd
-		} else if !stripeSubscriptionBilling(sub.Status) {
-			reason = "subscription_not_billing"
-		} else if !now.Before(credit.endTime) {
+		} else if !now.Before(credit.endTime) || !stripeSubscriptionBilling(sub.Status) && !now.Before(credit.paidEndTime) {
 			reason = "paid_period_over"
 		}
 	}
@@ -2174,7 +2176,12 @@ func stripeRestoreWonDisputeInConn(
 		if attemptReason == "" && credit != nil && credit.team != nil {
 			attemptReason = "dispute_ended_nothing"
 			if end := model.GetDisputeTeamCardPaymentEndInTx(ctx, tx, dispute.Id); end != nil {
-				_, teamReason, restoreErr := model.RestoreTeamCardPaymentInTx(ctx, tx, charge.Invoice, end, teamSubscription, stripeDunningNow())
+				subscription := *teamSubscription
+				if end.PlanEnded {
+					// canceled with the chargeback, whether Stripe has confirmed it yet or not
+					subscription.Ended = true
+				}
+				_, teamReason, restoreErr := model.RestoreTeamCardPaymentInTx(ctx, tx, charge.Invoice, end, &subscription, stripeDunningNow())
 				switch {
 				case errors.Is(restoreErr, model.ErrPaymentNetworkNotFound):
 					attemptReason = "network_deleted"
@@ -2514,6 +2521,12 @@ func stripeHandleRefundInConn(
 					now,
 				)
 				details["ended"] = 0 < len(endedNetworkIds)
+				for _, networkId := range endedNetworkIds {
+					if model.StripeProEndedByReversalInTx(ctx, tx, networkId, invoiceId, now) {
+						scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, networkId, invoiceId)
+						break
+					}
+				}
 			} else {
 				// the invoice never credited here -- nothing was granted,
 				// nothing to claw back. A credit that comes later reads this
