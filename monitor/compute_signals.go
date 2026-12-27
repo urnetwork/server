@@ -84,6 +84,9 @@ type ComputeMonitorSettings struct {
 	SearchLapseShare    float64
 	SearchLapseWindow   time.Duration
 	SearchLapseMinCount float64
+	// Every one of at least 5 searches failed, or lapsed, in the failure rate's hour: at few searches neither share above
+	// has its count, and a search that fails each time must page all the same.
+	SearchAllFailedMinCount float64
 	// The payer float under one day of searches (§21.5), or under $25 whatever the day needs, since a float filled by
 	// hand takes a person's time to fill again.
 	SearchFloatMinDays    float64
@@ -134,6 +137,7 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		SearchLapseShare:             0.05,
 		SearchLapseWindow:            10 * time.Minute,
 		SearchLapseMinCount:          20,
+		SearchAllFailedMinCount:      5,
 		SearchFloatMinDays:           1,
 		SearchFloatMinNanoUsd:        25 * 1000 * 1000 * 1000,
 		SearchFailureShare:           0.05,

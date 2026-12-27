@@ -288,7 +288,7 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-search-lapses",
-		row:            "lapsed search authorizations above 5% for 10 minutes",
+		row:            "lapsed search authorizations above 5% for 10 minutes, or all of an hour's lapsed",
 		firstMilestone: "M13",
 		action:         "which engine they are for (Brave takes its payment only once a search ran); else the search signer's Base sources and the facilitator's settlements; holds lapse on their own through compute_search_tickets",
 	},
@@ -300,7 +300,7 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-search-failure-rate",
-		row:            "one search engine's failure rate above 5% in an hour of at least 100 searches",
+		row:            "one search engine's failure rate above 5% in an hour of at least 100 searches, or all of at least 5 failed",
 		firstMilestone: "M13",
 		action:         "that engine's status; if it stays, close it alone and the other goes on; the month's rates go to the owner",
 	},

@@ -7,12 +7,13 @@ import (
 )
 
 // One engine's failure rate at 5% and more over 100 searches pages for that engine alone; the same share over 99 does
-// not, nor 4% over 100.
+// not, nor 4% over 100. With few searches an engine pages once each of at least 5 failed.
 func TestComputeSearchFailureRatePagesFromAHundredSearches(t *testing.T) {
 	for _, c := range []struct {
 		all, ok float64
 		pages   bool
-	}{{all: 100, ok: 94, pages: true}, {all: 99, ok: 93, pages: false}, {all: 100, ok: 96, pages: false}} {
+	}{{all: 100, ok: 94, pages: true}, {all: 99, ok: 93, pages: false}, {all: 100, ok: 96, pages: false},
+		{all: 5, ok: 0, pages: true}, {all: 5, ok: 1, pages: false}, {all: 4, ok: 0, pages: false}} {
 		findings := computeFamilyJudge(computeSearchFamily(), computeTestSettings("search"), []*sidecarStorageSample{
 			computeTestLive(),
 			computeTestSample("compute-search-failure-rate", "all", c.all, map[string]string{"engine": "brave"}),
@@ -55,7 +56,7 @@ func TestComputeSearchFloatUnsettledAndUnattributed(t *testing.T) {
 }
 
 // A payer under $25 pages whatever its days, and with no search, when the days have no value; at $25 it doesn't. Lapses
-// page from 20 authorizations.
+// page from 20 authorizations, or once at least 5 in an hour all lapsed.
 func TestComputeSearchLowBalanceAndLapses(t *testing.T) {
 	for _, c := range []struct {
 		title    string
@@ -70,6 +71,9 @@ func TestComputeSearchLowBalanceAndLapses(t *testing.T) {
 		{title: "neither read", class: "compute-search-float-low"},
 		{title: "2 of 20 lapsed", class: "compute-search-lapses", samples: map[string]float64{"authorized": 20, "lapsed": 2}, pages: true, measured: true},
 		{title: "2 of 19 lapsed", class: "compute-search-lapses", samples: map[string]float64{"authorized": 19, "lapsed": 2}, measured: true},
+		{title: "all 5 of an hour lapsed", class: "compute-search-lapses", samples: map[string]float64{"hour_lapsed": 5}, pages: true, measured: true},
+		{title: "5 of an hour lapsed and 1 settled", class: "compute-search-lapses", samples: map[string]float64{"hour_lapsed": 5, "hour_settled": 1}, measured: true},
+		{title: "all 4 of an hour lapsed", class: "compute-search-lapses", samples: map[string]float64{"hour_lapsed": 4}, measured: true},
 	} {
 		samples := []*sidecarStorageSample{computeTestLive()}
 		for tag, value := range c.samples {
