@@ -36,6 +36,7 @@ func TestNetworkDomainRoutesEveryPlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		domains := router.NewRouter(ctx, []*router.Route{
+			router.NewRoute(http.MethodGet, "/network/domains", GetNetworkDomains),
 			router.NewRoute(http.MethodPost, "/network/domain-add", AddNetworkDomain),
 			router.NewRoute(http.MethodPost, "/network/domain-verify", VerifyNetworkDomain),
 			router.NewRoute(http.MethodPost, "/network/domain-remove", RemoveNetworkDomain),
@@ -91,6 +92,22 @@ func TestNetworkDomainRoutesEveryPlan(t *testing.T) {
 			if add.Domain == nil || add.Domain.Verified || add.Domain.TxtValue == "" || add.Domain.TxtName != model.NetworkDomainChallengeName(name+".example") {
 				t.Fatalf("challenge on %s: %+v", tier, add.Domain)
 			}
+			listed := func() model.GetNetworkDomainsResult {
+				t.Helper()
+				r := httptest.NewRequest(http.MethodGet, "/network/domains", nil)
+				r.RemoteAddr = "127.0.0.1:54321"
+				r.Header.Set("Authorization", authorization)
+				w := httptest.NewRecorder()
+				domains.ServeHTTP(w, r)
+				var answer model.GetNetworkDomainsResult
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil {
+					t.Fatalf("the domains on %s answered %d %s", tier, w.Code, w.Body)
+				}
+				return answer
+			}
+			if waiting := listed(); len(waiting.Domains) != 1 || waiting.Domains[0].Verified || waiting.Domains[0].TxtValue != add.Domain.TxtValue {
+				t.Fatalf("the waiting domain on %s: %+v", tier, waiting)
+			}
 			txt.record = add.Domain
 			verified := call("/network/domain-verify")
 			if verified.Domain == nil || !verified.Domain.Verified {
@@ -98,6 +115,9 @@ func TestNetworkDomainRoutesEveryPlan(t *testing.T) {
 			}
 			if !call("/network/domain-remove").Removed {
 				t.Fatalf("%s retained the domain", tier)
+			}
+			if left := listed(); len(left.Domains) != 0 {
+				t.Fatalf("%s lists a removed domain: %+v", tier, left)
 			}
 		}
 	})

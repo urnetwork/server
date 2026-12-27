@@ -398,6 +398,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/idp-remove":     {path: "/network/idp-remove", body: map[string]any{"idp_id": server.NewId()}},
 		"POST /network/sso-required":   {path: "/network/sso-required", body: map[string]any{"required": false}},
 		"POST /network/member-readmit": {path: "/network/member-readmit", body: map[string]any{"member_ids": []server.Id{server.NewId()}}},
+		"GET /network/domains":         {path: "/network/domains"},
 		"POST /network/domain-add":     {path: "/network/domain-add", body: map[string]any{"domain": "attacker.example"}},
 		"POST /network/domain-verify":  {path: "/network/domain-verify", body: map[string]any{"domain": "attacker.example"}},
 		"POST /network/domain-remove":  {path: "/network/domain-remove", body: map[string]any{"domain": "attacker.example"}},

@@ -321,6 +321,9 @@ func TestNetworkDomainRefusals(t *testing.T) {
 					t.Errorf("%s by %s answered %+v %v, want 403", route, label, result, err)
 				}
 			}
+			if result, err := domains.list(refusedSession); result != nil || err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+				t.Errorf("the list for %s answered %+v %v, want 403", label, result, err)
+			}
 		}
 		if GetNetworkDomain(ctx, networkId, "team.example") != nil || GetNetworkDomain(ctx, personalNetworkId, "team.example") != nil {
 			t.Fatal("a refused caller added a domain")
@@ -353,6 +356,77 @@ func TestNetworkDomainRefusals(t *testing.T) {
 		over, err := domains.add(&NetworkDomainArgs{Domain: "three.example"}, ownerSession)
 		if err != nil || over.Error == nil || GetNetworkDomain(ctx, networkId, "three.example") != nil {
 			t.Fatalf("add past the limit: %v %+v", err, over)
+		}
+	})
+}
+
+// The list names the caller's own network's domains and no other's, verified or
+// waiting, with the record that adding each answered, and writes nothing.
+func TestNetworkDomainList(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		teamId, teamSession := newTestDomainTeam(t, ctx)
+		domains := newTestDomains()
+		personalUserId, personalNetworkId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, personalNetworkId, "personal-"+personalNetworkId.String(), personalUserId)
+		personalSession := session.NewLocalClientSession(ctx, "192.0.2.33:1", session.NewByJwt(personalNetworkId, personalUserId, "personal", false, false))
+		defer personalSession.Cancel()
+
+		list := func(clientSession *session.ClientSession) *GetNetworkDomainsResult {
+			t.Helper()
+			result, err := domains.list(clientSession)
+			if err != nil || result == nil || result.Domains == nil {
+				t.Fatalf("the list answered %+v %v", result, err)
+			}
+			return result
+		}
+		connect.AssertEqual(t, len(list(personalSession).Domains), 0)
+		added := map[string]*NetworkDomainState{}
+		for _, domain := range []string{"waiting.example", "proved.example"} {
+			result, err := domains.add(&NetworkDomainArgs{Domain: domain}, personalSession)
+			if err != nil || result.Domain == nil {
+				t.Fatalf("add %s: %+v %v", domain, result, err)
+			}
+			added[domain] = result.Domain
+		}
+		if result, err := domains.add(&NetworkDomainArgs{Domain: "team.example"}, teamSession); err != nil || result.Domain == nil {
+			t.Fatalf("the team's add: %+v %v", result, err)
+		}
+		domains.resolver.set(added["proved.example"].TxtName, added["proved.example"].TxtValue)
+		if result, err := domains.verify(&NetworkDomainArgs{Domain: "proved.example"}, personalSession); err != nil || result.Domain == nil || !result.Domain.Verified {
+			t.Fatalf("verify: %+v %v", result, err)
+		}
+		events := len(testAdminEventActions(ctx, personalNetworkId))
+
+		own := list(personalSession)
+		if len(own.Domains) != 2 || own.MoreDomains || own.Domains[0].Domain != "proved.example" || !own.Domains[0].Verified ||
+			own.Domains[1].Domain != "waiting.example" || own.Domains[1].Verified {
+			t.Fatalf("the person's domains: %+v", own)
+		}
+		for _, domain := range own.Domains {
+			if domain.TxtName != added[domain.Domain].TxtName || domain.TxtValue != added[domain.Domain].TxtValue {
+				t.Errorf("%s has another record than its add answered: %+v", domain.Domain, domain)
+			}
+		}
+		if team := list(teamSession); len(team.Domains) != 1 || team.Domains[0].Domain != "team.example" {
+			t.Fatalf("the team's domains: %+v", team)
+		}
+		connect.AssertEqual(t, len(testAdminEventActions(ctx, personalNetworkId)), events)
+
+		domains.settings.DomainReadLimit = 1
+		if short := list(personalSession); len(short.Domains) != 1 || !short.MoreDomains {
+			t.Fatalf("one of two: %+v", short)
+		}
+
+		// a person whose network became a team asks as its Owner, or not at all
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, personalNetworkId))
+		})
+		if result, err := domains.list(personalSession); result != nil || err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Fatalf("after the network became a team: %+v %v", result, err)
+		}
+		if GetNetworkDomain(ctx, teamId, "waiting.example") != nil {
+			t.Fatal("a domain moved to another network")
 		}
 	})
 }

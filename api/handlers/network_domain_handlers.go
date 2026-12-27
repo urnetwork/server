@@ -12,6 +12,13 @@ import (
 // network owner's by the role gate (route_authz.go, route_permission.go). Each
 // answers 503 until the binary links MG6. All plans verify the same TXT challenge.
 
+// GET /network/domains: the network's own domains, verified or waiting, each with
+// its TXT record. An unexpected failure answers 503 with a fixed message, its
+// cause kept in the server log.
+func GetNetworkDomains(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(router.PrivateErrors(model.GetNetworkDomains), w, r)
+}
+
 // POST /network/domain-add: adds a domain to verify and answers its TXT
 // record.
 func AddNetworkDomain(w http.ResponseWriter, r *http.Request) {

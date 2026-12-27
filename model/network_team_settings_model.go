@@ -181,7 +181,6 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	}
 
 	idpReadLimit := max(self.settings.IdpReadLimit, 1)
-	domainReadLimit := max(self.settings.DomainReadLimit, 1)
 	includedSeats := max(self.includedSeats(), 0)
 	now := self.now().UTC()
 	adminCommand := clientSession.AdminCommand
@@ -229,30 +228,7 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 
 		idp := networkTeamIdpStateInTx(ctx, tx, networkId, ssoRequired, idpReadLimit)
 
-		domains := []*NetworkDomainState{}
-		moreDomains := false
-		rows, err = tx.Query(
-			ctx,
-			`
-				SELECT `+networkDomainColumns+`
-				FROM network_domain
-				WHERE network_id = $1
-				ORDER BY domain
-				LIMIT $2
-			`,
-			networkId,
-			domainReadLimit+1,
-		)
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				networkDomain := scanNetworkDomain(rows)
-				if domainReadLimit <= len(domains) {
-					moreDomains = true
-					continue
-				}
-				domains = append(domains, networkDomainStateOf(networkDomain))
-			}
-		})
+		domains, moreDomains := networkDomainStatesInTx(ctx, tx, networkId, self.settings.DomainReadLimit)
 
 		seats := &NetworkTeamSeats{}
 		if teamSeats := TeamSeatsInTx(ctx, tx, networkId, now); teamSeats.Fixed {
