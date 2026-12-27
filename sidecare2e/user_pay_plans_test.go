@@ -685,6 +685,8 @@ func checkUserPay6TeamSeats(ctx context.Context, world *computeLedgerStripeFixtu
 	requireUserPay6Seats(ctx, t, team, now, userPay6IncludedSeats)
 	requireUserPay6SeatCounts(ctx, t, world.World, team.Owner.Root, userPay6IncludedSeats, userPay6IncludedSeats, userPay6IncludedSeats, 0)
 	t.Log("PAY-6 the base's three seats hold the Owner, an Admin and a Member, the Auditor and the Billing admin none")
+	requireUserPay6RaiseRefused(ctx, t, team, auditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR, userPay6IncludedSeats, userPay6IncludedSeats)
+	t.Log("PAY-6 the Auditor is made no Member while every seat is taken")
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day, userPay6IncludedSeats)
 
@@ -755,9 +757,58 @@ func checkUserPay6TeamSeats(ctx context.Context, world *computeLedgerStripeFixtu
 	}
 	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 4)
 	requireUserPay6SeatMeter(ctx, t, team.NetworkId, day.AddDate(0, 0, 2), 4)
+	// the seat they left is free: it goes to one of two people who hold none, and comes back with their old role
+	if _, err := team.ChangeRole(ctx, ana, auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AwaitServerRole(ctx, auditor, model.NetworkMemberRoleMember); err != nil {
+		t.Fatal(err)
+	}
+	requireUserPay6RaiseRefused(ctx, t, team, fay, bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 5, 5)
+	if _, err := team.ChangeRole(ctx, ana, auditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AwaitServerRole(ctx, auditor, model.NetworkMemberRoleAuditor); err != nil {
+		t.Fatal(err)
+	}
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), 4)
+	t.Log("PAY-6 the Auditor is made a Member with the seat the last person left, and the Billing admin is not")
 	checkUserPay6SeatRemoval(ctx, t, world.World, store, team, ben)
 	// a seat is held by a person, not by their being at work
 	requireUserPay6Seats(ctx, t, team, server.NowUtc().Add(model.DefaultTeamUsageSettings().SeatActiveWindow+time.Hour), 4)
+}
+
+// The Owner cannot make member, whose role takes no seat, a Member while none
+// of the limit seats that renew is free: the plan says so in the words a join
+// waits with, their device signs nothing, and api refuses the statement of a
+// device that signs it all the same. The log and the seats stay as they are.
+func requireUserPay6RaiseRefused(ctx context.Context, t testing.TB, team *WorldTeam, member *WorldTeamMember, role bridge.MemberRole, limit int64, used int64) {
+	t.Helper()
+	ana := team.Owner.Devices()[0]
+	before := ana.Follower().Client().Pin().GetVersion()
+	want := &sidecar.QuotaRefusal{LimitKey: model.TeamSeatLimitKey, Limit: limit, Used: used, Upgrade: true}
+	plan, err := ana.Sidecar().PlanMemberRole(ctx, member.MemberId, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Seats == nil || *plan.Seats != *want || plan.Held() == nil || plan.Held().Error() != sidecar.LimitSentence(want) {
+		t.Fatalf("the plan that makes %s a Member names the seats %+v: %v", member.Name, plan.Seats, plan.Held())
+	}
+	var seatsErr *sidecar.TeamSeatsError
+	if _, err := team.ChangeRole(ctx, ana, member, bridge.MemberRole_MEMBER_ROLE_MEMBER); !errors.As(err, &seatsErr) {
+		t.Fatalf("%s was made a Member past the Team's paid seats: %v", member.Name, err)
+	}
+	_, err = team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
+		MemberId: member.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+	})
+	if refusal := sidecar.TeamSeatsRefusalOf(err); refusal == nil || *refusal != *want {
+		t.Fatalf("api answers the statement that makes %s a Member: %v", member.Name, err)
+	}
+	state := ana.Follower().VerifiedState()
+	if after := ana.Follower().Client().Pin().GetVersion(); after != before || state == nil || state.Member(member.MemberId).GetRole() != role {
+		t.Fatalf("a refused change moved the log from %d to %d, where %s is %s", before, after, member.Name, state.Member(member.MemberId).GetRole())
+	}
+	requireUserPay6Seats(ctx, t, team, server.NowUtc(), used)
 }
 
 // Who may read and who may approve: an Owner and an Admin read who waits, a

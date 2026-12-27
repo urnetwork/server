@@ -866,7 +866,8 @@ func TestE2eUserScrub5Devices(t *testing.T) {
 // SCRUB-12. A token stands in two open consoles of the laptop, and in what `ur harness --json` printed in one of the
 // terminals before its console opened. Dana redacts it on her phone: it leaves both consoles and their own scrollback,
 // the desktop's app and the phone draw the run again, and nothing clears a terminal's history. A console that was closed
-// meanwhile never paints it. TestE2eUserScrub12Laptop holds what the terminal says of the places ur cannot reach.
+// meanwhile never paints it. TestE2eUserScrub12Laptop holds what the terminal says of the places ur cannot reach, and
+// TestE2eUserScrub12Tmux what a console inside tmux leaves there.
 func TestE2eUserScrub12(t *testing.T) {
 	closing := newUserScrubDeskClose(t, "SCRUB-12")
 	const name = "closing"
