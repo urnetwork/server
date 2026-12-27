@@ -109,6 +109,7 @@ func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRe
 	if refusal == nil {
 		return nil
 	}
+	model.CountHostedProxyRefusal(model.HostedProxyRefusedFetch, refusal)
 	return newUpgradeRequired(refusal)
 }
 
@@ -365,12 +366,16 @@ func reuseLocationProxy(
 }
 
 // Maps a free-text location query to a connect location. An empty query means
-// no preference, which connects to the best available provider.
+// no preference, which connects to the best available provider, or for an agent
+// key with one location to that location.
 func resolveLocation(
 	clientSession *session.ClientSession,
 	locationQuery string,
 ) (*sdk.ConnectLocation, string, error) {
 	if locationQuery == "" {
+		if location := model.AgentKeyDefaultLocation(clientSession); location != nil {
+			return location, location.Name, nil
+		}
 		return &sdk.ConnectLocation{
 			ConnectLocationId: &sdk.ConnectLocationId{
 				BestAvailable: true,

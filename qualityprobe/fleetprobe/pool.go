@@ -75,6 +75,7 @@ func ProvidersFromDue(due []ingest.DueProvider) []prober.Provider {
 			SecurityDestinations: entry.SecurityDestinations,
 			IpFamily:             entry.IpFamily.Normalize(),
 			PostQuantum:          entry.PostQuantum,
+			FullTest:             entry.FullTest,
 			Place: egresshealth.Place{
 				Country: strings.ToLower(strings.TrimSpace(entry.CountryCode)),
 				Region:  strings.TrimSpace(entry.Region),

@@ -85,8 +85,9 @@ func Testing_SetMaxContractTransferByteCount(byteCount model.ByteCount) (restore
 // path, summed from the acked byte counts of closed and checkpointed transfer
 // contracts (see CloseContract). the acked byte count reported at each
 // checkpoint is incremental (the contract_close table accumulates it with
-// used_transfer_byte_count + $3), so adding it on every successful close is the
-// running total of transferred bytes. exported to grafana via the default
+// used_transfer_byte_count + $3), so adding it on every successful close, as far
+// as it lies within the contract's size, is the running total of transferred
+// bytes. exported to grafana via the default
 // prometheus registry (see server/grafana.go StartStatsPusher)
 var transferByteCounter = prometheus.NewCounter(
 	prometheus.CounterOpts{

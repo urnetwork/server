@@ -190,6 +190,11 @@ func (self *privateSdkBrowsingConn) Write(buffer []byte) (int, error) {
 	return n, err
 }
 
+// The NAT half-closes the origin after the application's FIN (closeOriginWrite).
+func (self *privateSdkBrowsingConn) CloseWrite() error {
+	return closeOriginWrite(self.Conn)
+}
+
 // Exact connection ownership, not a TTL, releases the source-port mapping.
 func (self *privateSdkBrowsingConn) Close() error {
 	self.closeOnce.Do(func() {

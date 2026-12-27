@@ -1296,6 +1296,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the Google Play purchases moved from accounts that are gone, versioned
 		// by its position
 		[]snMainnetMigrationContract{playPurchaseMoveMigrationContract()},
+		[]snMainnetMigrationContract{locationMergeMigrationContract()},
 	))
 })
 

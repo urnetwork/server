@@ -407,7 +407,7 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 		posts = append(posts, func() any { ReconcileRedisContractReservation(ctx, contractId); return nil })
 	}
 	_, clockBytes := deadlineReportAmounts(owner.reports, result.Outcome, nil)
-	if clockBytes > 0 {
+	if clockBytes = contractCountedByteCount(owner.capacity, clockBytes); clockBytes > 0 {
 		posts = append(posts, legacySettlementClockPost(ctx, clockBytes))
 	}
 	if result.Charged > 0 {
@@ -420,7 +420,9 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 }
 
 // Match ordinary averaging and one-sided expiry billing. Invalid reports grant
-// no authority; adjudication never invents its missing selected side.
+// no authority; adjudication never invents its missing selected side. clock is
+// the receiver's report, or the sender's when it is billed alone; its caller
+// counts at most the contract's size (contract_counted_byte_count.go).
 func deadlineReportAmounts(reports []contractSettlementReport, outcome ContractOutcome, adjustments *[]string) (used, clock ByteCount) {
 	counts := map[ContractParty]ByteCount{}
 	for _, report := range reports {

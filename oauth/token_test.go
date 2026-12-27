@@ -167,6 +167,8 @@ func TestScopeHelpers(t *testing.T) {
 
 	// the resource metadata must not advertise offline_access, per the mcp spec
 	connect.AssertEqual(t, HasScope(McpResourceScopes(), ScopeOfflineAccess), false)
+	// it advertises the scopes of the tools it lists, and no other
+	connect.AssertEqual(t, FormatScope(McpResourceScopes()), "mcp:read mcp:fetch")
 }
 
 // Parses with the ByJwt key set, to prove the oauth key set is disjoint.

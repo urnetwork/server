@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/connect/perfvardevice"
 	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -137,7 +138,7 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	}
 	byJwt := session.NewByJwt(fixture.environment.networkId, fixture.environment.userId, fmt.Sprintf("sdk-browsing-%s", fixture.environment.networkId), false, false).Client(deviceId, clientId).Testing_Sign()
 	fixture.callerToken = byJwt
-	fixture.discovery = newSdkBrowsingSetupDiscovery(fixture.readyProviderIds, &sdkBrowsingSetupApiDiscovery{strategy: fixture.deviceStrategy, apiUrl: apiUrl})
+	fixture.discovery = newSdkBrowsingSetupDiscovery(fixture.readyProviderIds, &perfvardevice.ApiDiscovery{Strategy: fixture.deviceStrategy, ApiUrl: apiUrl})
 	if fixture.scenario != nil {
 		fixture.discovery.page1Timeline = fixture.scenario.page1Timeline
 	}

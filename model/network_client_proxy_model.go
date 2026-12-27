@@ -214,6 +214,11 @@ type ProxyDeviceConfig struct {
 	// every discovery the device makes, so no window of the proxy can draw an
 	// exit outside it. Empty for any.
 	ExitClass string `json:"exit_class,omitempty"`
+	// LocationFixed marks a proxy that keeps the location it was created with:
+	// an agent key with locations opened it (agent_key_client.go). Its device
+	// takes no other from the device rpc
+	// (proxy/proxy_device_fixed_location.go).
+	LocationFixed bool `json:"location_fixed,omitempty"`
 }
 
 type ProxyDeviceState struct {
@@ -470,18 +475,21 @@ func createProxyDeviceConfigInTx(
 // proxy_device_config row when it is missing. readTime is when the writer began
 // the transaction or read the json comes from; the write lands only within
 // proxyDeviceConfigMirrorWriteWindow of it, and never once the config was
-// removed (proxyDeviceConfigRemovedKey).
-func setProxyDeviceConfigMirror(ctx context.Context, proxyId server.Id, proxyDeviceConfigJson []byte, readTime time.Time) {
+// removed (proxyDeviceConfigRemovedKey). written is false when it wrote nothing.
+func setProxyDeviceConfigMirror(ctx context.Context, proxyId server.Id, proxyDeviceConfigJson []byte, readTime time.Time) (written bool) {
 	server.Redis(ctx, func(r server.RedisClient) {
-		server.Raise(r.Eval(
+		result, err := r.Eval(
 			ctx,
 			proxyDeviceConfigMirrorSetLua,
 			proxyDeviceConfigMirrorKeys(proxyId),
 			proxyDeviceConfigJson,
 			proxyDeviceConfigMirrorTtl.Milliseconds(),
 			readTime.Add(proxyDeviceConfigMirrorWriteWindow).UnixMilli(),
-		).Err())
+		).Int()
+		server.Raise(err)
+		written = result == 1
 	})
+	return
 }
 
 // Deletes the proxies' mirrors and marks their configs removed, after the rows'
@@ -714,6 +722,52 @@ func GetConnectLocationForCountryCode(ctx context.Context, countryCode string) *
 		RegionLocationId:  nil,
 		CountryLocationId: server.ToSdkId(c.LocationId),
 	}
+}
+
+// The connect location of a stored city, region or country.
+func connectLocationOfLocation(location *Location) *sdk.ConnectLocation {
+	name := location.Country
+	switch location.LocationType {
+	case LocationTypeCity:
+		name = location.City
+	case LocationTypeRegion:
+		name = location.Region
+	}
+	connectLocation := &sdk.ConnectLocation{
+		ConnectLocationId: &sdk.ConnectLocationId{
+			LocationId: server.ToSdkId(location.LocationId),
+		},
+		Name:         name,
+		LocationType: location.LocationType,
+
+		City:        location.City,
+		Region:      location.Region,
+		Country:     location.Country,
+		CountryCode: location.CountryCode,
+	}
+	var zero server.Id
+	if location.CityLocationId != zero {
+		connectLocation.CityLocationId = server.ToSdkId(location.CityLocationId)
+	}
+	if location.RegionLocationId != zero {
+		connectLocation.RegionLocationId = server.ToSdkId(location.RegionLocationId)
+	}
+	if location.CountryLocationId != zero {
+		connectLocation.CountryLocationId = server.ToSdkId(location.CountryLocationId)
+	}
+	return connectLocation
+}
+
+// The location a proxy request names: its location, or the country its country
+// code names. nil when it names neither.
+func proxyConfigLocation(ctx context.Context, proxyConfig *ProxyConfig) *sdk.ConnectLocation {
+	if proxyConfig == nil || proxyConfig.InitialDeviceState == nil {
+		return nil
+	}
+	if location := proxyConfig.InitialDeviceState.Location; location != nil {
+		return location
+	}
+	return GetConnectLocationForCountryCode(ctx, proxyConfig.InitialDeviceState.CountryCode)
 }
 
 type ProxyClient struct {

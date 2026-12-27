@@ -458,6 +458,70 @@ func TestStripePaymentSheetResentWithKeyStartsOnce(t *testing.T) {
 	})
 }
 
+// The change of a monthly card plan to yearly is charged to the plan's card. A
+// copy sent while the first request charges it waits for the first answer and
+// is given it, and so is a request sent again later: Stripe is asked for the
+// change once, and the card is charged once. A run again under the key, its
+// record lost, and a second operation for the same confirmed amount find the
+// change done and charge nothing more. The charge is held until the copy finds
+// the key held, or, where the route has no record, until the copy asks Stripe
+// too, so the order is fixed either way.
+func TestStripePlanChangeCopiesWithKeyChargeOnce(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		const path = "/subscription/stripe/plan-change"
+		f := newMoneyRouteFixture(t, ctx)
+		planChange := controller.NewMoneyIdempotencyTestPlanChange(t, ctx, f.networkId, f.userId)
+		charges := planChange.Charges()
+		key := server.NewId().String()
+
+		entered, release := planChange.HoldCharge()
+		first := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			first <- f.post(ctx, path, f.bearer(), key, planChange.Args)
+		}()
+		select {
+		case <-entered:
+		case w := <-first:
+			t.Fatalf("the change was answered %d %s before the card was charged", w.Code, w.Body.String())
+		case <-time.After(time.Minute):
+			t.Fatal("the card was never charged")
+		}
+		copiedW := f.post(moneyIdempotencyTestHold(ctx, release), path, f.bearer(), key, planChange.Args)
+		firstW := <-first
+
+		answer := moneyTestAnswer[controller.StripePlanChangeResult](t, "the change", firstW)
+		if answer.Error != nil || answer.Status != controller.StripePlanChangeStatusChanged {
+			t.Fatalf("the change was answered %s", firstW.Body.String())
+		}
+		resentW := f.post(ctx, path, f.bearer(), key, planChange.Args)
+		for what, w := range map[string]*httptest.ResponseRecorder{"the copy in flight": copiedW, "the resend": resentW} {
+			if w.Code != http.StatusOK || w.Body.String() != firstW.Body.String() {
+				t.Errorf("%s was answered %d %s, not the first answer %s", what, w.Code, w.Body.String(), firstW.Body.String())
+			}
+			if w.Header().Get(router.IdempotentReplayedHeader) != "true" {
+				t.Errorf("%s was run again, not answered from the first request's record", what)
+			}
+		}
+		if requests := planChange.Requests(); requests != 1 {
+			t.Errorf("three copies of one change asked Stripe for it %d times, want once", requests)
+		}
+
+		moneyTestLoseRecords(t, ctx)
+		for what, againKey := range map[string]string{"the run again under the key": key, "a second operation": server.NewId().String()} {
+			again := moneyTestAnswer[controller.StripePlanChangeResult](t, what, f.post(ctx, path, f.bearer(), againKey, planChange.Args))
+			if again.Error != nil || again.Status != controller.StripePlanChangeStatusChanged {
+				t.Errorf("%s was answered %+v, want the change done", what, again)
+			}
+		}
+		if charged := planChange.Charges() - charges; charged != 1 {
+			t.Fatalf("one confirmed change charged the card %d times, want once", charged)
+		}
+	})
+}
+
 // A data pack's checkout without signing in, resent, made a second payable
 // session.
 func TestPayDataCheckoutResentWithKeyStartsOnce(t *testing.T) {

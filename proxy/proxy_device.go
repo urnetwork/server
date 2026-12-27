@@ -1595,6 +1595,11 @@ type ProxyDevice struct {
 	// nil for every other device. Set once at construction.
 	uniqueExitGate *uniqueExitGate
 
+	// The location of a proxy that keeps the one it was created with
+	// (proxy_device_fixed_location.go); nil for every other device. Set once
+	// at construction.
+	fixedLocation *fixedProxyLocation
+
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
 	setup proxyDeviceSetup
@@ -1647,6 +1652,8 @@ func NewProxyDevice(
 	freePlan := !localControl.Pro()
 	networkId := localControl.NetworkId()
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, proxyDeviceConfig, settings, freePlan)
+	fixedLocation := newFixedProxyLocation(proxyDeviceConfig)
+	fixedLocation.applyTo(deviceLocalSettings)
 	// a refused packet to SMTP's port 25 warns the proxy's network, and bans
 	// it on a repeat, with nothing of the packet (proxy_device_ban.go)
 	if attempt := settings.hostedSmtpAttempt; attempt != nil {
@@ -1699,6 +1706,8 @@ func NewProxyDevice(
 
 	var dnsResolverSettings *connect.DnsResolverSettings
 	if initialDeviceState := proxyDeviceConfig.InitialDeviceState; initialDeviceState != nil {
+		// as stored, before the plan bounds it
+		model.CountProxyP2pOnlyMinimumOpened(initialDeviceState)
 		performanceProfile := initialDeviceState.PerformanceProfile
 		if freePlan {
 			// a fixed window carries every flow alone, so it holds at most
@@ -1792,6 +1801,7 @@ func NewProxyDevice(
 		rpcListener:             rpcListener,
 		deviceGeneration:        deviceGeneration,
 		tunTunnelNatUnmap:       tunTunnelNatUnmap,
+		fixedLocation:           fixedLocation,
 	}
 	proxyDevice.lastActivityNanos.Store(time.Now().UnixNano())
 	activityDevice.Store(proxyDevice)

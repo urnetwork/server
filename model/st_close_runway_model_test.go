@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"fmt"
-	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -12,10 +11,11 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A signer's gas is what its transactions charged: each once, at the most any of
-// its attempts that may have landed could charge, and never an attempt that was
-// only signed. Other accounts, other chains and older transactions are not its.
-func TestStSignerGasChargedSince(t *testing.T) {
+// Each transaction of a signer once, oldest first: at the most any of its
+// attempts that may have landed could charge, never one that was only signed,
+// and with the attempt that is final on the chain. Other accounts, other chains
+// and older transactions are not its.
+func TestStSignerTransactionGasSince(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		deploymentId := server.NewId().String()
@@ -36,41 +36,75 @@ func TestStSignerGasChargedSince(t *testing.T) {
 			}
 		}
 		hashes := 0
-		attempt := func(gasLimit uint64, feeCap string, broadcast bool) func(server.Id, int) {
+		txHash := func(n int) string { return fmt.Sprintf("0x%064x", 0xfeed0000+n) }
+		// what became of an attempt after it was signed; nil for nothing
+		attempt := func(gasLimit uint64, feeCap string, then func(intentId server.Id, n int, txHash string)) func(server.Id, int) {
 			return func(intentId server.Id, n int) {
 				tip := "1"
 				hashes++
 				AddStTransactionAttempt(ctx, &StTransactionAttempt{
-					IntentId: intentId, Attempt: n, Kind: StTxAttemptExecution, TxHash: fmt.Sprintf("0x%064x", 0xfeed0000+hashes),
+					IntentId: intentId, Attempt: n, Kind: StTxAttemptExecution, TxHash: txHash(hashes),
 					RawTransaction: []byte{byte(n)}, GasLimit: gasLimit, GasTipCap: &tip, GasFeeCap: &feeCap,
 				})
-				if broadcast {
+				if then != nil {
 					MarkStTransactionBroadcast(ctx, intentId, n)
+					then(intentId, n, txHash(hashes))
 				}
 			}
 		}
+		blockHash := "0x" + strings.Repeat("b", 64)
+		pending := func(server.Id, int, string) {}
+		finalized := func(intentId server.Id, n int, txHash string) {
+			MarkStTransactionFinalized(ctx, intentId, n, txHash, 7, blockHash)
+		}
+		reverted := func(intentId server.Id, n int, txHash string) {
+			MarkStTransactionReverted(ctx, intentId, n, nil)
+		}
+		canceled := func(intentId server.Id, n int, txHash string) {
+			MarkStTransactionCanceled(ctx, intentId, n, txHash, 7, blockHash, nil)
+		}
 		before := server.NowUtc().Add(-time.Minute)
-		// 100,000 gas at a 30 gwei cap: 0.003 TAO
-		send("runway-close", 945, signer, attempt(100_000, "30000000000", true))
+		// 100,000 gas at a 30 gwei cap: 0.003 TAO, not final
+		send("runway-close", 945, signer, attempt(100_000, "30000000000", pending))
 		// signed and never broadcast: charged nothing
-		send("runway-unsent", 945, signer, attempt(200_000, "30000000000", false))
+		send("runway-unsent", 945, signer, attempt(200_000, "30000000000", nil))
+		// final on the chain, whatever came of it
+		send("runway-finalized", 945, signer, attempt(100_000, "20000000000", finalized))
+		send("runway-reverted", 945, signer, attempt(100_000, "10000000000", reverted))
+		send("runway-canceled", 945, signer, attempt(21_000, "10000000000", canceled))
 		// another account and another chain are not this signer's
-		send("runway-other-account", 945, other, attempt(100_000, "30000000000", true))
-		send("runway-other-chain", 964, signer, attempt(100_000, "30000000000", true))
+		send("runway-other-account", 945, other, attempt(100_000, "30000000000", pending))
+		send("runway-other-chain", 964, signer, attempt(100_000, "30000000000", pending))
 
-		charged, err := StSignerGasChargedSince(ctx, 945, signer, before)
-		if err != nil || charged.Cmp(big.NewInt(3_000_000_000_000_000)) != 0 {
-			t.Fatalf("charged %v %v", charged, err)
+		want := []string{
+			"3000000000000000 ",
+			"2000000000000000 " + txHash(3),
+			"1000000000000000 " + txHash(4),
+			"210000000000000 " + txHash(5),
+		}
+		read := func(chainId uint64, fromAddress string, since time.Time) ([]string, error) {
+			transactions, err := StSignerTransactionGasSince(ctx, chainId, fromAddress, since)
+			got := []string{}
+			for _, transaction := range transactions {
+				if transaction.RecordedFeeWei != nil {
+					t.Errorf("%s has the recorded fee %s", transaction.TxHash, transaction.RecordedFeeWei)
+				}
+				got = append(got, transaction.HighestFeeWei.String()+" "+transaction.TxHash)
+			}
+			return got, err
+		}
+		if got, err := read(945, signer, before); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("read %q %v, want %q", got, err, want)
 		}
 		// the address is matched in any case
-		if upper, err := StSignerGasChargedSince(ctx, 945, strings.ToUpper(signer[:2])+signer[2:], before); err != nil || upper.Cmp(charged) != 0 {
-			t.Fatalf("charged %v %v", upper, err)
+		if got, err := read(945, strings.ToUpper(signer[:2])+signer[2:], before); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("read %q %v, want %q", got, err, want)
 		}
 		// transactions created before the window are not counted
-		if later, err := StSignerGasChargedSince(ctx, 945, signer, server.NowUtc().Add(time.Minute)); err != nil || later.Sign() != 0 {
-			t.Fatalf("charged %v %v", later, err)
+		if got, err := read(945, signer, server.NowUtc().Add(time.Minute)); err != nil || len(got) != 0 {
+			t.Fatalf("read %q %v", got, err)
 		}
-		if _, err := StSignerGasChargedSince(ctx, 0, signer, before); err == nil {
+		if _, err := read(0, signer, before); err == nil {
 			t.Fatal("a zero chain id was read")
 		}
 	})

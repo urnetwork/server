@@ -302,6 +302,27 @@ func classifyPlayTrials(rows []*TrialRenewalRow) []*TrialWindow {
 // whether the reconcile credited a Stripe $0 invoice before the card check.
 // Oldest first, at most `limit`.
 func ListTrialRenewalRows(ctx context.Context, markets []string, startFrom time.Time, startTo time.Time, limit int) (rows []*TrialRenewalRow) {
+	return queryTrialRenewalRows(
+		ctx,
+		`
+				WHERE
+					renewal.subscription_type = 'supporter' AND
+					renewal.market = ANY($2::text[]) AND
+					$3 <= renewal.end_time AND
+					$3 <= renewal.start_time AND renewal.start_time < $4
+				ORDER BY renewal.start_time, renewal.network_id
+				LIMIT $5
+		`,
+		markets,
+		startFrom,
+		startTo,
+		limit,
+	)
+}
+
+// queryTrialRenewalRows reads the renewals that where selects, as the trial
+// classifier reads them. where's parameters are args, from $2 on.
+func queryTrialRenewalRows(ctx context.Context, where string, args ...any) (rows []*TrialRenewalRow) {
 	gate := subscriptionMetricsParseStripeTrialCardGate(SubscriptionMetricsStripeTrialCardGate)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -315,7 +336,7 @@ func ListTrialRenewalRows(ctx context.Context, markets []string, startFrom time.
 						event.action = 'credited' AND
 						NOT event.dry_run AND
 						event.evidence IS NOT NULL AND
-						($5::timestamp IS NULL OR event.event_time < $5::timestamp)
+						($1::timestamp IS NULL OR event.event_time < $1::timestamp)
 				)
 				SELECT
 					renewal.network_id,
@@ -338,19 +359,8 @@ func ListTrialRenewalRows(ctx context.Context, markets []string, startFrom time.
 				LEFT JOIN apple_subscription_transaction ledger ON
 					renewal.market = 'apple' AND
 					ledger.transaction_id = renewal.transaction_id
-				WHERE
-					renewal.subscription_type = 'supporter' AND
-					renewal.market = ANY($1::text[]) AND
-					$2 <= renewal.end_time AND
-					$2 <= renewal.start_time AND renewal.start_time < $3
-				ORDER BY renewal.start_time, renewal.network_id
-				LIMIT $4
-			`,
-			markets,
-			startFrom,
-			startTo,
-			limit,
-			gate,
+			`+where,
+			append([]any{gate}, args...)...,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

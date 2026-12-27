@@ -87,6 +87,29 @@ func TestTrialMailReadsFindAStoreTrialWithoutAppEvent(t *testing.T) {
 			t.Fatalf("the reconcile-credited sheet is a trial: %+v", found[phantom])
 		}
 
+		// one free trial per account: the same trials, asked for by network. The
+		// Play credit writes the paid end, and a window without it says nothing
+		if NetworkHadFreeTrial(ctx, play) {
+			t.Fatal("a Play window that may have been cut counts as a trial")
+		}
+		playEnd := start.Add(14 * day)
+		played := server.NewId()
+		insertRenewal(played, SubscriptionMarketGoogle, "GPA.synthetic.2", "play-"+played.String(), start, start.Add(15*day), &playEnd, 1_000_000)
+		for name, entry := range map[string]struct {
+			networkId server.Id
+			want      bool
+		}{
+			"App Store": {apple, true},
+			"Play":      {played, true},
+			"Stripe":    {stripe, true},
+			"sheet":     {phantom, false},
+			"no Pro":    {server.NewId(), false},
+		} {
+			if got := NetworkHadFreeTrial(ctx, entry.networkId); got != entry.want {
+				t.Fatalf("%s: had a free trial = %t, want %t", name, got, entry.want)
+			}
+		}
+
 		// the outbox and failure lookups
 		if NetworksWithOpenStripePaymentFailure(ctx, []server.Id{stripe})[stripe] {
 			t.Fatal("no failure recorded yet")

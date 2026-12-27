@@ -11,8 +11,9 @@
 // partitions are dropped only once the reaper has deleted every row, each
 // delete capturing (docs/HOT-CONTRACT-CLOSE.md, "Why the side tables are
 // exact"). So a reader that needs only the side table's columns reads the side
-// table alone (the close-time keys of the rollups, the provider stats' closed
-// contracts, the payer's open bytes), and a reader that needs more takes the
+// table alone (the close-time keys of the rollups, the payer's open bytes), or
+// takes its contracts from it and only their sizes from the contracts (the
+// provider stats' closed contracts), and a reader that needs more takes the
 // side table's ids, in the previous statement's order and limit, and reads each
 // contract by its primary key with the previous statement's condition as one
 // test outside every index condition (the force-close pages, the deadline
@@ -246,7 +247,7 @@ func providerTransferRollupChunkSideSql(resume bool) string {
 			chunk.contract_id,
 			chunk.destination_id,
 			chunk.unresolved,
-			COALESCE(contract_close.used_transfer_byte_count, 0)
+			%s
 		FROM chunk
 		LEFT JOIN contract_close ON
 			contract_close.contract_id = chunk.contract_id AND
@@ -256,6 +257,7 @@ func providerTransferRollupChunkSideSql(resume bool) string {
 		contractCloseSetChunkBranch("close_time, contract_id, destination_id, false AS unresolved", "outcome IS NOT NULL", afterOp, providerTransferRollupChunkSize),
 		contractCloseSetChunkBranch("close_time, contract_id, destination_id, true AS unresolved", "outcome IS NULL", afterOp, providerTransferRollupChunkSize),
 		providerTransferRollupChunkSize,
+		contractCountedByteCountSql("contract_close.used_transfer_byte_count", contractSizeSql("contract_close.contract_id")),
 	)
 }
 
@@ -330,27 +332,55 @@ func contractDegradationCloseCountStatement(ctx context.Context, windowStart tim
 	return contractDegradationCloseCountSql
 }
 
-// The providers' contracts closed in the window from the close set alone,
-// through its destination index: the same contracts, ids and close times.
-var providerStatsTransferBytesSideSql = contractHotCloseRewrite(providerStatsTransferBytesSQL, `
-			SELECT contract_id, destination_id
+// The providers' contracts closed in the window from the close set, through its
+// destination index: the same contracts, ids and close times. The set holds no
+// size, so the provider list reads each contract's by one primary-key scan for
+// each group of ids, as it reads their reports, and the other statements by the
+// contract's own key.
+var providerStatsTransferBytesSideSql = contractHotCloseRewrite(contractHotCloseRewrite(providerStatsTransferBytesSQL, `
+		SELECT contract.contract_id, contract.destination_id, contract.transfer_byte_count
+		FROM `+providerStatsProviderArraySql+`
+		CROSS JOIN LATERAL (
+			SELECT contract_id, destination_id, transfer_byte_count
 			FROM transfer_contract
 			WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2`, `
+		SELECT contract.contract_id, contract.destination_id
+		FROM `+providerStatsProviderArraySql+`
+		CROSS JOIN LATERAL (
 			SELECT contract_id, destination_id
 			FROM contract_close_set
-			WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2`)
+			WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2`), `
+	)
+	SELECT eligible.destination_id, COALESCE(SUM(`+contractCountedByteCountSql("report.used_transfer_byte_count", "eligible.transfer_byte_count")+`), 0)
+	FROM report`, `
+	), size AS MATERIALIZED (
+		SELECT held.contract_id, held.transfer_byte_count
+		FROM id_range
+		CROSS JOIN LATERAL (
+			SELECT contract_id, transfer_byte_count
+			FROM transfer_contract
+			WHERE contract_id = ANY(id_range.contract_ids)
+				AND contract_id BETWEEN id_range.first_contract_id AND id_range.last_contract_id
+			OFFSET 0
+		) held
+	)
+	SELECT eligible.destination_id, COALESCE(SUM(`+contractCountedByteCountSql("report.used_transfer_byte_count", "size.transfer_byte_count")+`), 0)
+	FROM report
+	JOIN size ON size.contract_id = report.contract_id`)
 
-var providerStatsOverviewTransferBytesSideSql = contractHotCloseRewrite(providerStatsOverviewTransferBytesSQL, `
-		SELECT contract_id, close_time
+var providerStatsOverviewTransferBytesSideSql = contractHotCloseRewrite(contractHotCloseRewrite(providerStatsOverviewTransferBytesSQL, `
+		SELECT contract_id, close_time, transfer_byte_count
 		FROM transfer_contract
 		WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2`, `
 		SELECT contract_id, close_time
 		FROM contract_close_set
-		WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2`)
+		WHERE destination_id = ANY(provider.destination_ids) AND close_time >= $2`),
+	"contract.transfer_byte_count", contractSizeSql("cc.contract_id"))
 
-var providerStatsClientTransferBytesSideSql = contractHotCloseRewrite(providerStatsClientTransferBytesSql, `
+var providerStatsClientTransferBytesSideSql = contractHotCloseRewrite(contractHotCloseRewrite(providerStatsClientTransferBytesSql, `
 			FROM transfer_contract tc`, `
-			FROM contract_close_set tc`)
+			FROM contract_close_set tc`),
+	"tc.transfer_byte_count", contractSizeSql("cc.contract_id"))
 
 // A provider's closed contracts per served client from the close set, each
 // read by its primary key for its client.
@@ -361,7 +391,7 @@ var providerStatsClientDetailsSideSql = contractHotCloseRewrite(providerStatsCli
 			WHERE tc.destination_id = $1 AND tc.close_time >= $2 AND tc.source_id <> '00000000-0000-0000-0000-000000000000'::uuid`, `
 			FROM contract_close_set side
 			CROSS JOIN LATERAL (
-				SELECT contract_id, source_id, close_time FROM transfer_contract
+				SELECT contract_id, source_id, close_time, transfer_byte_count FROM transfer_contract
 				WHERE transfer_contract.contract_id = side.contract_id AND
 					(destination_id = $1 AND close_time >= $2 AND source_id <> '00000000-0000-0000-0000-000000000000'::uuid) IS TRUE
 				OFFSET 0

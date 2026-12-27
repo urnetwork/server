@@ -519,7 +519,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
-		// an operator's minimum reaches new connections as fast
+		KeyExchangeMinVersion:                DefaultKeyExchangeMinVersion,
+		// an operator's change of it reaches new connections as fast
 		KeyExchangeControlRefreshInterval: 10 * time.Second,
 		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
@@ -607,8 +608,13 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
-	// How often the handler reads the Redis control's `keyExchangeMinVersion`
-	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	// The first app release whose connections are refused without a
+	// post-quantum key exchange (transport_key_exchange.go). The Redis
+	// control's `keyExchangeMinVersion` can move it to a later release or turn
+	// it off at runtime, never before this. Empty refuses none.
+	KeyExchangeMinVersion string
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`.
+	// Non-positive reads it once, at start.
 	KeyExchangeControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	KeyExchangeControlReadTimeout time.Duration
@@ -763,24 +769,28 @@ func finishH3ConnectHandlerWorkers(workers *connectHandlerWorkers, stop func()) 
 	workers.wait()
 }
 
-// The connect connections of one QUIC transport, so that its close can first
-// send each of them theirs. Transport.Close sends none: a client whose
+// Connections of one QUIC transport, so that its close can first send each of
+// them theirs, all with one code. Transport.Close sends none: a client whose
 // connection it destroys learns of it only from its own idle timeout. Safe for
 // concurrent use.
-type connectQuicConns struct {
+type quicConns struct {
+	closeCode quic.ApplicationErrorCode
+
 	stateLock sync.Mutex
 	conns     map[*quic.Conn]bool
 }
 
-// A set of no connection.
-func newConnectQuicConns() *connectQuicConns {
-	return &connectQuicConns{
-		conns: map[*quic.Conn]bool{},
+// A set of no connection, whose connections close with closeCode: 0 for
+// connect's, as the handler closes one it stops serving.
+func newQuicConns(closeCode quic.ApplicationErrorCode) *quicConns {
+	return &quicConns{
+		closeCode: closeCode,
+		conns:     map[*quic.Conn]bool{},
 	}
 }
 
 // Adds a connection, until the returned remove.
-func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
+func (self *quicConns) add(conn *quic.Conn) (remove func()) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.conns[conn] = true
@@ -791,10 +801,10 @@ func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
 	}
 }
 
-// Closes every connection together, as the handler closes one it stops
-// serving, with code 0 and no reason, and waits at most timeout for the closes
-// to leave. One that closed already keeps its close. Non-positive doesn't wait.
-func (self *connectQuicConns) close(timeout time.Duration) {
+// Closes every connection together, with the set's code and no reason, and
+// waits at most timeout for the closes to leave. One that closed already keeps
+// its close. Non-positive doesn't wait.
+func (self *quicConns) close(timeout time.Duration) {
 	conns := func() []*quic.Conn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -808,7 +818,7 @@ func (self *connectQuicConns) close(timeout time.Duration) {
 		closing.Add(1)
 		go server.HandleError(func() {
 			defer closing.Done()
-			conn.CloseWithError(0, "")
+			conn.CloseWithError(self.closeCode, "")
 		})
 	}
 	if timeout <= 0 {
@@ -2621,7 +2631,7 @@ func (self *ConnectHandler) listenQuic(
 	quicTransport := self.NewQuicTransport(packetConn)
 	defer quicTransport.Close()
 	// each connection's close leaves before the transport's
-	servedConns := newConnectQuicConns()
+	servedConns := newQuicConns(0)
 	defer servedConns.close(self.settings.WriteTimeout)
 	listener, err := quicTransport.ListenEarly(tlsConfig, quicConfig)
 	if err != nil {

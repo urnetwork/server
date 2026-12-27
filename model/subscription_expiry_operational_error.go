@@ -1,5 +1,5 @@
 // Operational failures leave billing ownership intact. They never establish
-// malformed contract data or authorize expiry's terminal no-payout fallback.
+// malformed contract data or authorize expiry's terminal fallback.
 package model
 
 import (

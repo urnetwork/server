@@ -49,8 +49,9 @@ func CloseContractWithReport(ctx context.Context, report ContractCloseReport) (a
 	return
 }
 
-// Return the actual committed increment for transport metrics. In mixed legacy
-// mode, a new identified report can be retained without increasing the bound.
+// Return the actual committed increment for transport metrics, as far as it lies
+// within the contract's size. In mixed legacy mode, a new identified report can
+// be retained without increasing the bound.
 // A later settlement error does not erase an already committed report delta.
 func CloseContractWithReportUsage(ctx context.Context, report ContractCloseReport) (ByteCount, error) {
 	_, added, err := closeContractWithReportUsage(ctx, report)
@@ -296,7 +297,8 @@ func closeContractReportUsageInTx(ctx context.Context, tx server.PgTx, report Co
 
 // One report admitted under its contract lock.
 type contractCloseReportAdmission struct {
-	applied        bool
+	applied bool
+	// the report's committed increment within the contract's size
 	addedByteCount ByteCount
 	// admitted report ordering that permits receiver finalization
 	completion contractCheckpointCompletion
@@ -311,7 +313,7 @@ var (
 	contractCloseReportPendingSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract
  WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute)`, "contract_id=$1", 1)
 	// the contract lock, unless the report's evidence is already retained
-	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute,close_time FROM transfer_contract
+	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute,close_time,transfer_byte_count FROM transfer_contract
  WHERE contract_id=$1 AND NOT EXISTS(SELECT 1 FROM contract_close_report_evidence WHERE client_id=$2 AND report_id=$3)
  FOR UPDATE`, "contract_id=$1", 1)
 	// an increment an older writer accepted for the client's party
@@ -332,6 +334,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	var outcome *ContractOutcome
 	var dispute bool
 	var closeTime *time.Time
+	var capacity ByteCount
 	var retained *retainedContractCloseReport
 	legacyFound := false
 	var legacyAcked ByteCount
@@ -342,7 +345,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	// waited. An exact retry whose original already committed locks nothing.
 	batch := &pgx.Batch{}
 	batch.Queue(renderContractIdDays(admitContractCloseReportLockSql, report.ContractId), report.ContractId, report.ClientId, report.ReportId).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime)
+		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime, &capacity)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -422,9 +425,9 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	}
 	// The lock above owns both the old rolling receipt and the byte increment.
 	// Any refusal rolls back our reservation too.
-	applied, added, completion, settlementUnready := applyLockedContractCloseReportInTx(ctx, tx, report.ContractId, sourceId, destinationId, party, report.AckedByteCount, report.Checkpoint, &report.ReportId, true)
+	applied, added, completion, settlementUnready := applyLockedContractCloseReportInTx(ctx, tx, report.ContractId, sourceId, destinationId, party, capacity, report.AckedByteCount, report.Checkpoint, &report.ReportId, true)
 	if !applied {
 		return contractCloseReportAdmission{}, ErrContractCloseReportClosed
 	}
-	return contractCloseReportAdmission{applied: true, addedByteCount: added, completion: completion, settlementUnready: settlementUnready}, nil
+	return contractCloseReportAdmission{applied: true, addedByteCount: added.countedByteCount, completion: completion, settlementUnready: settlementUnready}, nil
 }

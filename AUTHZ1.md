@@ -544,6 +544,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `GET /admin/onboarding/email-tracker` | `handlers.AdminOnboardingEmailTracker` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /admin/onboarding/experiments` | `handlers.AdminOnboardingExperiments` → `controller.AdminOnboardingExperiments` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:163, android StripeSheetRequest.kt:38, windows BalanceSheets.cpp:1209, linux UpgradeSheet.cpp:746 | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
+| `POST /subscription/stripe/trial-answer` | `handlers.StripeTrialAnswer` → `controller.StripeTrialAnswer` | WrapWithInputRequireAuth | yes | App admin | the apps and ur.io, after a refused trial | new: as the payment sheet, whose card it charges |
 | `GET /subscription/stripe/prices` | `handlers.StripePrices` | WrapRequireAuth | yes | Client | — | unchanged |
 | `GET /subscription/details` | `handlers.SubscriptionDetails` → `controller.SubscriptionDetails` | WrapRequireAuth | yes | Network only | none | **FIXED** at the router (403) |
 | `POST /subscription/cancel` | `handlers.SubscriptionCancel` → `controller.SubscriptionCancel` | WrapWithInputRequireAuth | yes | Network only | none | **FIXED** at the router (403) |
@@ -1099,7 +1100,9 @@ as section 1 has it.
   an agent key opened, or of a client that descends from one, is refused on the
   App admin and Own client payout routes on every network
   (`model.ClientCredentialRefusesAdmin`), and a proxy it opens is held to the
-  key's locations and caps and recorded to it.
+  key's locations and caps and recorded to it. A proxy a key with locations
+  opens keeps the location it was created with
+  (`proxy/proxy_device_fixed_location.go`).
 - **The hosted MCP** hands an agent key only proxies the key opened
   (`model.AgentKeyProxyReuse`).
 

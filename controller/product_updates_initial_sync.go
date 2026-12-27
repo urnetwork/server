@@ -77,24 +77,38 @@ type ProductUpdatesInitialSyncSettings struct {
 	MarkerWriteTimeout time.Duration
 	// users failed in a row that end the run with an error, as when Brevo
 	// refuses every call: the task then retries the same users with its
-	// backoff instead of failing through the pass. Non-positive never ends it.
+	// backoff instead of failing through the pass. A user whose address Brevo
+	// takes no contact for says nothing about the other calls, and doesn't
+	// count. Non-positive never ends it.
 	MaxConsecutiveFailures int
+	// once Brevo answered for this many addresses or more, and took no contact
+	// for more than MaxRefusedShare of them, a run returns an error at its end:
+	// that is Brevo refusing addresses in general, not single bad ones. The
+	// answers are counted over the runs of a pass, and on into the next pass
+	// until they are this many, as a run between two sign-ups sees only a few.
+	// The refusals known from before are left out: those addresses stay pending,
+	// and once everybody else is synced a pass holds nothing else. Non-positive
+	// never fails a run for it.
+	MinRefusedShareAddresses int
+	MaxRefusedShare          float64
 }
 
 func DefaultProductUpdatesInitialSyncSettings() *ProductUpdatesInitialSyncSettings {
 	return &ProductUpdatesInitialSyncSettings{
-		BatchSize:              25,
-		Concurrency:            4,
-		RunBudget:              90 * time.Second,
-		CallsPerSecond:         6,
-		MaxRetryAfterWait:      15 * time.Second,
-		DefaultRetryAfter:      10 * time.Second,
-		MaxRetryAfter:          10 * time.Minute,
-		BacklogRunDelay:        5 * time.Second,
-		IdleRunDelay:           5 * time.Minute,
-		PassRestartInterval:    time.Hour,
-		MarkerWriteTimeout:     10 * time.Second,
-		MaxConsecutiveFailures: 10,
+		BatchSize:                25,
+		Concurrency:              4,
+		RunBudget:                90 * time.Second,
+		CallsPerSecond:           6,
+		MaxRetryAfterWait:        15 * time.Second,
+		DefaultRetryAfter:        10 * time.Second,
+		MaxRetryAfter:            10 * time.Minute,
+		BacklogRunDelay:          5 * time.Second,
+		IdleRunDelay:             5 * time.Minute,
+		PassRestartInterval:      time.Hour,
+		MarkerWriteTimeout:       10 * time.Second,
+		MaxConsecutiveFailures:   10,
+		MinRefusedShareAddresses: 50,
+		MaxRefusedShare:          0.5,
 	}
 }
 
@@ -106,6 +120,37 @@ type ProductUpdatesInitialSyncPass struct {
 	AfterUserId *server.Id `json:"after_user_id,omitempty"`
 	// when the pass started from the first user id; zero before it did
 	StartTime time.Time `json:"start_time,omitzero"`
+	// the addresses Brevo has as a contact, since KnownRefused was last taken
+	Made int `json:"made,omitempty"`
+	// the addresses Brevo took no contact for, in this pass up to AfterUserId
+	Refused int `json:"refused,omitempty"`
+	// how many of a pass's refusals are known from before; nil until a first
+	// whole pass counted them, and no run fails for its refusals before that
+	KnownRefused *int `json:"known_refused,omitempty"`
+}
+
+// restart is the pass that starts over from the first user id after a whole
+// one. The refusals of the whole pass are known from then on when it was the
+// first, or when Brevo answered for enough addresses to judge by; the count
+// goes on otherwise. The addresses still refused are counted again as the new
+// pass gets to them.
+func (self ProductUpdatesInitialSyncPass) restart(settings *ProductUpdatesInitialSyncSettings) ProductUpdatesInitialSyncPass {
+	made, known := 0, self.Refused
+	if self.KnownRefused != nil && self.Made+max(0, self.Refused-*self.KnownRefused) < settings.MinRefusedShareAddresses {
+		made, known = self.Made, min(self.Refused, *self.KnownRefused)
+	}
+	return ProductUpdatesInitialSyncPass{Made: made, KnownRefused: &known}
+}
+
+// mostRefused is whether Brevo took no contact for most of the addresses
+// (MaxRefusedShare), with a run's made and refused ones on top of the pass's.
+func (self ProductUpdatesInitialSyncPass) mostRefused(made int, refused int, settings *ProductUpdatesInitialSyncSettings) bool {
+	if self.KnownRefused == nil || settings.MinRefusedShareAddresses <= 0 {
+		return false
+	}
+	newRefused := max(0, self.Refused+refused-*self.KnownRefused)
+	answered := self.Made + made + newRefused
+	return settings.MinRefusedShareAddresses <= answered && settings.MaxRefusedShare*float64(answered) < float64(newRefused)
 }
 
 // ProductUpdatesInitialSyncRun is what one run did, and what the next does.
@@ -116,8 +161,11 @@ type ProductUpdatesInitialSyncRun struct {
 	PassDone bool
 	// users whose every pending add Brevo accepted
 	Synced int
-	// users with an add Brevo refused; the next pass tries them again
+	// users with an add that failed; the next pass tries them again
 	Failed int
+	// users with an address Brevo takes no contact for, and no other failure.
+	// Their other addresses were added; the next pass tries them again.
+	Refused int
 	// users read who had nothing left to add when the run got to them: opted
 	// out, suppressed or synced since the batch was read
 	Skipped int
@@ -255,7 +303,11 @@ type productUpdatesInitialSyncState struct {
 	consecutiveFailures int
 	synced              int
 	failed              int
+	refused             int
 	skipped             int
+	// the addresses Brevo has as a contact, and the ones it takes no contact for
+	madeContacts    int
+	refusedContacts int
 	// the refused adds' bounded errors
 	errs []error
 	// what failed a worker: the database, a panic
@@ -308,6 +360,32 @@ func (self *productUpdatesInitialSyncState) addFailed(errs []error, maxConsecuti
 	}
 }
 
+// addRefused counts a user with an address Brevo takes no contact for and
+// keeps its errors. The failures in a row stay as they are: the answer is
+// about the address, not about Brevo's other calls.
+func (self *productUpdatesInitialSyncState) addRefused(errs []error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.refused += 1
+	self.errs = append(self.errs, errs...)
+}
+
+func (self *productUpdatesInitialSyncState) addContact(made bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if made {
+		self.madeContacts += 1
+	} else {
+		self.refusedContacts += 1
+	}
+}
+
+func (self *productUpdatesInitialSyncState) contactCounts() (made int, refused int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.madeContacts, self.refusedContacts
+}
+
 // addWorkerError keeps what failed a worker and stops the run.
 func (self *productUpdatesInitialSyncState) addWorkerError(err error) {
 	self.stateLock.Lock()
@@ -326,9 +404,14 @@ func (self *productUpdatesInitialSyncState) isFailing() bool {
 // a row, so the task retries them with its backoff.
 var errProductUpdatesInitialSyncFailing = errors.New("product-updates initial sync: every user failed")
 
+// errProductUpdatesInitialSyncRefused is the error of a run at whose end Brevo
+// took no contact for most addresses.
+var errProductUpdatesInitialSyncRefused = errors.New("product-updates initial sync: most addresses were refused")
+
 // syncInitialProductUpdatesRun is one run of the initial sync from pass. It
 // returns an error when its context ends, when its users fail in a row
-// (MaxConsecutiveFailures) or when the database fails; the task then retries
+// (MaxConsecutiveFailures), when Brevo takes no contact for most addresses
+// (MaxRefusedShare) or when the database fails; the task then retries
 // from the pass it last recorded, and everything a user's markers record is
 // skipped. A refused add of one user is in the run's Err, and the next pass
 // tries the user again.
@@ -402,6 +485,9 @@ func syncInitialProductUpdatesRun(
 		}
 		last := userIds[len(userIds)-1]
 		run.Pass.AfterUserId = &last
+		made, refused := state.contactCounts()
+		run.Pass.Made = pass.Made + made
+		run.Pass.Refused = pass.Refused + refused
 	}
 
 	func() {
@@ -409,11 +495,15 @@ func syncInitialProductUpdatesRun(
 		defer state.stateLock.Unlock()
 		run.Synced = state.synced
 		run.Failed = state.failed
+		run.Refused = state.refused
 		run.Skipped = state.skipped
 		run.RetryAfter = state.retryAfter
 		run.Err = errors.Join(state.errs...)
 		if state.failing {
 			runErr = errors.Join(runErr, errProductUpdatesInitialSyncFailing, run.Err)
+		}
+		if pass.mostRefused(state.madeContacts, state.refusedContacts, settings) {
+			runErr = errors.Join(runErr, errProductUpdatesInitialSyncRefused)
 		}
 		runErr = errors.Join(append([]error{runErr}, state.workerErrs...)...)
 	}()
@@ -422,14 +512,15 @@ func syncInitialProductUpdatesRun(
 		// the next run looks after the last user for sign-ups since; a pass
 		// that began PassRestartInterval ago starts over from the first user
 		if settings.PassRestartInterval <= 0 || !clock.Now().Before(run.Pass.StartTime.Add(settings.PassRestartInterval)) {
-			run.Pass = ProductUpdatesInitialSyncPass{}
+			run.Pass = run.Pass.restart(settings)
 		}
 	}
 	run.NextRunDelay = productUpdatesInitialSyncNextRunDelay(run, settings)
 	glog.Infof(
-		"[product_updates]initial sync run: synced=%d failed=%d skipped=%d calls=%d pass_done=%t retry_after=%s next_run=%s\n",
+		"[product_updates]initial sync run: synced=%d failed=%d refused=%d skipped=%d calls=%d pass_done=%t retry_after=%s next_run=%s\n",
 		run.Synced,
 		run.Failed,
+		run.Refused,
 		run.Skipped,
 		run.Calls,
 		run.PassDone,
@@ -507,17 +598,28 @@ func syncInitialProductUpdatesUser(
 			return nil
 		}
 	}
-	// the contact once for each address, then its lists
-	contacts := map[string]bool{}
+	// the addresses Brevo takes no contact for: the others go on, and what
+	// these are for stays unrecorded, so the next pass asks for them again
+	var refusals []error
+	// the contact once for each address, made or refused, then its lists
+	contacts := map[string]error{}
 	addContact := func(email string) error {
-		if contacts[email] {
-			return nil
+		if err, ok := contacts[email]; ok {
+			return err
 		}
 		err := call(func() error {
 			return BrevoAddContact(ctx, email)
 		})
-		if err == nil && !stopped {
-			contacts[email] = true
+		switch {
+		case stopped:
+		case err == nil:
+			contacts[email] = nil
+			state.addContact(true)
+		case isBrevoRefusedContact(err):
+			contacts[email] = err
+			refusals = append(refusals, err)
+			state.addContact(false)
+			glog.Warningf("[product_updates]initial sync goes on without %s: %s\n", maskEmail(email), err)
 		}
 		return err
 	}
@@ -539,6 +641,10 @@ func syncInitialProductUpdatesUser(
 			if stopped {
 				networkIds = nil
 				break
+			}
+			if isBrevoRefusedContact(err) {
+				networkIds = nil
+				continue
 			}
 			if err != nil {
 				// the network stays unrecorded, and the next pass adds every
@@ -566,6 +672,10 @@ func syncInitialProductUpdatesUser(
 			err := addToList(login.Email, productUpdatesListId())
 			if stopped {
 				break
+			}
+			if isBrevoRefusedContact(err) {
+				refused[login.Email] = true
+				continue
 			}
 			if err != nil {
 				errs = append(errs, err)
@@ -602,9 +712,12 @@ func syncInitialProductUpdatesUser(
 	if stopped {
 		return false
 	}
-	if 0 < len(errs) {
-		state.addFailed(errs, settings.MaxConsecutiveFailures)
-	} else {
+	switch {
+	case 0 < len(errs):
+		state.addFailed(append(errs, refusals...), settings.MaxConsecutiveFailures)
+	case 0 < len(refusals):
+		state.addRefused(refusals)
+	default:
 		state.addSynced()
 	}
 	return true

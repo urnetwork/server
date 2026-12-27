@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/qualityprobe/egresshealth"
@@ -28,7 +29,7 @@ var urlProbePassSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 
 var urlProbeSources = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_url_probe_sources_total",
-	Help: "Measured URL turns by general, country, security recheck, or unavailable country coverage source",
+	Help: "Measured URL turns by general, country, security recheck, or unavailable country coverage source, or general_post_quantum: a post-quantum turn of a provider whose country has a list, which always draws from the general list",
 }, []string{"source"})
 
 var urlProbeOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -431,7 +432,17 @@ func refreshProviderUrlProbeFleetMetrics(ctx context.Context) {
 	if !due {
 		return
 	}
-	_ = urlProbeFleetMetrics.refreshRead(ctx, time.Now(), model.GetProviderUrlProbeFleetObserved)
+	if err := urlProbeFleetMetrics.refreshRead(ctx, time.Now(), model.GetProviderUrlProbeFleetObserved); err != nil {
+		return
+	}
+	// the full test's schedule follows the same census
+	server.HandleError(func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := model.AdvanceProviderFullTestPlan(ctx, server.NowUtc(), urlProbeFleetMetrics.snapshot.Load().fleet); err != nil {
+			glog.Warningf("[egress]full test schedule was not advanced: %s\n", err)
+		}
+	})
 }
 
 // A heartbeat describes only its actual task owner. Observers must collect all
@@ -466,7 +477,7 @@ func init() {
 	for _, transport := range []string{"tcp", "udp"} {
 		urlProbeIpv6CommonModeHeld.WithLabelValues(transport)
 	}
-	for _, source := range []string{"general", "country", "general_country_unavailable", "security_recheck"} {
+	for _, source := range []string{"general", "country", "general_country_unavailable", egresshealth.UrlSourceGeneralPostQuantum, egresshealth.UrlSourceSecurityRecheck} {
 		urlProbeSources.WithLabelValues(source)
 	}
 	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeDnsCommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,

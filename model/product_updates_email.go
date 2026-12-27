@@ -537,45 +537,39 @@ func ConfirmProductUpdatesEmail(ctx context.Context, tokenHash []byte, validity 
 // address and turns off the product updates of their networks, with the
 // unsubscribe as the source. Returns the rows it ended, as they were.
 func UnsubscribeProductUpdatesEmailForEmail(ctx context.Context, email string, now time.Time) (ended []*ProductUpdatesEmail) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		ended = UnsubscribeProductUpdatesEmailForEmailInTx(tx, ctx, email, now)
+	})
+	return
+}
+
+// UnsubscribeProductUpdatesEmailForEmailInTx is
+// UnsubscribeProductUpdatesEmailForEmail in the caller's transaction.
+func UnsubscribeProductUpdatesEmailForEmailInTx(tx server.PgTx, ctx context.Context, email string, now time.Time) (ended []*ProductUpdatesEmail) {
 	email = strings.TrimSpace(email)
 	if email == "" {
 		return
 	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		result, err := tx.Query(
-			ctx,
-			`
-				UPDATE network_product_updates_email
-				SET end_time = $2, end_reason = $3
-				WHERE lower(email) = lower($1) AND end_time IS NULL
-				RETURNING `+productUpdatesEmailColumns+`
-			`,
-			email,
-			now,
-			ProductUpdatesEmailEndUnsubscribe,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				ended = append(ended, scanProductUpdatesEmail(result))
-			}
-		})
-		for _, row := range ended {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					INSERT INTO account_preferences (network_id, product_updates, product_updates_source, product_updates_source_time)
-					VALUES ($1, false, 'unsubscribe', $2)
-					ON CONFLICT (network_id) DO UPDATE
-					SET
-						product_updates = false,
-						product_updates_source = 'unsubscribe',
-						product_updates_source_time = $2
-				`,
-				row.NetworkId,
-				now,
-			))
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE network_product_updates_email
+			SET end_time = $2, end_reason = $3
+			WHERE lower(email) = lower($1) AND end_time IS NULL
+			RETURNING `+productUpdatesEmailColumns+`
+		`,
+		email,
+		now,
+		ProductUpdatesEmailEndUnsubscribe,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			ended = append(ended, scanProductUpdatesEmail(result))
 		}
 	})
+	for _, row := range ended {
+		UnsubscribeNetworkProductUpdatesInTx(tx, ctx, row.NetworkId, now)
+	}
 	return
 }
 

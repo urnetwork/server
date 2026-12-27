@@ -71,6 +71,7 @@ func TestJudgeExpectsTheCertificatesWeUse(t *testing.T) {
 		{"bringyour.com", testIssuance("e", testLetsEncrypt, extenderId+".extender.bringyour.com", extenderId+".ipv4.extender.bringyour.com", extenderId+".ipv6.extender.bringyour.com")},
 		{"bringyour.com", testIssuance("f", testLetsEncrypt, "*.snow.bringyour.com", "api-v6.bringyour.com", "main-connect-v4.bringyour.com", "whodis.bringyour.com", "main-mmm.bringyour.com")},
 		{"bringyour.com", testIssuance("g", testLetsEncrypt, "*.by-us-fmt-5-edge-7.bringyour.com", "by-us-fmt-5-edge-0.bringyour.com")},
+		{"bringyour.com", testIssuance("j", testLetsEncrypt, "*.by-us-fmt-5-edge-8.bringyour.com", "by-us-fmt-5-edge-8.bringyour.com")},
 		{"ur.network", testIssuance("h", testAmazon, "ur.network", "www.ur.network")},
 		{"ur.network", testIssuance("i", testLetsEncrypt, "*.fireside.ur.network", "api.ur.network", "main-lb.ur.network", "ur.network", "www.ur.network")},
 	} {
@@ -101,6 +102,7 @@ func TestJudgeFindsUnexpectedCertificates(t *testing.T) {
 		{name: "amazon beyond its ACM names", domain: "ur.xyz", issuance: testIssuance("7", testAmazon, "preview.ur.xyz"), reason: ReasonName, unexpected: []string{"preview.ur.xyz"}},
 		{name: "not an extender id", domain: "bringyour.com", issuance: testIssuance("8", testLetsEncrypt, "login.extender.bringyour.com"), reason: ReasonName, unexpected: []string{"login.extender.bringyour.com"}},
 		{name: "a deeper name under a host wildcard", domain: "bringyour.com", issuance: testIssuance("9", testLetsEncrypt, "a.b.snow.bringyour.com"), reason: ReasonName, unexpected: []string{"a.b.snow.bringyour.com"}},
+		{name: "an edge we do not have", domain: "bringyour.com", issuance: testIssuance("b", testLetsEncrypt, "by-us-fmt-5-edge-9.bringyour.com"), reason: ReasonName, unexpected: []string{"by-us-fmt-5-edge-9.bringyour.com"}},
 		{name: "a name beside another domain's", domain: "ur.network", issuance: testIssuance("a", testLetsEncrypt, "beta.example.ur.network", "www.example.org"), reason: ReasonName, unexpected: []string{"beta.example.ur.network"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

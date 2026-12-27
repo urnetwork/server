@@ -193,10 +193,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/provider-egress-health", handlers.ProviderEgressHealthResult),
 		// client-to-server, and the only route in this group that is NOT
 		// operator-secret authed: a real client network reporting that a
-		// provider carried nothing. The reporting network is taken from the
-		// session jwt, never from the body, because the quorum counts distinct
-		// networks. A met quorum only brings the provider's next probe
-		// forward -- see model.ProviderClientVerdictQuorumMet.
+		// provider carried nothing. Checked and accepted; nothing stores it
+		// until the apps report -- see model.SubmitProviderClientVerdict.
 		router.NewRoute("POST", "/network/provider-verdict", handlers.ProviderClientVerdictSubmit),
 		router.NewRoute("GET", "/network/clients", handlers.NetworkClients),
 		router.NewRoute("GET", "/network/sessions", handlers.NetworkSessions),
@@ -351,6 +349,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
+		// the answer to the question after a refused free trial: subscribe and
+		// pay now, or not
+		router.NewRoute("POST", "/subscription/stripe/trial-answer", handlers.StripeTrialAnswer),
 		// the monthly card plan changes to yearly: the exact amount, then the
 		// charge
 		router.NewRoute("POST", "/subscription/stripe/plan-change/preview", handlers.StripePlanChangePreview),

@@ -56,11 +56,13 @@ type syntheticFastOwnedDohReport struct {
 // Two loopback listeners preserve the requested upstream address family.
 // Immutable endpoint keys derive only from DefaultUpgradeMuxSettings.
 type syntheticFastOwnedDoh struct {
-	endpoints   map[netip.AddrPort]bool
-	clientTls   *tls.Config
-	listeners   [2]net.Listener
-	server      *http.Server
-	responseTtl uint32
+	endpoints map[netip.AddrPort]bool
+	clientTls *tls.Config
+	// DER, the one certificate clientTls trusts
+	rootCertificate []byte
+	listeners       [2]net.Listener
+	server          *http.Server
+	responseTtl     uint32
 	// the names a test's pages use, and the address each has; unset, every
 	// other name is answered empty
 	pageDomain       string
@@ -121,6 +123,7 @@ func newSyntheticFastOwnedDoh(t testing.TB) (*syntheticFastOwnedDoh, error) {
 		return nil, err
 	}
 	owner.clientTls = clientTls
+	owner.rootCertificate = serverTls.Certificates[0].Certificate[1]
 	// A genuine SYN-only qualification probe can close before TLS. Match the
 	// existing owned-origin fixture's quiet stdlib server logger; actual TLS,
 	// wire-response and Serve/handler failure evidence remains checked.

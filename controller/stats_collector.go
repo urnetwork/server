@@ -1188,6 +1188,11 @@ func statsRefreshDb(ctx context.Context, window statsEpochWindow) {
 		statsRefreshLag(ctx, now)
 	})
 
+	// the full test's schedule (stats_full_test_schedule.go)
+	server.HandleError(func() {
+		statsRefreshProviderFullTest(ctx)
+	})
+
 	// Open counts are a bounded snapshot, separate from the hourly cache.
 	// A capped or unavailable read must never masquerade as an exact gauge.
 	statsRefreshOpenContracts(ctx)

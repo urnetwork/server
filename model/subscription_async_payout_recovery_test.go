@@ -224,7 +224,8 @@ func TestRedisSettlementRollbackKeepsPayoutAndProjectionAtomic(t *testing.T) {
 	})
 }
 
-// An actual over-capacity report retains all liability while a neighbor settles.
+// A contract its reservation does not cover retains all liability while a
+// neighbor settles.
 // Both closes run in the fresh read-committed no-retry server transaction
 // every production settlement caller uses, so the owner reaches the escrow
 // sufficiency decision instead of refusing ownership first.
@@ -233,6 +234,9 @@ func TestRedisSettlementInsufficientEscrowRetainsLiabilityAndNeighbor(t *testing
 		f := asyncPayoutRecoveryFixture(t, ctx)
 		held := createRedisAdmissionTest(ctx, f, 64)
 		neighbor := createRedisAdmissionTest(ctx, f, 37)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET transfer_byte_count=80 WHERE contract_id=$1`, held.ContractId))
+		})
 		asyncPayoutRecoveryReports(ctx, held.ContractId, 80)
 		asyncPayoutRecoveryReports(ctx, neighbor.ContractId, 11)
 		reports := contractCloseTestReports(ctx, held.ContractId)

@@ -73,6 +73,7 @@ func TestFindProviders2AnswersOneExitPerEarningColdkey(t *testing.T) {
 			t.Fatal(err)
 		}
 		writePayoutDiversityTestPool(ctx, t, locationId, scores)
+		payoutNewestEpochsTestLook(t)
 
 		clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "payout-earning-test", false, false))
 		result, err := FindProviders2(&FindProviders2Args{
