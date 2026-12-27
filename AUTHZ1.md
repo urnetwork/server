@@ -1034,6 +1034,12 @@ that call the payment sheet keep working on an ordinary network; on an Embed
 network the operator's own app users are refused it, as on the other App
 admin routes.
 
+Codes and gifts leave the account, so on both Gamma routes the controller
+refuses them to every client token, an ordinary network's too, with a 200 and
+`sign_in_required` (`gammaCodesDeviceRefusal`, `controller/gamma_controller.go`;
+tests in `controller/gamma_codes_device_db_test.go`). A plan and data for the
+account itself take an ordinary network's client token as before.
+
 **Tests** (`api/embed_pay_route_authz_db_test.go`, DB, through the routes the
 API serves with their gates and the database's Embed state):
 `TestEmbedClientTokenCannotStartAGammaPurchaseOfItsNetwork` (fails before the
