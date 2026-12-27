@@ -120,19 +120,21 @@ func TestServerProxyConfigReadAgainThatFailsKeepsTheHosts(t *testing.T) {
 	})
 }
 
-// The error of a proxy.yml that does not decode holds nothing of the file.
+// The error of a proxy.yml that does not decode names the lines and holds
+// nothing of the file. The decoder quotes the first 7 characters of a value of
+// another type, so the values start with a word that is no longer than that.
 func TestServerProxyConfigThatDoesNotDecodeIsNotQuoted(t *testing.T) {
-	broken := "secrets: synthetic-signing-secret\nwg:\n  private_key: [synthetic-private-key]\nhosts: synthetic-host\n"
+	broken := "secrets: Zqxjk-signing-secret\nwg:\n  private_key: [Zqxjk-private-key]\nhosts: Zqxjk-host\n"
 	// the case is worth its name only while the decoder does quote the file
 	decodeErr := yaml.Unmarshal([]byte(broken), &ServerProxyConfig{})
-	if decodeErr == nil || !strings.Contains(decodeErr.Error(), "synthetic") {
+	if decodeErr == nil || !strings.Contains(decodeErr.Error(), "Zqxjk") {
 		t.Fatalf("the decoder's own error quotes nothing: %v", decodeErr)
 	}
 	defer server.Vault.PushSimpleResource("proxy.yml", []byte(broken))()
 	_, readErr := readServerProxyConfig()
 	_, startErr := decodeServerProxyConfig([]byte(broken))
 	for _, err := range []error{readErr, startErr} {
-		if err == nil || strings.Contains(err.Error(), "synthetic") || !strings.HasPrefix(err.Error(), "proxy.yml: line") {
+		if err == nil || err.Error() != "proxy.yml: lines 1, 3, 4 do not decode" {
 			t.Errorf("a proxy.yml that does not decode: %v", err)
 		}
 	}
