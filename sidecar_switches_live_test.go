@@ -101,7 +101,7 @@ func TestLiveSwitchesReachTheNextRead(t *testing.T) {
 		t.Fatal("an opened gate does not admit the file's networks alone")
 	}
 	percent := 100
-	live.send(switches.Open, &percent, "tlsedge", "format2")
+	live.send(switches.Open, &percent, "tlsedge")
 	if opened := live.next(); !opened.Service(SidecarGateTlsedge).Admits(NewId()) || opened.Format2().Purge() != first.Format2().Purge() {
 		t.Fatal("a gate opened at 100 percent does not admit every network")
 	}
@@ -119,15 +119,17 @@ func TestEveryLiveSwitchIsRead(t *testing.T) {
 			return config.Service(gateName).Writes()
 		case name == sidecarSwitchRestoreHold:
 			return !config.RestoreHold()
-		case name == SidecarGateFormat2:
-			return config.Format2().Gate().Enabled()
+		case name == sidecarSwitchDeletes:
+			return config.Format2().Purge() == SidecarFormat2On && config.Format2().Drop() == SidecarFormat2On
+		case name == sidecarSwitchDowngradeGrace:
+			return config.DowngradeGraceMode().Deletes()
 		case config.Service(name).Enabled():
 			return true
 		default:
 			return config.Switch(name)
 		}
 	}
-	live := newTestLiveSwitches(t, "sidecar: {}")
+	live := newTestLiveSwitches(t, "sidecar: {format2: {purge: on, drop: on}, downgrade_grace: {mode: on}}")
 	for _, s := range switches.All {
 		for _, state := range []string{switches.Open, switches.Closed, switches.Open} {
 			live.send(state, nil, s.Name)
@@ -139,6 +141,33 @@ func TestEveryLiveSwitchIsRead(t *testing.T) {
 	live.send(switches.Closed, nil, SidecarSwitchEscrowDrawOrder)
 	if config := live.next(); config.EscrowDrawOrder() || !config.EscrowDrawOrderNamed() {
 		t.Error("a closed draw order does not read as an explicit off")
+	}
+}
+
+// Closed, nothing is deleted for good, whatever sidecar.yml says. Opened, sidecar.yml says it: a switch sent live never
+// turns a deletion on.
+func TestLiveSwitchesOnlyStopDeletions(t *testing.T) {
+	deletes := func(config *SidecarConfig) bool {
+		return config.Format2().Purge() == SidecarFormat2On || config.Format2().Drop() == SidecarFormat2On ||
+			config.DowngradeGraceMode().Sends() || config.DowngradeGraceMode().Deletes()
+	}
+	for _, file := range []string{
+		"sidecar: {}",
+		"sidecar: {format2: {purge: observe, drop: observe}, downgrade_grace: {mode: observe}}",
+	} {
+		live := newTestLiveSwitches(t, file)
+		live.send(switches.Open, nil, sidecarSwitchDeletes, sidecarSwitchDowngradeGrace)
+		if deletes(live.next()) {
+			t.Errorf("%s: a deletion was turned on live", file)
+		}
+	}
+	live := newTestLiveSwitches(t, "sidecar: {format2: {purge: on, drop: on}, downgrade_grace: {mode: warn}}")
+	if !deletes(live.next()) {
+		t.Fatal("the file alone does not read as written")
+	}
+	live.send(switches.Closed, nil, sidecarSwitchDeletes, sidecarSwitchDowngradeGrace)
+	if deletes(live.next()) {
+		t.Error("a closed one still deletes or warns")
 	}
 }
 
@@ -210,8 +239,8 @@ func TestLiveSwitchesStartClosedBesideABrokenFile(t *testing.T) {
 			t.Errorf("%s is open", name)
 		}
 	}
-	if config.Format2().Gate().Enabled() || config.RestoreHold() {
-		t.Errorf("format2 %t, restore_hold %t", config.Format2().Gate().Enabled(), config.RestoreHold())
+	if config.Format2().Purge() == SidecarFormat2On || config.Format2().Drop() == SidecarFormat2On || config.RestoreHold() {
+		t.Errorf("purge %s, drop %s, restore_hold %t", config.Format2().Purge(), config.Format2().Drop(), config.RestoreHold())
 	}
 	live.send(switches.Closed, nil, "push")
 	config = live.next()
