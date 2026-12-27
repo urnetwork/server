@@ -441,12 +441,10 @@ func (self *userPlanWorld) newExit(name, country string) *userPlanExit {
 		source: netip.AddrFrom4([4]byte{127, 0, 71, byte(self.exits)})}
 }
 
-// Every device of these cases runs a build whose host turned plan sign-in on (QD-1772 leaves it off by default). A
-// device asks for its copy of a new login at one sync, and a device that holds it answers at one of its own: five
-// minutes apart by default, seconds here.
+// A device asks for its copy of a provider key or a connection at one sync, and a device that holds it answers at one of
+// its own: five minutes apart by default, seconds here. A plan's login is copied to none.
 func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
-	settings.Plan.SignInOn = true
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 	// A list read before a device is online is read again within a case's waits, not a minute later.
 	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
@@ -901,7 +899,7 @@ func (self *userGatewayCli) planList(t testing.TB, ctx context.Context) []*sidec
 	if err := json.Unmarshal([]byte(output), &views); err != nil {
 		t.Fatalf("ur plan ls: %v\n%s", err, output)
 	}
-	return views
+	return userPlanLogins(views)
 }
 
 // The person's logins as their app lists them.
@@ -915,10 +913,10 @@ func userPlanViews(t testing.TB, app *sdk.Sidecar) []*sidecar.PlanView {
 	if err := json.Unmarshal([]byte(raw), &views); err != nil {
 		t.Fatal(err)
 	}
-	return views
+	return userPlanLogins(views)
 }
 
-// Waits until each device holds one login of planId in state, with a copy it can open.
+// Waits until each device holds a login of its own of planId in state.
 func awaitUserPlan(t testing.TB, ctx context.Context, planId string, state sidecar.ConnectionState, devices ...*userPlanDevice) {
 	t.Helper()
 	for _, device := range devices {
@@ -930,8 +928,8 @@ func awaitUserPlan(t testing.TB, ctx context.Context, planId string, state sidec
 			}
 			for _, view := range views {
 				if view.Id == planId {
-					last = string(view.State) + " " + view.Waiting
-					if view.State == state && view.Waiting == "" {
+					last = string(view.State)
+					if view.State == state {
 						return true, nil
 					}
 				}

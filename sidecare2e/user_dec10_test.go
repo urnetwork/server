@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// DEC-10: signing in to a person's plans, and each call by them, keeps to the signed policy on every device. Dana's
-// phone signs in to ChatGPT and her ur.io page to Grok. A native device stands in for the page's Worker: it answers the
+// DEC-10: signing in to a person's plans, and each call by them, keeps to the signed policy on every device. Dana signs in
+// to ChatGPT on her phone and her laptop, and to Grok on both and on her ur.io page. A native device stands in for the page's Worker: it answers the
 // frame's own messages over its enrolled plans (sidecar.PlanPageHostForTest), and Dana has her calls leave by
 // URnetwork, as a page's do. TestE2eUserDec10Browser asks the Worker itself (user_dec10_page_test.go). The companies,
 // their pages and the policy's signer are the fixture's.
@@ -249,9 +249,9 @@ func requireUserDec10LocalOffer(t testing.TB, ctx context.Context, plans *userPl
 	}
 }
 
-// Dana signs in to both plans, each where its company's page may be opened, and every device uses them with no ticket.
-// The policy turns a plan off, and later runs out: no call leaves in either. A run under limited use stays on the
-// phone. With the phone off, ur.io still uses the ChatGPT login that was made there.
+// Dana signs in to both plans on each device whose company's page may be opened there, and each uses its own login with no
+// ticket. The policy turns a plan off, and later runs out: no call leaves in either. A run under limited use stays on the
+// phone. With the phone off, ur.io still uses the Grok login that was made there.
 func TestE2eUserDec10(t *testing.T) {
 	closing := newCaseClose(t, "DEC-10", nil)
 	closing.leaveOutPlanMoney()
@@ -280,37 +280,36 @@ func TestE2eUserDec10(t *testing.T) {
 			t.Fatalf("the page lists plans nobody signed in to: %v", listed)
 		}
 		requireUserDec10Refused(t, ctx, plans, page)
-		if err := plans.companies.browser.SetVisitor(plans.companies.name); err != nil {
-			t.Fatal(err)
-		}
 		app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
 			return "", plans.approveBrowser(ctx, page.Url, plans.companies.name)
 		}})
-		if err := app.Plans().Connect(sidecar.PlanIdChatGpt, ""); err != nil {
+		if err := app.Plans().Connect(sidecar.PlanIdChatGpt); err != nil {
 			t.Fatalf("sign in to ChatGPT on the phone: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, dana.devices...)
+		native := []*userPlanDevice{phone, laptop}
+		plans.signInEach(t, ctx, sidecar.PlanIdChatGpt, native...)
 		requireUserPlanSilent(t, plans, "before Dana accepted the Grok notice", func() {
 			if app.Plans().GrokNotice() != sidecar.PlanGrokNotice {
 				t.Errorf("the app's Grok notice: %q", app.Plans().GrokNotice())
 			}
-			if err := app.Plans().Connect(sidecar.PlanIdGrok, ""); err == nil || !strings.Contains(err.Error(), sidecar.PlanGrokNotice) {
+			if err := app.Plans().Connect(sidecar.PlanIdGrok); err == nil || !strings.Contains(err.Error(), sidecar.PlanGrokNotice) {
 				t.Errorf("the app's Grok sign-in with the notice unread: %v", err)
 			}
 		})
 		signInUserDec10Grok(t, ctx, plans, page)
+		plans.signInEach(t, ctx, sidecar.PlanIdGrok, native...)
 		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, dana.devices...)
+		// the page shows the login that was made there, and none of her phone's or laptop's
 		listed, _ := page.list(t, ctx)
-		for _, planId := range []string{sidecar.PlanIdChatGpt, sidecar.PlanIdGrok} {
-			if plan := listed[planId]; plan == nil || plan["state"] != string(sidecar.ConnectionStateActive) ||
-				plan["exit"] != string(sidecar.ModelEgressAuto) || plan["waiting"] != false {
-				t.Errorf("the page shows %s as %v", planId, plan)
-			}
+		if plan := listed[sidecar.PlanIdGrok]; len(listed) != 1 || plan == nil || plan["state"] != string(sidecar.ConnectionStateActive) ||
+			plan["exit"] != string(sidecar.ModelEgressAuto) {
+			t.Errorf("the page shows %v", listed)
 		}
+		plans.requireNoChatGpt(t, ctx, browser)
 		requireUserDec10Refused(t, ctx, plans, page)
 		qualification.at(t, ctx, plans, 0, laptop)
 
-		// Step 2: every device uses both plans under a policy version no ticket was ever signed for.
+		// Step 2: every device uses its plans under a policy version no ticket was ever signed for.
 		plans.publishPolicy(t, ctx, func(*sidecar.ComputePolicy) {})
 		if slices.ContainsFunc(plans.tickets.Released(), func(ticket *computetest.FakeTicket) bool {
 			return ticket.Ticket.PolicyVersion == plans.policy.Version
@@ -319,9 +318,8 @@ func TestE2eUserDec10(t *testing.T) {
 		}
 		both := func(when string) {
 			t.Helper()
-			for _, planId := range []string{sidecar.PlanIdChatGpt, sidecar.PlanIdGrok} {
-				requireUserDec10Answers(t, ctx, plans, when, planId, dana.devices...)
-			}
+			requireUserDec10Answers(t, ctx, plans, when, sidecar.PlanIdChatGpt, native...)
+			requireUserDec10Answers(t, ctx, plans, when, sidecar.PlanIdGrok, dana.devices...)
 		}
 		both("with no ticket")
 		// The policy turns Grok off, and ChatGPT stays.
@@ -333,7 +331,7 @@ func TestE2eUserDec10(t *testing.T) {
 			closing.Screens().Showed(laptop.Name, "the models with Grok off", offered)
 			closing.Screens().Says(laptop.Name, "the models with Grok off", userPlanChatGptModel)
 		}
-		requireUserDec10Answers(t, ctx, plans, "with Grok off", sidecar.PlanIdChatGpt, dana.devices...)
+		requireUserDec10Answers(t, ctx, plans, "with Grok off", sidecar.PlanIdChatGpt, native...)
 		plans.turnUserDec10Plan(t, ctx, sidecar.PlanIdGrok, true)
 		both("with both plans on again")
 		// The policy runs out while both logins are still good, and the next one lets the same calls through.
@@ -352,43 +350,44 @@ func TestE2eUserDec10(t *testing.T) {
 		qualification.at(t, ctx, plans, 1, phone)
 		requireUserDec10LocalOffer(t, ctx, plans, app, phone)
 
-		// The phone goes off, once its run is in the record Dana's other devices read. The page holds its own sealed copy of
-		// the login made there, and renews it by itself.
+		// The phone goes off, once its run is in the record Dana's other devices read. The page goes on with the login made
+		// there, and renews it by itself.
 		if calls := phone.modelCalls(t, ctx, dana.vault); len(calls) == 0 {
 			t.Error("the phone's run left no model call in Dana's record")
 		}
 		phone.T3Device.Close()
-		requireUserDec10Answers(t, ctx, plans, "with the phone off", sidecar.PlanIdChatGpt, browser)
+		requireUserDec10Answers(t, ctx, plans, "with the phone off", sidecar.PlanIdGrok, browser)
 		plans.lapsed(func() {
-			renewals := userPlanRenewals(plans.companies.browser)
+			renewals := userPlanRenewals(plans.companies.code)
 			// one call the company refuses for its lapsed token, and one with the renewed token
-			requireUserDec10Calls(t, ctx, plans, "with the phone off and its token lapsed", sidecar.PlanIdChatGpt, 2, browser)
-			if count := userPlanRenewals(plans.companies.browser) - renewals; count != 1 {
+			requireUserDec10Calls(t, ctx, plans, "with the phone off and its token lapsed", sidecar.PlanIdGrok, 2, browser)
+			if count := userPlanRenewals(plans.companies.code) - renewals; count != 1 {
 				t.Errorf("the page renewed its login %d times", count)
 			}
 		})
-		if listed, _ := page.list(t, ctx); listed[sidecar.PlanIdChatGpt] == nil {
-			t.Errorf("the page lost ChatGPT with the phone off: %v", listed)
+		if listed, _ := page.list(t, ctx); listed[sidecar.PlanIdGrok] == nil {
+			t.Errorf("the page lost Grok with the phone off: %v", listed)
 		}
 		qualification.at(t, ctx, plans, 2, browser)
 
 		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
 			t.Error("a plan's call reached the broker")
 		}
-		for _, issuer := range []*computetest.FakePlanIssuer{plans.companies.browser, plans.companies.code} {
-			if grants := issuer.Oauth().Grants(); len(grants) != 1 || len(issuer.Oauth().RepeatedPresentations()) != 0 {
-				t.Errorf("a company made %d logins, with %d tokens spent twice, want one login", len(grants), len(issuer.Oauth().RepeatedPresentations()))
+		for issuer, want := range map[*computetest.FakePlanIssuer]int{plans.companies.browser: len(native), plans.companies.code: len(dana.devices)} {
+			if grants := issuer.Oauth().Grants(); len(grants) != want || len(issuer.Oauth().RepeatedPresentations()) != 0 {
+				t.Errorf("a company made %d logins, with %d tokens spent twice, want %d", len(grants), len(issuer.Oauth().RepeatedPresentations()), want)
 			}
 		}
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what the page was told": page.told.Bytes()})
 		closing.Screens().Showed(browser.Name, "her plans", page.told.String())
-		closing.Screens().Says(browser.Name, "her plans", sidecar.PlanIdChatGpt, sidecar.PlanIdGrok, string(sidecar.ConnectionStateActive))
+		closing.Screens().Says(browser.Name, "her plans", sidecar.PlanIdGrok, string(sidecar.ConnectionStateActive))
 		closing.plantSaid([]string{userDec10Answer}, userDec10Question)
-		// Each plan answered the three devices in four rounds. ChatGPT also did with Grok off, the chat's first question,
-		// and the page's with the phone off: once, and twice as its token had lapsed.
-		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 4*3 + 3 + 1 + 1 + 2, sidecar.PlanIdGrok: 4 * 3}, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
+		// ChatGPT answered the phone and the laptop in four rounds, with Grok off, and the chat's first question. Grok answered
+		// all three in four rounds, and the page with the phone off: once, and twice as its token had lapsed.
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 4*2 + 2 + 1, sidecar.PlanIdGrok: 4*3 + 1 + 2},
+			sidecar.PlanIdChatGpt, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok, sidecar.PlanIdGrok, sidecar.PlanIdGrok)
 		closing.finish(ctx, t)
 		qualification.complete()
 	}, closing.join)
