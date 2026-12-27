@@ -41,10 +41,8 @@ type sidecarGateTableCase struct {
 	Expect struct {
 		Services map[string]sidecarGateTableService `yaml:"services"`
 		Format2  *struct {
-			Admits  []string `yaml:"admits"`
-			Refuses []string `yaml:"refuses"`
-			Purge   string   `yaml:"purge"`
-			Drop    string   `yaml:"drop"`
+			Purge string `yaml:"purge"`
+			Drop  string `yaml:"drop"`
 		} `yaml:"format2"`
 		Switches          map[string]bool `yaml:"switches"`
 		PlaceNew          string          `yaml:"place_new"`
@@ -130,28 +128,11 @@ func requireSidecarGateTableCase(t *testing.T, table *sidecarGateTable, c sideca
 
 	format2 := config.Format2()
 	if want := c.Expect.Format2; want == nil {
-		for _, networkId := range bucketIds {
-			if format2.Admits(networkId) {
-				t.Errorf("%s: closed format2 admits %s", c.Name, networkId)
-			}
-		}
 		if format2.Purge() != SidecarFormat2Observe || format2.Drop() != SidecarFormat2Observe {
-			t.Errorf("%s: closed format2 deletes", c.Name)
+			t.Errorf("%s: a file with no format2 line deletes", c.Name)
 		}
-	} else {
-		for _, idStr := range want.Admits {
-			if !format2.Admits(requireSidecarId(t, idStr)) {
-				t.Errorf("%s: format2 refuses %s", c.Name, idStr)
-			}
-		}
-		for _, idStr := range want.Refuses {
-			if format2.Admits(requireSidecarId(t, idStr)) {
-				t.Errorf("%s: format2 admits %s", c.Name, idStr)
-			}
-		}
-		if string(format2.Purge()) != want.Purge || string(format2.Drop()) != want.Drop {
-			t.Errorf("%s: format2 purge %s drop %s, want %s and %s", c.Name, format2.Purge(), format2.Drop(), want.Purge, want.Drop)
-		}
+	} else if string(format2.Purge()) != want.Purge || string(format2.Drop()) != want.Drop {
+		t.Errorf("%s: format2 purge %s drop %s, want %s and %s", c.Name, format2.Purge(), format2.Drop(), want.Purge, want.Drop)
 	}
 
 	for _, name := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, "other"} {
@@ -581,7 +562,6 @@ func FuzzSidecarConfig(f *testing.F) {
 		for _, gate := range config.serviceGates {
 			probeIds = append(probeIds, gate.NetworkIds()...)
 		}
-		probeIds = append(probeIds, config.Format2().Gate().NetworkIds()...)
 		probeIds = append(probeIds, NewId())
 		for name, gate := range config.serviceGates {
 			if gate.Enabled() && !sidecarYamlTrue(generic, "sidecar", name, "enabled") {
@@ -606,11 +586,6 @@ func FuzzSidecarConfig(f *testing.F) {
 			}
 		}
 		format2 := config.Format2()
-		for _, networkId := range probeIds {
-			if format2.Admits(networkId) && !sidecarYamlTrue(generic, "sidecar", "format2", "enabled") {
-				t.Fatalf("format2 admits with no enabled: true in %q", text)
-			}
-		}
 		for _, c := range []struct {
 			mode SidecarFormat2Mode
 			key  string
@@ -658,12 +633,14 @@ func FuzzSidecarConfig(f *testing.F) {
 	})
 }
 
-// config/main, config/local and config/canary sidecar.yml parse and are dark: no
-// gate open, compute's written closed among them, no switch on, no network named. None carries the retired p0_enforce
+// config/local and config/canary sidecar.yml, the test stacks' files, parse and are dark, so that a test opens what
+// it needs (config/main opens the release: releasegates): no
+// gate open, compute's written closed among them, no switch on, no network named, and format2's purge and drop on,
+// which open nothing. None carries the retired p0_enforce
 // (owner decision 510), which reads like a switch for P0's refusals and is not
 // one: they refuse in code since M1.
 func TestSidecarConfigFilesAreDark(t *testing.T) {
-	for _, env := range []string{"main", "local", "canary"} {
+	for _, env := range []string{"local", "canary"} {
 		path := "../config/" + env + "/sidecar.yml"
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -696,8 +673,9 @@ func TestSidecarConfigFilesAreDark(t *testing.T) {
 		if _, found := sidecarYamlLookup(generic, "sidecar", SidecarGateCompute); !found {
 			t.Errorf("%s has no compute line", path)
 		}
-		if format2 := config.Format2(); format2.Gate().Enabled() || format2.Purge() != SidecarFormat2Observe || format2.Drop() != SidecarFormat2Observe {
-			t.Errorf("%s opens format2", path)
+		// what a person replaced or deleted goes for real from the first start (owner decision 1585)
+		if format2 := config.Format2(); format2.Purge() != SidecarFormat2On || format2.Drop() != SidecarFormat2On {
+			t.Errorf("%s keeps what a person replaced or deleted: purge %s, drop %s", path, format2.Purge(), format2.Drop())
 		}
 		// §19.4's downgrade grace pass is written in observe, each step up the owner's (storage-grace-pass)
 		if _, found := sidecarYamlLookup(generic, "sidecar", "downgrade_grace", "mode"); !found {
@@ -717,7 +695,7 @@ func TestSidecarConfigFilesAreDark(t *testing.T) {
 		if len(config.fileClusters) != 0 {
 			t.Errorf("%s records a settle pass", path)
 		}
-		// QD-639: the local stack runs one evs block; main's and canary's count is the
+		// QD-639: the local stack runs one evs block; canary's count is the
 		// operator's to set beside services.yml's, and unset it starts no enabled block
 		blocks, ok := config.EvsBlocks()
 		if env == "local" {

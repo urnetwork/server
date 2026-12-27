@@ -141,7 +141,6 @@ func runUserPickOn(t *testing.T, store sidecart3.T3WorldStore, closing *caseClos
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		// a case saves several policies, and names its devices, within a minute
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		settings.T3.NetworkStore = store
 		// a device whose clock a case moves on reads api's time from its answers, as from any http server's
@@ -333,9 +332,6 @@ func (self *userPickWorld) attach(t testing.TB, ctx context.Context, phone, desk
 	t.Helper()
 	devices := userFlDevicesOf(t, phone.device.T3Device, desktop.device.T3Device)
 	nameUserFlDevices(t, ctx, devices[0], []string{phoneName, desktopName}, devices...)
-	for _, device := range devices {
-		awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
-	}
 	agents, err := phone.device.Sidecar().AgentsClient()
 	if err != nil {
 		t.Fatalf("open the person's agents: %v", err)

@@ -13,13 +13,14 @@
   "panels": [
     {"id": 1, "type": "row", "title": "Review and preservation", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "collapsed": false, "panels": []},
     {
-      "id": 2, "type": "timeseries", "title": "Open cases past review",
-      "description": "Highest count reported by a worker at its last clock pass. A late review keeps the case open until a reviewer acts. Check the clock pass if this stays elevated.",
+      "id": 2, "type": "timeseries", "title": "Cases and legal requests past their time",
+      "description": "Highest count reported by a worker at its last clock pass. A late review keeps the case open until a reviewer acts. A legal request past its due time also pages both people on duty; sidecarctl abuse legal_requests_overdue lists it. Check the clock pass if this stays elevated.",
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 1},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
-        {"refId": "A", "expr": "max(urnetwork_abuse_review_overdue{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "overdue"}
+        {"refId": "A", "expr": "max(urnetwork_abuse_review_overdue{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "cases"},
+        {"refId": "B", "expr": "max(urnetwork_abuse_legal_requests_overdue{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "legal requests"}
       ]
     },
     {

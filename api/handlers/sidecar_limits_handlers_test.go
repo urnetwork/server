@@ -137,3 +137,25 @@ func TestSidecarLimitsRouteAnswersTheDevices(t *testing.T) {
 		connect.AssertEqual(t, told, false)
 	})
 }
+
+// Once the database was restored the body says from which time it lacks what was written, and otherwise nothing of it.
+func TestSidecarLimitsRouteAnswersSinceWhenItWasRestored(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "limits-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "daemon", "limits")
+		clientBearer := "Bearer " + session.NewByJwt(networkId, userId, "limits", false, false).Client(deviceId, clientId).Testing_Sign()
+
+		status, _, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		if _, told := fields["restored_since_ms"]; told {
+			t.Error("nothing was restored, and the body says since when")
+		}
+		defer server.Testing_PushSidecarConfig("sidecar:\n  restored_since: 2026-12-27T09:00:00Z\n")()
+		status, limits, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, string(fields["restored_since_ms"]), strconv.FormatInt(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC).UnixMilli(), 10))
+		connect.AssertEqual(t, limits.Tier, "free")
+	})
+}

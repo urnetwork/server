@@ -305,6 +305,7 @@ func (self *FileClusters) Check(ctx context.Context) {
 		}
 		cluster.checkSentinel(ctx)
 	}
+	self.reportDeletesWithheld()
 }
 
 // Whether admin info reads the cluster at §19.9's limit: 80% of raw capacity used, or 70% of inodes.

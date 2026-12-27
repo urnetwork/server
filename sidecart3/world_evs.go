@@ -27,7 +27,7 @@ import (
 
 // What a world's evs runs with.
 type T3EvsSettings struct {
-	// The block's storage format, which its config names: format 1, as M2's rows and enginenet's world run it.
+	// The block's storage format, which its config names: format 2, as every store is.
 	InstanceFormat uint32
 	// The engine's settings past their defaults, nil for none. Its InstanceFormat is the config's, whatever this sets.
 	AdjustEngine func(settings *evsservice.EvsSettings)
@@ -42,7 +42,7 @@ type T3EvsSettings struct {
 
 func DefaultT3EvsSettings() *T3EvsSettings {
 	return &T3EvsSettings{
-		InstanceFormat: sidecar.EvsRepoFormat1,
+		InstanceFormat: sidecar.EvsRepoFormat2,
 		ReceiptKeyAge:  48 * time.Hour,
 		ReadyTimeout:   60 * time.Second,
 	}

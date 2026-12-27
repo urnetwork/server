@@ -241,7 +241,6 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		settings := DefaultWorldSettings()
 		if self.link != nil {
 			// a connection to a service is kept in versionless records, which the hosted store takes in format 2 alone
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		}
 		self.paid.prepare(settings)
 		if closing != nil {

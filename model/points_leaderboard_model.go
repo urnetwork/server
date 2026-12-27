@@ -657,7 +657,8 @@ func pointsLeaderboardPositionColumn(sortBy string) (string, bool) {
 	return "", false
 }
 
-const pointsLeaderboardRowSelect = `
+// A name that is hidden while its case is looked at (DESIGN-NAMES.md section 4) stands as one its network doesn't show.
+var pointsLeaderboardRowSelect = `
 	SELECT
 		network_points_leaderboard.network_id,
 		network_points_leaderboard.total_nano_points,
@@ -673,7 +674,7 @@ const pointsLeaderboardRowSelect = `
 		network.network_name,
 		COALESCE(network.emoji_tag, ''),
 		network.leaderboard_public,
-		network.points_leaderboard_public,
+		(network.points_leaderboard_public` + networkNameShownSql() + `),
 		network.contains_profanity
 	FROM network_points_leaderboard
 	INNER JOIN network ON network.network_id = network_points_leaderboard.network_id

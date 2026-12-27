@@ -52,10 +52,6 @@ import (
 
 // The permission each Network and AppAdmin route asks, by "METHOD pattern".
 var routePermissionByRoute = map[string]model.RolePermission{
-	// The owner changes beta access for the entire network.
-	"POST /early-access/request": model.RolePermissionOwner,
-	"POST /early-access/leave":   model.RolePermissionOwner,
-
 	// the caller's own account, every person's in a team as in a personal
 	// network (QD-1716): its sign-ins, seed phrases and codes
 	"POST /auth/add-auth":              model.RolePermissionAccount,
@@ -190,6 +186,14 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/dns/alias-release":      model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-add":    model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-remove": model.RolePermissionPolicy,
+	// the network's name: its claims, objections and cases
+	"POST /network/name/x-start":      model.RolePermissionPolicy,
+	"POST /network/name/x-finish":     model.RolePermissionPolicy,
+	"POST /network/name/claim":        model.RolePermissionPolicy,
+	"POST /network/name/claim-cancel": model.RolePermissionPolicy,
+	"POST /network/name/hand-over":    model.RolePermissionPolicy,
+	"POST /network/name/object":       model.RolePermissionPolicy,
+	"POST /network/name/show-handle":  model.RolePermissionPolicy,
 
 	// a key for the caller's own devices, which every role makes (§7.5's
 	// Member: own devices), and the keys the caller created, which every role

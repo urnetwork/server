@@ -30,7 +30,6 @@ import (
 // The services §19.11 gates by name, as the file spells them.
 const (
 	SidecarGateEvs      = "evs"
-	SidecarGateFormat2  = "format2"
 	SidecarGateGkm      = "gkm"
 	SidecarGateSockets  = "sockets"
 	SidecarGateTlsedge  = "tlsedge"
@@ -76,7 +75,6 @@ type SidecarServiceGate struct {
 	enabled    bool
 	writes     bool
 	networkIds map[Id]bool
-	admitted   map[Id]bool
 	percent    int
 }
 
@@ -114,7 +112,7 @@ func (self *SidecarServiceGate) Admits(networkId Id) bool {
 	if !self.Enabled() {
 		return false
 	}
-	return self.networkIds[networkId] || self.admitted[networkId] || SidecarGateBucket(networkId) < self.percent
+	return self.networkIds[networkId] || SidecarGateBucket(networkId) < self.percent
 }
 
 // The share of networks admitted by bucket, 0 to 100.
@@ -130,12 +128,7 @@ func (self *SidecarServiceGate) NetworkIds() []Id {
 	if self == nil {
 		return nil
 	}
-	networkIds := make([]Id, 0, len(self.networkIds)+len(self.admitted))
-	for networkId := range self.admitted {
-		if !self.networkIds[networkId] {
-			networkIds = append(networkIds, networkId)
-		}
-	}
+	networkIds := make([]Id, 0, len(self.networkIds))
 	for networkId := range self.networkIds {
 		networkIds = append(networkIds, networkId)
 	}
@@ -150,7 +143,7 @@ type SidecarFormat2Mode string
 const (
 	// logs each candidate, or runs a drop job through verify, and deletes nothing
 	SidecarFormat2Observe SidecarFormat2Mode = "observe"
-	// deletes, after D-TEST-12's soak for purge and D-TEST-18's for drop
+	// deletes, from the first start (owner decision 1585)
 	SidecarFormat2On SidecarFormat2Mode = "on"
 )
 
@@ -161,25 +154,11 @@ func parseSidecarFormat2Mode(mode string) SidecarFormat2Mode {
 	return SidecarFormat2Observe
 }
 
-// §11.6's format 2 gate, with v1's purge and drop modes. A nil gate admits
-// nothing and deletes nothing. Immutable once read.
+// Format 2's purge and drop modes (§19.11). Every repo is format 2, so nothing
+// here admits a network. A nil gate deletes nothing. Immutable once read.
 type SidecarFormat2Gate struct {
-	gate  *SidecarServiceGate
 	purge SidecarFormat2Mode
 	drop  SidecarFormat2Mode
-}
-
-// Whether the network's pushes may carry format 2.
-func (self *SidecarFormat2Gate) Admits(networkId Id) bool {
-	return self != nil && self.gate.Admits(networkId)
-}
-
-// The gate's networks and percent, as every other gate's.
-func (self *SidecarFormat2Gate) Gate() *SidecarServiceGate {
-	if self == nil {
-		return nil
-	}
-	return self.gate
 }
 
 // Whether purge deletes or only logs its candidates.
@@ -259,10 +238,10 @@ func (self *SidecarConfig) Service(name string) *SidecarServiceGate {
 	return &SidecarServiceGate{}
 }
 
-// §11.6's format 2 gate. Never nil.
+// Format 2's purge and drop modes. Never nil.
 func (self *SidecarConfig) Format2() *SidecarFormat2Gate {
 	if self.format2 == nil {
-		return &SidecarFormat2Gate{gate: &SidecarServiceGate{}}
+		return &SidecarFormat2Gate{}
 	}
 	return self.format2
 }
@@ -327,6 +306,12 @@ func (self *SidecarConfig) RestoreHold() bool {
 	return self.restoreHold
 }
 
+// The time from which the database lacks what was written before it was restored,
+// zero where it never was (sidecar_config.go's restored_since).
+func (self *SidecarConfig) RestoredSince() time.Time {
+	return self.restoredSince
+}
+
 // §19.9: the metadata cluster that takes new repos. Empty, when the file names
 // none, means the first cluster.
 func (self *SidecarConfig) PlaceNew() string {
@@ -383,14 +368,8 @@ func (self *SidecarConfig) FileCluster(clusterId string) (SidecarFileCluster, bo
 // never listed.
 func (self *SidecarConfig) GatesFor(networkId Id) []string {
 	gates := []string{}
-	for _, name := range []string{SidecarGateEvs, SidecarGateFormat2, SidecarGateGkm, SidecarGateSockets, SidecarGateTlsedge, SidecarGateMxedge, SidecarGateSmtpedge} {
-		admits := false
-		if name == SidecarGateFormat2 {
-			admits = self.Format2().Admits(networkId)
-		} else {
-			admits = self.Service(name).Admits(networkId)
-		}
-		if admits {
+	for _, name := range []string{SidecarGateEvs, SidecarGateGkm, SidecarGateSockets, SidecarGateTlsedge, SidecarGateMxedge, SidecarGateSmtpedge} {
+		if self.Service(name).Admits(networkId) {
 			gates = append(gates, name)
 		}
 	}

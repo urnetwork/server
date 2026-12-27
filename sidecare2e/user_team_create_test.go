@@ -899,7 +899,6 @@ func bindUserTeam1Directory(t testing.TB, core *sidecar.Sidecar, evs *sidecar.Ev
 		t.Fatal(err)
 	}
 	client.Bind(cards, func() sidecar.DirectoryAuthView { return sidecar.NewDirectoryAuthView(config.State()) })
-	client.BindFormat2Gate(evs.Format2Admitted)
 	return client
 }
 

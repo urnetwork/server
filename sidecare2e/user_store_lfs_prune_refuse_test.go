@@ -167,7 +167,6 @@ func (self *userStore3Prune) reopenPhone(ctx context.Context, t testing.TB) {
 	userVariantResult(ctx, t, "unlock the app opened again", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 	self.world.StandPhone(ctx, t)
-	awaitUserFormat2(ctx, t, "the reopened app", phone.app.Core())
 }
 
 // What the shared close reads of the case: the laptop's two pushes, and what each device signed.

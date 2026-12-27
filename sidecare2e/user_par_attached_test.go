@@ -419,14 +419,11 @@ func withUserPar12Harnesses(t *testing.T, name string, extension *directComputeE
 	runExtendedSafetyDisclosureWorld(t, extension, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
 		run(ctx, t, openUserPar12Desk(ctx, t, world, network, vaultId, disclosures, executable, harnesses))
-	}, userPar12Format2)
+	})
 }
 
 // The commit an opened path names, which no ledger holds.
 var userPar12Commit = strings.Repeat("f", 40)
-
-// An open session's offer is a file with no versions, which only format 2 takes.
-const userPar12Format2 = "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}"
 
 // The harnesses' hook paths, the ones their recordings implement.
 func userPar12Hooks(harnesses []*userPar12Harness) []sidecar.AttachedReleasePathForTest {

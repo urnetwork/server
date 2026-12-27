@@ -89,7 +89,6 @@ func runUserStartReturn(t *testing.T, stock *userStart6Qualification) {
 		settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.KeyResyncInterval = time.Second
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()

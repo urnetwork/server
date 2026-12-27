@@ -568,6 +568,9 @@ type ConsentResult struct {
 	TeamChargesOff      bool   `json:"team_charges_off,omitempty"`
 	EndpointName        string `json:"endpoint_name,omitempty"`
 	EndpointNetworkName string `json:"endpoint_network_name,omitempty"`
+	// when that network's name was another network's until, in unix
+	// milliseconds, for the 90 days after (sidecar DESIGN-NAMES.md S10)
+	NameChangedMs int64 `json:"name_changed_ms,omitempty"`
 }
 
 // Describes an authorization request to the consent page.

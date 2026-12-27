@@ -190,15 +190,11 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.QuotaGate = evsservice.DefaultQuotaGateSettings()
 		settings.QuotaGate.Clock = clock
 	}
-	clusters := self.clusters()
-	if wrap := self.settings.EvsStore; wrap != nil {
-		clusters.BlobStore = wrap(clusters.BlobStore)
-	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
 		ReceiptKeys:    self.credentials.receiptKeys,
-		Clusters:       clusters,
+		Clusters:       self.clusters(),
 		ClockCheck:     sidecartest.NewFakeClockCheck(nil),
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),

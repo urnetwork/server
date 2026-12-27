@@ -42,11 +42,6 @@ func TestE2eUserDec12(t *testing.T) {
 		laptop := openUserGateDesk(t, ctx, world, executable, callers[0], callers[2], nil)
 		studio := openUserGateDesk(t, ctx, world, executable, callers[1], callers[2], nil)
 		phone := callers[2].device.Sidecar()
-		for name, core := range map[string]*sidecar.Sidecar{"the laptop": callers[0].device.Sidecar(), "the studio computer": callers[1].device.Sidecar(), "the phone": phone} {
-			awaitPassiveVaultT3(t, ctx, name+"'s format-2 admission", func(context.Context) (bool, error) {
-				return core.EvsClient().Format2Admitted(), nil
-			})
-		}
 		companies.connect(t, ctx, laptop.router, callers[0].device.Sidecar())
 		// Dana's second computer reaches the companies too: her own chats there may use the plan she signed in to
 		if _, err := studio.router.ReviewPlansForTest(companies.browser, companies.name); err != nil {

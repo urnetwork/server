@@ -978,6 +978,7 @@ func getDnsZoneViewInTx(ctx context.Context, tx server.PgTx, root string, networ
 		if alias := getNetworkLiveDnsAliasInTx(ctx, tx, root, networkId); alias != nil {
 			zone.Alias = alias.name
 			zone.AliasCertified = alias.certifiedTime != nil
+			zone.AliasNoMail = networkNameNoMailInTx(ctx, tx, root, alias.name, networkId)
 		}
 	} else {
 		result, err := tx.Query(

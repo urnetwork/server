@@ -67,12 +67,10 @@ type NetworkBridgeShareSettings struct {
 	// The largest sealed table either side stores: §17.9's targets and aliases,
 	// each padded to a multiple of 256 B, with room for a share of many hosts.
 	TableMaxByteCount int
-	// How long DELETE and the list wait for a network's verified state to load.
+	// How long DELETE and a statement wait for a network's verified state to load.
 	StateLoadWait time.Duration
-	// The most shares GET /network/bridge/shares answers, and the most granted
-	// hosts of one sharing network in it.
-	ListMaxCount    int
-	GrantedMaxCount int
+	// The most shares GET /network/bridge/shares answers.
+	ListMaxCount int
 	// How long an invite or an accept waits for X's standing while it is still
 	// being read, and how often it asks again.
 	StandingWaitTimeout  time.Duration
@@ -84,7 +82,6 @@ func DefaultNetworkBridgeShareSettings() *NetworkBridgeShareSettings {
 		TableMaxByteCount:    256 * 1024,
 		StateLoadWait:        2 * time.Second,
 		ListMaxCount:         1000,
-		GrantedMaxCount:      1000,
 		StandingWaitTimeout:  5 * time.Second,
 		StandingPollInterval: 50 * time.Millisecond,
 	}
@@ -474,36 +471,6 @@ func RemoveNetworkBridgeShareInTx(ctx context.Context, tx server.PgTx, shareId s
 		shareId,
 	))
 	return tag.RowsAffected() == 1
-}
-
-// Whether an active share of sharingNetworkId's binds invitedNetworkId: what the
-// contract gate asks of a dial from the invited network where api holds no
-// policy of one of the two (§8.10's Community paragraph). A refused accept, an
-// invite and a share the other way bind nothing.
-func NetworkBridgeShareBinds(ctx context.Context, sharingNetworkId server.Id, invitedNetworkId server.Id) bool {
-	if !server.SidecarMg6Linked() {
-		return false
-	}
-	binds := false
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
-			ctx,
-			`
-				SELECT EXISTS (
-					SELECT 1
-					FROM network_bridge_share
-					WHERE
-						network_id = $1 AND
-						invited_network_id = $2 AND
-						accept_status = $3
-				)
-			`,
-			sharingNetworkId,
-			invitedNetworkId,
-			string(NetworkBridgeShareAcceptStatusActive),
-		).Scan(&binds))
-	})
-	return binds
 }
 
 // Removes every share naming networkId on either side, in the network's

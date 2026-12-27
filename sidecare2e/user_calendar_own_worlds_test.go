@@ -36,7 +36,6 @@ func TestE2eUserTool3CalendarAccessAndUndo(t *testing.T) {
 		t.Logf("calendar fixture seed %s", seed)
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
@@ -308,7 +307,6 @@ func TestE2eUserTool3GoogleRevision(t *testing.T) {
 		t.Logf("calendar fixture seed %s", seed)
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
