@@ -20,9 +20,9 @@
 //	          bursts of concurrent attempts with random pauses between
 //	chaos     mid-run, a subnet's device's bridge restarts on its posture store, the exchange's connect handler restarts,
 //	          and a forward host's bridge restarts
-//	tier      the network runs on the World's own tier, §20.4's Community column, whose sidecar_clients (20) holds the
-//	          case's 18 sidecars, since a sidecar's window clients count against none (§20.8); a share's two networks
-//	          subscribe to Pro, whose acl_network_shares the share needs (ItBridgeSettings.Pro)
+//	tier      the network runs on the World's own tier, §20.4's Community column, whose limit of devices the World does
+//	          not enforce unless it is given one, for the case's 18 sidecars are more than Community's; a share's two
+//	          networks subscribe to Pro, whose acl_network_shares the share needs (ItBridgeSettings.Pro)
 //
 // and the oracle, over every attempt and over every request each destination received:
 //
@@ -38,8 +38,8 @@
 //   - each incarnation is reached in its stable window, outside chaos, and after the churn every subnet and forward,
 //     joined again, is reached by every client its rules grant and by no other (the sweeps);
 //   - no link's own NAT dialed anything locally;
-//   - while the links are up, server counts no more of a network's sidecar clients connected against sidecar_clients
-//     than the network has sidecars (CheckSidecarClients): a link's window clients count none of their own;
+//   - while the links are up, server counts no more sidecar clients of a network connected than the network has
+//     sidecars, and no more devices (CheckSidecarClients): a link's window clients count none of their own;
 //   - the transfer balance reconciles exactly at the end, as §20.6 bills each contract: every byte drawn from the
 //     network's balances is a debit on a meter or what escrow paid for a share contract the network dialed, which no
 //     meter counts (§20.6's share row: a cross-network share is FriendsAndFamily, escrowed as Public from the dialer's
@@ -63,8 +63,9 @@
 //	          (listen-actions-mcp-tls, sidecar c991dd0d to 70452cd9): the share's activation spends its decision into
 //	          the grant it activates, once, where the case activated in ActivateShare's place before
 //	fixed     server counted a sidecar's window clients against sidecar_clients (window-clients-limit, server
-//	          f8b013543): the case runs on the Community column again, where it ran on Pro before, and
-//	          TestE2eItBridgeLinksPastSidecarClients holds the count at a limit one past the sidecars
+//	          f8b013543), a limit that refuses nobody since owner decision 1515: the case runs on the Community column
+//	          again, where it ran on Pro before, and TestE2eItBridgeLinksPastSidecarClients holds the count at a limit
+//	          of devices (concurrent_clients) one past the sidecars
 //	fixed     §16.6's stock gate held every exposure for a person's decision, even one the document's standing route or
 //	          dial rule covers (approval-gate-standing-exposures, sidecar 99d7f101 to e1c83b88): every filing device
 //	          runs the stock gate alone (World.InstallApprovalGate), where the World's worldDeviceGate approved the
@@ -252,14 +253,15 @@ func TestE2eItBridgeShares(t *testing.T) {
 	})
 }
 
-// §20.8's table on the forwarding path: a sidecar's window clients count no sidecar client of their own (its sidecar
-// counts once), and §17's links are capped by nothing but the transfer balance (R-BRIDGE-11, owner decision 66). A
-// small network on the World's own tier, its sidecar_clients one past its sidecars, so every sidecar connects and every
+// §20.8's table on the forwarding path: a sidecar's window clients count no device of their own (its sidecar counts
+// once), and §17's links are capped by nothing but the transfer balance (R-BRIDGE-11, owner decision 66). A small
+// network on the World's own tier, its concurrent_clients one past its sidecars, so every sidecar connects and every
 // link's window client must too: each granted pair is reached in the sweep, and server counts no more connected
-// sidecar clients than the network has sidecars (CheckSidecarClients). It failed until window-clients-limit (server
-// f8b013543): server counted every strict_exp client, which a client's children inherit at mint, so all but the first
-// link's window client were closed at the exchange with 4001 client limit exceeded and held off for minutes; the mark
-// is now a sidecar's own client alone.
+// sidecar clients or devices than the network has sidecars (CheckSidecarClients). With sidecar_clients as the limit,
+// which refuses nobody since owner decision 1515, it failed until window-clients-limit (server f8b013543): server
+// counted every strict_exp client, which a client's children inherit at mint, so all but the first link's window client
+// were closed at the exchange with 4001 client limit exceeded and held off for minutes; the mark is now a sidecar's own
+// client alone.
 func TestE2eItBridgeLinksPastSidecarClients(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultItBridgeSettings()
@@ -273,8 +275,7 @@ func TestE2eItBridgeLinksPastSidecarClients(t *testing.T) {
 		worldSettings := DefaultWorldSettings()
 		t3Settings := sidecart3.DefaultT3WorldSettings()
 		limits := *t3Settings.SidecarLimits
-		limits.LimitKeyValues = maps.Clone(limits.LimitKeyValues)
-		limits.LimitKeyValues["sidecar_clients"] = int64(sidecarCount + 1)
+		limits.FreeDevices = sidecarCount + 1
 		t3Settings.SidecarLimits = &limits
 		worldSettings.T3 = t3Settings
 		settings.World = worldSettings
@@ -294,10 +295,11 @@ func TestE2eItBridgeLinksPastSidecarClients(t *testing.T) {
 	})
 }
 
-// §20.8's count on the forwarding path, read while the links are up: server counts no more of the network's sidecar
-// clients connected against sidecar_clients than the network has sidecars, its owner's and every bridging device's,
-// since a sidecar's window clients and its forwarding client count none of their own (window-clients-limit, server
-// f8b013543). The count is logged either way, with how many window clients the links opened.
+// §20.8's counts on the forwarding path, read while the links are up: server counts no more sidecar clients of the
+// network connected than the network has sidecars, its owner's and every bridging device's, and no more devices against
+// concurrent_clients, since a sidecar's window clients and its forwarding client count none of their own
+// (window-clients-limit, server f8b013543; owner decision 1515). The counts are logged either way, with how many window
+// clients the links opened.
 func (self *ItBridgeWorld) CheckSidecarClients(ctx context.Context, t testing.TB) {
 	t.Helper()
 	sidecarCount := 1 + len(self.devices)
@@ -307,17 +309,21 @@ func (self *ItBridgeWorld) CheckSidecarClients(ctx context.Context, t testing.TB
 			windowClientCount += wire.links.WindowClientCount()
 		}
 	}
-	connected, err := itBridgeConnectedSidecarClientCount(ctx, self.network.NetworkId)
+	connected, devices, err := itBridgeConnectedCounts(ctx, self.network.NetworkId)
 	if err != nil {
 		t.Errorf("%s: %v", self.settings.NetworkName, err)
 		return
 	}
 	if int64(sidecarCount) < connected {
 		t.Errorf("server counts %d connected sidecar clients for %s, a network of %d sidecars whose links opened %d window clients: "+
-			"a sidecar's window clients count against sidecar_clients, which §20.8 exempts", connected, self.settings.NetworkName, sidecarCount, windowClientCount)
+			"a sidecar's window clients count as sidecars, which §20.8 exempts", connected, self.settings.NetworkName, sidecarCount, windowClientCount)
 	}
-	t.Logf("%s: server counts %d connected sidecar clients for its %d sidecars, whose links opened %d window clients",
-		self.settings.NetworkName, connected, sidecarCount, windowClientCount)
+	if int64(sidecarCount) < devices {
+		t.Errorf("server counts %d connected devices for %s, a network of %d sidecars whose links opened %d window clients: "+
+			"what runs on a device counts against concurrent_clients beside it", devices, self.settings.NetworkName, sidecarCount, windowClientCount)
+	}
+	t.Logf("%s: server counts %d connected sidecar clients and %d devices for its %d sidecars, whose links opened %d window clients",
+		self.settings.NetworkName, connected, devices, sidecarCount, windowClientCount)
 }
 
 // The case on settings.

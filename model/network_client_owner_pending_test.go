@@ -343,7 +343,7 @@ func TestStrictExpMintAtAClientLimitCarriesNoCode(t *testing.T) {
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(self.ctx, self.networkId, 1), nil)
 		result, err := AuthNetworkClient(sidecarArgs, self.root)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, requireRefusalBodyBeforeCode(t, result), `{"error":{"client_limit_exceeded":true,"message":"Client limit exceeded."}}`)
+		connect.AssertEqual(t, requireRefusalBodyBeforeCode(t, result), `{"error":{"client_limit_exceeded":true,"message":"Client limit exceeded.","limit_key":"top_level_client_limit","limit":1,"used":1}}`)
 
 		// the plan's concurrent limit: the tier's one, which the device fills
 		// connected
@@ -352,6 +352,9 @@ func TestStrictExpMintAtAClientLimitCarriesNoCode(t *testing.T) {
 		result, err = AuthNetworkClient(sidecarArgs, self.root)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error != nil && result.Error.ClientLimitExceeded && result.Error.UpgradeRequired, true)
+		connect.AssertEqual(t, result.Error.LimitKey, "concurrent_clients")
+		connect.AssertEqual(t, result.Error.Limit, int64(1))
+		connect.AssertEqual(t, result.Error.Used, int64(1))
 		requireRefusalBodyBeforeCode(t, result)
 	})
 }

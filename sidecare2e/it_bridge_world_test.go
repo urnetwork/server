@@ -90,9 +90,11 @@ type ItBridgeSettings struct {
 	// Whether the network subscribes to Pro before its bridges start (World.VerifyNetwork), so it runs under §20.4's Pro
 	// column rather than the World's own tier, the Community column: a share's two networks need Pro's
 	// acl_network_shares, which Community leaves off (the sharing network's invite and network:* selector, the accepting
-	// network's claim and network: selector). false: the case's links fit the Community column's sidecar_clients (20),
-	// since a sidecar's window clients count against none (§20.8; window-clients-limit, server f8b013543, before which
-	// the case ran on Pro and server closed all but about two of its window clients at the exchange).
+	// network's claim and network: selector). false: the World's own tier will do. The case has more sidecars than
+	// Community's concurrent_clients allows devices, which the World enforces only where its settings give it a number
+	// (T3WorldSidecarLimits.FreeDevices); a sidecar's window clients count nowhere (§20.8; window-clients-limit, server
+	// f8b013543, before which the case ran on Pro and server closed all but about two of its window clients at the
+	// exchange).
 	Pro bool
 	// Each device's bridge.
 	Wire *ItBridgeWireSettings

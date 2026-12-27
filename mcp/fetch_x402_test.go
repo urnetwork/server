@@ -134,7 +134,7 @@ func requireFetchX402PaymentRequired(t *testing.T, result *mcpsdk.CallToolResult
 // to let a default client pay it.
 func TestFetchUpgradeResultIsTheX402McpPaymentRequired(t *testing.T) {
 	result, out, err := fetchUpgradeResult(&upgradeRequired{
-		message: "Your plan's concurrent client limit is reached.",
+		message: "Your plan allows 4 devices at once, and 4 are connected.",
 		terms:   fetchX402TestTerms(),
 	})
 	if err != nil {
@@ -154,7 +154,7 @@ func TestFetchUpgradeResultIsTheX402McpPaymentRequired(t *testing.T) {
 	// the refusal's message is still in the content, after the terms
 	found := false
 	for _, content := range result.Content[1:] {
-		if text, ok := content.(*mcpsdk.TextContent); ok && text.Text == "Your plan's concurrent client limit is reached." {
+		if text, ok := content.(*mcpsdk.TextContent); ok && text.Text == "Your plan allows 4 devices at once, and 4 are connected." {
 			found = true
 		}
 	}
@@ -163,7 +163,7 @@ func TestFetchUpgradeResultIsTheX402McpPaymentRequired(t *testing.T) {
 	}
 
 	// x402 off: the plain refusal, with no terms
-	result, out, _ = fetchUpgradeResult(&upgradeRequired{message: "Your plan's concurrent client limit is reached."})
+	result, out, _ = fetchUpgradeResult(&upgradeRequired{message: "Your plan allows 4 devices at once, and 4 are connected."})
 	if !result.IsError || out.X402Version != 0 || out.Accepts != nil || out.PaymentRequired != nil {
 		t.Errorf("a refusal without terms: %+v", out)
 	}

@@ -40,7 +40,7 @@ func TestQuotaRefusalErrorCarriesAScreenReviewsCase(t *testing.T) {
 	for _, refusal := range []*sidecar.QuotaRefusal{
 		unopened.Refusal(),
 		{LimitKey: "evs_drops_per_day", Limit: 20, Used: 20, RetryAfterMs: 1500},
-		{LimitKey: "sidecar_clients", Limit: 20, Used: 20, Upgrade: true},
+		{LimitKey: sidecar.QuotaLimitKeyConcurrentClients, Limit: 4, Used: 4, Upgrade: true},
 		{LimitKey: "directory_target_pending", Limit: 100, Used: 100},
 	} {
 		w := httptest.NewRecorder()
