@@ -77,7 +77,7 @@ var yamlDecodeSources = map[string]struct {
 	"services_lb_inventory.go":                    {2, namesTheLine},
 	"st_native_fee_denomination.go":               {2, publicFile},
 	"st_operator_gas_policy.go":                   {1, publicFile},
-	"test_env_child.go":                           {1, ownText},
+	"test_env_child.go":                           {2, ownText},
 	"usagearchivectl/main.go":                     {1, namesTheLine},
 	"yamlerror/yamlerror.go":                      {1, namesTheLine},
 }
