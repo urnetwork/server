@@ -585,7 +585,7 @@ func hostedSessionJournalFence(ctx context.Context, conn server.PgCanQuery, netw
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1
 			AND status IN ('enforced','complete') AND target_session_ids ? $2),
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1 AND status='prepared'
-			AND ((action='single' AND target_session_id=$2::uuid) OR action='delete'))`,
+			AND ((action IN ('single','removal') AND target_session_id=$2::uuid) OR action='delete'))`,
 		networkId, sessionId.String())
 	if err == nil {
 		if rows.Next() {
@@ -635,7 +635,7 @@ func sessionJournalFence(ctx context.Context, conn server.PgCanQuery, networkId,
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1
 			AND status IN ('enforced','complete') AND target_session_ids ? $2),
 		EXISTS(SELECT 1 FROM network_session_operation WHERE network_id=$1 AND status='prepared'
-			AND ((action='single' AND target_session_id=$2::uuid)
+			AND ((action IN ('single','removal') AND target_session_id=$2::uuid)
 				OR (action='others' AND kept_session_id IS DISTINCT FROM $2::uuid AND target_session_id IS DISTINCT FROM $2::uuid)
 				OR action='delete' OR (action='reset' AND ($3::timestamp IS NULL OR credential_epoch>$3))))`,
 		networkId, sessionId.String(), lineage)

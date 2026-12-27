@@ -108,3 +108,21 @@ func TestRequestActorFromContextNamesTheCredentialAndHashesTheAddress(t *testing
 		t.Fatal("a context without a request has an actor")
 	}
 }
+
+// A person's sign-in is told from a key, an enrollment, a proxy and a shared device by the kind its session began with,
+// and a lineage of before sessions by a network credential of its own.
+func TestSessionSignedIn(t *testing.T) {
+	for _, kind := range []string{"password", "sso", "verify", "seedphrase", "signup", MintKindAuthCode} {
+		if !sessionSignedIn(kind, false) || !sessionSignedIn(kind, true) {
+			t.Errorf("%s is no sign-in", kind)
+		}
+	}
+	for _, kind := range []string{"", MintKindApiKeyClient, MintKindAuthKeyClient, MintKindHostedProxy, MintKindLegacyProxy, MintKindDeviceAdopt} {
+		if sessionSignedIn(kind, false) || sessionSignedIn(kind, true) {
+			t.Errorf("%q is a sign-in", kind)
+		}
+	}
+	if sessionSignedIn(MintKindLegacy, false) || !sessionSignedIn(MintKindLegacy, true) {
+		t.Error("a lineage of before sessions is one before a sign-in carried it, or none after")
+	}
+}
