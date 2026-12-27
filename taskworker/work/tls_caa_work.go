@@ -216,6 +216,8 @@ type tlsCaaChecksBuild struct {
 	resolver      certsservice.CertsCaaResolver
 	store         certsservice.CertsCaaStore
 	operatorZones []string
+	// nil: §12.8's
+	settings *certsservice.CertsCaaSettings
 }
 
 // Builds and installs the checks; the returned call removes them. A part
@@ -232,6 +234,9 @@ func installTlsCaaChecks(build *tlsCaaChecksBuild) (uninstall func()) {
 		resolver = systemResolver
 	}
 	settings := certsservice.DefaultCertsCaaSettings()
+	if build.settings != nil {
+		*settings = *build.settings
+	}
 	settings.OperatorZones = build.operatorZones
 	if err := settings.Validate(); err != nil {
 		glog.Warningf("[certs]the caa checks are not installed: %v\n", err)
