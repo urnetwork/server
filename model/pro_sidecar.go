@@ -94,6 +94,8 @@ type proSidecarLimitRow struct {
 	minValue int64
 	// When set, the key reads at least that key's reading, unless it reads `none`.
 	minValueKey string
+	// The key limits nothing any more: it reads `none`, and pro.yml need not name it.
+	retired bool
 }
 
 // Every limit key, in pro.yml's order. DESIGN.md 20.4 is canonical for the tier keys, and
@@ -103,7 +105,9 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 	{key: "evs_unpaid_read_rate", block: proSidecarBlockTop, kind: proSidecarKindBytes},
 
 	{key: "storage", block: proSidecarBlockTier, kind: proSidecarKindBytes},
-	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount},
+	// no limit since owner decision 1515, whatever a file or an older row says: a device counts once, in
+	// concurrent_clients. The key stays, reading none, for programs that read an absent key as "not included"
+	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount, fixed: true, retired: true},
 	{key: "top_level_client_limit", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "dns_entries", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "tls_endpoints", block: proSidecarBlockTier, kind: proSidecarKindCount},
@@ -241,6 +245,9 @@ func (self *proSidecarLimitValues) limit(limitKey string) int64 {
 		return 0
 	}
 	row := &proSidecarLimitRows[rowIndex]
+	if row.retired {
+		return proSidecarLimitNone
+	}
 	value := self[rowIndex]
 	if 0 < row.minValue {
 		value = max(value, row.minValue)
@@ -536,7 +543,9 @@ func parseProSidecarBlock(
 		}
 		yamlValue, ok := yamlKeyValues[row.key]
 		if !ok {
-			glog.Errorf("[pro]pro.yml has no %s.%s. It reads zero.\n", blockName, row.key)
+			if !row.retired {
+				glog.Errorf("[pro]pro.yml has no %s.%s. It reads zero.\n", blockName, row.key)
+			}
 			continue
 		}
 		value, ok := parseProSidecarValue(row.kind, yamlValue)

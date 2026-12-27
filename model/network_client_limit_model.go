@@ -9,6 +9,8 @@ import (
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -421,20 +423,42 @@ func networkConcurrentClientLimitTier(ctx context.Context, networkId server.Id) 
 // providers (CountProviderIntentConnection), so the ordinary clients this gate
 // creates are not held against them, as CanConnectNetworkPeer does not hold
 // their connections.
-func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.Id) *AuthNetworkClientError {
+//
+// A count that does not read refuses nobody (owner decision 1496): the
+// connection's gate decides.
+func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.Id) (refusal *AuthNetworkClientError) {
 	// dark, or no pro.yml at all -> no limit, and no i/o to find that out
 	if !Pro().EnforceConcurrentClients {
 		return nil
 	}
-	if !NetworkPeersEnabled(ctx, networkId) {
+	if err := server.HandleError(func() {
+		if !NetworkPeersEnabled(ctx, networkId) {
+			return
+		}
+		limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
+		connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
+		if concurrentClientLimitExceeded(limit, connectedCount) {
+			refusal = concurrentClientLimitRefusal(override, isPro, limit, Pro().MaxConcurrentClients(true), connectedCount)
+		}
+	}); err != nil {
+		glog.Warningf("[nc][%s]the connected clients did not read, so nothing is refused for them: %v\n", networkId, err)
 		return nil
 	}
-	limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
-	connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
-	if !concurrentClientLimitExceeded(limit, connectedCount) {
+	return refusal
+}
+
+// The refusal of a client limit as a sidecar.QuotaRefusal, or nil for a refusal
+// that names no limit.
+func (self *AuthNetworkClientError) quotaRefusal() *sidecar.QuotaRefusal {
+	if self == nil || self.LimitKey == "" {
 		return nil
 	}
-	return concurrentClientLimitRefusal(override, isPro, Pro().MaxConcurrentClients(true), connectedCount)
+	return &sidecar.QuotaRefusal{
+		LimitKey: self.LimitKey,
+		Limit:    self.Limit,
+		Used:     self.Used,
+		Upgrade:  self.UpgradeRequired,
+	}
 }
 
 // addProxyClientLimitToClientList marks each listed hosted proxy that the
@@ -538,19 +562,24 @@ func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSess
 // auth-client handler quotes an agent an x402 Team month, whose clients are
 // Pro's, only for it, so neither sells a plan that would not let the client
 // connect.
-func concurrentClientLimitRefusal(override bool, isPro bool, proLimit int, connectedCount int) *AuthNetworkClientError {
-	if !override && !isPro && (proLimit <= 0 || connectedCount < proLimit) {
-		return &AuthNetworkClientError{
-			ClientLimitExceeded: true,
-			UpgradeRequired:     true,
-			Message:             "Your plan's concurrent client limit is reached. Upgrade to UR Pro to connect more clients.",
-			agentMessage:        "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one. For more, a person can add a plan at " + agentPlanUrl + ".",
-		}
+func concurrentClientLimitRefusal(override bool, isPro bool, limit int, proLimit int, connectedCount int) *AuthNetworkClientError {
+	reached := fmt.Sprintf("Your plan allows %d devices at once, and %d are connected.", limit, connectedCount)
+	if limit == 1 {
+		reached = "Your plan allows one device at once, and one is connected."
 	}
-	return &AuthNetworkClientError{
+	refusal := &AuthNetworkClientError{
 		ClientLimitExceeded: true,
-		Message:             "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one.",
+		Message:             reached + " Disconnect or remove another device to connect this one.",
+		LimitKey:            sidecar.QuotaLimitKeyConcurrentClients,
+		Limit:               int64(limit),
+		Used:                int64(connectedCount),
 	}
+	if !override && !isPro && (proLimit <= 0 || connectedCount < proLimit) {
+		refusal.UpgradeRequired = true
+		refusal.agentMessage = refusal.Message + " For more, a person can add a plan at " + agentPlanUrl + "."
+		refusal.Message = reached + " Disconnect another device, or upgrade to UR Pro to connect more."
+	}
+	return refusal
 }
 
 // concurrentClientLimitExceeded reports whether a network with `connectedCount`

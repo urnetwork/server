@@ -74,11 +74,11 @@ type NetworkPeer struct {
 // "isolated", network_client_acl_group_model.go) is registered like a hosted
 // proxy client: counted toward the client limits, never listed, and given no
 // peer subscription. A sidecar client that declares no egress (DESIGN.md 20.8,
-// network_client_owner.declares_no_egress) is unlisted and given no peer
-// subscription like an isolated client, but registers in no {np_} zset at all:
-// it is exempt from the concurrent client limit, the create cap and the peer
-// valve, and counts only in {sq_}'s connected sidecar set
-// (sidecar_client_count_model.go).
+// network_client_owner.declares_no_egress) is registered like a hosted proxy
+// client too: it is a device of its own and counts toward the concurrent client
+// limit (owner decision 1515), unlisted and with no peer subscription. Being
+// unlisted, it stays out of the create cap and the peer valve, which guard the
+// peer fan-out.
 type NetworkPeerCategory int
 
 const (
@@ -704,9 +704,8 @@ func getNetworkPeerProfile(ctx context.Context, clientId server.Id, readPushMark
 
 // networkPeerCategory resolves a client's registry category. A hosted proxy
 // device and a provider install keep their own categories, which are already
-// never listed. A declared no-egress sidecar is exempt from the client limits,
-// so its category wins over the ACL group, which only changes an ordinary
-// client.
+// never listed. A declared no-egress sidecar's category wins over the ACL
+// group, which only changes an ordinary client.
 func networkPeerCategory(isProxy bool, isProvider bool, declaresNoEgress bool, isIsolated bool) NetworkPeerCategory {
 	switch {
 	case isProxy:
@@ -1488,6 +1487,28 @@ func RemoveNetworkIsolatedPeer(
 	RemoveNetworkProxyPeer(ctx, networkId, clientId)
 }
 
+// AddNetworkSidecarPeer registers a connected device whose client is a
+// sidecar's own and declares no egress. It shares the hosted proxy zset too, for
+// the same reason, whatever the client's ACL group. Refresh by calling again
+// with a fresh ttl.
+func AddNetworkSidecarPeer(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+	ttl time.Duration,
+) {
+	AddNetworkProxyPeer(ctx, networkId, clientId, ttl)
+}
+
+// RemoveNetworkSidecarPeer removes a connected device of AddNetworkSidecarPeer.
+func RemoveNetworkSidecarPeer(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+) {
+	RemoveNetworkProxyPeer(ctx, networkId, clientId)
+}
+
 // returnNetworkPeerToDefault removes a client from the isolated registry when
 // it returns to the "default" ACL group. In the same script the isolated
 // registry starts refusing the client (networkPeerLeftAclGroupKey), so an
@@ -1944,7 +1965,6 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 // It is always true when:
 //   - enforcement is dark (pro.yml enforce_concurrent_clients = false);
 //   - the client is not a top-level client — only top-level clients count;
-//   - the client is a declared no-egress sidecar, which sidecar_clients counts;
 //   - the client is already counted as connected, registered or held by its
 //     gate — a re-nomination (e.g. resident replacement) is not a new
 //     connection.

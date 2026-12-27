@@ -48,11 +48,15 @@ import (
 //
 // Every exemption the gate had stays, in its order, and writes nothing: enforcement dark
 // (pro.yml enforce_concurrent_clients false, with no I/O at all), a client that is not top
-// level, a declared no-egress sidecar (AdmitSidecarClient counts it), a connection that declared
+// level, which belongs to a device that counts already (its Sidecar connection, a session's own
+// client, its window and forwarding clients), a connection that declared
 // provide intent (judged by its provider intent state, ConnectProviderIntent), a client of
 // sidecar.yml's urnetwork_edge (edgeNetworkExempt), and an unknown client, for which it fails
 // open. A network without a limit is admitted with nothing counted
-// or written. A network whose peers are off (NetworkPeersEnabled, or the exchange's
+// or written. A device whose top-level client is a sidecar's own, egress or not (a computer with
+// `ur` alone, a computer in the cloud, a browser on ur.io), counts as any other device (owner
+// decision 1515): its hold is the start of its registration in connected_proxy, as an isolated
+// client's is. A network whose peers are off (NetworkPeersEnabled, or the exchange's
 // EnableNetworkPeers) registers none of its clients, so nothing would take a hold over or keep
 // it: the gate only checks there, as it did, and writes nothing.
 //
@@ -213,10 +217,6 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 	// an unknown or inactive client reads as not top level, and passes
 	networkId, topLevel, category, _, peersEnabled := GetNetworkPeerProfile(ctx, clientId)
 	if !topLevel {
-		return admission
-	}
-	// a declared no-egress sidecar is exempt: AdmitSidecarClient counts it
-	if category == NetworkPeerCategorySidecar {
 		return admission
 	}
 	if provideIntent {
