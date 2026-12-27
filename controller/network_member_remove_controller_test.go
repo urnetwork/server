@@ -171,7 +171,7 @@ func TestMemberRemoveDeniesAtOnce(t *testing.T) {
 		own := self.addClient(t, target, false)
 		agent := self.addClient(t, target, true)
 
-		result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err := self.removals.remove(signedRemoval(t, target.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the removal: %+v", result.Error)
@@ -192,7 +192,7 @@ func TestMemberRemoveDeniesAtOnce(t *testing.T) {
 		connect.AssertEqual(t, actions[len(actions)-1], model.AdminEventActionMemberRemove)
 
 		// a second removal finds no member, and changes nothing
-		again, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		again, err := self.removals.remove(signedRemoval(t, target.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, again.Error.Message, model.ErrNetworkMemberNotFound.Error())
 		connect.AssertEqual(t, len(self.eventActions()), len(actions))
@@ -205,17 +205,17 @@ func TestMemberRemoveOfTheAdminSet(t *testing.T) {
 		self := newMemberRemoveFixture(t, "remove")
 		otherAdmin := self.addMember(t, model.NetworkMemberRoleItAdmin)
 
-		refused, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: otherAdmin.MemberId}, self.sessions[model.NetworkMemberRoleAdmin])
+		refused, err := self.removals.remove(signedRemoval(t, otherAdmin.MemberId, self.sessions[model.NetworkMemberRoleAdmin]), self.sessions[model.NetworkMemberRoleAdmin])
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refused.Error.Message, networkMemberRemoveAdminSetMessage)
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, otherAdmin.MemberId) != nil, true)
 
 		owner := self.members[model.NetworkMemberRoleOwner]
-		refused, err = self.removals.remove(&RemoveNetworkMemberArgs{MemberId: owner.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		refused, err = self.removals.remove(signedRemoval(t, owner.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refused.Error.Message, networkMemberRemoveLastOwnerMessage)
 
-		removed, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: otherAdmin.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		removed, err := self.removals.remove(signedRemoval(t, otherAdmin.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if removed.Error != nil {
 			t.Fatalf("the removal: %+v", removed.Error)
@@ -226,7 +226,7 @@ func TestMemberRemoveOfTheAdminSet(t *testing.T) {
 		// with a second Owner, the first may go
 		second := self.addMember(t, model.NetworkMemberRoleOwner)
 		connect.AssertEqual(t, second != nil, true)
-		removed, err = self.removals.remove(&RemoveNetworkMemberArgs{MemberId: owner.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		removed, err = self.removals.remove(signedRemoval(t, owner.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, removed.Error == nil && removed.AdminSet, true)
 	})
@@ -251,7 +251,7 @@ func TestMemberRemoveByOneWhoHoldsPeople(t *testing.T) {
 		self.giveRights(t, reader, sidecar.MemberRightRead)
 
 		self.giveRights(t, helper, sidecar.MemberRightsKnown&^sidecar.MemberRightPeople)
-		if _, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: plain.MemberId}, caller); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+		if _, err := self.removals.remove(signedRemoval(t, plain.MemberId, caller), caller); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
 			t.Errorf("a Member with every right but people: %v", err)
 		}
 		self.giveRights(t, helper, sidecar.MemberRightRead|sidecar.MemberRightPeople)
@@ -262,13 +262,13 @@ func TestMemberRemoveByOneWhoHoldsPeople(t *testing.T) {
 			"a Member who may read": reader,
 			"themselves":            helper,
 		} {
-			refused, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, caller)
+			refused, err := self.removals.remove(signedRemoval(t, target.MemberId, caller), caller)
 			if err != nil || refused.Error == nil || refused.Error.Code != RemoveNetworkMemberTargetHoldsRightsCode || refused.Error.Message != networkMemberRemoveHoldsRightsMessage {
 				t.Errorf("%s: %v %+v", name, err, refused)
 			}
 			connect.AssertEqual(t, model.GetNetworkMember(self.ctx, target.MemberId) != nil, true)
 		}
-		removed, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: plain.MemberId}, caller)
+		removed, err := self.removals.remove(signedRemoval(t, plain.MemberId, caller), caller)
 		if err != nil || removed.Error != nil || removed.AdminSet {
 			t.Fatalf("a Member without rights: %v %+v", err, removed)
 		}
@@ -285,12 +285,11 @@ func TestMemberRemoveOfOneWhoMayChangeTheTeam(t *testing.T) {
 		for _, right := range []sidecar.MemberRights{sidecar.MemberRightPolicy, sidecar.MemberRightDevices, sidecar.MemberRightPeople} {
 			target := self.addMember(t, model.NetworkMemberRoleMember)
 			self.giveRights(t, target, sidecar.MemberRightRead|right)
-			args := &RemoveNetworkMemberArgs{MemberId: target.MemberId}
-			refused, err := self.removals.remove(args, admin)
+			refused, err := self.removals.remove(signedRemoval(t, target.MemberId, admin), admin)
 			if err != nil || refused.Error == nil || refused.Error.Message != networkMemberRemoveAdminSetMessage {
 				t.Errorf("an Admin's removal of one with %v: %v %+v", right.Names(), err, refused)
 			}
-			removed, err := self.removals.remove(args, owner)
+			removed, err := self.removals.remove(signedRemoval(t, target.MemberId, owner), owner)
 			if err != nil || removed.Error != nil || !removed.AdminSet {
 				t.Errorf("an Owner's removal of one with %v: %v %+v", right.Names(), err, removed)
 			}
@@ -298,7 +297,7 @@ func TestMemberRemoveOfOneWhoMayChangeTheTeam(t *testing.T) {
 		for _, right := range []sidecar.MemberRights{sidecar.MemberRightRead, sidecar.MemberRightKeys, sidecar.MemberRightBilling} {
 			target := self.addMember(t, model.NetworkMemberRoleMember)
 			self.giveRights(t, target, sidecar.MemberRightRead|right)
-			removed, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, admin)
+			removed, err := self.removals.remove(signedRemoval(t, target.MemberId, admin), admin)
 			if err != nil || removed.Error != nil || removed.AdminSet {
 				t.Errorf("an Admin's removal of one with %v: %v %+v", right.Names(), err, removed)
 			}
@@ -340,12 +339,12 @@ func TestMemberRemoveRefusals(t *testing.T) {
 			t.Error("a network outside the team tier removed a member")
 		}
 
-		unknown, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: server.NewId()}, self.sessions[model.NetworkMemberRoleOwner])
+		unknown, err := self.removals.remove(signedRemoval(t, server.NewId(), self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, unknown.Error.Message, model.ErrNetworkMemberNotFound.Error())
 
 		other := newMemberRemoveFixture(t, "remove-other")
-		foreign, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: other.members[model.NetworkMemberRoleMember].MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		foreign, err := self.removals.remove(signedRemoval(t, other.members[model.NetworkMemberRoleMember].MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, foreign.Error.Message, model.ErrNetworkMemberNotFound.Error())
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, other.members[model.NetworkMemberRoleMember].MemberId) != nil, true)
@@ -378,7 +377,7 @@ func TestMemberRemoveByAdminTokenOnce(t *testing.T) {
 			}
 			return clientSession
 		}
-		args := &RemoveNetworkMemberArgs{MemberId: target.MemberId}
+		args := signedRemoval(t, target.MemberId, self.sessions[model.NetworkMemberRoleAdmin])
 		if _, err := self.removals.remove(args, tokenSession([]string{"auth_keys"}, server.NewId().String())); err == nil {
 			t.Error("a token without the all scope removed a member")
 		}

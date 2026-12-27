@@ -1984,6 +1984,9 @@ type RemoveNetworkClientArgs struct {
 	// carrying one, as its bytes were signed, in place of client_id
 	// (network_client_remove_signed.go)
 	Signed []byte `json:"signed,omitempty"`
+	// In a team, the removal of a client that isn't the caller's own, signed by
+	// a device of the caller's (network_member_act_model.go)
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type RemoveNetworkClientResult struct {
@@ -1992,8 +1995,8 @@ type RemoveNetworkClientResult struct {
 
 type RemoveNetworkClientError struct {
 	Message string `json:"message"`
-	// a signed removal's refusal code (RemoveClientSignedCode*); none for
-	// client_id's
+	// a signed removal's refusal code (RemoveClientSignedCode*), or why a
+	// team's statement isn't taken (NetworkMemberActCode*); none for client_id's
 	Code string `json:"code,omitempty"`
 }
 
@@ -3005,6 +3008,8 @@ const MaxRemoveNetworkClientsCount = 1000000
 
 type RemoveNetworkClientsArgs struct {
 	ClientIds []server.Id `json:"client_ids"`
+	// as RemoveNetworkClientArgs's, about all of client_ids
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type RemoveNetworkClientsResult struct {
@@ -3026,6 +3031,8 @@ type RemoveNetworkClientsResult struct {
 	// runs (MaxConcurrentBulkClientRemovalRuns) was already reached, so this
 	// request's ids were NOT scheduled; the caller should retry later
 	TooManyConcurrentRuns bool `json:"too_many_concurrent_runs,omitempty"`
+	// why a team's statement isn't taken: nothing was removed
+	Error *RemoveNetworkClientError `json:"error,omitempty"`
 }
 
 // MaxConcurrentBulkClientRemovalRuns caps how many networks may have a

@@ -47,7 +47,7 @@ func (self *memberRemoveFixture) addApprovingAdmin(t testing.TB, label string) (
 
 func (self *memberRemoveFixture) removeMember(t testing.TB, member *model.NetworkMember) *RemoveNetworkMemberResult {
 	t.Helper()
-	result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: member.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+	result, err := self.removals.remove(signedRemoval(t, member.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 	connect.AssertEqual(t, err, nil)
 	if result.Error != nil {
 		t.Fatalf("the removal: %+v", result.Error)
