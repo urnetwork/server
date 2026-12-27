@@ -49,10 +49,10 @@ func TestConnectionAnnounceBoundsUnfinishedSpeedTestsAcrossReconnects(t *testing
 				fixture.close()
 				t.Fatalf("connection %d of a client that finishes its tests was sent none", i)
 			}
-			finished := fixture.announce.ReceiveSpeed(&SpeedTest{TestId: speedTest.TestId, TotalByteCount: speedTest.TotalByteCount})
+			finished := fixture.answerSpeedTest(speedTest)
 			// the second test follows, and ends with its connection
 			second := fixture.takeSpeedTest(t, testCtx, nil)
-			finished = finished && fixture.announce.ReceiveSpeed(&SpeedTest{TestId: second.TestId, TotalByteCount: second.TotalByteCount})
+			finished = finished && fixture.answerSpeedTest(second)
 			fixture.close()
 			if !finished {
 				t.Fatalf("connection %d: a speed test's result did not count", i)

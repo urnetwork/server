@@ -113,6 +113,17 @@ func (self *speedPaceAnnounceForTest) startedSpeedCount() uint32 {
 	return self.announce.speedTestId
 }
 
+// The client's whole echo of a speed test, a measurable time after the test
+// went out.
+func (self *speedPaceAnnounceForTest) answerSpeedTest(speedTest *SpeedTest) bool {
+	func() {
+		self.announce.stateLock.Lock()
+		defer self.announce.stateLock.Unlock()
+		self.announce.speedTestSendTime = time.Now().Add(-time.Second)
+	}()
+	return self.announce.ReceiveSpeed(&SpeedTest{TestId: speedTest.TestId, TotalByteCount: speedTest.TotalByteCount})
+}
+
 func (self *speedPaceAnnounceForTest) close() {
 	self.cancel()
 	self.announce.CloseAndWait()
@@ -137,11 +148,11 @@ func TestConnectionAnnounceRoundsKeepUnfinishedSpeedTest(t *testing.T) {
 			t.Fatalf("%d speed tests started over 10 sync rounds, want only the unfinished one", count)
 		}
 
-		if !fixture.announce.ReceiveSpeed(&SpeedTest{TestId: first.TestId, TotalByteCount: first.TotalByteCount}) {
+		if !fixture.answerSpeedTest(first) {
 			t.Fatal("the late result of the speed test did not count")
 		}
 		second := fixture.takeSpeedTest(t, testCtx, nil)
-		if !fixture.announce.ReceiveSpeed(&SpeedTest{TestId: second.TestId, TotalByteCount: second.TotalByteCount}) {
+		if !fixture.answerSpeedTest(second) {
 			t.Fatal("the result of the second speed test did not count")
 		}
 		for range 10 {
