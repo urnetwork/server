@@ -48,6 +48,9 @@ func scrubbingMains() map[string]mainScrubInstall {
 		"cli/proxy":                      {call: "ScrubCommandLogs"},
 		"cli/taskworker":                 {call: "ScrubCommandLogs"},
 		"qualityprobe/cmd/egress-prober": {call: "ScrubCommandLogs"},
+		// the one statement before is a person's own command at their
+		// terminal, which ends there: nothing ships its output
+		"cli/mailcheck": {call: "ScrubCommandLogs", leading: 1},
 		// the one statement before points os.Stderr back at descriptor 2,
 		// which the sdk's init points at stdout
 		"connect/sim-latency": {call: "ScrubCommandStderr", leading: 1},
