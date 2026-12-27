@@ -146,8 +146,8 @@ func TestHddM10RefusesWithoutCapacityOrABucketOfItsOwn(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "clusters.yml")
 	if err := os.WriteFile(path, []byte(`clusters:
-  meta-1: {kind: metadata, first: true, endpoints: [127.0.0.1:52101], access_key: a, secret_key: s, bucket: meta, region: us-east-1}
-  seg-1: {kind: segment, endpoints: [127.0.0.1:52201], access_key: a, secret_key: s, bucket: seg, region: us-east-1}
+  meta-1: {kind: metadata, first: true, endpoints: [127.0.0.1:22101], access_key: a, secret_key: s, bucket: meta, region: us-east-1}
+  seg-1: {kind: segment, endpoints: [127.0.0.1:22201], access_key: a, secret_key: s, bucket: seg, region: us-east-1}
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}

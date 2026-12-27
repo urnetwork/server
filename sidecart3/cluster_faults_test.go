@@ -7,8 +7,12 @@ package sidecart3
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,6 +51,41 @@ func TestLoadClusterLayoutReadsT3sFiles(t *testing.T) {
 	}
 }
 
+// Every port the layouts publish lies below 32768, where Linux's and macOS's ranges of ports for outgoing connections
+// begin. A fault stops a host's container and starts it again, and in between any connection of the machine could take
+// a port of those ranges: Docker then refuses the start, and the cluster stays a host short. Compose's file, the
+// clusters and the hosts name the same ports.
+func TestT3LayoutPublishesNoPortASystemHandsOut(t *testing.T) {
+	published := map[string]bool{}
+	composeText, err := os.ReadFile(filepath.Join(layoutDirectory, "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, match := range regexp.MustCompile(`"127\.0\.0\.1:(\d+):\d+"`).FindAllStringSubmatch(string(composeText), -1) {
+		port, err := strconv.Atoi(match[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if port < 1024 || 32768 <= port {
+			t.Errorf("the layouts publish port %d, which the system may give to a connection", port)
+		}
+		published[match[1]] = true
+	}
+	named := map[string]bool{}
+	for _, name := range []string{"clusters.yml", "hosts.yml"} {
+		text, err := os.ReadFile(filepath.Join(layoutDirectory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range regexp.MustCompile(`127\.0\.0\.1:(\d+)`).FindAllStringSubmatch(string(text), -1) {
+			named[match[1]] = true
+		}
+	}
+	if len(published) != 24 || !maps.Equal(published, named) {
+		t.Errorf("compose publishes %v, and the clusters and hosts name %v", slices.Sorted(maps.Keys(published)), slices.Sorted(maps.Keys(named)))
+	}
+}
+
 // A layout whose host is off loopback, or whose hosts name no control port, is refused: its faults could not be
 // carried out, or would reach past this machine.
 func TestLoadClusterLayoutRefusesAHostItCannotDrive(t *testing.T) {
@@ -68,11 +107,11 @@ func TestLoadClusterLayoutRefusesAHostItCannotDrive(t *testing.T) {
 		}
 		return directory
 	}
-	offLoopback := write(strings.Replace(string(clusters), "127.0.0.1:52101", "192.0.2.10:52101", 1), string(hosts))
+	offLoopback := write(strings.Replace(string(clusters), "127.0.0.1:22101", "192.0.2.10:22101", 1), string(hosts))
 	if _, err := LoadClusterLayout(offLoopback, metadataClusterId, segmentClusterId); err == nil {
 		t.Error("a host off loopback was taken")
 	}
-	noHooks := write(string(clusters), strings.Replace(string(hosts), "    hooks: [127.0.0.1:52111, 127.0.0.1:52112, 127.0.0.1:52113, 127.0.0.1:52114]\n", "", 1))
+	noHooks := write(string(clusters), strings.Replace(string(hosts), "    hooks: [127.0.0.1:22111, 127.0.0.1:22112, 127.0.0.1:22113, 127.0.0.1:22114]\n", "", 1))
 	if _, err := LoadClusterLayout(noHooks, metadataClusterId, segmentClusterId); err == nil || !strings.Contains(err.Error(), "control port") {
 		t.Errorf("hosts with no control port: %v", err)
 	}

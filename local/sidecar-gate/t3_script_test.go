@@ -72,7 +72,7 @@ func newT3ScriptFixture(t *testing.T) *t3ScriptFixture {
 		"server/sidecart3/doc.go":            "package sidecart3\n",
 		"bin/fakego":                         t3ScriptFakeGo,
 		// every store's health answers but the 4-host layouts'
-		"bin/curl": "#!/usr/bin/env bash\ncase \"$*\" in *:52101/*) exit 7 ;; esac\nexit 0\n",
+		"bin/curl": "#!/usr/bin/env bash\ncase \"$*\" in *:22101/*) exit 7 ;; esac\nexit 0\n",
 	} {
 		path := filepath.Join(self.root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
