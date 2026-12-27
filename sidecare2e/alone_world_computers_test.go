@@ -4,8 +4,8 @@ package sidecare2e
 
 // alone_world_computers_test.go -- the seller of our cloud computers in the server of the journeys: Cathedral's API at
 // cathedral.journeys.dev, in memory. The adapter, the broker and its orchestrator are the ones that a release runs
-// (alone_world_compute_test.go). A journey says beforehand what becomes of the computers of its network (does), and none
-// gets further than its start here: what runs inside of one needs a machine of its own.
+// (alone_world_compute_test.go). A journey says beforehand what becomes of the computers of its network (does). Only one that
+// runs gets further than its start, on a machine that the run brings (alone_world_room_test.go).
 //
 // The dedicated host, its chip and the image stand in the journeys' own policy, which no released app trusts.
 
@@ -56,6 +56,8 @@ const (
 	aloneComputerGone = "gone"
 	// The seller has none left.
 	aloneComputerNoRoom = "no_room"
+	// It starts, lets itself in and works until it is taken back: a room of the release's own (alone_world_room_test.go).
+	aloneComputerRuns = "runs"
 )
 
 // One computer as the seller has it.
@@ -227,6 +229,18 @@ func (self *aloneComputers) create(ctx context.Context, key string, template str
 				made.Error = err.Error()
 			}
 		}()
+	case aloneComputerRuns:
+		made.State = "running"
+		go func() {
+			err := runAloneRoom(life, made.Id, given)
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if made.Deleted {
+				return
+			}
+			// the seller has no machine that is off
+			made.State, made.Error = "deleted", fmt.Sprintf("the room ended by itself: %v", err)
+		}()
 	case aloneComputerGone:
 		time.AfterFunc(5*time.Second, func() {
 			self.stateLock.Lock()
@@ -328,8 +342,13 @@ func (self *aloneComputers) control(of func(path string, do func(ctx context.Con
 			return "", err
 		}
 		does := value("does")
-		if !slices.Contains([]string{aloneComputerNever, aloneComputerStranger, aloneComputerGone, aloneComputerNoRoom}, does) {
+		if !slices.Contains([]string{aloneComputerNever, aloneComputerStranger, aloneComputerGone, aloneComputerNoRoom, aloneComputerRuns}, does) {
 			return "", fmt.Errorf("no computer does %q", does)
+		}
+		if does == aloneComputerRuns {
+			if _, err := aloneRoomProgram(); err != nil {
+				return "", err
+			}
 		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()

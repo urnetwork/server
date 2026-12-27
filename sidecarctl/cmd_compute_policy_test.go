@@ -271,7 +271,7 @@ func TestComputePolicyBuildSaysWhichValuesAreMissing(t *testing.T) {
 		for _, says := range []string{
 			"roots.intel_sgx is all zeros: put in the SHA-256 of Intel's root certificate",
 			"tcb.tdx.min_tcb_evaluation_data_number is 0 or missing",
-			"search is no line a device can read, which needs host, asset, ceiling_amount, payer and signer_key",
+			"search is no line a device can read, which needs asset, payer, signer_key and engines, each with its engine, host and ceiling_amount",
 		} {
 			if !strings.Contains(err.Error(), says) {
 				t.Errorf("%s: %v doesn't say %q", staging, err, says)

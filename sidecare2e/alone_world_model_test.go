@@ -100,6 +100,8 @@ type aloneModel struct {
 	talks     map[string]*aloneModelTalk
 	// requests of no talk
 	strangers []*aloneModelAsk
+	// what no request may hold (alone_world_service_test.go)
+	watched aloneModelWatch
 }
 
 // What a harness asks a model by itself, beside its work: whether a delivery is good, what a mentor says to it, and a long
@@ -213,6 +215,7 @@ func (self *aloneModel) holds(talk string, text string) bool {
 
 // The turn that answers body, its talk's release and the record of the request; no turn where none fits.
 func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneModelRequest, *aloneModelAsk, chan struct{}, error) {
+	self.watched.look(body)
 	request := &aloneModelRequest{}
 	if err := json.Unmarshal(body, request); err != nil || len(request.Messages) == 0 {
 		return nil, nil, nil, nil, fmt.Errorf("a request without messages: %v", err)

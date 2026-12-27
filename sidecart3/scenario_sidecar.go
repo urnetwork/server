@@ -80,6 +80,9 @@ type T3SidecarSettings struct {
 	DeviceClock sidecar.Clock
 	// Optional store medium for each device. A nil result keeps the memory backend.
 	StoreBackendForDevice func(name string) (sidecar.SidecarStoreBackend, error)
+	// How each sidecar's requests to the compute service travel, given the api that serves the service's origin. nil, or a
+	// nil answer, leaves the sidecar its own client, which dials the origin.
+	ComputeTransport func(api *T3Api) http.RoundTripper
 	// The keys of an answer's JSON whose string values are credentials.
 	SecretAnswerKeys []string
 	// Told each line a sidecar logs up to MaxLogLevel, with the sidecar's name, beside the capture: what a world keeps
@@ -408,6 +411,14 @@ type t3SidecarPlatform struct {
 
 func (self *t3SidecarPlatform) ApiTransport() http.RoundTripper {
 	return self.api.Transport()
+}
+
+// See T3SidecarSettings.ComputeTransport, and sidecar.SidecarComputePlatform for what nil means.
+func (self *t3SidecarPlatform) ComputeTransport() http.RoundTripper {
+	if transport := self.api.settings.ComputeTransport; transport != nil {
+		return transport(self.api)
+	}
+	return nil
 }
 
 // Reads peerId's published key at api's /key route, as connect.NewOperatorClientSettings has a client of connect's own
