@@ -47,7 +47,7 @@ var yamlDecodeSources = map[string]struct {
 	"controller/sn_fleet_relay.go":                {1, ownText},
 	"controller/st_config_inspection.go":          {1, ownText},
 	"controller/st_golive_check.go":               {1, shownOnPurpose},
-	"controller/st_reserved_attempt_upload.go":    {1, namesTheLine},
+	"controller/st_reserved_attempt_upload.go":    {1, ownText},
 	"echctl/main.go":                              {1, ownText},
 	"env.go":                                      {2, namesTheLine},
 	"env_test_vault.go":                           {1, ownText},
