@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// HOME-8's move home, which ends a window before anything goes, and its two stores on credits: a Team's once the Team
-// ended, and one whose balance ran out.
+// HOME-8's move home, which ends the days after a plan before anything goes, and its two stores on credits: a Team's once
+// the Team ended, and one whose balance ran out.
 
 package sidecare2e
 
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,12 +32,14 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
-// HOME-8's "Move everything": Sam cancelled Pro and Dana's card failed, each with a repo and the network's log in the
-// hosted store, and each moves home from a phone once the first warning is out. ST14's Move waits on the phone with its
-// reason. The phone takes the repo with its history and the log with it, goes on from the position api stopped at, and
-// api's stays there. Nobody is warned again, and the day the copy would have gone passes with everything at home.
+// HOME-8's "Bring your storage home": Sam cancelled Pro and Dana's card failed, each with a repo and the network's log with
+// our servers, and each brings them home from the app's page on a phone the day after the notice that reminds them. The
+// phone takes the repo with its history and the log with it, goes on from the position api stopped at, and api's stays
+// there. The day the files would have gone passes with everything at home. What our servers still keep of the old storage,
+// its stopped log, has the days of the plan's end once more from the move on, with warnings of its own, and goes then.
 func TestE2eUserHome8MoveDown(t *testing.T) {
 	requireUserSdkFixture(t)
+	binary := requireUserTierStorageCli(t)
 	run := newUserVariantRun(t, "HOME-8", userHome8HostedToStore)
 	closing := newCaseClose(t, "HOME-8", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -61,7 +64,7 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			}()
 			phones[network] = phone
 		}
-		// a fallen network's log goes to the store its device holds
+		// a person's own app can bring the storage home, and the log with it
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		store := openUserHome8Store(t, world)
 		for _, network := range journey.networks {
@@ -73,28 +76,37 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			journey.count(ctx, network)
 		}
 		journey.pass(ctx)
-		journey.requireGrace(ctx, sam, model.NetworkDowngradeGraceKindChosen, sam.fell.AddDate(0, 0, 30))
-		journey.requireGrace(ctx, dana, model.NetworkDowngradeGraceKindLapse, dana.fell.AddDate(0, 0, 90))
+		journey.requirePlanEnd(ctx, sam, true, journey.looked)
+		journey.requirePlanEnd(ctx, dana, false, journey.looked)
+		journey.requireNoGrace(ctx, sam, dana)
+		cli := newUserPay2CliOf(t, ctx, binary, dana.Owner().Sidecar(), nil)
+		for _, method := range sidecar.DaemonStorageMethods(cli.daemon) {
+			if err := cli.daemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		expected := []*caseNetwork{}
 		for _, moving := range []struct {
 			network *userHome8Network
-			reason  sidecar.SidecarMigrationReason
-			lead    int
+			// the days of the notice that the move follows, and the window since it
+			lead int
+			kind string
+			days int
 		}{
-			{network: sam, reason: sidecar.SidecarMigrationDowngrade, lead: 7},
-			{network: dana, reason: sidecar.SidecarMigrationLapse, lead: 30},
+			{network: sam, lead: 14, kind: model.NetworkDowngradeGraceKindChosen, days: 30},
+			{network: dana, lead: 30, kind: model.NetworkDowngradeGraceKindLapse, days: 90},
 		} {
-			// the first warning goes out, and the move is made the day after
-			network, end := moving.network, moving.network.end
-			journey.walk(ctx, end.AddDate(0, 0, 1-moving.lead))
-			if len(network.warnings) != 1 {
-				t.Fatalf("%s moves after %d warnings, not one", network.Name, len(network.warnings))
+			// the first reminder goes out, and the move is made the day after
+			network, day := moving.network, moving.network.planEnd.day
+			journey.walk(ctx, day.AddDate(0, 0, -moving.lead))
+			if len(network.told) != 2 {
+				t.Fatalf("%s moves after %d notices, not the first and one reminder", network.Name, len(network.told))
 			}
 			app := phones[network].app
 			status := journey.awaitPhone(ctx, app, network)
-			closing.Screens().Showed("phone", "storage", fmt.Sprintf("%s until %s", status.GraceKind, time.UnixMilli(status.GraceEndMillis).UTC().Format("January 2, 2006")))
-			closing.Screens().Says("phone", "storage", network.kind, end.UTC().Format("January 2, 2006"))
+			closing.Screens().Showed("phone", "storage", userHome8PlanEndWords(status))
+			closing.Screens().Says("phone", "storage", "kept until "+day.Format("January 2, 2006"))
 			if run.Chaos {
 				// evs goes and comes back under the move that waits
 				if err := world.Restart(WorldBlockEvs); err != nil {
@@ -102,15 +114,33 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 				}
 				run.AddFaults(1)
 			}
-			files := journey.moveHome(ctx, network, phones[network], moving.reason)
+			files := journey.moveHome(ctx, network, phones[network])
 			closing.Screens().Showed("phone", userHome8FilePath, network.text)
+
+			// no day counts for his files any more, and every device shows the window of what is left with our servers
+			journey.requireMovedWindow(ctx, network, moving.kind, moving.days)
+			end := network.end
+			journey.requireShown(ctx, network)
+			if network == dana {
+				words, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "storage", "status"))
+				grace := "grace:      lapse, the payment didn't go through, the hosted copies deleted at " + end.UTC().Format(time.RFC3339)
+				if err != nil || !strings.Contains(string(words), grace) {
+					t.Fatalf("ur storage status does not tell Dana of her window to %s: %v\n%s", end, err, words)
+				}
+				closing.Screens().Showed("laptop", "storage status", string(words))
+				closing.Screens().Says("laptop", "storage status", grace)
+			}
 			journey.requireFreed(ctx, network)
 
-			// a fall's window keeps its end whatever moved (§20.7 has only a payment end it), so what api keeps of a network
-			// that left, its stopped log, goes then, and nothing at home does
+			// nothing moves its end (§20.7 has only a payment end it). The day the files would have gone passes on the way,
+			// and what api keeps of a network that left, its stopped log, goes at the end, and nothing at home does
 			journey.pass(ctx)
-			journey.requireGrace(ctx, network, network.kind, end)
+			journey.requireGrace(ctx, network, moving.kind, end)
 			journey.walk(ctx, end.AddDate(0, 0, 2))
+			if last := network.told[len(network.told)-1]; !day.Before(end) || last.warning == nil || last.warning.leadDays != 1 {
+				t.Fatalf("%s's files would have gone on %s, the window ended %s, and the last mail was %+v", network.Name, day, end, last)
+			}
+			journey.requireNoPlanEnd(ctx, network)
 			journey.requireEmptied(ctx, network)
 			journey.requireAtHome(ctx, network, app)
 			phoneId := app.Core().Identity().SidecarId
@@ -119,7 +149,7 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 				draws:       map[string]int64{sidecar.QuotaMeterEvs: int64(len(network.text))},
 				deviceNames: map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "laptop", phoneId: "phone"},
 				files:       files,
-				statements:  []string{"repo_create by laptop", "repo_grant by laptop", "sidecar_admit by laptop", "repo_create by phone"},
+				statements:  userHome8MovedStatements,
 			})
 		}
 		privacy.Check(ctx, t)
@@ -127,6 +157,12 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// The log of a network whose laptop made a repo with us and let in the phone, which brought everything home, is named in the
+// log as the device that holds the storage since, and made a repo there.
+var userHome8MovedStatements = []string{
+	"repo_create by laptop", "repo_grant by laptop", "sidecar_admit by laptop", "indexer_set by phone", "repo_create by phone",
 }
 
 // The types of the statements in the network's log after version, as device holds it.
@@ -152,10 +188,10 @@ func userHome8Statements(t testing.TB, device *sidecart3.T3Device, version uint6
 	return types
 }
 
-// Moves the network's hosted copy into the store its owner's phone holds, as he does in the wizard, and holds the phone
-// to what was there: the repo's file under its own version, push and signer, and one log, which goes on at the phone
-// from the position api's stopped at. Answers the network's files for the close.
-func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Network, phone *userSdkPhone, reason sidecar.SidecarMigrationReason) []*caseRepoFile {
+// Brings the network's storage home to its owner's phone, as they do on the app's page, and holds the phone to what was
+// with our servers: the repo's file under its own version, push and signer, and one log, which goes on at the phone from
+// the position api's stopped at. Answers the network's files for the close.
+func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Network, phone *userSdkPhone) []*caseRepoFile {
 	t := self.t
 	t.Helper()
 	app, core := phone.app, phone.app.Core()
@@ -173,24 +209,17 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		t.Fatalf("read %s's log at api: %v", network.Name, err)
 	}
 	genesis := bridge.GenesisChain(hosted.SignedGenesis)
-	var offered *sdk.SidecarMigration
-	awaitPassiveVaultT3(t, ctx, who+" to offer the move home", func(ctx context.Context) (bool, error) {
-		migrations := home4Migrations(ctx, t, app)
-		if migrations.Len() == 0 {
-			return false, nil
-		}
-		offered = migrations.Get(0)
-		return true, nil
-	})
-	if offered.State != string(sidecar.SidecarMigrationPending) || offered.Reason != string(reason) || offered.Source != string(sidecar.StorageModeHosted) || !offered.Driver {
-		t.Fatalf("%s offers %+v, not the hosted copy's move home for a %s", who, offered, reason)
-	}
 	repoId := network.repo.RepoId()
-	if moved := moveFeatApp(ctx, t, app, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
+	if moved := bringUserStorageHome(ctx, t, phone, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
 		t.Fatalf("%s's move ended as %+v", who, moved)
 	}
-	if _, inUse := core.StorageStoreRefs(); inUse.Mode != sidecar.StorageModeIsland || !bytes.Equal(inUse.GenesisSha256[:], genesis[:]) {
-		t.Fatalf("%s uses %+v after the move, not its own store with the log that began as %x", who, inUse, genesis)
+	phoneId := core.Identity().SidecarId
+	if err := controlPlaneAwait(ctx, userHome8ShownLimit, 100*time.Millisecond, func() (bool, error) {
+		_, inUse := core.StorageStoreRefs()
+		return inUse.Mode == sidecar.StorageModeNetwork && inUse.HolderId != nil && *inUse.HolderId == phoneId && bytes.Equal(inUse.GenesisSha256, genesis[:]), nil
+	}); err != nil {
+		current, inUse := core.StorageStoreRefs()
+		t.Fatalf("%s uses %+v after the move, and names %+v, not the network's store on itself with the log that began as %x: %v", who, inUse, current, genesis, err)
 	}
 	if state := self.jobs.repo(ctx, network).GetState(); slices.Contains([]protocol.EvsRepoState{
 		protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_MOVING,
@@ -198,7 +227,7 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		t.Fatalf("after %s's move the hosted repo is still %s", who, state)
 	}
 
-	// what he had is there as it was, and he goes on in it
+	// what they had is there as it was, and they go on in it
 	repo := core.EvsClient().Repo(repoId)
 	requireUserHomeDowngradeRead(ctx, t, repo, userHome8FilePath, network.text, network.ack, network.Owner().Sidecar().Identity().SidecarId)
 	const again = "At home again.\n"
@@ -221,6 +250,99 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		{repo: repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
 		{repo: repo, path: "at-home.txt", versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(again)}}},
 	}
+}
+
+// Brings a network's storage home on the app's page, as a person does: the page offers the phone they hold, they start it,
+// and go on where it shows what it found. Answers the move once it is done.
+func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone, who string) (done *sdk.SidecarMigration) {
+	t.Helper()
+	if offered := home4Migrations(ctx, t, phone.app); offered.Len() != 0 {
+		t.Fatalf("%s moves a storage that our servers may keep before anybody asked: %+v", who, offered.Get(0))
+	}
+	page := phone.app.OpenStorageMoveViewController(phone.space.GetApi())
+	defer page.Close()
+	page.LookForHome()
+	page.Start()
+	var snapshot *sdk.SidecarStorageMoveSnapshot
+	defer func() {
+		if t.Failed() && snapshot != nil {
+			t.Logf("%s's page shows %+v, with the notice %q %q", who, snapshot.Move, snapshot.NoticeId, snapshot.NoticeText)
+		}
+	}()
+	offered := false
+	awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, who+" to bring the storage home", func(ctx context.Context) (bool, error) {
+		snapshot = page.GetSnapshot()
+		move := snapshot.Move
+		if move == nil || snapshot.ActId != sdk.SidecarStorageMoveActNone {
+			return false, nil
+		}
+		switch move.StepId {
+		case sdk.SidecarStorageMoveStepOffer:
+			if !move.CanStart {
+				return false, nil
+			}
+			if move.DirectionId != sdk.SidecarStorageMoveDirectionHome || move.From == nil || move.From.StoreId != sdk.SidecarStorageStoreHosted || move.To == nil || !move.To.ThisDevice {
+				t.Fatalf("%s offers %+v from %+v to %+v, not the move home", who, move, move.From, move.To)
+			}
+			offered = true
+			page.Press(move.PlanVersion, move.Key, sdk.SidecarStorageActionStart)
+		case sdk.SidecarStorageMoveStepReview:
+			// the page shows what the move found it will carry, and the person goes on
+			if move.CanStart {
+				page.Press(move.PlanVersion, move.Key, sdk.SidecarStorageActionStart)
+			}
+		case sdk.SidecarStorageMoveStepClash, sdk.SidecarStorageMoveStepLost, sdk.SidecarStorageMoveStepFailed:
+			t.Fatalf("%s's move home is at %s: %s %q", who, move.StepId, move.ErrorId, move.ErrorText)
+		case sdk.SidecarStorageMoveStepDone:
+			migrations := home4Migrations(ctx, t, phone.app)
+			if !offered || migrations.Len() != 1 {
+				t.Fatalf("%s's page says that the storage is home, offered %t, of %d moves", who, offered, migrations.Len())
+			}
+			done = migrations.Get(0)
+			return done.State == string(sidecar.SidecarMigrationDone), nil
+		}
+		return false, nil
+	})
+	if done.Reason != string(sidecar.SidecarMigrationDowngrade) || done.Source != string(sidecar.StorageModeHosted) || !done.Driver {
+		t.Fatalf("%s made the move %+v, not the hosted copy's move home", who, done)
+	}
+	return done
+}
+
+// The network's storage came home today by the world's clock too, which the devices do not share. No day counts for what
+// was with our servers any more, and once every repo has left them, what they still keep has the days of the plan's end
+// again, all of them from the move on. Where Pro goes on, they count from the worker's look that finds everything home.
+func (self *userHome8Journey) requireMovedWindow(ctx context.Context, network *userHome8Network, kind string, days int) {
+	t := self.t
+	t.Helper()
+	moved := self.clock.Now().UTC().Truncate(time.Millisecond)
+	server.Tx(ctx, func(tx server.PgTx) {
+		model.Testing_SetNetworkLogMovedInTx(ctx, tx, network.NetworkId, moved)
+	})
+	self.requireNoPlanEnd(ctx, network)
+	for {
+		self.pass(ctx)
+		grace, err := model.GetNetworkDowngradeGrace(ctx, network.NetworkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if grace != nil {
+			break
+		}
+		next := self.jobs.nextRun()
+		// the worker asks the store why the plan ended within a day of the move alone
+		if !next.Before(moved.Add(24 * time.Hour)) {
+			t.Fatalf("a day after %s moved home no window stands for what is left of the old storage", network.Name)
+		}
+		self.clock.advanceTo(next)
+		self.jobs.run(ctx)
+	}
+	if kind == model.NetworkDowngradeGraceKindChange {
+		moved = self.looked
+	}
+	self.requireGrace(ctx, network, kind, moved.AddDate(0, 0, days))
+	self.requireNoPlanEnd(ctx, network)
+	self.requireMails(ctx)
 }
 
 // Lets the worker's jobs run at their own times over a day, in which evs's reconciler walks the repos: the night's count
@@ -282,7 +404,7 @@ func (self *userHome8Journey) requireAtHome(ctx context.Context, network *userHo
 	t := self.t
 	t.Helper()
 	status := self.awaitPhone(ctx, app, network)
-	if status.Mode != string(sidecar.StorageModeIsland) || !status.HolderThis || status.Full {
+	if status.Mode != string(sidecar.StorageModeNetwork) || !status.HolderThis || status.Full {
 		t.Fatalf("%s's phone shows %+v after the move", network.Name, status)
 	}
 	migrations := home4Migrations(ctx, t, app)
@@ -298,7 +420,7 @@ func (self *userHome8Journey) requireAtHome(ctx context.Context, network *userHo
 }
 
 // HOME-8 after a funded Team window: acme's 41 GB stay in the hosted store on the Team's credits once its Team ended
-// and it is a Community network. No free window starts, no warning goes out, every hour is charged and 30 days of them
+// and it is a Community network. No day counts for them, no notice goes out, every hour is charged and 30 days of them
 // stay set aside, and Ben, a Member, still reads the shared files. A renewal brings the Team's limits back.
 func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -359,6 +481,7 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		journey := newUserHome8Journey(ctx, t, world.World, closing)
 		defer journey.jobs.close()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		network := &userHome8Network{WorldNetwork: team.WorldNetwork, repo: userHomeDowngradeRepo(t, ana.laptop, repoId)}
 
 		// each hour's charge comes out of the reserve, which the shared balance fills again
@@ -400,11 +523,12 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 			journey.pass(ctx)
 			journey.jobs.run(ctx)
 			journey.requireNoGrace(ctx, network)
+			journey.requireNoPlanEnd(ctx, network)
 			if sent := len(journey.mailbox.mails); sent != 0 {
-				t.Fatalf("%s: %d people were warned of a deletion", step, sent)
+				t.Fatalf("%s: %d people were told of a deletion", step, sent)
 			}
-			if state := ana.laptop.Sidecar().StorageStatus(); state.GraceKind != "" || !state.GraceEnd.IsZero() {
-				t.Fatalf("%s: Ana's laptop shows a %s window to %s", step, state.GraceKind, state.GraceEnd)
+			if state := ana.laptop.Sidecar().StorageStatus(); state.GraceKind != "" || !state.GraceEnd.IsZero() || state.PlanEnd != nil {
+				t.Fatalf("%s: Ana's laptop shows a %q window to %s, and after the plan %+v", step, state.GraceKind, state.GraceEnd, state.PlanEnd)
 			}
 			paidHour(step)
 			body := &bytes.Buffer{}
@@ -443,11 +567,12 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 	})
 }
 
-// HOME-8's suspended account: acme's credits are spent, and its hosted store has a clock of its own, whatever the
-// downgrade's switch says. The store is read-only and the app offers the move to local storage at once. The warnings
-// come 14, 7 and 1 days ahead. The worker then takes the content alone: the network's configuration and its keys, its
-// signed log to the same position, and its plan stay, what is left is counted, and a new phone joins by them.
-// TIER-19 and TIER-25 hold the money of the same 30 days, the top-up that stops them, and who is warned in a Team.
+// HOME-8's suspended account: acme's credits are spent while its plan still runs. The hosted store is read-only, and
+// nothing of it goes however long that lasts: no day is set, and nobody is told one. Then the plan ends too. The files have
+// 90 days from there, told at once and again 30, 14, 7 and 1 days ahead. The worker then takes the content alone: the
+// network's configuration and its keys, its signed log to the same position, and its plan's record stay, what is left is
+// counted, and a new phone joins by them.
+// TIER-19 and TIER-25 hold the money of a suspended store, the top-up that ends it, and who is told in a Team.
 func TestE2eUserHome8Suspended(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
@@ -463,9 +588,11 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		settings := defaultUserTierStorageSettings()
 		settings.GrantNanoUsd, settings.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
 		settings.FileByteCount = 1024 * 1024
+		// an hour of the worker's for each of more than 37 days, and the days after them
+		settings.CaseTimeout = 8 * time.Minute
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
-			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: observe}")
+			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
 		}
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
@@ -492,30 +619,20 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 
-		// 1. Read-only from now, with the move offered.
-		// the app also reads the balance for itself as the suspension reaches it, and of two reads under way the older one
-		// names no day (ComputeClient.Balance), so the screen has it from the newer
+		// 1. Read-only from now, and no day named: the plan still runs. The app also reads the balance for itself as the
+		// suspension reaches it, so the screen has it from the newer read.
 		var shown *sidecar.ComputeBalance
-		var warning *userTierStorageWarning
-		reads := 0
 		if err := controlPlaneAwait(ctx, 10*time.Second, 200*time.Millisecond, func() (bool, error) {
-			reads++
-			shown, warning = world.appBalance(acme.phone.app), world.appStorageWarning(acme.phone.app)
-			return shown.StorageDeleteTime != nil && warning != nil, nil
+			shown = world.appBalance(acme.phone.app)
+			return shown.State == sidecar.ComputeAccountStateSuspended, nil
 		}); err != nil {
-			t.Fatalf("with nothing left to spend the app shows %+v, held %+v, and the warning %+v after %d reads: %v", shown, shown.StorageReserve,
-				warning, reads, err)
+			t.Fatalf("with nothing left to spend the app shows %+v, held %+v: %v", shown, shown.StorageReserve, err)
 		}
-		t.Logf("the app named the day the files go on read %d", reads)
-		if shown.State != sidecar.ComputeAccountStateSuspended {
-			t.Fatalf("with nothing left to spend the app shows %+v", shown)
+		if warning := world.appStorageWarning(acme.phone.app); warning != nil || shown.StorageDeleteTime != nil || shown.BalanceNanoUsd != 0 {
+			t.Fatalf("the app names a day for the files of a plan that runs: %+v, %+v", shown, warning)
 		}
-		// no service sells this network credits, and the move is offered all the same
-		if shown.SalesOpen || !warning.MoveToIslands || warning.DaysLeft != 30 {
-			t.Fatalf("the app does not offer the move to local storage: %+v (credits on sale %t)", warning, shown.SalesOpen)
-		}
-		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%d days left, move to local storage %t", warning.DaysLeft, warning.MoveToIslands))
-		closing.Screens().Says("phone", "storage", "30 days left, move to local storage true")
+		closing.Screens().Showed("phone", "balance", fmt.Sprintf("%s, %s credits", shown.State, userTierStorageCredits(shown.BalanceNanoUsd)))
+		closing.Screens().Says("phone", "balance", "suspended, 0.00 credits")
 		acme.checkReadOnly(ctx, libraryId, library[0])
 		if read := userFindRead(ctx, t, acme.phone.app.GetEvs(), userHome8SdkId(t, libraryId), "note.txt", 0); string(read.Data) != noteText {
 			t.Fatalf("the phone reads %d bytes of the suspended store's note", len(read.Data))
@@ -525,18 +642,31 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// what the phone files by itself is in the log before the case holds the log to where it stands
+
+		// 2. More than the 30 days that its reserve pays, and nothing goes and nobody is told anything, since the plan runs.
+		planEnd := newUserTierPlanEnd(world, acme, mailbox)
+		planEnd.files = map[sidecar.Id][]string{libraryId: library}
+		if end := world.runDown(ctx, acme, jobs, planEnd, balance.reserveNanoUsd, deletedAt, 0); end.leftNanoUsd != 0 || planEnd.rounds != 0 {
+			t.Fatalf("the reserve's 30 days left %d nano-USD of it, and started %d times of days for the files", end.leftNanoUsd, planEnd.rounds)
+		}
+		if state := jobs.repo(ctx, networkId, libraryId).GetState(); state != protocol.EvsRepoState_EVS_REPO_ACTIVE {
+			t.Fatalf("while the plan runs the suspended store holds the repo as %s", state)
+		}
+		acme.checkReadOnly(ctx, libraryId, library[0])
+
+		// 3. The plan ends, and the files have their 90 days from now. What the devices file by themselves is in the log
+		// before the case holds the log to where it stands.
+		planEnd.endPlans(ctx)
+		planEnd.pass(ctx)
 		awaitWorldMemberVault(ctx, t, acme.laptop.Follower(), acme.network.MemberId())
 		tip, err := model.ConfigTip(ctx, networkId)
 		if err != nil || tip == nil {
 			t.Fatalf("api's log of the suspended network: %v, %v", tip, err)
 		}
 		plan, stored := model.GetNetworkStoragePlan(ctx, networkId), world.stored(ctx, networkId)
-
-		// 2. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, balance.reserveNanoUsd, deletedAt, 0)
-		if !slices.Equal(end.warnedDays, []int{14, 7, 1}) {
-			t.Fatalf("the warnings came %v days ahead", end.warnedDays)
+		planEnd.runOut(ctx, jobs)
+		if !slices.Equal(planEnd.toldDays, []int{90, 30, 14, 7, 1}) || planEnd.rounds != 1 {
+			t.Fatalf("the notices came %v days ahead, in %d times of days", planEnd.toldDays, planEnd.rounds)
 		}
 		if run.Chaos {
 			if err := world.Restart(WorldBlockEvs); err != nil {
@@ -545,7 +675,7 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 			run.AddFaults(1)
 		}
 
-		// 3. The content went, and nothing else did.
+		// 4. The content went, and nothing else did.
 		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
 			if state := jobs.repo(ctx, networkId, repoId).GetState(); state != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 				t.Fatalf("the deletion left a repo as %s", state)
@@ -579,11 +709,11 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if left := world.stored(ctx, networkId); left <= 0 || stored <= left || left != world.count(ctx, networkId) {
 			t.Fatalf("the hosted store counts %d bytes after the deletion, %d before", left, stored)
 		}
-		if warning := world.appStorageWarning(acme.phone.app); warning != nil && 0 < warning.DaysLeft {
-			t.Fatalf("with its content gone the app still warns of %d days", warning.DaysLeft)
+		if warning := world.appStorageWarning(acme.phone.app); warning != nil {
+			t.Fatalf("with its content gone the app warns of %d days", warning.DaysLeft)
 		}
 
-		// 4. A new phone joins by the configuration and the keys that stayed, and the log goes on from where it was.
+		// 5. A new phone joins by the configuration and the keys that stayed, and the log goes on from where it was.
 		joined := openUserSdkPhone(ctx, t, world.space, networkId, acme.network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer joined.close(t)
 		userFindAdmitPhone(ctx, t, acme.laptop, joined.app)

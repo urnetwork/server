@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,10 +22,11 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// HOME-8, the mail: Dana's card failed, and mail reaches her mailbox until it holds as much as the plan she had
-// allows. Her devices show and open it from where it was left, since the mailbox itself takes no write. Sam cancelled,
-// and mail for him waits with its senders from the first day. Sam takes hosting again on day 20 and Dana on day 60. What
-// waited then arrives, and Dana's mailbox keeps what came while her plan was over.
+// HOME-8, the mail: Dana's card failed and Sam cancelled, and nothing pays for their mailboxes. What Dana has stays and
+// opens, a letter among it that came as the plan was over and that her read-only mailbox had not filed. From the worker's
+// next look on our servers take no letter for either: each waits with its sender, who is answered to come again. Their
+// owners are told the day the mailboxes go. Sam takes hosting again on day 20 and Dana on day 60, before it. What waited
+// then arrives, once, and nothing they had is missing.
 func TestE2eUserHome8Mail(t *testing.T) {
 	requireLoopbackOnly(t, "the mail fixture")
 	run := newUserVariantRun(t, "HOME-8", userHome8HostedToStore)
@@ -51,6 +53,7 @@ func TestE2eUserHome8Mail(t *testing.T) {
 		worldSettings.NetworkCount, worldSettings.ClientsPerNetwork = settings.NetworkCount, settings.ClientsPerNetwork
 		worldSettings.Hosts = defaultE2eHostsSettings()
 		worldSettings.Hosts.CaseTimeout = settings.CaseTimeout
+		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -59,49 +62,53 @@ func TestE2eUserHome8Mail(t *testing.T) {
 		networks := setUpMailNetworks(ctx, t, world, settings, addMailNetworks(ctx, t, world, settings))
 		journey := newUserHome8Journey(ctx, t, world, closing)
 		defer journey.jobs.close()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		mail := &userHome8MailCase{t: t, world: world, settings: settings, networks: networks, from: networks[0], ledger: newMailLedger()}
 		dana, sam := mail.open(ctx, journey, networks[1]), mail.open(ctx, journey, networks[2])
 
-		// 1. Both had Pro from the App Store and a mailbox in the hosted store. Her card failed and he cancelled.
+		// 1. Both had Pro from the App Store and a mailbox in the hosted store, and Dana got a letter. Her card failed and he
+		// cancelled.
 		store := openUserHome8Store(t, world)
 		for _, mailbox := range []*userHome8Mailed{dana, sam} {
 			userHome8ForgetPlan(ctx, t, mailbox.NetworkId)
 			store.subscribe(ctx, mailbox.userHome8Network)
 		}
+		capture := closing.currentCapture()
+		onPro, inTheHour := capture.CanaryText("the letter to Dana on Pro"), capture.CanaryText("the letter to Dana as her plan was over")
+		mail.sent(ctx, dana, onPro)
+		mail.requireOpens(ctx, dana, mail.awaitEntries(ctx, dana, 1), onPro, false)
 		store.cancel(ctx, sam.userHome8Network, server.NowUtc().Add(-time.Hour))
 		store.failCard(ctx, dana.userHome8Network, server.NowUtc().Add(-time.Hour))
 		for _, mailbox := range []*userHome8Mailed{dana, sam} {
 			journey.count(ctx, mailbox.userHome8Network)
+			mail.awaitReadOnly(ctx, mailbox)
 		}
+
+		// 2. Until the worker's next hourly look evs takes a letter still. Dana's devices know that nothing pays, so none files
+		// it, and she opens it where it waits.
+		mail.sent(ctx, dana, inTheHour)
+		entries := mail.awaitEntries(ctx, dana, 2)
+		mail.requireOpens(ctx, dana, entries, inTheHour, true)
+		mail.requireOpens(ctx, dana, entries, onPro, false)
+
+		// 3. The worker looks. Dana has 90 days and Sam 30, each is told the day, and no letter is taken for either: an outside
+		// sender and the case's own are answered to come again, and hold what they send.
 		journey.pass(ctx)
-		journey.requireGrace(ctx, dana.userHome8Network, model.NetworkDowngradeGraceKindLapse, dana.fell.AddDate(0, 0, 90))
-		journey.requireGrace(ctx, sam.userHome8Network, model.NetworkDowngradeGraceKindChosen, sam.fell.AddDate(0, 0, 30))
-
-		// 2. Dana's mail keeps arriving. Mail for Sam is answered to come back later and stays with who sent it.
-		capture := closing.currentCapture()
-		inTheLapse := capture.CanaryText("the letter to Dana in her lapse")
-		requireHome5HostedMailStatus(ctx, t, dana.api, false)
-		requireHome5HostedMailStatus(ctx, t, sam.api, true)
-		mail.sent(ctx, dana, inTheLapse)
-		mail.requireWaiting(ctx, dana, mail.awaitEntries(ctx, dana, 1)[0], inTheLapse)
-		mail.awaitRefused(ctx, sam)
-		toSam := mail.deferred(ctx, sam, capture.CanaryText("the letter to Sam after he cancelled"))
-		mail.awaitEntries(ctx, sam, 0)
-
-		// 3. Dana's mailbox reaches what her old plan allowed.
-		journey.count(ctx, dana.userHome8Network)
-		grace, err := model.GetNetworkDowngradeGrace(ctx, dana.NetworkId)
-		if err != nil || grace == nil || grace.PaidStorageLimitByteCount <= grace.StoredByteCount {
-			t.Fatalf("Dana's lapse leaves her mail no room: %+v, %v", grace, err)
-		}
-		clearLimit, err := worldSetNetworkLimit(ctx, dana.NetworkId, "storage", grace.StoredByteCount)
-		if err != nil {
+		journey.requirePlanEnd(ctx, dana.userHome8Network, false, journey.looked)
+		journey.requirePlanEnd(ctx, sam.userHome8Network, true, journey.looked)
+		journey.requireNoGrace(ctx, journey.networks...)
+		journey.requireMails(ctx)
+		if err := world.Restart(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
-		mail.awaitRefused(ctx, dana)
-		requireHome5HostedMailStatus(ctx, t, dana.api, true)
-		toDana := mail.deferred(ctx, dana, capture.CanaryText("the letter to Dana at the old limit"))
-		mail.awaitEntries(ctx, dana, 1)
+		mail.requireRefused(ctx, dana)
+		mail.requireRefused(ctx, sam)
+		toDana := mail.deferred(ctx, dana, capture.CanaryText("the letter to Dana after her card failed"))
+		toSam := mail.deferred(ctx, sam, capture.CanaryText("the letter to Sam after he cancelled"))
+		mail.awaitEntries(ctx, sam, 0)
+		entries = mail.awaitEntries(ctx, dana, 2)
+		mail.requireOpens(ctx, dana, entries, inTheHour, true)
+		mail.requireOpens(ctx, dana, entries, onPro, false)
 		if run.Chaos {
 			// the senders keep what waits while the edge that takes it goes
 			if err := world.Restart(WorldBlockMxedge); err != nil {
@@ -110,20 +117,27 @@ func TestE2eUserHome8Mail(t *testing.T) {
 			run.AddFaults(1)
 		}
 
-		// 4. Sam takes hosting again on day 20 and Dana on day 60. Nobody sends anything again.
-		journey.clock.advanceTo(sam.fell.AddDate(0, 0, 20))
-		journey.pass(ctx)
+		// 4. Sam takes hosting again on day 20 and Dana on day 60, after every notice that was due by then. Nobody sends
+		// anything again. No day counts for either now, and what waited is filed.
+		journey.walk(ctx, sam.fell.AddDate(0, 0, 20))
 		journey.buyHosting(ctx, sam.userHome8Network)
 		mail.arrived(ctx, sam, toSam, 1)
-		journey.clock.advanceTo(dana.fell.AddDate(0, 0, 60).Add(-userHome8LookAround))
 		journey.pass(ctx)
-		clearLimit()
+		journey.requireNoPlanEnd(ctx, sam.userHome8Network)
+		journey.walk(ctx, dana.fell.AddDate(0, 0, 60).Add(2*time.Hour))
+		journey.requirePlanEnd(ctx, dana.userHome8Network, false, dana.planEnd.unpaid)
+		mail.requireOpens(ctx, dana, mail.awaitEntries(ctx, dana, 2), inTheHour, true)
 		journey.buyHosting(ctx, dana.userHome8Network)
-		mail.arrived(ctx, dana, toDana, 2)
+		mail.arrived(ctx, dana, toDana, 3)
+		mail.awaitFiled(ctx, dana, 3)
+		mail.awaitFiled(ctx, sam, 1)
+		journey.pass(ctx)
 		for _, mailbox := range []*userHome8Mailed{dana, sam} {
 			journey.requireNoGrace(ctx, mailbox.userHome8Network)
+			journey.requireNoPlanEnd(ctx, mailbox.userHome8Network)
 			requireHome5HostedMailStatus(ctx, t, mailbox.api, false)
 		}
+		journey.requireMails(ctx)
 		mail.from.Prover().Stop()
 		for _, mailbox := range []*userHome8Mailed{dana, sam} {
 			entries, err := mailListAll(ctx, mailbox.mail.ReaderMail, settings.Mail.ListEntryCount)
@@ -189,7 +203,7 @@ func (self *userHome8MailCase) open(ctx context.Context, journey *userHome8Journ
 		self.t.Fatal(err)
 	}
 	opened := &userHome8Network{WorldNetwork: network.WorldNetwork}
-	journey.networks = append(journey.networks, opened)
+	journey.follow(ctx, opened)
 	return &userHome8Mailed{userHome8Network: opened, mail: network, api: api}
 }
 
@@ -241,35 +255,75 @@ func (self *userHome8MailCase) awaitEntries(ctx context.Context, of *userHome8Ma
 	return awaitHome5HostedMailbox(ctx, self.t, of.mail.ReaderMail, count, self.settings.Mail)
 }
 
-// The reader's device opens the message of token from its deposit, which its read-only mailbox has not filed.
-func (self *userHome8MailCase) requireWaiting(ctx context.Context, of *userHome8Mailed, entry *sidecar.MailViewEntry, token string) {
+// The reader's device opens the message of token among entries, from its deposit where it is one that a read-only mailbox
+// has not filed (waiting), else from the mailbox.
+func (self *userHome8MailCase) requireOpens(ctx context.Context, of *userHome8Mailed, entries []*sidecar.MailViewEntry, token string, waiting bool) {
 	self.t.Helper()
+	index := slices.IndexFunc(entries, func(entry *sidecar.MailViewEntry) bool { return strings.Contains(entry.Entry.GetSubject(), token) })
+	if index < 0 {
+		self.t.Fatalf("%s's reader does not list %s among %d letters", of.Name, token, len(entries))
+	}
+	entry := entries[index]
 	read, err := mailReadEntry(ctx, of.mail.ReaderMail, entry)
-	if err != nil || !entry.Waiting || !read.Read.Waiting || !strings.Contains(read.Read.Entry.GetSubject(), token) || !strings.Contains(read.Read.Text, token) {
-		self.t.Fatalf("%s's reader does not open %s where it waits: %+v, %+v, %v", of.Name, token, entry, read, err)
+	if err != nil || entry.Waiting != waiting || read.Read.Waiting != waiting || !strings.Contains(read.Read.Entry.GetSubject(), token) || !strings.Contains(read.Read.Text, token) {
+		self.t.Fatalf("%s's reader does not open %s, unfiled %t: %+v, %+v, %v", of.Name, token, waiting, entry, read, err)
 	}
 }
 
-// Waits until the mailbox's receiver answers a sender to come back later, before it takes any of the message.
-func (self *userHome8MailCase) awaitRefused(ctx context.Context, of *userHome8Mailed) {
+// Waits until the network's reader shows count messages, each filed in the mailbox.
+func (self *userHome8MailCase) awaitFiled(ctx context.Context, of *userHome8Mailed, count int) {
 	self.t.Helper()
-	stopAfterRcpt := errors.New("the probe ends before DATA")
-	probe := &WorldMailDelivery{
-		Dns: of.mail.MailDns, From: self.world.dnssec.sender.Address("probe"), To: of.mail.Addresses[:1],
-		AfterRcpt: func() error { return stopAfterRcpt },
+	var entries []*sidecar.MailViewEntry
+	if err := controlPlaneAwait(ctx, self.settings.Mail.Timeout, self.settings.Mail.RetryInterval, func() (bool, error) {
+		listed, err := mailListAll(ctx, of.mail.ReaderMail, self.settings.Mail.ListEntryCount)
+		entries = listed
+		return err == nil && len(entries) == count && !slices.ContainsFunc(entries, func(entry *sidecar.MailViewEntry) bool { return entry.Waiting }), nil
+	}); err != nil {
+		self.t.Fatalf("%s's mailbox did not file %d letters: %+v, %v", of.Name, count, entries, err)
 	}
+}
+
+// Waits until every device of the mailbox's network knows that nothing pays for it, from which on none files a letter.
+func (self *userHome8MailCase) awaitReadOnly(ctx context.Context, of *userHome8Mailed) {
+	self.t.Helper()
+	for _, device := range of.Devices() {
+		var limits *sidecar.QuotaLimits
+		if err := controlPlaneAwait(ctx, userHome8ShownLimit, 100*time.Millisecond, func() (bool, error) {
+			limits, _ = device.Sidecar().StorageLimits()
+			return sidecar.MailGraceOf(limits, true).ReadOnly(), nil
+		}); err != nil {
+			self.t.Fatalf("%s does not hold its mailbox read-only after the plan: %+v, %v", device.Name, limits, err)
+		}
+	}
+}
+
+// An outside sender's letter to the mailbox is answered at its end to come again later, 451 4.3.0, and none of it is kept.
+// Any other refusal on the way is tried again, as a sender does.
+func (self *userHome8MailCase) requireRefused(ctx context.Context, of *userHome8Mailed) {
+	self.t.Helper()
+	sender, kind, address := self.world.dnssec.sender, worldSenderAligned, of.mail.Addresses[0]
+	from := sender.Address(kind.String())
+	message, err := sender.Message(ctx, kind, from, address, "After the plan", "after-the-plan-"+of.NetworkId.String()+"@"+sender.Domain(), "Nobody keeps this letter.")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	settings := *self.settings.Mail
+	settings.SenderAddress, settings.SenderHelo = sender.Source(kind), sender.settings.MtaHost
+	delivery := &WorldMailDelivery{Dns: of.mail.MailDns, From: from, To: []string{address}, Message: message}
 	var answered error
 	if err := controlPlaneAwait(ctx, userHome8ShownLimit, time.Second, func() (bool, error) {
-		answered = self.world.DeliverMail(ctx, probe, self.settings.Mail)
+		if answered = self.world.DeliverMail(ctx, delivery, &settings); answered == nil {
+			return false, errors.New("the receiver took the letter")
+		}
 		reply := mailSmtpReplyOf(answered)
-		return reply != nil && reply.Code == 452 && strings.HasPrefix(reply.Msg, "4.2.2 ") && strings.HasPrefix(answered.Error(), "RCPT:"), nil
+		return reply != nil && reply.Code == 451 && strings.HasPrefix(reply.Msg, "4.3.0") && strings.HasPrefix(answered.Error(), "the DATA's end:"), nil
 	}); err != nil {
-		self.t.Fatalf("%s's receiver did not answer 452 4.2.2 at RCPT: %v (%v)", of.Name, answered, err)
+		self.t.Fatalf("%s's receiver did not answer 451 4.3.0 at the letter's end: %v (%v)", of.Name, answered, err)
 	}
 }
 
 // HOME-8 after a compute plan: Dana's 41 GB stay in the hosted store on her credits, with 30 days of them set aside,
-// while she keeps Pro and after that ends too. No free window starts, no warning goes out, and every hour is charged.
+// while she keeps Pro and after that ends too. No day counts for them, no notice goes out, and every hour is charged.
 func TestE2eUserHome8OnCredits(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
@@ -289,6 +343,8 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 		}
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
+		answerUserPlanEndStripe(t)
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
 		defer cancel()
 		dana := newUserTierStorageOwner(ctx, t, world, binary)
@@ -309,11 +365,12 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 			journey.pass(ctx)
 			journey.jobs.run(ctx)
 			journey.requireNoGrace(ctx, network)
+			journey.requireNoPlanEnd(ctx, network)
 			if sent := len(journey.mailbox.mails); sent != 0 {
-				t.Fatalf("%s: %d owners were warned of a deletion", step, sent)
+				t.Fatalf("%s: %d owners were told of a deletion", step, sent)
 			}
-			if state := dana.laptop.Sidecar().StorageStatus(); state.GraceKind != "" || !state.GraceEnd.IsZero() {
-				t.Fatalf("%s: the laptop shows a %s window to %s", step, state.GraceKind, state.GraceEnd)
+			if state := dana.laptop.Sidecar().StorageStatus(); state.GraceKind != "" || !state.GraceEnd.IsZero() || state.PlanEnd != nil {
+				t.Fatalf("%s: the laptop shows a %q window to %s, and after the plan %+v", step, state.GraceKind, state.GraceEnd, state.PlanEnd)
 			}
 			balance.hour(ctx)
 			// the app and ur show the reserve beside the balance
@@ -330,8 +387,8 @@ func TestE2eUserHome8OnCredits(t *testing.T) {
 		}
 		noWindow("on Pro")
 
-		// 2. Pro ends too, and the worker looks again on each day a window would have warned her or ended.
-		if err := worldAgeProRows(ctx, networkId, userHome8ProEnd(ctx, networkId).Sub(server.NowUtc().Add(-time.Hour))); err != nil {
+		// 2. Pro ends too, and the worker looks again on each day a notice would have told her of, or the files have gone.
+		if err := worldAgeProRows(ctx, networkId, userProEnd(ctx, networkId).Sub(server.NowUtc().Add(-time.Hour))); err != nil {
 			t.Fatal(err)
 		}
 		if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierFree || plan.Hosted || !plan.OnCredits {

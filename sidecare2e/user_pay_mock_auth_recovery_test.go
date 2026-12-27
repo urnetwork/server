@@ -355,6 +355,8 @@ type pay3BillingMail struct {
 	templateName string
 	subject      string
 	body         string
+	// the notice after a plan's end that it is, nil for any other
+	planEnd *userPlanEndMail
 }
 
 // Collect messages instead of forwarding them to a mail provider.
@@ -373,6 +375,13 @@ func (self *pay3BillingMailbox) SendAccountMessageTemplate(recipient string, tem
 		message.kind = computeledger.ComputeNoticeKind(notice.Kind)
 		message.subject = subject
 		message.body = strings.Join(strings.Fields(body), " ")
+	}
+	notice, err := readUserPlanEndMail(recipient, template)
+	if err != nil {
+		return err
+	}
+	if notice != nil {
+		message.planEnd, message.subject, message.body = notice, notice.subject, notice.body
 	}
 	self.messages = append(self.messages, message)
 	return nil
