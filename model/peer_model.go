@@ -1419,6 +1419,40 @@ func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId
 	})
 	RemoveNetworkProxyPeer(ctx, networkId, clientId)
 	RemoveNetworkProviderPeer(ctx, networkId, clientId)
+	removeNetworkPeerStorePlace(ctx, networkId, clientId)
+}
+
+// Deletes what the peer registry keeps of clientIds, clients of a deleted network, each under a key of its own.
+func removeDeletedNetworkClientPeerState(ctx context.Context, networkId server.Id, clientIds []server.Id) {
+	forEachReapedClientRedisChunk(clientIds, func(chunk []server.Id) {
+		keys := []string{}
+		for _, clientId := range chunk {
+			keys = append(keys,
+				networkPeerMemberKey(networkId, clientId),
+				networkPeerMutationVersionKey(networkId, clientId),
+				networkPeerReleasedKey(networkId, clientId),
+				networkPeerLeftAclGroupKey(networkId, "default", clientId),
+				networkPeerLeftAclGroupKey(networkId, "isolated", clientId),
+			)
+		}
+		// one network's keys share a slot
+		server.Redis(ctx, func(r server.RedisClient) {
+			server.Raise(r.Del(ctx, keys...).Err())
+		})
+	})
+}
+
+// Deletes the peer registry of a deleted network that has no client left: who was connected, who left and who may
+// connect.
+func removeDeletedNetworkPeerState(ctx context.Context, networkId server.Id) {
+	keys := append(networkPeerAdmitKeys(networkId),
+		networkPeerMetaKey(networkId),
+		networkPeerDisconnectedKey(networkId),
+		networkPeerEventIdKey(networkId),
+	)
+	server.Redis(ctx, func(r server.RedisClient) {
+		server.Raise(r.Del(ctx, keys...).Err())
+	})
 }
 
 // Registers or refreshes one hosted proxy or isolated client unless its slot
