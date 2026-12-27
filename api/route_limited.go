@@ -184,11 +184,15 @@ var limitedSignInRoutes = map[string]bool{
 
 // The routes any credential may call and a limited sign-in may not: what sets up
 // or refuses a device of the network, or writes its signed record. A sidecar calls them with
-// its own credential, which is never a limited sign-in.
+// its own credential, which is never a limited sign-in. And what acts for a network in a case about its name,
+// which somebody with no account does with no sign-in at all.
 var limitedSignInRefusedRoutes = map[string]bool{
 	"DELETE /network/bridge/share/([^/]+)": true,
 	"POST /acl/accept-invite":              true,
 	"POST /acl/invite":                     true,
+	"POST /names/case":                     true,
+	"POST /names/case-act":                 true,
+	"POST /names/claim":                    true,
 	"POST /network/config/adopt":           true,
 	"POST /network/config/delta":           true,
 	"POST /network/config/projection":      true,
