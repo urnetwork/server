@@ -65,6 +65,9 @@ func Testing_WithHandler(route *Route, handler http.HandlerFunc) *Route {
 	if route.agentKeysAllowed {
 		replaced.handler = agentKeyRouteMark(replaced.handler)
 	}
+	if route.credentialsCounted {
+		replaced.handler = accountCallRouteMark(route.id, replaced.handler)
+	}
 	if route.clientCredentialRefusal != nil {
 		replaced.handler = clientCredentialGate(route.clientCredentialRefusal, replaced.handler)
 	}

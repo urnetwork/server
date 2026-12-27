@@ -5677,6 +5677,134 @@
     },
     {
       "type": "timeseries",
+      "title": "tokens signed with a revoked key, last 10 minutes",
+      "description": "Refused tokens that a key listed under jwt.yml's revoked_public_keys signed, by service (session/by_jwt_revoked_key.go; alert RevokedKeyTokens). A request that passes connect's front counts there and at the api. Beside it, every refused token checked against a revoked key, by result: match, no_match, and limited, not checked because the process had used up the second's checks, so while limited is above zero the first count is a lower bound.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 318
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service) (increase(urnetwork_auth_jwt_rejections_total{env=\"$env\",cause=\"revoked_key\"}[10m]))",
+          "refId": "A",
+          "legendFormat": "refused / {{service}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (result) (increase(urnetwork_auth_jwt_revoked_key_checks_total{env=\"$env\"}[10m]))",
+          "refId": "B",
+          "legendFormat": "checks / {{result}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "validator classes and mailed links checked, by the key that signed, last 10 minutes",
+      "description": "Checks of the signed tokens that are no sign-in tokens, by purpose and by what the key that decided is (session/derived_key.go). signing, next and previous verified the token: the key that signs now, one that doesn't yet, and one that stopped within the purpose's grace period. The rest are refused: not_allowed, a held key that may not sign it; none, no held key; limited, not told apart because the process had used up the second's checks. The second query names the held keys by kid, the id sign-in tokens carry in the open. not_allowed for validator_class pages (alert DerivedTokenKeyNotAllowed); for links it is usually an old email.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 318
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (purpose, key) (increase(urnetwork_auth_derived_token_checks_total{env=\"$env\"}[10m]))",
+          "refId": "A",
+          "legendFormat": "{{purpose}} / {{key}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (purpose, key, kid) (increase(urnetwork_auth_derived_token_key_checks_total{env=\"$env\",key!=\"signing\"}[10m]))",
+          "refId": "B",
+          "legendFormat": "{{purpose}} / {{key}} / {{kid}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
       "title": "\u00a74 exhaustion refusals by payer bucket / min (largest 5)",
       "datasource": {
         "type": "prometheus",
@@ -5686,7 +5814,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 318
+        "y": 326
       },
       "fieldConfig": {
         "defaults": {
@@ -5747,7 +5875,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 318
+        "y": 326
       },
       "fieldConfig": {
         "defaults": {
@@ -5800,7 +5928,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 318
+        "y": 326
       },
       "fieldConfig": {
         "defaults": {
@@ -5840,6 +5968,135 @@
         }
       ],
       "description": "urnetwork_contract_exhausted_payers: the distinct payer networks a process refused for their exhaustion in its last full minute, at most 65,536; the largest process by job. Processes see overlapping payers, so they are not summed. Hundreds of payers is out-of-data users; a handful with many refusals is one payer's clients."
+    },
+    {
+      "type": "row",
+      "title": "old tokens (session/old_tokens.go)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 334
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "old tokens by place and outcome / s",
+      "description": "Presented tokens past their expiration or without a registered claim, each presentation counted once, by condition with its gate in auth.yml (expired: reject_expired; missing_expiration and missing_claims: reject_missing_expiration; a token in more than one counts in each), by credential kind, by place (front: read to choose the rate limit; api: a request's sign-in; connection: a connection's sign-in; verify: read by /auth/verify, which needs no sign-in) and by what the check of the token's client answered. A gate decides about the accepted series, and at verify whether the caller counts as signed in; the client check refuses the refused ones itself, and the other unchecked ones were not asked about, or not answered.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 335
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (condition, kind, place) (rate(urnetwork_auth_old_tokens_total{env=\"$env\",outcome=\"accepted\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "accepted {{condition}} / {{kind}} / {{place}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (condition, kind, place, outcome) (rate(urnetwork_auth_old_tokens_total{env=\"$env\",outcome!=\"accepted\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "{{outcome}} {{condition}} / {{kind}} / {{place}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "open connections with an old token",
+      "description": "Open connections whose token is past its expiration or without a registered claim, by condition; a connection in more than one counts in each. A token that expires on an open connection is counted from the connection's next recheck, at most a minute later.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 335
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (condition) (urnetwork_auth_old_token_connections{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{condition}}"
+        }
+      ]
     }
   ]
 }

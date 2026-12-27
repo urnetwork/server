@@ -205,8 +205,8 @@ func closeExpiredContractsSweepPageResult(ctx context.Context, args *CloseExpire
 // unresolved rows return. Interrupted or unattested work keeps the original args.
 func closeExpiredContractsPageResult(ctx context.Context, args *CloseExpiredContractsArgs, c int64, next *model.ContractExpiryCursor, err error) (*CloseExpiredContractsResult, error) {
 	// The model alone can attest that every selected row completed and
-	// every failure is a verified still-reserved dispute or completed
-	// no-payout quarantine. Never infer authority from a mixed error join.
+	// every failure is a verified still-reserved dispute or a refused close
+	// its fallback completed. Never infer authority from a mixed error join.
 	// Scanning past an owned or recently active head is page progress,
 	// not a verified close. Continue the bounded pass without parking it
 	// at the idle cadence; completion resets to the oldest head next pass.

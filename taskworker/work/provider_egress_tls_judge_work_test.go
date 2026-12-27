@@ -250,7 +250,7 @@ func TestProviderEgressTlsJudgeChecksOnlyFindingsItCanJudge(t *testing.T) {
 		old := report("old-site", "https://old.example/", now.Add(-2*time.Hour))
 
 		verdicts := func(verdict model.ProviderEgressTlsVerdict) float64 {
-			return testutil.ToFloat64(providerEgressTlsVerdictsTotal.WithLabelValues(verdict.String()))
+			return testutil.ToFloat64(providerEgressTlsVerdictsTotal.WithLabelValues(verdict.String(), providerEgressTlsListGeneral))
 		}
 		providerBefore, retiredBefore := verdicts(model.ProviderEgressTlsVerdictProvider), verdicts(model.ProviderEgressTlsVerdictRetired)
 		verifiedBefore := testutil.ToFloat64(providerEgressTlsDirectChecksTotal.WithLabelValues("verified"))

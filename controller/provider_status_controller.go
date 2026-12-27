@@ -29,12 +29,12 @@ const providerStatusCacheTtl = 5 * time.Minute
 // The cache keys of the admission and ranking: the network's answer, the
 // caller's own client and one client. A key is renamed when what it holds
 // gains a field (v2: total_clients and reason_code; v3, the network's answer
-// only: the provided data), so an entry an older build wrote is never read
-// without them.
+// only: the provided data; v4, and v3 of the other two: the check trial), so an
+// entry an older build wrote is never read without them.
 const (
-	providerStatusNetworkCacheKey = "api_provider_status_v3"
-	providerStatusCallerCacheKey  = "api_provider_status_caller_v2"
-	providerStatusClientCacheKey  = "api_provider_status_client_v2"
+	providerStatusNetworkCacheKey = "api_provider_status_v4"
+	providerStatusCallerCacheKey  = "api_provider_status_caller_v3"
+	providerStatusClientCacheKey  = "api_provider_status_client_v3"
 )
 
 // The forms of the answer (the format query parameter).

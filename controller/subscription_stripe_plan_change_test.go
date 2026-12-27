@@ -34,7 +34,7 @@ func TestInvoiceOfAPlanChangeBillsItsNewPeriod(t *testing.T) {
 	if billed == nil || billed.Period.End != yearEnd.Unix() || *billed.Subscription != "sub_synthetic" {
 		t.Fatalf("the billed line is %+v", billed)
 	}
-	connect.AssertEqual(t, *stripeLinesGiveBack(expanded.Lines.Data), model.ProPeriodGivenBack{Market: model.SubscriptionMarketStripe, PaidEndTime: monthEnd})
+	connect.AssertEqual(t, *stripeLinesGiveBack(expanded.Lines.Data), model.ProPeriodGivenBack{Market: model.SubscriptionMarketStripe, StartTime: now, PaidEndTime: monthEnd})
 	connect.AssertEqual(t, stripeLinesGiveBack(expanded.Lines.Data[1:]), (*model.ProPeriodGivenBack)(nil))
 
 	var sales stripeSalesInvoice
@@ -61,6 +61,7 @@ func TestPlanChangeOutcome(t *testing.T) {
 		{stripe.InvoiceStatusVoid, stripe.PaymentIntentStatusCanceled, stripePlanChangeDeclined},
 		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusRequiresPaymentMethod, stripePlanChangeDeclined},
 		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusRequiresAction, stripePlanChangeConfirm},
+		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusRequiresConfirmation, stripePlanChangeConfirm},
 		{stripe.InvoiceStatusOpen, stripe.PaymentIntentStatusProcessing, stripePlanChangeProcessing},
 		{stripe.InvoiceStatusOpen, "", stripePlanChangeProcessing},
 		{stripe.InvoiceStatusDraft, "", stripePlanChangeProcessing},

@@ -49,6 +49,7 @@ func TestProviderWorkSessionLegacyConflictRollsBackEarlierJournalAndRetries(t *t
 				legacy, err := other.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 				server.Raise(err)
 				defer rollbackCloseReportTestTransaction(ctx, legacy)
+				journalConnectionWritesInTx(ctx, legacy)
 				server.RaisePgResult(legacy.Exec(ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, f.sourceConnectionId, server.NowUtc()))
 				written := readState(legacy, f.sourceId)
 				if written.sequence != before[f.sourceId].sequence+1 || written.events != before[f.sourceId].events+1 || written.receipts != before[f.sourceId].receipts {
@@ -82,6 +83,7 @@ func TestProviderWorkSessionLegacyConflictRollsBackEarlierJournalAndRetries(t *t
 			server.Raise(owner.Rollback(ctx))
 		})
 		server.Tx(ctx, func(tx server.PgTx) {
+			journalConnectionWritesInTx(ctx, tx)
 			for _, connectionId := range []server.Id{f.sourceConnectionId, f.destinationConnectionId} {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, connectionId, server.NowUtc()))
 			}
@@ -109,6 +111,7 @@ func TestProviderWorkSessionUnsignedMutationSurvivesSignedCleanupAndClose(t *tes
 	env.Run(t, func(t testing.TB) {
 		f := newProviderWorkSessionFixture(t)
 		server.Tx(f.ctx, func(tx server.PgTx) {
+			journalConnectionWritesInTx(f.ctx, tx)
 			server.RaisePgResult(tx.Exec(f.ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, f.sourceConnectionId, server.NowUtc()))
 		})
 		connectionId, _, _, _, err := ConnectNetworkClientWithIpFamily(f.ctx, f.sourceId, "192.0.2.12:10003", f.handlerId, 4)
@@ -201,6 +204,7 @@ func TestProviderWorkSessionLegacyConflictUsesProductionTxRetry(t *testing.T) {
 		attempts := 0
 		server.Tx(ctx, func(tx server.PgTx) {
 			attempts++
+			journalConnectionWritesInTx(ctx, tx)
 			_, err := tx.Exec(ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, f.sourceConnectionId, server.NowUtc())
 			if attempts == 1 {
 				var pgErr *pgconn.PgError
@@ -250,6 +254,7 @@ func TestProviderWorkSessionCommitFailureRollsBackJournalMutation(t *testing.T) 
 			server.RaisePgResult(tx.Exec(f.ctx, `CREATE TEMP TABLE provider_work_commit_parent (id int PRIMARY KEY) ON COMMIT DROP`))
 			server.RaisePgResult(tx.Exec(f.ctx, `CREATE TEMP TABLE provider_work_commit_child (parent_id int REFERENCES provider_work_commit_parent(id) DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP`))
 			server.RaisePgResult(tx.Exec(f.ctx, `INSERT INTO provider_work_commit_child(parent_id) VALUES(1)`))
+			journalConnectionWritesInTx(f.ctx, tx)
 			server.RaisePgResult(tx.Exec(f.ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, f.sourceConnectionId, server.NowUtc()))
 			var pendingSequence uint64
 			server.Raise(tx.QueryRow(f.ctx, `SELECT sequence FROM provider_work_session_head WHERE client_id=$1`, f.sourceId).Scan(&pendingSequence))

@@ -519,7 +519,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
-		// an operator's minimum reaches new connections as fast
+		KeyExchangeMinVersion:                DefaultKeyExchangeMinVersion,
+		// an operator's change of it reaches new connections as fast
 		KeyExchangeControlRefreshInterval: 10 * time.Second,
 		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
@@ -607,8 +608,13 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
-	// How often the handler reads the Redis control's `keyExchangeMinVersion`
-	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	// The first app release whose connections are refused without a
+	// post-quantum key exchange (transport_key_exchange.go). The Redis
+	// control's `keyExchangeMinVersion` can move it to a later release or turn
+	// it off at runtime, never before this. Empty refuses none.
+	KeyExchangeMinVersion string
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`.
+	// Non-positive reads it once, at start.
 	KeyExchangeControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	KeyExchangeControlReadTimeout time.Duration
@@ -763,24 +769,28 @@ func finishH3ConnectHandlerWorkers(workers *connectHandlerWorkers, stop func()) 
 	workers.wait()
 }
 
-// The connect connections of one QUIC transport, so that its close can first
-// send each of them theirs. Transport.Close sends none: a client whose
+// Connections of one QUIC transport, so that its close can first send each of
+// them theirs, all with one code. Transport.Close sends none: a client whose
 // connection it destroys learns of it only from its own idle timeout. Safe for
 // concurrent use.
-type connectQuicConns struct {
+type quicConns struct {
+	closeCode quic.ApplicationErrorCode
+
 	stateLock sync.Mutex
 	conns     map[*quic.Conn]bool
 }
 
-// A set of no connection.
-func newConnectQuicConns() *connectQuicConns {
-	return &connectQuicConns{
-		conns: map[*quic.Conn]bool{},
+// A set of no connection, whose connections close with closeCode: 0 for
+// connect's, as the handler closes one it stops serving.
+func newQuicConns(closeCode quic.ApplicationErrorCode) *quicConns {
+	return &quicConns{
+		closeCode: closeCode,
+		conns:     map[*quic.Conn]bool{},
 	}
 }
 
 // Adds a connection, until the returned remove.
-func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
+func (self *quicConns) add(conn *quic.Conn) (remove func()) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.conns[conn] = true
@@ -791,10 +801,10 @@ func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
 	}
 }
 
-// Closes every connection together, as the handler closes one it stops
-// serving, with code 0 and no reason, and waits at most timeout for the closes
-// to leave. One that closed already keeps its close. Non-positive doesn't wait.
-func (self *connectQuicConns) close(timeout time.Duration) {
+// Closes every connection together, with the set's code and no reason, and
+// waits at most timeout for the closes to leave. One that closed already keeps
+// its close. Non-positive doesn't wait.
+func (self *quicConns) close(timeout time.Duration) {
 	conns := func() []*quic.Conn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -808,7 +818,7 @@ func (self *connectQuicConns) close(timeout time.Duration) {
 		closing.Add(1)
 		go server.HandleError(func() {
 			defer closing.Done()
-			conn.CloseWithError(0, "")
+			conn.CloseWithError(self.closeCode, "")
 		})
 	}
 	if timeout <= 0 {
@@ -1237,6 +1247,10 @@ func newConnectHandlerWithPacketConns(
 	// The same switch gates the provider intent check's count of an admitted
 	// connection on a network whose peers are off.
 	settings.ProviderIntentCheckSettings.EnableNetworkPeers = exchange.settings.EnableNetworkPeers
+	if settings.ProviderIntentCheckSettings.ConnectGroup == "" {
+		// a process outside a connect group has none
+		settings.ProviderIntentCheckSettings.ConnectGroup, _ = server.Block()
+	}
 	// The exchange flag is the single drain-excuse switch: the exchange side
 	// writes the markers on drain, the announce side consumes them.
 	settings.ConnectionAnnounceSettings.EnableDrainExcuse = exchange.settings.EnableDrainExcuse
@@ -1942,6 +1956,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		if authStatus == http.StatusServiceUnavailable {
 			h1Observation.result = connectH1ResultAuthDependency
 		}
+		countConnectOldToken(byJwt, authStatus)
 		rejectAuth(authStatus, authErr)
 		return
 	}
@@ -2000,9 +2015,11 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 			h1Observation.result = connectH1ResultAuthDependency
 		}
+		countConnectOldToken(byJwt, status)
 		rejectAuth(status, leaseErr)
 		return
 	}
+	countConnectOldToken(byJwt, 0)
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
@@ -2110,15 +2127,18 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				byJwt.NetworkId,
 				clientId,
 				observation.ClientInfo.AppVersion,
+				clientAddress,
 				connectTransportH1,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
+			// runs after the deferred join of the workers registered below
+			defer providerIntentCheck.Close()
 			if !providerIntentCheck.Start() {
 				h1Observation.close(connectH1CloseClientLimit)
 				// over the client limit: no worker writes yet
 				countClientLimitKick(connectTransportH1, clientLimitKickCauseProviderIntent)
-				writeConnectH1ClientLimitExceeded(ws, self.settings.WriteTimeout)
+				writeConnectH1ClientLimitExceeded(ws, clientLimitKickCauseProviderIntent, self.settings.WriteTimeout)
 				return
 			}
 		}
@@ -2250,6 +2270,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					// continues to the resident, so the test runs in parallel.
 					if speedTest != nil && isSpeedTestProbe(message, speedTest.TestId) {
 						speedTest.TotalByteCount += model.ByteCount(len(message))
+						connectionSpeedTestReceivedBytesCounter.Add(float64(len(message)))
 					}
 
 					pingTracker.Receive()
@@ -2325,7 +2346,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			writeKick := func(cause string) {
 				h1Observation.close(connectH1CloseClientLimit)
 				countClientLimitKick(connectTransportH1, cause)
-				if err := writeConnectH1ClientLimitExceeded(ws, self.settings.WriteTimeout); err != nil {
+				if err := writeConnectH1ClientLimitExceeded(ws, cause, self.settings.WriteTimeout); err != nil {
 					recordWriteError(err)
 				}
 			}
@@ -2389,6 +2410,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					if write(chunkCopy, true) != nil {
 						return
 					}
+					connectionSpeedTestSentBytesCounter.Add(float64(len(chunk)))
 					speedTestChunksRemaining -= 1
 					if speedTestChunksRemaining == 0 {
 						stopMessage := connect.MessagePoolGet(5)
@@ -2621,7 +2643,7 @@ func (self *ConnectHandler) listenQuic(
 	quicTransport := self.NewQuicTransport(packetConn)
 	defer quicTransport.Close()
 	// each connection's close leaves before the transport's
-	servedConns := newConnectQuicConns()
+	servedConns := newQuicConns(0)
 	defer servedConns.close(self.settings.WriteTimeout)
 	listener, err := quicTransport.ListenEarly(tlsConfig, quicConfig)
 	if err != nil {
@@ -3032,6 +3054,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				refusalAppVersion = auth.AppVersion
 				return err
 			}
+			// a panic is an unavailable dependency, as on h1
+			signInStatus := http.StatusServiceUnavailable
+			defer func() { countConnectOldToken(byJwt, signInStatus) }()
 			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
 			tlsState := conn.ConnectionState().TLS
 			keyExchange = newKeyExchangeConnection(
@@ -3060,12 +3085,14 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				return refused(authErr)
 			}
 			if byJwt.ClientId == nil {
+				signInStatus = http.StatusForbidden
 				return refused(fmt.Errorf("Missing client id."))
 			}
 			var authStatus int
 			instanceId, authStatus, authErr = connectClientAuthentication(
 				session.WithStateQuerySource(authCtx, session.StateQueryConnectH3), byJwt, auth.InstanceId)
 			if authErr != nil {
+				signInStatus = authStatus
 				if connectCredentialRefused(authStatus) {
 					return refused(authErr)
 				}
@@ -3104,10 +3131,12 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				session.WithStateQuerySource(handleCtx, session.StateQueryConnectH3), byJwt, connectionId, auth.StreamLeaseVersion, self.exchange.timerSweep, closeAuthorization)
 			if leaseErr != nil {
 				if !connectAuthDependencyUnavailable(leaseErr) {
+					signInStatus = http.StatusUnauthorized
 					return refused(leaseErr)
 				}
 				return leaseErr
 			}
+			signInStatus = 0
 			connectionState := conn.ConnectionState()
 			var responseErr error
 			useH3Datagrams, useTransportDelay, responseErr = writeConnectQuicAuthResponse(
@@ -3162,7 +3191,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	kickClientLimit := func(cause string) {
 		kickOnce.Do(func() {
 			countClientLimitKick(connectTransportH3, cause)
-			closeConnectQuicClientLimitExceeded(conn)
+			closeConnectQuicClientLimitExceeded(conn, cause)
 		})
 	}
 
@@ -3180,10 +3209,13 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				byJwt.NetworkId,
 				clientId,
 				observation.ClientInfo.AppVersion,
+				clientAddress,
 				connectTransportH3,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
+			// runs after the deferred join of the workers registered below
+			defer providerIntentCheck.Close()
 			if !providerIntentCheck.Start() {
 				kickClientLimit(clientLimitKickCauseProviderIntent)
 				return

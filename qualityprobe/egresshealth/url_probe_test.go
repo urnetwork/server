@@ -65,7 +65,8 @@ func TestUrlProbeRequiresConfiguredDestinations(t *testing.T) {
 	}
 }
 
-// Normal source selection is an equal random draw, separate from the random
+// Without a share of its own, a country's normal source selection is an equal
+// random draw, separate from the random
 // destination draw. Missing country coverage stays an explicit local gap.
 func TestUrlProbeDrawsGeneralAndCountrySourcesEqually(t *testing.T) {
 	for _, countryAvailable := range []bool{false, true} {
@@ -75,7 +76,7 @@ func TestUrlProbeDrawsGeneralAndCountrySourcesEqually(t *testing.T) {
 			country := []Destination(nil)
 			if countryAvailable {
 				country = []Destination{{Name: "synthetic-country", Url: "https://country.example/", Class: ClassSite}}
-				if rand.New(rand.NewPCG(uint64(seed), 0)).IntN(2) == 1 {
+				if rand.New(rand.NewPCG(uint64(seed), 0)).Float64() < DefaultCountryTurnShare {
 					wantHost, wantSource = "country.example", "country"
 				}
 			} else {

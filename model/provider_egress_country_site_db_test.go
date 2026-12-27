@@ -84,13 +84,13 @@ func TestProviderEgressCountrySiteTallyPairsOutcomesWithTheirProvidersGeneralOut
 		starts := map[ProviderEgressCountrySiteKey]time.Time{key: now.Add(-24 * time.Hour)}
 		establishedBy := now.Add(-ProviderEgressCountrySiteMinNetworkAge)
 		testingTlsEstablishNetworks(ctx, paired, unpaired)
-		evidence := GetProviderEgressCountrySiteEvidence(ctx, starts, ProviderEgressCountrySiteRecentStart(now), establishedBy, nil)
+		evidence := GetProviderEgressCountrySiteEvidence(ctx, starts, map[ProviderEgressCountrySiteKey]bool{key: true}, ProviderEgressCountrySiteRecentStart(now), establishedBy, nil)
 		if networks := evidence[key]; len(networks) != 1 || networks[0].NetworkId != networkId ||
 			networks[0].PairedLoads != 1 || networks[0].PairedOk != 1 || networks[0].ExpectedOk != 0.75 || networks[0].Providers != 1 ||
 			networks[0].RecentPairedLoads != 1 {
 			t.Fatalf("evidence %+v", networks)
 		}
-		if networks := GetProviderEgressCountrySiteEvidence(ctx, starts, ProviderEgressCountrySiteRecentStart(now), establishedBy, []server.Id{paired})[key]; len(networks) != 1 || networks[0].PairedLoads != 0 {
+		if networks := GetProviderEgressCountrySiteEvidence(ctx, starts, map[ProviderEgressCountrySiteKey]bool{key: true}, ProviderEgressCountrySiteRecentStart(now), establishedBy, []server.Id{paired})[key]; len(networks) != 1 || networks[0].PairedLoads != 0 {
 			t.Fatalf("evidence without the excluded provider %+v", networks)
 		}
 		// the read sums the tally by the network stored with it and looks no
@@ -101,7 +101,7 @@ func TestProviderEgressCountrySiteTallyPairsOutcomesWithTheirProvidersGeneralOut
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET network_id = $2 WHERE client_id = $1`, paired, server.NewId()))
 		})
-		if networks := GetProviderEgressCountrySiteEvidence(ctx, starts, ProviderEgressCountrySiteRecentStart(now), establishedBy, nil)[key]; len(networks) != 1 ||
+		if networks := GetProviderEgressCountrySiteEvidence(ctx, starts, map[ProviderEgressCountrySiteKey]bool{key: true}, ProviderEgressCountrySiteRecentStart(now), establishedBy, nil)[key]; len(networks) != 1 ||
 			networks[0].NetworkId != networkId || networks[0].PairedLoads != 1 || networks[0].Providers != 1 {
 			t.Fatalf("evidence once the provider moved %+v, want its loads with the network that measured them", networks)
 		}
@@ -182,7 +182,7 @@ func TestProviderEgressCountrySiteReadsCountOnlyNetworksTwoWeeksOld(t *testing.T
 		testingTlsCreateNetworks(ctx, establishedBy.Add(time.Minute), young)
 
 		starts := map[ProviderEgressCountrySiteKey]time.Time{key: now.Add(-ProviderEgressCountrySiteWindow)}
-		evidence := GetProviderEgressCountrySiteEvidence(ctx, starts, ProviderEgressCountrySiteRecentStart(now), establishedBy, nil)[key]
+		evidence := GetProviderEgressCountrySiteEvidence(ctx, starts, map[ProviderEgressCountrySiteKey]bool{key: true}, ProviderEgressCountrySiteRecentStart(now), establishedBy, nil)[key]
 		if len(evidence) != 1 || evidence[0].NetworkId != agedNetworkId || evidence[0].PairedLoads != 60 || evidence[0].RecentPairedLoads != 60 {
 			t.Fatalf("evidence %+v, want only the network two weeks old", evidence)
 		}
@@ -193,7 +193,7 @@ func TestProviderEgressCountrySiteReadsCountOnlyNetworksTwoWeeksOld(t *testing.T
 
 		// a minute later the young network is two weeks old too
 		later := establishedBy.Add(time.Minute)
-		if evidence := GetProviderEgressCountrySiteEvidence(ctx, starts, ProviderEgressCountrySiteRecentStart(now), later, nil)[key]; len(evidence) != 2 {
+		if evidence := GetProviderEgressCountrySiteEvidence(ctx, starts, map[ProviderEgressCountrySiteKey]bool{key: true}, ProviderEgressCountrySiteRecentStart(now), later, nil)[key]; len(evidence) != 2 {
 			t.Fatalf("evidence %+v a minute later, want both networks with a network row", evidence)
 		}
 		if findings := GetProviderEgressCountrySiteTlsFindings(ctx, []string{key.Name}, now.Add(-ProviderEgressCountrySiteWindow), later)[key.Name]; len(findings) != 2 {

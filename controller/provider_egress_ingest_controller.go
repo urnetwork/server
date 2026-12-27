@@ -146,7 +146,9 @@ func ClaimProviderUrlProbeDueObserved(
 	outcome := ProviderUrlProbeDuePanic
 	defer func() { timing.Observe(observation, time.Since(started), server.DbTimingSample{}, outcome) }()
 	// Stored timestamps hold UTC without a timezone; keep the same UTC clock.
-	result := claim(ctx, server.NowUtc(), limit, shardIndex, shardCount, &observation)
+	now := server.NowUtc()
+	result := claim(ctx, now, limit, shardIndex, shardCount, &observation)
+	markProviderUrlProbeCountryCheckTurns(ctx, now, result.Providers)
 	if result.PriorityMaintenancePending {
 		outcome = ProviderUrlProbeDueMaintenance
 	} else {
@@ -427,6 +429,11 @@ func SubmitProviderEgressHealth(ctx context.Context, args *SubmitProviderEgressH
 	if args.ClientId == (server.Id{}) {
 		return refuseProviderEgressIngest("Missing client id.")
 	}
+	sources := (*providerEgressUrlSources)(nil)
+	if args.UrlProbeEvidence != nil {
+		sources = getProviderEgressUrlSources()
+	}
+	args = args.withValidCountryCheck(sources)
 	if err := args.UrlProbeEvidence.ValidateOutcome(args.OKCount, args.TotalCount, args.TLSAuthenticationFailure); err != nil {
 		return refuseProviderEgressIngest(err.Error())
 	}
@@ -541,7 +548,6 @@ func SubmitProviderEgressHealth(ctx context.Context, args *SubmitProviderEgressH
 		// where the destination came from, from the served catalog; the store
 		// keeps an outcome on probation out of every score
 		// (provider_egress_url_source.go)
-		sources := getProviderEgressUrlSources()
 		name := args.UrlProbeEvidence.Destination.Name
 		source, countryCodes := sources.of(args.UrlProbeEvidence.Destination)
 		if source == model.ProviderEgressUrlSourceGeneral && !model.ProviderEgressDestinationInPool(ctx, name, sources.configured(name)) {
@@ -567,6 +573,7 @@ func SubmitProviderEgressHealth(ctx context.Context, args *SubmitProviderEgressH
 	// carries QUIC to the URL, and a failed IPv6 leg only where its place
 	// carries IPv6 to it; elsewhere the outcome counts as the legs before.
 	health = model.JudgeProviderEgressLegs(ctx, health)
+	health = placeProviderEgressCountryCheck(ctx, health, sources)
 
 	recordProviderEgressUrlOutcome(health, model.StoreProviderEgressHealth(ctx, health))
 	return nil

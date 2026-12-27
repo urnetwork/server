@@ -67,10 +67,14 @@ func (self *providerIntentTestServer) requireServedProviderH1(t testing.TB, byJw
 }
 
 // A network with peers off and a limit of 2, with two intent clients that
-// failed qualification connected in its two normal slots.
+// failed qualification connected in its two normal slots, past their address
+// group's exemptions.
 func newProviderIntentPeersOffTestServer(t testing.TB, ctx context.Context) *providerIntentTestServer {
 	testServer := newProviderIntentTestServer(t, ctx)
 	testingTurnNetworkPeersOff(t, ctx, testServer.networkId)
+	// the loopback address group's failed provider exemptions are taken, so
+	// the failed providers below take normal slots
+	testServer.fillGroupExemptions(t, testingLoopbackClientAddress)
 	for range 2 {
 		_, byJwt := testServer.createFailedProvider()
 		testServer.requireServedProviderH1(t, byJwt)

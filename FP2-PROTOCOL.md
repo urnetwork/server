@@ -1388,6 +1388,17 @@ The 32-MiB tier keeps that half for now (§7.4).
 | `urnetwork_stats_provider_post_quantum` | `bucket`, `signal` (`positive`, `negative`, `none`) | stats collector | urnetwork / providers |
 | `urnetwork_findproviders2_post_quantum_requests_total` | `field` (`post_quantum_encryption`, `require_modern_provider`) | FP2 | urnetwork / providers |
 
+**The full test (§15):**
+
+| Metric | Labels | Source | Dashboard |
+|---|---|---|---|
+| `urnetwork_url_probe_full_tests_total` | `test` (`download`, `speed_test`), `country`, `outcome` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_downloads_by_site_total` | `site_host`, `outcome` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_download_bytes_per_second` | `site_host` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_download_bytes_total` | | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_full_tests_not_tested_total` | `test`, `reason` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_provider_download_site_at_rest` | `site_host` | taskworker prober and api, at each pool build | urnetwork / provider quality probes |
+
 The capability probe's metrics (capprobe/metrics.go) retire with it. Its
 dashboard, "capability-probes", is replaced by the URL-probe PQ panels, and
 its ./grafana tests move to them.
@@ -3038,3 +3049,142 @@ runner at the user's request. This work's overlapping broader run was
 stopped deliberately, not treated as a test failure or a blocked check. No
 production services, deployment or shared launcher repairs were part of
 these fixes.
+
+## 15. The full test of a URL turn
+
+A URL turn shows that a provider carries a page. It does not show how fast the
+provider carries an ordinary download, or whether the provider answers the
+app's speed test. The full test measures both. **Nothing reads its results
+yet**: no bucket, order or capability depends on them.
+
+**Which turns.** The claim marks a turn with `full_test`, and the mark travels
+to the prober with the due provider, as a PQ turn's does (§12.2).
+
+**When.** After the turn's result is fixed, and only when its IPv4 HTTPS leg
+passed. The test rides the turn's own tunnel, so it adds no tunnel, no client
+and no key registration. It takes at most 21 s of the turn's budget, never
+extends it, and is not tried when less than that is left. A later leg's failure
+(§3.2) does not prevent it.
+
+**The download** (qualityprobe/download), first:
+- One random part of 1 MiB of a large public file, over https, in one
+  connection. The first byte may take 7 s, and the read ends 3 s after it.
+- The figure is the bytes read over the time from the body's first byte to its
+  last, or over the 3 s when they run out. The slow start of a connection is in
+  it, so distance counts a little. In exchange, it repeats better from one
+  download to the next than the figure of a piece would.
+- A part this small says who is slow, not who is fastest, and one that arrives
+  almost at once gives a figure from a few milliseconds. So a rule that reads
+  the figure must treat everything above 8 MB/s, the metric's highest bucket,
+  as equally fast.
+- The files are the deployment's (`downloads` in qualityprobe.yml: `name`,
+  `url`, `byte_count`), one per site. Each turn draws one at random, so a slow
+  or refusing site shows in its own metrics. Without a list, no download is
+  made. An unusable entry is refused alone (`download_invalid`).
+- A site rests, which leaves it out of the served pool: for a day once it
+  refused a quarter of at least 20 networks it answered within four hours, or
+  failed half of at least 20 while the other sites failed less than a quarter of
+  theirs, and until the next UTC day once 6 GB of its files were read in one. A
+  network counts once at a site in the four hours, with the first of its
+  providers' downloads, so no network can put a site to rest with many of them.
+  The counts are in Redis under `{provider_download_sites}`
+  (model/provider_download_sites.go). Without Redis no site rests.
+
+**The app's speed test** (qualityprobe/speedtest), last:
+- One `/ping` at a random address of 198.18.0.0/15, port 8080, which the
+  provider's NAT answers itself. The first connection gets the app's 3 s, and a
+  second one gets 3 s more when the first went unanswered.
+- A provider recognizes these addresses. So the result says that it answers,
+  and roughly how far away it is, never how it ranks.
+
+**Evidence.** `url_probe_evidence` gains `full_test`, omitted for every turn
+that tried none:
+
+```json
+{"download": {"outcome": "measured", "host": "...", "byte_count": 1048576, "first_byte_ms": 210, "body_ms": 640, "bits_per_second": 13107200},
+ "speed_test": {"outcome": "served", "connect_ms": 120, "ping_ms": 60}}
+```
+
+| Part | Outcome | Says |
+|---|---|---|
+| download | `measured` | a figure |
+| | `failed` | the provider's path did not carry it |
+| | `refused_by_site` | the site answered and did not serve the file; nothing about the provider |
+| | `not_tested` | the prober's side; `reason` says which |
+| speed test | `served` | answered as the app would find it |
+| | `late` | answered at the second try only; the app calls it "not supported" |
+| | `refused`, `no_answer`, `broken` | the provider does not serve it |
+| | `not_tested` | the prober's side; `reason` says which |
+
+**Before a rule reads `failed` or a figure.** A site can be blocked or slow in
+one country and fine in the others. It does not rest then, and its downloads
+there fail or read slow whatever the provider. So a rule first needs the
+failures by site and country together, and it takes the middle one of several
+figures from different sites, never one alone.
+
+`reason` is set for `not_tested` alone: `no_file` (the pool named none),
+`no_time` (the URL's loads left under 21 s of the turn), `turn_ended`,
+`path_gone` (the tunnel was gone), `stalled` (the probing process stood still)
+and `one_piece` (the body came at once, so no time passed to measure it by).
+
+The ingest decodes runs strictly, so an api that predates the field refuses the
+run. The prober then sends the run again without `full_test`, and sends that
+api no more of them for the rest of the pass, as it does for `dns`.
+
+### 15.1 Which turns carry it
+
+The goal is a full test of every provider every 8 hours. The schedule
+(model/provider_url_probe_full_test_turns.go) reaches it in stages and goes
+from one to the next by itself:
+
+| Stage | Providers | Each tested every | Runs at least |
+|---|---|---|---|
+| `offer_24h` | on offer | 24 h | 24 h |
+| `offer_8h` | on offer | 8 h | 24 h |
+| `all_8h` | every provider the URL probe admits | 8 h | stays |
+
+"On offer" is what the last complete score export admitted to any bucket. A
+stage begins after a full pass of the one before: 95 % of its providers were
+tested since the pass began and within the cadence, it ran its least time, not
+counting its stops, overdue URL turns stopped it for no longer than it ran, and
+no hold is set (`ProviderFullTestSettings.Holds`).
+
+**Due.** A claimed turn is marked when its provider's last full test is older
+than the cadence less three renewal spacings (72 minutes), and it was not asked
+in the last 20 minutes. So all three tries end within the cadence, and a provider
+that passes at once is tested about every 7 hours in the 8-hour stages. A figure
+is a full test. An asked turn without one is repeated, whatever the reason (a web
+check that failed first, a failed or refused download, no time left), and the
+third in a row counts as the full test, so no provider is asked without end. Only
+`not_tested` with the reason `no_file` counts as nothing: it holds for every
+provider, and none may count as tested because no site has a file to give.
+
+**Pace.** A minute asks at most three times the stage's even rate, and a UTC day
+makes at most a quarter more downloads than the stage needs. After a roll or an
+outage the schedule catches up at that pace.
+
+**Stops.** The schedule asks nothing while a reason holds, and for 30 minutes
+after: `overdue` (over 3 % of the URL turns are overdue), `failures` (over 40 %
+of at least 200 downloads failed in the last half hour), `day_limit` (until
+00:00 UTC) and `offer` (no complete export published the offer). `overdue` and
+`day_limit` come and go whatever the tests do, and only stop the stage's time.
+`failures` and `offer` are faults, and start the stage's pass over.
+
+**State.** The plan the claims read, the last test and the last ask of each
+provider, and the day's count are in Redis under `{provider_full_test}`. The
+taskworker with URL shard 0 advances the plan every 5 minutes, and a plan not
+renewed for 20 minutes asks nothing. Without Redis no turn is marked. When the
+keys are lost, the schedule starts at its first stage. No provider gains or
+loses a place through any of this.
+
+| Metric (`urnetwork_stats_provider_full_test_*`) | Labels | Says |
+|---|---|---|
+| `target_age_share` | | share of the stage's providers tested in the last 8 hours |
+| `providers` | `tested` | all, within 8 hours, with a figure within 8 hours, within the cadence, never |
+| `oldest_age_seconds` | | age of the oldest last test |
+| `stage`, `stop` | `stage`, `reason` | 1 for the current one |
+| `stage_start_timestamp_seconds`, `updated_timestamp_seconds` | | when the stage began, when the plan was last advanced |
+| `day` | `kind` | downloads of the UTC day, and its limit |
+
+Alert: `ProviderFullTestBehind` (warp grafana/alerting/egress-probe.yml), under
+90 % within 8 hours, in the 8-hour stages and from 10 hours after each began.

@@ -40,6 +40,8 @@ import (
 type providerEgressUrlSources struct {
 	countrySites map[string][]string
 	destinations map[string]bool
+	// settings.country_checks
+	countryChecks bool
 }
 
 // The catalog's source for the outcome's destination, and for a country site
@@ -127,7 +129,7 @@ func getProviderEgressUrlSources() *providerEgressUrlSources {
 			logProviderEgressUrlSourcesUnreadable(err)
 			return providerEgressUrlSourcesLoad{failedAt: time.Now()}, true
 		}
-		sources := &providerEgressUrlSources{countrySites: map[string][]string{}, destinations: map[string]bool{}}
+		sources := &providerEgressUrlSources{countrySites: map[string][]string{}, destinations: map[string]bool{}, countryChecks: sites.Settings.CountryChecks}
 		for _, countryCode := range providerEgressCountryCodes(sites.Countries) {
 			for _, destination := range sites.Countries[countryCode] {
 				sources.countrySites[destination.Name] = append(sources.countrySites[destination.Name], countryCode)
