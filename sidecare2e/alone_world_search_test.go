@@ -166,7 +166,12 @@ func (self *aloneSearch) policy(t testing.TB, document *sidecar.ComputePolicy) {
 	for _, engine := range self.line.Engines {
 		id := sidecar.WebSearchDisclosureId(engine.Engine)
 		if !slices.ContainsFunc(document.Tiers, func(tier *sidecar.ComputePolicyTier) bool { return tier.Id == id }) {
-			document.Tiers = append(document.Tiers, &sidecar.ComputePolicyTier{Id: id, Tier: sidecar.ModelTierNotPrivate,
+			// as the release's list has them (decision 1557)
+			tier := sidecar.ModelTierNotPrivate
+			if engine.Engine == sidecar.WebSearchEngineBrave {
+				tier = sidecar.ModelTierLight
+			}
+			document.Tiers = append(document.Tiers, &sidecar.ComputePolicyTier{Id: id, Tier: tier,
 				Name: sidecar.WebSearchEngineName(engine.Engine), SinceMs: document.Disclosures[0].SinceMs})
 		}
 	}
