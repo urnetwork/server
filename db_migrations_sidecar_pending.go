@@ -189,6 +189,10 @@ func sidecarMg1CoreMigrations() []any {
 		// tagged or ephemeral one, one that came by an auth key, a sidecar's
 		// child. session_id follows its client to a later sign-in, the one
 		// column here that changes.
+		// With it, for a network whose log a store of its own holds
+		// (model/sidecar_let_in_model.go): which of its people's devices its
+		// devices let in, how (first, device, waited or log) and by whose
+		// signature, and the public halves of those devices' presence keys.
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity_binding (
 				sidecar_id uuid NOT NULL,
@@ -201,6 +205,29 @@ func sidecarMg1CoreMigrations() []any {
 				session_id uuid NULL,
 
 				PRIMARY KEY (sidecar_id, generation)
+			);
+			CREATE TABLE sidecar_let_in (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				user_id uuid NOT NULL,
+				way varchar(16) NOT NULL,
+				signer_sidecar_id uuid NULL,
+				browser boolean NOT NULL,
+				let_in_time timestamp NOT NULL,
+
+				PRIMARY KEY (sidecar_id)
+			);
+			CREATE INDEX sidecar_let_in_network_id_user_id ON sidecar_let_in (network_id, user_id);
+			CREATE TABLE sidecar_presence_key (
+				sidecar_id uuid NOT NULL,
+				key_id bytea NOT NULL,
+				key_alg integer NOT NULL,
+				public_key bytea NOT NULL,
+				not_after timestamp NOT NULL,
+				create_time timestamp NOT NULL,
+				revoke_time timestamp NULL,
+
+				PRIMARY KEY (sidecar_id, key_id)
 			)
 		`),
 		// a client binds once, whatever its sidecar_id (plan-CORE-binding-wire #2)

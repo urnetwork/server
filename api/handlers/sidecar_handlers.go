@@ -18,6 +18,11 @@ func SidecarBind(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(controller.SidecarBind, w, r)
 }
 
+// POST /sidecar/let-in: a client token only, the device that says who is let in.
+func SidecarLetIn(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(controller.SidecarLetIn, w, r)
+}
+
 // GET /sidecar/identity/<sidecar_id>[?before_generation=<g>].
 func GetSidecarIdentity(w http.ResponseWriter, r *http.Request) {
 	pathValues := router.GetPathValues(r)
