@@ -182,9 +182,9 @@ func (self hostedProxyNetwork) mayGetGrace(launchTime time.Time, now time.Time) 
 // sign-up that nobody confirmed has it too, so it counts only when it was
 // confirmed there or came from a provider.
 //
-// The sign-in tables keep when an address was added, not when it was confirmed,
-// so one that is confirmed later counts from when it was added. Each part reads
-// the few rows of one user or network by an index.
+// An address counts from when it was added, also when it was confirmed later: the
+// sign-in tables keep only that time, and a product-updates email's is its
+// consent time. Each part reads the few rows of one user or network by an index.
 const networkAddressTimeSql = `LEAST(
 	(
 		SELECT MIN(password_auth.create_time)
@@ -210,9 +210,9 @@ const networkAddressTimeSql = `LEAST(
 			)
 	),
 	(
-		SELECT MIN(updates_email.confirm_time)
+		SELECT MIN(updates_email.consent_time)
 		FROM network_product_updates_email AS updates_email
-		WHERE updates_email.network_id = network.network_id
+		WHERE updates_email.network_id = network.network_id AND updates_email.confirm_time IS NOT NULL
 	)
 ) AS network_address_time`
 
