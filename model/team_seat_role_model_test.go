@@ -246,9 +246,9 @@ func TestTeamSeatRoleProposalNeedsASeatWhereItLands(t *testing.T) {
 		RecordTeamSeatReading(self.ctx, self.reading(1), self.now)
 		self.mustPost(t, "a proposal with a seat free", propose())
 		connect.AssertEqual(t, self.signedRole(t, auditor), bridge.MemberRole_MEMBER_ROLE_AUDITOR)
-		open := self.state(t).PendingProposals()
+		open := self.state(t).OpenProposalIds()
 		connect.AssertEqual(t, len(open), 1)
-		proposalId := open[0].GetProposalId()
+		proposalId := open[0]
 
 		// the admins' own devices are not in this log, so what each would post is judged as api's hooks judge it
 		cosign := self.world.SignAsOwner(bridge.SignedType_SIGNED_AUTHORITY_COSIGN, &protocol.AuthorityCosign{Header: self.world.Header(), ProposalId: proposalId})
@@ -266,7 +266,7 @@ func TestTeamSeatRoleProposalNeedsASeatWhereItLands(t *testing.T) {
 		for i, err := range land() {
 			requireTeamSeatRefusal(t, []string{"the cosign", "the tick"}[i], err, 4, 4)
 		}
-		connect.AssertEqual(t, len(self.state(t).PendingProposals()), 1)
+		connect.AssertEqual(t, len(self.state(t).OpenProposalIds()), 1)
 		RecordTeamSeatReading(self.ctx, self.reading(2), self.now)
 		for _, err := range land() {
 			connect.AssertEqual(t, err, nil)
