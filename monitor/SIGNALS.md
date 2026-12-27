@@ -55334,14 +55334,15 @@ finding names a network.
 Classes:
 
 - `compute-search-lapses` **PAGE**: lapsed authorizations above 5% of at
-  least 20 for 10 minutes. Brave takes its payment only once a search ran, so
-  its own failures lapse.
+  least 20 for 10 minutes, or at least 5 lapsed in an hour and none settled.
+  Brave takes its payment only once a search ran, so its own failures lapse.
 - `compute-search-float-low` **PAGE**: the payer float under one day of
   searches (`urnetwork_compute_search_float_days`), or under $25
   (`urnetwork_compute_search_float_nano_usd`), with no search and no refill
   too.
 - `compute-search-failure-rate` **PAGE**: one search engine's failure rate
-  above 5% in an hour of at least 100 searches, by engine
+  above 5% in an hour of at least 100 searches, or every one of at least 5
+  failed, by engine
   (`urnetwork_compute_search_engine_outcomes_total`; its `passed_` classes,
   searches that went to the other engine before a payment left, don't count).
 - `compute-search-payee-changed` **WARN**: a device's word that an engine asks

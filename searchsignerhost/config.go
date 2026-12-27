@@ -12,8 +12,8 @@ package searchsignerhost
 // No file, or one that doesn't turn signing on, signs nothing. An engine that engines leaves out, or turns off, is
 // closed while the others are paid; without engines each is held to the program's own caps, as one without day_max_usd
 // is. The program's cap for all engines together stands above whatever is written here. A file with a key or an engine
-// this build doesn't know, or a value of another kind, turns signing off and the log says so: a misspelled engine must
-// not stay open.
+// this build doesn't know, a value of another kind, or a key with nothing behind it, as engines is once each line under
+// it is commented out, turns signing off and the log says so: a misspelled or emptied engine must not stay open.
 
 import (
 	"bytes"
@@ -84,6 +84,17 @@ func parseHostConfig(data []byte, settings *searchsigner.SearchSignerSettings) (
 	if err := decoder.Decode(file); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("it holds more than one document")
+	}
+	// decoding reads a key with no value as one that isn't there, which would leave the program's caps in its place
+	document := &yaml.Node{}
+	if err := yaml.Unmarshal(data, document); err != nil {
+		return nil, err
+	}
+	if key := hostConfigEmptyKey(document); key != "" {
+		return nil, fmt.Errorf("%s has no value: write one, or take the key out", key)
+	}
 	// the asset's units in a dollar
 	webSearch := settings.WebSearch
 	if webSearch == nil {
@@ -128,4 +139,26 @@ func parseHostConfig(data []byte, settings *searchsigner.SearchSignerSettings) (
 		read.FloatLowAmount = value
 	}
 	return &read, nil
+}
+
+// The first key in node whose value is null, or "" where each has one.
+func hostConfigEmptyKey(node *yaml.Node) string {
+	if node.Kind == yaml.AliasNode {
+		return hostConfigEmptyKey(node.Alias)
+	}
+	for index, child := range node.Content {
+		if node.Kind == yaml.MappingNode && index%2 == 1 {
+			value := child
+			for value.Kind == yaml.AliasNode {
+				value = value.Alias
+			}
+			if value.ShortTag() == "!!null" {
+				return node.Content[index-1].Value
+			}
+		}
+		if key := hostConfigEmptyKey(child); key != "" {
+			return key
+		}
+	}
+	return ""
 }
