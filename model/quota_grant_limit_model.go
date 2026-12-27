@@ -90,6 +90,53 @@ func networkTlsEndpointsLimit(ctx context.Context, networkId server.Id, tierLimi
 	return tierLimit, false, nil
 }
 
+// What a network may publish at once: its plan's tls_endpoints, and its standing's cap beside it. The plan counts pages
+// and programs alone, by published (host, port). A host on the person's own domain is one more address of a page that
+// has its unit already, so it takes a DNS entry of the plan and no endpoint (owner decision 1509), on every plan alike.
+// The standing's cap is no plan's: in a network's first days, and while it is restricted, each own host counts toward
+// it too, since one more address of a page is one more place for a page nobody has reviewed.
+type tlsEndpointsRoom struct {
+	// The limit that is reached first, -1 for none.
+	Limit int64
+	// The network's own hosts, where the standing's cap is that limit, else 0.
+	CustomHostCount int64
+	// Whether it is the standing's cap, which no plan lifts.
+	StandingBinds bool
+}
+
+// The endpoints the network may have published, -1 for no limit.
+func (self *tlsEndpointsRoom) Remaining() int64 {
+	if self.Limit < 0 {
+		return self.Limit
+	}
+	return max(0, self.Limit-self.CustomHostCount)
+}
+
+func newTlsEndpointsRoom(tierLimit int64, standing int64, customHostCount int64) *tlsEndpointsRoom {
+	plan := &tlsEndpointsRoom{Limit: tierLimit}
+	if standing < 0 {
+		return plan
+	}
+	capped := &tlsEndpointsRoom{Limit: standing, CustomHostCount: customHostCount, StandingBinds: true}
+	if 0 <= tierLimit && tierLimit < capped.Remaining() {
+		return plan
+	}
+	return capped
+}
+
+// The network's room, tierLimit its tier's and rows' (-1 for none). A standing that does not read is an error.
+func networkTlsEndpointsRoom(ctx context.Context, networkId server.Id, tierLimit int64) (*tlsEndpointsRoom, error) {
+	standing, _, err := networkTlsEndpointsLimit(ctx, networkId, proSidecarLimitNone)
+	if err != nil {
+		return nil, err
+	}
+	customHostCount := int64(0)
+	if 0 <= standing {
+		customHostCount = dnsCustomHostCount(ctx, networkId)
+	}
+	return newTlsEndpointsRoom(tierLimit, standing, customHostCount), nil
+}
+
 // The sequencer's grant activation limits: a GrantActivate that passed at state, the tip api appends at,
 // sequenced at timeMs, is refused past the network's tls_endpoints, after its standing, with a
 // *QuotaRefusalError. Anything else passes.
@@ -118,21 +165,19 @@ func CheckGrantActivationLimits(ctx context.Context, networkId server.Id, state 
 		return err
 	}
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-	limit, standingBinds, err := networkTlsEndpointsLimit(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
+	// a standing guards against abuse, so one that does not read refuses, and the writer asks again
+	room, err := networkTlsEndpointsRoom(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
 	if err != nil {
 		return fmt.Errorf("the network's standing: %w", err)
 	}
-	remaining, customCount := limit, int64(0)
-	if limit >= 0 {
-		customCount = dnsCustomHostCount(ctx, networkId)
-		remaining = max(0, limit-customCount)
-	}
-	refusal := sidecar.AclCheckTlsEndpoints(acl, ask, timeMs, remaining, !standingBinds)
+	refusal := sidecar.AclCheckTlsEndpoints(acl, ask, timeMs, room.Remaining(), !room.StandingBinds)
 	if refusal == nil {
 		return nil
 	}
-	refusal.Limit, refusal.Used = limit, refusal.Used+customCount
-	if !standingBinds {
+	refusal.Limit, refusal.Used = room.Limit, refusal.Used+room.CustomHostCount
+	if room.StandingBinds {
+		refusal.UntilMs = quotaRefusalUntilMs(NetworkFirstDaysEndTime(ctx, networkId))
+	} else {
 		refusal.Upgrade = quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, refusal.Used, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey))
 	}
 	return NewQuotaRefusalError(refusal)
