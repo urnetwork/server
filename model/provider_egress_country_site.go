@@ -16,11 +16,12 @@ import (
 // 2026-11-08: "the graduation needs to be automatic not manual, since we will
 // not maintain manual lists").
 //
-// A country site starts on probation: its outcomes are recorded and counted in
-// the rolling quota, never scored (provider_egress_url_source.go). Each of its
-// outcomes is paired, at ingest, with the same provider's own general outcomes
-// of the eight hours before it (the pair tally), so the comparison is with the
-// same exit at the same time. Once a day the pool refresh judges every listed
+// A country site starts on probation, its trial: it is loaded beside a turn's
+// general load and never in its place, and each of its outcomes is paired, at
+// ingest, with that load's (provider_egress_country_trial.go). Once it is scored
+// it is drawn in place of a general destination, and each of its outcomes is
+// paired with the same provider's own general outcomes of the eight hours before
+// it (the pair tally). Once a day the pool refresh judges every listed
 // country site on that tally and stores its state here; the ingest reads the
 // state for each outcome. Scored country outcomes count where scored outcomes
 // count (Quality, Speed, the index, ranking), never in the Online rule or its
@@ -138,10 +139,12 @@ type ProviderEgressCountrySite struct {
 	// when it last went on probation: first listed, its URL changed, or
 	// demoted. Only evidence from then on can graduate it.
 	ProbationSince time.Time
-	GraduatedTime  *time.Time
-	DemotedTime    *time.Time
-	DemoteCount    int
-	DemoteReason   string
+	// the comparison that trial began under (ProviderEgressCountryTrialVersion)
+	TrialVersion  int
+	GraduatedTime *time.Time
+	DemotedTime   *time.Time
+	DemoteCount   int
+	DemoteReason  string
 	// the last judgement
 	JudgedTime       *time.Time
 	Judgement        string
@@ -172,7 +175,7 @@ var ProviderEgressCountrySiteStates = []string{"probation", "scored", "demoted"}
 
 const providerEgressCountrySiteColumns = `name, country_code, url, scored, probation_since, graduated_time,
 	demoted_time, demote_count, demote_reason, judged_time, judgement, network_count, provider_count,
-	paired_load_count, paired_difference, lower_bound, upper_bound, update_time`
+	paired_load_count, paired_difference, lower_bound, upper_bound, update_time, trial_version`
 
 // Every stored state.
 func GetProviderEgressCountrySites(ctx context.Context) map[ProviderEgressCountrySiteKey]*ProviderEgressCountrySite {
@@ -187,7 +190,7 @@ func GetProviderEgressCountrySites(ctx context.Context) map[ProviderEgressCountr
 					&state.Name, &state.CountryCode, &state.Url, &state.Scored, &state.ProbationSince,
 					&state.GraduatedTime, &state.DemotedTime, &state.DemoteCount, &state.DemoteReason,
 					&state.JudgedTime, &state.Judgement, &state.NetworkCount, &state.ProviderCount,
-					&state.PairedLoadCount, &difference, &lower, &upper, &state.UpdateTime,
+					&state.PairedLoadCount, &difference, &lower, &upper, &state.UpdateTime, &state.TrialVersion,
 				))
 				state.PairedDifference, state.LowerBound, state.UpperBound = providerEgressFloat64(difference), providerEgressFloat64(lower), providerEgressFloat64(upper)
 				states[state.ProviderEgressCountrySiteKey] = state
@@ -241,7 +244,7 @@ func SetProviderEgressCountrySites(ctx context.Context, states []*ProviderEgress
 		for _, state := range states {
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO provider_egress_country_site (`+providerEgressCountrySiteColumns+`)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 				ON CONFLICT (name, country_code) DO UPDATE SET
 					url = EXCLUDED.url,
 					scored = EXCLUDED.scored,
@@ -258,12 +261,13 @@ func SetProviderEgressCountrySites(ctx context.Context, states []*ProviderEgress
 					paired_difference = EXCLUDED.paired_difference,
 					lower_bound = EXCLUDED.lower_bound,
 					upper_bound = EXCLUDED.upper_bound,
-					update_time = EXCLUDED.update_time`,
+					update_time = EXCLUDED.update_time,
+					trial_version = EXCLUDED.trial_version`,
 				state.Name, state.CountryCode, state.Url, state.Scored, state.ProbationSince.UTC(),
 				utc(state.GraduatedTime), utc(state.DemotedTime), state.DemoteCount, providerEgressTruncate(state.DemoteReason, 256),
 				utc(state.JudgedTime), providerEgressTruncate(state.Judgement, 512), state.NetworkCount, state.ProviderCount,
 				state.PairedLoadCount, providerEgressFloat32(state.PairedDifference), providerEgressFloat32(state.LowerBound),
-				providerEgressFloat32(state.UpperBound), now,
+				providerEgressFloat32(state.UpperBound), now, int16(state.TrialVersion),
 			))
 		}
 	})
@@ -361,76 +365,101 @@ type ProviderEgressCountrySiteNetworkEvidence struct {
 // site alike). A provider's loads count for the network the tally stored with
 // them. Only networks created by establishedBy are read: a younger network,
 // or one with no network row, is no evidence
-// (ProviderEgressCountrySiteMinNetworkAge).
+// (ProviderEgressCountrySiteMinNetworkAge). scored names the sites judged as
+// drawn ones, on the outcomes drawn in place of general ones; every other is on
+// trial, and judged on its country checks alone.
 func GetProviderEgressCountrySiteEvidence(
 	ctx context.Context,
 	windowStarts map[ProviderEgressCountrySiteKey]time.Time,
+	scored map[ProviderEgressCountrySiteKey]bool,
 	recentStart time.Time,
 	establishedBy time.Time,
 	excluded []server.Id,
 ) map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence {
 	evidence := map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence{}
-	if len(windowStarts) == 0 {
-		return evidence
-	}
-	names, countryCodes, starts := []string{}, []string{}, []time.Time{}
 	for key, start := range windowStarts {
-		names = append(names, key.Name)
-		countryCodes = append(countryCodes, key.CountryCode)
-		starts = append(starts, start.UTC().Truncate(24*time.Hour))
+		tallyTable := providerEgressCountryTrialTallyTable
+		if scored[key] {
+			tallyTable = providerEgressCountryScoredTallyTable
+		}
+		if networks := getProviderEgressCountrySiteTallyEvidence(ctx, tallyTable, key, start, recentStart, establishedBy, excluded); 0 < len(networks) {
+			evidence[key] = networks
+		}
+	}
+	return evidence
+}
+
+// One site's evidence of GetProviderEgressCountrySiteEvidence. A site is read by
+// itself, day by day through either tally's key, so no statement reads more than
+// one site's week however many sites and providers the lists reach.
+func getProviderEgressCountrySiteTallyEvidence(
+	ctx context.Context,
+	tallyTable string,
+	key ProviderEgressCountrySiteKey,
+	windowStart time.Time,
+	recentStart time.Time,
+	establishedBy time.Time,
+	excluded []server.Id,
+) []ProviderEgressCountrySiteNetworkEvidence {
+	windowStart, recentStart = windowStart.UTC().Truncate(24*time.Hour), recentStart.UTC().Truncate(24*time.Hour)
+	first := windowStart
+	if recentStart.Before(first) {
+		first = recentStart
+	}
+	days := []time.Time{}
+	for day := first; day.Before(recentStart.AddDate(0, 0, ProviderEgressCountrySiteRecentDays)); day = day.AddDate(0, 0, 1) {
+		days = append(days, day)
 	}
 	if excluded == nil {
 		excluded = []server.Id{}
 	}
+	networks := []ProviderEgressCountrySiteNetworkEvidence{}
 	server.Db(ctx, func(conn server.PgConn) {
 		// the tally is summed by the network each row carries, and the
 		// network's age is read once per network after that, so the read looks
-		// up no provider and only as many networks as measured the sites
+		// up no provider and only as many networks as measured the site. The
+		// excluded providers are joined, so each row looks them up once however
+		// many they are
 		result, err := conn.Query(ctx, `
-			WITH site AS (
-				SELECT * FROM unnest($1::varchar[], $2::varchar[], $3::date[]) AS site(name, country_code, window_start)
-			),
-			evidence AS (
-				SELECT tally.name, tally.country_code, tally.network_id,
-					COALESCE(SUM(tally.paired_load_count) FILTER (WHERE site.window_start <= tally.tally_day), 0)::bigint AS paired_loads,
-					COALESCE(SUM(tally.paired_ok_count) FILTER (WHERE site.window_start <= tally.tally_day), 0)::bigint AS paired_ok,
-					COALESCE(SUM(tally.expected_ok_sum) FILTER (WHERE site.window_start <= tally.tally_day), 0) AS expected_ok,
-					COUNT(DISTINCT tally.client_id) FILTER (WHERE site.window_start <= tally.tally_day AND 0 < tally.paired_load_count) AS providers,
-					COALESCE(SUM(tally.paired_load_count) FILTER (WHERE $4 <= tally.tally_day), 0)::bigint AS recent_paired_loads,
-					COALESCE(SUM(tally.paired_ok_count) FILTER (WHERE $4 <= tally.tally_day), 0)::bigint AS recent_paired_ok,
-					COALESCE(SUM(tally.expected_ok_sum) FILTER (WHERE $4 <= tally.tally_day), 0) AS recent_expected_ok
-				FROM site
-				JOIN provider_egress_country_site_tally AS tally
-					ON tally.name = site.name AND tally.country_code = site.country_code
-					AND LEAST(site.window_start, $4::date) <= tally.tally_day
-				WHERE NOT (tally.client_id = ANY($5::uuid[]))
-				GROUP BY tally.name, tally.country_code, tally.network_id
+			WITH evidence AS (
+				SELECT tally.network_id,
+					COALESCE(SUM(tally.paired_load_count) FILTER (WHERE $4::date <= tally.tally_day), 0)::bigint AS paired_loads,
+					COALESCE(SUM(tally.paired_ok_count) FILTER (WHERE $4::date <= tally.tally_day), 0)::bigint AS paired_ok,
+					COALESCE(SUM(tally.expected_ok_sum) FILTER (WHERE $4::date <= tally.tally_day), 0) AS expected_ok,
+					COUNT(DISTINCT tally.client_id) FILTER (WHERE $4::date <= tally.tally_day AND 0 < tally.paired_load_count) AS providers,
+					COALESCE(SUM(tally.paired_load_count) FILTER (WHERE $5::date <= tally.tally_day), 0)::bigint AS recent_paired_loads,
+					COALESCE(SUM(tally.paired_ok_count) FILTER (WHERE $5::date <= tally.tally_day), 0)::bigint AS recent_paired_ok,
+					COALESCE(SUM(tally.expected_ok_sum) FILTER (WHERE $5::date <= tally.tally_day), 0) AS recent_expected_ok
+				FROM `+tallyTable+` AS tally
+				WHERE tally.name = $1 AND tally.country_code = $2 AND tally.tally_day = ANY($3::date[])
+				AND NOT EXISTS (SELECT 1 FROM unnest($6::uuid[]) AS excluded(client_id) WHERE excluded.client_id = tally.client_id)
+				GROUP BY tally.network_id
 			)
-			SELECT evidence.name, evidence.country_code, evidence.network_id,
+			SELECT evidence.network_id,
 				evidence.paired_loads, evidence.paired_ok, evidence.expected_ok, evidence.providers,
 				evidence.recent_paired_loads, evidence.recent_paired_ok, evidence.recent_expected_ok
 			FROM evidence
 			JOIN network ON network.network_id = evidence.network_id
-			WHERE network.create_time <= $6`,
-			names, countryCodes, starts, recentStart.UTC().Truncate(24*time.Hour), excluded, establishedBy.UTC(),
+			WHERE network.create_time <= $7`,
+			key.Name, key.CountryCode, days, windowStart, recentStart, excluded, establishedBy.UTC(),
 		)
 		server.WithPgResult(result, err, func() {
+			networks = networks[:0]
 			for result.Next() {
-				var key ProviderEgressCountrySiteKey
 				var network ProviderEgressCountrySiteNetworkEvidence
 				var pairedLoads, pairedOk, providers, recentLoads, recentOk int64
 				server.Raise(result.Scan(
-					&key.Name, &key.CountryCode, &network.NetworkId,
+					&network.NetworkId,
 					&pairedLoads, &pairedOk, &network.ExpectedOk, &providers,
 					&recentLoads, &recentOk, &network.RecentExpectedOk,
 				))
 				network.PairedLoads, network.PairedOk, network.Providers = int(pairedLoads), int(pairedOk), int(providers)
 				network.RecentPairedLoads, network.RecentPairedOk = int(recentLoads), int(recentOk)
-				evidence[key] = append(evidence[key], network)
+				networks = append(networks, network)
 			}
 		})
 	})
-	return evidence
+	return networks
 }
 
 // One unresolved TLS finding on a country site.
@@ -477,12 +506,54 @@ func GetProviderEgressCountrySiteTlsFindings(ctx context.Context, names []string
 	return findings
 }
 
-// Drops the pair tally's days before before.
+// How the drawn sites' tally expires.
+type ProviderEgressCountrySiteTallyExpirySettings struct {
+	// the rows one statement deletes at most
+	BatchSize int
+	// the wait between two statements, for the database's other work
+	BatchPause time.Duration
+	// the statements of one pass at most; the next day's pass takes the rest
+	BatchCount int
+}
+
+// A million rows a pass, over about a minute.
+func DefaultProviderEgressCountrySiteTallyExpirySettings() *ProviderEgressCountrySiteTallyExpirySettings {
+	return &ProviderEgressCountrySiteTallyExpirySettings{
+		BatchSize:  10000,
+		BatchPause: 250 * time.Millisecond,
+		BatchCount: 100,
+	}
+}
+
+// Deletes the drawn sites' tally's days before before, in bounded batches. The
+// trial's tally expires by partition drops (provider_egress_country_trial_partition.go).
 func RemoveExpiredProviderEgressCountrySiteTallies(ctx context.Context, before time.Time) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM provider_egress_country_site_tally WHERE tally_day < $1`,
-			before.UTC().Truncate(24*time.Hour)))
-	})
+	removeExpiredProviderEgressCountrySiteTallies(ctx, before, DefaultProviderEgressCountrySiteTallyExpirySettings())
+}
+
+func removeExpiredProviderEgressCountrySiteTallies(ctx context.Context, before time.Time, settings *ProviderEgressCountrySiteTallyExpirySettings) (batchCounts []int64) {
+	for range settings.BatchCount {
+		var count int64
+		server.MaintenanceTx(ctx, func(tx server.PgTx) {
+			tag, err := tx.Exec(ctx, `
+				DELETE FROM `+providerEgressCountryScoredTallyTable+` WHERE ctid = ANY(ARRAY(
+					SELECT ctid FROM `+providerEgressCountryScoredTallyTable+` WHERE tally_day < $1 LIMIT $2
+				))`,
+				before.UTC().Truncate(24*time.Hour), settings.BatchSize)
+			server.Raise(err)
+			count = tag.RowsAffected()
+		})
+		batchCounts = append(batchCounts, count)
+		if count < int64(settings.BatchSize) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settings.BatchPause):
+		}
+	}
+	return
 }
 
 // A site's paired evidence, summarized as the judgement reads it.
@@ -682,6 +753,7 @@ func JudgeProviderEgressCountrySite(
 			demotedTime := now
 			judged.Scored = false
 			judged.ProbationSince = now
+			judged.TrialVersion = ProviderEgressCountryTrialVersion
 			judged.DemotedTime = &demotedTime
 			judged.DemoteCount++
 			judged.DemoteReason = detail

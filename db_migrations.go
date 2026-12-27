@@ -12570,6 +12570,11 @@ var migrations = []any{
 	// running taskworker merges no locations until it is replaced. Apply before
 	// deploying the api and the taskworker that read and write it.
 	newSqlMigration(locationMergeSchemaSql),
+
+	// The evidence of the country sites on trial, each load paired with its own
+	// turn's general load, and the comparison each site's trial began under
+	// (db_provider_egress_country_trial.go).
+	providerEgressCountryTrialMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

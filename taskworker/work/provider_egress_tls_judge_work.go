@@ -77,8 +77,14 @@ var providerEgressTlsVerdictsTotal = prometheus.NewCounterVec(prometheus.Counter
 	Namespace: "urnetwork",
 	Subsystem: "egress_tls",
 	Name:      "verdicts_total",
-	Help:      "TLS findings the judge moved to each verdict: pending (including a retired finding whose URL is served again), provider (excludes the provider), site (site or prober fault), place (a national block: the URL's certificate fails across other networks in the provider's country), retired (the pool has not served the URL for a day)",
-}, []string{"verdict"})
+	Help:      "TLS findings the judge moved to each verdict: pending (including a retired finding whose URL is served again), provider (excludes the provider), site (site or prober fault), place (a national block: the URL's certificate fails across other networks in the provider's country), retired (the pool has not served the URL for a day), and by the catalog's list that names the URL's site: general, or country for a site of a country's list",
+}, []string{"verdict", "list"})
+
+// The list of a judged URL's site, as the verdict counter labels it.
+const (
+	providerEgressTlsListGeneral = "general"
+	providerEgressTlsListCountry = "country"
+)
 
 // What the newest judged run on this process left behind. The judge runs on
 // one Taskworker at a time, so the fleet's view is the process whose
@@ -122,7 +128,9 @@ func init() {
 		providerEgressTlsDirectChecksTotal.WithLabelValues(outcome.String())
 	}
 	for _, verdict := range model.ProviderEgressTlsVerdicts {
-		providerEgressTlsVerdictsTotal.WithLabelValues(verdict.String())
+		for _, list := range []string{providerEgressTlsListGeneral, providerEgressTlsListCountry} {
+			providerEgressTlsVerdictsTotal.WithLabelValues(verdict.String(), list)
+		}
 		providerEgressTlsFindings.WithLabelValues(verdict.String())
 	}
 	for _, reason := range model.ProviderEgressTlsPlaceWithheldReasons {
@@ -221,6 +229,9 @@ type providerEgressTlsJudgeSources struct {
 	// the pool refresh's site settings, whose windows and shares the judge
 	// reuses
 	siteSettings func() (*model.ProviderEgressSiteSettings, error)
+	// the names of the catalog's country sites, which label the verdicts; nil
+	// or a catalog that cannot be read names none
+	countrySites func() map[string]bool
 	// one direct, verified TLS handshake to a host
 	direct func(context.Context, string) model.ProviderEgressTlsDirectOutcome
 }
@@ -229,8 +240,24 @@ func productionProviderEgressTlsJudgeSources() *providerEgressTlsJudgeSources {
 	return &providerEgressTlsJudgeSources{
 		served:       servedProviderEgressDestinationNames,
 		siteSettings: model.GetProviderEgressSiteSettings,
+		countrySites: catalogProviderEgressCountrySiteNames,
 		direct:       observeProviderEgressTlsDirect,
 	}
+}
+
+// The names of every country site the catalog lists, served or not.
+func catalogProviderEgressCountrySiteNames() map[string]bool {
+	names := map[string]bool{}
+	sites, err := controller.LoadProviderEgressSites()
+	if err != nil {
+		return names
+	}
+	for _, destinations := range sites.Countries {
+		for _, destination := range destinations {
+			names[destination.Name] = true
+		}
+	}
+	return names
 }
 
 // The served pool's destination names: what the prober is offered now. A URL
@@ -431,10 +458,18 @@ func judgeProviderEgressTlsFindings(
 	// A stored judgement that kept its verdict only recorded that it decided
 	// a newer failure; the counts and the log are of verdicts that moved.
 	moved := make([]*model.ProviderEgressTlsJudgement, 0, len(stored))
+	countrySites := map[string]bool{}
+	if 0 < len(stored) && sources.countrySites != nil {
+		countrySites = sources.countrySites()
+	}
 	for _, judgement := range stored {
 		if judgement.Verdict != judgement.Finding.Verdict {
 			moved = append(moved, judgement)
-			providerEgressTlsVerdictsTotal.WithLabelValues(judgement.Verdict.String()).Inc()
+			list := providerEgressTlsListGeneral
+			if countrySites[judgement.Finding.Name] {
+				list = providerEgressTlsListCountry
+			}
+			providerEgressTlsVerdictsTotal.WithLabelValues(judgement.Verdict.String(), list).Inc()
 		}
 	}
 	logProviderEgressTlsJudgements(moved)

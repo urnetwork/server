@@ -51,6 +51,12 @@ type ProviderUrlProbeDue struct {
 	// as full_test evidence (qualityprobe/egresshealth url_fulltest.go). A
 	// prober that predates it ignores it.
 	FullTest bool `json:"full_test,omitempty"`
+	// The turn may load a site of the provider's country that is not scored
+	// yet, beside its own load and once that one's result is fixed. The claim
+	// leaves it unset: whoever serves the claim marks the turns once it is
+	// complete (provider_url_probe_country_check_turns.go). A prober that
+	// predates it ignores it.
+	CountryCheck bool `json:"country_check,omitempty"`
 }
 
 // A stable provider slot belongs to one logical shard, independently of the

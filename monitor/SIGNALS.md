@@ -8967,8 +8967,10 @@ declares one, so an insert past its last partition fails. The registry's
 runway task (`maintain_partition_runway`, every 10 minutes) creates each
 family's ranges ahead, apart from any archive work, and catches up at once
 after downtime. This probe watches every registered family whose declaration
-names no dedicated probe (`RunwaySignal`): today `client_reliability` and
-`provider_egress_health_history`. The contract tables name §2.4h and
+names no dedicated probe (`RunwaySignal`): today `client_reliability`,
+`provider_egress_health_history` and `provider_egress_country_trial_tally`,
+whose insert without a partition loses the pair of a country site's trial and
+never the turn. The contract tables name §2.4h and
 `network_ping` names §2.19c. A family added to the registry is watched here
 without a monitor change.
 
@@ -9028,8 +9030,9 @@ drops through that task. Size is bounded only by those drops. This probe
 watches every registered family that drops ranges and names no dedicated probe
 (`RetentionSignal`): today `client_reliability` (10 days,
 `ClientReliabilityRetention`, the same cutoff §2.4g's
-`partition-retention-stuck` judges) and `provider_egress_health_history` (7
-days). The contract tables name §2.4i and
+`partition-retention-stuck` judges), `provider_egress_health_history` (7
+days) and `provider_egress_country_trial_tally` (7 days). The contract tables
+name §2.4i and
 `network_ping` names §2.19c.
 
 Check, on the §2.4p catalog read: a partition of the registry's own naming
@@ -20275,10 +20278,23 @@ generation-linked draw evidence stay an explicit, alerted coverage defect
 (`egress-country-provenance-missing`), never healthy country coverage.
 
 The URL-only contract in `FP2FIX.md` supersedes the historical full-run 13/13
-batch: normal draws take the country list with the country's turn share (half,
-or the `turn_share` of its `country_lists` entry) and the general list otherwise
-when both compatible pools are available; a post-quantum turn always draws the
-general list and is counted apart (`general_post_quantum`). A missing country
+batch: normal draws take a scored site of the country's list with at most the
+country's turn share (half, or the `turn_share` of its `country_lists` entry, in
+proportion to the scored sites) and the general list otherwise when both
+compatible pools are available; a post-quantum turn always draws the
+general list and is counted apart (`general_post_quantum`). A country site on
+probation is never drawn in place of a general one: a provider judged by fewer
+scored checks falls under the Online bar, or passes it, more easily by chance. A
+turn of the ordinary schedule loads one beside its own general load instead, with
+the same share as the chance (`urnetwork_url_probe_country_checks_total`); that
+load is no outcome, no history row and no part of the rolling quota, and is paired
+with the turn's general outcome in `provider_egress_country_trial_tally`, in a
+transaction of its own after the outcome's. Only while `settings.country_checks`
+of the catalog is true are sites on probation loaded; while it is false or absent,
+nobody loads them and no turn is marked, so a country whose sites are all on
+probation counts its normal draws as `general_country_unavailable`. A check that
+goes wrong on the server costs the check alone and counts in
+`urnetwork_egress_country_check_step_failures_total`, by step. A missing country
 list is **not** provider failure or a new FP2 admission gate; general URL measurements remain valid while the
 country coverage gap stays visible. While TLS failures remain, 50% of draws
 come from the failed-URL pool; the normal half retains the general/country
@@ -20369,9 +20385,11 @@ codes and counts are rendered):
   global part stays as a guard and repeats within a list are what remain;
 - `egress-country-draw-split`: at least 400 country-eligible normal draws
   (`general` plus `country`) whose country share is six or more standard
-  deviations outside the listed countries' turn shares (the counter carries no
-  country, so any share between the smallest and the largest passes). Finite
-  random imbalance stays quiet;
+  deviations above the largest turn share of the listed countries (the counter
+  carries no country, and only scored sites are drawn, so any smaller share, none
+  included, is as designed). Finite random imbalance stays quiet. A share lowered
+  in `qualityprobe.yml` fires it until the window holds only draws under the new
+  one;
 - `egress-country-provenance-missing`: the standing producer gap, emitted
   whenever the catalog reads: no source identity, source period, curation or
   load-verification time per list, and no pool-generation or per-country draw

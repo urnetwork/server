@@ -1297,6 +1297,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// by its position
 		[]snMainnetMigrationContract{playPurchaseMoveMigrationContract()},
 		[]snMainnetMigrationContract{locationMergeMigrationContract()},
+		[]snMainnetMigrationContract{providerEgressCountryTrialMigrationContract()},
 	))
 })
 

@@ -3944,6 +3944,16 @@
           "refId": "C",
           "expr": "sum by (source) (rate(urnetwork_url_probe_sources_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 60",
           "legendFormat": "source {{source}}"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (result) (rate(urnetwork_url_probe_country_checks_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 60",
+          "legendFormat": "country site beside it {{result}}"
+        },
+        {
+          "refId": "E",
+          "expr": "sum by (step) (rate(urnetwork_egress_country_check_step_failures_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+          "legendFormat": "country check step failed: {{step}}"
         }
       ]
     },
@@ -6455,8 +6465,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (verdict) (rate(urnetwork_egress_tls_verdicts_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 3600",
-          "legendFormat": "verdict {{verdict}}"
+          "expr": "sum by (verdict, list) (rate(urnetwork_egress_tls_verdicts_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 3600",
+          "legendFormat": "verdict {{verdict}} ({{list}})"
         },
         {
           "refId": "B",
