@@ -48,8 +48,8 @@ func startAloneEdge(t testing.TB, world *World) *aloneEdge {
 	settings.NetworkCount = 0
 	settings.PebbleNonceRejectPercent = 0
 	aloneOwnPageSettings(t, world, settings)
-	// what our issuer signs a visitor's sign-in with
-	t.Cleanup(installUserWebIdSigner(t))
+	// what our issuer signs a visitor's sign-in with, beside what it signs an allowed terminal's with
+	t.Cleanup(installUserImportIssuer(t))
 	self := &aloneEdge{stack: startDnsCertsOnWorld(t, settings, world), browsers: map[string]http.CookieJar{}}
 	// the certificates' orders and the hosts of persons' own domains are worked on as they come, and not at the server's next round
 	ctx, cancel := context.WithCancel(world.T3().Context())

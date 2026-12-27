@@ -14,6 +14,8 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,6 +84,13 @@ type aloneMoney struct {
 	paygoCustomer string
 }
 
+// A key of this run alone, as compute-ledger.yml holds it.
+func aloneLedgerKey() string {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return base64.StdEncoding.EncodeToString(key)
+}
+
 // Opens the companies. Before the first request, which reads their keys and prices; people sells the Teams.
 func newAloneMoney(t testing.TB, world *World, compute *aloneCompute, internet *aloneServices, people *alonePeople) *aloneMoney {
 	t.Helper()
@@ -98,6 +107,8 @@ func newAloneMoney(t testing.TB, world *World, compute *aloneCompute, internet *
 	people.secret = stores.Stripe.WebhookSecret()
 	t.Cleanup(server.Vault.PushSimpleResource("stripe.yml", fmt.Appendf(nil, "api:\n  token: %s\n  publishable_key: pk_test_alone\nwebhook:\n  signing_secret: %s\n",
 		stores.Stripe.ApiKey(), stores.Stripe.WebhookSecret())))
+	// the keys of the ledger's keyed hashes, without which nobody buys credit
+	t.Cleanup(server.Vault.PushSimpleResource(controller.ComputeLedgerSecretsResourceName, fmt.Appendf(nil, "payer_hash_key: %s\npromo_hash_key: %s\n", aloneLedgerKey(), aloneLedgerKey())))
 	t.Cleanup(server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `checkout:
   success_url: https://billing.example/complete
   cancel_url: https://billing.example/cancel
