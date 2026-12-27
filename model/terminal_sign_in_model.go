@@ -27,9 +27,11 @@ const TerminalSignInSessionKind = "terminal"
 // Mints userId a sign-in to networkId that a terminal of theirs has until end
 // (session/terminal_sign_in.go), nil where they have none there. viaIdp says that
 // the consent came from a sign-in of the team's own IdP; a team that takes its
-// IdP alone refuses every other with ErrNetworkSsoRequired.
-func MintTerminalSignIn(ctx context.Context, userId server.Id, networkId server.Id, viaIdp bool, end time.Time) (string, *NetworkSignIn, error) {
-	return mintNetworkSignIn(ctx, userId, networkId, TerminalSignInSessionKind, viaIdp, false, &end)
+// IdP alone refuses every other with ErrNetworkSsoRequired. signInTime is when
+// they signed in to allow it: a password reset or a sign-out everywhere since
+// then refuses it with session.ErrByJwtInactive.
+func MintTerminalSignIn(ctx context.Context, userId server.Id, networkId server.Id, viaIdp bool, signInTime time.Time, end time.Time) (string, *NetworkSignIn, error) {
+	return mintNetworkSignIn(ctx, userId, networkId, TerminalSignInSessionKind, viaIdp, false, &terminalSignInTimes{signIn: signInTime, end: end})
 }
 
 // Spends the admin token's one use on a terminal's sign-in. False where it was
