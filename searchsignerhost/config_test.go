@@ -15,7 +15,7 @@ import (
 )
 
 // Signing stays off unless searchsigner.yml sets signing_enabled true (D-CPHASE-9): absent, empty, the key absent, not
-// a boolean or false, and a key or an engine this build doesn't know, each off.
+// a boolean or false, a key or an engine this build doesn't know, and a key with nothing behind it, each off.
 func TestSearchSignerSigningIsOffUnlessItsConfigTurnsItOn(t *testing.T) {
 	settings := searchsigner.DefaultSearchSignerSettings()
 	settings.Enabled = true
@@ -29,6 +29,13 @@ func TestSearchSignerSigningIsOffUnlessItsConfigTurnsItOn(t *testing.T) {
 		"signing_enabled: true\nengines: {brave: {enabled: true, day_max_usd: -1}}\n",
 		"signing_enabled: true\nengines: {brave: {enabled: true, day_max_usd: 1000001}}\n",
 		"signing_enabled: true\nfloat_low_usd: low\n",
+		// both engines commented out, one's line emptied, and a cap without its amount: none may fall to the program's caps
+		"signing_enabled: true\nengines:\n  # brave: {enabled: true, day_max_usd: 100}\n  # parallel: {enabled: true, day_max_usd: 100}\n",
+		"signing_enabled: true\nengines: null\n", "signing_enabled: true\nengines: ~\nfloat_low_usd: 25\n",
+		"signing_enabled: true\nengines:\n  brave:\n  parallel: {enabled: true, day_max_usd: 100}\n",
+		"signing_enabled: true\nengines:\n  brave: {enabled: true, day_max_usd: }\n",
+		"signing_enabled: true\nengines:\n  brave: &none\n  parallel: *none\n",
+		"signing_enabled: true\n---\nsigning_enabled: false\n",
 	} {
 		pop := server.Config.PushSimpleResource(HostConfigFileName, []byte(text))
 		on := HostConfigSettings(settings).Enabled
@@ -82,7 +89,9 @@ func TestSearchSignerConfigEngines(t *testing.T) {
 	if settings.Enabled || !slices.Equal(slices.Sorted(maps.Keys(settings.SearchEngines)), []string{"brave", "parallel"}) {
 		t.Fatal("the caller's settings changed")
 	}
-	if _, err := parseHostConfig([]byte("engines: {brvae: {enabled: true}}\n"), settings); err == nil || !strings.Contains(err.Error(), "brvae") {
-		t.Fatalf("a misspelled engine: %v", err)
+	for text, says := range map[string]string{"engines: {brvae: {enabled: true}}\n": "brvae", "engines:\n": "engines has no value"} {
+		if _, err := parseHostConfig([]byte(text), settings); err == nil || !strings.Contains(err.Error(), says) {
+			t.Fatalf("%q: %v", text, err)
+		}
 	}
 }
