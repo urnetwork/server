@@ -206,6 +206,8 @@ type clusterFaults struct {
 	stateLock sync.Mutex
 	// by cluster id, the hosts this Net took down, by index
 	downHosts map[string][]int
+	// by container name, the controls of those hosts, which hold their ports until they start again
+	downContainers map[string]*server.FileClusterSuiteDockerHost
 	// by plan, how many matches of a QuorumLoss plan have fired, and the hosts it took down
 	planFireCounts map[*sidecartest.FaultPlan]int
 	planDownHosts  map[*sidecartest.FaultPlan][]int
@@ -222,6 +224,7 @@ func newClusterFaults(net *sidecartest.Net, layout *ClusterLayout, settings *Clu
 		settings:       settings,
 		client:         &http.Client{Timeout: settings.CallTimeout},
 		downHosts:      map[string][]int{},
+		downContainers: map[string]*server.FileClusterSuiteDockerHost{},
 		planFireCounts: map[*sidecartest.FaultPlan]int{},
 		planDownHosts:  map[*sidecartest.FaultPlan][]int{},
 		driveMisses:    map[string][]*clusterFaultDriveMiss{},
@@ -331,7 +334,7 @@ func (self *clusterFaults) hostDown(ctx context.Context, clusterId string, hostI
 	if slices.Contains(self.down(clusterId), hostIndex) {
 		return fmt.Errorf("cluster %s's host %d is down already", clusterId, hostIndex)
 	}
-	host := &server.FileClusterSuiteDockerHost{Container: cluster.Hosts.Containers[hostIndex], Docker: self.settings.Docker}
+	host := server.NewFileClusterSuiteDockerHost(cluster.Hosts.Containers[hostIndex], self.settings.Docker, cluster.Config.Endpoints[hostIndex], cluster.Hosts.Hooks[hostIndex])
 	if err := host.Stop(ctx); err != nil {
 		return err
 	}
@@ -339,6 +342,7 @@ func (self *clusterFaults) hostDown(ctx context.Context, clusterId string, hostI
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.downHosts[clusterId] = append(self.downHosts[clusterId], hostIndex)
+		self.downContainers[host.Container] = host
 	}()
 	endpoint := cluster.Config.Endpoints[hostIndex]
 	return self.waitFor(ctx, fmt.Sprintf("cluster %s's host %d to stop answering", clusterId, hostIndex), func() (bool, error) {
@@ -357,13 +361,18 @@ func (self *clusterFaults) hostUp(ctx context.Context, clusterId string, hostInd
 	}
 	// a host returning is where a missed drive heals: its hold ends first
 	releaseErr := self.endDriveMisses(ctx, clusterId)
-	host := &server.FileClusterSuiteDockerHost{Container: cluster.Hosts.Containers[hostIndex], Docker: self.settings.Docker}
+	host := func() *server.FileClusterSuiteDockerHost {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.downContainers[cluster.Hosts.Containers[hostIndex]]
+	}()
 	if err := host.Start(context.WithoutCancel(ctx)); err != nil {
 		return errors.Join(releaseErr, err)
 	}
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		delete(self.downContainers, host.Container)
 		self.downHosts[clusterId] = slices.DeleteFunc(self.downHosts[clusterId], func(index int) bool { return index == hostIndex })
 	}()
 	return errors.Join(releaseErr, self.awaitQuorum(ctx, clusterId))
