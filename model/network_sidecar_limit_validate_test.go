@@ -22,7 +22,7 @@ func TestValidateNetworkSidecarLimit(t *testing.T) {
 	}{
 		{limitKey: "dns_entries", limitValue: 1, reason: "abuse case 0001", ok: true},
 		{limitKey: "dns_entries", limitValue: 0, reason: "abuse case 0001", ok: true},
-		{limitKey: "sidecar_clients", limitValue: -1, reason: "ops: change 1", ok: true},
+		{limitKey: "config_admissions", limitValue: -1, reason: "ops: change 1", ok: true},
 		{limitKey: "acl_groups", limitValue: 1, reason: "ops: change 1", ok: true},
 		{limitKey: "smtp_burst_window", limitValue: 60_000, reason: "ops: change 1", ok: true},
 		{limitKey: "directory_requests_per_day", limitValue: 10, reason: "abuse case 0002", ok: true},
@@ -33,6 +33,9 @@ func TestValidateNetworkSidecarLimit(t *testing.T) {
 		{limitKey: "evs_closure_bytes_per_day", limitValue: 4*1024*1024 - 1, reason: "abuse case 0003"},
 		{limitKey: "evs_closure_bytes_floor", limitValue: 8 * 1024 * 1024, reason: "ops: change 1"},
 		{limitKey: "evs_closure_uploads_per_s", limitValue: 8, reason: "ops: change 1"},
+		// nor one on sidecar_clients, which limits nothing any more (owner decision 1515)
+		{limitKey: "sidecar_clients", limitValue: 500, reason: "ops: change 1"},
+		{limitKey: "sidecar_clients", limitValue: -1, reason: "ops: change 1"},
 		// no key for forwarding or sockets, nor any other this build does not know
 		{limitKey: "forwarding", limitValue: 1, reason: "ops: change 1"},
 		{limitKey: "sockets", limitValue: 1, reason: "ops: change 1"},
@@ -77,6 +80,7 @@ func TestUsableNetworkSidecarLimitRow(t *testing.T) {
 		{limitKey: "evs_closure_bytes_per_day", limitValue: -2, usable: false},
 		{limitKey: "evs_closure_uploads_per_s", limitValue: 1, usable: false},
 		{limitKey: "evs_closure_bytes_floor", limitValue: 0, usable: false},
+		{limitKey: "sidecar_clients", limitValue: 5, usable: false},
 		{limitKey: "no_such_limit", limitValue: 1, usable: false},
 		{limitKey: "acl_groups", limitValue: 7, usable: false},
 	} {

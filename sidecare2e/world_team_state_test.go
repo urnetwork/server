@@ -319,13 +319,13 @@ func worldDnsEntryCount(ctx context.Context, networkId server.Id) (count int64, 
 	return
 }
 
-// How many of networkId's sidecar clients server counts connected against sidecar_clients: the live entries of its
-// {sq_<network_id>}connected_sidecar set (§20.7's one ZCOUNT).
-func worldSidecarConnectedCount(ctx context.Context, networkId server.Id) (count int64, returnErr error) {
+// How many of networkId's devices server counts connected against concurrent_clients, each once by its top-level
+// client, a computer with `ur` alone among them (owner decision 1515).
+func worldDeviceConnectedCount(ctx context.Context, networkId server.Id) (count int64, returnErr error) {
 	server.HandleError(func() {
-		count = model.GetNetworkSidecarConnectedCount(ctx, networkId)
+		count = int64(model.GetNetworkEnforceableConnectedCount(ctx, networkId))
 	}, func(err error) {
-		returnErr = fmt.Errorf("the connected sidecar clients: %w", err)
+		returnErr = fmt.Errorf("the connected devices: %w", err)
 	})
 	return
 }

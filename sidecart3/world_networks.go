@@ -20,7 +20,8 @@ package sidecart3
 //	          the world's Redis, which reports its spend beside the blocks' as api's process does
 //	limits    §7.9's append limits and §20.4's caps run, on the numbers SidecarLimits gives pro.yml's sidecar keys for
 //	          the world's life (§20.4's Community column by default), since the test stack's pro.yml carries none;
-//	          AdjustConfigLog may still take them off for a test that needs it
+//	          AdjustConfigLog may still take them off for a test that needs it. The plans' limit of devices runs where
+//	          SidecarLimits gives it a number, and by default none does
 //	oauth     the issuer is the sidecars' auth origin and WARP_DOMAIN the world's domain while it runs, so a DPoP proof's
 //	          htu and a service's origin are what server checks them against; the svc- key and the access tokens' key
 //	          are throwaways the world makes, never vault's, and every host the world builds verifies tokens and rev/
@@ -215,9 +216,10 @@ func T3WorldPreviewSidecarYaml(previewNetworkIds []string) string {
 }
 
 // pro.yml's sidecar limits a world runs under (§20.4), which model.Testing_SetEnforceSidecarLimits and
-// Testing_SetSidecarLimits put on the process's parsed pro.yml for the world's life.
+// Testing_SetSidecarLimits put on the process's parsed pro.yml for the world's life, and the plans' limit of devices,
+// which Testing_SetEnforceConcurrentClients and Testing_SetConcurrentClientsLimit do.
 type T3WorldSidecarLimits struct {
-	// enforce_sidecar_limits (§20.5): false keeps the limits dark, as production ships them, true refuses past them.
+	// enforce_sidecar_limits (§20.5): false keeps the limits dark, true refuses past them, as production does.
 	Enforce bool
 	// The tier whose sidecar: block a tier key sets: free, the tier model.Testing_CreateNetwork's networks are.
 	Tier model.NetworkTier
@@ -225,6 +227,14 @@ type T3WorldSidecarLimits struct {
 	// duration, 0 or 1 for a switch, -1 for none. A tier key sets Tier's, a sidecar_abuse: key or
 	// evs_unpaid_read_rate every tier's.
 	LimitKeyValues map[string]int64
+	// concurrent_clients, the devices a network may have connected at once: Community's and Pro's, which is a Team's
+	// too. A computer with `ur` alone is a device like any other, and what runs on one counts nowhere (owner decision
+	// 1515). 0 is none, and the default of both: a scenario connects more sidecars to a Community network than the 4
+	// pro.yml allows it (Pro has 2000). With either set the world enforces them, and the create cap
+	// (top_level_client_limit) with them; with neither it enforces no limit of devices, whatever the process's pro.yml
+	// says.
+	FreeDevices int
+	ProDevices  int
 }
 
 // §20.4's Community column and its sidecar_abuse: block, enforced: the free tier's numbers, so a scenario runs
@@ -240,7 +250,6 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 		LimitKeyValues: map[string]int64{
 			"evs_unpaid_read_rate":        mib,
 			"storage":                     gib,
-			"sidecar_clients":             20,
 			"top_level_client_limit":      100,
 			"dns_entries":                 5,
 			"tls_endpoints":               1,
@@ -312,7 +321,11 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 func installT3WorldSidecarLimits(limits *T3WorldSidecarLimits) func() {
 	popEnforce := model.Testing_SetEnforceSidecarLimits(limits.Enforce)
 	popLimits := model.Testing_SetSidecarLimits(limits.Tier, limits.LimitKeyValues)
+	popEnforceDevices := model.Testing_SetEnforceConcurrentClients(0 < limits.FreeDevices || 0 < limits.ProDevices)
+	popDevices := model.Testing_SetConcurrentClientsLimit(limits.FreeDevices, limits.ProDevices)
 	return func() {
+		popDevices()
+		popEnforceDevices()
 		popLimits()
 		popEnforce()
 	}
@@ -1047,12 +1060,18 @@ type T3EnrollArgs struct {
 	// prefixes may run at once on one network. "": the network's name, each numbered from the network's count, one call
 	// at a time.
 	Name string
+	// What the one device enrolls with as it is, in place of an auth key made here: an enclave's own keys with the key
+	// and the anchor of its bundle. Tags still says what its key carries, and Count is 1.
+	Credential *sidecar.SidecarEnrollCredential
 }
 
 // AddSidecars under args: each device enrolled from an auth key args' credential makes, carrying args' tags, so a
 // team's member enrolls its own devices and a tag owner its tagged ones. One call at a time per network, unless each
 // names a prefix of its own (T3EnrollArgs.Name).
 func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) ([]*T3Device, error) {
+	if args.Credential != nil && args.Count != 1 {
+		return nil, fmt.Errorf("one credential enrolls one device, not %d", args.Count)
+	}
 	if err := self.HoldLog(ctx); err != nil {
 		return nil, err
 	}
@@ -1082,7 +1101,7 @@ func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) 
 			tickets <- struct{}{}
 			defer func() { <-tickets }()
 			name := fmt.Sprintf("%s-%d", prefix, start+index)
-			added[index], errs[index] = self.enroll(ctx, name, root, memberId, args.Tags, settings)
+			added[index], errs[index] = self.enroll(ctx, name, root, memberId, args.Tags, args.Credential, settings)
 		})
 	}
 	group.Wait()
@@ -1100,12 +1119,16 @@ func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) 
 	return added, nil
 }
 
-// One sidecar named name enrolled from a fresh auth key root makes with tags, Online, the device of memberId (zero
-// for a tagged one). It runs until the world closes, ctx bounding only its enrollment.
-func (self *T3Network) enroll(ctx context.Context, name string, root string, memberId sidecar.Id, tags []string, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*T3Device, error) {
-	authKey, err := self.authKeyAs(ctx, root, tags)
-	if err != nil {
-		return nil, err
+// One sidecar named name enrolled from credential, or with none from a fresh auth key root makes with tags, Online, the
+// device of memberId (zero for a tagged one). It runs until the world closes, ctx bounding only its enrollment.
+func (self *T3Network) enroll(ctx context.Context, name string, root string, memberId sidecar.Id, tags []string,
+	credential *sidecar.SidecarEnrollCredential, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*T3Device, error) {
+	if credential == nil {
+		authKey, err := self.authKeyAs(ctx, root, tags)
+		if err != nil {
+			return nil, err
+		}
+		credential = &sidecar.SidecarEnrollCredential{AuthKey: authKey}
 	}
 	sidecarSettings := sidecar.DefaultSidecarSettings()
 	if !self.world.settings.FakeGkm && 0 < self.world.settings.KeyResyncInterval {
@@ -1118,7 +1141,7 @@ func (self *T3Network) enroll(ctx context.Context, name string, root string, mem
 	if err != nil {
 		return nil, err
 	}
-	if err := running.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{AuthKey: authKey}); err != nil {
+	if err := running.EnrollOnline(ctx, credential); err != nil {
 		running.Close()
 		return nil, err
 	}

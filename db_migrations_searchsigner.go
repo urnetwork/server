@@ -14,10 +14,12 @@ package server
 //   - the signer's block is ready only once its database is at the list's head (SearchSignerSchemaReady), which the
 //     engine asks before it starts the signer, whose start reads MG-S1's tables.
 //
-// The list is pending under sidecar_pending until M13's Gn-out (db_migrations_searchsigner_pending.go, with its
-// release twin, which links none), as the sidecar's groups are (db_migrations_sidecar.go): SRCH's part, the five
-// tables of §14.4's MG-S1 row from searchsigner.SearchSignerMigrations, then its marker, the code migration
-// sidecar_mg_s1, which SidecarMgS1Linked reads. Versions are 1-indexed by end_version_number, a step's index plus one,
+// Every build links the list, a release build too (decision 1498: web search from the first day), so its steps never
+// change once a release has applied them, and a later change is a step after the marker. It is additive and works with
+// the signer's release running when it applies, as every sidecar group is (connect/CODESTYLE.md, "Database migrations
+// and deploy order"). It is SRCH's part, the eight tables of §14.4's MG-S1 row from
+// searchsigner.SearchSignerMigrations, then its marker, the code migration sidecar_mg_s1, which SidecarMgS1Linked
+// reads. Versions are 1-indexed by end_version_number, a step's index plus one,
 // as server's are. Every step applies in one transaction with its audit row, under an advisory lock, so two runs never
 // apply one step twice and a step that fails leaves nothing of itself.
 
@@ -25,10 +27,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/urnetwork/sidecar/searchsigner"
 )
 
 // The code migration that ends MG-S1 and marks it linked.
@@ -54,8 +59,21 @@ func DefaultSearchSignerMigrateSettings() *SearchSignerMigrateSettings {
 	}
 }
 
-// MG-S1, in order: the pending file's under sidecar_pending, none in a release build.
-var searchSignerMigrations = searchSignerPendingMigrations()
+// MG-S1, §14.4's signer tables (M13), in the signer's own database, in order: SRCH's part, then its marker.
+var searchSignerMigrations = slices.Concat(
+	sidecarMgS1SignerMigrations(),
+	[]any{
+		// the list's marker (SidecarMgS1Linked); it changes nothing
+		newCodeMigration(sidecarMgS1MigrationId, func(ctx context.Context) {}),
+	},
+)
+
+// MG-S1's §21.5 part, SRCH's (SRCH-M13-03): search_signer_nonce, search_signer_day, search_signer_engine_day,
+// search_signer_cursor, search_signer_facilitator, search_signer_screen and search_signer_operator_stop, from
+// searchsigner's own SearchSignerMigrations, each a statement.
+func sidecarMgS1SignerMigrations() []any {
+	return sidecarComputeMigrationValues(searchsigner.SearchSignerMigrations())
+}
 
 // How many steps MG-S1 holds in this binary: the version its head is.
 func SearchSignerMigrationCount() int {
@@ -71,8 +89,8 @@ var sidecarMgS1Linked = sync.OnceValue(func() bool {
 	return false
 })
 
-// Whether this binary links MG-S1, §14.4's signer tables (M13): the signer's block is never ready while it is false,
-// and no command applies anything.
+// Whether this binary's list ends with MG-S1's marker, as every build's does: the signer's block is never ready while
+// it is false, and no command applies anything.
 func SidecarMgS1Linked() bool {
 	return sidecarMgS1Linked()
 }
@@ -223,7 +241,7 @@ func SearchSignerDbVersion(ctx context.Context) (version int, returnErr error) {
 // database that did not answer.
 func SearchSignerSchemaReady(ctx context.Context) (bool, string, error) {
 	if !SidecarMgS1Linked() {
-		return false, "this binary links no MG-S1 (the sidecar_pending build, until M13's Gn-out registers it)", nil
+		return false, "this binary links no MG-S1", nil
 	}
 	version, err := SearchSignerDbVersion(ctx)
 	switch {

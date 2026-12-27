@@ -422,6 +422,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-readmit":                  routeAccessNetwork, // lets members in again whose IdP is gone, Owners and Admins by the role gate
 	"POST /auth/team-repair":                        routeAccessPublic,  // reads the repair in its body and no credential (model/network_team_repair_model.go)
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once; answers the app a code, no credential (§7.6)
+	"GET /network/domains":                          routeAccessNetwork, // the network's own domains with their records, the Owner's by its role gate
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
 	"POST /network/domain-verify":                   routeAccessNetwork, // looks a domain's TXT record up, which routes its sign-ins once found
 	"POST /network/domain-remove":                   routeAccessNetwork, // removes a team's domain

@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The search provider's failure rate at 5% and more over 100 searches pages; the same share over 99 does not, nor 4%
-// over 100.
+// One engine's failure rate at 5% and more over 100 searches pages for that engine alone; the same share over 99 does
+// not, nor 4% over 100.
 func TestComputeSearchFailureRatePagesFromAHundredSearches(t *testing.T) {
 	for _, c := range []struct {
 		all, ok float64
@@ -15,11 +15,14 @@ func TestComputeSearchFailureRatePagesFromAHundredSearches(t *testing.T) {
 	}{{all: 100, ok: 94, pages: true}, {all: 99, ok: 93, pages: false}, {all: 100, ok: 96, pages: false}} {
 		findings := computeFamilyJudge(computeSearchFamily(), computeTestSettings("search"), []*sidecarStorageSample{
 			computeTestLive(),
-			computeTestSample("compute-search-failure-rate", "all", c.all, nil),
-			computeTestSample("compute-search-failure-rate", "ok", c.ok, nil),
+			computeTestSample("compute-search-failure-rate", "all", c.all, map[string]string{"engine": "brave"}),
+			computeTestSample("compute-search-failure-rate", "ok", c.ok, map[string]string{"engine": "brave"}),
+			computeTestSample("compute-search-failure-rate", "all", 1000, map[string]string{"engine": "parallel"}),
+			computeTestSample("compute-search-failure-rate", "ok", 1000, map[string]string{"engine": "parallel"}),
 		})
-		if rate := computeTestFindings(findings, "compute-search-failure-rate")["compute"]; rate.healthy == c.pages {
-			t.Errorf("%.0f ok of %.0f: %+v", c.ok, c.all, rate)
+		rates := computeTestFindings(findings, "compute-search-failure-rate")
+		if rates["brave"].healthy == c.pages || !rates["parallel"].healthy {
+			t.Errorf("%.0f ok of %.0f: %+v", c.ok, c.all, rates)
 		}
 	}
 }
@@ -47,6 +50,46 @@ func TestComputeSearchFloatUnsettledAndUnattributed(t *testing.T) {
 			if found := computeTestFindings(findings, class)["compute"]; found.healthy == c.pages || found.unobservable {
 				t.Errorf("%s: %+v", class, found)
 			}
+		}
+	}
+}
+
+// A payer under $25 pages whatever its days, and with no search, when the days have no value; at $25 it doesn't. Lapses
+// page from 20 authorizations.
+func TestComputeSearchLowBalanceAndLapses(t *testing.T) {
+	for _, c := range []struct {
+		title    string
+		class    string
+		samples  map[string]float64
+		pages    bool
+		measured bool
+	}{
+		{title: "under $25, no days", class: "compute-search-float-low", samples: map[string]float64{"balance": 24_999_999_999}, pages: true, measured: true},
+		{title: "at $25, no days", class: "compute-search-float-low", samples: map[string]float64{"balance": 25_000_000_000}, measured: true},
+		{title: "under $25, many days", class: "compute-search-float-low", samples: map[string]float64{"balance": 1, "days": 9}, pages: true, measured: true},
+		{title: "neither read", class: "compute-search-float-low"},
+		{title: "2 of 20 lapsed", class: "compute-search-lapses", samples: map[string]float64{"authorized": 20, "lapsed": 2}, pages: true, measured: true},
+		{title: "2 of 19 lapsed", class: "compute-search-lapses", samples: map[string]float64{"authorized": 19, "lapsed": 2}, measured: true},
+	} {
+		samples := []*sidecarStorageSample{computeTestLive()}
+		for tag, value := range c.samples {
+			samples = append(samples, computeTestSample(c.class, tag, value, nil))
+		}
+		found := computeTestFindings(computeFamilyJudge(computeSearchFamily(), computeTestSettings("search"), samples), c.class)["compute"]
+		if found.unobservable == c.measured || c.measured && found.healthy == c.pages {
+			t.Errorf("%s: %+v", c.title, found)
+		}
+	}
+}
+
+// What one device's word or an engine's own cap raises warns, and pages nobody.
+func TestComputeSearchWarnings(t *testing.T) {
+	for _, class := range []string{"compute-search-payee-changed", "compute-search-engine-closed"} {
+		findings := computeFamilyJudge(computeSearchFamily(), computeTestSettings("search"), []*sidecarStorageSample{
+			computeTestLive(), computeTestSample(class, "alarms", 1, nil),
+		})
+		if found := computeTestFindings(findings, class)["compute"]; found.healthy || found.tier != tierWarn {
+			t.Errorf("%s: %+v", class, found)
 		}
 	}
 }

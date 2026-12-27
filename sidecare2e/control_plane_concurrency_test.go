@@ -94,7 +94,7 @@
 // Three parts are cases of their own: the chaos, api and a member device restarted mid-save, mid-invite, mid-removal
 // and mid-statement on their stores (TestE2eControlPlaneConcurrencyChaos), a reader starting cold at a base a later
 // config writer signed (TestE2eControlPlaneConcurrencyColdGate, finding C's), and the other quotas §20 names under
-// concurrent use, evs storage, sidecar_clients and dns_entries (TestE2eControlPlaneConcurrencyQuota). Run through the
+// concurrent use, evs storage, concurrent_clients and dns_entries (TestE2eControlPlaneConcurrencyQuota). Run through the
 // build's wrapper: -tags 'sidecar_e2e sidecar_pending sidecar_localstack'.
 
 package sidecare2e

@@ -115,6 +115,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/auth-client", rt(model.AuthNetworkClientArgs{}), rt(model.AuthNetworkClientResult{})},
 		{"POST", "/network/enroll", rt(model.NetworkEnrollArgs{}), rt(model.NetworkEnrollResult{})},
 		{"POST", "/network/idp", rt(model.CreateNetworkIdpArgs{}), rt(model.CreateNetworkIdpResult{})},
+		{"GET", "/network/domains", nil, rt(model.GetNetworkDomainsResult{})},
 		{"POST", "/network/domain-add", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/network/domain-verify", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/network/idp-secret", rt(model.NetworkIdpSecretArgs{}), rt(model.NetworkIdpChangeResult{})},

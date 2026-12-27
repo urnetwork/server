@@ -2,13 +2,14 @@
 
 package model
 
-// sidecar_clients as a hard cap at connect (sidecar-clients-quota-race-connect-admission):
-// the gate counts and adds in one step, so gates that run before any of their connections
-// is marked, one after another or all at once, never admit more than the limit; a failed
-// connect releases what its gate added; a resident's poll keeps its entry, puts back one
-// lost while live and admits again one that lapsed; and a resident's close keeps a newer
-// connection's entry. MG0 holds the owner row, so these run under -tags sidecar_pending,
-// through .stack/server-test.sh.
+// The plan's limit of devices as a hard cap at connect for computers with `ur` alone
+// (sidecar-clients-quota-race-connect-admission; owner decision 1515): the gate counts and
+// adds in one step, so gates that run before any of their connections is registered, one
+// after another or all at once, never admit more than the limit. And the connected sidecar
+// set beside it, which counts and refuses nobody: a failed connect releases what its gate
+// added; a resident's poll keeps its entry, puts back one lost while live and adds again one
+// that lapsed; and a resident's close keeps a newer connection's entry. MG0 holds the owner
+// row, so these run under -tags sidecar_pending, through .stack/server-test.sh.
 
 import (
 	"context"
@@ -32,57 +33,66 @@ func testingSidecarRaceClients(t testing.TB, ctx context.Context, count int) (se
 	return kinds.networkId, clientIds
 }
 
-// The root cause, in order: every gate runs before any connection's announce or poll. The
-// gate used to read the count and write nothing, so all twelve passed here; it now adds
-// each admitted client as it counts, so the fourth and every later one is refused, with
-// the limit full and nothing added.
-func TestSidecarClientGatesBeforeAnyMarkNeverPassLimit(t *testing.T) {
+// The root cause, in order: every gate runs before any connection's announce or poll. A gate
+// that read the count and wrote nothing would pass all twelve here; it adds each admitted
+// client as it counts, so the fourth and every later one is refused, with the limit full and
+// nothing added. The sidecar set's gate counts the same twelve and refuses none, whatever
+// number a file gives sidecar_clients.
+func TestSidecarDeviceGatesBeforeAnyRegistrationNeverPassLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(3, 3)()
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 3})()
 		networkId, clientIds := testingSidecarRaceClients(t, ctx, 12)
 
 		for index, clientId := range clientIds {
-			admission := AdmitSidecarClient(ctx, clientId, time.Hour)
+			admission := AdmitNetworkPeer(ctx, clientId, false, time.Hour)
 			if index < 3 {
 				connect.AssertEqual(t, admission.Admitted, true)
 				connect.AssertEqual(t, admission.Added, true)
-				connect.AssertEqual(t, admission.UsedCount, int64(index+1))
+				connect.AssertEqual(t, admission.ConnectedCount, index)
 			} else {
 				connect.AssertEqual(t, admission.Admitted, false)
 				connect.AssertEqual(t, admission.Added, false)
-				connect.AssertEqual(t, admission.Limit, int64(3))
-				connect.AssertEqual(t, admission.UsedCount, int64(3))
+				connect.AssertEqual(t, admission.Limit, 3)
+				connect.AssertEqual(t, admission.ConnectedCount, 3)
 			}
 		}
-		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(3))
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 3)
+
+		for index, clientId := range clientIds {
+			admission := AdmitSidecarClient(ctx, clientId, time.Hour)
+			connect.AssertEqual(t, admission.Admitted && admission.Added, true)
+			connect.AssertEqual(t, admission.Limit, int64(-1))
+			connect.AssertEqual(t, admission.UsedCount, int64(index+1))
+		}
+		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(12))
 	})
 }
 
 // The e2e case's burst: twelve gates of one network released together by one barrier,
 // round after round on a fresh network, against a limit of three: each round admits
-// exactly three, the set holds exactly three, and every refusal found the limit full.
-func TestSidecarClientConcurrentGatesNeverPassLimit(t *testing.T) {
+// exactly three, the network counts exactly three, and every refusal found the limit full.
+func TestSidecarDeviceConcurrentGatesNeverPassLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 3})()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(3, 3)()
 
 		for round := range 8 {
 			networkId, clientIds := testingSidecarRaceClients(t, ctx, 12)
-			// each mark read and kept first, so the barrier releases the gates' Redis
-			// steps alone
-			for _, clientId := range clientIds {
-				getSidecarClientMark(ctx, clientId)
-			}
-			admissions := make([]*SidecarClientAdmission, len(clientIds))
+			// the network's tier and its peers' state read and kept first, so the barrier
+			// releases the gates closer together
+			connect.AssertEqual(t, NetworkDeviceRoom(ctx, networkId, nil).Fits(3), true)
+			admissions := make([]*NetworkPeerAdmission, len(clientIds))
 			start := make(chan struct{})
 			var group sync.WaitGroup
 			for index, clientId := range clientIds {
 				group.Go(func() {
 					<-start
-					admissions[index] = AdmitSidecarClient(ctx, clientId, time.Hour)
+					admissions[index] = AdmitNetworkPeer(ctx, clientId, false, time.Hour)
 				})
 			}
 			close(start)
@@ -94,19 +104,19 @@ func TestSidecarClientConcurrentGatesNeverPassLimit(t *testing.T) {
 					admitted += 1
 					connect.AssertEqual(t, admission.Added, true)
 				} else {
-					connect.AssertEqual(t, admission.UsedCount, int64(3))
+					connect.AssertEqual(t, admission.ConnectedCount, 3)
 				}
 			}
 			if admitted != 3 {
 				t.Fatalf("round %d: %d of 12 gates admitted against a limit of 3", round, admitted)
 			}
-			connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(3))
+			connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 3)
 		}
 	})
 }
 
-// A connect that fails after its gate releases the entry the gate added, and the slot is
-// the next client's; a release keeps an entry a newer connection of the client wrote since;
+// A connect that fails after its gates releases what each gate added, and the device's place
+// is the next client's; a release keeps an entry a newer connection of the client wrote since;
 // a re-nomination's admission, which added nothing, releases nothing; and two gates of one
 // client in the same millisecond keep distinct expiries, so neither's release removes the
 // other's entry.
@@ -114,14 +124,20 @@ func TestSidecarClientReleaseOfAFailedConnect(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(1, 1)()
 		networkId, clientIds := testingSidecarRaceClients(t, ctx, 4)
 
+		failedDevice := AdmitNetworkPeer(ctx, clientIds[0], false, time.Hour)
+		connect.AssertEqual(t, failedDevice.Added, true)
 		failed := AdmitSidecarClient(ctx, clientIds[0], time.Hour)
 		connect.AssertEqual(t, failed.Added, true)
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, clientIds[1], time.Hour).Admitted, false)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, clientIds[1], false, time.Hour).Admitted, false)
 		ReleaseSidecarClientAdmission(ctx, failed)
+		ReleaseNetworkPeerAdmission(ctx, failedDevice)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(0))
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 0)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, clientIds[1], false, time.Hour).Added, true)
 		next := AdmitSidecarClient(ctx, clientIds[1], time.Hour)
 		connect.AssertEqual(t, next.Admitted && next.Added, true)
 
@@ -175,10 +191,8 @@ func TestSidecarClientReleaseOfAFailedConnect(t *testing.T) {
 }
 
 // A resident's poll: a live entry is kept at the later expiry; entries Redis lost while
-// their residents' last writes were live come back whatever the count, so connected clients
-// stay, past the limit by the clients the gate admitted meanwhile, the soft window the
-// header states; and an entry that lapsed is a new connection, admitted again while there
-// is room and refused, writing nothing, once the network is full.
+// their residents' last writes were live come back; and an entry that lapsed is added again,
+// however many are connected, so the resident stays: the set counts, and refuses nobody.
 func TestSidecarClientRefreshKeepsRestoresAndReadmits(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -193,7 +207,7 @@ func TestSidecarClientRefreshKeepsRestoresAndReadmits(t *testing.T) {
 		second := AdmitSidecarClient(ctx, clientIds[1], time.Hour)
 		connect.AssertEqual(t, second.Added, true)
 
-		// Redis loses the set; two new sidecars take the slots before the residents poll
+		// Redis loses the set; two new sidecars connect before the residents poll
 		server.Redis(ctx, func(r server.RedisClient) {
 			r.Del(ctx, networkSidecarConnectedKey(networkId))
 		})
@@ -214,51 +228,60 @@ func TestSidecarClientRefreshKeepsRestoresAndReadmits(t *testing.T) {
 		}
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(4))
 
-		// a resident with no transport for a whole ttl: its entry lapsed, and the
-		// network is full, so its poll is refused and writes nothing
+		// a resident with no transport for a whole ttl: its entry lapsed, and its poll puts
+		// it back past any number a file gives sidecar_clients
 		lapsedExpiryMs := server.NowUtc().Add(-time.Second).UnixMilli()
 		Testing_AddNetworkSidecarClient(ctx, networkId, clientIds[4], -time.Second)
-		refused := RefreshNetworkSidecarClient(ctx, networkId, clientIds[4], time.Hour, lapsedExpiryMs)
-		connect.AssertEqual(t, refused.Lapsed && !refused.Held && !refused.Restored, true)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(4))
+		readmitted := RefreshNetworkSidecarClient(ctx, networkId, clientIds[4], time.Hour, lapsedExpiryMs)
+		connect.AssertEqual(t, readmitted.Lapsed && readmitted.Held && !readmitted.Restored, true)
+		connect.AssertEqual(t, lapsedExpiryMs < readmitted.ExpiryMs, true)
+		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(5))
 
-		// three leave, each resident's close removing the entry it last wrote; the same
-		// poll, with room, admits it again
+		// four leave, each resident's close removing the entry it last wrote, the one put
+		// back among them
 		RemoveNetworkSidecarClient(ctx, networkId, clientIds[1], restoredExpiryMs[clientIds[1]])
 		RemoveNetworkSidecarClient(ctx, networkId, clientIds[2], third.ExpiryMs)
 		RemoveNetworkSidecarClient(ctx, networkId, clientIds[3], fourth.ExpiryMs)
+		RemoveNetworkSidecarClient(ctx, networkId, clientIds[4], readmitted.ExpiryMs)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
-		readmitted := RefreshNetworkSidecarClient(ctx, networkId, clientIds[4], time.Hour, lapsedExpiryMs)
-		connect.AssertEqual(t, readmitted.Lapsed && readmitted.Held, true)
-		connect.AssertEqual(t, lapsedExpiryMs < readmitted.ExpiryMs, true)
+		connect.AssertEqual(t, AdmitSidecarClient(ctx, clientIds[5], time.Hour).Added, true)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(2))
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, clientIds[5], time.Hour).Admitted, false)
 	})
 }
 
 // A resident replaced by a newer one of the same client: the newer gate keeps the client's
 // entry at its later expiry, and the replaced resident's close, which removes only the
 // entry its own last write left, keeps it; the newer resident's close removes it; and a
-// resident that held no entry removes nothing.
+// resident that held no entry removes nothing. The device's place goes the same way, so a
+// further sidecar is refused until the newer connection closes.
 func TestSidecarClientRemovalKeepsANewerConnectionsEntry(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(1, 1)()
 		networkId, clientIds := testingSidecarRaceClients(t, ctx, 2)
+
+		replacedDevice := AdmitNetworkPeer(ctx, clientIds[0], false, time.Hour)
+		replacingDevice := AdmitNetworkPeer(ctx, clientIds[0], false, 2*time.Hour)
+		connect.AssertEqual(t, replacingDevice.Admitted && !replacingDevice.Added, true)
+		RemoveNetworkPeerHold(ctx, networkId, clientIds[0], replacedDevice.HoldExpiryMs)
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
 
 		replaced := AdmitSidecarClient(ctx, clientIds[0], time.Hour)
 		replacing := AdmitSidecarClient(ctx, clientIds[0], 2*time.Hour)
 		connect.AssertEqual(t, replacing.Admitted && !replacing.Added, true)
 		RemoveNetworkSidecarClient(ctx, networkId, clientIds[0], replaced.ExpiryMs)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
-		// the slot stays the client's: a further sidecar is refused
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, clientIds[1], time.Hour).Admitted, false)
+		// the place stays the client's: a further sidecar is refused
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, clientIds[1], false, time.Hour).Admitted, false)
 
 		RemoveNetworkSidecarClient(ctx, networkId, clientIds[0], 0)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
 		RemoveNetworkSidecarClient(ctx, networkId, clientIds[0], replacing.ExpiryMs)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, networkId), int64(0))
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, clientIds[1], time.Hour).Admitted, true)
+		RemoveNetworkPeerHold(ctx, networkId, clientIds[0], replacingDevice.HoldExpiryMs)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, clientIds[1], false, time.Hour).Added, true)
 	})
 }

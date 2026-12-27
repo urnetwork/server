@@ -85,15 +85,14 @@ func newT3SearchSigner(t3 *computeT3) *t3SearchSigner {
 	}
 	keysFile := []byte("payer_key: " + hex.EncodeToString(self.payerKey.Serialize()) + "\nsigner_key: " + hex.EncodeToString(signerBytes) + "\n")
 	self.line = &sidecar.WebSearchPolicyLine{
-		Host:          "gateway.example",
-		Network:       base.Network(),
-		ChainId:       base.ChainId(),
-		Asset:         sidecar.WebSearchAddress(base.Usdc()),
-		AssetName:     computetest.FakeBaseUsdcName,
-		AssetVersion:  computetest.FakeBaseUsdcVersion,
-		CeilingAmount: 15_000,
-		Payer:         self.payer,
-		SignerKey:     self.signerKey.PublicKey(),
+		Network:      base.Network(),
+		ChainId:      base.ChainId(),
+		Asset:        sidecar.WebSearchAddress(base.Usdc()),
+		AssetName:    computetest.FakeBaseUsdcName,
+		AssetVersion: computetest.FakeBaseUsdcVersion,
+		Payer:        self.payer,
+		SignerKey:    self.signerKey.PublicKey(),
+		Engines:      []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: "gateway.example", CeilingAmount: 15_000}},
 	}
 	lineJson, err := sidecar.WebSearchPolicyLineJson(self.line)
 	if err != nil {
@@ -129,13 +128,14 @@ func (self *t3SearchSigner) start() {
 func (self *t3SearchSigner) sign(label string, nonceLabel string, payTo sidecar.WebSearchAddress) (*protocol.SearchSignResponse, *protocol.ComputeSearchAuthorization) {
 	t := self.t3.t
 	sealed, key, err := sidecar.WebSearchSealPayee(self.line.SignerKey, &protocol.SearchPayee{PayTo: payTo[:], Nonce: t3SearchSignerBytes("nonce " + nonceLabel)}, &sidecar.WebSearchSealBinding{
-		Amount: 10_000, Asset: self.line.Asset, Network: self.line.Network,
+		Engine: sidecar.WebSearchEngineParallel, Amount: 10_000, Asset: self.line.Asset, Network: self.line.Network,
 	}, self.settings.WebSearch)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := self.signer.Sign(self.t3.ctx, &protocol.SearchSignRequest{
 		Ticket: t3SearchSignerBytes("ticket " + label), Amount: 10_000, MinuteS: self.clock.Now().Truncate(time.Minute).Unix(), SealedPayee: sealed,
+		Engine: sidecar.WebSearchEngineParallel,
 	})
 	if err != nil {
 		t.Fatalf("sign %s: %v", label, err)

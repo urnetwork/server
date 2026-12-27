@@ -3,8 +3,9 @@
 package model
 
 // §20.8's forwarding row (owner decision 197): a sidecar's links' window clients (§17.5), its forwarding client F and
-// F's own window clients inherit the sidecar's strict_exp at mint, and none counts toward sidecar_clients, so a
-// sidecar counts once, by its own client. Every client here is minted through AuthNetworkClient as production mints
+// F's own window clients inherit the sidecar's strict_exp at mint, and none counts, neither in the connected sidecar set
+// nor among the plan's devices, so a sidecar counts once, by its own client, and a device once, by its top-level
+// client (owner decision 1515). Every client here is minted through AuthNetworkClient as production mints
 // it, so its marks are the ones the mint writes. MG0 holds the owner row and MG8 forward_only, so these run under
 // -tags sidecar_pending, through .stack/server-test.sh.
 
@@ -126,28 +127,45 @@ func TestSidecarClientMarkExemptsWindowAndForwardingClients(t *testing.T) {
 	})
 }
 
-// A network at its sidecar_clients limit, both its sidecars connected: each window client and the forwarding client
-// still opens at connect's gate, which adds no entry for it, and is not counted by its resident, the resident's
-// question costing no query after the gate's; and a further sidecar, top-level or a device's child, is refused at
-// enrollment's check and at connect, while the connected sidecars stay.
-func TestSidecarClientsLimitStillOpensWindowClients(t *testing.T) {
+// A network at its limit of devices, S and the app's device connected: the app's sidecar, each window client and the
+// forwarding client still open at connect's gates, which hold no place for them, and only the two sidecars' own clients
+// are in the connected sidecar set, the resident's question costing no query after the gate's; and a further standalone
+// sidecar is refused at enrollment's check and at connect, while a further sidecar of the app's device passes and the
+// connected ones stay.
+func TestDeviceLimitStillOpensWindowClients(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newSidecarWindowClients(t)
+		// minted before the network is full, which refuses a mint too
+		further := self.mint(t, self.root, &AuthNetworkClientArgs{Description: "third device", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true})
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 2})()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(2, 200)()
 		ttl := time.Hour
 
+		for _, clientId := range []server.Id{*self.sidecarClient.ClientId, *self.appDevice.ClientId} {
+			admission := AdmitNetworkPeer(self.ctx, clientId, false, ttl)
+			connect.AssertEqual(t, admission.Admitted, true)
+			connect.AssertEqual(t, admission.Added, true)
+		}
 		for _, clientId := range []server.Id{*self.sidecarClient.ClientId, *self.appSidecar.ClientId} {
 			admission := AdmitSidecarClient(self.ctx, clientId, ttl)
 			connect.AssertEqual(t, admission.Admitted, true)
 			connect.AssertEqual(t, admission.Added, true)
 		}
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(self.ctx, self.networkId), 2)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(self.ctx, self.networkId), int64(2))
 
+		for _, clientId := range append(self.exemptClientIds(), *self.appSidecar.ClientId) {
+			admission := AdmitNetworkPeer(self.ctx, clientId, false, ttl)
+			if !admission.Admitted || admission.NetworkId != nil || admission.Added {
+				t.Errorf("client %s at the limit of devices: %+v, want admitted with no place held", clientId, admission)
+			}
+		}
 		for _, clientId := range self.exemptClientIds() {
 			admission := AdmitSidecarClient(self.ctx, clientId, ttl)
 			if !admission.Admitted || admission.NetworkId != nil || admission.Added {
-				t.Errorf("client %s at the sidecar_clients limit: %+v, want admitted with no entry", clientId, admission)
+				t.Errorf("client %s: %+v, want admitted with no entry", clientId, admission)
 			}
 			attempts, stop := server.DenyPostgresForTest(t)
 			counts := CountsAsSidecarClient(self.ctx, clientId)
@@ -155,20 +173,28 @@ func TestSidecarClientsLimitStillOpensWindowClients(t *testing.T) {
 			connect.AssertEqual(t, counts, false)
 			connect.AssertEqual(t, attempts(), uint64(0))
 		}
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(self.ctx, self.networkId), 2)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(self.ctx, self.networkId), int64(2))
 		connect.AssertEqual(t, CountsAsSidecarClient(self.ctx, *self.sidecarClient.ClientId), true)
 		connect.AssertEqual(t, CountsAsSidecarClient(self.ctx, *self.appSidecar.ClientId), true)
 
-		refusal := SidecarClientsExceeded(self.ctx, self.networkId)
-		if refusal == nil {
-			t.Fatal("a third sidecar was admitted at enrollment")
+		room := NetworkDeviceRoom(self.ctx, self.networkId, nil)
+		if room.Fits(1) {
+			t.Fatal("a third device was admitted at enrollment")
 		}
-		connect.AssertEqual(t, refusal.LimitKey, "sidecar_clients")
+		refusal := room.Refusal()
+		connect.AssertEqual(t, refusal.LimitKey, "concurrent_clients")
 		connect.AssertEqual(t, refusal.Limit, int64(2))
 		connect.AssertEqual(t, refusal.Used, int64(2))
+		connect.AssertEqual(t, refusal.Upgrade, true)
 
-		further := self.mint(t, self.root, &AuthNetworkClientArgs{Description: "third sidecar", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true})
-		connect.AssertEqual(t, AdmitSidecarClient(self.ctx, *further.ClientId, ttl).Admitted, false)
+		connect.AssertEqual(t, AdmitNetworkPeer(self.ctx, *further.ClientId, false, ttl).Admitted, false)
+		// the full network refuses the mint of one more, and not a child's
+		refused, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "fourth device", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true}, self.root)
+		connect.AssertEqual(t, err, nil)
+		if refused.Error == nil || !refused.Error.ClientLimitExceeded || refused.Error.LimitKey != "concurrent_clients" || refused.Error.Limit != 2 || refused.Error.Used != 2 {
+			t.Fatalf("a mint at the limit = %+v, error = %+v", refused, refused.Error)
+		}
 		furtherChild := self.mint(t, self.sessionOf(t, self.appDevice), &AuthNetworkClientArgs{
 			SourceClientId: self.appDevice.ClientId,
 			Description:    "second app sidecar",
@@ -176,10 +202,14 @@ func TestSidecarClientsLimitStillOpensWindowClients(t *testing.T) {
 			AdminRefused:   true,
 			StrictExp:      true,
 		})
-		connect.AssertEqual(t, AdmitSidecarClient(self.ctx, *furtherChild.ClientId, ttl).Admitted, false)
-		connect.AssertEqual(t, AdmitSidecarClient(self.ctx, *self.sidecarClient.ClientId, ttl).Admitted, true)
-		connect.AssertEqual(t, AdmitSidecarClient(self.ctx, *self.appSidecar.ClientId, ttl).Admitted, true)
-		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(self.ctx, self.networkId), int64(2))
+		child := AdmitNetworkPeer(self.ctx, *furtherChild.ClientId, false, ttl)
+		connect.AssertEqual(t, child.Admitted && child.NetworkId == nil, true)
+		// counted in the sidecar set, which refuses nobody
+		connect.AssertEqual(t, AdmitSidecarClient(self.ctx, *furtherChild.ClientId, ttl).Added, true)
+		connect.AssertEqual(t, AdmitNetworkPeer(self.ctx, *self.sidecarClient.ClientId, false, ttl).Admitted, true)
+		connect.AssertEqual(t, AdmitNetworkPeer(self.ctx, *self.appDevice.ClientId, false, ttl).Admitted, true)
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(self.ctx, self.networkId), 2)
+		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(self.ctx, self.networkId), int64(3))
 
 		// dark: nothing is counted, with no I/O
 		Testing_SetEnforceSidecarLimits(false)
@@ -187,6 +217,74 @@ func TestSidecarClientsLimitStillOpensWindowClients(t *testing.T) {
 		connect.AssertEqual(t, CountsAsSidecarClient(self.ctx, *self.sidecarClient.ClientId), false)
 		stop()
 		connect.AssertEqual(t, attempts(), uint64(0))
+	})
+}
+
+// Owner decision 1515 in one count: an app on a computer takes one place of the plan's devices with all that runs on it,
+// its sidecar, a session's own client, a window client, an egress window and the forwarding client with its window,
+// every one of them the app's client's child or a child of one, whichever connects first; and a standalone `ur` on
+// another computer, which declares no egress, takes one more, with its own window.
+func TestADeviceTakesOnePlaceWithAllThatRunsOnIt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newSidecarWindowClients(t)
+		ttl := time.Hour
+
+		// the app's sidecar is bound, as its daemon binds it, so its token mints its forwarding client
+		appSidecarSession := self.sessionOf(t, self.appSidecar)
+		record := testSidecarBindingRecord(t, self.networkId, server.NewId(), testSidecarKey(t), 1)
+		record.ClientId = *self.appSidecar.ClientId
+		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
+			t.Fatalf("the app's sidecar binding: %s", outcome)
+		}
+		childOf := func(parent *AuthNetworkClientResult, args *AuthNetworkClientArgs) *AuthNetworkClientResult {
+			t.Helper()
+			args.SourceClientId = parent.ClientId
+			args.DeviceSpec = "test"
+			return self.mint(t, self.sessionOf(t, parent), args)
+		}
+		appSession := childOf(self.appSidecar, &AuthNetworkClientArgs{Description: "session", AdminRefused: true, StrictExp: true, DeclaresNoEgress: true})
+		appWindow := childOf(self.appSidecar, &AuthNetworkClientArgs{Description: "window"})
+		appEgressWindow := childOf(self.appSidecar, &AuthNetworkClientArgs{Description: "egress window", EgressWindow: true})
+		appForwardArgs := self.forwardArgs(testSidecarKey(t))
+		appForwardArgs.SourceClientId = self.appSidecar.ClientId
+		appForwarding := self.mint(t, appSidecarSession, appForwardArgs)
+		appForwardingWindow := childOf(appForwarding, &AuthNetworkClientArgs{Description: "window"})
+		standalone := self.mint(t, self.root, &AuthNetworkClientArgs{Description: "computer", DeviceSpec: "test", AdminRefused: true, StrictExp: true, DeclaresNoEgress: true})
+		standaloneWindow := childOf(standalone, &AuthNetworkClientArgs{Description: "window"})
+
+		// a computer with `ur` alone is no listed peer, and is a device
+		_, topLevel, category, _, _ := GetNetworkPeerProfile(self.ctx, *standalone.ClientId)
+		connect.AssertEqual(t, topLevel, true)
+		connect.AssertEqual(t, category, NetworkPeerCategorySidecar)
+
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(2, 2)()
+		admit := func(name string, client *AuthNetworkClientResult, places int, connected int) {
+			t.Helper()
+			admission := AdmitNetworkPeer(self.ctx, *client.ClientId, false, ttl)
+			if !admission.Admitted || admission.Added != (0 < places) || (admission.NetworkId != nil) != (0 < places) {
+				t.Errorf("%s: %+v, want %d places", name, admission, places)
+			}
+			if count := GetNetworkEnforceableConnectedCount(self.ctx, self.networkId); count != connected {
+				t.Errorf("%s: %d devices connected, want %d", name, count, connected)
+			}
+		}
+		// a child before its device: nothing yet
+		admit("the app's sidecar", self.appSidecar, 0, 0)
+		admit("the app", self.appDevice, 1, 1)
+		admit("a session's own client", appSession, 0, 1)
+		admit("a window client", appWindow, 0, 1)
+		admit("an egress window", appEgressWindow, 0, 1)
+		admit("the forwarding client", appForwarding, 0, 1)
+		admit("the forwarding client's window", appForwardingWindow, 0, 1)
+		admit("a computer with ur alone", standalone, 1, 2)
+		admit("its window client", standaloneWindow, 0, 2)
+		connect.AssertEqual(t, NetworkDeviceRoom(self.ctx, self.networkId, nil).Fits(1), false)
+
+		// S, a third computer, is refused, and all that runs on the two still opens
+		connect.AssertEqual(t, AdmitNetworkPeer(self.ctx, *self.sidecarClient.ClientId, false, ttl).Admitted, false)
+		admit("the app's sidecar at the limit", self.appSidecar, 0, 2)
+		admit("a session's own client at the limit", appSession, 0, 2)
 	})
 }
 

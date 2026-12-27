@@ -4,9 +4,13 @@ package monitor
 // pages, the broker's and searchsigner's, each a minute from Mimir while monitor.yml's compute block enables the search
 // family (compute_signals.go), none naming a network (compute-10, compute-11):
 //
-//   - compute-search-lapses: lapsed search authorizations above 5% for 10 minutes;
-//   - compute-search-float-low: the payer float under one day of searches;
-//   - compute-search-failure-rate: Parallel's failure rate above 5% in an hour of at least 100 searches;
+//   - compute-search-lapses: lapsed search authorizations above 5% of at least 20 for 10 minutes;
+//   - compute-search-float-low: the payer float under one day of searches, or under $25;
+//   - compute-search-failure-rate: one search engine's failure rate above 5% in an hour of at least 100 searches;
+//   - compute-search-payee-changed: a device's word that an engine asks to be paid at an address the signed policy
+//     doesn't name;
+//   - compute-search-engine-closed: the signer closed one engine, at its own daily cap or because a sanctions list
+//     names its address;
 //   - compute-search-payer-transfer: compute_search_watch's alarm, a USDC transfer from the payer that settles no
 //     authorization the signer issued;
 //   - compute-search-nonce-unknown: the signer's alarm, a used nonce it did not issue;
@@ -47,40 +51,55 @@ func computeSearchFamily() *computeFamily {
 				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
 					authorized := values["authorized"]
 					lapsed := values["lapsed"]
-					return 0 < authorized && settings.SearchLapseShare < lapsed/authorized, computeShareText("lapsed", lapsed, authorized), true
+					return settings.SearchLapseMinCount <= authorized && settings.SearchLapseShare < lapsed/authorized, computeShareText("lapsed", lapsed, authorized), true
 				},
 				symptom: "lapsed search authorizations pass 5% for 10 minutes",
-				action:  "the search signer's Base sources and the facilitator's settlements; holds lapse on their own through compute_search_tickets",
+				action:  "which engine they are for: Brave takes its payment only once a search ran, so lapses beside its own failures are no fault of ours; else the search signer's Base sources and the facilitator's settlements; holds lapse on their own through compute_search_tickets",
 			},
 			{
 				class: "compute-search-float-low",
 				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
-					return map[string]string{"days": computeGaugeMin(environment, settings, computeMetricSearchFloatDays, "")}
+					return map[string]string{
+						"days":    computeGaugeMin(environment, settings, computeMetricSearchFloatDays, ""),
+						"balance": computeGaugeMin(environment, settings, computeMetricSearchFloat, ""),
+					}
 				},
 				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
-					days, ok := values["days"]
-					return ok && days < settings.SearchFloatMinDays, "float_days=" + strconv.FormatFloat(days, 'f', 2, 64), ok
+					days, daysOk := values["days"]
+					balance, balanceOk := values["balance"]
+					fires := daysOk && days < settings.SearchFloatMinDays || balanceOk && balance < settings.SearchFloatMinNanoUsd
+					observed := "float_days=" + strconv.FormatFloat(days, 'f', 2, 64) + " balance_nano_usd=" + strconv.FormatFloat(balance, 'f', 0, 64)
+					return fires, observed, daysOk || balanceOk
 				},
-				symptom: "the payer float is under one day of searches",
-				action:  "compute_search_float's last refill and Coinbase's withdrawal to the payer address",
+				symptom: "the payer float is under one day of searches, or under $25",
+				action:  "compute_search_float's last refill and Coinbase's withdrawal to the payer address, or the transfer by hand where nothing refills it (COMPUTE-OPERATIONS.md, A low balance)",
 			},
 			{
 				class: "compute-search-failure-rate",
 				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
 					return map[string]string{
-						"all": computeIncrease(environment, computeMetricSearchOutcomes, settings.SearchFailureWindow, ""),
-						"ok":  computeIncrease(environment, computeMetricSearchOutcomes, settings.SearchFailureWindow, "", `class="ok"`),
+						"all": computeIncrease(environment, computeMetricSearchEngineOutcomes, settings.SearchFailureWindow, "engine", `class!~"passed_.*"`),
+						"ok":  computeIncrease(environment, computeMetricSearchEngineOutcomes, settings.SearchFailureWindow, "engine", `class="ok"`),
 					}
 				},
+				groupBy: "engine",
 				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
 					all := values["all"]
 					failed := all - values["ok"]
 					fires := settings.SearchFailureMinCount <= all && settings.SearchFailureShare < failed/all
 					return fires, computeShareText("failed", failed, all), true
 				},
-				symptom: "Parallel's failure rate passes 5% in an hour of at least 100 searches",
-				action:  "Parallel's status; nothing is retried elsewhere; the month's rates go to the owner",
+				symptom: "a search engine's failure rate passes 5% in an hour of at least 100 searches",
+				action:  "the engine's status; a device asks the other only where no payment left for the first; if it stays, close this one alone (sidecarctl compute provider gate, result fail); the month's rates go to the owner",
 			},
+			computeAlarmWarnRule("compute-search-payee-changed", []string{"search_payee_changed"},
+				"a device says that a search engine asks to be paid at an address the signed policy does not name",
+				"one device's word, which a changed client can make up: read the engine's own 402 by hand first; if it holds, devices use the other engine until a policy with the new address is signed",
+			),
+			computeAlarmWarnRule("compute-search-engine-closed", []string{"search_engine_day_cap", "search_engine_payee"},
+				"the signer closed one search engine: its daily cap is reached, or a sanctions list names its address",
+				"the other engine goes on; the cap opens again with the next UTC day, or by day_max_usd in searchsigner.yml; a listed address goes to counsel",
+			),
 			computeAlarmRule("compute-search-payer-transfer", []string{"search_payer_transfer"},
 				"a USDC transfer from the payer settles no authorization the signer issued",
 				"compute_search_watch has stopped signing and refills: treat the payer key as leaked, the search payer's runbook",

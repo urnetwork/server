@@ -31,7 +31,7 @@ func testingNetworkSidecarLimitSetup(t testing.TB) {
 		ReloadTimeout: 30 * time.Second,
 	}))
 	t.Cleanup(Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{
-		"sidecar_clients":            20,
+		"config_admissions":          50,
 		"dns_entries":                5,
 		"storage":                    1024 * 1024 * 1024,
 		"acl_groups":                 0,
@@ -41,8 +41,8 @@ func testingNetworkSidecarLimitSetup(t testing.TB) {
 		"evs_closure_uploads_per_s":  4,
 	}))
 	t.Cleanup(Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{
-		"sidecar_clients": 200,
-		"dns_entries":     200,
+		"config_admissions": 500,
+		"dns_entries":       200,
 	}))
 }
 
@@ -62,14 +62,14 @@ func TestNetworkSidecarLimitRowsRaiseAndTighten(t *testing.T) {
 		networkId := testingSidecarLimitNetwork(t, ctx)
 		other := testingSidecarLimitNetwork(t, ctx)
 
-		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, networkId, "sidecar_clients", 500, "ops: embed pilot, change 1234"), nil)
+		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, networkId, "config_admissions", 800, "ops: embed pilot, change 1234"), nil)
 		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, networkId, "dns_entries", 1, "abuse case 0001"), nil)
 		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, networkId, "directory_requests_per_day", 10, "abuse case 0002"), nil)
 		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, networkId, "acl_groups", 1, "ops: change 1235"), nil)
 		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, networkId, "storage", -1, "ops: change 1236"), nil)
 
 		limits := NetworkSidecarLimits(ctx, networkId)
-		connect.AssertEqual(t, limits.Limit("sidecar_clients"), int64(500))
+		connect.AssertEqual(t, limits.Limit("config_admissions"), int64(800))
 		connect.AssertEqual(t, limits.Limit("dns_entries"), int64(1))
 		connect.AssertEqual(t, limits.Limit("directory_requests_per_day"), int64(10))
 		connect.AssertEqual(t, limits.Limit("acl_groups"), int64(1))
@@ -80,7 +80,7 @@ func TestNetworkSidecarLimitRowsRaiseAndTighten(t *testing.T) {
 
 		// another network reads its tier alone
 		otherLimits := NetworkSidecarLimits(ctx, other)
-		connect.AssertEqual(t, otherLimits.Limit("sidecar_clients"), int64(20))
+		connect.AssertEqual(t, otherLimits.Limit("config_admissions"), int64(50))
 		connect.AssertEqual(t, otherLimits.Limit("dns_entries"), int64(5))
 		connect.AssertEqual(t, otherLimits.Limit("directory_requests_per_day"), int64(50))
 
@@ -90,7 +90,7 @@ func TestNetworkSidecarLimitRowsRaiseAndTighten(t *testing.T) {
 		UpdateProNetwork(ctx, networkId)
 		proLimits := NetworkSidecarLimits(ctx, networkId)
 		connect.AssertEqual(t, proLimits.Limit("dns_entries"), int64(1))
-		connect.AssertEqual(t, proLimits.Limit("sidecar_clients"), int64(500))
+		connect.AssertEqual(t, proLimits.Limit("config_admissions"), int64(800))
 
 		rows, err := GetNetworkSidecarLimitRows(ctx, networkId)
 		connect.AssertEqual(t, err, nil)
@@ -98,8 +98,8 @@ func TestNetworkSidecarLimitRowsRaiseAndTighten(t *testing.T) {
 		for _, row := range rows {
 			keys = append(keys, row.LimitKey)
 		}
-		connect.AssertEqual(t, keys, []string{"acl_groups", "directory_requests_per_day", "dns_entries", "sidecar_clients", "storage"})
-		connect.AssertEqual(t, rows[2].Reason, "abuse case 0001")
+		connect.AssertEqual(t, keys, []string{"acl_groups", "config_admissions", "directory_requests_per_day", "dns_entries", "storage"})
+		connect.AssertEqual(t, rows[3].Reason, "abuse case 0001")
 
 		// lifting a row returns the key to the tier, at once in this process
 		cleared, err := ClearNetworkSidecarLimit(ctx, networkId, "dns_entries")
@@ -112,8 +112,9 @@ func TestNetworkSidecarLimitRowsRaiseAndTighten(t *testing.T) {
 	})
 }
 
-// FS-47's row clause: a row below the floor, or one changing the pacing or the floor,
-// is refused before anything writes it.
+// FS-47's row clause: a row below the floor, or one changing the pacing or the floor, is refused
+// before anything writes it, and so is one on sidecar_clients, which limits nothing any more
+// (owner decision 1515).
 func TestNetworkSidecarLimitRefusesFloorAndPacingRows(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		testingNetworkSidecarLimitSetup(t)
@@ -130,6 +131,7 @@ func TestNetworkSidecarLimitRefusesFloorAndPacingRows(t *testing.T) {
 			{limitKey: "evs_closure_uploads_per_s", limitValue: 1},
 			{limitKey: "evs_closure_bytes_floor", limitValue: 8 * 1024 * 1024},
 			{limitKey: "evs_closure_bytes_floor", limitValue: 1024},
+			{limitKey: "sidecar_clients", limitValue: 5},
 			{limitKey: "forwarding", limitValue: 1},
 		} {
 			err := SetNetworkSidecarLimit(ctx, networkId, c.limitKey, c.limitValue, "abuse case 0003")
@@ -154,7 +156,8 @@ func TestNetworkSidecarLimitRefusesFloorAndPacingRows(t *testing.T) {
 
 // A row written to the table directly, past the validation: under the floor it reads
 // the floor, and one setting the pacing, the floor, an unknown key or a value its kind
-// cannot take is ignored, in the snapshot and in a read before the snapshot alike.
+// cannot take is ignored, in the snapshot and in a read before the snapshot alike. An
+// older row on sidecar_clients is ignored the same way, and the key reads no limit.
 func TestNetworkSidecarLimitDirectRowsClampedOrIgnored(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		testingNetworkSidecarLimitSetup(t)
@@ -169,6 +172,7 @@ func TestNetworkSidecarLimitDirectRowsClampedOrIgnored(t *testing.T) {
 				"no_such_limit":             9,
 				"acl_groups":                7,
 				"dns_entries":               -5,
+				"sidecar_clients":           1,
 			} {
 				server.RaisePgResult(tx.Exec(
 					ctx,
@@ -189,6 +193,7 @@ func TestNetworkSidecarLimitDirectRowsClampedOrIgnored(t *testing.T) {
 			connect.AssertEqual(t, limits.Limit("evs_closure_bytes_floor"), int64(4*1024*1024))
 			connect.AssertEqual(t, limits.Limit("acl_groups"), int64(0))
 			connect.AssertEqual(t, limits.Limit("dns_entries"), int64(5))
+			connect.AssertEqual(t, limits.Limit("sidecar_clients"), proSidecarLimitNone)
 		}
 		// no snapshot yet: the read takes the network's own rows
 		installed, _ := Testing_NetworkSidecarLimitSnapshotKeys(networkId)
@@ -267,7 +272,7 @@ func TestNetworkSidecarLimitRowInQuotaLimitsAndRefusals(t *testing.T) {
 		connect.AssertEqual(t, limits.Tier, "free")
 		connect.AssertEqual(t, limits.Limits["dns_entries"], int64(2))
 		connect.AssertEqual(t, limits.Limits["directory_requests_per_day"], int64(7))
-		connect.AssertEqual(t, limits.Limits["sidecar_clients"], int64(20))
+		connect.AssertEqual(t, limits.Limits["config_admissions"], int64(50))
 
 		defer Testing_SetEnforceSidecarLimits(true)()
 		server.Tx(ctx, func(tx server.PgTx) {

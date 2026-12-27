@@ -47,9 +47,11 @@ const (
 	userPay6MonthlyCents  = 1000
 	userPay6FreeStorage   = 1024 * 1024
 	userPay6ProStorage    = 2 * userPay6FreeStorage
-	userPay6FreeDevices   = 2
-	userPay6ProDevices    = 3
-	userPay6SeatsStage    = "five bought seats, one person waits, a freed seat lets them in"
+	// the plans' concurrent_clients: two for Community, one more for Sam's Pro, and enough for Ana's whole Team
+	userPay6FreeDevices = 2
+	userPay6ProDevices  = 3
+	userPay6TeamDevices = 2000
+	userPay6SeatsStage  = "five bought seats, one person waits, a freed seat lets them in"
 )
 
 // Sam crosses the live device and EVS limits after a signed purchase, then
@@ -64,11 +66,13 @@ func TestE2eUserPay6(t *testing.T) {
 
 func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{
-		"sidecar_clients": userPay6FreeDevices, "storage": userPay6FreeStorage, "config_bases_per_min": 6000,
+		"storage": userPay6FreeStorage, "config_bases_per_min": 6000,
 	})()
 	defer model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
-		"sidecar_clients": userPay6ProDevices, "storage": userPay6ProStorage, "config_bases_per_min": 6000,
+		"storage": userPay6ProStorage, "config_bases_per_min": 6000,
 	})()
+	defer model.Testing_SetEnforceConcurrentClients(true)()
+	defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6TeamDevices)()
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = "ana-plan"
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
@@ -77,7 +81,11 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 		BaseUsd: userPay6MonthlyCents / 100, SeatUsd: userPay6MonthlyCents / 100, IncludedSeats: userPay6IncludedSeats, SeatQuotas: []string{"data"},
 	})()
 	world.t.Log("PAY-6 Sam reaches the Community caps and buys Pro through the signed App Store route")
-	checkUserPay6PersonalTier(ctx, world, companion)
+	func() {
+		// a Team has Pro's number of devices, so Sam's small one is Pro's only while Sam's part runs
+		defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6ProDevices)()
+		checkUserPay6PersonalTier(ctx, world, companion)
+	}()
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
 	companion.stage("stripe invoice replay")
@@ -110,7 +118,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	}
 	writer := userHomeDowngradeRepo(t, laptop, repoId)
 	reader := userHomeDowngradeRepo(t, phone, repoId)
-	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices)
+	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices, true)
 	// Feed the real quota writer the exact hosted-byte watermark so the
 	// fixture can cross a tier without materializing a whole storage plan.
 	fullStorage := &sidecar.QuotaRefusal{LimitKey: "storage", Limit: userPay6FreeStorage, Used: userPay6FreeStorage, Upgrade: true}
@@ -152,7 +160,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	if err := sam.Admit(ctx, devices); err != nil {
 		t.Fatal(err)
 	}
-	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices)
+	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6ProDevices, false)
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
@@ -226,27 +234,36 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
-// Reads the actual tier's enforced caps with the enrolled device credential.
+// Reads the actual tier's enforced caps with the enrolled device credential, and that the network's connected devices
+// are counted.
 func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices, storage int64) {
 	t.Helper()
 	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
 	limits := &sidecar.QuotaLimits{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-		limits.Limits["sidecar_clients"] != devices || limits.Limits["storage"] != storage {
+		limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || limits.Limits["storage"] != storage {
 		t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, %v)", tier, status, limits.Tier,
-			limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], err)
+			limits.Enforced, limits.Limits[sidecar.QuotaLimitKeyConcurrentClients], limits.Limits["storage"], err)
+	}
+	if limits.DevicesConnected == nil || *limits.DevicesConnected < 1 {
+		t.Fatalf("read %s plan limits with no connected device counted, though %s is", tier, device.Name)
 	}
 }
 
-// A higher configured tier can lift both the Community and Pro device caps.
-func requireUserPay6DeviceRefusal(ctx context.Context, t testing.TB, network *WorldNetwork, limit int64) {
+// The refusal of one more device than the plan allows at once: 402 where Pro allows more, as from Community, and 429
+// where no plan does, as at Pro's own number, which a Team has too.
+func requireUserPay6DeviceRefusal(ctx context.Context, t testing.TB, network *WorldNetwork, limit int64, upgrade bool) {
 	t.Helper()
+	wantStatus := http.StatusTooManyRequests
+	if upgrade {
+		wantStatus = http.StatusPaymentRequired
+	}
 	added, err := network.AddSidecars(ctx, 1, nil)
 	var refusal *sidecar.SidecarApiError
-	if len(added) != 0 || !errors.As(err, &refusal) || refusal.Status != http.StatusPaymentRequired || refusal.QuotaRefusal == nil {
-		t.Fatalf("enrollment at the %d-device cap did not return an upgradeable quota refusal (added %d, %v)", limit, len(added), err)
+	if len(added) != 0 || !errors.As(err, &refusal) || refusal.Status != wantStatus || refusal.QuotaRefusal == nil {
+		t.Fatalf("enrollment at the %d-device cap did not return a quota refusal with HTTP %d (added %d, %v)", limit, wantStatus, len(added), err)
 	}
-	want := sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: limit, Used: limit, Upgrade: true}
+	want := sidecar.QuotaRefusal{LimitKey: sidecar.QuotaLimitKeyConcurrentClients, Limit: limit, Used: limit, Upgrade: upgrade}
 	if *refusal.QuotaRefusal != want || refusal.RetryAfterMs != 0 {
 		t.Fatalf("enrollment quota was %+v with retry %d ms, want %+v", *refusal.QuotaRefusal, refusal.RetryAfterMs, want)
 	}
@@ -299,7 +316,7 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 		Owner: owner, networkName: created.NetworkName, members: []*WorldTeamMember{owner},
 	}
 	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
-		settings.SidecarLimits["sidecar_clients"], settings.SidecarLimits["storage"])
+		userPay6TeamDevices, settings.SidecarLimits["storage"])
 	return team
 }
 

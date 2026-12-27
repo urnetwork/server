@@ -30,7 +30,7 @@
 // it stored, spent once; X's target hosts compiling the share with those aliases, Y's first client's table an entry of
 // each alias linked to its target's host under the share, and Y's second client's none; Y's first client reaching
 // each target through its alias, by each protocol the target takes, while the share is in force, and Y's second never;
-// neither network counting a share link's window client against sidecar_clients; and once the share is revoked and
+// neither network counting a share link's window client as a sidecar or a device of its own; and once the share is revoked and
 // released, past LeaveBound, nothing reaching either target from Y. The oracle (Check) holds every arrival at X's
 // targets from Y's clients to the share's targets, its timeline and its reachers.
 //

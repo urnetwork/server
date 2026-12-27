@@ -101,7 +101,7 @@ func userPayStoppedSearch(t testing.TB, world *directComputeWorld) *protocol.Com
 	payee := computetest.NewFakeEvmKey(t.Name(), "search payee").Address()
 	id := sidecar.NewId()
 	nonce := sha256.Sum256(id.Bytes())
-	binding := &sidecar.WebSearchSealBinding{Amount: 1, Asset: sidecar.WebSearchAddress(base.Usdc()), Network: base.Network()}
+	binding := &sidecar.WebSearchSealBinding{Engine: sidecar.WebSearchEngineParallel, Amount: 1, Asset: sidecar.WebSearchAddress(base.Usdc()), Network: base.Network()}
 	sealed, _, err := sidecar.WebSearchSealPayee(key.PublicKey(), &protocol.SearchPayee{
 		PayTo: payee[:], Nonce: nonce[:],
 	}, binding, sidecar.DefaultWebSearchSettings())
@@ -110,7 +110,7 @@ func userPayStoppedSearch(t testing.TB, world *directComputeWorld) *protocol.Com
 	}
 	return &protocol.ComputeSearchAuthorizeRequest{
 		RequestId: id.Bytes(), Attempt: 1, CatalogVersion: 1, SealedPayee: sealed,
-		Amount: binding.Amount, Asset: binding.Asset[:], Network: binding.Network,
+		Amount: binding.Amount, Asset: binding.Asset[:], Network: binding.Network, Engine: binding.Engine,
 	}
 }
 

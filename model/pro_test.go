@@ -31,7 +31,7 @@ func TestProConfig(t *testing.T) {
 	c := deployedPro(t)
 
 	// free (Community)
-	connect.AssertEqual(t, c.MaxConcurrentClients(false), 2)
+	connect.AssertEqual(t, c.MaxConcurrentClients(false), 4)
 	connect.AssertEqual(t, c.DataAmount(false), ByteCount(30)*gib)
 	connect.AssertEqual(t, c.DataPeriod(false), 24*time.Hour)
 	connect.AssertEqual(t, c.FeatureEnabled(false, FeatureHttpProxy), true)
@@ -40,7 +40,7 @@ func TestProConfig(t *testing.T) {
 	connect.AssertEqual(t, c.FeatureEnabled(false, FeatureWireguardProxy), false) // Pro-only
 
 	// pro (UR Pro)
-	connect.AssertEqual(t, c.MaxConcurrentClients(true), 1000)
+	connect.AssertEqual(t, c.MaxConcurrentClients(true), 2000)
 	connect.AssertEqual(t, c.DataAmount(true), ByteCount(10)*tib)
 	connect.AssertEqual(t, c.DataPeriod(true), 720*time.Hour)
 	connect.AssertEqual(t, c.PriceMonthlyUsd(), float64(5))

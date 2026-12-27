@@ -22,6 +22,10 @@ package model
 //	          7 days is dropped: its row goes, and discovery stops routing it.
 //	          A removal and a drop take the domain's custom hosts with it
 //	          (§12.8; DNS-M6-02)
+//	list      GET /network/domains answers the network's own domains, verified
+//	          or waiting, each with its record, to exactly whom the three routes
+//	          above take. A team's Admins read them in its settings
+//	          (network_team_settings_model.go)
 //	pending   a domain added and never verified goes 7 days after it was added,
 //	          so no row outlasts §2.8 api-3's "while verified, dropped after 7
 //	          failed days"
@@ -83,6 +87,10 @@ type NetworkDomainSettings struct {
 	DomainMaxLength int
 	// Maximum bytes in a single DNS label.
 	LabelMaxLength int
+	// The most domains one answer lists: 100, past DomainLimit, so an answer
+	// lists every domain a network may hold. Past it the answer sets
+	// more_domains. Non-positive lists one.
+	DomainReadLimit int
 	// The least time between two lookups one row asks for through
 	// domain-verify: 10 s, so a caller cannot turn the route into a stream of
 	// lookups. Non-positive bounds nothing.
@@ -101,6 +109,7 @@ func DefaultNetworkDomainSettings() *NetworkDomainSettings {
 		DomainLimit:       20,
 		DomainMaxLength:   253 - len(NetworkDomainChallengeLabel) - 1,
 		LabelMaxLength:    63,
+		DomainReadLimit:   100,
 		VerifyInterval:    10 * time.Second,
 		LookupTimeout:     10 * time.Second,
 		RecheckBatchCount: 500,
@@ -423,6 +432,78 @@ func networkDomainStateOf(networkDomain *NetworkDomain) *NetworkDomainState {
 }
 
 const networkDomainsRefusedMessage = "Only network owners may change their domains."
+
+// GET /network/domains to anyone else.
+const networkDomainsReadRefusedMessage = "Only network owners may read this list of their domains."
+
+// GET /network/domains' answer.
+type GetNetworkDomainsResult struct {
+	// in name order, verified or waiting to verify
+	Domains []*NetworkDomainState `json:"domains"`
+	// domains follow the last one listed
+	MoreDomains bool `json:"more_domains,omitempty"`
+}
+
+// The network's domains in name order, verified or waiting, at most limit of
+// them, and whether more follow.
+func networkDomainStatesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, limit int) (domains []*NetworkDomainState, more bool) {
+	limit = max(limit, 1)
+	domains = []*NetworkDomainState{}
+	rows, err := tx.Query(
+		ctx,
+		`
+			SELECT `+networkDomainColumns+`
+			FROM network_domain
+			WHERE network_id = $1
+			ORDER BY domain
+			LIMIT $2
+		`,
+		networkId,
+		limit+1,
+	)
+	server.WithPgResult(rows, err, func() {
+		for rows.Next() {
+			networkDomain := scanNetworkDomain(rows)
+			if limit <= len(domains) {
+				more = true
+				continue
+			}
+			domains = append(domains, networkDomainStateOf(networkDomain))
+		}
+	})
+	return domains, more
+}
+
+// GET /network/domains (owner decision 1532): the caller's own network's
+// domains, for whom the domain routes take (domainOwnerInTx). It writes nothing.
+func GetNetworkDomains(clientSession *session.ClientSession) (*GetNetworkDomainsResult, error) {
+	return newNetworkDomains().list(clientSession)
+}
+
+func (self *networkDomains) list(clientSession *session.ClientSession) (*GetNetworkDomainsResult, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
+	}
+	var result *GetNetworkDomainsResult
+	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		result = nil
+		// no one-command admin token names this route
+		if clientSession.AdminCommand != nil || !domainOwnerInTx(clientSession.Ctx, tx, clientSession) {
+			return
+		}
+		result = &GetNetworkDomainsResult{}
+		result.Domains, result.MoreDomains = networkDomainStatesInTx(
+			clientSession.Ctx,
+			tx,
+			clientSession.ByJwt.NetworkId,
+			self.settings.DomainReadLimit,
+		)
+	}, server.TxReadCommitted)
+	if result == nil {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkDomainsReadRefusedMessage)
+	}
+	return result, nil
+}
 
 func init() {
 	// `ur admin domains` (TEAM-M6-08): a one-command admin token reaches each

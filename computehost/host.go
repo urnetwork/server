@@ -27,9 +27,10 @@
 //     (model.NewAbuseGate), which every admission reads, and the region lookup, the process's GeoLite2 City reader, which
 //     answers every admission's address from memory and keeps nothing of it (hostRegionLookup).
 //
-// The second Redis instance §14.4 gives {cmpa}, persistence off and outside every backup, is HostDeps.AdmissionsRedis:
-// server's Redis pools read redis.yml alone, so a block builds none of its own yet, and every route that needs {cmpa}
-// (SRCH's search admissions, M13b) answers 503 until one is given.
+// The second Redis instance §14.4 gives {cmpa}, persistence off and outside every backup, is the one that the block's
+// redis-compute-admissions.yml names (server.OpenRedisInstance; admissions.go). Without that file, or while the instance
+// is down, keeps anything on disk or doesn't say, web searches are refused as short of capacity and everything else is
+// served; the log says which.
 //
 // Each credential the block reads is a HostDeps field a test fills with its own, so a host run in a test reads no
 // vault file. RunHost sets no process-wide state: the main sets operator's global Env.
@@ -68,7 +69,7 @@ const hostService = "compute"
 const (
 	// vault's file-clusters-<service>.yml: the first metadata cluster, read-only, for proj/ and rev/.
 	HostFileClustersService = "compute"
-	// The {cmpa} instance's credentials (§14.4), which server cannot open a second pool from yet.
+	// The {cmpa} instance (§14.4), in redis.yml's shape.
 	HostAdmissionsRedisFileName = "redis-compute-admissions.yml"
 	// The provider adapters' credentials (PROV, §4.6).
 	HostProvidersFileName = "compute-providers.yml"
@@ -129,8 +130,10 @@ type HostDeps struct {
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
 	Env operator.Env
-	// The {cmpa} instance. nil: none, as the package header says.
-	AdmissionsRedis sidecar.Redis
+	// The {cmpa} instance, and what it keeps on disk. nil: RunHost's own, from redis-compute-admissions.yml; NewHost
+	// alone has none.
+	AdmissionsRedis       sidecar.Redis
+	AdmissionsPersistence func(ctx context.Context) (*computeservice.ComputeRedisPersistence, error)
 	// The block's vault files by name, for the areas. nil: the block's own vault, refusing any name but the areas'.
 	SecretFile func(name string) ([]byte, error)
 	// Whether this binary links a group. nil: server's SidecarMgC1Linked to SidecarMgC3Linked.
@@ -295,6 +298,8 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		Log:                 hostLogger{},
 		DirectUsd:           deps.DirectUsd,
 		DeviceRoom:          networkDeviceRoom,
+
+		AdmissionsPersistence: deps.AdmissionsPersistence,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
@@ -540,6 +545,13 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 			secretFile = vaultSecretFile
 		}
 		hostDeps.HotkeySigner = newBlockGammaSigner(treasury, secretFile, env, host.ClockOrReal().Now)
+	}
+	if hostDeps.AdmissionsRedis == nil {
+		if admissions := openHostAdmissions(); admissions != nil {
+			closers = append(closers, admissions.Close)
+			hostDeps.AdmissionsRedis = sidecarhost.NewInstanceRedis(nil, admissions)
+			hostDeps.AdmissionsPersistence = hostAdmissionsPersistence(admissions)
+		}
 	}
 	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
 	if err != nil {

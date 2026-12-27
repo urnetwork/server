@@ -147,7 +147,7 @@ func TestSearchSignerBlockServesOnThePrivateStores(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := client.Sign(ctx, &protocol.SearchSignRequest{Ticket: hostTestBytes("ticket"), Amount: 10_000, MinuteS: world.clock.Now().Truncate(time.Minute).Unix(), SealedPayee: []byte{1}})
+		response, err := client.Sign(ctx, &protocol.SearchSignRequest{Ticket: hostTestBytes("ticket"), Amount: 10_000, MinuteS: world.clock.Now().Truncate(time.Minute).Unix(), SealedPayee: []byte{1}, Engine: sidecar.WebSearchEngineParallel})
 		if err != nil || response.GetRefusal() != protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED {
 			t.Fatalf("a sign with signing off answered %v %v", response, err)
 		}
