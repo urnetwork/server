@@ -446,7 +446,8 @@ func TestTeamThatStoppedPayingGivesNoSeat(t *testing.T) {
 }
 
 // A removed seat stays paid to the period's end and takes nobody, since no one pays for it after that; kept again, it
-// takes who waits. Seats alone that end do the same, and a plan that ends whole holds nobody back until it does.
+// takes who waits. Seats alone that end do the same. A plan that ends whole holds nobody back until it does, but on a seat
+// removed before: renewed at Stripe after all, it would have more people than seats.
 func TestRemovedSeatTakesNoJoin(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newInviteFixture(t)
@@ -481,7 +482,10 @@ func TestRemovedSeatTakesNoJoin(t *testing.T) {
 		connect.AssertEqual(t, len(self.admitWaiting()), 0)
 
 		// the plan itself ends with its period
-		put(func(seat *TeamSeat) { seat.NextSeatCount, seat.Renews = 0, false })
+		put(func(seat *TeamSeat) { seat.NextSeatCount, seat.Renews = 5, false })
+		connect.AssertEqual(t, len(self.admitWaiting()), 0)
+		requireSeats(TeamSeats{Paid: 6, Leaving: 1, Used: 5, Waiting: 1})
+		put(func(seat *TeamSeat) { seat.Renews = false })
 		connect.AssertEqual(t, self.admitWaiting(), []server.Id{*sixth.MemberId})
 		requireSeats(TeamSeats{Paid: 6, Used: 6})
 	})

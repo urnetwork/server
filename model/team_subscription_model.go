@@ -513,17 +513,25 @@ func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, network
 	)
 }
 
-// The end of the newest period a Team's Stripe subscription paid for, nil for none.
+// The end of the newest period a Team's Stripe subscription paid for, nil for none. A period whose
+// own payment went back ends early (EndTeamCardPaymentInTx), and counts whole while it still has seats
+// that a payment of their own bought.
 func teamStripePaidEndInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paidEndTime *time.Time) {
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
-			SELECT MAX(end_time)
-			FROM subscription_renewal
+			SELECT MAX(GREATEST(renewal.end_time, seat.period_end_time))
+			FROM subscription_renewal renewal
+			LEFT JOIN team_seat seat ON
+				seat.network_id = renewal.network_id AND
+				seat.market = renewal.market AND
+				seat.period_start_time = renewal.start_time AND
+				seat.end_time IS NULL AND
+				0 < seat.refunded_seat_count
 			WHERE
-				network_id = $1 AND
-				subscription_type = $2 AND
-				market = $3
+				renewal.network_id = $1 AND
+				renewal.subscription_type = $2 AND
+				renewal.market = $3
 		`,
 		networkId,
 		SubscriptionTypeTeam,

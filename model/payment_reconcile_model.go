@@ -1087,43 +1087,20 @@ func GetActivePlayDataPlansInConn(connOwner server.PgConn,
 // operator stream says so. A dispute that found
 // the window already over ended nothing, and has nothing to give back.
 func DisputeEndedEntitlementInTx(tx server.PgTx, ctx context.Context, disputeId string) (ended bool) {
-	result, err := tx.Query(
-		ctx,
-		`
-		SELECT details FROM payment_reconciliation_event
-		WHERE store = $1
-		  AND action = $2
-		  AND evidence = $3
-		  AND NOT dry_run
-		`,
-		SubscriptionMarketStripe,
-		PaymentReconcileActionDisputed,
-		disputeId,
-	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var details *string
-			server.Raise(result.Scan(&details))
-			if details == nil {
-				continue
-			}
-			var parsed struct {
-				Ended bool `json:"ended"`
-			}
-			if json.Unmarshal([]byte(*details), &parsed) == nil && parsed.Ended {
-				ended = true
-			}
+	for _, details := range disputedEventDetailsInTx(tx, ctx, disputeId) {
+		var parsed struct {
+			Ended bool `json:"ended"`
 		}
-	})
-	return
+		if json.Unmarshal([]byte(details), &parsed) == nil && parsed.Ended {
+			return true
+		}
+	}
+	return false
 }
 
-// The record of what a dispute's clawback of a checkout's balance codes took,
-// which its disputed event keeps (details "clawback",
-// ClawbackBalanceCodesForPurchaseEventWithRecordInTx); nil when it keeps none:
-// the dispute found no codes to claw back, or it was clawed back before the
-// record was kept.
-func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disputeId string) (clawback *BalanceCodeClawback) {
+// The details of the dispute's disputed events in the operator stream, from
+// the oldest.
+func disputedEventDetailsInTx(tx server.PgTx, ctx context.Context, disputeId string) (disputed []string) {
 	result, err := tx.Query(
 		ctx,
 		`
@@ -1142,18 +1119,29 @@ func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disp
 		for result.Next() {
 			var details *string
 			server.Raise(result.Scan(&details))
-			if details == nil || clawback != nil {
-				continue
-			}
-			var parsed struct {
-				Clawback *BalanceCodeClawback `json:"clawback"`
-			}
-			if json.Unmarshal([]byte(*details), &parsed) == nil && parsed.Clawback != nil {
-				clawback = parsed.Clawback
+			if details != nil {
+				disputed = append(disputed, *details)
 			}
 		}
 	})
 	return
+}
+
+// The record of what a dispute's clawback of a checkout's balance codes took,
+// which its disputed event keeps (details "clawback",
+// ClawbackBalanceCodesForPurchaseEventWithRecordInTx); nil when it keeps none:
+// the dispute found no codes to claw back, or it was clawed back before the
+// record was kept.
+func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disputeId string) (clawback *BalanceCodeClawback) {
+	for _, details := range disputedEventDetailsInTx(tx, ctx, disputeId) {
+		var parsed struct {
+			Clawback *BalanceCodeClawback `json:"clawback"`
+		}
+		if json.Unmarshal([]byte(details), &parsed) == nil && parsed.Clawback != nil {
+			return parsed.Clawback
+		}
+	}
+	return nil
 }
 
 // Gives back the paid window a dispute's clawback cut: the invoice's renewal on the network, starting at startTime, and

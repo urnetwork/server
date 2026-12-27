@@ -6,7 +6,8 @@ package controller
 // lapse). The reason is read from the newest supporter or team renewal's market:
 //
 //	Stripe     cancel_at_period_end, or cancellation_details.reason cancellation_requested: customer_cancel;
-//	           payment_failed; payment_disputed
+//	           payment_failed; payment_disputed; a Team's whose card payment went back: payment_reversed, whoever
+//	           canceled it then (owner decision 1603)
 //	App Store  expirationIntent 1 customer_cancel, 2 billing_retry_exhausted, 3 price_increase_declined,
 //	           4 product_unavailable, 5 unknown
 //	Play       canceledStateContext's userInitiatedCancellation customer_cancel, systemInitiatedCancellation
@@ -32,6 +33,7 @@ const (
 	MarketEndReasonCustomerCancel        MarketEndReason = model.DowngradeGraceEndReasonCustomerCancel
 	MarketEndReasonPaymentFailed         MarketEndReason = model.DowngradeGraceEndReasonPaymentFailed
 	MarketEndReasonPaymentDisputed       MarketEndReason = "payment_disputed"
+	MarketEndReasonPaymentReversed       MarketEndReason = "payment_reversed"
 	MarketEndReasonBillingRetryExhausted MarketEndReason = model.DowngradeGraceEndReasonBillingRetryExhausted
 	MarketEndReasonPriceIncreaseDeclined MarketEndReason = "price_increase_declined"
 	MarketEndReasonOneTimeEnded          MarketEndReason = "one_time_ended"
@@ -127,6 +129,10 @@ func readRenewalEndReason(ctx context.Context, networkId server.Id, renewal *mod
 	}
 	stripeCustomerId := ""
 	if market == model.SubscriptionMarketStripe {
+		if model.TeamCardPaymentTakenBack(ctx, renewal.TransactionId) {
+			// a refund ends the plan before the cancellation does, which is no downgrade the customer chose
+			return MarketEndReasonPaymentReversed, nil
+		}
 		stripeCustomerId = model.GetStripeCustomerIdForNetwork(ctx, networkId)
 	}
 	state, err := lookupSubscriptionStoreState(ctx, market, renewal, stripeCustomerId, downgradeGraceStoreLookups)

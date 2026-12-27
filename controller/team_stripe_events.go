@@ -72,6 +72,8 @@ type stripeTeamInvoice struct {
 	// other invoice.
 	addedSeatsStart time.Time
 	addedSeatsEnd   time.Time
+	// The seats added with them: those the change takes less those it gives back.
+	addedSeatCount int64
 	// What the invoice's lines bill for transfer and storage overage, in cents. The credit line
 	// already carries the transfer overage's revenue, at the overage rate, so the renewal's
 	// revenue leaves these out.
@@ -137,6 +139,16 @@ func stripeTeamInvoiceOf(invoiceId string, fullInvoice *StripeInvoiceExpanded) (
 		if seatPeriod != nil {
 			teamInvoice.addedSeatsStart = time.Unix(seatPeriod.Start, 0).UTC()
 			teamInvoice.addedSeatsEnd = time.Unix(seatPeriod.End, 0).UTC()
+			for _, lineItem := range fullInvoice.Lines.Data {
+				if lineItem == nil || !prices.seat(lineItem.priceId()) {
+					continue
+				}
+				if lineItem.Amount < 0 {
+					teamInvoice.addedSeatCount -= int64(lineItem.Quantity)
+				} else {
+					teamInvoice.addedSeatCount += int64(lineItem.Quantity)
+				}
+			}
 		}
 		return teamInvoice, nil
 	}
@@ -224,8 +236,9 @@ func stripeHandleTeamInvoicePaidInConn(
 	// §20.5's Becoming Team: the Pro subscription the checkout credits ends once the Team is paid,
 	// its unused time credited to the customer's balance (team_checkout_controller.go). Before the
 	// invoice is credited, so a redelivery after a failed cancel cancels it then, and one after the
-	// cancel finds it ended and credits nothing again
-	if !subscriptionEnded {
+	// cancel finds it ended and credits nothing again. An invoice whose payment went back is credited
+	// nothing (stripeCreditTeamInvoicePaidInTx), so the Pro stays
+	if !subscriptionEnded && model.GetStripeInvoiceReversalInConn(connOwner, ctx, invoice.Id) == nil {
 		if err := stripeCreditTeamProSubscription(ctx, credit.networkId, sub); err != nil {
 			return nil, err
 		}
@@ -345,7 +358,8 @@ func stripeCustomerIdOf(customer json.RawMessage) string {
 }
 
 // One attempt of a Team invoice's credit, in the caller's no-retry ReadCommitted transaction.
-// credited is false for an invoice the ledger already holds. A raise rolls the ledger row back
+// credited is false for an invoice the ledger already holds, and for one whose payment went back
+// before, as Pro's is (stripeCreditInvoicePaidInTx). A raise rolls the ledger row back
 // with everything else. subscription is the row the invoice writes if the network has none for
 // its subscription (stripeTeamSubscriptionOf), nil for an invoice that buys no period.
 func stripeCreditTeamInvoicePaidInTx(
@@ -368,6 +382,16 @@ func stripeCreditTeamInvoicePaidInTx(
 	}
 	if subscription != nil && subscription.CustomerId == "" {
 		return false, fmt.Errorf("team invoice %s names no customer", invoice.Id)
+	}
+	// the invoice was paid, so its failure, if one is on file, is over
+	resolveFailure := func() {
+		if resolvedNetworkId := model.ResolveStripeInvoicePaymentFailureInTx(ctx, tx, invoice.Id, model.StripeInvoicePaymentFailureResolvePaid, now); resolvedNetworkId != nil {
+			stripeWithdrawPaymentFailedNoticesInTx(ctx, tx, invoice.Id, model.StripeInvoicePaymentFailureResolvePaid, now)
+		}
+	}
+	if _, ok := model.GetStripeInvoiceNetworkIdInTx(tx, ctx, invoice.Id); !ok && stripeWithholdReversedCreditInTx(tx, ctx, networkId, invoice.Id) {
+		resolveFailure()
+		return false, nil
 	}
 	if err := stripeTeamContractInTx(ctx, tx, networkId, credit.subscriptionId, confirmed, subscription != nil, now); err != nil {
 		if errors.Is(err, errDuplicateTeamSubscription) {
@@ -403,10 +427,7 @@ func stripeCreditTeamInvoicePaidInTx(
 		return false, nil
 	}
 
-	// the invoice is paid: its failure, if one is on file, is over
-	if resolvedNetworkId := model.ResolveStripeInvoicePaymentFailureInTx(ctx, tx, invoice.Id, model.StripeInvoicePaymentFailureResolvePaid, now); resolvedNetworkId != nil {
-		stripeWithdrawPaymentFailedNoticesInTx(ctx, tx, invoice.Id, model.StripeInvoicePaymentFailureResolvePaid, now)
-	}
+	resolveFailure()
 
 	teamInvoice := credit.team
 	netRevenue := stripeTeamInvoiceNetRevenue(invoice, teamInvoice)
@@ -489,7 +510,8 @@ func stripeCreditTeamInvoicePaidInTx(
 // Writes the period an invoice of bought seats pays for: the seats' row, the month of data that
 // runs now, and the seats of those who wait. A period the job opened ahead of its payment
 // (model.AdvanceTeamSeatPeriods) keeps the seats added since, and its credit line comes back if a
-// failed payment had ended it. An invoice of an earlier period, paid late, moves nothing back.
+// failed payment had ended it. An invoice of an earlier period, paid late, moves nothing back. A plan
+// that the refund of its last period had ended runs again with the next one that is paid.
 func creditTeamSeatPeriodInTx(ctx context.Context, tx server.PgTx, credit *stripeInvoiceCredit, renews bool, subscriptionEnded bool, netRevenue model.NanoCents, now time.Time) error {
 	invoiceSeats := credit.team.seats
 	periodStart, periodEnd := credit.team.periodStart, credit.team.periodEnd
@@ -509,6 +531,8 @@ func creditTeamSeatPeriodInTx(ctx context.Context, tx server.PgTx, credit *strip
 	if seat.PeriodStartTime.Before(periodStart) {
 		seat.SeatCount = invoiceSeats.seatCount
 		seat.NextSeatCount = invoiceSeats.seatCount
+		seat.RefundedSeatCount = 0
+		seat.EndTime = nil
 	}
 	seat.BaseSeatCount = invoiceSeats.baseSeatCount
 	seat.YearTerm = invoiceSeats.year
@@ -523,6 +547,8 @@ func creditTeamSeatPeriodInTx(ctx context.Context, tx server.PgTx, credit *strip
 			return err
 		}
 		model.EndTeamSubscriptionInTx(ctx, tx, credit.networkId, credit.subscriptionId, now)
+		// also where the subscription's row had ended before
+		model.EndTeamSeatInTx(ctx, tx, seat, periodEnd, now)
 		return nil
 	}
 	grant, written, err := model.GrantTeamSeatMonthInTx(ctx, tx, seat, netRevenue, now)

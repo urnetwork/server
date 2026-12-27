@@ -69,6 +69,12 @@ type teamStripeTestEnv struct {
 	refuseUpdateStep string
 	// each customer's balance: credits are negative
 	balances map[string][]map[string]any
+	// the charges that paid invoices, by id, the refunds and the disputes, and the invoice of a payment
+	// intent whose charge names none
+	charges         map[string]map[string]any
+	refunds         []map[string]any
+	disputes        []map[string]any
+	invoicePayments map[string]string
 	// Stripe lists no checkout sessions: each listing is answered 503
 	refuseCheckoutLists bool
 	// called under the lock with each session that is asked to be closed, before it is; a status it returns is the answer
@@ -89,6 +95,8 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		checkoutKeys:        map[string]int{},
 		updateKeys:          map[string]int{},
 		balances:            map[string][]map[string]any{},
+		charges:             map[string]map[string]any{},
+		invoicePayments:     map[string]string{},
 	}
 	writeJson := func(w http.ResponseWriter, status int, object any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -178,6 +186,10 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		data := []any{}
 		minCreated, _ := strconv.ParseInt(r.URL.Query().Get("created[gte]"), 10, 64)
 		for i := len(env.checkouts) - 1; 0 <= i; i-- {
+			if r.URL.Query().Has("payment_intent") {
+				// a subscription's checkout has no payment intent of its own
+				break
+			}
 			s := env.checkouts[i]
 			if !r.URL.Query().Has("customer") || s["customer"] == r.URL.Query().Get("customer") {
 				if minCreated > 0 && s["created"].(int64) < minCreated {
@@ -237,6 +249,56 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			return
 		}
 		writeJson(w, http.StatusOK, served)
+	})
+	mux.HandleFunc("GET /v1/charges/{chargeId}", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		charge, ok := env.charges[r.PathValue("chargeId")]
+		if !ok {
+			notFound(w)
+			return
+		}
+		writeJson(w, http.StatusOK, charge)
+	})
+	mux.HandleFunc("GET /v1/refunds", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		data := []any{}
+		for _, refund := range env.refunds {
+			if chargeId := r.URL.Query().Get("charge"); chargeId == "" || refund["charge"] == chargeId {
+				data = append(data, refund)
+			}
+		}
+		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+	})
+	mux.HandleFunc("GET /v1/disputes", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		data := []any{}
+		for _, dispute := range env.disputes {
+			data = append(data, dispute)
+		}
+		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+	})
+	mux.HandleFunc("GET /v1/disputes/{disputeId}", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		for _, dispute := range env.disputes {
+			if dispute["id"] == r.PathValue("disputeId") {
+				writeJson(w, http.StatusOK, dispute)
+				return
+			}
+		}
+		notFound(w)
+	})
+	mux.HandleFunc("GET /v1/invoice_payments", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		data := []any{}
+		if invoiceId, ok := env.invoicePayments[r.URL.Query().Get("payment[payment_intent]")]; ok {
+			data = append(data, map[string]any{"id": "inpay_" + invoiceId, "object": "invoice_payment", "invoice": invoiceId, "status": "paid"})
+		}
+		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
 	})
 	mux.HandleFunc("GET /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
@@ -588,6 +650,46 @@ func (self *teamStripeTestEnv) seatUpdates(subscriptionId string) (forms []url.V
 		}
 	}
 	return append([]url.Values{}, self.updateForms...), append([]int64{}, self.updateCharges...), furtherSeats
+}
+
+// Sets the charge that paid the invoice, refundedCents of it given back.
+func (self *teamStripeTestEnv) setCharge(invoiceId string, cents int64, refundedCents int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.charges["ch_"+invoiceId] = map[string]any{
+		"id": "ch_" + invoiceId, "object": "charge", "invoice": invoiceId, "payment_intent": "pi_" + invoiceId,
+		"amount": cents, "amount_refunded": refundedCents, "captured": true,
+	}
+}
+
+// Leaves the invoice out of its charge, as Stripe's API versions from 2025-03-31 do.
+func (self *teamStripeTestEnv) unnameChargeInvoice(invoiceId string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	delete(self.charges["ch_"+invoiceId], "invoice")
+	self.invoicePayments["pi_"+invoiceId] = invoiceId
+}
+
+// Lists a refund, or a dispute, of the invoice's charge.
+func (self *teamStripeTestEnv) addRefund(invoiceId string, refundId string, cents int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.refunds = append(self.refunds, map[string]any{"id": refundId, "object": "refund", "charge": "ch_" + invoiceId, "amount": cents, "status": "succeeded"})
+}
+
+func (self *teamStripeTestEnv) setDispute(invoiceId string, disputeId string, status string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, dispute := range self.disputes {
+		if dispute["id"] == disputeId {
+			dispute["status"] = status
+			return
+		}
+	}
+	self.disputes = append(self.disputes, map[string]any{
+		"id": disputeId, "object": "dispute", "charge": "ch_" + invoiceId, "payment_intent": "pi_" + invoiceId,
+		"amount": self.charges["ch_"+invoiceId]["amount"], "status": status,
+	})
 }
 
 // The customer's credits, in cents.
