@@ -5,12 +5,9 @@
 
 | Cluster | Shape | S3 | Control ports |
 |---|---|---|---|
-| meta-1 | 4 hosts x 2 drives, EC:4, the first metadata cluster | `127.0.0.1:22101`-`22104` | `22111`-`22114` |
-| seg-1 | 4 hosts x 4 drives, EC:8, the segment cluster | `127.0.0.1:22201`-`22204` | `22211`-`22214` |
-| meta-2 | 4 hosts x 2 drives, EC:4, a second metadata cluster | `127.0.0.1:22301`-`22304` | `22311`-`22314` |
-
-The ports lie below 32768 on purpose. Above it, Linux and macOS hand ports out to outgoing connections, and one of them
-can take a stopped host's port before its container starts again.
+| meta-1 | 4 hosts x 2 drives, EC:4, the first metadata cluster | `127.0.0.1:52101`-`52104` | `52111`-`52114` |
+| seg-1 | 4 hosts x 4 drives, EC:8, the segment cluster | `127.0.0.1:52201`-`52204` | `52211`-`52214` |
+| meta-2 | 4 hosts x 2 drives, EC:4, a second metadata cluster | `127.0.0.1:52301`-`52304` | `52311`-`52314` |
 
 ```sh
 local/file-cluster-t3/t3.sh build    # the fork's hooked build and t3tool, into sidecar-test-fc-minio:local
