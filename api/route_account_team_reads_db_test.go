@@ -344,5 +344,19 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 		if w.Code != http.StatusPaymentRequired {
 			t.Fatalf("a personal network's owner: %d %s", w.Code, w.Body.String())
 		}
+
+		// the network's own domains: whoever may add one reads them, the owner's sign-in and their API key, as
+		// POST /network/domain-add takes both, and no client token
+		for label, credential := range map[string]string{"sign-in": personal.root(), "API key": personal.key()} {
+			w = personal.serve(http.MethodGet, "/network/domains", credential, nil)
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"domains":[]}` {
+				t.Errorf("the domains for the owner's %s: %d %s", label, w.Code, w.Body.String())
+			}
+		}
+		w = personal.serve(http.MethodGet, "/network/domains", "Bearer "+ownerClientToken, nil)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("the domains for a client token: %d %s", w.Code, w.Body.String())
+		}
+		requireAccountTeamReadsBodyOmits(t, w, "a client token's domains", append(never, issuer, waitingDomain)...)
 	})
 }
