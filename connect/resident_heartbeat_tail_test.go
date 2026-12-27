@@ -265,7 +265,10 @@ func privateResidentHeartbeatResources(t *testing.T) (context.Context, *pgx.Conn
 		`CREATE TABLE IF NOT EXISTS device (device_id uuid PRIMARY KEY, device_name text, device_spec text)`,
 		`CREATE TABLE IF NOT EXISTS proxy_device_config (client_id uuid PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS network_client_role (client_id uuid, role text)`,
-		`CREATE TABLE IF NOT EXISTS provide_key (client_id uuid, provide_mode integer)`,
+		`CREATE TABLE IF NOT EXISTS provide_key (client_id uuid, provide_mode integer, secret_key bytea)`,
+		`CREATE TABLE IF NOT EXISTS network_client_provider_intent (client_id uuid PRIMARY KEY)`,
+		`CREATE TABLE IF NOT EXISTS network_client_acl_group (client_id uuid, acl_group text)`,
+		`CREATE TABLE IF NOT EXISTS network_client_owner (client_id uuid PRIMARY KEY, tagged bool, ephemeral bool, declares_no_egress bool, client_public_key bytea, forward_only bool)`,
 	} {
 		if _, err := pg.Exec(ctx, query); err != nil {
 			t.Fatal(err)
