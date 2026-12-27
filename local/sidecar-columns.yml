@@ -199,6 +199,7 @@ tables:
       client_id: api-7
       done_time: api-7
       heard_time: api-7
+      home: api-7
       move_id: api-7
       moved_byte_count: api-7
       moved_repo_count: api-7

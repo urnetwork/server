@@ -20,6 +20,7 @@ import (
 // first days with their lower limits end (NetworkFirstDaysLimits), one row by its key.
 // After a plan's end, what becomes of the network's files (NetworkPlanEndLimits), read by
 // its key too, so that a payment, a move home and the deletion show at the next request.
+// Whether its storage can go home (NetworkStorageHomeLimits), as fresh.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecar.QuotaLimits, error) {
 		networkId := clientSession.ByJwt.NetworkId
@@ -27,6 +28,7 @@ func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))
 		limits = model.NetworkFirstDaysLimits(clientSession.Ctx, networkId, limits)
 		limits = model.NetworkPlanEndLimits(clientSession.Ctx, networkId, limits)
+		limits = model.NetworkStorageHomeLimits(clientSession.Ctx, networkId, limits)
 		return model.NetworkLogMoveLimits(limits), nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)

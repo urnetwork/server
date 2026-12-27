@@ -411,6 +411,7 @@ func sidecarMg2Migrations() []any {
 					move_id uuid NOT NULL,
 					state varchar(16) NOT NULL,
 					waits_for varchar(16) NOT NULL,
+					home boolean NOT NULL DEFAULT false,
 					repo_count bigint NOT NULL,
 					moved_repo_count bigint NOT NULL,
 					byte_count bigint NOT NULL,
