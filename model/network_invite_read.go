@@ -166,6 +166,7 @@ func (self *networkInvites) read(ctx context.Context, args *ReadNetworkMemberInv
 		if err := requireTeamTierOf(self.tierOf(ctx, *networkId)); err != nil {
 			return nil, err
 		}
+		answer.NameChangedMs = NetworkNameChangedMs(ctx, answer.NetworkName)
 	}
 	return answer, nil
 }
