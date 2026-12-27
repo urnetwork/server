@@ -175,6 +175,29 @@ func TestDeviceLimitHoldsPastThePeerList(t *testing.T) {
 	})
 }
 
+// A device counts once when its network's peer list comes back on, or when two
+// processes hold different answers of it for a while: the listed registration
+// takes the unlisted one's place, and the unlisted one leaves a listed one alone.
+func TestDeviceCountsOnceAsThePeerListComesBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId := testingProviderIntentNetwork(ctx)
+		testingTurnProviderIntentNetworkPeersOff(t, ctx, networkId)
+		clientId := server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
+
+		connect.AssertEqual(t, AddNetworkUnlistedPeer(ctx, networkId, clientId, time.Hour), true)
+		connect.AssertEqual(t, GetNetworkConnectedCount(ctx, networkId), 1)
+		registerTestPeer(t, ctx, networkId, clientId)
+		connect.AssertEqual(t, GetNetworkConnectedCount(ctx, networkId), 1)
+		_, peers := GetNetworkPeers(ctx, networkId)
+		connect.AssertEqual(t, len(peers), 1)
+
+		connect.AssertEqual(t, AddNetworkUnlistedPeer(ctx, networkId, clientId, time.Hour), false)
+		connect.AssertEqual(t, GetNetworkConnectedCount(ctx, networkId), 1)
+	})
+}
+
 // A network on an Embed plan is as it was: past the peer list's size its clients
 // are neither counted nor refused, whatever its allowance is, and only its create
 // cap holds it (owner decision 1539). A hosted proxy is no exception.

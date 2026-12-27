@@ -934,7 +934,8 @@ func prepareNetworkPeerMutation(
 // refused. The member's provider intent exempt index entry follows its
 // connected entry (provider_intent_exempt_index.go), and the registration takes
 // over the hold its nomination's gate left in the hosted proxy zset
-// (AdmitNetworkPeer), so the member counts once.
+// (AdmitNetworkPeer) and the entry it had while the network's peers were off
+// (AddNetworkUnlistedPeer), so the member counts once.
 var networkPeerAddLua = fmt.Sprintf(`%s
 local meta_key = KEYS[1]
 local member_key = KEYS[2]
@@ -950,6 +951,7 @@ local expire_key = KEYS[11]
 local released_key = KEYS[12]
 local left_key = KEYS[13]
 local proxy_key = KEYS[14]
+local provider_key = KEYS[15]
 
 local member = ARGV[1]
 local expected_mutation_version = ARGV[2]
@@ -976,6 +978,8 @@ redis.call('HSET', meta_key, member, meta)
 redis.call('SET', member_key, meta, 'PX', member_ttl_ms)
 redis.call('ZADD', connected_key, expiry_ms, member)
 redis.call('ZREM', proxy_key, member)
+redis.call('ZREM', provider_key, member)
+redis.call('ZREM', exempt_key, 'p' .. member)
 redis.call('ZREM', disconnected_key, member)
 redis.call('INCR', mutation_version_key)
 redis.call('INCR', event_id_key)
@@ -1034,6 +1038,7 @@ func addNetworkPeerAtMutationVersion(
 				networkPeerReleasedKey(networkId, peer.ClientId),
 				networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupDefault, peer.ClientId),
 				networkPeerConnectedProxyKey(networkId),
+				networkPeerConnectedProviderKey(networkId),
 			},
 			member,
 			expectedMutationVersion,
@@ -1819,6 +1824,7 @@ end
 
 redis.call('ZADD', provider_key, expiry_ms, member)
 redis.call('EXPIRE', provider_key, key_ttl_seconds)
+redis.call('ZREM', proxy_key, member)
 sync_exempt_index(exempt_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 
 local expired = redis.call('ZRANGEBYSCORE', provider_key, '-inf', now, 'LIMIT', 0, prune_limit)
