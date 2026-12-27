@@ -992,6 +992,7 @@ if action=='others' or action=='reset' or action=='delete' then
  if action=='others' then local kept=redis.call('ZSCORE',KEYS[1],keep);if not kept or tonumber(kept)<=now then return fail('current_session_required') end end
 end
 local keepdevice=ARGV[10+count]
+local unlisted=tonumber(ARGV[11+count])
 local function eligible(sid,base)
  if sid==keep or sid==keepdevice then return false end
  if action=='reset' or action=='others' then
@@ -1011,14 +1012,19 @@ for i=1,count do
   local accept=tonumber(redis.call('ZSCORE',KEYS[1],sid)) or 0
   local retain=tonumber(redis.call('ZSCORE',KEYS[2],sid)) or 0
   local marked=redis.call('EXISTS',KEYS[base+3])==1
-  if not marked and accept<=now then return fail('session_not_found') end
+  if not marked and accept<=now then
+   if unlisted==0 then return fail('session_not_found') end
+   accept=unlisted
+  end
   table.insert(targets,sid);untiltime=math.max(untiltime,retain,accept+300000)
  end
 end
 for i=1,count do
  local sid=ARGV[8+i];local base=SHARED+1+(i-1)*3
  if eligible(sid,base) then
-  local retain=math.max(tonumber(redis.call('ZSCORE',KEYS[2],sid)) or 0,(tonumber(redis.call('ZSCORE',KEYS[1],sid)) or 0)+300000,now+300000)
+  local accept=tonumber(redis.call('ZSCORE',KEYS[1],sid)) or 0
+  local retain=math.max(tonumber(redis.call('ZSCORE',KEYS[2],sid)) or 0,accept+300000,now+300000)
+  if accept<=now then retain=math.max(retain,unlisted) end
   if redis.call('EXISTS',KEYS[base+3])==0 then newly=newly+1;redis.call('SET',KEYS[base+3],1) end
   extend(KEYS[base+3],retain);redis.call('ZADD',KEYS[2],retain,sid)
   redis.call('ZREM',KEYS[1],sid);unindex(sid);redis.call('DEL',KEYS[base+1],KEYS[base+2])
@@ -1084,6 +1090,14 @@ func enforceSessionRevoke(ctx context.Context, networkId, operationId server.Id,
 			keepDeviceValue = target.String()
 		}
 		args = append(args, keepDeviceValue)
+		// the session of a removed device ends also where Redis doesn't list it, as after a loss of Redis: its marker
+		// then stands for as long as any credential of it could be accepted
+		unlisted := int64(0)
+		if action == sessionActionRemoval {
+			settings := DefaultByJwtSettings()
+			unlisted = now.Add(settings.Expiry + SessionGrace + settings.ClockLeeway + SessionRetentionMargin).UnixMilli()
+		}
+		args = append(args, unlisted)
 		var receipt sessionReceipt
 		err := sessionEval(ctx, sessionRevokeLua, keys, args, &receipt)
 		if err != nil {

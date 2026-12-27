@@ -758,6 +758,8 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"sidecar_identity_binding.client_public_key": {"api-5", "client public key"},
 	"sidecar_identity_binding.signatures":        {"api-5", "dual signatures"},
 	"sidecar_identity_binding.create_time":       {"api-5", "time"},
+	"sidecar_identity_binding.device_client_id":  {"api-5", "its app's own client"},
+	"sidecar_identity_binding.session_id":        {"api-5", "the session of the sign-in it lives on"},
 }
 
 // Each MG1 column maps to a row of §2.8's list whose store names its table and

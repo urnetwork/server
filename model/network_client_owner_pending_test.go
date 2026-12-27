@@ -770,7 +770,7 @@ func TestClientOfOwnSignIn(t *testing.T) {
 
 // Each way to end a device or its sign-in ends what ClientOfOwnSignIn gives the app's sidecar at once, by the rule itself
 // and by the state check that every request passes first, and leaves the owner's other device reading (decision 1584). A
-// removal that another device signed ends the sign-in for good, also once the clients' rows are reaped (decision 1588).
+// removal that another device signed ends the sign-in for good, also once the clients' rows are reaped (decision 1592).
 func TestClientOfOwnSignInEnds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newClientOwnerFixture(t)

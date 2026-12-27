@@ -312,6 +312,12 @@ func (self *SidecarConfig) RestoreHold() bool {
 	return self.restoreHold
 }
 
+// The time from which the database lacks what was written before it was restored,
+// zero where it never was (sidecar_config.go's restored_since).
+func (self *SidecarConfig) RestoredSince() time.Time {
+	return self.restoredSince
+}
+
 // §19.9: the metadata cluster that takes new repos. Empty, when the file names
 // none, means the first cluster.
 func (self *SidecarConfig) PlaceNew() string {

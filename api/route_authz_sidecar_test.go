@@ -281,6 +281,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/waiting",
 	// and refusing one that waits (D-UI-69)
 	"POST /sidecar/waiting-refuse",
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)

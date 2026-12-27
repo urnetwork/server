@@ -474,6 +474,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
 	"GET /sidecar/waiting":                          routeAccessClient,   // the bearer's own member's devices that wait to be let in, by the controller
 	"POST /sidecar/waiting-refuse":                  routeAccessClient,   // takes a device the network never let in off its list: the bearer's member's, one they invited, or an admin's any, by the controller (D-UI-69)
+	"POST /sidecar/removal-preview":                 routeAccessClient,   // whether the removal of a device that the bearer's sidecar may remove signs its app out too, by the model (decision 1592)
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
@@ -718,6 +719,8 @@ var strictExpRoutes = map[string]bool{
 	"GET /sidecar/waiting": true,
 	// and refusing one that waits (D-UI-69)
 	"POST /sidecar/waiting-refuse": true,
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview": true,
 	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
 	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there

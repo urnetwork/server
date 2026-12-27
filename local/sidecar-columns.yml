@@ -63,7 +63,9 @@ tables:
       client_id: api-5
       client_public_key: api-5
       create_time: api-5
+      device_client_id: api-5
       generation: api-5
+      session_id: api-5
       sidecar_id: api-5
       signatures: api-5
   network_auth_key:
@@ -177,6 +179,7 @@ tables:
       hosted_time: api-7
       moved_time: api-7
       network_id: api-7
+      owed_removals: api-7
   network_log_rule:
     group: MG2
     columns:
