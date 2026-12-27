@@ -35,6 +35,7 @@ import (
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // The one product v1 carries (QD-1692): FB section 5's URnetwork thread.
@@ -1338,8 +1339,20 @@ type FeedbackSweepResult struct {
 
 // One retention pass at now, at most batchCount rows of each kind (FB section 10.4): bodies, follow-ups and files
 // 180 days after their item is final, bundles after 7 days, client_refs after 7 days. A row another pass holds is
-// skipped, so passes on two hosts do not wait on each other.
+// skipped, so passes on two hosts do not wait on each other. What a network under a live hold wrote waits for the
+// hold's end (§21.9), its bundles too.
 func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings, now time.Time) (sweep *FeedbackSweepResult, returnErr error) {
+	heldIds := []server.Id{}
+	server.HandleError(func() {
+		for networkId := range model.HeldNetworkIds(ctx, now) {
+			heldIds = append(heldIds, networkId)
+		}
+	}, func(err error) {
+		returnErr = fmt.Errorf("feedback store: %w", err)
+	})
+	if returnErr != nil {
+		return
+	}
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		sweep = &FeedbackSweepResult{BlobKeys: []string{}}
 		pending := feedbackClaimRemovalsInTx(ctx, tx, settings, now)
@@ -1348,13 +1361,14 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 			ctx,
 			`
 				SELECT entry_id FROM feedback_entry
-				WHERE final_time IS NOT NULL AND final_time < $1 AND body_removed_time IS NULL
+				WHERE final_time IS NOT NULL AND final_time < $1 AND body_removed_time IS NULL AND network_id <> ALL($3::uuid[])
 				ORDER BY final_time
 				LIMIT $2
 				FOR UPDATE SKIP LOCKED
 			`,
 			now.Add(-settings.BodyRetentionAfterFinal).UTC(),
 			settings.SweepBatchMaxCount,
+			heldIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1376,13 +1390,13 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 			DELETE FROM feedback_attachment
 			WHERE (entry_id, attachment_key) IN (
 				SELECT entry_id, attachment_key FROM feedback_attachment
-				WHERE (attachment_kind = $1 AND create_time < $2)
+				WHERE (attachment_kind = $1 AND create_time < $2 AND entry_id NOT IN (SELECT entry_id FROM feedback_entry WHERE network_id = ANY($5::uuid[])))
 					OR (removed_time IS NOT NULL AND create_time < $4)
 				ORDER BY create_time
 				LIMIT $3 FOR UPDATE SKIP LOCKED
 			)
 			RETURNING blob_key, removed_time IS NULL
-		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore)
+		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore, heldIds)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var blobKey string
