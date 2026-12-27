@@ -21,8 +21,8 @@ const (
 	tmpl15Clean   = "Write clean code."
 )
 
-// An agent whose runs pass as its script says. It is given what the product gives a worker: a checkout, the task's
-// name and the arm's text.
+// An agent whose runs pass as its script says. It is given what the product gives a worker: a checkout, the arm's text
+// in it and the task's name.
 type tmpl15Worker struct {
 	// How many of a task's runs pass, and what each run spends in tokens, by the arm's text.
 	passes map[string][]int
@@ -39,17 +39,28 @@ func (self *tmpl15Worker) Admit(ctx context.Context, task sidecar.ProgramEvalTas
 		Egress: "none", Tainted: true}, ctx.Err()
 }
 
-// Counts one more run of the arm at the task.
-func (self *tmpl15Worker) Work(ctx context.Context, snapshot sidecar.ProgramEvalSnapshot, name, text string) error {
+// Puts the arm's text in the checkout, which holds no other copy of it.
+func (self *tmpl15Worker) Place(ctx context.Context, snapshot sidecar.ProgramEvalSnapshot, placement *sidecar.ProgramTemplateEvalPlacementForTest) (*sidecar.ProgramTemplateEvalReachForTest, error) {
+	self.arm = placement.Rule
+	return &sidecar.ProgramTemplateEvalReachForTest{Rule: placement.Rule, HistoryRemoved: true}, ctx.Err()
+}
+
+// Counts one more run of the placed arm at the task.
+func (self *tmpl15Worker) Work(ctx context.Context, snapshot sidecar.ProgramEvalSnapshot, name string) error {
 	if self.runs == nil {
 		self.runs = map[string]map[string]int{}
 	}
-	if self.runs[text] == nil {
-		self.runs[text] = map[string]int{}
+	if self.runs[self.arm] == nil {
+		self.runs[self.arm] = map[string]int{}
 	}
-	self.runs[text][name]++
-	self.arm, self.task = text, name
+	self.runs[self.arm][name]++
+	self.task = name
 	return ctx.Err()
+}
+
+// None: a rule file is read by every run, so nobody asks whether one opened it.
+func (self *tmpl15Worker) Transcript(ctx context.Context, snapshot sidecar.ProgramEvalSnapshot) (*sidecar.SkillTranscript, error) {
+	return nil, ctx.Err()
 }
 
 // Passes the first runs of an arm at a task, as many as its script says, and has each run spend what the script says.

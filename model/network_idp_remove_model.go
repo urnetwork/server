@@ -139,6 +139,7 @@ func (self *networkIdpChange) removeInTx(tx server.PgTx, args *NetworkIdpRemoveA
 
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp_identity WHERE idp_id = $1`, idpId))
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp WHERE network_id = $1 AND idp_id = $2`, networkId, idpId))
+	removeNetworkDirectoryGroupsOfIdpInTx(ctx, tx, networkId, idpId)
 	self.record(tx, AdminEventActionIdpRemove, &idpId, SecurityNetworkAuthorityIdpRemoved)
 	if used && ssoRequired {
 		// Changes nothing but the rows' version: a removal or role change of an

@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -36,7 +34,7 @@ func userParRelease(t testing.TB, disclosures ...string) func(settings *sidecar.
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := []ssh.PublicKey{release.Keys().Release.PublicKey()}
+	keys := release.Keys().Release.Public()
 	return func(settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 		settings.Attest.SetTestReleaseForTest(keys, false, signed.Document, signed.Signature)

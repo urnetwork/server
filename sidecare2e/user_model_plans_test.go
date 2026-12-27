@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -625,11 +626,12 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 		}
 		index, listed := slices.BinarySearchFunc(want, call.Model, func(usage *sidecar.PlanUsage, model string) int { return strings.Compare(usage.Model, model) })
 		if !listed {
-			want = slices.Insert(want, index, &sidecar.PlanUsage{Plan: sidecar.PlanIdChatGpt, Model: call.Model})
+			want = slices.Insert(want, index, &sidecar.PlanUsage{Plan: sidecar.PlanIdChatGpt, Model: call.Model,
+				DayCount: protocol.DefaultComputeSpendSettings().DayCount})
 		}
 		want[index].AllTime.Calls++
 		want[index].AllTime.Tokens += call.InputTokens + call.OutputTokens
-		want[index].SevenDays = want[index].AllTime
+		want[index].Recent = want[index].AllTime
 	}
 	told := []string{}
 	for _, usage := range want {

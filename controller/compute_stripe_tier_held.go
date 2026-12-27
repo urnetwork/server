@@ -106,8 +106,8 @@ func (self *ComputeServerStripe) tierSessions(ctx context.Context, client *strip
 }
 
 // networkId's Checkout sessions of a tier still open, and its tier's subscription as Stripe holds it now, nil for none
-// (see the file header).
-func (self *ComputeServerStripe) tierHeld(ctx context.Context, client *stripe.Client, redis operator.Redis, networkId server.Id) ([]*computeStripeTierPage, *stripe.Subscription, error) {
+// (see the file header). justPaid says that the subscription was bought at one of those sessions.
+func (self *ComputeServerStripe) tierHeld(ctx context.Context, client *stripe.Client, redis operator.Redis, networkId server.Id) (open []*computeStripeTierPage, held *stripe.Subscription, justPaid bool, returnErr error) {
 	// the subscription subscriptionId names, nil where it is no tier of the network that runs
 	read := func(subscriptionId string) (*stripe.Subscription, error) {
 		subscription, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
@@ -124,9 +124,8 @@ func (self *ComputeServerStripe) tierHeld(ctx context.Context, client *stripe.Cl
 	}
 	sessions, err := self.tierSessions(ctx, client, redis, networkId)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	open, held := []*computeStripeTierPage{}, (*stripe.Subscription)(nil)
 	for _, session := range sessions {
 		switch {
 		case session.session.Status == stripe.CheckoutSessionStatusOpen:
@@ -134,38 +133,38 @@ func (self *ComputeServerStripe) tierHeld(ctx context.Context, client *stripe.Cl
 		case held == nil && session.session.Status == stripe.CheckoutSessionStatusComplete && session.session.Subscription != nil:
 			held, err = read(session.session.Subscription.ID)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 		}
 	}
 	if held != nil {
-		return open, held, nil
+		return open, held, true, nil
 	}
 	attempt, err := sidecarmodel.ComputeTierAttemptStanding(ctx, redis, networkId)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if attempt != nil {
 		held, err := read(attempt.SubscriptionId)
 		if err != nil || held != nil {
-			return open, held, err
+			return open, held, false, err
 		}
 	}
 	params := &stripe.SubscriptionSearchParams{}
 	params.Query = fmt.Sprintf("metadata['%s']:'%s'", computeStripeMetadataNetwork, networkId)
 	for found, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
 		if err != nil {
-			return nil, nil, fmt.Errorf("compute stripe: find the network's tier: %w", err)
+			return nil, nil, false, fmt.Errorf("compute stripe: find the network's tier: %w", err)
 		}
 		if !computeStripeTierRuns(found, networkId) {
 			continue
 		}
 		held, err := read(found.ID)
 		if err != nil || held != nil {
-			return open, held, err
+			return open, held, false, err
 		}
 	}
-	return open, nil, nil
+	return open, nil, false, nil
 }
 
 // Whether open sells what request asks, to the member who opened it, with time left to pay it.

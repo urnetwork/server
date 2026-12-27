@@ -106,7 +106,8 @@ func DefaultNetworkPeerAdmissionSettings() *NetworkPeerAdmissionSettings {
 var networkPeerAdmissionSettings = DefaultNetworkPeerAdmissionSettings()
 
 // How long the client last let in past the limit as the storage's device is known, from the network's
-// last gate on, a refused one too. The key names a device, so it goes a week after an account does.
+// last gate on, a refused one too. The key names a device, so it goes with that device
+// (releaseRemovedClientSlot) and with the network (removeDeletedNetworkPeerState).
 const networkPeerStorePlaceTtl = 7 * 24 * time.Hour
 
 // string: the client id bytes of the client that the gate last let in past the limit, as the device
@@ -223,6 +224,23 @@ redis.call('ZADD', proxy_key, ARGV[5], member)
 redis.call('EXPIRE', proxy_key, key_ttl_seconds)
 return {1, 1, expiry_ms, normal_count, count_path}
 `)
+
+// KEYS[1] is networkPeerStorePlaceKey's. Removes it while it names the client ARGV[1]. Returns 1 when it did.
+var networkPeerStorePlaceRemoveScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+	return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+// Forgets that clientId, a removed client, was let in past the limit as the storage's device.
+func removeNetworkPeerStorePlace(ctx context.Context, networkId server.Id, clientId server.Id) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		server.Raise(networkPeerStorePlaceRemoveScript.Run(
+			ctx, r, []string{networkPeerStorePlaceKey(networkId)}, string(clientId.Bytes()),
+		).Err())
+	})
+}
 
 // networkPeerAdmitScript's KEYS.
 func networkPeerAdmitKeys(networkId server.Id) []string {

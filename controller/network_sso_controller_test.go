@@ -55,6 +55,9 @@ type testOidcProvider struct {
 	grants    map[string]*testIdpGrant
 	// set to sign the next ID token with another nonce
 	forgeNonce bool
+	// how the provider checks its client in place of the secret, nil for the
+	// secret (network_idp_key_controller_test.go)
+	checksClient func(r *http.Request) error
 }
 
 func newTestOidcProvider(t testing.TB) *testOidcProvider {
@@ -77,7 +80,11 @@ func newTestOidcProvider(t testing.TB) *testOidcProvider {
 		json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if r.ParseForm() != nil || r.PostForm.Get("client_id") != self.clientId || r.PostForm.Get("client_secret") != self.clientSecret {
+		if r.ParseForm() != nil || r.PostForm.Get("client_id") != self.clientId {
+			http.Error(w, "bad client", http.StatusUnauthorized)
+			return
+		}
+		if self.checksClient != nil && self.checksClient(r) != nil || self.checksClient == nil && r.PostForm.Get("client_secret") != self.clientSecret {
 			http.Error(w, "bad client", http.StatusUnauthorized)
 			return
 		}

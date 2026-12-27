@@ -63,9 +63,7 @@ type userAttach9Ledger struct {
 func openUserAttach9Ledger(ctx context.Context, t testing.TB, desk *userAttachDesk) *userAttach9Ledger {
 	t.Helper()
 	team, ana := desk.team.WorldTeam, desk.team.ana.t3
-	ben, invite := userTeam3Admin(ctx, t, desk.world.World, team, ana)
-	defer invite.invite.Erase()
-	benDevice := userTeamIdpAdmitDevice(t, ctx, team, ben, invite)
+	_, benDevice := userTeam3Admin(ctx, t, desk.world.World, team, ana)
 	repoId := team.RecordId()
 	if _, err := team.Grant(ctx, ana, repoId, team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("give Ana an ingester on the team's record: %v", err)

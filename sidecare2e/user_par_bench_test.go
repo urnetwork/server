@@ -255,6 +255,32 @@ func (self *par16Person) Render(approvalId sidecar.Id) (*sidecar.ApprovalRender,
 		Fields: []*sidecar.ApprovalRenderField{{Name: "alias", Value: "printer"}}}, nil
 }
 
+// The run's one card is taken back, and the person's yes to it no longer counts.
+func (self *par16Person) WithdrawRun(runId sidecar.Id, _ sidecar.Id, _ bool) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if status := self.statuses[self.runs[runId]]; status != nil && status.State == sidecar.ApprovalStatusPending {
+		status.State = sidecar.ApprovalStatusCancelled
+	}
+	return nil
+}
+
+// The same for one card, which the run asked for.
+func (self *par16Person) Withdraw(runId sidecar.Id, agentId sidecar.Id, approvalId sidecar.Id, person bool) error {
+	self.stateLock.Lock()
+	asked, filed := self.runs[runId]
+	self.stateLock.Unlock()
+	if !filed || asked != approvalId {
+		return sidecar.ErrApprovalUnknown
+	}
+	return self.WithdrawRun(runId, agentId, person)
+}
+
+// Nothing is asked of another device here, so there is nothing to take back.
+func (self *par16Person) CancelAsked(context.Context, *sidecar.ApprovalAsked, sidecar.SidecarActOrigin) (func(ctx context.Context) error, error) {
+	return nil, sidecar.ErrSidecarApprovalNotEligible
+}
+
 // Files the run's request at its first sight, and runs its effect once the person has said yes.
 func (self *par16Person) Authorize(ctx context.Context, action *sidecar.SidecarAction, _ *bridge.Signed) error {
 	approvalId, approved := self.file(*action.RunId)
@@ -288,6 +314,9 @@ func (self *par16Person) approve(id sidecar.Id) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		status := self.statuses[id]
+		if status.State != sidecar.ApprovalStatusPending {
+			return nil
+		}
 		status.State, status.Uses = sidecar.ApprovalStatusApproved, 1
 		status.Channels = append(status.Channels, protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE)
 		callbacks := []sidecar.ApprovalUpdateFunction{}
