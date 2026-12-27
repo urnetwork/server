@@ -16,6 +16,8 @@ package sidecare2e
 //	support.journeys.dev                         our own support service (alone_world_rest_test.go)
 //	api.stripe.com                               the card company (alone_world_money_test.go)
 //
+// What the apps themselves reach there, web search among it, is in alone_world_mail_test.go.
+//
 // No real service is ever reached: the container's network is its own loopback.
 
 import (
@@ -41,6 +43,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -176,6 +179,7 @@ type aloneCompute struct {
 	keys      *aloneKeyService
 	provider  *alonePrivateProvider
 	computers *aloneComputers
+	search    *aloneSearch
 	policy    *sidecar.ComputePolicy
 	ledger    *computemodel.ComputeLedgerSettings
 }
@@ -187,13 +191,15 @@ func aloneComputeSettings(settings *WorldSettings) {
 // Puts the block, its catalog and the outside services on world, on the wall clock.
 func newAloneCompute(t testing.TB, ctx context.Context, world *World, internet *aloneServices) *aloneCompute {
 	t.Helper()
-	self := &aloneCompute{world: world, model: newAloneModel(), computers: newAloneComputers(internet), ledger: computemodel.DefaultComputeLedgerSettings()}
+	self := &aloneCompute{world: world, model: newAloneModel(), computers: newAloneComputers(internet), search: newAloneSearch(t),
+		ledger: computemodel.DefaultComputeLedgerSettings()}
 	self.keys = &aloneKeyService{model: self.model, keys: map[string]string{}}
 	chip := self.addProvider(t, internet)
 	internet.services[aloneKeyHost] = self.keys
 	self.servePolicy(t, chip, internet)
 	self.attach(t)
 	self.publish(t, ctx)
+	self.search.start(t, world, self.db(t), self.policy)
 	if err := world.Start(worldBlockComputeLedger); err != nil {
 		t.Fatalf("start compute: %v", err)
 	}
@@ -303,7 +309,7 @@ func TestAloneReleasePolicy(t *testing.T) {
 		t.Skip("the build of the journeys' programs sets " + aloneReleasePolicyEnv)
 	}
 	internet := &aloneServices{services: map[string]http.Handler{}}
-	self := &aloneCompute{model: newAloneModel(), computers: newAloneComputers(internet)}
+	self := &aloneCompute{model: newAloneModel(), computers: newAloneComputers(internet), search: newAloneSearch(t)}
 	_, signed := self.signPolicy(t, self.addProvider(t, internet), aloneReleasePolicyVersion)
 	for name, body := range map[string][]byte{"compute-policy.json": signed.Document, "compute-policy.json.sig": signed.Signature} {
 		if err := os.WriteFile(filepath.Join(directory, name), body, 0o644); err != nil {
@@ -327,6 +333,7 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	document.Support = aloneSupportPolicy()
 	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	alonePolicyRelease(t, document)
+	self.search.policy(t, document)
 	signed, err := signer.Sign(document, computetest.FakePolicySignerBuilder)
 	if err != nil {
 		t.Fatal(err)
@@ -418,7 +425,15 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 			if name == computeservice.ComputeProvidersSecretFileName {
 				return []byte("chutes:\n  api_key: " + aloneChutesKey + "\n" + self.computers.credentials()), nil
 			}
+			if name == computeservice.ComputeSearchSignerClientFileName {
+				return slices.Clone(self.search.clientFile), nil
+			}
 			return nil, fmt.Errorf("the journeys' server has no %s", name)
+		},
+		// the second Redis is the test stack's one, which keeps nothing
+		AdmissionsRedis: sidecarhost.NewRedis(nil),
+		AdmissionsPersistence: func(context.Context) (*computeservice.ComputeRedisPersistence, error) {
+			return &computeservice.ComputeRedisPersistence{}, nil
 		},
 		ServiceTokens:  self.world.t3.ServiceTokens(),
 		StatusListener: listeners.status,
@@ -426,14 +441,19 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 	}, 0)
 }
 
-// Publishes the models and what they cost, and opens the provider's gate as an operator does.
-func (self *aloneCompute) publish(t testing.TB, ctx context.Context) {
+func (self *aloneCompute) db(t testing.TB) operator.Db {
 	t.Helper()
 	db, err := self.env.Db()
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC().Truncate(time.Millisecond)
+	return db
+}
+
+// Publishes the models, web search and what they cost, and opens the providers' gates as an operator does.
+func (self *aloneCompute) publish(t testing.TB, ctx context.Context) {
+	t.Helper()
+	db, now := self.db(t), time.Now().UTC().Truncate(time.Millisecond)
 	gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
 	if _, err := computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, computeservice.ComputeProviderIdChutes,
 		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "journeys"}, now); err != nil {
@@ -445,7 +465,7 @@ func (self *aloneCompute) publish(t testing.TB, ctx context.Context) {
 		t.Fatal(err)
 	}
 	if err := computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{Version: 1, PublishedTime: now, ExposureTime: now,
-		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Models: []*protocol.InferCatalogModel{{
+		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: self.search.publish(t, ctx, db, now, self.ledger), Models: []*protocol.InferCatalogModel{{
 			Provider: "chutes", Model: aloneModelName, ProviderModelId: aloneModelChuteId, Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE,
 			Label: "AP", ServingCodeUnmeasured: true, Efforts: []string{"low", "high"}, DefaultEffort: "low", Tools: true, StructuredOutput: true, Modalities: []string{"text"},
 			ContextWindow: 200_000, MaxOutput: 16_000, InputNanoUsdPerMillion: 100_000_000, CachedInputNanoUsdPerMillion: 50_000_000, OutputNanoUsdPerMillion: 400_000_000}}}}); err != nil {
