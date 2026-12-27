@@ -18,13 +18,15 @@ import (
 // moved it here, and if so whether its files are taken. With them how many devices the
 // network may have connected and has (NetworkDeviceLimits), one Redis read, and when its
 // first days with their lower limits end (NetworkFirstDaysLimits), one row by its key.
+// And, once the database was restored, since when it lacks what was written
+// (DatabaseRestoredSinceMs), from sidecar.yml.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
-	impl := func(clientSession *session.ClientSession) (*sidecar.QuotaLimits, error) {
+	impl := func(clientSession *session.ClientSession) (*sidecar.SidecarLimitsAnswer, error) {
 		networkId := clientSession.ByJwt.NetworkId
 		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, model.NetworkQuotaLimits(clientSession.Ctx, networkId))
 		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))
 		limits = model.NetworkFirstDaysLimits(clientSession.Ctx, networkId, limits)
-		return model.NetworkLogMoveLimits(limits), nil
+		return &sidecar.SidecarLimitsAnswer{QuotaLimits: model.NetworkLogMoveLimits(limits), RestoredSinceMs: model.DatabaseRestoredSinceMs()}, nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)
 }

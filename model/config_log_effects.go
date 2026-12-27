@@ -30,9 +30,10 @@ package model
 //	            client and its session, on the rule of a signed removal at
 //	            api (network_client_remove_sign_in.go), and only for an entry
 //	            that was appended here and whose effects are owed
-//	            (network_log_removal.go): one that a restart, a base or a
-//	            restored backup brings back, or that came with a log from
-//	            another store, signs nobody out
+//	            (network_log_removal.go): one that a restart or a base
+//	            brings back, or that came with a log from another store,
+//	            signs nobody out, and after a restore only one from after
+//	            the backup does
 //	            a member whose row the entry removed: §7.10's chain on the
 //	            member, its rev/ object, and its network_member row, where a
 //	            team has one, with every auth key the membership's user made in
@@ -121,6 +122,9 @@ type ConfigLogEffectsSettings struct {
 	RetryDelay time.Duration
 	// The most entries one run walks; the next run starts at once after them.
 	EntryMaxCount int
+	// In a restore's walk alone, the backup's snapshot time (ReapplyRemovalEffects): an entry from then on is new to
+	// the restored rows, whatever they say is owed (network_log_removal.go). Zero anywhere else.
+	RestoredSince time.Time
 }
 
 func DefaultConfigLogEffectsSettings() *ConfigLogEffectsSettings {
@@ -172,6 +176,8 @@ type configLogEntryEffect struct {
 	signedOutSidecarIds []server.Id
 	admittedSidecarIds  []server.Id
 	owed                []byte
+	// the rows were restored from a backup made before the entry, so it is new to them though nothing says that it is owed
+	sinceBackup bool
 }
 
 // A member's role and rights as the log leaves them.
@@ -738,7 +744,7 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 	}
 	// taken whatever the entry does, so that nothing is owed for it any more
 	signIns := &removedSignIns{networkId: networkId}
-	if takeNetworkLogRemovalInTx(ctx, tx, networkId, effect.owed) {
+	if owed := takeNetworkLogRemovalInTx(ctx, tx, networkId, effect.owed); owed || effect.sinceBackup {
 		signIns = lockRemovedSignInsInTx(ctx, tx, &signInRemoval{
 			networkId:          networkId,
 			sidecarIds:         effect.signedOutSidecarIds,
@@ -951,6 +957,7 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		return nil, err
 	}
 	for _, effect := range read.effects {
+		effect.sinceBackup = networkLogRemovalSinceBackup(effect.timeMs, settings.RestoredSince)
 		var applied bool
 		var signIns *removedSignIns
 		if r := server.HandleError(func() {

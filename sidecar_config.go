@@ -33,6 +33,7 @@ import (
 //	  dnsedge: {enabled: false}
 //	  storage_move: {enabled: false}
 //	  reseed: false
+//	  restored_since: 2027-03-01T04:00:00Z  # after a restore alone: the older dump's snapshot (sidecarrestore/api_step.go)
 //	  place_new: meta-1
 //	  drained: []
 //	  preview_networks: []          # §7.4, D-PHASE-3: networks that hold strict_exp clients before stage 2
@@ -88,6 +89,11 @@ import (
 // no default: unset, or below 1, reads as unset, and server/evshost refuses to
 // start a block whose gate is enabled without it. The count is the env's, never
 // what one host sees of its peers.
+// restored_since is the time from which a restored database lacks what was
+// written, set with the restore and absent otherwise: GET /sidecar/limits tells it
+// to every device, which sends its signed removals from after it once more, so
+// that a removed device's sign-in ends again on a network whose log api doesn't
+// hold (model.DatabaseRestoredSinceMs). It stays until the next restore changes it.
 // full_sign_ins_since is the time from which a sign-in without the limited claim
 // is a full one: every sign-in first made before it is limited, as if it carried
 // the claim (session/limited_sign_in.go). It is set once every api host mints and
@@ -237,6 +243,7 @@ type sidecarConfigYaml struct {
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
+		RestoredSince     string             `yaml:"restored_since"`
 		PlaceNew          string             `yaml:"place_new"`
 		Drained           []string           `yaml:"drained"`
 		SocketsControlQps *struct {
@@ -277,6 +284,7 @@ type SidecarConfig struct {
 	switches      map[string]bool
 	reseed        bool
 	restoreHold   bool
+	restoredSince time.Time
 	placeNew      string
 	drained       []string
 	socketsRate   float64
@@ -358,18 +366,18 @@ func parseSidecarConfigEvsBlocks(node *yaml.Node) int {
 	return blocks
 }
 
-// The time of full_sign_ins_since, zero for none and for one that is not an
-// RFC 3339 time, which is logged once a read.
-func parseSidecarConfigFullSignInsSince(value string) time.Time {
+// The time that the key sets, zero for none and for one that is not an RFC 3339
+// time, which is logged once a read.
+func parseSidecarConfigTime(key string, value string) time.Time {
 	if value == "" {
 		return time.Time{}
 	}
-	since, err := time.Parse(time.RFC3339, value)
+	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		glog.Errorf("[sidecar]%s sets a full_sign_ins_since that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName)
+		glog.Errorf("[sidecar]%s sets a %s that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName, key)
 		return time.Time{}
 	}
-	return since.UTC()
+	return parsed.UTC()
 }
 
 // One bad entry costs only that entry.
@@ -381,10 +389,11 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		switches:          map[string]bool{},
 		reseed:            y.Sidecar.Reseed,
 		restoreHold:       y.Sidecar.RestoreHold,
+		restoredSince:     parseSidecarConfigTime("restored_since", y.Sidecar.RestoredSince),
 		placeNew:          y.Sidecar.PlaceNew,
 		fileClusters:      map[string]SidecarFileCluster{},
 		authFeatures:      parseSidecarAuthFeatures(y.Sidecar.AuthFeatures),
-		fullSignInsSince:  parseSidecarConfigFullSignInsSince(y.Sidecar.FullSignInsSince),
+		fullSignInsSince:  parseSidecarConfigTime("full_sign_ins_since", y.Sidecar.FullSignInsSince),
 	}
 	for _, networkId := range parseSidecarConfigIds("preview_networks", y.Sidecar.PreviewNetworks) {
 		config.previewNetworkIds[networkId] = true

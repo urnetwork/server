@@ -4,8 +4,9 @@ package model
 
 // Which removals end the sign-in that a device lived on (network_client_remove_sign_in.go, network_log_removal.go; owner
 // decision 1592), on Postgres and Redis: the binding's columns, a device that rested for more than 30 days, one that took
-// another's place on the same app, who may ask, and why; and where our servers hold the log, a new removal alone, never
-// one that a restart, a base, a restored backup or a store that moves here reads again.
+// another's place on the same app, who may ask, and why; that what is told before a removal comes true; and where our
+// servers hold the log, a new removal alone, never one that a restart, a base or a store that moves here reads again, and
+// after a restore one from after the backup.
 
 import (
 	"context"
@@ -81,6 +82,24 @@ func (self *testRemoveSignedDevice) removeAdmitting(t testing.TB, signed []byte,
 	}
 }
 
+// What a person would be told before the device removes sidecarId, with the devices its log admits.
+func (self *testRemoveSignedDevice) preview(t testing.TB, sidecarId server.Id, admitted ...server.Id) *RemovalSignOut {
+	t.Helper()
+	signOut, ok, err := PreviewRemovalSignOut(self.session, sidecarId, admitted)
+	if err != nil || !ok || signOut == nil {
+		t.Fatalf("the preview: %v %v", ok, err)
+	}
+	return signOut
+}
+
+// Requires what would be told: whether a removal as lost, and one as used by somebody else, signs the app out.
+func (self *testRemoveSignedDevice) requirePreview(t testing.TB, name string, sidecarId server.Id, want RemovalSignOut, admitted ...server.Id) {
+	t.Helper()
+	if signOut := self.preview(t, sidecarId, admitted...); *signOut != want {
+		t.Errorf("%s: told %+v, want %+v", name, *signOut, want)
+	}
+}
+
 // A binding names the app's own client and its session for a person's device, the session alone for one that is
 // top-level, and nothing for a client that lives on no person's sign-in; and it follows its client to a later sign-in.
 func TestSidecarBindingNamesItsSignIn(t *testing.T) {
@@ -138,9 +157,42 @@ func TestRemoveClientSignedSignsOutARestedDevice(t *testing.T) {
 		rested.requireSignedIn(t, "before its removal", true)
 
 		keeper := newTestSignedInApp(t, owner)
+		keeper.sidecar.requirePreview(t, "before its removal", rested.sidecar.sidecarId, RemovalSignOut{Lost: true, Compromise: true})
+		rested.requireSignedIn(t, "told, and not removed", true)
 		keeper.sidecar.remove(t, keeper.sidecar.sidecarRevoke(t, owner.networkId, rested.sidecar.sidecarId, testReasonLost))
 		rested.requireSignedIn(t, "removed after its rest", false)
 		keeper.requireSignedIn(t, "the device that removed it", true)
+		keeper.sidecar.requirePreview(t, "signed out already", rested.sidecar.sidecarId, RemovalSignOut{})
+		keeper.sidecar.requirePreview(t, "a device nobody knows", server.NewId(), RemovalSignOut{})
+	})
+}
+
+// Somebody starts over on an app and doesn't open Sidecar there for more than 30 days, so the new device's client is
+// reaped. The old entry's removal still leaves them signed in, for the log admits the new device; without that it doesn't.
+func TestRemoveClientSignedLeavesWhatARestedNewDeviceLivesOn(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		owner := newClientOwnerFixture(t)
+		owner.pushPreview(t)
+		defer session.Testing_SetSessionCreationEnabled(true)()
+		kept, ended := newTestSignedInApp(t, owner), newTestSignedInApp(t, owner)
+		next := newTestRemoveSignedDevice(t, owner.ctx, kept.device, false)
+		newTestRemoveSignedDevice(t, owner.ctx, ended.device, false)
+
+		now := server.NowUtc()
+		RemoveDisconnectedNetworkClients(owner.ctx, now.Add(-time.Hour), now.Add(time.Hour), now.Add(-TopLevelClientIdleExpiration))
+		if countRows(owner.ctx, `SELECT COUNT(*) FROM network_client WHERE client_id = $1`, next.clientId) != 0 {
+			t.Fatal("the rested new device's client was not reaped")
+		}
+
+		keeper := newTestSignedInApp(t, owner)
+		admitted := []server.Id{keeper.sidecar.sidecarId, next.sidecarId}
+		keeper.sidecar.requirePreview(t, "the log admits the rested new device", kept.sidecar.sidecarId, RemovalSignOut{Compromise: true}, admitted...)
+		keeper.sidecar.removeAdmitting(t, keeper.sidecar.sidecarRevoke(t, owner.networkId, kept.sidecar.sidecarId, testReasonLost), admitted...)
+		kept.requireSignedIn(t, "the log admits the rested new device", true)
+
+		keeper.sidecar.requirePreview(t, "no log admits the rested new device", ended.sidecar.sidecarId, RemovalSignOut{Lost: true, Compromise: true}, admitted...)
+		keeper.sidecar.removeAdmitting(t, keeper.sidecar.sidecarRevoke(t, owner.networkId, ended.sidecar.sidecarId, testReasonLost), admitted...)
+		ended.requireSignedIn(t, "no log admits the rested new device", false)
 	})
 }
 
@@ -171,6 +223,9 @@ func TestRemoveClientSignedLeavesWhatAnAdmittedDeviceLivesOn(t *testing.T) {
 			if one.admitted {
 				admitted = append(admitted, next.sidecarId)
 			}
+			keeper.sidecar.requirePreview(t, one.name, old.sidecar.sidecarId, RemovalSignOut{Lost: !one.admitted, Compromise: true}, admitted...)
+			// the new device itself signs neither removal out of its own app
+			next.requirePreview(t, one.name+", asked on the new device", old.sidecar.sidecarId, RemovalSignOut{})
 			keeper.sidecar.removeAdmitting(t, keeper.sidecar.sidecarRevoke(t, owner.networkId, old.sidecar.sidecarId, one.reason), admitted...)
 			old.requireSignedIn(t, one.name, one.signedIn)
 			if clientActive, _ := old.sidecar.standing(t, owner.ctx); clientActive {
@@ -217,6 +272,11 @@ func TestRemoveClientSignedByAnAuthKeysDevice(t *testing.T) {
 			server.RaisePgResult(tx.Exec(owner.ctx, `UPDATE network_client_owner SET auth_key_id = $2 WHERE client_id = $1`, enrolled.clientId, server.NewId()))
 		})
 
+		// api would refuse it, so nothing is told
+		enrolled.requirePreview(t, "a device that came by an auth key", person.sidecar.sidecarId, RemovalSignOut{})
+		if signOut, ok, err := PreviewRemovalSignOut(person.signIn, person.sidecar.sidecarId, nil); ok || err != nil {
+			t.Errorf("a caller with no device was told %+v, %v", signOut, err)
+		}
 		requireRemoveSignedRefused(t, "the owner's device", &RemoveNetworkClientArgs{
 			Signed: enrolled.sidecarRevoke(t, owner.networkId, person.sidecar.sidecarId, testReasonLost),
 		}, enrolled.session, RemoveClientSignedCodeCallerAuthKey)
@@ -414,29 +474,89 @@ func TestABaseSignsNobodyOut(t *testing.T) {
 	})
 }
 
-// A backup made between a removal and its effects still names it as owed. Restored, the removal takes the sidecar out
-// again and signs nobody out, and nothing stays owed.
-func TestARestoredBackupSignsNobodyOut(t *testing.T) {
+// Has the rows stand as a backup from before the network's removals holds them, with nothing owed, and the sessions' store
+// empty, as after the loss of a site.
+func (self *testOwedLog) restoreBackup(t testing.TB) {
+	t.Helper()
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_client SET active = true, deactivate_time = NULL WHERE network_id = $1`, self.networkId))
+		server.RaisePgResult(tx.Exec(self.ctx, `UPDATE sidecar_identity SET status = $2, revoke_time = NULL WHERE network_id = $1`, self.networkId, SidecarIdentityStatusActive))
+		server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_admin_event WHERE network_id = $1`, self.networkId))
+		server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_session_operation WHERE network_id = $1`, self.networkId))
+	})
+	testingLoseRedis(self.ctx)
+}
+
+// Requires the app's own client and its session to stand in the stores, or to be over: past a process's own memory of
+// what it refused before a restore.
+func (self *testOwedLog) requireStands(t testing.TB, name string, app *testSignedInApp, stands bool) {
+	t.Helper()
+	if active := testEffectsClientActive(t, self.ctx, *app.device.ByJwt.ClientId); active != stands {
+		t.Errorf("%s: the app's own client is active: %v", name, active)
+	}
+	if err := session.CheckSession(self.ctx, self.networkId, *app.signIn.ByJwt.SessionId); (err == nil) != stands {
+		t.Errorf("%s: the session: %v", name, err)
+	}
+}
+
+// The restore's walk of the log, with a backup made at since.
+func (self *testOwedLog) reapply(t testing.TB, since time.Time) {
+	t.Helper()
+	settings := DefaultConfigLogEffectsSettings()
+	settings.RestoredSince = since
+	if _, err := ReapplyRemovalEffects(self.ctx, self.process(self.cluster), self.networkId, settings); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A removal from after the backup is a new one to the rows that came back: it ends its device's sign-in again, also where
+// the sessions' store is empty. One from before the backup signs nobody out, and neither does a second walk.
+func TestARestoredBackupEndsTheSignInsRemovedSince(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestOwedLog(t)
+		// the sign-in that nothing but an old entry could end
+		old := self.startedOver(t)
+		self.world.Clock().Advance(time.Hour)
+		backupTime := self.world.Clock().Now()
+		self.world.Clock().Advance(time.Hour)
+		since := self.app(t)
+		self.revoke(t, since.sidecar, testReasonLost)
+		self.apply(t, self.sequencer)
+		self.requireStands(t, "removed after the backup", since, false)
+
+		self.restoreBackup(t)
+		self.requireStands(t, "as the backup holds it", since, true)
+		self.reapply(t, backupTime)
+		self.requireStands(t, "removed after the backup, applied again", since, false)
+		self.requireStands(t, "removed before the backup", old, true)
+		if clientActive, identityActive := old.sidecar.standing(t, self.ctx); clientActive || identityActive {
+			t.Errorf("the sidecar removed before the backup: its client active %v, its identity active %v", clientActive, identityActive)
+		}
+		self.requireStands(t, "the device that removed them", self.keeper, true)
+		self.reapply(t, backupTime)
+		self.requireStands(t, "removed before the backup, walked again", old, true)
+
+		// and the walks of the processes that start after the restore find every entry applied
+		self.apply(t, self.process(self.cluster))
+		self.requireStands(t, "after a restart", old, true)
+	})
+}
+
+// A backup made between a removal and its effects names it as owed, whatever its time says. Restored, the removal takes
+// the sidecar out and signs its app out, once.
+func TestARestoredBackupEndsTheSignInsItOwes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestOwedLog(t)
 		app := self.app(t)
 		self.revoke(t, app.sidecar, testReasonLost)
 		connect.AssertEqual(t, self.owedCount(t), 1)
 
-		if _, err := ReapplyRemovalEffects(self.ctx, self.process(self.cluster), self.networkId, DefaultConfigLogEffectsSettings()); err != nil {
-			t.Fatal(err)
-		}
+		self.reapply(t, self.world.Clock().Now().Add(24*time.Hour))
 		if clientActive, identityActive := app.sidecar.standing(t, self.ctx); clientActive || identityActive {
 			t.Errorf("the restored sidecar's client is active %v, its identity active %v", clientActive, identityActive)
 		}
-		app.requireSignedIn(t, "after a restore", true)
+		app.requireSignedIn(t, "after a restore", false)
 		connect.AssertEqual(t, self.owedCount(t), 0)
-
-		// a removal after the restore is a new one
-		next := self.app(t)
-		self.revoke(t, next.sidecar, testReasonLost)
-		self.apply(t, self.sequencer)
-		next.requireSignedIn(t, "removed after the restore", false)
 	})
 }
 

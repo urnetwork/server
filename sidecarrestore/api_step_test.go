@@ -162,8 +162,22 @@ func testApiStepDeps(cluster sidecar.BlobCluster, clock sidecar.Clock, held bool
 		Sequencer:    model.NewConfigLogSequencer(cluster, settings, model.AdvanceNetworkAclHead),
 		FirstCluster: cluster,
 		RestoreHeld:  func() bool { return held },
-		Now:          func() time.Time { return now },
+		RestoredSince: func() time.Time {
+			// the older snapshot of testIncidentList
+			return time.Date(2026, 11, 6, 1, 0, 0, 0, time.UTC)
+		},
+		Now: func() time.Time { return now },
 	}
+}
+
+// The same for a list of the script's own, whose snapshot times the test doesn't choose.
+func testApiStepDepsOf(incident *Incident, cluster sidecar.BlobCluster, clock sidecar.Clock, held bool, now time.Time) *ApiStepDeps {
+	deps := testApiStepDeps(cluster, clock, held, now)
+	deps.RestoredSince = func() time.Time {
+		older, _ := incident.OlderSnapshotTime()
+		return older.Truncate(time.Second)
+	}
+	return deps
 }
 
 // The detail of the list's one row of kind for rowId, empty for none; more than one fails.
@@ -229,6 +243,33 @@ func TestApiStepRefusesWhileTheRoutesAreOpen(t *testing.T) {
 		err = RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}, Statement: "the lb answers 503 for api"})
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, testListDetail(t, incident, ListKindRestoreHold, incident.IncidentId()), "stated by hand: the lb answers 503 for api")
+	})
+}
+
+// The step doesn't end before sidecar.yml tells the sidecars since when the database lacks what was written, and names the
+// line; it ends once the file holds it, and lists it.
+func TestApiStepWaitsForRestoredSince(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		incident := testIncident(t, IncidentKindPostgres)
+		testMarkRestoredDatabase(t, ctx, incident.IncidentId())
+		cluster, err := testFakeBlobs(t).FirstCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := testApiStepDeps(cluster, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), true, server.NowUtc())
+		set := deps.RestoredSince
+		for name, since := range map[string]time.Time{"unset": {}, "an earlier restore's": set().Add(-24 * time.Hour)} {
+			deps.RestoredSince = func() time.Time { return since }
+			err = RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}})
+			if !errors.Is(err, ErrRestoredSinceUnset) || !strings.Contains(err.Error(), "restored_since: 2026-11-06T01:00:00Z") {
+				t.Errorf("%s: %v", name, err)
+			}
+			connect.AssertEqual(t, len(incident.RowsOfKind(ListKindRestoreHold)), 0)
+		}
+		deps.RestoredSince = set
+		connect.AssertEqual(t, RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}}), nil)
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindRestoredSince, incident.IncidentId()), "2026-11-06T01:00:00Z")
 	})
 }
 

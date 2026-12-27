@@ -16,9 +16,12 @@ package model
 //	         Workers (sidecar's identity_act_stale.go and identity_cleanup.go), which nobody is asked about
 //	signer   whatever the signer itself lives on stays, its app's client and its session
 //	admits   a client or session that another device lives on stays too, where the signer's log admits that device with
-//	         the removal in it: the one that took this one's place as the person started over on the same app. By the
+//	         the removal in it: the one that took this one's place as the person started over on the same app, also
+//	         where its Sidecar has rested so long that its client is reaped, which its newest binding stands for. By the
 //	         log alone, never by api's rows: whoever holds the removed device can bind a second one, which nobody let
 //	         in. After compromise nothing stays: somebody may hold the sign-in itself
+//	told     what the removal of a device would end, before a person confirms it, is found by this same rule
+//	         (network_client_remove_sign_in_preview.go)
 //
 // The order in a transaction: lockRemovedSignInsInTx before the sidecars go, since every walk down the tree locks an
 // app's client before its sidecar's, endInTx after, and enforce once it committed, which recovery does where the process
@@ -26,7 +29,6 @@ package model
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/urnetwork/glog"
@@ -113,7 +115,8 @@ func lockRemovedSignInsInTx(ctx context.Context, tx server.PgTx, removal *signIn
 		return signIns
 	}
 
-	// what stays: the signer's, by every binding of its and by its request, and what an admitted device lives on now
+	// what stays: the signer's, by every binding of its and by its request, and what an admitted device lives on now, by
+	// its active clients or, once they are reaped, by its newest binding
 	admittedSidecarIds := slices.DeleteFunc(slices.Clone(removal.admittedSidecarIds), func(sidecarId server.Id) bool {
 		return slices.Contains(sidecarIds, sidecarId)
 	})
@@ -137,8 +140,16 @@ func lockRemovedSignInsInTx(ctx context.Context, tx server.PgTx, removal *signIn
 					sidecar_identity_binding.sidecar_id = $2 OR
 					sidecar_identity_binding.sidecar_id = ANY($3) AND
 						sidecar_identity.status = $4 AND
-						network_client.active AND
-						(sidecar_identity_binding.device_client_id IS NOT NULL OR sidecar_identity_binding.session_id IS NOT NULL)
+						(sidecar_identity_binding.device_client_id IS NOT NULL OR sidecar_identity_binding.session_id IS NOT NULL) AND
+						(
+							network_client.active OR
+							network_client.client_id IS NULL AND
+								sidecar_identity_binding.generation = (
+									SELECT MAX(newest.generation)
+									FROM sidecar_identity_binding newest
+									WHERE newest.sidecar_id = sidecar_identity_binding.sidecar_id
+								)
+						)
 				)
 		`,
 		removal.networkId,
@@ -213,9 +224,7 @@ func (self *removedSignIns) endInTx(ctx context.Context, tx server.PgTx) {
 // which finds the journal (RecoverSessionOperations).
 func (self *removedSignIns) enforce(ctx context.Context) {
 	for _, operationId := range self.operationIds {
-		_, err := session.EnforceSessionOperation(ctx, self.networkId, operationId)
-		// a session that nothing holds any more ended before
-		if refusal := (*session.SessionError)(nil); err != nil && !(errors.As(err, &refusal) && refusal.Code == "session_not_found") {
+		if _, err := session.EnforceSessionOperation(ctx, self.networkId, operationId); err != nil {
 			glog.Infof("[nc]network %s: the end of a removed device's sign-in waits for recovery: %s\n", self.networkId, err)
 		}
 	}

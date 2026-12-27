@@ -17,9 +17,14 @@ package model
 //	         retained log whose admin event the restored rows do not hold, in
 //	         position order, idempotent (config_log_effects.go): the entries
 //	         after the older dump's snapshot, which owe their deactivations,
-//	         identity revocations, member removals and rev/ objects again. No
-//	         sign-in ends with one: an entry from before the restore isn't new
-//	         (network_log_removal.go)
+//	         identity revocations, member removals and rev/ objects again, and
+//	         the ends of the sign-ins that a person's removals took: an entry
+//	         from after the backup, or whose effects the backup says are owed,
+//	         is a new one to the restored rows, and an older one signs nobody
+//	         out (network_log_removal.go). On a network that keeps its own log
+//	         the device that signed a removal sends it again (sidecar.yml's
+//	         restored_since, DatabaseRestoredSinceMs; sidecar's
+//	         identity_remove_again.go)
 //	rev      RecreateRecentRevocations: rev/ objects for every client and sidecar
 //	         the restored rows record as removed less than rev/'s 20 minutes
 //	         ago, since a site loss took the objects and a service token issued
@@ -39,6 +44,17 @@ import (
 
 	"github.com/urnetwork/server"
 )
+
+// The time from which a restored database lacks what was written, in unix milliseconds, as GET /sidecar/limits answers it
+// beside the limits: what has a device of a network that keeps its own log send the removals that it signed since then
+// again. 0 where nothing was ever restored.
+func DatabaseRestoredSinceMs() int64 {
+	since := server.CurrentSidecarConfig().RestoredSince()
+	if since.IsZero() {
+		return 0
+	}
+	return since.UnixMilli()
+}
 
 // What the heads step did for one network.
 type ConfigLogRestoreHead struct {
@@ -139,7 +155,8 @@ func (self *ConfigLogSequencer) verifiedTip(ctx context.Context, networkId serve
 
 // The effects step (see the file header) for one network: a walk of its whole
 // retained log from the start, whatever this process applied before, until no
-// entry is left. Answers how many entries' effects it applied.
+// entry is left. settings' RestoredSince is the backup's snapshot time, the
+// older of two. Answers how many entries' effects it applied.
 func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, settings *ConfigLogEffectsSettings) (int, error) {
 	if settings == nil {
 		settings = DefaultConfigLogEffectsSettings()
@@ -150,11 +167,6 @@ func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		defer side.stateLock.Unlock()
 		side.effectsThrough = 0
 	}()
-	// the backup may name removals that were owed when it was made: old ones now, like every entry walked here, which
-	// end no sign-in (network_log_removal.go)
-	if r := server.HandleError(func() { forgetNetworkLogRemovals(ctx, networkId) }); r != nil {
-		return 0, fmt.Errorf("the owed removals: %v", r)
-	}
 	appliedCount := 0
 	for {
 		result, err := ApplyConfigLogEffects(ctx, sequencer, networkId, settings)

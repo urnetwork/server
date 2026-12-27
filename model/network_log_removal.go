@@ -8,10 +8,12 @@ package model
 //	       no removal lands unnamed, and a process killed right after the PUT loses nothing: the effects task, which
 //	       the same append scheduled before it, finds the entry named
 //	taken  in the transaction that applies the entry's effects, once
+//	backup after a restore, an entry from after the backup is a new one too, by its own time (RestoredSince): the rows
+//	       that came back hold the sign-in as it was before it ended, and nobody has signed in since, for that restore's
+//	       walk runs while api's routes are held. What the backup itself says is owed was owed when it was made, and is
 //	old    every other entry: one whose effects ran and that a fresh process, a base or a gone admin event brings back
-//	       to them, one that a restored backup knows nothing of, and one that came with a log another store held. Its
-//	       sidecars are removed as ever, and nobody is signed out for it: whoever is signed in there now was let in
-//	       after it, or was signed out when it was new
+//	       to them, and one that came with a log another store held. Its sidecars are removed as ever, and nobody is
+//	       signed out for it: whoever is signed in there now was let in after it, or was signed out when it was new
 //	spare  a name whose entry never lands, or has no effect here, does nothing. The newest OwedRemovalsMaxCount stay
 
 import (
@@ -19,6 +21,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -105,17 +108,12 @@ func takeNetworkLogRemovalInTx(ctx context.Context, tx server.PgTx, networkId se
 	)).RowsAffected() == 1
 }
 
-// Forgets every removal of the network whose effects are owed: what a restored backup says of them is from before it,
-// and its entries are old ones (ReapplyRemovalEffects).
-func forgetNetworkLogRemovals(ctx context.Context, networkId server.Id) {
-	if !server.SidecarMg2Linked() {
-		return
-	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`UPDATE network_log_hosted SET owed_removals = '{}' WHERE network_id = $1 AND owed_removals <> '{}'`,
-			networkId,
-		))
-	})
+// How far before the backup an entry's own time may lie and the entry still be missing from it: api stamps the time
+// before it names the entry as owed, by its host's clock. An entry in this window whose effects ran has its admin event
+// in the backup, and is passed.
+const networkLogRemovalBackupMargin = 5 * time.Minute
+
+// Whether an entry of timeMs is from after the backup that the rows were restored from, false where there was none.
+func networkLogRemovalSinceBackup(timeMs int64, restoredSince time.Time) bool {
+	return !restoredSince.IsZero() && restoredSince.Add(-networkLogRemovalBackupMargin).UnixMilli() <= timeMs
 }

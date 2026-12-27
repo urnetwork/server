@@ -622,6 +622,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
 		// a person refuses a device that waits (D-UI-69, decision 1452)
 		router.NewRoute("POST", "/sidecar/waiting-refuse", handlers.SidecarWaitingRefuse),
+		// what the removal of a device would sign out, before a person confirms it (decision 1592)
+		router.NewRoute("POST", "/sidecar/removal-preview", handlers.SidecarRemovalPreview),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
