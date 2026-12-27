@@ -14,6 +14,11 @@ func ComputeEnclaveTermsMigrationVersion() int {
 	return computeEnclaveMigrationVersion("compute_enclave_terms")
 }
 
+// The version carrying how an indexer's incarnation started and ended, and its one enrollment key.
+func ComputeEnclaveIndexerMigrationVersion() int {
+	return computeEnclaveMigrationVersion("compute_enclave_indexer")
+}
+
 func computeEnclaveMigrationVersion(id string) int {
 	if SidecarMgC3Linked() {
 		for _, step := range model.ComputeMigrationPart(model.ComputeMigrationGroupC3, model.ComputeMigrationOwnerEnc) {

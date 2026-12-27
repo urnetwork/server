@@ -23,6 +23,10 @@ package controller
 // names amounts to the cent, counts and dates, never a charge, a model or a person's content, and names the network
 // as it stands at delivery (nameAccountMessageNetwork). Email only.
 //
+// IndexerRestartedInTx tells the network's Owners and Admins, not its billing contacts, of each start of the indexer
+// enclave that no person asked for (model/compute_indexer_notice_model.go; the indexer_restarted mail). A start they
+// could not be told of is not made, so it has no savepoint.
+//
 // InstallComputeNotices registers the process's notifier with sidecar/controller once, for the api's compute routes and
 // taskworker's compute jobs.
 
@@ -83,6 +87,7 @@ type ComputeServerNotifier struct {
 }
 
 var _ sidecarcontroller.ComputeNotifier = (*ComputeServerNotifier)(nil)
+var _ sidecarcontroller.ComputeIndexerRestartNotifier = (*ComputeServerNotifier)(nil)
 
 // The notifier over the config's renew url, nil taking stripe.yml's.
 func NewComputeServerNotifier(renewUrl func() string) *ComputeServerNotifier {
@@ -207,6 +212,29 @@ func (self *ComputeServerNotifier) oweInTx(ctx context.Context, tx server.PgTx, 
 	}
 	addAccountMessagesInTx(ctx, tx, messages)
 	return "owed"
+}
+
+// See sidecarcontroller.ComputeIndexerRestartNotifier (and the file header).
+func (self *ComputeServerNotifier) IndexerRestartedInTx(env operator.Env, ctx context.Context, tx operator.DbTx, restart *sidecarcontroller.ComputeIndexerRestart) error {
+	pgTx, ok := core.ServerTxOf(tx)
+	if !ok {
+		return errComputeNoticeTx
+	}
+	result := "failed"
+	defer func() {
+		computeNoticeCounter.WithLabelValues(model.IndexerRestartedTemplateName, result).Inc()
+	}()
+	// a failure here panics, which ends the caller's transaction as its own statements' do
+	told := model.AddIndexerRestartedInTx(ctx, pgTx, restart.NetworkId, restart.Incarnation, &model.IndexerRestarted{
+		StartTime: restart.Time.UTC(),
+		EnclaveId: restart.EnclaveId,
+		SidecarId: restart.SidecarId,
+	})
+	result = "owed"
+	if !told {
+		result = "no_email"
+	}
+	return nil
 }
 
 // Whether a failure while owing a notice ends the whole transaction anyway, the change's own handling to take: the

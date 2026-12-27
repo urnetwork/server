@@ -194,6 +194,7 @@ var limitedSignInRefusedRoutes = map[string]bool{
 	"POST /network/member-invite-join":     true,
 	"POST /sidecar/bind":                   true,
 	"POST /sidecar/cloud-invite":           true,
+	"POST /sidecar/enclave-invite":         true,
 	"POST /sidecar/waiting-refuse":         true,
 }
 

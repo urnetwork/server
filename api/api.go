@@ -595,6 +595,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
 		// QD-2030's single-use enrollment invite for an ordinary VM of this member.
 		router.NewRoute("POST", "/sidecar/cloud-invite", handlers.CreateCloudInvite),
+		// DESIGN-COMPUTE 11.10's single-use enrollment key of an indexer enclave that this device started.
+		router.NewRoute("POST", "/sidecar/enclave-invite", handlers.CreateEnclaveInvite),
 		router.NewRoute("GET", "/sidecar/identity/([^/]+)", handlers.GetSidecarIdentity),
 		router.NewRoute("GET", "/sidecar/identity", handlers.GetSidecarIdentityByClient),
 		// §5.15's signing key by its hash (owner decision 821; D-TEAM-44)
