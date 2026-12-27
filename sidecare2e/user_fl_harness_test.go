@@ -251,6 +251,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 		ingest.Close(ctx)
 	})
 	mcp.NewDaemonMcpCatalog(server, ingest).Install(server)
+	mcp.NewDaemonMcpResources(ctx, server).Install()
 	mcp.NewHarnessEvidenceStore(settings.Ingest, settings.Clock).Install(server)
 	server.Binder().SetConfigCheck(mcp.NewHarnessConfigHashes(&mcp.HarnessConfigHashesArgs{
 		StateDirectory: state, Executable: func() (string, error) { return executable, nil }, Ingest: settings.Ingest,
