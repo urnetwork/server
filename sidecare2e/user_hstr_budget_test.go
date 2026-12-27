@@ -782,8 +782,10 @@ func runHstr14Person(t *testing.T, qualification *userPlanQualification, closing
 		for _, row := range rows {
 			if row.Subject == sidecar.ComputeBudgetNameAgent && row.Name == name {
 				caps[row.Period], agentId = row.CapNanoUsd, row.SubjectId
-				if row.LeftNanoUsd >= row.CapNanoUsd || row.LeftNanoUsd < row.CapNanoUsd-int64(hstr14Dollar) {
-					t.Errorf("Sam's agent has %d of its %s's %d left", row.LeftNanoUsd, row.Period, row.CapNanoUsd)
+				if row.LeftNanoUsd == nil {
+					t.Errorf("Sam's agent's budget for a %s does not say what is left", row.Period)
+				} else if *row.LeftNanoUsd >= row.CapNanoUsd || *row.LeftNanoUsd < row.CapNanoUsd-int64(hstr14Dollar) {
+					t.Errorf("Sam's agent has %d of its %s's %d left", *row.LeftNanoUsd, row.Period, row.CapNanoUsd)
 				}
 			}
 		}
