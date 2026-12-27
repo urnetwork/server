@@ -215,35 +215,49 @@ func TestE2eUserFind2Archive(t *testing.T) {
 		}
 		cutEvsAt(beforeSearch)
 
-		// the phone's own start, as its leases and the first rounds of its indexes, is no part of typing
-		awaitUserFindStill(ctx, t, userFindStill, func() int { return len(privacy.RequestLog("")) })
-		beforeTyping := len(privacy.RequestLog(""))
-		typed := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{
-			Text: olderQuery, RepoIds: repos, Scope: sdk.SidecarSearchScopeLatest,
-		})
-		if len(typed) != 0 {
-			t.Fatal("the recent search returned the archived file")
-		}
-		beforeMore := len(privacy.RequestLog(""))
-		pages, handle := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{
-			Text: olderQuery, RepoIds: repos, Scope: sdk.SidecarSearchScopeAll,
-		})
-		defer handle.Cancel()
-		page := awaitUserFindPage(ctx, t, pages, 50)
-		progress := page.progress
-		if !page.done || progress.Code != "" || progress.Waiting != "" || page.hits.Len() != 1 ||
-			progress.Remote != sdk.SidecarSearchRemoteStateAnswered || progress.RemoteBy == nil || progress.RemoteBy.SidecarId == nil ||
-			progress.RemoteBy.SidecarId.String() != ownerId.String() || progress.FallbackReason != "" || progress.FetchedByteCount != 0 {
-			t.Fatalf("Search more did not finish through the designated indexer: %+v, %d hits", progress, page.hits.Len())
-		}
-		hit := page.hits.Get(0)
-		if hit == nil || hit.RepoId == nil || hit.RepoId.String() != sdkRepoId.String() || hit.Path != oldPath ||
-			hit.Version != int64(older.Version) || hit.Partition != sdk.SidecarSearchPartitionAll || hit.By != indexer.Name {
-			t.Fatal("Search more returned an unexpected source, file or revision")
-		}
-		afterMore := len(privacy.RequestLog(""))
-		if beforeMore != beforeTyping || afterMore != beforeMore {
-			t.Fatalf("the ready snapshots made %d EVS requests while typing and %d on Search more", beforeMore-beforeTyping, afterMore-beforeMore)
+		var hit *sdk.SidecarSearchHit
+		own := &userFindPasses{}
+		for {
+			// the phone's own start, as its leases and the first rounds of its indexes, is no part of typing
+			awaitUserFindStill(ctx, t, userFindStill, func() int { return len(privacy.RequestLog("")) })
+			listed := userFindLoggedListings(privacy.RequestLog(""))
+			beforeTyping := len(privacy.RequestLog(""))
+			typed := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{
+				Text: olderQuery, RepoIds: repos, Scope: sdk.SidecarSearchScopeLatest,
+			})
+			if len(typed) != 0 {
+				t.Fatal("the recent search returned the archived file")
+			}
+			beforeMore := len(privacy.RequestLog(""))
+			pages, handle := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{
+				Text: olderQuery, RepoIds: repos, Scope: sdk.SidecarSearchScopeAll,
+			})
+			defer handle.Cancel()
+			page := awaitUserFindPage(ctx, t, pages, 50)
+			progress := page.progress
+			if !page.done || progress.Code != "" || progress.Waiting != "" || page.hits.Len() != 1 ||
+				progress.Remote != sdk.SidecarSearchRemoteStateAnswered || progress.RemoteBy == nil || progress.RemoteBy.SidecarId == nil ||
+				progress.RemoteBy.SidecarId.String() != ownerId.String() || progress.FallbackReason != "" || progress.FetchedByteCount != 0 {
+				t.Fatalf("Search more did not finish through the designated indexer: %+v, %d hits", progress, page.hits.Len())
+			}
+			hit = page.hits.Get(0)
+			if hit == nil || hit.RepoId == nil || hit.RepoId.String() != sdkRepoId.String() || hit.Path != oldPath ||
+				hit.Version != int64(older.Version) || hit.Partition != sdk.SidecarSearchPartitionAll || hit.By != indexer.Name {
+				t.Fatal("Search more returned an unexpected source, file or revision")
+			}
+			afterMore := len(privacy.RequestLog(""))
+			fell, err := own.between(listed, userFindLoggedListings(privacy.RequestLog("")))
+			if err != nil {
+				t.Fatalf("Search more: %v", err)
+			}
+			if len(fell) != 0 {
+				// a device's own pass over the repos it follows fell beside the searches, and the log holds its requests too
+				continue
+			}
+			if beforeMore != beforeTyping || afterMore != beforeMore {
+				t.Fatalf("the ready snapshots made %d EVS requests while typing and %d on Search more", beforeMore-beforeTyping, afterMore-beforeMore)
+			}
+			break
 		}
 		cutEvsAt(beforeOpen)
 
