@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// A page as the API sent it on 2026-12-09 (one issuance, synthetic hashes).
-const testIssuancePageJson = `[{"id":"17000000002","tbs_sha256":"aa00000000000000000000000000000000000000000000000000000000000001","cert_sha256":"bb00000000000000000000000000000000000000000000000000000000000001","dns_names":["unknown.ur.network","www.example.org"],"pubkey_sha256":"cc00000000000000000000000000000000000000000000000000000000000001","issuer":{"friendly_name":"Let's Encrypt","caa_domains":["letsencrypt.org"],"pubkey_sha256":"dd00000000000000000000000000000000000000000000000000000000000001","name":"C=US, O=Let's Encrypt, CN=YE2"},"not_before":"2026-10-24T12:00:00Z","not_after":"2027-01-22T12:00:00Z","revoked":false}]`
+// A page as the API sent it on 2026-12-09 (one issuance, synthetic hashes
+// and a name that is nobody's).
+const testIssuancePageJson = `[{"id":"17000000002","tbs_sha256":"aa00000000000000000000000000000000000000000000000000000000000001","cert_sha256":"bb00000000000000000000000000000000000000000000000000000000000001","dns_names":["unknown.ur.example","www.example.org"],"pubkey_sha256":"cc00000000000000000000000000000000000000000000000000000000000001","issuer":{"friendly_name":"Let's Encrypt","caa_domains":["letsencrypt.org"],"pubkey_sha256":"dd00000000000000000000000000000000000000000000000000000000000001","name":"C=US, O=Let's Encrypt, CN=YE2"},"not_before":"2026-10-24T12:00:00Z","not_after":"2027-01-22T12:00:00Z","revoked":false}]`
 
 // A question names the domain, its subdomains, the three expansions the judge
 // reads and the cursor; a page parses with its issuances in order.
@@ -26,11 +27,11 @@ func TestListIssuancesAsksWithTheCursor(t *testing.T) {
 	defer server.Close()
 	settings := DefaultCertSpotterSettings()
 	settings.IssuancesUrl = server.URL + "/v1/issuances"
-	page, err := NewCertSpotterClient(server.Client(), settings).ListIssuances(context.Background(), "ur.network", "17000000001")
+	page, err := NewCertSpotterClient(server.Client(), settings).ListIssuances(context.Background(), "ur.example", "17000000001")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotQuery["domain"][0] != "ur.network" || gotQuery["include_subdomains"][0] != "true" || gotQuery["after"][0] != "17000000001" ||
+	if gotQuery["domain"][0] != "ur.example" || gotQuery["include_subdomains"][0] != "true" || gotQuery["after"][0] != "17000000001" ||
 		!slices.Equal(gotQuery["expand"], []string{"dns_names", "issuer", "issuer.caa_domains"}) {
 		t.Fatalf("query = %v", gotQuery)
 	}
@@ -39,12 +40,12 @@ func TestListIssuancesAsksWithTheCursor(t *testing.T) {
 	}
 	issuance := page.Issuances[0]
 	if issuance.Id != "17000000002" || issuance.Issuer.FriendlyName != "Let's Encrypt" || !slices.Equal(issuance.Issuer.CaaDomains, []string{"letsencrypt.org"}) ||
-		!slices.Equal(issuance.DnsNames, []string{"unknown.ur.network", "www.example.org"}) ||
+		!slices.Equal(issuance.DnsNames, []string{"unknown.ur.example", "www.example.org"}) ||
 		!issuance.NotAfter.Equal(time.Date(2027, 1, 22, 12, 0, 0, 0, time.UTC)) {
 		t.Fatalf("issuance = %+v", *issuance)
 	}
 	// the first question has no cursor
-	if _, err := NewCertSpotterClient(server.Client(), settings).ListIssuances(context.Background(), "ur.network", ""); err != nil {
+	if _, err := NewCertSpotterClient(server.Client(), settings).ListIssuances(context.Background(), "ur.example", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := gotQuery["after"]; ok {
