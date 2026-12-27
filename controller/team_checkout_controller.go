@@ -42,11 +42,12 @@ import (
 // amounts are pro.yml's, and checkout reads each price back from Stripe and refuses one whose
 // amount differs. An env with no team_prices refuses checkout and boots.
 //
-// The session expires an hour after it is made. By the month it anchors the billing cycle at the
-// first 00:00:00 UTC after that (the pinned SDK's Checkout takes a timestamp, not
-// billing_cycle_anchor_config), so every period after the first starts at 00:00:00 UTC and no UTC
-// day, which is what the meter counts, spans two periods. The first period runs from the payment to
-// the anchor. A year has no meter, so it starts with its payment. The subscription
+// One session of the Team's is open at a time, whoever asks (team_checkout_one_page.go). It expires
+// an hour after it is made. By the month it anchors the billing cycle at the first 00:00:00 UTC
+// after that (the pinned SDK's Checkout takes a timestamp, not billing_cycle_anchor_config), so
+// every period after the first starts at 00:00:00 UTC and no UTC day, which is what the meter
+// counts, spans two periods. The first period runs from the payment to the anchor. A year has no
+// meter, so it starts with its payment. The subscription
 // carries the network and the team mark in its metadata: a renewal invoice names no checkout
 // session, so without the network a renewal resolves to no network, and without the mark the
 // invoice would be credited as Pro's (team_stripe_events.go).
@@ -246,6 +247,9 @@ const teamCheckoutNotOpenMessage = "Team checkout is not open yet."
 const teamCheckoutNotConfiguredMessage = "The team plan is not available."
 const teamCheckoutAlreadySubscribedMessage = "This team already has an active subscription, so no new payment was made."
 
+// shown when a page of another plan of the network's is open
+const teamCheckoutOtherPageOpenMessage = "A subscription checkout is already open. Complete it or wait for it to expire."
+
 // The first 00:00:00 UTC after expireTime, never expireTime itself: a session paid in its last
 // second still starts before its anchor.
 func teamCheckoutAnchorTime(expireTime time.Time) time.Time {
@@ -441,7 +445,6 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, teamCheckoutClientMessage)
 	}
 	networkId := byJwt.NetworkId
-	settings := teamCheckoutSettingsFunc()
 
 	uiMode, ok := stripeCheckoutUiMode(args.UiMode)
 	if !ok {
@@ -493,6 +496,30 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured.")
 	}
 
+	var result *TeamCheckoutResult
+	var returnErr error
+	if err := paymentPageAlone(clientSession.Ctx, paymentPageTeamPlan, networkId, func() {
+		result, returnErr = openTeamCheckout(clientSession, config, offer, items, params, uiMode, redirectNever)
+	}); err != nil {
+		glog.Errorf("[stripe][team]checkout: network %s had no turn: %s\n", networkId, err)
+		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
+	}
+	return result, returnErr
+}
+
+// Answers the Team's one page for the offer, in the network's turn (payment_page_lock.go): the one that is open or, with
+// params, a new one.
+func openTeamCheckout(
+	clientSession *session.ClientSession,
+	config *model.ProTeamConfig,
+	offer *stripeTeamOffer,
+	items []*stripeTeamCheckoutItem,
+	params *stripe.CheckoutSessionParams,
+	uiMode string,
+	redirectNever bool,
+) (*TeamCheckoutResult, error) {
+	networkId := clientSession.ByJwt.NetworkId
+	settings := teamCheckoutSettingsFunc()
 	key := stripeApiToken()
 
 	stripeCtx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
@@ -551,58 +578,20 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 	if subs.Err() != nil {
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
-	current, previousId, err := stripeTeamCheckoutHistory(stripeCtx, stripeApi, customerId, networkId)
-	if err != nil {
-		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+	// who was first given a checkout is in the network's admin log (§7.11), one whose answer was lost included
+	answer := func(checkoutSession *stripe.CheckoutSession) (*TeamCheckoutResult, error) {
+		result, err := teamCheckoutFromSession(stripeCtx, stripeApi, checkoutSession, uiMode, redirectNever)
+		if err == nil && result.Error == nil {
+			model.AddBillingCheckoutEvent(clientSession, checkoutSession.ID)
+		}
+		return result, err
 	}
-	if current != nil && stripeTeamSessionOtherOffer(current, offer) {
-		// the person changed the term or the seats: the page they left open sells nothing any more
-		expired, err := stripeExpireTeamCheckout(stripeCtx, stripeApi, current.ID)
-		if err != nil || !expired {
-			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
-		}
-		current, previousId = nil, current.ID
+	page, previousId, pageRefusal := stripeTeamOnePage(stripeCtx, stripeApi, customerId, networkId, offer, proCredit, uiMode, redirectNever)
+	if pageRefusal != nil {
+		return &TeamCheckoutResult{Error: pageRefusal}, nil
 	}
-	if current != nil {
-		return teamCheckoutFromSession(stripeCtx, stripeApi, current, uiMode, redirectNever)
-	}
-	if previousId == "" {
-		// Early checkouts without an existing customer let Stripe assign one at
-		// completion. Look across customers for the lifetime of those old sessions.
-		recent := &stripe.CheckoutSessionListParams{CreatedRange: &stripe.RangeQueryParams{
-			GreaterThanOrEqual: teamCheckoutNow().Add(-settings.SessionTimeout).Unix(),
-		}}
-		pending, _, err := stripeNetworkCheckoutSessions(stripeCtx, stripeApi, recent, networkId)
-		if err != nil {
-			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
-		}
-		if pending != nil && stripeTeamSessionOtherOffer(pending, offer) {
-			// the next request finds it closed, as its customer's own, or finds none
-			if _, err := stripeExpireTeamCheckout(stripeCtx, stripeApi, pending.ID); err != nil {
-				return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
-			}
-			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
-		}
-		if pending != nil {
-			return teamCheckoutFromSession(stripeCtx, stripeApi, pending, uiMode, redirectNever)
-		}
-		// An older completed checkout may also be missing its first paid webhook.
-		legacy, err := stripeSearchNetworkSubscriptions(stripeCtx, networkId)
-		if err != nil {
-			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
-		}
-		for _, candidate := range legacy {
-			if !stripeTeamMarked(candidate.Metadata) || stripeSubscriptionTerminal(candidate.Status) {
-				continue
-			}
-			sub, err := stripeDunningFetchSubscription(stripeCtx, candidate.Id, stripeDunningSettingsFunc())
-			if err != nil || !stripeTeamMarked(sub.Metadata) || sub.Metadata[stripeMetadataNetworkId] != networkId.String() {
-				return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
-			}
-			if !stripeSubscriptionTerminal(sub.Status) {
-				return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, teamCheckoutAlreadySubscribedMessage)
-			}
-		}
+	if page != nil {
+		return answer(page)
 	}
 
 	expireTime := teamCheckoutNow().UTC().Add(settings.SessionTimeout)
@@ -650,7 +639,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 	if err != nil {
 		// A concurrent request can have the same predecessor but different parameters.
 		if pending, _, lookupErr := stripeTeamCheckoutHistory(stripeCtx, stripeApi, customerId, networkId); lookupErr == nil && pending != nil && !stripeTeamSessionOtherOffer(pending, offer) {
-			return teamCheckoutFromSession(stripeCtx, stripeApi, pending, uiMode, redirectNever)
+			return answer(pending)
 		}
 		glog.Errorf("[stripe][team]could not create a checkout session for network %s: %s\n", networkId, err)
 		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
@@ -660,7 +649,7 @@ func startTeamCheckout(args *TeamCheckoutArgs, clientSession *session.ClientSess
 		checkoutSession.ID, networkId, uiMode, offer.seats(), offer.term(),
 	)
 
-	return teamCheckoutFromSession(stripeCtx, stripeApi, checkoutSession, uiMode, redirectNever)
+	return answer(checkoutSession)
 }
 
 // What a checkout asked for sells the team, or why it can't: the first price and the seats past it,
@@ -738,18 +727,6 @@ func stripeTeamSessionOtherOffer(checkoutSession *stripe.CheckoutSession, offer 
 		(checkoutSession.Metadata[stripeMetadataTeamTerm] != offer.term() || checkoutSession.Metadata[stripeMetadataTeamSeats] != offer.seats())
 }
 
-// Closes an open session, so that it can never be paid beside its successor. expired is false when
-// Stripe says it is closed otherwise, by a payment that came first.
-func stripeExpireTeamCheckout(ctx context.Context, stripeApi *stripeclient.API, sessionId string) (expired bool, err error) {
-	params := &stripe.CheckoutSessionExpireParams{}
-	params.Context = ctx
-	checkoutSession, err := stripeApi.CheckoutSessions.Expire(sessionId, params)
-	if err != nil {
-		return false, err
-	}
-	return checkoutSession.Status == stripe.CheckoutSessionStatusExpired, nil
-}
-
 // A subscription checkout remains pending until Stripe closes it. For a completed
 // checkout, only a terminal subscription permits a successor. Earlier builds set
 // the network reference on subscription checkouts but only marked the subscription.
@@ -816,7 +793,7 @@ func teamCheckoutFromSession(ctx context.Context, stripeApi *stripeclient.API, c
 	}
 	if checkoutSession.Status != stripe.CheckoutSessionStatusOpen || !stripeTeamMarked(checkoutSession.Metadata) ||
 		stripeCheckoutSessionUiMode(checkoutSession) != uiMode || (checkoutSession.RedirectOnCompletion == stripe.CheckoutSessionRedirectOnCompletionNever) != redirectNever {
-		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, "A subscription checkout is already open. Complete it or wait for it to expire.")
+		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, teamCheckoutOtherPageOpenMessage)
 	}
 	result := &TeamCheckoutResult{
 		UiMode:    uiMode,

@@ -46,9 +46,12 @@ func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 }
 
 func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
+	// The head the catalog certifies: past it, where a pending build's own
+	// groups lie, no predicate is drift (TestMigrationsForwardSchemaAuthorityBoundary).
+	head := server.RegisteredMigrationCount()
 	// The explicit distributed successor carries the admitted-claim chain's
 	// complete historical custody; no unrelated future retirement is accepted.
-	custodian := migrationDistributedRecoveryTestOwner(t, server.CompetitionExecutorAdmissionClaimMigrationVersion(), server.MigrationCount()).requiredVersion
+	custodian := migrationDistributedRecoveryTestOwner(t, server.CompetitionExecutorAdmissionClaimMigrationVersion(), head).requiredVersion
 	handoffBodies := server.CompetitionReviewHandoffBodiesSql()
 	_, _, _, _, twoMemberIdentityGuard, _, _, _ := server.CompetitionSnowTwoMemberWinnerReviewBodiesSql()
 	_, _, _, unamendedEquivalenceGuard, _ := server.CompetitionDistributedEvaluationBodiesSql()
@@ -593,13 +596,14 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 	// that head; inherited guards transfer with the published contract.
 	for _, fault := range faults {
 		artifact := migrationCurrentSuffixTestContract(t, fault.version).artifact
-		if artifact.requiredVersion > server.MigrationCount() ||
-			(artifact.removedVersion != 0 && artifact.removedVersion <= server.MigrationCount()) {
-			t.Fatalf("%s expects inactive migration owner %d at head %d", fault.name, fault.version, server.MigrationCount())
+		if artifact.requiredVersion > head ||
+			(artifact.removedVersion != 0 && artifact.removedVersion <= head) {
+			t.Fatalf("%s expects inactive migration owner %d at head %d", fault.name, fault.version, head)
 		}
 	}
 	var observed []snMainnetMigrationAlertObservation
-	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
+	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
+		server.ApplyDbMigrationsUpTo(t.Context(), head)
 		if _, drift := migrationPingDatabaseCheck(t, t.Context()); drift != "" {
 			t.Fatalf("healthy suffix reports drift: %s", drift)
 		}
@@ -744,8 +748,10 @@ func TestMigrationsCurrentSuffixConcurrentIndexReadiness(t *testing.T) {
 	})
 }
 
-// The device columns become mandatory at 852. Only a monitor that knows
-// the recorded head can distinguish missing columns from a later replacement.
+// The device columns become mandatory at 852, and stay so to the linked head,
+// whose every step owns a contract in a pending build too. Only a monitor that
+// knows the recorded head can distinguish missing columns from a later
+// replacement.
 func TestMigrationsDeviceClientVersionPublicationBoundary(t *testing.T) {
 	const published = 852
 	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
@@ -773,6 +779,8 @@ func TestMigrationsDeviceClientVersionPublicationBoundary(t *testing.T) {
 		{version: published, drift: true},
 		{version: known, present: true},
 		{version: known, drift: true},
+		{version: head, present: true},
+		{version: head, drift: true},
 	} {
 		alerts := observe(test.version, test.present)
 		want := 0
@@ -792,14 +800,16 @@ func TestMigrationsDeviceClientVersionPublicationBoundary(t *testing.T) {
 		}
 	}
 
-	if known < head {
-		for missing, present := range []bool{true, false} {
-			alerts := observe(head, present)
-			unknown := requireAlertClass(t, alerts, "cannot-observe")
-			want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d unqualified_artifact_predicates=%d", head, head, known, missing)
-			if len(alerts) != 1 || unknown.Severity != SeverityWarn || !unknown.unobservable || unknown.Observed != want {
-				t.Fatalf("linked head with device columns present=%t expected only %q, got %d alerts with %q", present, want, len(alerts), unknown.Observed)
-			}
+	for missing, present := range []bool{true, false} {
+		row := syntheticMigrationArtifactRow(head + 1)
+		if !present {
+			row[artifact.rowColumn] = "f"
+		}
+		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), artifact.name, row, migrationFutureSchemaCatalogRowsAfter(head))
+		unknown := requireAlertClass(t, alerts, "cannot-observe")
+		want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d unqualified_artifact_predicates=%d", head+1, head, head, missing)
+		if len(alerts) != 1 || unknown.Severity != SeverityWarn || !unknown.unobservable || unknown.Observed != want {
+			t.Fatalf("a later head with device columns present=%t expected only %q, got %d alerts with %q", present, want, len(alerts), unknown.Observed)
 		}
 	}
 }

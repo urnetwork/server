@@ -290,11 +290,39 @@ func NetworkMemberRoleTakesSeat(role NetworkMemberRole) bool {
 	return !slices.Contains(teamSeatExcludedRoles, role)
 }
 
+// The roles that may add a seat, in §7.5's order: what a waiting join is told, and never a person's
+// name.
+func TeamSeatApproverRoles() []NetworkMemberRole {
+	roles := []NetworkMemberRole{}
+	for _, role := range []NetworkMemberRole{
+		NetworkMemberRoleOwner, NetworkMemberRoleAdmin, NetworkMemberRoleNetworkAdmin, NetworkMemberRoleItAdmin,
+		NetworkMemberRoleBillingAdmin, NetworkMemberRoleAuditor, NetworkMemberRoleMember,
+	} {
+		if role.BuiltInPermits(RolePermissionBilling) {
+			roles = append(roles, role)
+		}
+	}
+	return roles
+}
+
+// LockTeamBillingInTx for a transaction that counts the Team's seats and gives them: it moves the
+// row's version, so that one whose snapshot is older than another's join fails and runs again
+// instead of giving the last seat twice. false for a network that is no Team.
+func lockTeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	if !LockTeamBillingInTx(ctx, tx, networkId) {
+		return false
+	}
+	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = sso_required WHERE network_id = $1`, networkId))
+	return true
+}
+
 // A Team's seats now.
 type TeamSeats struct {
 	// the seats paid for, 0 while no plan is live; a Team made before seats were sold has its base
 	// price's, and Fixed
 	Paid int64
+	// those of Paid that were removed: paid for to the period's end, and none of the next one's
+	Leaving int64
 	// the members who hold one, and those who wait
 	Used    int64
 	Waiting int64
@@ -305,7 +333,24 @@ type TeamSeats struct {
 // Whether one more member can join without waiting. The longest wait comes first, so a person who
 // joins while others wait, waits too.
 func (self *TeamSeats) Free() bool {
-	return self.Fixed || self.Waiting == 0 && self.Used < self.Paid
+	return self.Fixed || self.Waiting == 0 && 0 < self.open()
+}
+
+// The seats that a join can take: nobody is let in on one that was removed, since nobody pays for it
+// once the period ends.
+func (self *TeamSeats) open() int64 {
+	return self.Paid - self.Leaving - self.Used
+}
+
+// The seats of the Team's rows at now that stop with their period while the Team goes on. A plan that
+// ends whole takes its Team with it, so its seats are as good as any until then.
+func leavingTeamSeatCountWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (seatCount int64) {
+	for _, seat := range LiveTeamSeatsWithQuery(ctx, query, networkId, now) {
+		if seat.Market == SubscriptionMarketStripe && (seat.Renews || seat.BaseSeatCount == 0) {
+			seatCount += max(0, seat.SeatCount-seat.NextSeatCount)
+		}
+	}
+	return
 }
 
 // The Team's seats at now, by the source of truth.
@@ -337,6 +382,7 @@ func TeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now
 		}
 	default:
 		seats.Paid = paid
+		seats.Leaving = leavingTeamSeatCountWithQuery(ctx, tx, networkId, now)
 	}
 	return seats
 }
@@ -351,10 +397,10 @@ func GetTeamSeats(ctx context.Context, networkId server.Id, now time.Time) (seat
 
 // Adds a member who joins, by an invite or by the Team's IdP: at once when the role takes no seat
 // or a seat is free, else waiting, with no access until AdmitWaitingTeamMembersInTx finds a seat.
-// The Team's billing lock orders two joins for its last seat.
+// The Team's lock orders two joins for its last seat (lockTeamSeatsInTx).
 func addJoiningTeamMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetworkMemberArgs, invitedRole NetworkMemberRole, now time.Time) (member *NetworkMember, waiting bool, returnErr error) {
 	if NetworkMemberRoleTakesSeat(invitedRole) {
-		LockTeamBillingInTx(ctx, tx, args.NetworkId)
+		lockTeamSeatsInTx(ctx, tx, args.NetworkId)
 		waiting = !TeamSeatsInTx(ctx, tx, args.NetworkId, now).Free()
 	}
 	joinArgs := *args
@@ -399,11 +445,11 @@ type AdmittedTeamMember struct {
 // IdP is as pending as its sign-in made it, and an admin's device admits it as any other. A rerun
 // with no free seat changes nothing.
 func AdmitWaitingTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (admitted []*AdmittedTeamMember) {
-	if !server.SidecarMg6Linked() || !LockTeamBillingInTx(ctx, tx, networkId) {
+	if !server.SidecarMg6Linked() || !lockTeamSeatsInTx(ctx, tx, networkId) {
 		return nil
 	}
 	seats := TeamSeatsInTx(ctx, tx, networkId, now)
-	free := seats.Paid - seats.Used
+	free := seats.open()
 	if seats.Fixed {
 		free = seats.Waiting
 	}
@@ -449,6 +495,28 @@ func AdmitWaitingTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId 
 	if 0 < len(admitted) {
 		glog.Infof("[team]%s seats given to those who waited: %d\n", networkId, len(admitted))
 	}
+	return
+}
+
+// How many of those who waited have a seat now, whichever change or event gave it to them.
+func CountSeatedTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId server.Id, waited []*WaitingTeamMember) (count int) {
+	if len(waited) == 0 {
+		return 0
+	}
+	memberIds := []server.Id{}
+	for _, member := range waited {
+		memberIds = append(memberIds, member.MemberId)
+	}
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT COUNT(*)
+			FROM network_member
+			WHERE network_id = $1 AND member_id = ANY($2) AND seat_wait_time IS NULL
+		`,
+		networkId,
+		memberIds,
+	).Scan(&count))
 	return
 }
 
@@ -782,6 +850,34 @@ const teamSeatAdvanceSql = `
 	)
 `
 
+// The start of the renewal that holds a payment for further seats: startTime at the database's
+// microsecond, or the next one free. The renewal's key holds no transaction, so two payments of one
+// moment would else be one row, with the revenue of the second alone. The caller holds the payment
+// network's lock or the Team's.
+func TeamSeatRenewalStartInTx(ctx context.Context, tx server.PgTx, networkId server.Id, market SubscriptionMarket, startTime time.Time) time.Time {
+	startTime = startTime.UTC().Truncate(time.Microsecond)
+	for {
+		var taken bool
+		server.Raise(tx.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1 FROM subscription_renewal
+					WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4
+				)
+			`,
+			networkId,
+			SubscriptionTypeTeamSeat,
+			market,
+			startTime,
+		).Scan(&taken))
+		if !taken {
+			return startTime
+		}
+		startTime = startTime.Add(time.Microsecond)
+	}
+}
+
 // What the seat's paid period brought, less fees: its renewal's revenue.
 func teamSeatPeriodRevenueInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) (netRevenue NanoCents) {
 	server.Raise(tx.QueryRow(
@@ -855,8 +951,10 @@ type TeamSeatChange struct {
 	ChangeId        server.Id
 	NetworkId       server.Id
 	SubscriptionRef string
-	FromSeatCount   int64
-	ToSeatCount     int64
+	// the seats Stripe billed from the next period on, or for a plan that ends whole those it billed
+	// last, and the seats asked for
+	FromSeatCount int64
+	ToSeatCount   int64
 	// who asked for it
 	UserId     server.Id
 	CreateTime time.Time

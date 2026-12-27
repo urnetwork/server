@@ -37,12 +37,12 @@ type payoutServerTestProvider struct {
 	reads   int
 }
 
-// How the provider is paid, as the test set it.
+// How the account is paid, as the test set it.
 func (self *payoutServerTestProvider) Payment() computeservice.ComputeProviderPayment {
 	return self.payment
 }
 
-// The test's balance, each read counted.
+// Answers the balance the test set, and counts the read.
 func (self *payoutServerTestProvider) Balance(ctx context.Context) (operator.NanoCents, error) {
 	self.reads++
 	return operator.NanoCents(self.balance), nil
@@ -53,12 +53,12 @@ type payoutServerTestRegistry struct {
 	provider *payoutServerTestProvider
 }
 
-// None: the command asks for one provider by its id.
+// No provider takes calls.
 func (self *payoutServerTestRegistry) EnabledProviders(ctx context.Context) ([]computeservice.ComputeProvider, error) {
 	return nil, nil
 }
 
-// The test's one provider, any other as disabled.
+// Answers the one account by its id, and refuses every other.
 func (self *payoutServerTestRegistry) Reachable(ctx context.Context, id computeservice.ComputeProviderId) (computeservice.ComputeProvider, error) {
 	if id != self.provider.Id() {
 		return nil, computeservice.ErrComputeProviderDisabled
@@ -82,7 +82,7 @@ func runServerComputePayoutCommand(tb testing.TB, now time.Time, config *compute
 		if err != nil {
 			return nil, err
 		}
-		return readComputePayoutStatus(ctx, env, now, paymentLimit, config, computeservice.DefaultGammaTreasurySettings())
+		return readComputePayoutStatus(ctx, env, computeTreasuryEnclaveRates(), now, paymentLimit, config, computeservice.DefaultGammaTreasurySettings())
 	}
 	commands := newSidecarctlCommandSet()
 	for _, words := range []string{computePayoutRecordWords, computePayoutStatusWords} {

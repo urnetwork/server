@@ -81,6 +81,11 @@ func TestSidecarLimitsRouteAnswersEnforcedBesideThePlan(t *testing.T) {
 		connect.AssertEqual(t, dark.Limits["tls_endpoints"], int64(1))
 		// the field is written while off too, so a daemon never reads its absence as this api's answer
 		connect.AssertEqual(t, string(darkFields["enforced"]), "false")
+		// and when the stored bytes were counted, in this call or the snapshot before it (QD-1240)
+		counted := time.Time{}
+		if err := json.Unmarshal(darkFields["stored_byte_time"], &counted); err != nil || time.Since(counted) < 0 || time.Minute < time.Since(counted) {
+			t.Errorf("the stored bytes were counted at %s: %v", darkFields["stored_byte_time"], err)
+		}
 
 		model.Testing_SetEnforceSidecarLimits(true)
 		status, enforced, enforcedFields := testSidecarLimitsCall(t, ctx, clientBearer)
@@ -130,5 +135,27 @@ func TestSidecarLimitsRouteAnswersTheDevices(t *testing.T) {
 		connect.AssertEqual(t, dark.Limits["concurrent_clients"], int64(-1))
 		_, told := darkFields["devices_connected"]
 		connect.AssertEqual(t, told, false)
+	})
+}
+
+// Once the database was restored the body says from which time it lacks what was written, and otherwise nothing of it.
+func TestSidecarLimitsRouteAnswersSinceWhenItWasRestored(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "limits-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "daemon", "limits")
+		clientBearer := "Bearer " + session.NewByJwt(networkId, userId, "limits", false, false).Client(deviceId, clientId).Testing_Sign()
+
+		status, _, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		if _, told := fields["restored_since_ms"]; told {
+			t.Error("nothing was restored, and the body says since when")
+		}
+		defer server.Testing_PushSidecarConfig("sidecar:\n  restored_since: 2026-12-27T09:00:00Z\n")()
+		status, limits, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, string(fields["restored_since_ms"]), strconv.FormatInt(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC).UnixMilli(), 10))
+		connect.AssertEqual(t, limits.Tier, "free")
 	})
 }

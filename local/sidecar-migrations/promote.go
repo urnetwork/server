@@ -26,7 +26,7 @@ const (
 	registeredFileName = "db_migrations_sidecar_registered.go"
 )
 
-var pendingFileNames = []string{"db_migrations_sidecar_pending.go", "db_migrations_feedback_pending.go"}
+var pendingFileNames = []string{"db_migrations_sidecar_pending.go", "db_migrations_feedback_pending.go", "db_migrations_network_names_pending.go"}
 
 // The function that lists the pending groups in the order they register.
 const pendingFunctionName = "sidecarPendingMigrations"

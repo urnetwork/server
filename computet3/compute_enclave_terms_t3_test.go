@@ -1,8 +1,8 @@
 //go:build sidecar_pending
 
-// What an incarnation's charges are made by, stored with its row (computeservice's enclave_terms.go), the meter a
-// taskworker runs over it (enclave_meter_run.go) and the rooms' upkeep (enclave_upkeep.go), on the private PostgreSQL
-// and Redis.
+// What an incarnation's charges are made by, stored with its row (computeservice's enclave_charge_terms.go), the meter a
+// taskworker runs over it (enclave_meter_work.go) and the review of the rooms no request will finish (enclave_review.go),
+// on the private PostgreSQL and Redis.
 package computet3
 
 import (
@@ -17,31 +17,23 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The fixture over the stored attribution, as a deployment runs it.
-func newComputeT3EnclaveStoredTerms(t3 *computeT3, credit int64) *computeT3Enclave {
-	t3.t.Helper()
-	fixture := newComputeT3Enclave(t3, credit)
-	accounting, err := computeservice.NewEnclaveFirstIntervalAccounting(t3.env, fixture.settings, fixture.store.Attribution)
-	if err != nil {
-		t3.t.Fatal(err)
-	}
-	fixture.accounting = accounting
-	fixture.orchestrator = fixture.newOrchestrator(computeT3LaterClock{})
-	return fixture
+func (self *computeT3Enclave) terms() *computeservice.EnclaveChargeTerms {
+	return &computeservice.EnclaveChargeTerms{MemberId: self.memberId, CatalogVersion: 11, PriceRead: 1_800_000_000_000,
+		CostPerHourNanoUsd: computeT3EnclaveCostPerHourNanoUsd}
 }
 
-func (self *computeT3Enclave) terms() *computeservice.EnclaveTerms {
-	return &computeservice.EnclaveTerms{MemberId: self.memberId, CatalogVersion: 11, PriceRead: 1_800_000_000_000,
-		CostPerHourNanoUsd: 30_000, ChipId: "t3-chip"}
+// One round of the broker's own passes over the rooms.
+func (self *computeT3Enclave) upkeep(orchestrator *computeservice.EnclaveOrchestrator) error {
+	return errors.Join(orchestrator.ReconcileBalanceStops(self.t3.ctx), orchestrator.ReviewRooms(self.t3.ctx))
 }
 
 // The terms commit with the row, every charge names them whatever a replay says, and an incarnation without them is
 // neither held for nor started.
 func TestComputeEnclaveTermsOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
-		fixture := newComputeT3EnclaveStoredTerms(t3, 20_000)
+		fixture, charges := newComputeT3ChargedEnclave(t3, 20_000)
 		request := fixture.launch()
-		request.Terms = fixture.terms()
+		request.Charge = fixture.terms()
 		ref := computeT3EnclaveRef(request)
 		created, err := fixture.orchestrator.Create(t3.ctx, request)
 		if err != nil || created == nil || created.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING {
@@ -52,38 +44,42 @@ func TestComputeEnclaveTermsOnT3(t *testing.T) {
 			t3.t.Fatalf("the first hold's terms: %+v", hold)
 		}
 		replayed := *request
-		replayed.Terms = fixture.terms()
-		replayed.Terms.CatalogVersion, replayed.Terms.PriceRead = 12, 1_800_000_100_000
+		replayed.Charge = fixture.terms()
+		replayed.Charge.CatalogVersion, replayed.Charge.PriceRead, replayed.Charge.CostPerHourNanoUsd = 12, 1_800_000_100_000, 31_000
 		if _, err := fixture.orchestrator.Create(t3.ctx, &replayed); err != nil {
 			t3.t.Fatalf("a replay after a newer catalog: %v", err)
 		}
-		stored, err := fixture.store.Terms(t3.ctx, ref)
-		if err != nil || stored == nil || *stored != *fixture.terms() {
-			t3.t.Fatalf("stored terms: %+v, %v", stored, err)
-		}
-		source, err := fixture.store.Attribution(t3.ctx, ref, created.CreatedTime)
+		source, err := charges.Attribution(t3.ctx, ref, created.CreatedTime)
 		if err != nil || *source.MemberId != fixture.memberId || *source.CatalogVersion != 11 || *source.PriceRead != 1_800_000_000_000 ||
 			source.SidecarId != request.SidecarId || source.CatalogId != computeT3EnclaveShapeId ||
 			source.Provider != int16(computeservice.ComputeProviderCodeCathedral) {
 			t3.t.Fatalf("attribution: %+v, %v", source, err)
 		}
-		if _, err := fixture.store.Attribution(t3.ctx, ref, created.CreatedTime.Add(time.Second)); err == nil {
-			t3.t.Fatal("another request's time was charged")
+		if price, cost, err := charges.PinnedRates(t3.ctx, source, created.CreatedTime); err != nil ||
+			price != computeT3EnclavePricePerHourNanoUsd || cost != computeT3EnclaveCostPerHourNanoUsd {
+			t3.t.Fatalf("stored rates: %d, %d, %v", price, cost, err)
+		}
+		if _, err := charges.Attribution(t3.ctx, ref, created.CreatedTime.Add(time.Second)); !errors.Is(err, computeservice.ErrEnclaveConflict) {
+			t3.t.Fatalf("another request's time was charged: %v", err)
 		}
 
 		bare := fixture.launch()
 		if row, err := fixture.orchestrator.Create(t3.ctx, bare); err == nil {
 			t3.t.Fatalf("a room without terms: %+v", row)
 		}
-		if terms, err := fixture.store.Terms(t3.ctx, computeT3EnclaveRef(bare)); err != nil || terms != nil {
-			t3.t.Fatalf("terms nobody gave: %+v, %v", terms, err)
+		row, err := fixture.store.Read(t3.ctx, computeT3EnclaveRef(bare))
+		if err != nil {
+			t3.t.Fatal(err)
+		}
+		if source, err := charges.Attribution(t3.ctx, row.Ref, row.CreatedTime); !errors.Is(err, computeservice.ErrEnclaveConflict) {
+			t3.t.Fatalf("terms nobody gave: %+v, %v", source, err)
 		}
 		if creates, _ := fixture.provider.counts(); creates != 1 {
 			t3.t.Fatalf("%d rooms made", creates)
 		}
 		invalid := fixture.launch()
-		invalid.Terms = fixture.terms()
-		invalid.Terms.CostPerHourNanoUsd = 0
+		invalid.Charge = fixture.terms()
+		invalid.Charge.CostPerHourNanoUsd = 0
 		if _, err := fixture.orchestrator.Create(t3.ctx, invalid); !errors.Is(err, computeservice.ErrEnclaveInvalid) {
 			t3.t.Fatalf("terms with no cost: %v", err)
 		}
@@ -93,17 +89,13 @@ func TestComputeEnclaveTermsOnT3(t *testing.T) {
 // The pass a taskworker installs bills a running room at its own row's price and cost, and calls no provider.
 func TestComputeEnclaveMeterRunOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
-		fixture := newComputeT3EnclaveStoredTerms(t3, 1_000_000)
+		fixture, _ := newComputeT3ChargedEnclave(t3, 1_000_000)
 		request := fixture.launch()
-		request.Terms = fixture.terms()
+		request.Charge = fixture.terms()
 		ref := fixture.launchWalletRequest(request)
-		run, err := computeservice.NewEnclaveMeterRun(&computeservice.EnclaveMeterRunArgs{Env: t3.env, Redis: t3.redis, Ledger: fixture.settings})
-		if err != nil {
-			t3.t.Fatal(err)
-		}
 		creates, deletes := fixture.provider.counts()
 		for range 2 {
-			if err := run(t3.ctx); err != nil {
+			if err := computeservice.RunComputeEnclaveMeter(t3.ctx, t3.env, fixture.settings); err != nil {
 				t3.t.Fatalf("the meter's pass: %v", err)
 			}
 		}
@@ -121,40 +113,41 @@ func TestComputeEnclaveMeterRunOnT3(t *testing.T) {
 	})
 }
 
-// One pass marks a room its provider lost, takes away a start past its timeout, leaves a healthy one alone, and goes on
-// past a room another block holds.
+// One pass marks a running room its provider lost, leaves a healthy start alone, and goes on past a room another block
+// holds; a later one takes away a start past its timeout.
 func TestComputeEnclaveUpkeepOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
-		fixture := newComputeT3EnclaveStoredTerms(t3, 100_000)
-		create := func() (computeservice.EnclaveIncarnation, *computeservice.EnclaveRecord) {
+		fixture, _ := newComputeT3ChargedEnclave(t3, 100_000)
+		launch := func() *computeservice.EnclaveLaunchRequest {
 			request := fixture.launch()
 			// three rooms at once, one more than a network without a plan may have
-			request.Terms, request.Tier = fixture.terms(), "pro"
-			row, err := fixture.orchestrator.Create(t3.ctx, request)
-			if err != nil {
-				t3.t.Fatal(err)
-			}
-			return row.Ref, row
-		}
-		healthy, _ := create()
-		lost, lostRow := create()
-		held, _ := create()
-		if err := fixture.provider.DeleteVm(t3.ctx, lostRow.VmId); err != nil {
-			t3.t.Fatal(err)
-		}
-		key := computeservice.ComputeEnclaveRedisKey(held.EnclaveId) + ":lease"
-		if ok, err := t3.redis.SetIfAbsent(t3.ctx, key, []byte("another block"), fixture.enclaveSettings.LeaseLifetime); err != nil || !ok {
-			t3.t.Fatalf("plant a lease: %v", err)
-		}
-		if err := fixture.orchestrator.Upkeep(t3.ctx); err != nil {
-			t3.t.Fatalf("upkeep: %v", err)
+			request.Charge, request.Tier = fixture.terms(), "pro"
+			return request
 		}
 		state := func(ref computeservice.EnclaveIncarnation) *computeservice.EnclaveRecord {
+			t3.t.Helper()
 			row, err := fixture.store.Read(t3.ctx, ref)
 			if err != nil {
 				t3.t.Fatal(err)
 			}
 			return row
+		}
+		start, err := fixture.orchestrator.Create(t3.ctx, launch())
+		if err != nil {
+			t3.t.Fatal(err)
+		}
+		healthy, lost, held := start.Ref, fixture.launchWalletRequest(launch()), fixture.launchWalletRequest(launch())
+		for _, ref := range []computeservice.EnclaveIncarnation{lost, held} {
+			if err := fixture.provider.DeleteVm(t3.ctx, state(ref).VmId); err != nil {
+				t3.t.Fatal(err)
+			}
+		}
+		key := computeservice.ComputeEnclaveRedisKey(held.EnclaveId) + ":lease"
+		if ok, err := t3.redis.SetIfAbsent(t3.ctx, key, []byte("another block"), fixture.enclaveSettings.LeaseLifetime); err != nil || !ok {
+			t3.t.Fatalf("plant a lease: %v", err)
+		}
+		if err := fixture.upkeep(fixture.orchestrator); err != nil {
+			t3.t.Fatalf("upkeep: %v", err)
 		}
 		if row := state(healthy); row.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING || row.VmGone {
 			t3.t.Fatalf("the healthy room: %+v", row)
@@ -163,28 +156,33 @@ func TestComputeEnclaveUpkeepOnT3(t *testing.T) {
 			row.StateCause != computeservice.EnclaveCauseProviderLost {
 			t3.t.Fatalf("the lost room: %+v", row)
 		}
-		if row := state(held); row.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING {
+		if row := state(held); row.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
 			t3.t.Fatalf("a room another block holds: %+v", row)
 		}
 		if deleted, err := t3.redis.CompareAndDelete(t3.ctx, key, []byte("another block")); err != nil || !deleted {
 			t3.t.Fatal(err)
 		}
 
-		// a start nobody finished, seen long past every state's timeout, is taken away with its hold
+		// a start nobody finished, seen long past every state's timeout, is taken away with its hold; what a room ran for
+		// stays held until the meter has charged it
+		holds := fixture.read().HoldsNanoUsd
 		later := fixture.newOrchestrator(computeT3LaterClock{offset: 24 * time.Hour})
-		if err := later.Upkeep(t3.ctx); err != nil {
+		if err := fixture.upkeep(later); err != nil {
 			t3.t.Fatalf("the later pass: %v", err)
 		}
 		for _, ref := range []computeservice.EnclaveIncarnation{healthy, held} {
 			if row := state(ref); row.State != protocol.EnclaveState_ENCLAVE_STATE_FAILED || !row.VmGone {
-				t3.t.Fatalf("an expired start: %+v", row)
+				t3.t.Fatalf("after the later pass: %+v", row)
 			}
 		}
-		if projection := fixture.read(); projection.HoldsNanoUsd != 0 {
-			t3.t.Fatalf("holds after every start ended: %+v", projection)
+		if hold := fixture.firstInterval(start); hold == nil || hold.State != model.ComputeOpStateVoid {
+			t3.t.Fatalf("the expired start's hold: %+v", hold)
+		}
+		if projection := fixture.read(); projection.HoldsNanoUsd != holds-computeT3EnclavePricePerHourNanoUsd/6 {
+			t3.t.Fatalf("holds after the start ended: %+v, %d before", projection, holds)
 		}
 		_, deletes := fixture.provider.counts()
-		if err := later.Upkeep(t3.ctx); err != nil {
+		if err := fixture.upkeep(later); err != nil {
 			t3.t.Fatal(err)
 		}
 		if _, again := fixture.provider.counts(); again != deletes {
@@ -197,15 +195,15 @@ func TestComputeEnclaveUpkeepOnT3(t *testing.T) {
 // pass both rooms are gone, both enclaves are removed, and their rows go 90 days later. Another network's stay.
 func TestComputeEnclaveUpkeepRemovesADeletedNetworksOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
-		living := newComputeT3EnclaveStoredTerms(t3, 1_000_000)
-		fixture := newComputeT3EnclaveStoredTerms(t3, 1_000_000)
+		living, _ := newComputeT3ChargedEnclave(t3, 1_000_000)
+		fixture, _ := newComputeT3ChargedEnclave(t3, 1_000_000)
 		// both networks' rooms are on one provider, as in a deployment
 		fixture.provider = living.provider
 		fixture.orchestrator = fixture.newOrchestrator(sidecar.RealClock{})
 		living.orchestrator = living.newOrchestrator(sidecar.RealClock{})
 		launch := func(network *computeT3Enclave) computeservice.EnclaveIncarnation {
 			request := network.launch()
-			request.Terms = network.terms()
+			request.Charge = network.terms()
 			return network.launchWalletRequest(request)
 		}
 		kept, keptStopped := launch(living), launch(living)
@@ -222,7 +220,7 @@ func TestComputeEnclaveUpkeepRemovesADeletedNetworksOnT3(t *testing.T) {
 			}
 			return row
 		}
-		if err := living.orchestrator.Upkeep(t3.ctx); err != nil {
+		if err := living.upkeep(living.orchestrator); err != nil {
 			t3.t.Fatalf("a pass before the deletion: %v", err)
 		}
 		for _, ref := range []computeservice.EnclaveIncarnation{kept, keptStopped, running, stopped} {
@@ -234,7 +232,7 @@ func TestComputeEnclaveUpkeepRemovesADeletedNetworksOnT3(t *testing.T) {
 		if closed, err := controller.ComputeCloseNetwork(t3.env, t3.ctx, fixture.settings, fixture.networkId, nil); err != nil || !closed.ClosedNow {
 			t3.t.Fatalf("the closure: %+v, %v", closed, err)
 		}
-		if err := living.orchestrator.Upkeep(t3.ctx); err != nil {
+		if err := living.upkeep(living.orchestrator); err != nil {
 			t3.t.Fatalf("the pass after the deletion: %v", err)
 		}
 		for _, ref := range []computeservice.EnclaveIncarnation{running, stopped} {

@@ -303,7 +303,7 @@ func dnsCertsExhaustChallenges(t testing.TB, ctx context.Context, stack *dnsCert
 		}
 		set := dnsCertsSetKey{Owner: owner, Type: dns.TypeTXT}
 		if answer, err := stack.World.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
-			return answer.Rcode == dns.RcodeSuccess && len(dnsCertsAnswerValues(answer, set)) == 0
+			return answer.Rcode == dns.RcodeSuccess && slices.Equal(dnsCertsAnswerValues(answer, set), dnsCertsUnwrittenValues(set))
 		}, settings.Dns); err != nil {
 			t.Errorf("the edge still answers %s after its removal: %v: %v", owner, err, answer)
 		}

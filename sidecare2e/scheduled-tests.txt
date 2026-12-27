@@ -1,9 +1,20 @@
 # Cadence, leg, variant, Server package path, and exact top-level Go test names.
 # Full includes every nightly entry and adds the reviewed longer scenarios below.
+# A sidecare2e row whose tests need the test hooks ends with tags=sidecar_testhooks.
+# A TestE2e function that no row names has a line `# Not scheduled: <test>, for <reason>.`, which test_run.py holds it to.
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
+nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport TestE2eOutsidePartiesMonitor tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eWorldTakesBackAPlanWithADebitWaiting TestE2eCaseRedisFamiliesNameAPayersOverdueClose
+nightly stack - sidecare2e TestE2eWorldGitHost
+nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
+nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
+nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
 
 # Package coverage for the API, controllers, worker, and block hosts.
 nightly stack - controller TestTlsCertsInstallFollowsSidecarYmlAndTheConfigMount TestSidecarSyncVersionsAndCore TestComputePlayReportAndNotificationCreditOnce
@@ -19,9 +30,11 @@ nightly stack - sidecarhost TestNewServiceHostAssemblesTheHost TestRunServesTheL
 nightly stack - socketshost TestHostIsReadyOnlyWithATicketKey TestSocketBlockLoadsAuthoritativeListenFacts
 nightly stack - tlsedgehost TestHostIsReadyOnlyWithNamesKillsAndAllClients TestHostListenerNamesItsServicePort
 nightly stack - smtpedgehost TestHostGateAndMxResolverReachBlockReadiness TestModelGateSourceCommunityLimitsCarryTheSwitch
+nightly stack - feedback TestFakeSupportAnswersAsTheService
+nightly stack - computet3 TestOutsidePartiesWatchDirectOverruns
 
 # The slower run exercises the ordinary scenario families from the integration handoff.
-full stack - sidecare2e TestE2eWorldSmoke TestE2eWorldRealKeys TestE2eWorldRestartsEveryBlockOnItsStores TestE2eWorldMail TestE2eWorldTeamNetwork
+full stack - sidecare2e TestE2eWorldSmoke TestE2eWorldRealKeys TestE2eWorldRestartsEveryBlockOnItsStores TestE2eWorldMail TestE2eWorldTeamNetwork TestE2eWorldAllotsItsWrites TestE2eWorldTurnsAQuietReposKey TestE2eTurnedNamesAreNoFilesVersion
 full stack - sidecare2e TestE2eEvsHostAnswersItsStatusOnAnOsPort TestE2eGkmHostAnswersItsStatusOnAnOsPort TestE2eSocketsHostAnswersItsStatusOnAnOsPort
 full stack - sidecare2e TestE2eTlsedgeHostAnswersItsStatusOnAnOsPort TestE2eSmtpedgeHostAnswersItsStatusOnAnOsPort TestE2eMxedgeRouterHostAnswersItsStatusOnAnOsPort
 full stack - sidecare2e TestE2eMxedgePlatformHostAnswersItsStatusOnAnOsPort TestE2eDnsApiAndEdgeHostsAnswerTheirStatusOnOsPorts TestE2eMcpHostAnswersItsStatusOnAnOsPort
@@ -31,7 +44,9 @@ full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
 full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
+full stack - sidecare2e TestE2eOutsidePartiesMailReports tags=sidecar_testhooks
 full stack - sidecare2e TestE2eDnsCertsConcurrency
+full stack - sidecare2e TestE2eWorldDnsHosts TestE2eWorldRetryingMta TestWorldDnsAlarmsPage
 full stack - sidecare2e TestE2eControlPlaneConcurrency TestE2eControlPlaneConcurrencyChaos TestE2eControlPlaneConcurrencyColdGate TestE2eQuotaDowngradeAndRenewal
 full stack - sidecare2e TestE2eChurnLoad
 full stack - sidecare2e TestE2eGrantLag TestE2eGrantLagSourceHandsOutEachEntryOnceDue
@@ -41,83 +56,1427 @@ full stack - sidecare2e TestComputeWorldStartsTheComputeBlock TestComputeBudgetR
 full stack - sidecare2e TestComputePurchaseCreditsOnce TestComputeRefundRules TestComputePromoRedemptionRules TestComputePromoConcurrentRedemption
 full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationRowWritesPerCall TestComputePrivacyOnTheLocalStack
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
-full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eGatewaySignedSessionsAcrossRestart TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessRunWaitsForItsOwnApproval tags=sidecar_testhooks
+full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_testhooks
+
+# The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
+full stack - sidecare2e TestE2eSitePageHarnessCarrier
+full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
+# Not scheduled: TestUserModelEngineFixture, for it is the model engine that a test starts as a process of its own.
+# Not scheduled: TestUserDec8HarnessProcess, for it is the Harness that TestE2eUserDec8 starts as a process of its own.
+# Not scheduled: TestUserPay2AgentProcess, for it is the agent that TestE2eUserPay2 starts as a process of its own.
+# Not scheduled: TestLogin, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
+# Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
+full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantPathNamesNoId tags=sidecar_testhooks
+full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
+full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3MxPrivacyScope TestUserLife2TlsFleetPrivacyScope TestUserStoreWriteGateDistinctWriters tags=sidecar_testhooks
+
+# Caches: retention, renewal, the bound on a fan-out, and a program's head from day to day.
+full stack - sidecare2e TestCacheRetentionOnAndOff TestCacheRenewalsBeforeExpiry TestCacheFanOutBound TestCacheProgramBurstWindows TestCacheProgramHeadAcrossDays tags=sidecar_testhooks
+
+# The compute ledger under direct, TEE and search calls, and enclaves.
+full stack - sidecare2e TestComputeDirectCallAcknowledgedHeldSignedSettled TestComputeDirectCallThroughTheCodexGateway TestComputeDirectJobAndBrokerSettleOnce TestComputeDirectJobWithoutASigner TestComputeDirectLookupStates TestComputeDirectMismatchFlagged TestComputeDirectPendingWhileTheLookupFails TestComputeDirectSettlementAfterUtcDayRollover tags=sidecar_testhooks
+full stack - sidecare2e TestComputeDirectConcurrencyWithARestart TestComputeDirectOverrunAsksAndPauses TestComputeBudgetsAsCapsUnderParallelCalls TestComputeTwoOwnedDirectCallsSettleSeparately TestComputeMixedLedgerActivityAcrossBrokerRestart tags=sidecar_testhooks
+full stack - sidecare2e TestComputeTeeCallEndToEnd TestComputeTeeChutesPaidInGamma TestComputeTeeAttestationFailureRefuses TestComputeCacheSaltPerMember TestComputeTierPolicyListsPinnedPrivateModels tags=sidecar_testhooks
+full stack - sidecare2e TestComputeTeeFixtureResultRecordedByHarnessAndGateway TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt
+full stack - sidecare2e TestComputeEnclaveConcurrency TestComputeEnclaveHostEgressChargedOnceAfterProjectionLoss TestComputeEnclaveIntervalChargedOnce TestComputeEnclaveStateTimeouts TestComputeEnclaveSuspensionAndTopUp
+full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations TestComputeEnclaveRoomsAtOnce tags=sidecar_testhooks
+full stack - sidecare2e TestComputeEnclaveShippedCutOff TestComputeEnclaveShippedEgress TestComputeEnclaveShippedIndexer TestComputeEnclaveShippedSource tags=sidecar_testhooks
+full stack - sidecare2e TestComputeSearchEndToEnd TestComputeSearchRetryGetsTheSameAuthorization TestComputeSearchRowsGoneAt72Hours TestComputeSearchConcurrency TestComputeSearchLostMapsAroundMidnight TestComputeSearchSanctionsPaths TestComputeSearchTwoAttemptsOneMinute tags=sidecar_testhooks
+full stack - sidecare2e TestE2eComputeSearchBookingAfterBrokerRestart TestE2eSearchAuthorizationThroughComputeHost TestE2eSearchCursorExpiresAfterPassiveVaultErase TestE2eSdkSearchMoreThroughDesignatedMember tags=sidecar_testhooks
+full stack - sidecare2e TestE2eComputeLedgerAfterRedisProcessRestart TestComputeLedgerColdProjection TestE2eSdkSearchMorePeerLoss tags=sidecar_testhooks
+
+# Programs: archives, imports, schedules and shares.
+full stack - sidecare2e TestProgramExportedRunOpensInPi TestProgramHostileArchivesAreRefusedUnwritten TestProgramImportAsksUntilTrusted tags=sidecar_testhooks
+full stack - sidecare2e TestProgramScheduledActionOutsideItsApprovalPauses TestProgramScheduledRunWaitsAfterTheProgramChanges TestProgramScheduledSendAfterAPageWaits TestProgramShareServedFromEitherOfTwoDesktops tags=sidecar_testhooks
+
+# Mail, EVS file mode, devices and the native CLI's public TLS.
+full stack - sidecare2e TestE2eMailAppMailboxAfterRestart TestE2eMailBurnerReceptionVerdictAfterReaderRestart TestE2eMailBurnerReplyAndReplacement TestE2eMailGroupHistoryAndRemoval TestE2eMailInvitationReviewAndUndo TestE2eMailOfflineWakeAndBurnerReadAfterRestart TestE2eMailShopVerifiesWithBurnerCode
+full stack - sidecare2e TestE2eItBridgeDiscoveryWatch
+full stack - sidecare2e TestE2eAgentSignsUpWithTwoSignatures tags=sidecar_testhooks
+full stack - sidecare2e TestE2eMailShopVerifiesWithBurnerCodeSdk TestE2eLife7DelayedBackgroundGrant TestE2eDueHostMetrics TestE2eNativeCliPublicTlsWarmBridge tags=sidecar_testhooks
+full stack - sidecare2e TestE2eMailOfflineWakeWithoutSocketsReadinessProbe TestE2eNativeCliPublicTlsColdFirstPublish tags=sidecar_testhooks
+full stack - sidecare2e TestE2eTierIndexerPath TestE2eTier12 tags=sidecar_testhooks
+full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
+full stack - sidecare2e TestE2eEvsDiskFullKeepsAcknowledgedWrites TestLocalBlobStoreCapKeepsCommittedFiles tags=sidecar_testhooks
+full stack - sidecare2e TestE2eFileEraseAndItsHolders TestE2eFileEraseAtATerminal tags=sidecar_testhooks
+
+# The release kit: installing, updating and removing ur by every method.
+full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
+full stack - sidecare2e TestE2eReleaseKitChecksRootsCopyAgain TestE2eReleaseKitCopiesNoFileALinkNames TestE2eReleaseKitGoesBack TestE2eReleaseKitBoundsEveryDownload TestE2eReleaseKitAsksAtATerminal TestE2eReleaseKitLeavesOthersAlone TestE2eReleaseKitGoesThroughAProxy
+full stack - sidecare2e TestE2eCaseAuthKeysAreHeldWithNoSharedClose
+full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHeaders TestSitePageModelManifest TestUserOpenEditor tags=sidecar_testhooks
+full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRecoveryWorldMovesTheHostedLogAlone TestUserVariantStoreOpensAgainAfterAClockStep TestUserVariantWorldKeepsContentWhereTheVariantSays tags=sidecar_testhooks
+
+# What the planned cases leave to a test of its own, once a campaign: the site's page and its local model, imports, disclosures,
+# approvals, a TEE model's calls and the hosted bridge.
+full stack - sidecare2e TestE2eSitePageBecomesADevice TestE2eSitePageFiles tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSite2EnginePolicy TestE2eSite2SharesEngineAcrossTabs TestE2eSite2ModelEvictionKeepsPageWorkerState TestE2eSite2RestartsEngineAfterGpuLoss tags=sidecar_testhooks
+full stack - sidecare2e TestE2eImportRoomWorld TestE2eImp1Featured TestE2eImp1Get TestE2eImp3Reference TestE2eImp3Share TestE2eImp4Phases TestE2eImp5Wake TestE2eImp5Limits TestE2eImp5RunWakes tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSafe1ExplicitApproval TestE2eSafe1FetchWithRecordedVerdict TestE2eSafe2NoticeReadback TestE2eSafe2DisclosureChangedIndicator TestE2eSafe2SettingsDisclosureInventory tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSafe2CustomConnectorDisclosure TestE2eSafe2PublicConnectorDisclosures TestE2eSafe2ModelAndListenerDisclosures TestE2eSafe2SupportNetworkDisclosure TestE2eSafe2TerminalStaleConnectorConsent tags=sidecar_testhooks
+full stack - sidecare2e TestE2eEnc1FakeProviderApprovalBoundary TestE2eEnc2BashTimeoutFixture TestE2eEnc5SdkSerialApprovalBoundary tags=sidecar_testhooks
+full stack - sidecare2e TestE2eModel4NativeTeeRecordReadiness TestE2eModel4ScriptedTeeSelection TestE2eModel4StockNativeRefusal tags=sidecar_testhooks
+full stack - sidecare2e TestE2eNet6HostedSamePort TestE2eNet6HostedSignedRecovery TestE2eWeb4HostedApprovedListenExpires TestE2eWeb6HostedApprovedDeleteRetry tags=sidecar_testhooks
 
 user stack default sidecare2e TestE2eUserDay4
+user stack default sidecare2e TestE2eUserDay4EveryBlock
 user stack default sidecare2e TestE2eUserDay2
-user stack default sidecare2e TestE2eUserDay3
-user stack hosted sidecare2e TestE2eUserFind2
-user stack store sidecare2e TestE2eUserHome3
+user stack default sidecare2e TestE2eUserDay3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDay3PrivateMailAndNasRecovery
+user stack hosted sidecare2e TestE2eUserFind2Archive
+user stack store sidecare2e TestE2eUserHome3SignedDiskHolder
 user stack hosted sidecare2e TestE2eUserTeam4
-user stack hosted sidecare2e TestE2eUserFind1
-user stack hosted sidecare2e TestE2eUserNet1
+user stack hosted sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1PhoneJoinsAnotherStore tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1Desktop tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1PairedAgain tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1PairedAgain tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Names
+user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind1Corpus
+user stack hosted sidecare2e TestE2eUserFind1Team tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind1PassiveVault
+user stack hosted sidecare2e TestE2eUserFind1SignedIndexMoves
+user stack hosted sidecare2e TestE2eUserFind2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind2Lies tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind2Lies tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3Flags tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3SparseWorktree tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3Tools tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind4Away tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind4Away tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFind4Unindexed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserFind4Unindexed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1
+user stack hosted sidecare2e TestE2eUserStore1Native tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore1ConcurrentClones tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
-user stack recorded sidecare2e TestE2eUserGate1
+user stack hosted sidecare2e TestE2eUserBot1HostedFiles
+user stack store sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserBot1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserBot2
+user stack default sidecare2e TestE2eUserBot2HostedHiring
+user stack default sidecare2e TestE2eUserBot2HostedFanout
+user stack default sidecare2e TestE2eUserBot2ChildLoop
+user stack recorded sidecare2e TestE2eUserGate1 TestE2eUserGate1LongSession TestE2eUserGate1PlannedRestart
+user stack recorded sidecare2e TestE2eUserGate2 TestE2eUserGate2Transcript
+user stack default sidecare2e TestE2eUserGate3
+user stack default sidecare2e TestE2eUserGate4
 user stack hosted sidecare2e TestE2eUserMail1
-user stack hosted sidecare2e TestE2eUserStart2
-user stack hosted sidecare2e TestE2eUserRec2
+user stack hosted sidecare2e TestE2eUserStart2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart2RefusesASwappedKey tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart2RefusesForgedKeys
+user stack hosted sidecare2e TestE2eUserStart2SelfAdmitOffNeedsAnAdmin
+user stack store sidecare2e TestE2eUserStart2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart2RefusesASwappedKey tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail4
+user stack hosted sidecare2e TestE2eUserMail4SendAcrossEdgeRestart
 user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb1Interruptions tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb1Interruptions tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb1SecondListener tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb1SecondListener tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb1Unverified tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb1Chromium tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
-user stack hosted sidecare2e TestE2eUserStart1
-user stack hosted sidecare2e TestE2eUserRec3
-user stack default sidecare2e TestE2eUserPay1
+user stack hosted sidecare2e TestE2eUserTeam5AppAndTerminal tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam5LyingKeyServer
+user stack hosted sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart1RefusesAnotherGenesis tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay1Renewal
+user stack default sidecare2e TestE2eUserPay1Used
+user stack default sidecare2e TestE2eUserPay2
+user stack default sidecare2e TestE2eUserPay2App tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2MockCampaign
+user stack default sidecare2e TestE2eUserPay2MockCampaignSdkCli tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2MockCampaignRefundProvenance
+user stack default sidecare2e TestE2eUserPay2MockRefund
+user stack default sidecare2e TestE2eUserPay2MockRefundDuringSpend
+user stack default sidecare2e TestE2eUserPay2MockStoreReversals
+user stack default sidecare2e TestE2eUserPay2NativeRefundTerms tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2SearchFunding
+user stack default sidecare2e TestE2eUserPay2SpentStoreLot
+user stack default sidecare2e TestE2eUserPay2TermsConsent
+user stack default sidecare2e TestE2eUserPay3
+user stack default sidecare2e TestE2eUserPay3Agents
+user stack default sidecare2e TestE2eUserPay3Laptop tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay3MockAuthenticationRecovery
+user stack default sidecare2e TestE2eUserPay3MockDailyTopupLimit
+user stack default sidecare2e TestE2eUserPay3MockInvoiceSuspension
+user stack default sidecare2e TestE2eUserPay3MockTopup
+user stack default sidecare2e TestE2eUserPay3NativeWallet tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay3PastZero
+user stack default sidecare2e TestE2eUserPay3Sealed
+user stack default sidecare2e TestE2eUserPay3TeamNotices
+user stack default sidecare2e TestE2eUserNotice11
+user stack default sidecare2e TestE2eUserNotice12
+user stack default sidecare2e TestE2eUserNotice13
+user stack default sidecare2e TestE2eUserNotice14
+user stack default sidecare2e TestE2eUserPay3WalletAcrossBrokerProcesses
+user stack default sidecare2e TestE2eUserPay3WalletEnclaveListenerFixture
+user stack default sidecare2e TestE2eUserPay3WalletGrace
+user stack default sidecare2e TestE2eUserPay3WalletInferenceAfterBrokerRestart
+user stack default sidecare2e TestE2eUserPay3WalletMailContinuity
 user stack hosted sidecare2e TestE2eUserLife5
+user stack hosted sidecare2e TestE2eUserLife5RolledBackLog
+user stack hosted sidecare2e TestE2eUserLife5SiteLoss
+user stack hosted sidecare2e TestE2eUserLife5SiteLossPastAnErasure tags=sidecar_native_s5
 user stack fake-engine sidecare2e TestE2eUserModel1
-user stack hosted sidecare2e TestE2eUserRec1
+user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
+user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
+user stack fake-engine sidecare2e TestE2eUserModel1PastBudgets
+user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
+user stack hosted sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec1HostedModelCalls
+user stack hosted sidecare2e TestE2eUserRec1HostedRecorded
+user stack hosted sidecare2e TestE2eUserRec1Quits tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec2HostedRelayCrash
+user stack hosted sidecare2e TestE2eUserRec2HostedMailApproval
+user stack hosted sidecare2e TestE2eUserRec3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec3HostedInterruptions
 user stack hosted sidecare2e TestE2eUserBot4
+user stack hosted sidecare2e TestE2eUserBot4Shared
+user stack hosted sidecare2e TestE2eUserBot4Terminal
+user stack hosted sidecare2e TestE2eUserBot4DesktopApp
+user stack hosted sidecare2e TestE2eUserBot4Storage
+user stack hosted sidecare2e TestE2eUserBot4OtherWriter
+user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
+user stack hosted sidecare2e TestE2eUserBot3Asked
+user stack store sidecare2e TestE2eUserBot3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBot3Conversation
+user stack hosted sidecare2e TestE2eUserBot3Team
+user stack node sidecare2e TestE2eUserBot5
+user stack node sidecare2e TestE2eUserBot5Terminal
+user stack node sidecare2e TestE2eUserBot5OtherMember
+user stack node sidecare2e TestE2eUserBot5DeskSession
+user stack node sidecare2e TestE2eUserBot5Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail2
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
-user stack hosted sidecare2e TestE2eUserStart3
-user stack hosted sidecare2e TestE2eUserRec5
+user stack hosted sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart3ReapsASilentRunner
+user stack hosted sidecare2e TestE2eUserStart3HostedTaggedRunner
+user stack hosted sidecare2e TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole
+user stack hosted sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec5ExporterRevoked tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec5TaggedDeposit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2Visitors tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2Visitors tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2LiveChange tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2LiveChange tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2ChargesEnd tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserWeb2ChargesEnd tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb2MemberRemoval tags=sidecar_native_s5
 user stack recorded-harnesses sidecare2e TestE2eUserBot6
+user stack recorded-harnesses sidecare2e TestE2eUserBot6EveryHarness
+user stack recorded-harnesses sidecare2e TestE2eUserBot6HostedRecorded
+user stack lean-test-policy sidecare2e TestE2eUserBot7
+user stack scripted-model sidecare2e TestE2eUserBot7
+user stack scripted-model sidecare2e TestE2eUserBot7Backstops
+user stack scripted-model sidecare2e TestE2eUserBot7HostedRecordAndTaint
+user stack scripted-model sidecare2e TestE2eUserBot7OnPlan
+user stack fake-engine sidecare2e TestE2eUserBot8
+user stack scripted-model sidecare2e TestE2eUserBot8
+user stack default sidecare2e TestE2eUserBot12
+user stack default sidecare2e TestE2eUserBot13
+user stack default sidecare2e TestE2eUserBot14
+user stack default sidecare2e TestE2eUserBot14Night
+user stack default sidecare2e TestE2eUserBot14Team
+user stack default sidecare2e TestE2eUserBot14Target
+user stack default sidecare2e TestE2eUserBot14Enclave
+user stack default sidecare2e TestE2eUserBot9
+user stack default sidecare2e TestE2eUserBot9CutAnswers
+user stack default sidecare2e TestE2eUserBot9DeferredTools
+user stack default sidecare2e TestE2eUserBot9Weak
+user stack default sidecare2e TestE2eUserBot10
+user stack default sidecare2e TestE2eUserBot10Calendar
+user stack default sidecare2e TestE2eUserBot10Laptop
+user stack hosted sidecare2e TestE2eUserBot11
+user stack hosted sidecare2e TestE2eUserBot11Limits
 user stack hosted sidecare2e TestE2eUserLife4
+user stack hosted sidecare2e TestE2eUserLife4TeamDeletion
+user stack hosted sidecare2e TestE2eUserLife4HostedDataGone
+user stack hosted sidecare2e TestE2eUserLife4HostedColdReturnAfterDelete
+user stack hosted sidecare2e TestE2eUserLife4ConnectionsEnd
+user stack hosted sidecare2e TestE2eUserLife4EnclavesEnd
+user stack store sidecare2e TestE2eUserLife4 tags=sidecar_native_s5
 user stack fake-provider sidecare2e TestE2eUserEnc1
-user stack hosted sidecare2e TestE2eUserStart4
+user stack fake-clouds sidecare2e TestE2eUserEnc5
+user stack fake-clouds sidecare2e TestE2eUserEnc5Resume
+user stack fake-clouds sidecare2e TestE2eUserEnc5ConsoleKill
+user stack fake-clouds sidecare2e TestE2eUserEnc5SlowBoot
+user stack fake-clouds sidecare2e TestE2eUserEnc5SlowBootAws
+user stack fake-clouds sidecare2e TestE2eUserEnc5SignInHereAws
+user stack fake-clouds sidecare2e TestE2eUserEnc5Invite
+user stack fake-clouds sidecare2e TestE2eUserEnc5Store
+user stack fake-clouds sidecare2e TestE2eUserEnc5GooglePrice
+user stack fake-clouds sidecare2e TestE2eUserEnc5Member
+# Not scheduled: TestE2eUserEnc5Live, for it needs a Google Cloud and an AWS account, URnetwork's OAuth client at Google and published indexer images and templates.
+user stack fake-clouds sidecare2e TestE2eUserEnc6
+user stack fake-clouds sidecare2e TestE2eUserEnc6Refused
+user stack fake-clouds sidecare2e TestE2eUserEnc6Store
+user stack fake-clouds sidecare2e TestE2eUserEnc6Launch
+user stack fake-clouds sidecare2e TestE2eUserEnc6Rules
+user stack fake-clouds sidecare2e TestE2eUserEnc6ImageUpdate
+user stack fake-clouds sidecare2e TestE2eUserEnc6DiskElsewhere
+# Not scheduled: TestE2eUserEnc6Live, for it needs Google Cloud and AWS accounts, published enclave images and a release that signs what they measure to.
+# Not scheduled: TestE2eUserEnc6DiskRead, for dm-crypt needs a block device, root and the ur_enclave build, which the test container has not.
+# Not scheduled: TestE2eUserEnc6StoreDisk, for dm-crypt needs a block device, root and the ur_enclave build, which the test container has not. TestE2eUserEnc6Store holds the rest.
+user stack default sidecare2e TestE2eUserEnc7
+user stack default sidecare2e TestE2eUserEnc7Alone
+user stack fake-provider sidecare2e TestE2eUserEnc1ProviderLifecycle
+user stack fake-provider sidecare2e TestE2eUserEnc1BadProviders
+user stack fake-provider sidecare2e TestE2eUserEnc1TwoPeople
+user stack fake-provider sidecare2e TestE2eUserEnc1PhoneDies
+user stack fake-provider sidecare2e TestE2eUserEnc1MapsListener
+user stack default sidecare2e TestE2eUserEnc2
+user stack default sidecare2e TestE2eUserEnc2AgentRepo
+user stack default sidecare2e TestE2eUserEnc2HostedReport
+user stack default sidecare2e TestE2eUserEnc3
+user stack default sidecare2e TestE2eUserEnc3HouseholdMail
+user stack default sidecare2e TestE2eUserEnc3HostedCrossingConsent
+user stack default sidecare2e TestE2eUserEnc3Held
+user stack default sidecare2e TestE2eUserEnc3Mailbox
+user stack default sidecare2e TestE2eUserEnc3MailboxKeys
+user stack default sidecare2e TestE2eUserEnc3Unconsented
+# Not scheduled: TestE2eUserEnc4, for no release has a second provider, a persistent volume or a balance countdown. The test below holds the rest.
+user stack default sidecare2e TestE2eUserEnc4Indexer
+user stack default sidecare2e TestE2eUserEnc4IncarnationMail
+user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
+user stack hosted sidecare2e TestE2eUserStart4RefusedBeforeItHears
+user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
+user stack hosted sidecare2e TestE2eUserStart4AdminsPhoneNeedsSigners
+user stack hosted sidecare2e TestE2eUserStart4WithheldRemoval
+user stack hosted sidecare2e TestE2eUserStart4DevicesAgreeAtEachStart
+user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5Terminal tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5ToldVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb3
+user stack hosted sidecare2e TestE2eUserWeb3Machines tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb3Spread tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb3WrongClock tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail3
 user stack fake-engine sidecare2e TestE2eUserModel2
-user stack hosted sidecare2e TestE2eUserHome4
-user stack island sidecare2e TestE2eUserHome1
+user stack hosted sidecare2e TestE2eUserHome4SignedHistoryMove
+user stack island sidecare2e TestE2eUserHome1OfflineDisk
+user stack island sidecare2e TestE2eUserHome1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome1ReceivesMail tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome1EachDeviceItsOwnIsland tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2ReadsLaptopMail tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2NothingAdmitted tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome1BrowserIsland tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2PairedService tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2PairedAgent tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2BrowserIsNotOffered tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome2DaemonBinding tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3IslandsMoveIn tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3PhoneVpnMovesOver tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4RoomRunsOut tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4StoreMovesPastAnErasure tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4RemovalGivenUp tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4ReposOfOneName tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3
-user stack hosted sidecare2e TestE2eUserMail5
+user stack default sidecare2e TestE2eUserModel3Browser
+user stack default sidecare2e TestE2eUserModel3Overruns
+user stack default sidecare2e TestE2eUserModel3Phone
+user stack default sidecare2e TestE2eUserModel4
+user stack default sidecare2e TestE2eUserModel4MemberCacheSalt
+user stack default sidecare2e TestE2eUserModel4PastTheHold
+user stack hosted sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail6
+user stack hosted sidecare2e TestE2eUserStore3Drops tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStore3LargeFileAtHome tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore3LfsPruneRefuses tags=sidecar_native_s5
+# Not scheduled: TestE2eUserMail6Model, for no model can be chosen for spam yet (B20, DESIGN.md 15.9).
+user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
+user stack store sidecare2e TestE2eUserWeb5 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserWeb5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb5Devices tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart7 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail7
-user stack hosted sidecare2e TestE2eUserRec4
-user stack store sidecare2e TestE2eUserHome6
+user stack hosted sidecare2e TestE2eUserStart7Revoked tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7Lan tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7Lan tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec4HostedDirect
+user stack hosted sidecare2e TestE2eUserRec4HostedRecorded
+user stack store sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome6ExportComesBack tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6ExportIntoTheStore tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6ThroughTheHolder tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6Restore tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6OlderThanTheLaptopRead tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
+user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome5HostedMailQuotaCustody
+user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7Move tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7ReserveFails tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7TeamMovesUp tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7MovesDownAndUpAgain tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7IslandsFollowTheNasUp tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8MoveDown tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8ProMovesHome tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8MovesHomePastAnErasure tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8TeamOnCredits tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8Suspended tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb4
+user stack store sidecare2e TestE2eUserWeb4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb4Devices tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHelp1
+user stack default sidecare2e TestE2eUserHelp1Runner
+user stack default sidecare2e TestE2eUserHelp1Service
+user stack default sidecare2e TestE2eUserHelp1Triage
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail8
+user stack store sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart6QueuedEdit tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMaildns1
+user stack store sidecare2e TestE2eUserMaildns1
+user stack hosted sidecare2e TestE2eUserMaildns2
+user stack store sidecare2e TestE2eUserMaildns2
+user stack hosted sidecare2e TestE2eUserMaildns3
+user stack store sidecare2e TestE2eUserMaildns3
+# Not scheduled: TestE2eUserMaildns4ScopeRemoved, for retiring a Team scope is deferred (DESIGN-DEFER.md, owner decision 678).
+user stack hosted sidecare2e TestE2eUserMaildns4
+user stack store sidecare2e TestE2eUserMaildns4
+user stack hosted sidecare2e TestE2eUserMaildns5
+user stack hosted sidecare2e TestE2eUserMaildns6
+user stack store sidecare2e TestE2eUserMaildns6
+user stack hosted sidecare2e TestE2eUserMail8 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns8 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns8 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns9 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns9 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns9Terminal tags=sidecar_testhooks,sidecar_native_s5
+user stack store sidecare2e TestE2eUserMaildns9Terminal tags=sidecar_testhooks,sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMaildns10 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns10LaptopOff tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns12
+user stack hosted sidecare2e TestE2eUserMaildns12RefusedNs
+user stack hosted sidecare2e TestE2eUserMaildns13
+user stack hosted sidecare2e TestE2eUserMaildns14
+user stack hosted sidecare2e TestE2eUserMaildns14Guided
+user stack hosted sidecare2e TestE2eUserMaildns15
+user stack hosted sidecare2e TestE2eUserMaildns16
+user stack hosted sidecare2e TestE2eUserMaildns16Dropped
+user stack hosted sidecare2e TestE2eUserMaildns17
+user stack store sidecare2e TestE2eUserMaildns17
+user stack hosted sidecare2e TestE2eUserMaildns18
+user stack store sidecare2e TestE2eUserMaildns18 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMaildns19
+user stack hosted sidecare2e TestE2eUserMaildns20
+user stack hosted sidecare2e TestE2eUserMaildns21
+user stack hosted sidecare2e TestE2eUserMaildns22
+user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
-user stack node sidecare2e TestE2eUserSite2
-user stack hosted sidecare2e TestE2eUserNet2
+user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserSite2, for ur.io's page runs no model of its own yet (DESIGN-COMPUTE.md 6.5, CO-47, CO-49).
+user stack node sidecare2e TestE2eUserSite2Download
+user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
+user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserSite4Fill, for URnetwork's extension has no fill, and ur native-host relays no vault method to it (DESIGN.md 18.8, D-SDK-30).
+user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3Community tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
+user stack headless sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet2Offices
 user stack hosted sidecare2e TestE2eUserStore2
-user stack hosted sidecare2e TestE2eUserNet3
+user stack hosted sidecare2e TestE2eUserStore2Folder tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStore2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet3Database
 user stack default sidecare2e TestE2eUserModel5
-user stack store sidecare2e TestE2eUserHome10
+user stack default sidecare2e TestE2eUserModel5ProviderLeaves
+user stack island sidecare2e TestE2eUserHome9 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome9 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome9TwoReceivers tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome9Wake tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome9PhoneReceives tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome9IndexerAway tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome9ReceiverMoves tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome11 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserLife2
+user stack hosted sidecare2e TestE2eUserLife1RepeatOffence
+user stack hosted sidecare2e TestE2eUserLife1RoleMailbox
+user stack hosted sidecare2e TestE2eUserLife1RegistrarNotice
+user stack hosted sidecare2e TestE2eUserLife2ForgedReport
+user stack hosted sidecare2e TestE2eUserLife2BurnerReported
+user stack hosted sidecare2e TestE2eUserLife3PendingDrop
 user stack hosted sidecare2e TestE2eUserWeb6
+user stack hosted sidecare2e TestE2eUserWeb6Names
+user stack hosted sidecare2e TestE2eUserWeb6ZoneWatch
 user stack two-versions sidecare2e TestE2eUserLife6
+# Not scheduled: TestE2eUserLife6HostedEvsProcessRollback, for TestE2eUserLife6 runs it itself; life6-stock-private.sh runs it alone.
+user stack two-versions sidecare2e TestE2eUserLife6EveryBlock
+user stack two-versions sidecare2e TestE2eUserLife6FormatTurnOn tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserLife7
-user stack recorded sidecare2e TestE2eUserRec6
+user stack default sidecare2e TestE2eUserLife7EachNotice
+user stack default sidecare2e TestE2eUserLife7TwoNetworks
+user stack default sidecare2e TestE2eUserLife7WrongClock
+user stack default sidecare2e TestE2eUserLife7HostedRetiredPhones
+user stack recorded sidecare2e TestE2eUserRec6 tags=sidecar_native_s5
+user stack recorded sidecare2e TestE2eUserRec6Project tags=sidecar_native_s5
+user stack recorded sidecare2e TestE2eUserRec6ConfiguredByHand tags=sidecar_native_s5
+user stack recorded sidecare2e TestE2eUserRec6TwoVersions tags=sidecar_native_s5
+user stack recorded sidecare2e TestE2eUserRec6UntrustedFolder tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDay1
+user stack default sidecare2e TestE2eUserProg1
 user stack default sidecare2e TestE2eUserProg2
-user stack hosted sidecare2e TestE2eUserRec7
-user stack hosted sidecare2e TestE2eUserNet4
+user stack hosted sidecare2e TestE2eUserRec7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserProg2Disclosure
+user stack hosted sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserProg3HostedAgentStatus
+user stack hosted sidecare2e TestE2eUserProg3HostedApprovalStatus
+user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
+user stack hosted sidecare2e TestE2eUserStore4Laptops tags=sidecar_native_s5
+# Not scheduled: TestE2eUserStore4 on store, for TestE2eUserStore4Erasure is the whole case there.
+user stack store sidecare2e TestE2eUserStore4Erasure tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay4
+user stack default sidecare2e TestE2eUserPay4Bot
+user stack default sidecare2e TestE2eUserPay4Laptop tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay4Midnight
+user stack default sidecare2e TestE2eUserPay4Parallel
+user stack default sidecare2e TestE2eUserPay4Run
+user stack default sidecare2e TestE2eUserPay4Sealed
 user stack default sidecare2e TestE2eUserPay5
+user stack default sidecare2e TestE2eUserPay6
+user stack default sidecare2e TestE2eUserPay6Names
+user stack default sidecare2e TestE2eUserPay6Sends
+user stack default sidecare2e TestE2eUserPay7
+user stack default sidecare2e TestE2eUserPay7BrokerStop
+user stack default sidecare2e TestE2eUserPay7Harness
+user stack default sidecare2e TestE2eUserPay7RedisLost
+user stack default sidecare2e TestE2eUserPay7Search
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
+user stack store sidecare2e TestE2eUserStore5 tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserNet5
+user stack hosted sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7Traffic
+user stack hosted sidecare2e TestE2eUserNet7Tun tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7TunStrict tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel6
+user stack default sidecare2e TestE2eUserModel7
+user stack default sidecare2e TestE2eUserModel7Island
+user stack default sidecare2e TestE2eUserModel7Leave
+user stack default sidecare2e TestE2eUserModel7LostRenewal
+user stack default sidecare2e TestE2eUserModel8
+user stack default sidecare2e TestE2eUserModel8Accounts
+user stack hosted sidecare2e TestE2eUserModel9
+user stack store sidecare2e TestE2eUserModel9
+user stack hosted sidecare2e TestE2eUserModel9MixedVersionSignedVault
+user stack hosted sidecare2e TestE2eUserModel9Page
+user stack hosted sidecare2e TestE2eUserModel9SettingsControl
+user stack hosted sidecare2e TestE2eUserModel9TwoNetworks
+user stack default sidecare2e TestE2eUserModel10
+user stack default sidecare2e TestE2eUserFile1
+user stack default sidecare2e TestE2eUserFile1Restart
+user stack default sidecare2e TestE2eUserFile1IndexedAfterLongAway
+user stack default sidecare2e TestE2eUserFile2
+user stack default sidecare2e TestE2eUserFile3
+user stack default sidecare2e TestE2eUserFile4
+user stack default sidecare2e TestE2eUserFile5
+user stack default sidecare2e TestE2eUserFile5PhoneRename
+user stack default sidecare2e TestE2eUserFile5Search
+user stack default sidecare2e TestE2eUserFile6
+user stack default sidecare2e TestE2eUserFile7
+user stack default sidecare2e TestE2eUserFile8
+user stack default sidecare2e TestE2eUserFile9
+user stack default sidecare2e TestE2eUserFile9Enclave
+user stack default sidecare2e TestE2eUserFile9InTheBrowser tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFile10
+user stack default sidecare2e TestE2eUserFile11
+user stack default sidecare2e TestE2eUserModel10Probe
+user stack default sidecare2e TestE2eUserTool1
+user stack default sidecare2e TestE2eUserTool1ChainSourcesDisagree
+user stack default sidecare2e TestE2eUserTool1DailyCapTogether
+user stack default sidecare2e TestE2eUserTool1PaymentMapsLostAtMidnight
+user stack default sidecare2e TestE2eUserTool1PaysItself
+user stack default sidecare2e TestE2eUserTool1TermsAdmission
+user stack default sidecare2e TestE2eUserTool2
+user stack default sidecare2e TestE2eUserTool2HostilePages
+user stack default sidecare2e TestE2eUserTool2RefusesPrivateAddresses
+user stack default sidecare2e TestE2eUserTool2TenPagesATurn
+user stack default sidecare2e TestE2eUserTool3
+user stack default sidecare2e TestE2eUserTool3AnotherHarness
+user stack default sidecare2e TestE2eUserTool3CalendarAccessAndUndo
+user stack default sidecare2e TestE2eUserTool3ChangedPassword
+user stack default sidecare2e TestE2eUserTool3GoogleRevision
+user stack default sidecare2e TestE2eUserTool3ModelOfEachKind
+user stack default sidecare2e TestE2eUserTool3ReadOnlyCalendar
+user stack default sidecare2e TestE2eUserTool3SdkCalendarLinks
+user stack default sidecare2e TestE2eUserTool3TwoDevicesApprove
+user stack default sidecare2e TestE2eUserTool4
+user stack default sidecare2e TestE2eUserTool4Enclave
+user stack default sidecare2e TestE2eUserTool4PartialGrant
+user stack default sidecare2e TestE2eUserTool4RotationAnswerLost
 user stack hosted sidecare2e TestE2eUserTeam6
+user stack hosted sidecare2e TestE2eUserTeam6AgentAsks
+user stack hosted sidecare2e TestE2eUserTeam6Terminals tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam7
+user stack hosted sidecare2e TestE2eUserTeam7HostedStrongCaaConfiguration
+user stack hosted sidecare2e TestE2eUserTeam8
+user stack hosted sidecare2e TestE2eUserTeam8GilReadsEveryAct tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam8HostedAuditCursorRoleRevocation
+user stack hosted sidecare2e TestE2eUserTeam8HostedAuditRecovery
+user stack hosted sidecare2e TestE2eUserTeam8HostedSharedSessionReceipts
+user stack hosted sidecare2e TestE2eUserTeam9
+user stack hosted sidecare2e TestE2eUserTeam9EnclavesEnd
+user stack hosted sidecare2e TestE2eUserTeam9MailEnds
+user stack hosted sidecare2e TestE2eUserTeam9OwnerThroughIdp
+user stack hosted sidecare2e TestE2eUserTeam9SchedulesEnd
+user stack default sidecare2e TestE2eUserTier16
+user stack default sidecare2e TestE2eUserTier17
+user stack default sidecare2e TestE2eUserTier20
+user stack default sidecare2e TestE2eUserTier26
+user stack default sidecare2e TestE2eUserTier27
+user stack default sidecare2e TestE2eUserTier27Wizard tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier28
+user stack default sidecare2e TestE2eUserTier29
+user stack default sidecare2e TestE2eUserTier30
+user stack node sidecare2e TestE2eUserTier18
+user stack default sidecare2e TestE2eUserTier20Page
+user stack default sidecare2e TestE2eUserTier21
+user stack default sidecare2e TestE2eUserTier21Migration tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier21StoreIndexer tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier22
+user stack default sidecare2e TestE2eUserTier22Downgrade
+user stack default sidecare2e TestE2eUserTier22Harness tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier22Mail
+user stack default sidecare2e TestE2eUserTier22Routes
+user stack default sidecare2e TestE2eUserTier23
+user stack default sidecare2e TestE2eUserTier24
+user stack default sidecare2e TestE2eUserTier25
+user stack default sidecare2e TestE2eUserTier25MissedHours
+user stack default sidecare2e TestE2eUserTier19
+user stack default sidecare2e TestE2eUserTier19Team
+user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier19Wizard tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier1
+user stack default sidecare2e TestE2eUserTier2
+user stack default sidecare2e TestE2eUserTier3
+user stack default sidecare2e TestE2eUserTier4
+user stack default sidecare2e TestE2eUserTier5
+user stack default sidecare2e TestE2eUserTier11
+# Not scheduled: TestE2eUserTier12, for its bounds are an optimized build's: TestE2eTier12 above runs the same workload, and e2e run --optimized this one.
+user stack default sidecare2e TestE2eUserTier12Setup
+user stack default sidecare2e TestE2eUserTier13
+user stack default sidecare2e TestE2eUserTier14Open
+# Not scheduled: TestE2eUserTier14, for no push or wake carries compute_needed to a closed app; the design has to add one first (DESIGN.md 18.7).
+user stack default sidecare2e TestE2eUserTier15
+user stack default sidecare2e TestE2eUserCache7
+user stack default sidecare2e TestE2eUserCache7Messages
+user stack default sidecare2e TestE2eUserCache8
+user stack default sidecare2e TestE2eUserCache8Direct
+user stack default sidecare2e TestE2eUserCache9
+user stack default sidecare2e TestE2eUserCache9Direct
+user stack default sidecare2e TestE2eUserCache10
+user stack default sidecare2e TestE2eUserCache10Gemini
+user stack default sidecare2e TestE2eUserCache10LongerWrites
+user stack default sidecare2e TestE2eUserDue1
+user stack default sidecare2e TestE2eUserDue1LocalTime
+user stack default sidecare2e TestE2eUserDue1Terminal
+user stack default sidecare2e TestE2eUserDue1Phone
+user stack default sidecare2e TestE2eUserDue2
+user stack default sidecare2e TestE2eUserDue2Cap
+user stack default sidecare2e TestE2eUserDue3
+user stack default sidecare2e TestE2eUserDue3Weak
+user stack default sidecare2e TestE2eUserDue3Idle
+user stack default sidecare2e TestE2eUserDue3Busy
+user stack default sidecare2e TestE2eUserDue4
+user stack default sidecare2e TestE2eUserDue4Alone
+user stack default sidecare2e TestE2eUserDue4FinalReview
+user stack default sidecare2e TestE2eUserDue5
+user stack default sidecare2e TestE2eUserDue5Offered
+user stack default sidecare2e TestE2eUserDue5Ranked
+user stack default sidecare2e TestE2eUserDue5AtOnce
+user stack default sidecare2e TestE2eUserDue6
+user stack default sidecare2e TestE2eUserDue6Behind
+user stack default sidecare2e TestE2eUserDue7
+user stack default sidecare2e TestE2eUserDue8
+user stack default sidecare2e TestE2eUserDue9
+user stack default sidecare2e TestE2eUserDue9Attached
+user stack default sidecare2e TestE2eUserDue9Windows
+user stack default sidecare2e TestE2eUserDue10
+user stack default sidecare2e TestE2eUserDue10Person
+user stack default sidecare2e TestE2eUserDue11
+user stack default sidecare2e TestE2eUserDue11Replan
+user stack default sidecare2e TestE2eUserDue12
+user stack default sidecare2e TestE2eUserDue13
+user stack default sidecare2e TestE2eUserDue13Jobs
+user stack default sidecare2e TestE2eUserDue13Quick
+user stack default sidecare2e TestE2eUserDue14
+user stack default sidecare2e TestE2eUserDue15
+user stack default sidecare2e TestE2eUserDue15Plan
+user stack default sidecare2e TestE2eUserDue15History
+user stack default sidecare2e TestE2eUserDue16
+user stack default sidecare2e TestE2eUserDue17
+user stack default sidecare2e TestE2eUserDue18
+user stack default sidecare2e TestE2eUserDue18Helpers
+user stack default sidecare2e TestE2eUserDue19
+user stack default sidecare2e TestE2eUserDue19Commands
+user stack default sidecare2e TestE2eUserDue20
+user stack default sidecare2e TestE2eUserDue20Commands
+user stack default sidecare2e TestE2eUserDue21Attempts
+user stack default sidecare2e TestE2eUserDue21
+user stack default sidecare2e TestE2eUserDue22
+user stack default sidecare2e TestE2eUserDue22Moves
+user stack default sidecare2e TestE2eUserDue22Helps
+user stack default sidecare2e TestE2eUserDue22Target
+user stack default sidecare2e TestE2eUserDue23
+user stack default sidecare2e TestE2eUserDue24
+user stack default sidecare2e TestE2eUserDue24Commands
+user stack default sidecare2e TestE2eUserDue25
+user stack default sidecare2e TestE2eUserDue26
+user stack default sidecare2e TestE2eUserDue27
+user stack default sidecare2e TestE2eUserDue28
+user stack default sidecare2e TestE2eUserDue29
+user stack default sidecare2e TestE2eUserDue30
+user stack default sidecare2e TestE2eUserCache11
+user stack default sidecare2e TestE2eUserCache12
+user stack default sidecare2e TestE2eUserCache13
+user stack default sidecare2e TestE2eUserCache14
+user stack default sidecare2e TestE2eUserCache15
+user stack default sidecare2e TestE2eUserCache21
+user stack default sidecare2e TestE2eUserCache22
+user stack default sidecare2e TestE2eUserCache23
+user stack default sidecare2e TestE2eUserCache24
+user stack default sidecare2e TestE2eUserCache25
+user stack hosted sidecare2e TestE2eUserFl1
+user stack hosted sidecare2e TestE2eUserFl2
+user stack hosted sidecare2e TestE2eUserFl3
+user stack hosted sidecare2e TestE2eUserFl4
+user stack store sidecare2e TestE2eUserFl4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFl5
+user stack store sidecare2e TestE2eUserFl5 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserIrev1
+user stack default sidecare2e TestE2eUserIrev2
+user stack default sidecare2e TestE2eUserIrev2Pair
+user stack default sidecare2e TestE2eUserIrev3
+user stack default sidecare2e TestE2eUserIrev4
+user stack default sidecare2e TestE2eUserIrev4Sent
+user stack default sidecare2e TestE2eUserIrev4Left
+user stack default sidecare2e TestE2eUserIrev5
+user stack default sidecare2e TestE2eUserIrev6
+user stack default sidecare2e TestE2eUserIrev6Reviewed
+# Not scheduled: TestE2eUserTmpl16, for no release holds a measurement until a bench release has run. TMPL-16's Bench test holds what is built.
+user stack default sidecare2e TestE2eUserTmpl16Bench
+user stack default sidecare2e TestE2eUserTmpl17
+user stack default sidecare2e TestE2eUserTmpl17Update
+user stack default sidecare2e TestE2eUserTmpl18
+user stack default sidecare2e TestE2eUserTmpl18Program
+user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserTmpl19Community
+user stack default sidecare2e TestE2eUserTmpl19Enclave
+user stack default sidecare2e TestE2eUserTmpl19Kept
+user stack default sidecare2e TestE2eUserIrev7
+user stack default sidecare2e TestE2eUserIrev8
+user stack default sidecare2e TestE2eUserIrev9
+user stack default sidecare2e TestE2eUserIrev10
+user stack default sidecare2e TestE2eUserIrev10Agent
+user stack default sidecare2e TestE2eUserIrev10Setups
+user stack default sidecare2e TestE2eUserIrev10Switches
+user stack default sidecare2e TestE2eUserIrev10Template
+user stack default sidecare2e TestE2eUserIrev11
+user stack default sidecare2e TestE2eUserIrev12
+user stack default sidecare2e TestE2eUserCache6
+user stack hosted sidecare2e TestE2eUserFl6
+user stack default sidecare2e TestE2eUserFl7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFl8 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserFl9
+user stack node sidecare2e TestE2eUserFl10
+user stack headless sidecare2e TestE2eUserFl10
+user stack default sidecare2e TestE2eUserCache16
+user stack default sidecare2e TestE2eUserCache17
+user stack default sidecare2e TestE2eUserCache18
+user stack default sidecare2e TestE2eUserCache19
+user stack default sidecare2e TestE2eUserCache20
+user stack default sidecare2e TestE2eUserImp1
+user stack default sidecare2e TestE2eUserImp2
+user stack default sidecare2e TestE2eUserImp3
+user stack default sidecare2e TestE2eUserImp4
+user stack default sidecare2e TestE2eUserImp5
+user stack default sidecare2e TestE2eUserImp5StartsAgain
+# Not scheduled: TestE2eUserImp6, for no release has a gateway installer for Grok Build, GitHub Copilot CLI or Antigravity.
+user stack default sidecare2e TestE2eUserImp6Gateway
+user stack default sidecare2e TestE2eUserImp7
+user stack default sidecare2e TestE2eUserImp7Driven
+user stack default sidecare2e TestE2eUserImp9
+user stack default sidecare2e TestE2eUserImp9Undecided
+user stack default sidecare2e TestE2eUserImp8
+user stack default sidecare2e TestE2eUserImp10
+user stack default sidecare2e TestE2eUserImp11
+user stack default sidecare2e TestE2eUserImp12
+user stack default sidecare2e TestE2eUserImp13
+user stack default sidecare2e TestE2eUserImp14
+user stack default sidecare2e TestE2eUserImp15
+user stack default sidecare2e TestE2eUserImp15Review
+user stack default sidecare2e TestE2eUserImp15Release
+user stack default sidecare2e TestE2eUserImp16
+user stack default sidecare2e TestE2eUserImp16Review
+user stack default sidecare2e TestE2eUserImp16Release
+user stack default sidecare2e TestE2eUserImp17
+user stack default sidecare2e TestE2eUserImp17Review
+user stack default sidecare2e TestE2eUserTee1
+user stack default sidecare2e TestE2eUserTee2
+# Not scheduled: TestE2eUserTee2NamedCustodians, for no device names the custodian of a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
+user stack default sidecare2e TestE2eUserTee2ThreeMachines
+user stack default sidecare2e TestE2eUserTee2ColdBroker
+user stack default sidecare2e TestE2eUserTee3
+user stack default sidecare2e TestE2eUserTee3CreateSheet
+user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
+user stack default sidecare2e TestE2eUserTee4
+# Not scheduled: TestE2eUserTee4CustodyEvidence, for no device accepts custody evidence for a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
+user stack default sidecare2e TestE2eUserTee5
+# Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for nothing starts a run at another verified seller (DESIGN-COMPUTE.md 19, infer-m15-02).
+user stack default sidecare2e TestE2eUserTee11
+# Not scheduled: TestE2eUserTee11VbiosFloor, for no machine with GPUs passes in any build (QD-2142). TestE2eUserTee11 holds the uncovered machines.
+# Not scheduled: TestE2eUserTee11GpuBehindTwoHosts, for no machine with GPUs passes in any build (QD-2142).
+# Not scheduled: TestE2eUserTee11Ppcie, for no machine with GPUs passes in any build (QD-2142), and nothing measures a machine's topology.
+user stack default sidecare2e TestE2eUserTee12
+user stack default sidecare2e TestE2eUserTee12Custodian
+user stack default sidecare2e TestE2eUserTee13
+user stack default sidecare2e TestE2eUserTee14
+user stack default sidecare2e TestE2eUserTeep1
+# Not scheduled: TestE2eUserTeep1PartnerGate, for no build has Partner P (QD-1836).
+user stack default sidecare2e TestE2eUserTeep2
+user stack default sidecare2e TestE2eUserTeep3
+user stack default sidecare2e TestE2eUserTeep4
+# Not scheduled: TestE2eUserTeep4Stream, for no build streams a sealed answer (QD-1832).
+user stack default sidecare2e TestE2eUserTeep5
+# Not scheduled: TestE2eUserTeep5Canary, for the providers' hourly canary is deferred (D-BAL-11).
+user stack default sidecare2e TestE2eUserImp18
+user stack default sidecare2e TestE2eUserImp19
+user stack default sidecare2e TestE2eUserImp19Terminal
+user stack default sidecare2e TestE2eUserImp20
+user stack default sidecare2e TestE2eUserImp20PullRequest
+user stack default sidecare2e TestE2eUserImp21
+user stack default sidecare2e TestE2eUserImp22
+user stack default sidecare2e TestE2eUserImp23
+user stack default sidecare2e TestE2eUserImp23Panel
+user stack default sidecare2e TestE2eUserImp23Signature
+user stack default sidecare2e TestE2eUserTmpl4
+user stack default sidecare2e TestE2eUserTmpl5
+user stack default sidecare2e TestE2eUserTmpl6
+user stack default sidecare2e TestE2eUserTmpl6Notes
+user stack default sidecare2e TestE2eUserTmpl7Pins
+user stack default sidecare2e TestE2eUserTmpl8
+user stack default sidecare2e TestE2eUserTmpl8Attempts
+user stack default sidecare2e TestE2eUserTmpl8ToolFixes
+user stack default sidecare2e TestE2eUserTmpl9
+user stack default sidecare2e TestE2eUserTmpl9Marks
+user stack default sidecare2e TestE2eUserTmpl10Guardrails
+user stack default sidecare2e TestE2eUserTmpl7Refused
+user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache1
+user stack default sidecare2e TestE2eUserCache2
+user stack default sidecare2e TestE2eUserCache3
+user stack default sidecare2e TestE2eUserCache3Redaction
+user stack default sidecare2e TestE2eUserCache4
+user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserDec1
+user stack default sidecare2e TestE2eUserDec2
+user stack default sidecare2e TestE2eUserDec2OnlyCopy tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec2MovedCopy tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec3
+user stack default sidecare2e TestE2eUserDec4
+user stack default sidecare2e TestE2eUserDec4ProviderReport
+user stack default sidecare2e TestE2eUserDec4SpamReport
+user stack default sidecare2e TestE2eUserDec5
+user stack default sidecare2e TestE2eUserDec5Review tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec6
+user stack default sidecare2e TestE2eUserDec7
+user stack default sidecare2e TestE2eUserDec8
+user stack default sidecare2e TestE2eUserDec9
+user stack default sidecare2e TestE2eUserDec10
+user stack default sidecare2e TestE2eUserDec10Island
+user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec10BrowserPolicy tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec11
+user stack default sidecare2e TestE2eUserTee6
+# Not scheduled: TestE2eUserTee6AnonymousCreate, for nothing creates an enclave at Hippius: the broker takes Cathedral's provider alone (CO-143, CO-145).
+# Not scheduled: TestE2eUserTee6EvidenceElsewhere, for no enclave is created at an attested provider (CO-143, CO-145).
+# Not scheduled: TestE2eUserTee6MemberGrant, for no indexer runs on an anonymous holder's machine (CO-143, CO-145).
+# Not scheduled: TestE2eUserTee6Weights, for no build has a GPU enclave or takes a weights file (CO-143, CO-145).
+user stack default sidecare2e TestE2eUserTee6CloudRegions
+user stack default sidecare2e TestE2eUserTee6OwnCloudRow
+user stack default sidecare2e TestE2eUserTee6CustodianRow
+user stack default sidecare2e TestE2eUserTee7
+# Not scheduled: TestE2eUserTee7CheapestSeller, for nothing starts a run at another verified seller or reads a seller's own price (QD-2130, QD-1836).
+user stack default sidecare2e TestE2eUserTee8
+# Not scheduled: TestE2eUserTee8SellerPrice, for no build reads a seller's own price (QD-2130).
+user stack default sidecare2e TestE2eUserTee9
+# Not scheduled: TestE2eUserTee9CheapestBy, for nothing can offer Cheapest by without a second seller and a reader of its prices (QD-2179, QD-2181).
+user stack default sidecare2e TestE2eUserTee10
+# Not scheduled: TestE2eUserTee10InferenceSmt, for a device reads a TEE seller's evidence of type tdx alone, so no seller's SEV-SNP machine can be called.
+user stack default sidecare2e TestE2eUserTee10OwnCloudEnclave
+user stack default sidecare2e TestE2eUserTee10MilanCustodian
+user stack default sidecare2e TestE2eUserTmpl11
+user stack default sidecare2e TestE2eUserTmpl11Gate
+user stack default sidecare2e TestE2eUserTmpl11Weekly
+user stack default sidecare2e TestE2eUserTmpl12
+user stack default sidecare2e TestE2eUserTmpl12Notes
+user stack default sidecare2e TestE2eUserTmpl12Own
+user stack default sidecare2e TestE2eUserTmpl13
+user stack default sidecare2e TestE2eUserTmpl13Install
+user stack default sidecare2e TestE2eUserTmpl13Own
+user stack default sidecare2e TestE2eUserTmpl14
+user stack default sidecare2e TestE2eUserTmpl14Engine
+user stack default sidecare2e TestE2eUserTmpl14Finders
+user stack default sidecare2e TestE2eUserTmpl15
+user stack default sidecare2e TestE2eUserTmpl15Raise
+user stack default sidecare2e TestE2eUserTmpl15Report
+user stack default sidecare2e TestE2eUserTmpl15Weeks
+user stack default sidecare2e TestE2eUserTier6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier8 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst2 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst4 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst5 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst14 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst16 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst21 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst22 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst22Team tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst23 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst24 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst25 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserInst26Repair, for only a prefix write rule makes a mirror ignore a path, and those rules come after launch (owner decision 586, QD-1032).
+user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst23Gateway
+# Not scheduled: TestE2eUserInst19, for the worker has no PowerShell and no stand-ins for what uninstall.ps1 calls.
+user stack node sidecare2e TestE2eUserInst20
+user stack headless sidecare2e TestE2eUserInst20
+
+# TMPL-1 and TMPL-2 on the product's own provider, and the parts of TMPL-1 to TMPL-5 on a provider of the test's own.
+user stack hosted sidecare2e TestE2eUserTmpl1
+user stack default sidecare2e TestE2eUserTmpl2
+user stack default sidecare2e TestE2eUserTmpl10
+user stack default sidecare2e TestE2eUserTmpl7
+user stack hosted sidecare2e TestE2eUserTmpl1Gallery
+user stack hosted sidecare2e TestE2eUserTmpl1Preview
+user stack default sidecare2e TestE2eUserTmpl2Install
+user stack default sidecare2e TestE2eUserTmpl3
+user stack default sidecare2e TestE2eUserTmpl4Refusals
+user stack default sidecare2e TestE2eUserTmpl5Limit
+user stack default sidecare2e TestE2eUserTmpl5Agent
+user stack default sidecare2e TestE2eUserInst7
+user stack default sidecare2e TestE2eUserInst11
+user stack default sidecare2e TestE2eUserPar1
+user stack default sidecare2e TestE2eUserPar1Budget
+user stack default sidecare2e TestE2eUserPar1Classifier
+user stack default sidecare2e TestE2eUserPar1Disclosure
+user stack default sidecare2e TestE2eUserPar1Scheduled
+user stack default sidecare2e TestE2eUserPar2
+user stack default sidecare2e TestE2eUserPar2Timeout
+user stack default sidecare2e TestE2eUserPar3
+user stack default sidecare2e TestE2eUserPar4
+user stack default sidecare2e TestE2eUserPar5
+user stack default sidecare2e TestE2eUserPar5HolderAway tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPar6
+user stack default sidecare2e TestE2eUserPar6Spread
+user stack default sidecare2e TestE2eUserPar7
+user stack default sidecare2e TestE2eUserPar8
+user stack default sidecare2e TestE2eUserPar9
+user stack default sidecare2e TestE2eUserPar9Instance
+user stack default sidecare2e TestE2eUserPar9Plan
+user stack default sidecare2e TestE2eUserPar10
+user stack hosted sidecare2e TestE2eUserPar11
+user stack store sidecare2e TestE2eUserPar11 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserPar11StoreRead
+user stack default sidecare2e TestE2eUserPick11 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick12 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick13 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick14 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPar12
+user stack default sidecare2e TestE2eUserPar12Sdk
+user stack default sidecare2e TestE2eUserPar12BusySession
+user stack default sidecare2e TestE2eUserPar12NewSession
+user stack default sidecare2e TestE2eUserPar13
+user stack default sidecare2e TestE2eUserPar13NoWaits
+user stack default sidecare2e TestE2eUserPar13BusySession
+user stack default sidecare2e TestE2eUserPar14
+user stack default sidecare2e TestE2eUserUpd1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd2 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd4 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd5 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserUpd6Devices, for it needs a Mac and a Windows computer with a signed test release of both.
+user stack default sidecare2e TestE2eUserUpd6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd8 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd10 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd11 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd12 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd13 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPar15
+user stack default sidecare2e TestE2eUserPar15Enclave
+user stack default sidecare2e TestE2eUserPar15Image
+user stack default sidecare2e TestE2eUserPar15Remote
+user stack default sidecare2e TestE2eUserPar15Scheduled
+user stack default sidecare2e TestE2eUserPar16
+user stack default sidecare2e TestE2eUserPar17
+user stack default sidecare2e TestE2eUserPar17Charges
+user stack default sidecare2e TestE2eUserOpen6
+user stack default sidecare2e TestE2eUserOpen7
+user stack default sidecare2e TestE2eUserOpen7Parked
+user stack default sidecare2e TestE2eUserOpen7Attached
+user stack default sidecare2e TestE2eUserOpen8 TestE2eUserOpen8Enclave
+user stack default sidecare2e TestE2eUserOpen8Attached
+user stack default sidecare2e TestE2eUserOpen9
+user stack default sidecare2e TestE2eUserOpen9Console
+user stack default sidecare2e TestE2eUserOpen10
+user stack default sidecare2e TestE2eUserOpen10Site tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOpen11
+user stack default sidecare2e TestE2eUserPar15StoreAway tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst9Invite tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserPick1 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick2 tags=sidecar_testhooks
+# It needs UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it, as TEE-14 does.
+user stack hosted sidecare2e TestE2eUserPick2Strings tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick3 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick4 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick5 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick6 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick7 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick8 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick9 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick10 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick15 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick16 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick17 tags=sidecar_testhooks
+user stack node sidecare2e TestE2eUserPick17 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick17Enclave tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick18 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserSafe1Limits
+user stack default sidecare2e TestE2eUserSafe1InputChanged
+user stack default sidecare2e TestE2eUserSafe1Race
+user stack default sidecare2e TestE2eUserSafe1Mcp
+user stack default sidecare2e TestE2eUserSafe2
+user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserScrub1
+user stack default sidecare2e TestE2eUserScrub2
+user stack default sidecare2e TestE2eUserScrub3
+user stack default sidecare2e TestE2eUserScrub4
+user stack default sidecare2e TestE2eUserScrub4Devices
+user stack default sidecare2e TestE2eUserScrub4Enclave
+user stack default sidecare2e TestE2eUserScrub4Reasoning
+user stack default sidecare2e TestE2eUserScrub5
+user stack default sidecare2e TestE2eUserScrub5Devices
+user stack default sidecare2e TestE2eUserScrub6
+user stack default sidecare2e TestE2eUserScrub7
+user stack default sidecare2e TestE2eUserScrub8
+user stack default sidecare2e TestE2eUserScrub9
+# Not scheduled: TestE2eUserScrub10, for ur.io has no run view that redacts yet (DESIGN-COMPUTE.md 37.11 and 37.12).
+user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub13 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub14 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHuman1Service
+user stack default sidecare2e TestE2eUserHuman2Service
+user stack default sidecare2e TestE2eUserHuman3Service
+user stack default sidecare2e TestE2eUserHuman3ConsoleEscape
+user stack default sidecare2e TestE2eUserHuman4Service
+user stack default sidecare2e TestE2eUserHuman1UndeclaredField
+user stack default sidecare2e TestE2eUserHuman4SecretsAdd
+user stack default sidecare2e TestE2eUserHuman5NoEnclave tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserHuman1
+user stack default sidecare2e TestE2eUserHuman2
+user stack default sidecare2e TestE2eUserHuman3
+user stack default sidecare2e TestE2eUserHuman4
+user stack default sidecare2e TestE2eUserHuman5
+user stack default sidecare2e TestE2eUserHuman5EnclaveExec
+# Not scheduled: TestE2eUserHuman6, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman6OwnShell
+user stack default sidecare2e TestE2eUserHuman6UrBash
+# Not scheduled: TestE2eUserHuman7, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman7Presence
+user stack default sidecare2e TestE2eUserHuman7Console
+user stack default sidecare2e TestE2eUserHuman8
+# Not scheduled: TestE2eUserHuman9, for an enclave's run cannot ask on the person's phone for a stand-in yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman9Unattended
+user stack default sidecare2e TestE2eUserHuman9Schedule
+# Not scheduled: TestE2eUserHuman10, for an enclave's bash has no dialog yet (QD-2000). The tests below hold the rest.
+user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserHuman10Lures
+user stack default sidecare2e TestE2eUserHuman10Enclave
+user stack default sidecare2e TestE2eUserHuman10AttachedRecord
+user stack default sidecare2e TestE2eUserHuman10Page tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserImp1Page tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserSafe2Page tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier10 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserMerge1
+user stack default sidecare2e TestE2eUserMerge2
+user stack default sidecare2e TestE2eUserMerge3
+user stack default sidecare2e TestE2eUserMerge4 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserMerge5
+user stack default sidecare2e TestE2eUserMerge6
+user stack default sidecare2e TestE2eUserMerge6Interrupted
+user stack store sidecare2e TestE2eUserSafe3 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserSafe3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec15
+user stack default sidecare2e TestE2eUserDec12
+user stack default sidecare2e TestE2eUserDec13
+user stack default sidecare2e TestE2eUserDec14
+user stack default sidecare2e TestE2eUserMerge7
+user stack default sidecare2e TestE2eUserMerge8
+user stack default sidecare2e TestE2eUserMerge8ApproverGone
+user stack default sidecare2e TestE2eUserMerge8TwoApprovers
+user stack default sidecare2e TestE2eUserMerge9
+user stack default sidecare2e TestE2eUserMerge10
+user stack default sidecare2e TestE2eUserMerge11
+user stack default sidecare2e TestE2eUserMerge12
+user stack default sidecare2e TestE2eUserDec16
+user stack default sidecare2e TestE2eUserMerge13
+user stack default sidecare2e TestE2eUserMerge17
+user stack default sidecare2e TestE2eUserMerge14
+user stack default sidecare2e TestE2eUserMerge15
+user stack default sidecare2e TestE2eUserMerge16
+user stack hosted sidecare2e TestE2eUserSafe3
+user stack default sidecare2e TestE2eUserSafe1
+user stack default sidecare2e TestE2eUserSafe4
+user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
+user stack hosted sidecare2e TestE2eUserTeam1InTheApp TestE2eUserTeam2MovesDeeAndCutsOffEd TestE2eUserTeam3EnclaveJoinsUnderBen TestE2eUserTeam1FilesItsRepos TestE2eUserTeam1TwoDevicesFileAtOnce TestE2eUserTeam1DeskFinishesTheRecord TestE2eUserTeam1SwitchesBack
+user stack hosted sidecare2e TestE2eUserTeam3EveryWayInWaitsForBen tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam3OwnRole tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam1DesktopJoins tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam1SignsInToTheOtherTeam tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope1
+user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
+user stack default sidecare2e TestE2eUserScope3
+user stack default sidecare2e TestE2eUserScope4 TestE2eUserScope4OwnCloud
+user stack default sidecare2e TestE2eUserScope4GoogleSnp
+user stack default sidecare2e TestE2eUserScope4OwnCloudRestart
+user stack default sidecare2e TestE2eUserScope5 TestE2eUserScope5Desktops
+user stack default sidecare2e TestE2eUserScope5ContainerMap
+user stack default sidecare2e TestE2eUserHimp11
+user stack default sidecare2e TestE2eUserHimp12
+# Not scheduled: TestE2eUserHimp13, for the trial is closed until the owner provides Harness2's release (QD-1941).
+full stack - sidecare2e TestE2eHimp13ShipsNothingOfHarness2 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHimp14
+user stack default sidecare2e TestE2eUserHimp14Budget
+user stack default sidecare2e TestE2eUserHimp14Shell
+user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
+user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
+user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOvr4
+user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
+user stack default sidecare2e TestE2eUserOvr6
+# Not scheduled: TestE2eUserOvr7, for its step 3 needs promtool 3.5.0, which the test image has not. The test below holds the rest.
+user stack default sidecare2e TestE2eUserOvr7Counters
+user stack default sidecare2e TestE2eUserOvr8
+user stack default sidecare2e TestE2eUserOvr9
+user stack default sidecare2e TestE2eUserOvr10
+user stack default sidecare2e TestE2eUserHstr16 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17Parity tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityRest tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityRestTainted tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17ParityTainted tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr17WebSearch tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserThr10
+user stack default sidecare2e TestE2eUserThr11
+user stack default sidecare2e TestE2eUserHstr11
+user stack default sidecare2e TestE2eUserHstr12
+user stack default sidecare2e TestE2eUserHstr13
+user stack default sidecare2e TestE2eUserHstr14
+user stack default sidecare2e TestE2eUserHstr15
+user stack hosted sidecare2e TestE2eUserBw1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw1TwoDevices tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw1TwoDevices tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2ReceiverRestart tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw2FiveThousand tags=sidecar_native_s5
+# Not scheduled: TestE2eUserBw2Live, for it needs Gmail and Outlook accounts and a network that takes mail from the internet on port 25.
+user stack hosted sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw6Limits tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw6Limits tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw7 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw7Enclave tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw7Receivers tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw8 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw8 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw8BadServers tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw8BadServers tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOpen1
+user stack default sidecare2e TestE2eUserOpen1Site tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOpen2 TestE2eUserOpen2Team TestE2eUserOpen2FetchedPage
+user stack default sidecare2e TestE2eUserOpen3
+user stack default sidecare2e TestE2eUserOpen4 TestE2eUserOpen4Enclave
+user stack default sidecare2e TestE2eUserOpen5
+user stack default sidecare2e TestE2eUserNotice5
+user stack default sidecare2e TestE2eUserNotice4
+user stack default sidecare2e TestE2eUserNotice3
+user stack default sidecare2e TestE2eUserNotice2
+# Not scheduled: TestE2eUserNotice1AttachedSessions, for CO-145 and QD-1697 defer what every app build and BOT-6 have, and one of the two has to change.
+user stack default sidecare2e TestE2eUserNotice1
+user stack default sidecare2e TestE2eUserScope11
+user stack default sidecare2e TestE2eUserScope12 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope13
+user stack default sidecare2e TestE2eUserScope14
+# Not scheduled: TestE2eUserScope15, for the browser's local engine and classifier come after version 1 (CO-145). SCOPE-15's Fixture test holds what is built.
+user stack default sidecare2e TestE2eUserScope15Fixture
+user stack default sidecare2e TestE2eUserHimp1
+user stack default sidecare2e TestE2eUserHimp2
+user stack default sidecare2e TestE2eUserHimp3
+user stack default sidecare2e TestE2eUserHimp4
+user stack default sidecare2e TestE2eUserHimp5
+user stack hosted sidecare2e TestE2eUserMail1Senders tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail1Phone tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail2Category tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail3Rotation tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail4Agent tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail4Complaint tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail4DailyQuota tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMail1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2Offline tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2Paired tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2StoreSetup tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserThr12
+user stack default sidecare2e TestE2eUserThr13
+user stack default sidecare2e TestE2eUserHstr6 TestE2eUserHstr6LongRun
+user stack default sidecare2e TestE2eUserHstr7 TestE2eUserHstr7Later
+user stack default sidecare2e TestE2eUserHstr8
+user stack default sidecare2e TestE2eUserHstr9
+user stack default sidecare2e TestE2eUserHstr10 TestE2eUserHstr10Limits
+user stack default sidecare2e TestE2eUserThr1 TestE2eUserThr1Enclave
+user stack default sidecare2e TestE2eUserThr2
+user stack default sidecare2e TestE2eUserThr3
+user stack default sidecare2e TestE2eUserThr4 TestE2eUserThr4Unconnected
+user stack default sidecare2e TestE2eUserThr5
+user stack default sidecare2e TestE2eUserThr6
+user stack default sidecare2e TestE2eUserThr7
+user stack default sidecare2e TestE2eUserThr8
+user stack default sidecare2e TestE2eUserThr8Page tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserThr9
+user stack default sidecare2e TestE2eUserThr14
+user stack default sidecare2e TestE2eUserThr15
+user stack default sidecare2e TestE2eUserThr16
+user stack default sidecare2e TestE2eUserThr16EnclaveScan
+user stack default sidecare2e TestE2eUserThr17
+user stack default sidecare2e TestE2eUserThr17Attached
+user stack default sidecare2e TestE2eUserAttach7
+user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
+user stack default sidecare2e TestE2eUserAttach9
+user stack default sidecare2e TestE2eUserAttach10
+user stack default sidecare2e TestE2eUserAttach11
+user stack default sidecare2e TestE2eUserAttach12 TestE2eUserAttach12AgentSearch
+user stack default sidecare2e TestE2eUserAttach13
+user stack default sidecare2e TestE2eUserAttach14
+user stack default sidecare2e TestE2eUserAttach15
+user stack default sidecare2e TestE2eUserAttach16
+user stack default sidecare2e TestE2eUserAttach17
+user stack default sidecare2e TestE2eUserNotice6
+user stack default sidecare2e TestE2eUserNotice7
+user stack default sidecare2e TestE2eUserNotice10
+user stack default sidecare2e TestE2eUserHimp6
+user stack default sidecare2e TestE2eUserHimp7
+user stack default sidecare2e TestE2eUserHimp7Keeps
+user stack default sidecare2e TestE2eUserHimp7Report
+user stack default sidecare2e TestE2eUserHimp8
+user stack default sidecare2e TestE2eUserHimp9
+user stack default sidecare2e TestE2eUserHimp10
+user stack default sidecare2e TestE2eUserScope6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope6Uninstall tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope7
+user stack default sidecare2e TestE2eUserScope8
+user stack default sidecare2e TestE2eUserScope9
+user stack default sidecare2e TestE2eUserScope10
+user stack default sidecare2e TestE2eUserScope10Share
+user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
+# How strong a harness each model runs in, and what each strength does. HSTR-2's texts are read where they are kept, by
+# sidecar/check's TestHarnessStrengthHasNoFormerName and the localizations' gen/harness-strength.test.mjs.
+user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
+user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr3 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr5 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserNotice8
+user stack default sidecare2e TestE2eUserScrub12
+user stack default sidecare2e TestE2eUserScrub15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScrub15Reasoning
+user stack default sidecare2e TestE2eUserScrub15Program
+user stack default sidecare2e TestE2eUserScrub16
+user stack default sidecare2e TestE2eUserScrub17
+user stack default sidecare2e TestE2eUserScrub17Coverage
+user stack default sidecare2e TestE2eUserScrub18
+user stack default sidecare2e TestE2eUserScrub18Enclave
+user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw13Members tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw16 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw16 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw9 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw9 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserBw11Model, for no model can be chosen for spam yet (DESIGN.md 15.9, Q-UI-42).
+user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
+
+# TEEP-6 to TEEP-11: a directly paid TEE provider, its disclosure, its recheck and Chutes joining.
+user stack default sidecare2e TestE2eUserTeep6
+# Not scheduled: TestE2eUserTeep6OwnProvider, for no TEE provider but Chutes can be bought from (QD-1836, K-108).
+user stack default sidecare2e TestE2eUserTeep7
+user stack default sidecare2e TestE2eUserTeep8
+user stack default sidecare2e TestE2eUserTeep8FewInstances
+user stack default sidecare2e TestE2eUserTeep9
+user stack default sidecare2e TestE2eUserTeep10
+user stack default sidecare2e TestE2eUserTeep10AppStrings
+user stack default sidecare2e TestE2eUserTeep11
+user stack default sidecare2e TestE2eUserTeep11Evidence
+user stack default sidecare2e TestE2eUserTeep11Fallback
+user stack default sidecare2e TestE2eUserTeep11Unpaid
+user stack default sidecare2e TestE2eUserTeep11Beacon
+user stack default sidecare2e TestE2eUserAttach3
+user stack default sidecare2e TestE2eUserAttach2
+user stack default sidecare2e TestE2eUserAttach4
+user stack default sidecare2e TestE2eUserAttach5
+user stack default sidecare2e TestE2eUserAttach6
+user stack default sidecare2e TestE2eUserAttach6Enclave
+user stack default sidecare2e TestE2eUserAttach1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserAttach1Delivery tags=sidecar_native_s5

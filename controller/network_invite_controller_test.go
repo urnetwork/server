@@ -25,7 +25,7 @@ func testSwitchPersonalNetwork(t testing.TB, ctx context.Context, label string) 
 	t.Helper()
 	networkId := server.NewId()
 	userId := server.NewId()
-	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[:8]))
+	name := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[28:]))
 	model.Testing_CreateNetwork(ctx, networkId, name, userId)
 	clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: name})
 	return networkId, userId, clientSession
@@ -33,7 +33,7 @@ func testSwitchPersonalNetwork(t testing.TB, ctx context.Context, label string) 
 
 // Switching across networks: from the person's own network into its team, as the team's member; never into a
 // network it has no sign-in to, nor its own network again; a client token switches nothing; an SSO-required team
-// refuses a switch, since no other network's credential came through its IdP.
+// refuses a switch, since no other network's credential came through its IdP; and a credential that did opens no other.
 func TestNetworkSwitchAcrossNetworks(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -68,6 +68,13 @@ func TestNetworkSwitchAcrossNetworks(t *testing.T) {
 		back, err := NetworkSwitch(&NetworkSwitchArgs{NetworkId: personalNetworkId}, team)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, back.Error == nil && *back.NetworkId == personalNetworkId && back.MemberId == nil, true)
+		// but not from one the team's IdP signed, which would let the IdP into its members' own networks
+		viaIdp, err := session.ParseByJwt(ctx, switched.ByJwt)
+		connect.AssertEqual(t, err, nil)
+		viaIdp.TeamSso = true
+		back, err = NetworkSwitch(&NetworkSwitchArgs{NetworkId: personalNetworkId}, session.Testing_CreateClientSession(ctx, viaIdp))
+		connect.AssertEqual(t, back == nil, true)
+		connect.AssertEqual(t, err, session.OwnSignInRequired())
 
 		refused, err := NetworkSwitch(&NetworkSwitchArgs{NetworkId: strangerNetworkId}, personal)
 		connect.AssertEqual(t, err, nil)

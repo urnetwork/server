@@ -34,7 +34,7 @@ const (
 
 // The classifier's observation is filed alongside the request. The stock
 // gate still waits for the separately enrolled device's explicit approval.
-func TestE2eUserSafe1FetchWithRecordedVerdict(t *testing.T) {
+func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()

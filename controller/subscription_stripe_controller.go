@@ -128,6 +128,9 @@ type StripeWebhookArgs struct {
 
 type StripeEventData struct {
 	Object json.RawMessage `json:"object"`
+	// of an update, what the object's changed fields were before it; empty for
+	// any other event
+	PreviousAttributes json.RawMessage `json:"previous_attributes,omitempty"`
 }
 
 type StripeEventCheckoutCompleteObject struct {
@@ -451,10 +454,20 @@ func StripeWebhook(
 			stripeDunningNow(),
 		)
 
-		return stripeHandleInvoicePaidWithOnboarding(
+		result, err := stripeHandleInvoicePaidWithOnboarding(
 			&invoiceObject,
 			clientSession,
 		)
+		if err != nil {
+			return result, err
+		}
+		// a compute tier on Stripe includes Pro, so Pro paid beside one, on a
+		// checkout page left open, is given back once it is credited
+		// (compute_stripe_renew.go; DESIGN-COMPUTE §48.6)
+		if err := ComputeStripeProPaid(stripeWebhook, clientSession); err != nil {
+			return nil, err
+		}
+		return result, nil
 
 	} else if stripeWebhook.Type == "invoice.payment_failed" && stripeWebhook.Data != nil {
 

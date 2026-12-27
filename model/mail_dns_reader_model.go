@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -26,8 +27,28 @@ type mailDnsReader struct {
 	authorities []string
 	validators  [2]string
 	exchange    func(context.Context, *dns.Msg, string, string) (*dns.Msg, error)
-	dial        func(context.Context, string, string) (net.Conn, error)
-	roots       *x509.CertPool
+	// every connection the reader opens, DNS, mail and policy; nil dials the network
+	dial  func(context.Context, string, string) (net.Conn, error)
+	roots *x509.CertPool
+}
+
+// The network a test stack gives every reader in place of the internet, whose
+// authorities listen on port 53 of public addresses and whose mail and policy
+// hosts chain to public roots.
+type MailDnsNetwork struct {
+	Dial  func(ctx context.Context, network string, address string) (net.Conn, error)
+	Roots *x509.CertPool
+}
+
+// The test stack's network (Testing_SetMailDnsNetwork), nil for the internet.
+var mailDnsNetworkOverride atomic.Pointer[MailDnsNetwork]
+
+// Every reader made until restore reaches its servers through network.
+func Testing_SetMailDnsNetwork(network *MailDnsNetwork) (restore func()) {
+	previous := mailDnsNetworkOverride.Swap(network)
+	return func() {
+		mailDnsNetworkOverride.Store(previous)
+	}
 }
 
 // Use the configured zone settings to choose the authorities and validating resolvers.
@@ -42,6 +63,9 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 		return nil
 	}
 	reader := &mailDnsReader{limits: DefaultMailDnsSettings()}
+	if network := mailDnsNetworkOverride.Load(); network != nil {
+		reader.dial, reader.roots = network.Dial, network.Roots
+	}
 	reader.spf = newMailDnsSpfPolicy(root, settings)
 	for index, endpoint := range settings.MailValidators {
 		address, err := netip.ParseAddrPort(endpoint)
@@ -88,7 +112,16 @@ func (self *mailDnsReader) query(ctx context.Context, message *dns.Msg, endpoint
 	if self.exchange != nil {
 		return self.exchange(ctx, message, endpoint, transport)
 	}
-	answer, _, err := self.client(transport).ExchangeContext(ctx, message, endpoint)
+	if self.dial == nil {
+		answer, _, err := self.client(transport).ExchangeContext(ctx, message, endpoint)
+		return answer, err
+	}
+	conn, err := self.dial(ctx, transport, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	answer, _, err := self.client(transport).ExchangeWithConnContext(ctx, message, &dns.Conn{Conn: conn})
 	return answer, err
 }
 
@@ -101,6 +134,14 @@ func (self *mailDnsReader) policyAge(kind string) time.Duration {
 	return limits.RootPolicyAge
 }
 
+// The bytes of an answer as its server sent it. A message read off the wire no longer knows that its names were
+// compressed, and its own Len counts each of them in full: a selector's answer that fits in 512 bytes came to 582.
+func mailDnsWireLen(answer *dns.Msg) int {
+	compressed := *answer
+	compressed.Compress = true
+	return compressed.Len()
+}
+
 // Query one server, retrying over TCP when a UDP response is too large or truncated.
 func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, address string, recursive bool) (*dns.Msg, error) {
 	request := new(dns.Msg)
@@ -110,7 +151,7 @@ func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, 
 		request.SetEdns0(self.limits.effective().DnsEdnsMaxBytes, true)
 	}
 	answer, err := self.query(ctx, request, address, "udp")
-	if err == nil && answer != nil && (answer.Truncated || answer.Len() > self.limits.effective().DnsUdpMaxBytes) {
+	if err == nil && answer != nil && (answer.Truncated || mailDnsWireLen(answer) > self.limits.effective().DnsUdpMaxBytes) {
 		answer, err = self.query(ctx, request, address, "tcp")
 	}
 	if err != nil {
@@ -430,7 +471,13 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 			answer.Reason = "nonminimal_answer"
 			return answer
 		}
-		if q.Type == "TXT" && reply.Len() > limits.DnsUdpMaxBytes && (q.Owner != dns.Fqdn(q.Domain) || reply.Len() > int(limits.DnsEdnsMaxBytes)) {
+		// Only the domain's own TXT set, which holds its owner's records too, may be longer than an answer without EDNS. A
+		// selector may not, a burner's included: no label is drawn that is too long for one.
+		limit := limits.DnsUdpMaxBytes
+		if q.Owner == dns.Fqdn(q.Domain) {
+			limit = max(limit, int(limits.DnsEdnsMaxBytes))
+		}
+		if q.Type == "TXT" && limit < mailDnsWireLen(reply) {
 			answer.Reason = "large_answer"
 			return answer
 		}
@@ -514,13 +561,17 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 			if q.Kind == "custom" && q.Type == "CNAME" && strings.HasPrefix(q.Want, "_mta-sts.") {
 				alias = dns.CanonicalName(strings.TrimPrefix(q.Want, "_"))
 			}
-			reason = self.sender(alias).policy(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
+			reason = self.sender(alias).mtaSts(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
 		}
-		if reason != "" {
+		switch reason {
+		case "":
+		case mailDnsNoReceiver:
+			// The record itself is right. Judge the other sources first.
+			evidence.Authorities[0].Reason = reason
+		case "mx_unreachable", mailDnsNoAnswer:
+			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "unreachable", reason
+		default:
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "wrong", reason
-			if reason == "mx_unreachable" {
-				evidence.Authorities[0].State = "unreachable"
-			}
 		}
 	}
 	return evidence

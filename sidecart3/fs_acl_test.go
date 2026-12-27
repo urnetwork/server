@@ -35,6 +35,14 @@ func TestFs19ShareOnT3(t *testing.T) {
 	})
 }
 
+// ACL-M8-01's FS-19 case (sidecartest/fault/fs_acl_m8.go): a quick burner's untagged ephemeral sidecar, enrolled
+// through server's api from its lease. Its client runs on server's exchange, which needs the schema.
+func TestFs19QuickBurnerOnT3(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		RunRow(tb, "FS-19", "quick-burner", nil)
+	})
+}
+
 func TestFs62AclGateOnT3(t *testing.T) {
 	testEnv().Run(t, func(tb testing.TB) {
 		RunRegisteredClause(tb, "FS-62", "acl gate", nil)

@@ -130,7 +130,7 @@ func runFs41SiteLoss(t testing.TB) {
 		if err != nil {
 			return err
 		}
-		return RunApiStep(ctx, testApiStepDeps(first, sidecar.RealClock{}, server.CurrentSidecarConfig().RestoreHold(), server.NowUtc()), run)
+		return RunApiStep(ctx, testApiStepDepsOf(run.Incident, first, sidecar.RealClock{}, server.CurrentSidecarConfig().RestoreHold(), server.NowUtc()), run)
 	})
 	frame.Register(StepAuthority, func(ctx context.Context, run *StepRun) error {
 		config := server.CurrentSidecarConfig()

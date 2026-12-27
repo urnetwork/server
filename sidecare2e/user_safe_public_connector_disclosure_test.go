@@ -21,7 +21,7 @@ import (
 
 // The public service definitions and the notices they reference come from the
 // same verified policy on both devices. This exercises the disclosure settings.
-func TestE2eUserSafe2PublicConnectorDisclosures(t *testing.T) {
+func TestE2eSafe2PublicConnectorDisclosures(t *testing.T) {
 	requireUserSdkFixture(t)
 	services, definitions, disclosures := readSafetyPublicConnectorFixtures(t)
 	executable := buildUserGatewayUr(t)

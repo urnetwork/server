@@ -225,29 +225,34 @@ func SetNetworkLogMoved(ctx context.Context, networkId server.Id, now time.Time)
 	}
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			moved = false
-			if !networkKeepsHostedLogInTx(ctx, tx, networkId) || !networkPlanKeepsOwnStorageWithQuery(ctx, tx, networkId) {
-				return
-			}
-			tag := server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					INSERT INTO network_log_hosted (network_id, hosted_time, moved_time)
-					VALUES ($1, $2, $2)
-					ON CONFLICT (network_id) DO UPDATE
-					SET moved_time = EXCLUDED.moved_time
-					WHERE network_log_hosted.moved_time IS NULL
-				`,
-				networkId,
-				now.UTC(),
-			))
-			if moved = tag.RowsAffected() == 1; moved {
-				clearDowngradeGraceInTx(ctx, tx, networkId)
-				networkDowngradeGraceSnapshotLocal.forget(networkId)
-			}
+			moved = setNetworkLogMovedInTx(ctx, tx, networkId, now)
 		})
 	}); r != nil {
 		return false, errors.New("network log hosted: the move was not recorded")
+	}
+	return
+}
+
+// SetNetworkLogMoved in tx, which a release's stop is written in (config_log_handback.go).
+func setNetworkLogMovedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (moved bool) {
+	if !GetNetworkLogLocalSettings().MoveHome || !networkKeepsHostedLogInTx(ctx, tx, networkId) || !networkPlanKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+		return false
+	}
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_log_hosted (network_id, hosted_time, moved_time)
+			VALUES ($1, $2, $2)
+			ON CONFLICT (network_id) DO UPDATE
+			SET moved_time = EXCLUDED.moved_time
+			WHERE network_log_hosted.moved_time IS NULL
+		`,
+		networkId,
+		now.UTC(),
+	))
+	if moved = tag.RowsAffected() == 1; moved {
+		clearDowngradeGraceInTx(ctx, tx, networkId)
+		networkDowngradeGraceSnapshotLocal.forget(networkId)
 	}
 	return
 }

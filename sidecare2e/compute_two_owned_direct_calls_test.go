@@ -9,22 +9,18 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 func TestComputeTwoOwnedDirectCallsSettleSeparately(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		callers := world.addCallers(ctx, "two-owned-direct-calls", 2)
+		callers := world.addSettledCallers(ctx, "two-owned-direct-calls", 2)
 		first := callers[0].device.Sidecar().Identity()
 		second := callers[1].device.Sidecar().Identity()
 		if first.NetworkId != second.NetworkId || first.SidecarId == second.SidecarId {
 			t.Fatal("expected two enrolled devices on one funded network")
-		}
-		for _, caller := range callers {
-			world.confirmDirect(ctx, caller)
 		}
 		view := world.client(callers[0].device)
 		phases := func(debit, held int64, count int) {
@@ -71,7 +67,7 @@ func TestComputeTwoOwnedDirectCallsSettleSeparately(t *testing.T) {
 			go func(out chan<- directFixtureResult, caller *directComputeCaller) {
 				defer pending.Done()
 				out <- callDirect(callCtx, caller, directFixtureRequest())
-			}(results[i], caller)
+			}(results[i], caller.directComputeCaller)
 			select {
 			case <-stall.Reached():
 			case got := <-results[i]:
@@ -118,16 +114,17 @@ func TestComputeTwoOwnedDirectCallsSettleSeparately(t *testing.T) {
 				answer.usage.InputTokens != sample.input || answer.usage.OutputTokens != sample.output {
 				t.Fatalf("device %d did not receive its exact answer and usage: %v", i, answer.err)
 			}
-			call := world.keptDirectCall(caller, 1)
+			call := world.keptDirectCall(caller.directComputeCaller, 1)
 			if call.RequestId != holds[i].request || call.OpKey != holds[i].key || !call.Complete || len(call.Receipt) == 0 {
 				t.Fatalf("device %d did not retain the signed receipt for its held operation", i)
 			}
-			settled := world.settleReceipt(ctx, call)
-			if settled.State != computeledger.ComputeSettleSettled || settled.Outcome == nil ||
-				settled.Outcome.Units.InputTokens != int64(sample.input) || settled.Outcome.Units.OutputTokens != int64(sample.output) {
-				t.Fatalf("device %d did not settle with its exact signed usage", i)
-			}
 			charge := int64(sample.input+sample.output) * 1000
+			world.requireSettledCharge(caller, call, uint64(charge), directFixtureModelPart)
+			op, err := computemodel.ComputeOpGet(world.env, ctx, first.NetworkId, holds[i].key)
+			if err != nil || op.State != computemodel.ComputeOpStateSettled || op.Outcome == nil ||
+				op.Outcome.Units.InputTokens != int64(sample.input) || op.Outcome.Units.OutputTokens != int64(sample.output) {
+				t.Fatalf("device %d did not settle with its exact signed usage: %+v, %v", i, op, err)
+			}
 			bookedAmounts[i] = charge
 			debit += charge
 			world.book(ctx, first.NetworkId, 1)

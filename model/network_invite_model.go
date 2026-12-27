@@ -26,7 +26,9 @@ package model
 //	         starts as member: roles are signed in the config repo and mirrored
 //	         from it, never set from a request (TEAM-M6-03), so the invite's
 //	         role is answered for the device that admits the person's first
-//	         device, which signs it. The invite is spent in the same
+//	         device, which signs it. Its id is the one the team's IdP was
+//	         answered for the person, where one provisioned them, so that its
+//	         active=false finds them (§7.6). The invite is spent in the same
 //	         transaction, and owes an admin event
 //	         `ur login --invite` accepts with a one-command admin token that the
 //	         person consented to for this one invite: {invite_id,
@@ -38,9 +40,12 @@ package model
 //	         person who accepted it is answered the same membership while it
 //	         lives, with another key for another token, AcceptKeyLimit keys an
 //	         invite; anyone else, and a person removed since, finds no invite
+//	in       a person who is in the team already spends no invite. The refusal
+//	         names the team, so an app can open it; a suspended person's doesn't
 //	wait     where every seat the team pays for is taken the person joins and
-//	         waits (team_seat_model.go): waiting_for_seat, and no key. The same
-//	         command run again gives one once they have a seat
+//	         waits (team_seat_model.go): waiting_for_seat with approver_roles,
+//	         who may add one, and no key. The same command run again gives one
+//	         once they have a seat. The invite's creation says so too, seats_full
 //	switch   POST /auth/network-switch {network_id} (network_invite_controller.go)
 //	end      an invite is accepted only while the member who made it may invite
 //	         a person as its role, and ends with their membership, with that
@@ -241,9 +246,13 @@ type CreateNetworkMemberInviteError struct {
 type CreateNetworkMemberInviteResult struct {
 	InviteId *server.Id `json:"invite_id,omitempty"`
 	// ur-invite-<invite_id>-<secret>, which this answer alone holds
-	InviteBearer string                          `json:"invite_bearer,omitempty"`
-	ExpireTime   *time.Time                      `json:"expire_time,omitempty"`
-	Error        *CreateNetworkMemberInviteError `json:"error,omitempty"`
+	InviteBearer string     `json:"invite_bearer,omitempty"`
+	ExpireTime   *time.Time `json:"expire_time,omitempty"`
+	// every seat the team bought is taken, so the person will wait for one
+	// more, which a member of one of approver_roles adds at ur.io (§20.9)
+	SeatsFull     bool                            `json:"seats_full,omitempty"`
+	ApproverRoles []NetworkMemberRole             `json:"approver_roles,omitempty"`
+	Error         *CreateNetworkMemberInviteError `json:"error,omitempty"`
 }
 
 // Never the bearer.
@@ -320,6 +329,7 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	var refusedErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
+		created.SeatsFull, created.ApproverRoles = false, nil
 		access, permitted := networkInviterInTx(ctx, tx, byJwt, self.now())
 		if !permitted || !access.InvitesAs(args.Role) {
 			message := networkInviteRefusedMessage
@@ -365,6 +375,16 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 			expireTime,
 			*byJwt.MemberId,
 		))
+		if NetworkMemberRoleTakesSeat(args.Role) && !TeamSeatsInTx(ctx, tx, byJwt.NetworkId, now).Free() {
+			// the person will join and wait (team_seat_model.go)
+			created.SeatsFull, created.ApproverRoles = true, TeamSeatApproverRoles()
+		}
+		if scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, byJwt.NetworkId, email, now); scimUserId != nil && server.SidecarInviteScimUserLinked() {
+			// the id the team's IdP knows the person by, for a join past the
+			// queue's 7 days, and so that its active=false ends this invitation
+			// with the others (network_scim_model.go)
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_invite SET scim_user_id = $2 WHERE invite_id = $1`, inviteId, *scimUserId))
+		}
 		event := NewSessionAdminEvent(clientSession, AdminEventActionMemberInviteCreate, AdminEventTargetMemberInvite, &inviteId)
 		AddAdminEventInTx(ctx, tx, event)
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, byJwt.NetworkId, &SecurityNetworkAuthorityChange{
@@ -443,19 +463,23 @@ func (self *AcceptNetworkMemberInviteArgs) bearer(adminCommand *session.AdminCom
 
 type AcceptNetworkMemberInviteError struct {
 	Message string `json:"message"`
+	// a NetworkInviteCode* value (network_invite_read.go)
+	Code string `json:"code,omitempty"`
 }
 
 // Prints without the key.
 type AcceptNetworkMemberInviteResult struct {
+	// the team; with a refusal, only where the person is a member of it already
 	NetworkId *server.Id `json:"network_id,omitempty"`
 	MemberId  *server.Id `json:"member_id,omitempty"`
 	// the role the invite names, which the device that admits the member's
 	// first device signs; the membership holds member until the config repo
 	// gives it
 	InvitedRole NetworkMemberRole `json:"invited_role,omitempty"`
-	// every paid seat is taken: the member has no access, and gets no key, until one is added or
-	// becomes free
-	WaitingForSeat bool `json:"waiting_for_seat,omitempty"`
+	// every paid seat is taken: the member has no access, and gets no key, until
+	// a member of one of approver_roles adds one or one becomes free (§20.9)
+	WaitingForSeat bool                `json:"waiting_for_seat,omitempty"`
+	ApproverRoles  []NetworkMemberRole `json:"approver_roles,omitempty"`
 	// the key the person's own device enrolls with, which the first answer to an
 	// admin token alone holds
 	AuthKey string                          `json:"auth_key,omitempty"`
@@ -510,7 +534,7 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		}
 	}
 	refusal := func(message string) *AcceptNetworkMemberInviteResult {
-		return &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: message}}
+		return &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: message, Code: networkInviteCode(message)}}
 	}
 	bearer, ok := args.bearer(adminCommand)
 	if !ok {
@@ -580,12 +604,20 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			memberId, waits, joined := joinNetworkByInviteInTx(ctx, tx, inviteId, invite, byJwt.UserId, now)
 			if !joined {
 				answer = refusal(networkInviteAlreadyMemberMessage)
+				// the invite stays unspent, and its team is named, so an app can
+				// open it; not to a suspended person, who can't
+				if member := GetNetworkMemberOfUserInTx(ctx, tx, invite.networkId, byJwt.UserId); member != nil && !member.Pending {
+					answer.NetworkId = &member.NetworkId
+				}
 				return
 			}
 			invite.acceptMemberId, waiting = &memberId, waits
 		}
 		networkId, memberId := invite.networkId, *invite.acceptMemberId
 		answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, MemberId: &memberId, InvitedRole: invite.role, WaitingForSeat: waiting}
+		if waiting {
+			answer.ApproverRoles = TeamSeatApproverRoles()
+		}
 		if adminCommand == nil {
 			return
 		}
@@ -628,6 +660,22 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		return nil, answerErr
 	}
 	return answer, nil
+}
+
+// POST /network/member-invite at a clock and tier a test gives.
+func Testing_CreateNetworkMemberInvite(args *CreateNetworkMemberInviteArgs, clientSession *session.ClientSession, now func() time.Time, tierOf func(ctx context.Context, networkId server.Id) NetworkTier) (*CreateNetworkMemberInviteResult, error) {
+	return testingNetworkInvites(now, tierOf).create(args, clientSession)
+}
+
+// POST /network/member-invite-accept at a clock and tier a test gives.
+func Testing_AcceptNetworkMemberInvite(args *AcceptNetworkMemberInviteArgs, clientSession *session.ClientSession, now func() time.Time, tierOf func(ctx context.Context, networkId server.Id) NetworkTier) (*AcceptNetworkMemberInviteResult, error) {
+	return testingNetworkInvites(now, tierOf).accept(args, clientSession)
+}
+
+func testingNetworkInvites(now func() time.Time, tierOf func(ctx context.Context, networkId server.Id) NetworkTier) *networkInvites {
+	invites := newNetworkInvites()
+	invites.now, invites.tierOf = now, tierOf
+	return invites
 }
 
 // The invite, its row held to the end of tx; nil for none.
@@ -684,7 +732,14 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 	email := invite.email
 	// a person who waited already had the notice of their seat then
 	waited := false
+	var scimUserId *server.Id
+	if GetNetworkMemberOfUserInTx(ctx, tx, invite.networkId, userId) == nil {
+		// the person's id at the team's IdP, so that its active=false finds them
+		// (§7.6); nil for a new one
+		scimUserId = takeNetworkScimUserIdInTx(ctx, tx, invite.networkId, email, now)
+	}
 	member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+		MemberId:  scimUserId,
 		NetworkId: invite.networkId,
 		UserId:    userId,
 		Email:     &email,
@@ -692,7 +747,8 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 	}, invite.role, now)
 	if errors.Is(err, ErrNetworkMemberExists) {
 		// a person who came by the team's IdP and waits for an admin: the
-		// invite is that admin's word
+		// invite is that admin's word. Or one who waits for a seat, and now in
+		// this invite's role
 		waited = true
 		member, waiting = joinPendingNetworkMemberInTx(ctx, tx, invite, userId)
 		if member == nil {
@@ -724,7 +780,9 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 // Makes the membership that a sign-in through the team's IdP left waiting for an
 // admin (§7.6) the one the invite gives: it waits for nobody but its seat, which
 // it holds, or waits for, since that sign-in, unless the invite's role takes
-// none. Nil for any other membership of the user's.
+// none. One that waits for its seat alone keeps its place in the same way. Nil
+// for any other membership of the user's, and for a suspended one, which an
+// Owner or Admin brings back and no invite does.
 func joinPendingNetworkMemberInTx(ctx context.Context, tx server.PgTx, invite *networkInviteRow, userId server.Id) (member *NetworkMember, waiting bool) {
 	result, err := tx.Query(
 		ctx,
@@ -736,7 +794,7 @@ func joinPendingNetworkMemberInTx(ctx context.Context, tx server.PgTx, invite *n
 				pending = $5 AND seat_wait_time IS NOT NULL,
 				seat_wait_time = CASE WHEN $5 THEN seat_wait_time ELSE NULL END,
 				seat_wait_pending = false
-			WHERE network_id = $1 AND user_id = $2 AND `+networkMemberAwaitsAdminSql+`
+			WHERE network_id = $1 AND user_id = $2 AND pending AND NOT `+networkMemberSuspendedSql()+`
 			RETURNING member_id, pending
 		`,
 		invite.networkId,

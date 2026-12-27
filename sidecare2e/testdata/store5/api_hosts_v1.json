@@ -19,28 +19,28 @@
     {
       "host": "evs.store-five.example",
       "tcp": 10443,
-      "need": "required: storage",
+      "need": "required: the hosted store, on Pro and Team, and on Community in a downgrade's grace",
       "service": "evs",
-      "requirement": "required"
+      "requirement": "hosted-store"
     },
     {
       "host": "gkm.store-five.example",
       "tcp": 10443,
-      "need": "required: MLS",
+      "need": "required: MLS, on Pro and Team, and on Community in a downgrade's grace",
       "service": "gkm",
-      "requirement": "required"
+      "requirement": "hosted-store"
     },
     {
       "host": "connect.store-five.example",
       "tcp": 10443,
-      "need": "rungs 1-2: RPC, streams, sockets, mail, bridge; UDP 443 (H3) optional",
+      "need": "rungs 1-2: RPC, streams, sockets, mail, bridge, a Community store; UDP 443 (H3) optional",
       "service": "platform",
       "requirement": "streams"
     },
     {
       "host": "sockets.store-five.example",
       "tcp": 10443,
-      "need": "with sockets",
+      "need": "with sockets, a Community store among them",
       "service": "sockets",
       "requirement": "sockets"
     },
@@ -73,7 +73,7 @@
     {
       "host": "ur-io.store-five.example",
       "tcp": 10443,
-      "need": "optional: install.sh, the release key, this list",
+      "need": "optional: install.sh, the release key, this list, ur update's check",
       "service": "smtp-proof-keys",
       "requirement": "optional"
     }

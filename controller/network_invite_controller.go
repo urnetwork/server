@@ -12,7 +12,10 @@ package controller
 //	         owns or a team it is a live member of. The target's sign-in rule
 //	         holds: an SSO-required team refuses every switch, since no
 //	         credential of another network came through the team's IdP (§7.6),
-//	         and its members sign in through the IdP alone
+//	         and its members sign in through the IdP alone. Nor does a sign-in
+//	         that came through a team's IdP buy one for any other network: that
+//	         IdP authenticates its own network alone (§7.6), and could name
+//	         anyone it likes
 //
 // The invitations themselves are model/network_invite_model.go's.
 

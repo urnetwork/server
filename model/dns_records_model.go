@@ -18,7 +18,8 @@ package model
 //     whether it was, and the record may be a later one now: the device reads the zone;
 //  2. the network's per-network lock (dns_records:<network_id>), which every user writer takes first, and its label,
 //     allocated on first need;
-//  3. the standing (§21.7, ServiceHost.Abuse's shape): suspended refuses, not loaded answers unavailable;
+//  3. the standing (§21.7, ServiceHost.Abuse's shape): suspended refuses, not loaded answers unavailable, once the
+//     write has waited for it before its transaction (awaitDnsStanding);
 //  4. network_verified for an upsert creating a public name, an A, AAAA, CNAME, MX or SRV owner, else
 //     QuotaRefusal{limit_key: verification} (owner decision 96);
 //  5. probation, or restricted, which takes its limits: no A, AAAA or CNAME, and at most probation_dns_entries
@@ -102,6 +103,9 @@ type DnsRecordsSettings struct {
 	DkimCnameLookupMaxCount int
 	// How many of one read's lookups run at once: 8. Non-positive runs one at a time.
 	DkimCnameLookupConcurrency int
+	// How long a write or an alias's claim waits for the network's standing where the gate has yet to load it: 5 s, as a
+	// compute admission waits (ComputeAbuseSettings.StandingWait). Non-positive waits for none.
+	StandingWait time.Duration
 }
 
 func DefaultDnsRecordsSettings() *DnsRecordsSettings {
@@ -112,6 +116,7 @@ func DefaultDnsRecordsSettings() *DnsRecordsSettings {
 		DkimCnameLookupTimeout:     5 * time.Second,
 		DkimCnameLookupMaxCount:    64,
 		DkimCnameLookupConcurrency: 8,
+		StandingWait:               5 * time.Second,
 	}
 }
 
@@ -172,6 +177,27 @@ func SetDnsRecordsAbuseGate(abuse sidecar.AbuseGate) (restore func()) {
 		defer dnsRecordsDeps.stateLock.Unlock()
 		dnsRecordsDeps.abuse = previous
 	}
+}
+
+// An AbuseGate that can wait for a network it has not loaded (NetworkAbuseGate.AwaitStanding).
+type dnsStandingWaiter interface {
+	AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool)
+}
+
+// Waits until the installed gate has loaded the network's standing and network_verified, StandingWait at most. A gate
+// reads a network once somebody asks for it, so a network's first write after this process started, or after some
+// minutes with none, was refused as unavailable for a read that was on its way. Runs before the write's transaction,
+// which holds locks that other writers wait for and judges by what the gate then holds.
+func awaitDnsStanding(ctx context.Context, networkId server.Id) {
+	abuse, _ := currentDnsRecordsDeps()
+	wait := currentDnsRecordsSettings().StandingWait
+	waiter, ok := abuse.(dnsStandingWaiter)
+	if !ok || wait <= 0 {
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	waiter.AwaitStanding(waitCtx, connect.Id(networkId))
 }
 
 // Reads limits in place of QUOTA's model, nil restoring it. Answers what puts the previous one back.
@@ -363,6 +389,16 @@ func parseDnsRecordsRequest(root string, request *sidecar.DnsRecordsRequest, use
 		if ttl == 0 {
 			ttl = userTtl
 		}
+		for _, value := range upsert.Values {
+			// the parser below drops what follows a ; outside quotes, and the zone would hold less than was asked for
+			if err := sidecar.CheckDnsRecordValue(value); err != nil {
+				return nil, dnsRecordsInvalid("%s %s: %v", owner, upsert.Type, err)
+			}
+			// and it reads each word of a TXT outside quotes as a string of its own, which readers join without the spaces
+			if err := sidecar.CheckDnsTextValue(value); err != nil && rrType == dns.TypeTXT {
+				return nil, dnsRecordsInvalid("%s %s: %v", owner, upsert.Type, err)
+			}
+		}
 		set := dnsservice.DnsRecordSet{Owner: owner, Type: rrType, Ttl: ttl, Kind: dnsservice.DnsRecordKindUser, Rdata: slices.Clone(upsert.Values)}
 		records, err := set.Records()
 		if err != nil {
@@ -446,6 +482,7 @@ func WriteDnsRecords(ctx context.Context, write *DnsRecordsWrite) ([]byte, error
 	if approval != nil && (write.Caller.SidecarId == nil || len(write.EffectKey) == 0) {
 		return nil, dnsRecordsInvalid("a decision needs a sidecar's token and an Idempotency-Key")
 	}
+	awaitDnsStanding(ctx, write.Caller.NetworkId)
 	now := write.Now
 	if now.IsZero() {
 		now = server.NowUtc()
@@ -609,7 +646,7 @@ func applyDnsRecordsInTx(
 		case !ok:
 			addCount += 1
 		case row.set.Kind != dnsservice.DnsRecordKindUser:
-			return nil, dnsRecordsInvalid("%s %s is the system's", set.Owner, dns.TypeToString[set.Type])
+			return nil, dnsSystemRecordRefusal(apex, row.set, set)
 		}
 	}
 	for _, key := range parsed.deletes {
@@ -748,6 +785,16 @@ func applyDnsRecordsInTx(
 	if _, err := EnsureNetworkZoneInTx(ctx, tx, networkId, root, ttl); err != nil {
 		return nil, err
 	}
+	if len(held) == 0 {
+		// the zone's set came to be just now, after step 6 judged a zone with none
+		for _, row := range getDnsZoneRowsInTx(ctx, tx, root, networkId) {
+			for _, set := range parsed.upserts {
+				if row.set.Key() == set.Key() && row.set.Kind != dnsservice.DnsRecordKindUser {
+					return nil, dnsSystemRecordRefusal(apex, row.set, set)
+				}
+			}
+		}
+	}
 	version, err = getDnsZoneVersionOrZeroInTx(ctx, tx, root, networkId)
 	if err != nil {
 		return nil, err
@@ -788,6 +835,18 @@ func applyDnsRecordsInTx(
 		return nil, err
 	}
 	return json.Marshal(&sidecar.DnsRecordsAnswer{Version: result.Serial})
+}
+
+// Why set may not take the system's held row's place. A TXT at the apex past its cap says so, since the system's record
+// and the caller's would be one set there (§12.7's lint).
+func dnsSystemRecordRefusal(apex string, held dnsservice.DnsRecordSet, set dnsservice.DnsRecordSet) error {
+	if set.Owner == apex && set.Type == dns.TypeTXT {
+		byteCount, err := dnsservice.DnsTxtByteCount(held, set)
+		if limit := dnsZoneSettings().UserRecords.ApexTxtMaxByteCount; err == nil && limit < byteCount {
+			return dnsRecordsInvalid("%s TXT would hold %d bytes, more than %d", set.Owner, byteCount, limit)
+		}
+	}
+	return dnsRecordsInvalid("%s %s is the system's", set.Owner, dns.TypeToString[set.Type])
 }
 
 // The zone's version, zero before its row.
@@ -919,6 +978,7 @@ func getDnsZoneViewInTx(ctx context.Context, tx server.PgTx, root string, networ
 		if alias := getNetworkLiveDnsAliasInTx(ctx, tx, root, networkId); alias != nil {
 			zone.Alias = alias.name
 			zone.AliasCertified = alias.certifiedTime != nil
+			zone.AliasNoMail = networkNameNoMailInTx(ctx, tx, root, alias.name, networkId)
 		}
 	} else {
 		result, err := tx.Query(
@@ -994,6 +1054,7 @@ func GetNetworkDns(ctx context.Context, root string, networkId server.Id) (*side
 			networkDns.CustomHosts, networkDns.CustomDomains = getNetworkDnsCustomInTx(ctx, tx, root, networkId)
 			// their selectors, looked up once the transaction has ended (QD-1130)
 			selectors = getNetworkDnsDkimSelectorsInTx(ctx, tx, root, networkId, networkDns.CustomDomains)
+			fillNetworkDnsMailZonesInTx(ctx, tx, root, networkId, networkDns.CustomDomains)
 			if limit, enforced := limits.LimitInTx(ctx, tx, networkId, DnsEntriesLimitKey); enforced {
 				networkDns.EntryLimit = limit
 			}

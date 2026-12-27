@@ -1,4 +1,5 @@
-// compute payout status's tests, over rows in memory.
+// Tests of the payout status command over scripted query answers: the order and the limit of the list, the forecast with
+// running enclaves, and what is refused before anything is read.
 
 package main
 
@@ -18,51 +19,51 @@ import (
 	"github.com/urnetwork/sidecar/model"
 )
 
-// An env with a database alone.
+// An env that has a database and nothing else.
 type payoutStatusTestEnv struct {
 	operator.Env
 	store operator.Db
 }
 
-// The database, or a read on it.
+// Answers the test's store as the env's database.
 func (self payoutStatusTestEnv) Db() (operator.Db, error) {
 	return self.store, nil
 }
 
-// A database that answers each query with the test's rows.
+// A database whose every answer is the test's function of the statement and its arguments.
 type payoutStatusTestStore struct {
 	operator.DbConn
 	query func(string, []any) [][]any
 }
 
-// The database, or a read on it.
+// Runs read on the store itself.
 func (self *payoutStatusTestStore) Db(_ context.Context, read func(operator.DbConn) error, _ ...operator.DbOption) error {
 	return read(self)
 }
 
-// Refused: the command writes nothing.
+// Refuses every transaction, since the command only reads.
 func (self *payoutStatusTestStore) Tx(context.Context, func(operator.DbTx) error, ...operator.DbOption) error {
 	return errors.New("unexpected transaction")
 }
 
-// The test's rows for the statement.
+// Answers the rows the test's function gives for the statement, its words joined by single spaces.
 func (self *payoutStatusTestStore) Query(_ context.Context, sql string, args ...any) (operator.DbRows, error) {
 	return &payoutStatusTestRows{values: self.query(strings.Join(strings.Fields(sql), " "), args)}, nil
 }
 
-// Rows in memory.
+// Rows given as values, read once from the first on.
 type payoutStatusTestRows struct {
 	values [][]any
 	index  int
 }
 
-// Steps to the next row.
+// Steps to the next row, if there is one.
 func (self *payoutStatusTestRows) Next() bool {
 	self.index++
 	return self.index <= len(self.values)
 }
 
-// Copies the row into the destinations.
+// Copies the row's values into dest, nil as the zero value, and refuses another number of columns.
 func (self *payoutStatusTestRows) Scan(dest ...any) error {
 	row := self.values[self.index-1]
 	if len(dest) != len(row) {
@@ -79,13 +80,13 @@ func (self *payoutStatusTestRows) Scan(dest ...any) error {
 	return nil
 }
 
-// No read fails.
+// No reading of given rows fails.
 func (self *payoutStatusTestRows) Err() error { return nil }
 
-// Nothing to close.
+// Holds nothing to release.
 func (self *payoutStatusTestRows) Close() {}
 
-// A payment without its credit comes first, and each provider's days follow from its last balance.
+// The list opens with the payments not credited yet, says when more exist than it shows, and gives each balance its days.
 func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 	const dollar = model.ComputeCreditNanoUsd
 	now := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
@@ -139,7 +140,7 @@ func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 		if env != "fixture" || !at.Equal(now) || limit != 3 {
 			t.Fatalf("status read for %q at %v, limit %d", env, at, limit)
 		}
-		return readComputePayoutStatus(ctx, payoutStatusTestEnv{store: store}, at, limit, config, treasury)
+		return readComputePayoutStatus(ctx, payoutStatusTestEnv{store: store}, nil, at, limit, config, treasury)
 	}
 	var out bytes.Buffer
 	if err := runComputePayoutStatus([]string{"fixture"}, settings, &out); err != nil {
@@ -168,7 +169,38 @@ func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 	}
 }
 
-// A usage error opens nothing.
+// The running enclaves' rates at one provider.
+type payoutStatusTestRates map[computeservice.ComputeProviderId]int64
+
+// Answers the hourly cost the test gave each provider.
+func (self payoutStatusTestRates) ProviderHourlyNanoUsd(operator.Env, context.Context) (map[computeservice.ComputeProviderId]int64, error) {
+	return self, nil
+}
+
+// The status shows the forecast the balance page fires on: a provider whose enclaves run is forecast at their cost, over
+// its floor. It once left them out, so the page fired on an account the status showed as covered.
+func TestPayoutStatusForecastCountsTheRunningEnclaves(t *testing.T) {
+	const dollar = model.ComputeCreditNanoUsd
+	config, err := computeservice.ParseGammaTreasuryConfig([]byte("providers:\n  cathedral: {method: manual, floor_usd: 20}\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := payoutStatusTestEnv{store: &payoutStatusTestStore{query: func(string, []any) [][]any { return nil }}}
+	for _, c := range []struct {
+		rates computeservice.ComputeTreasuryEnclaveRates
+		daily int64
+	}{{daily: 20 * dollar}, {rates: payoutStatusTestRates{computeservice.ComputeProviderIdCathedral: 2 * dollar}, daily: 48 * dollar}} {
+		status, err := readComputePayoutStatus(t.Context(), env, c.rates, time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC), 1, config, computeservice.DefaultGammaTreasurySettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if forecast := status.forecasts[computeservice.ComputeProviderIdCathedral]; forecast == nil || forecast.DailyNanoUsd != c.daily {
+			t.Errorf("the forecast with rates %v: %+v", c.rates, forecast)
+		}
+	}
+}
+
+// A line that names no env, a path for one, or a word too many is a usage error, and nothing is read for it.
 func TestPayoutStatusRefusesBadArgumentsBeforeReading(t *testing.T) {
 	settings := defaultComputePayoutStatusSettings()
 	settings.read = func(context.Context, string, time.Time, int) (*computePayoutStatus, error) {
@@ -183,7 +215,7 @@ func TestPayoutStatusRefusesBadArgumentsBeforeReading(t *testing.T) {
 	}
 }
 
-// The env on the command line has to be the one WARP_ENV names.
+// A process of no env, or of another one, prints no status and names WARP_ENV.
 func TestPayoutStatusRequiresExactEnvironment(t *testing.T) {
 	for _, warpEnv := range []string{"", "elsewhere"} {
 		t.Setenv("WARP_ENV", warpEnv)

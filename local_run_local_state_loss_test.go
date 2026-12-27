@@ -99,12 +99,18 @@ func localMetadataPreflight(t *testing.T, lockDir, hostsPath, probeRecord string
 	if err := os.WriteFile(probePath, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$WARP_TEST_ENV_PROBE_RECORD\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// the launcher's names answer its address, whatever this machine's own resolver holds
+	resolverPath, _ := writeTestEnvironmentHostResolver(t, map[string][]string{
+		localPostgresHost: {localDedicatedAddress},
+		localRedisHost:    {localDedicatedAddress},
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "./test-env.sh")
 	cmd.Env = testCommandEnvironment(map[string]string{
 		"TMPDIR":                                filepath.Dir(probeRecord),
 		"WARP_TEST_ENV_TEST_HOSTS_FILE":         hostsPath,
+		"WARP_TEST_ENV_HOST_RESOLVER":           resolverPath,
 		"WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR": lockDir,
 		"WARP_TEST_ENV_PROBE_RECORD":            probeRecord,
 		"WARP_TEST_ENV_TCP_PROBE":               probePath,

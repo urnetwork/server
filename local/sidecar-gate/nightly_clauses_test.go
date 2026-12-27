@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -102,5 +103,70 @@ func TestNightlyT3RequiresEveryClauseToRunAndPass(t *testing.T) {
 	var out bytes.Buffer
 	if runNightlyClauses(context.Background(), options, clauses, &out, io.Discard) || !strings.Contains(out.String(), "test process failed") {
 		t.Errorf("lost a wrapper failure after the test passed: %s", &out)
+	}
+}
+
+// A clause that did not pass hides none after it: each runs and is reported, and the run fails naming the one.
+func TestNightlyT3RunsEveryClausePastAFailure(t *testing.T) {
+	options := writeGateFixture(t, "gates: {}\n", "ids: {}\n")
+	serverDir := filepath.Join(options.root, "server")
+	if err := os.Rename(filepath.Join(options.root, "fixture"), serverDir); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(serverDir, "evshost")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clauses := []*fault.ClauseRegistration{
+		fault.LookupClause("FS-1", "concurrent retries"),
+		fault.LookupClause("FS-1", "unknown deletes nothing"),
+	}
+	wrapper := filepath.Join(options.root, "stores.sh")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\ncd \"$1\" || exit 1\nshift\nexec go test \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	options.environ = append(options.environ, gateStoreWrapperVariable+"="+wrapper)
+	source := "//go:build sidecar_testhooks && sidecar_localstack && sidecar_pending\n\npackage evshost\nimport \"testing\"\nfunc TestFs1ConcurrentRetriesOnT3(t *testing.T) { t.Fatal(\"planted\") }\nfunc TestFs1UnknownDeletesNothingOnT3(t *testing.T) {}\n"
+	if err := os.WriteFile(filepath.Join(directory, "clause_test.go"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, progress bytes.Buffer
+	if runNightlyClauses(t.Context(), options, clauses, &out, &progress) {
+		t.Fatalf("a run with a failed clause passed: %s", &out)
+	}
+	if !strings.Contains(out.String(), clauses[0].Id()+": "+gateFail) || !strings.Contains(out.String(), clauses[1].Id()+": "+gatePass) {
+		t.Errorf("want the first failed and the second passed: %s", &out)
+	}
+	if want := "1 of 2 did not pass: " + clauses[0].Id() + "\n"; !strings.Contains(progress.String(), want) {
+		t.Errorf("the run did not say %q: %s", want, &progress)
+	}
+}
+
+// Every T3 clause is in exactly one part, and what is no part takes none.
+func TestNightlyT3ClausesPartsHoldEachClauseOnce(t *testing.T) {
+	all, err := nightlyClauseTests(fault.RegisteredClauses(), "")
+	if err != nil || len(all) == 0 {
+		t.Fatalf("%d T3 clauses: %v", len(all), err)
+	}
+	const count = 7
+	seen := map[string]int{}
+	for index := range count {
+		part, err := nightlyClauseTests(fault.RegisteredClauses(), fmt.Sprintf("%d/%d", index+1, count))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, clauseTest := range part {
+			seen[clauseTest.clause.Id()] += 1
+		}
+	}
+	for _, clauseTest := range all {
+		if seen[clauseTest.clause.Id()] != 1 {
+			t.Errorf("%s is in %d parts", clauseTest.clause.Id(), seen[clauseTest.clause.Id()])
+		}
+	}
+	for _, part := range []string{"0/7", "8/7", "1", "a/b", "1/0", "1/100000"} {
+		if taken, err := nightlyClauseTests(fault.RegisteredClauses(), part); err == nil {
+			t.Errorf("%q took %d clauses", part, len(taken))
+		}
 	}
 }

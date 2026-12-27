@@ -17,12 +17,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -42,6 +44,7 @@ func TestE2eUserModel6(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newUserModelClose(t, "MODEL-6", userModelReconcile, "the case reads each acknowledgment in the network's signed config, by its member and device, on the runner (assertUserModelRunnerCard)")
 	requireUserSdkFixture(t)
 	executable := os.Getenv("UR_START3_CLI")
 	if executable == "" {
@@ -69,10 +72,14 @@ func TestE2eUserModel6(t *testing.T) {
 			t.Fatalf("the tagged runner's enrolled broker catalog: version %d, %v", catalog.Version, err)
 		}
 		adminCli := newUserGatewayCli(t, ctx, executable, admin.Sidecar(), adminDevice.Router)
+		adminApp := net6SdkApp(t, ctx, admin.Sidecar(), sidecar.DaemonComputeDisclosureMethods(nil))
+		adminApp.SetDisclosureLocale("en")
+		hearCaseApp(t, adminApp)
 		gateway, client, request := newUserModelRunnerGateway(t, ctx, world, runner, runnerSettings, device.Router)
 		defer gateway.Close()
 		defer client.CloseIdleConnections()
 
+		const runnerDevice, runnerView = "the runner", "what its harness is answered"
 		refuse := func(key string, version uint32, sent int) {
 			t.Helper()
 			request.key = key
@@ -82,9 +89,11 @@ func TestE2eUserModel6(t *testing.T) {
 				!bytes.Contains(reply.body, []byte("ur disclosures ack "+directFixtureDisclosure+" --network")) {
 				t.Fatalf("the runner's missing network acknowledgment: HTTP %d %s, %v", reply.status, reply.body, reply.err)
 			}
+			closing.Screens().Showed(runnerDevice, runnerView, string(reply.body))
 			requireUserDirectCalls(t, world, sent)
 		}
 		refuse("before-network-ack", 2, 0)
+		requireUserModelRunnerCannotAck(t, ctx, runner)
 		if _, err := runner.core.AckNetworkDisclosure(ctx, &sidecar.ComputeNetworkDisclosureAckArgs{
 			Id: directFixtureDisclosure, Version: 2, Locale: "en", Origin: sidecar.SidecarActConfirmed,
 		}); !errors.Is(err, sidecar.ErrNetworkDisclosureRefused) {
@@ -110,9 +119,8 @@ func TestE2eUserModel6(t *testing.T) {
 			t.Fatal("the runner's config link did not go offline")
 		}
 		cancel()
-		pin := confirmUserModelRunnerDisclosure(t, ctx, adminCli, admin, 2, func() {
-			requireUserDirectCalls(t, world, 0)
-		})
+		pin := acceptUserModelRunnerDisclosure(t, ctx, adminApp, admin, 2)
+		requireUserDirectCalls(t, world, 0)
 		if pin.GetVersion() <= before || config.Pin().GetVersion() >= pin.GetVersion() {
 			t.Fatal("the offline runner applied the network acknowledgment before reconnecting")
 		}
@@ -139,6 +147,7 @@ func TestE2eUserModel6(t *testing.T) {
 				!bytes.Contains(reply.body, []byte(directFixtureAnswer)) {
 				t.Fatalf("the authorized tagged runner's gateway answer: HTTP %d %s, %v", reply.status, reply.body, reply.err)
 			}
+			closing.Screens().Showed(runnerDevice, runnerView, string(reply.body))
 			calls, _ := keeps.snapshot()
 			if len(calls) != count {
 				t.Fatalf("the runner retained %d calls, want %d", len(calls), count)
@@ -225,6 +234,9 @@ func TestE2eUserModel6(t *testing.T) {
 		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-3*directFixtureCharge || balance.HeldNanoUsd != 0 {
 			t.Fatalf("the team's balance after exactly three admitted calls: %+v, %v", balance, err)
 		}
+		closing.plant(userModelTold, directFixtureAnswer)
+		closing.Screens().Says(runnerDevice, runnerView, "ur disclosures ack "+directFixtureDisclosure+" --network", directFixtureAnswer)
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}
@@ -414,7 +426,7 @@ func enrollUserModelRunner(t testing.TB, ctx context.Context, world *directCompu
 	}
 	pin, err := team.FileStatement(ctx, owner, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(),
-		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: "ed25519", TagIds: [][]byte{tagId.Bytes()},
+		IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: model.SidecarIdentityAlgDouble, TagIds: [][]byte{tagId.Bytes()},
 		Ephemeral: true, NotAfter: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
@@ -525,6 +537,29 @@ func userModelRunnerDisclosureView(t testing.TB, ctx context.Context, running *s
 	return nil
 }
 
+// Ana opens the network settings of her app, which shows the whole text, and accepts what it showed for the network.
+// An app that has yet to show a text has nothing to accept.
+func acceptUserModelRunnerDisclosure(t testing.TB, ctx context.Context, app *sdk.Sidecar, admin *sidecart3.T3Device, version uint32) *bridge.AuthPin {
+	t.Helper()
+	if err := app.AckNetworkDisclosure(directFixtureDisclosure); err == nil {
+		t.Fatal("the app accepted a disclosure it had not shown")
+	}
+	core := userModelRunnerDisclosureView(t, ctx, admin.Sidecar(), version)
+	shown := safetyRouteView(t, app, directFixtureDisclosure)
+	if shown.Version != version || shown.Locale != "en" || shown.Revision != core.Revision || shown.Summary == "" || shown.Summary != core.Summary ||
+		len(shown.Exposed) == 0 || !slices.Equal(shown.Exposed, core.Exposed) || !slices.Equal(shown.Private, core.Private) || shown.Network != nil {
+		t.Fatalf("the app did not show Ana the whole text she accepts: %+v, want %+v", shown, core)
+	}
+	if err := app.AckNetworkDisclosure(directFixtureDisclosure); err != nil {
+		t.Fatalf("Ana's acceptance in the app for the network: %v", err)
+	}
+	config := admin.Follower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return config.Pin()
+}
+
 func confirmUserModelRunnerDisclosure(t testing.TB, ctx context.Context, cli *userGatewayCli, admin *sidecart3.T3Device, version uint32, beforeAnswer func()) *bridge.AuthPin {
 	t.Helper()
 	view := userModelRunnerDisclosureView(t, ctx, admin.Sidecar(), version)
@@ -621,6 +656,30 @@ func newUserModelRunnerGateway(t testing.TB, ctx context.Context, world *directC
 	}
 }
 
+// What a job on the runner can type: the network's acknowledgment and its removal both want a person at a terminal, which
+// a job has not.
+func requireUserModelRunnerCannotAck(t testing.TB, ctx context.Context, runner *userCiRunner) {
+	t.Helper()
+	for _, method := range sidecar.DaemonComputeDisclosureMethods(nil) {
+		if err := runner.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, act := range []string{"ack", "remove"} {
+		command := exec.CommandContext(ctx, runner.binary, "disclosures", act, directFixtureDisclosure, "--network")
+		command.Dir, command.Env = runner.dir, userModelRunnerEnv(runner)
+		if output, err := runUserCliWithoutTty(command); err == nil || !bytes.Contains(output, []byte("needs a terminal")) {
+			t.Fatalf("the runner's own ur disclosures %s --network: %v\n%s", act, err, output)
+		}
+	}
+}
+
+// The environment of a command that a job runs beside the runner's daemon.
+func userModelRunnerEnv(runner *userCiRunner) []string {
+	return []string{"HOME=" + runner.dir, "XDG_RUNTIME_DIR=" + runner.dir, "XDG_CONFIG_HOME=" + runner.dir,
+		"XDG_STATE_HOME=" + runner.dir, "UR_INSTANCE=ci", "TERM=dumb"}
+}
+
 // Proves the listener and requests a token through the actual CLI. The shell
 // parks the child until its real peer PID can be attached to the fixture harness.
 func userModelRunnerGatewayToken(t testing.TB, ctx context.Context, runner *userCiRunner, processes *sidecartest.FakeProcessTable, agent string) string {
@@ -628,8 +687,7 @@ func userModelRunnerGatewayToken(t testing.TB, ctx context.Context, runner *user
 	command := exec.CommandContext(ctx, "/bin/sh", "-c", `IFS= read -r ready || exit 1; exec "$@"`, "fixture-gateway-token",
 		runner.binary, "gateway", "token", "--harness=codex", "--agent="+agent)
 	command.Dir = runner.dir
-	command.Env = []string{"HOME=" + runner.dir, "XDG_RUNTIME_DIR=" + runner.dir, "XDG_CONFIG_HOME=" + runner.dir,
-		"XDG_STATE_HOME=" + runner.dir, "UR_INSTANCE=ci", "TERM=dumb"}
+	command.Env = userModelRunnerEnv(runner)
 	var output bytes.Buffer
 	command.Stdout = &output
 	ready, err := command.StdinPipe()

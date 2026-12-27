@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // Follow one campaign lot from the redemption race through real billing.
 // The only paid return goes through the signed fake Stripe event handler.
@@ -26,17 +26,19 @@ const (
 	userPayRoomDebit   = userPayRoomSeconds * userPayRoomHourly / 3600
 )
 
-func runUserPayCampaign(ctx context.Context, world *computeLedgerStripeFixture) {
+// See the file's comment.
+func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedgerStripeFixture, closing *caseClose) {
 	t := world.t
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-pay-campaign"
-	settings.OwnerDeviceCount = 2
+	settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 	settings.OwnerDeviceSettings = world.configureStripeBuyer
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
 	device, second := team.Owner.Devices()[0], team.Owner.Devices()[1]
 	cleo, err := world.NewPerson(ctx, "cleo-campaign")
 	if err != nil {
@@ -80,7 +82,7 @@ func runUserPayCampaign(ctx context.Context, world *computeLedgerStripeFixture) 
 		}
 	}
 	world.checkPromoCredit(ctx, owner, nil, 0)
-	results := redeemComputePromoTogether(ctx, code.Code, [2]*sidecar.ComputeClient{owner, reader})
+	results := redeemComputePromoTogether(ctx, [2]string{code.Code, code.Code}, [2]*sidecar.ComputeClient{owner, reader})
 	for _, result := range results {
 		if result.err != nil || result.redemption == nil || !result.redemption.ExpireTime.Equal(world.clock.Now().Add(30*24*time.Hour)) {
 			t.Fatalf("expected one thirty-day promotion: %+v, %v", result.redemption, result.err)
@@ -90,6 +92,7 @@ func runUserPayCampaign(ctx context.Context, world *computeLedgerStripeFixture) 
 	if results[1].redemption.LotId != promo.LotId {
 		t.Fatal("the retry created a second promotion lot")
 	}
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	_, err = limited.Redeem(ctx, other.Code)
 	requireComputeRefusal(t, err, http.StatusForbidden, sidecar.ComputeRefusalMayNotBuy)
 	_, err = reader.Redeem(ctx, other.Code)
@@ -131,6 +134,14 @@ func runUserPayCampaign(ctx context.Context, world *computeLedgerStripeFixture) 
 	returnUserPayCredit(ctx, world, owner, reader, intent, lot.LotId, paid, paid-debit)
 	checkUserPayWallet(ctx, world, reader, remainder, remainder)
 	refuseUserPayPromoSearch(ctx, world, device)
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: amount + paid, givenBack: paid - debit, files: []*caseRepoFile{note},
+		kindSpent: map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: modelDebit, computemodel.ComputeChargeKindEnclaveRun: userPayRoomDebit,
+			computemodel.ComputeChargeKindWebSearch: debit,
+		},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "sidecar_admit"},
+	})
 }
 
 func checkUserPayWallet(ctx context.Context, world *computeLedgerStripeFixture, reader *sidecar.ComputeClient, balance, promo int64) {

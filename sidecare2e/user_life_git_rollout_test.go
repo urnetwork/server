@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,14 +30,14 @@ func TestE2eUserLife6(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runLifeGitHelperRollout(t, true)
+	runLifeGitHelperRollout(t)
 	if qualification == nil {
 		return
 	}
-	if !t.Run("stock-evs-format-one-rollback", TestE2eUserLife6HostedEvsProcessRollback) {
+	if !t.Run("stock-evs-rollback", TestE2eUserLife6HostedEvsProcessRollback) {
 		return
 	}
-	if !t.Run("stock-evs-format-transition", func(t *testing.T) { runLife6EvsFormatTransition(t, qualification) }) {
+	if !t.Run("stock-evs-versionless-rollback", func(t *testing.T) { runLife6EvsVersionlessRollback(t, qualification) }) {
 		return
 	}
 	qualification.completed = true
@@ -67,17 +66,14 @@ func readLife6Qualification(t *testing.T) *life6Qualification {
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("LIFE-6 scheduling requires the two-versions stack variant, an explicit chaos mode and a canonical decimal seed")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("LIFE-6 stock scheduling requires a private namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "LIFE-6 stock scheduling")
 	for _, name := range []string{"UR_LIFE6_OLDER_BINARY", "UR_LIFE6_NEWER_BINARY", "UR_LIFE6_EVS_OLDER_BINARY",
 		"UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_OLDER_SHA256", "UR_LIFE6_EVS_NEWER_SHA256"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("LIFE-6 stock scheduling requires the pinned artifact setting %s", name)
 		}
 	}
-	checkpoints := [...]string{life6AfterLegacyWrite, life6AfterFormatActivation, life6AfterFormatRollback}
+	checkpoints := [...]string{life6AfterOlderWrite, life6AfterNewerWrite, life6AfterRollback}
 	return &life6Qualification{seed: seedText, checkpoint: checkpoints[seed%uint64(len(checkpoints))], chaos: chaos == "1"}
 }
 
@@ -98,12 +94,9 @@ func (self *life6Qualification) report(t *testing.T) {
 		self.seed, self.chaos, self.faults)
 }
 
-// The original helper-only control also accepts two artifacts of one revision.
-func TestE2eUserLife6HostedGitHelperRollout(t *testing.T) {
-	runLifeGitHelperRollout(t, false)
-}
-
-func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
+// Rolls the two builds of ur's Git helper over Dana's devices and back again, with evs and gkm restarted between the
+// steps, and reads all of the signed work on a device admitted after that.
+func runLifeGitHelperRollout(t *testing.T) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	older := os.Getenv("UR_LIFE6_OLDER_BINARY")
@@ -116,17 +109,18 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 	if olderDigest == newerDigest {
 		t.Fatal("the rollout requires two different ur artifacts")
 	}
-	if restartHosts && (olderRevision == "" || newerRevision == "" || olderRevision == newerRevision) {
+	if olderRevision == "" || newerRevision == "" || olderRevision == newerRevision {
 		t.Fatal("the hosted rollout requires ur artifacts with two distinct recorded source revisions")
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock Git")
 	}
+	closing := newCaseClose(t, "LIFE-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		origin := newUserStoreEvsOrigin(t, world)
@@ -151,6 +145,11 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 		writerBin, readerBin := t.TempDir(), t.TempDir()
 		installLifeGitHelper(t, writerBin, older)
 		installLifeGitHelper(t, readerBin, newer)
+		deviceNames := map[sidecar.Id]string{
+			network.Clients[0].Sidecar().Identity().SidecarId: "laptop", network.Clients[1].Sidecar().Identity().SidecarId: "desktop",
+			phone.app.Core().Identity().SidecarId: "phone",
+		}
+		statements := []string{"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop"}
 		writer := newUserStoreGitDevice(ctx, t, network.Clients[0], git, writerBin)
 		reader := newUserStoreGitDevice(ctx, t, network.Clients[1], git, readerBin)
 		url := "ur://" + writer.label + "/id:" + repo.String()
@@ -165,14 +164,12 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 			{writerArtifact: newer, readerArtifact: older, path: "during.txt", body: "data acknowledged after the client upgrade\n"},
 			{writerArtifact: older, readerArtifact: newer, path: "after.txt", body: "data acknowledged after the client rollback\n"},
 		}
-		if restartHosts {
-			phases = []lifeGitRolloutPhase{
-				{writerArtifact: older, readerArtifact: newer, restart: WorldBlockEvs, path: "before.txt", body: "data acknowledged before the EVS restart\n"},
-				{writerArtifact: newer, readerArtifact: newer, restart: WorldBlockGkm, path: "writer-upgraded.txt", body: "data acknowledged before the GKM restart\n"},
-				{writerArtifact: newer, readerArtifact: older, path: "reader-rolled-back.txt", body: "data acknowledged with the older reader\n"},
-				{writerArtifact: older, readerArtifact: older, path: "writer-rolled-back.txt", body: "data acknowledged after the writer rollback\n"},
-				{writerArtifact: older, readerArtifact: newer, path: "reader-upgraded.txt", body: "data acknowledged after the reader upgrade\n"},
-			}
+		phases = []lifeGitRolloutPhase{
+			{writerArtifact: older, readerArtifact: newer, restart: WorldBlockEvs, path: "before.txt", body: "data acknowledged before the EVS restart\n"},
+			{writerArtifact: newer, readerArtifact: newer, restart: WorldBlockGkm, path: "writer-upgraded.txt", body: "data acknowledged before the GKM restart\n"},
+			{writerArtifact: newer, readerArtifact: older, path: "reader-rolled-back.txt", body: "data acknowledged with the older reader\n"},
+			{writerArtifact: older, readerArtifact: older, path: "writer-rolled-back.txt", body: "data acknowledged after the writer rollback\n"},
+			{writerArtifact: older, readerArtifact: newer, path: "reader-upgraded.txt", body: "data acknowledged after the reader upgrade\n"},
 		}
 		for index := range phases {
 			phase := &phases[index]
@@ -213,34 +210,46 @@ func runLifeGitHelperRollout(t *testing.T, restartHosts bool) {
 			}
 			phase.awaitSignedFile(ctx, t, evs, repo, writerId)
 		}
-		if restartHosts {
-			reader.git("fsck", "--strict")
-			latest := &phases[len(phases)-1]
-			freshPhone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-			defer freshPhone.close(t)
-			userFindAdmitPhone(ctx, t, network.Owner(), freshPhone.app)
-			userStoreCatchUp(ctx, t, freshPhone)
-			freshCore := freshPhone.app.Core()
-			if freshCore.Identity().SidecarId == phone.app.Core().Identity().SidecarId {
-				t.Fatal("the newly admitted SDK device reused the original reader's identity")
-			}
-			freshEvs := freshCore.EvsClient()
-			if freshEvs == nil {
-				t.Fatal("the newly admitted SDK device has no authorized EVS client")
-			}
-			latest.awaitReadable(ctx, t, freshEvs.Repo(repoId))
-			for _, phase := range phases {
-				reader.git("merge-base", "--is-ancestor", phase.commit, latest.commit)
-				phase.awaitSignedFile(ctx, t, freshPhone.app.GetEvs(), repo, writerId)
-			}
-			t.Logf("after helper rollback a newly admitted SDK device verified all %d signed files", len(phases))
+		reader.git("fsck", "--strict")
+		latest := &phases[len(phases)-1]
+		freshPhone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer freshPhone.close(t)
+		userFindAdmitPhone(ctx, t, network.Owner(), freshPhone.app)
+		userStoreCatchUp(ctx, t, freshPhone)
+		freshCore := freshPhone.app.Core()
+		if freshCore.Identity().SidecarId == phone.app.Core().Identity().SidecarId {
+			t.Fatal("the newly admitted SDK device reused the original reader's identity")
 		}
+		freshEvs := freshCore.EvsClient()
+		if freshEvs == nil {
+			t.Fatal("the newly admitted SDK device has no authorized EVS client")
+		}
+		deviceNames[freshCore.Identity().SidecarId] = "new phone"
+		statements = append(statements, "sidecar_admit by laptop")
+		latest.awaitReadable(ctx, t, freshEvs.Repo(repoId))
+		for _, phase := range phases {
+			reader.git("merge-base", "--is-ancestor", phase.commit, latest.commit)
+			phase.awaitSignedFile(ctx, t, freshPhone.app.GetEvs(), repo, writerId)
+		}
+		t.Logf("after helper rollback a newly admitted SDK device verified all %d signed files", len(phases))
 		for _, phase := range phases {
 			file := userFindRead(ctx, t, evs, repo, phase.path, 0)
 			if !phase.matchesSignedFile(file, writerId) {
 				t.Errorf("the SDK lost or changed %s after rollback", phase.path)
 			}
 		}
+		ownerEvs, err := network.Owner().EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := []*caseRepoFile{}
+		for _, phase := range phases {
+			files = append(files, &caseRepoFile{repo: ownerEvs.Repo(repoId), path: phase.path,
+				versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(phase.body)}}})
+			lifePlant(world, "phone", phase.path, phase.body)
+		}
+		closing.expect(&caseNetwork{network: network.T3Network, client: network.Owner().Follower().Client(), deviceNames: deviceNames, files: files, statements: statements})
+		closing.finish(ctx, t)
 	})
 }
 

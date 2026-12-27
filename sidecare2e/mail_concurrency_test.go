@@ -100,6 +100,10 @@ import (
 
 // What the mail cases run with (QD-702).
 type mailConcurrencySettings struct {
+	// changes each device's settings before it opens; nil leaves them as the world makes them
+	SidecarSettings func(name string, settings *sidecar.SidecarSettings)
+	// configures the World before it is made; nil leaves it as it is
+	World func(settings *WorldSettings)
 	// M, the networks, and the sidecars of each: its owner, which reads the mailbox, its prover host, more senders,
 	// and its receiver, the last.
 	NetworkCount      int
@@ -221,13 +225,16 @@ func newMailWorld(t testing.TB, settings *mailConcurrencySettings) *World {
 	hostsSettings := defaultE2eHostsSettings()
 	hostsSettings.CaseTimeout = settings.CaseTimeout
 	worldSettings.Hosts = hostsSettings
+	if settings.World != nil {
+		settings.World(worldSettings)
+	}
 	return NewWorld(t, worldSettings)
 }
 
 // The world's networks, each aged past probation before anything reads its standing, verified by a paid Pro balance,
 // so it sends internet mail at Pro's caps, and holding the mail grants.
 func addMailNetworks(ctx context.Context, t testing.TB, world *World, settings *mailConcurrencySettings) []*WorldNetwork {
-	networks, err := world.AddNetworks(ctx, nil)
+	networks, err := world.AddNetworks(ctx, settings.SidecarSettings)
 	if err != nil {
 		world.FailProgress(t, "the enrollment", err, nil)
 	}
@@ -615,7 +622,7 @@ func setUpMailNetwork(ctx context.Context, world *World, settings *mailConcurren
 			}
 		}
 	}
-	// the receiver answers RCPT from its own mailcfg (§15.5), 550 5.1.1 for an address it does not hold yet
+	// the receiver answers RCPT from its own mailcfg (§15.5), and keeps a letter to an address it does not hold yet waiting
 	if err := awaitMailAliases(ctx, set.Receiver, receiverMail, set.AllAddresses(), settings.Mail); err != nil {
 		return nil, err
 	}

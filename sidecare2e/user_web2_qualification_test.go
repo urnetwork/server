@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
 type userWeb2Qualification struct {
@@ -138,10 +140,15 @@ func witnessUserWeb2RoomOutage(t testing.TB, ctx context.Context, timeout time.D
 
 func waitUserWeb2RoomServing(t testing.TB, ctx context.Context, transport *http.Transport, roomName string) {
 	t.Helper()
-	// The failed target dial can make the existing publisher's lease unavailable
-	// until its next actual target probe. Wait with fresh TLS handshakes.
-	readyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	// The failed target dial can make the existing publisher's lease unavailable until its next actual probe of a target
+	// that is away. The edge asks for the room again at each hello meanwhile, since a listener answered on it lately
+	// (tlsedgeservice's NegativeAnsweredTimeout). Wait with fresh TLS handshakes as long as the probe and one registration
+	// take.
+	front := sidecar.DefaultTlsFrontSettings()
+	bound := front.TargetProbeMinInterval + front.TargetProbeAwayInterval + sidecar.DefaultSidecarSocketSettings().RequestTimeout
+	readyCtx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
+	startTime := time.Now()
 	if err := s5Wait(readyCtx, func() error {
 		conn, err := transport.DialTLSContext(readyCtx, "tcp", net.JoinHostPort(roomName, "443"))
 		if err == nil {
@@ -151,4 +158,5 @@ func waitUserWeb2RoomServing(t testing.TB, ctx context.Context, transport *http.
 	}); err != nil {
 		t.Fatalf("the room's native publisher did not serve fresh TLS after its target reopened: %v", err)
 	}
+	t.Logf("The room served a new visitor %s after its app came back, of the %s that the settings allow.", time.Since(startTime).Round(time.Millisecond), bound)
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/sidecar/smtpedgeservice"
@@ -36,6 +37,12 @@ func GetSmtpGateFacts(ctx context.Context, networkId server.Id, root string) (*s
 func GetSmtpGateFactsWithSettings(ctx context.Context, networkId server.Id, root string, settings *SmtpCustomDomainSettings) (*smtpedgeservice.SmtpGateFacts, error) {
 	root = dnsLabelRoot(root)
 	label, aliases := getNetworkLabelAndLiveAliases(ctx, networkId, root)
+	// nobody sends as a name whose mail was another network's
+	server.Db(ctx, func(conn server.PgConn) {
+		aliases = slices.DeleteFunc(aliases, func(alias string) bool {
+			return networkNameNoMailInTx(ctx, conn, root, alias, networkId)
+		})
+	})
 	facts := &smtpedgeservice.SmtpGateFacts{
 		Label:              label,
 		Aliases:            aliases,

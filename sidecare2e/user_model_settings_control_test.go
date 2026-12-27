@@ -16,12 +16,16 @@ import (
 // A person's SDK change reaches the stock daemon and is verified from the same vault by a second device.
 func TestE2eUserModel9SettingsControl(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
+	closing := newUserModelClose(t, "MODEL-9", "no model is called", "the settings are one signed file of the member's vault, whose version and writer the case reads after each change")
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the settings name public models and public routes"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		settings.ProSidecarLimits["config_bases_per_min"] = 60
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -47,8 +51,10 @@ func TestE2eUserModel9SettingsControl(t *testing.T) {
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 
-		writerModels := net6SdkApp(t, ctx, writer.Sidecar(), sidecar.DaemonInferMethods(nil)).Models()
-		readerModels := net6SdkApp(t, ctx, reader.Sidecar(), sidecar.DaemonInferMethods(nil)).Models()
+		writerApp, readerApp := net6SdkApp(t, ctx, writer.Sidecar(), sidecar.DaemonInferMethods(nil)), net6SdkApp(t, ctx, reader.Sidecar(), sidecar.DaemonInferMethods(nil))
+		hearCaseApp(t, writerApp)
+		hearCaseApp(t, readerApp)
+		writerModels, readerModels := writerApp.Models(), readerApp.Models()
 		readSettings := func(models *sdk.SidecarModels) *sidecar.InferModelsSettings {
 			t.Helper()
 			raw, err := models.Settings()
@@ -58,6 +64,9 @@ func TestE2eUserModel9SettingsControl(t *testing.T) {
 			var saved sidecar.InferModelsSettings
 			if err := json.Unmarshal([]byte(raw), &saved); err != nil || saved.Unreadable {
 				t.Fatalf("read the member's model settings: %v, %s", err, saved.Reason)
+			}
+			if models == readerModels {
+				closing.Screens().Showed(reader.Name, "the model settings", raw)
 			}
 			return &saved
 		}
@@ -88,5 +97,12 @@ func TestE2eUserModel9SettingsControl(t *testing.T) {
 			stored.VaultId != vaultId || stored.Version == 0 || stored.WriterSidecarId != writerId {
 			t.Fatalf("the member's second device did not verify the writer's signed settings version: %v", err)
 		}
+		qualification.at(t, ctx, &userPlanWorld{store: &userPlanHostedStore{world: world}}, 0, &userPlanDevice{T3Device: reader, Name: reader.Name, core: reader.Sidecar()})
+		if saved := readSettings(readerModels); saved.Default != defaultModel || !slices.Equal(saved.Allow, allow) {
+			t.Fatalf("the settings the second device reads at the end: %q, %v", saved.Default, saved.Allow)
+		}
+		closing.Screens().Says(reader.Name, "the model settings", defaultModel, "local-*")
+		closing.finish(ctx, t)
+		qualification.complete()
 	})
 }

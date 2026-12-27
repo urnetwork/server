@@ -48,6 +48,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecarhost"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/gkmservice"
@@ -67,14 +68,14 @@ func gkmReconcilerStateFromHost(ctx context.Context, host *sidecar.ServiceHost) 
 	settings := sidecar.DefaultAclGateSettings()
 	// glog, as the budget loops' own adapter writes it
 	settings.Log = evsBudgetLogger{}
-	cache := sidecar.NewAclGateCache(ctx, sidecar.NewAclGateDirectSource(host.Redis, host.Blobs, settings), host.Clock, settings)
-	removeWatch, err := cache.Watch(host.Redis)
+	// every serving process's cache, §16.6's spend check with it: without that no grant a person approved is in force
+	// here, and the published names below would miss every publish that waited for a yes
+	cache, closeCache, err := sidecarhost.WatchAclGate(ctx, host, nil, settings)
 	if err != nil {
 		// with no events the cache would learn of no network
-		cache.Close()
 		return nil, err
 	}
-	context.AfterFunc(ctx, removeWatch)
+	context.AfterFunc(ctx, closeCache)
 	// the one cache is evs's shred start's and reconciler's projection too, for the runtime's life (C-09; QD-743)
 	context.AfterFunc(ctx, installEvsDeletionSource(cache))
 	// and the states §21.6's published names are read from (QD-770)

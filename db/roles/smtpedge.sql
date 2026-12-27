@@ -45,7 +45,7 @@
 --   - The send gate's facts (cli/smtpedge's gate.go, model.GetSmtpGateFacts), loaded on a miss: the network's
 --     label and live aliases (dns_label), cleared names (abuse_action), mail enable time (mail_network), verified
 --     domains (network_domain), strict custom domains while strict_envelope is on (network_dns_custom_host), and its
---     zone's report token (network_dns_zone).
+--     zone's report token (network_dns_zone). Its tier (model.Pro) is read from transfer_balance.
 --   - §21.5's mail breaker, with the facts (model.GetMailBreakerState): the breaker's actions and their case
 --     (abuse_action, abuse_case).
 --   - §21.7's abuse gate, from memory loaded off the path (model.NewAbuseGate over NewAbuseHardDenySnapshot): the

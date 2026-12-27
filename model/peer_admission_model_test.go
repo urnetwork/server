@@ -315,10 +315,10 @@ func TestNetworkPeerRegistrationTakesOverTheHold(t *testing.T) {
 
 // Every exemption the gate had still holds, and writes nothing: enforcement dark, with no
 // I/O; a client that is not top level; an unknown client; a connection with provide intent,
-// judged by its intent state; a network without a limit. A network whose peers are off, and
-// an exchange whose peers are off, register none of their clients: there the gate holds
-// nothing and only checks, refusing a full network's clients at such an exchange, and in a
-// network whose peers are off its provider installs alone.
+// judged by its intent state; a network without a limit. An exchange whose peers are off
+// registers no client: there the gate holds nothing and only checks, refusing a full network's
+// clients. A network whose peers are off is held to its limit as any other, but on an Embed
+// plan, whose provider installs alone are checked (owner decision 1539).
 func TestNetworkPeerGateKeepsItsExemptions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -396,9 +396,18 @@ func TestNetworkPeerGateKeepsItsExemptions(t *testing.T) {
 		connect.AssertEqual(t, checked.Admitted && checked.NetworkId == nil, true)
 		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), int64(0))
 
-		// a network with peers off: the same, whatever the exchange
+		// a network with peers off is counted and held as any other
 		networkPeersEnabledCache.Put(networkId, false)
 		defer Testing_ClearNetworkPeersEnabledCache()
+		counted := AdmitNetworkPeer(ctx, ordinary, false, time.Hour)
+		connect.AssertEqual(t, counted.Admitted && counted.Added, true)
+		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), counted.HoldExpiryMs)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, occupant, false, time.Hour).Admitted, false)
+		RemoveNetworkPeerHold(ctx, networkId, ordinary, counted.HoldExpiryMs)
+
+		// on an Embed plan: admitted with nothing held, whatever the exchange
+		defer Testing_ClearNetworkClientLimitCache()
+		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, networkId, 1), nil)
 		off := AdmitNetworkPeer(ctx, ordinary, false, time.Hour)
 		connect.AssertEqual(t, off.Admitted && off.NetworkId == nil, true)
 		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), int64(0))

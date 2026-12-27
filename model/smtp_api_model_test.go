@@ -332,6 +332,78 @@ func TestSmtpDkimRemovalDeletesSelectorsInItsOwnWrite(t *testing.T) {
 	})
 }
 
+// A selector the zone lost, or holds with another key, comes back when its own device publishes it again (§15.9.1): one
+// journal write, no second row, for a burner's as for the network's own, and the fault the check found reads as the
+// device's fix until the next check. Another sidecar's publish of it writes nothing.
+func TestSmtpDkimKeysPublishAgainPutsTheRecordBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newSmtpApiWorld(t, ctx)
+		other, _ := smtpTestDkimPublicKey(t)
+		for _, domain := range []string{world.domain, "wren-3310." + world.domain} {
+			selector := smtpTestSelector()
+			if _, err := world.call(ctx, []string{selector}, domain, nil); err != nil {
+				t.Fatal(err)
+			}
+			key := dnsservice.DnsRecordKey{Owner: selector + "._domainkey." + dns.CanonicalName(domain), Type: dns.TypeTXT}
+			stood, found := testDnsSnapshotRows(t, ctx, world.root)[key]
+			if !found {
+				t.Fatalf("%s is not served", key.Owner)
+			}
+			rdata, err := dnsDkimRdata(smtpDkimRecordValue(other), DefaultDnsDkimSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaced := stood
+			replaced.Rdata = []string{rdata}
+			for _, fault := range []*DnsWriteArgs{
+				{Root: world.root, NetworkId: world.networkId, Deletes: []dnsservice.DnsRecordKey{key}},
+				{Root: world.root, NetworkId: world.networkId, Upserts: []dnsservice.DnsRecordSet{replaced}},
+			} {
+				if _, err := DnsWrite(ctx, fault); err != nil {
+					t.Fatal(err)
+				}
+				testMailDnsDeviceFinding(ctx, world.networkId, world.domain, MailRecord{Owner: key.Owner, Type: "TXT", State: "missing", Reason: "no_record"})
+				finding := func() *mailDnsCheck {
+					var found *mailDnsCheck
+					server.Db(ctx, func(conn server.PgConn) {
+						for _, row := range mailDnsRows(ctx, conn, world.networkId) {
+							if row.Owner == key.Owner {
+								found = row
+							}
+						}
+					})
+					return found
+				}
+				serial := testDnsRootSerial(t, ctx, world.root)
+				thief := *world
+				thief.caller = &SmtpDkimKeysCaller{NetworkId: world.networkId, ClientId: server.NewId(), SidecarId: server.NewId()}
+				if _, err := thief.call(ctx, []string{selector}, domain, nil); err == nil || testDnsRootSerial(t, ctx, world.root) != serial || finding().State != "missing" {
+					t.Fatalf("another sidecar's publish of %s: %v", key.Owner, err)
+				}
+				result, err := world.call(ctx, []string{selector}, domain, nil)
+				if err != nil || !slices.Equal(result.Published, []string{selector}) {
+					t.Fatalf("publish again %+v, %v", result, err)
+				}
+				requireDnsSerial(t, ctx, world.root, serial+1)
+				if row := finding(); row == nil || row.State != "propagating" || row.FixedBy != "device" || row.prompt(DefaultMailDnsSettings(), true) != "checking" {
+					t.Fatalf("the finding after the device's fix: %+v", row)
+				}
+				if row := testDnsSnapshotRows(t, ctx, world.root)[key]; !slices.Equal(row.Rdata, stood.Rdata) {
+					t.Fatalf("%s came back as %q, not %q", key.Owner, row.Rdata, stood.Rdata)
+				}
+			}
+			stored := 0
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, "SELECT count(*) FROM smtp_dkim_key WHERE network_id = $1 AND domain = $2", world.networkId, domain).Scan(&stored))
+			})
+			if stored != 1 {
+				t.Fatalf("%d rows for %s", stored, domain)
+			}
+		}
+	})
+}
+
 // FS-42's M9 step: a sidecar revoked after the dump comes back from the restore with its selector published, row and
 // record both, and api's replay of the removal takes the record off both NS, the snapshot every NS serves; the
 // replay run again writes nothing and fails nothing.

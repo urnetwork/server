@@ -39,15 +39,17 @@ package model
 //	          each one journal row a transition in a transaction of its own, since §7.9 commits by a conditional
 //	          PUT and has no transaction to join
 //	community D-DNS-13 (owner decision 816): a Community network, one with no network_acl_head row that keeps its own
-//	          storage, Pro without a compute plan among them
-//	          (dns_zone_model.go's dnsZoneVerificationWithQuery), has no projection, so no grant reaches dns: its * and @ carry A and AAAA while it holds network_verified, with
+//	          storage, Pro without a compute plan among them (dns_zone_model.go's dnsZoneVerificationWithQuery), has no
+//	          projection, so no grant reaches dns: its * and @ carry A and AAAA while it holds network_verified, with
 //	          no grant or registration behind them, and no Team scope. Every write of its zone sets both from the
 //	          verification (ensureNetworkZoneInTx), the verification refresh reconciles them where it reconciles
 //	          _mta-sts (ReconcileNetworkZoneMailPolicy), and the pass walks its zones in root beside the networks with
 //	          a log, rewriting one whose flags no longer follow, so a verification that ended with no writer loses its
-//	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). A
-//	          downgrade's grace, its head row standing, stays grant-driven from the frozen projection the source
-//	          reads; a hosted network with no log, one whose upgrade's adoption has not come, is left as it stands
+//	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). Such a
+//	          network is one too from when its own store takes the log over (network_log_hosted.go's move), beside the
+//	          head row api keeps with its stopped copy, whose projection the source is not asked for. A log nobody
+//	          moved, its head row standing, stays grant-driven from the projection the source reads, in a downgrade's
+//	          grace too; a hosted network with no log, one whose upgrade's adoption has not come, is left as it stands
 //
 // Two syncs of one network may race, each from the state it read, so the later commit may carry the older state;
 // the next entry's sync or the hourly pass brings it back, the lag §12.7 accepts. A scope's mail is read under the
@@ -97,6 +99,8 @@ func DnsEdgeGrantsOfHosts(hosts []string, mailNetwork func() bool) DnsEdgeGrants
 			// a scope host, which its scope's set answers
 		case sidecar.ProgramShareLabelReserved(host):
 			// A historical grant cannot reserve a program page.
+		case sidecar.AssistantLabelReserved(host):
+			// nor the address of a computer that serves assistants
 		case host == dnsEdgeSystemPublishHost:
 			system = true
 		default:
@@ -127,7 +131,7 @@ func DnsEdgeScopeWildcardsOfHosts(hosts []string, scopeLabels []string) map[stri
 		wildcards[scope] = false
 	}
 	for _, host := range hosts {
-		if sidecar.ProgramShareLabelReserved(host) {
+		if sidecar.ProgramShareLabelReserved(host) || sidecar.AssistantLabelReserved(host) {
 			continue
 		}
 		if host == "*" {
@@ -149,6 +153,9 @@ func DnsEdgeScopeWildcardsOfHosts(hosts []string, scopeLabels []string) map[stri
 type DnsEdgePublished struct {
 	// Read from the same verified policy as Names. False if unread.
 	ProgramSharesAllowed bool
+	// Whether a computer of a member's may serve outside assistants at a host that no grant names (sidecar's
+	// assistant_address.go), which resolves through * as a program page does. False if unread.
+	AssistantsAllowed bool
 	// The names its rules publish (sidecar.AclState.PublishedNames), each with the expiry the gates hold it to.
 	Names []*sidecar.AclPublishedName
 	// Its Team scope labels (sidecar.ConfigState.TeamScopeLabels).
@@ -162,6 +169,7 @@ func DnsEdgePublishedOf(acl *sidecar.AclState, config *sidecar.ConfigState, now 
 		published.Names = acl.PublishedNames(now)
 		published.ProgramSharesAllowed = sidecar.ProgramsShareOfRows(acl.ComputeRows()) != protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_OFF
 	}
+	published.AssistantsAllowed = acl != nil && config != nil
 	if config != nil {
 		published.ScopeLabels = config.TeamScopeLabels()
 	}
@@ -208,10 +216,11 @@ func DnsEdgeZoneGrantsOf(published *DnsEdgePublished, now time.Time, mailNetwork
 }
 
 // Hold the network and each Team wildcard in a verified network with
-// sharing enabled. Ordinary grants and apex addresses remain independent.
+// sharing enabled, or whose computers may serve assistants. Ordinary grants
+// and apex addresses remain independent.
 func dnsEdgeVerifiedZoneGrants(published *DnsEdgePublished, now time.Time, mailNetwork func() bool, verified bool) *DnsEdgeZoneGrants {
 	grants := DnsEdgeZoneGrantsOf(published, now, mailNetwork)
-	if verified && published != nil && published.ProgramSharesAllowed {
+	if verified && published != nil && (published.ProgramSharesAllowed || published.AssistantsAllowed) {
 		grants.Network.Wildcard = true
 		for scope := range grants.ScopeWildcards {
 			grants.ScopeWildcards[scope] = true
@@ -223,7 +232,7 @@ func dnsEdgeVerifiedZoneGrants(published *DnsEdgePublished, now time.Time, mailN
 // The tip writer and the scheduled pass take the same two facts. Read
 // verification outside the zone's write transaction.
 func dnsEdgeNetworkGrants(ctx context.Context, networkId server.Id, published *DnsEdgePublished, now time.Time) *DnsEdgeZoneGrants {
-	verified := published != nil && published.ProgramSharesAllowed && IsNetworkVerified(ctx, networkId)
+	verified := published != nil && (published.ProgramSharesAllowed || published.AssistantsAllowed) && IsNetworkVerified(ctx, networkId)
 	return dnsEdgeVerifiedZoneGrants(published, now, func() bool { return GetMailNetwork(ctx, networkId) != nil }, verified)
 }
 
@@ -515,6 +524,9 @@ func getDnsZoneEdgeStates(ctx context.Context, root string, networkIds []server.
 type dnsEdgeRecordsNetwork struct {
 	networkId server.Id
 	head      bool
+	// the person moved the log api holds to a store of the network's own (network_log_hosted.go): a network that may be
+	// Community beside its head
+	moved bool
 }
 
 // The pass's networks after afterNetworkId in id order, at most limit: those with a log (network_acl_head), and every
@@ -526,18 +538,21 @@ func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId ser
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT network_id, head
+				SELECT network_id, head, moved
 				FROM (
 					(
-						SELECT network_id, true AS head
+						SELECT
+							network_acl_head.network_id,
+							true AS head,
+							`+networkLogMovedSql(`network_acl_head.network_id`)+` AS moved
 						FROM network_acl_head
-						WHERE $1 < network_id
-						ORDER BY network_id
+						WHERE $1 < network_acl_head.network_id
+						ORDER BY network_acl_head.network_id
 						LIMIT $3
 					)
 					UNION ALL
 					(
-						SELECT network_dns_zone.network_id, false AS head
+						SELECT network_dns_zone.network_id, false AS head, false AS moved
 						FROM network_dns_zone
 						WHERE
 							network_dns_zone.root = $2 AND
@@ -561,12 +576,24 @@ func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId ser
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				network := &dnsEdgeRecordsNetwork{}
-				server.Raise(result.Scan(&network.networkId, &network.head))
+				server.Raise(result.Scan(&network.networkId, &network.head, &network.moved))
 				networks = append(networks, network)
 			}
 		})
 	})
 	return networks
+}
+
+// Whether the pass asks the source for network's grants: it has a log, and the zone is not Community's beside it (the
+// file header's community row).
+func dnsEdgeRecordsFollowGrants(ctx context.Context, network *dnsEdgeRecordsNetwork, now time.Time) bool {
+	community := false
+	if network.head && network.moved {
+		server.Db(ctx, func(conn server.PgConn) {
+			_, community = dnsZoneVerificationWithQuery(ctx, conn, network.networkId, now)
+		})
+	}
+	return network.head && !community
 }
 
 // D-DNS-13's rule in one zone of a network with no log (the file header's community row), from zone, its state as the
@@ -596,8 +623,9 @@ func syncDnsCommunityEdgeZone(ctx context.Context, networkId server.Id, root str
 // run goes on. A binary that links no zones, or a process that serves no root, reads nothing.
 //
 // The walk takes, in the same id order, each zone in root of a network with no log, and writes its * and @ from the
-// network's verification where they no longer follow it (syncDnsCommunityEdgeZone; the file header's community row):
-// such a zone needs no source, but it is walked only by a run that has one, as one walk with one cursor.
+// network's verification where they no longer follow it (syncDnsCommunityEdgeZone; the file header's community row), as
+// it does for a network whose own store took over the log api holds: such a zone needs no source, but it is walked only
+// by a run that has one, as one walk with one cursor.
 func ReconcileDnsEdgeRecords(
 	ctx context.Context,
 	now time.Time,
@@ -640,7 +668,7 @@ func ReconcileDnsEdgeRecords(
 		for _, network := range networks {
 			networkId := network.networkId
 			var grants *DnsEdgeZoneGrants
-			if network.head {
+			if dnsEdgeRecordsFollowGrants(ctx, network, now) {
 				published, err := source(ctx, networkId, now)
 				if err != nil {
 					return nil, err

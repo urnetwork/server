@@ -12,11 +12,8 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// The operator can import a measured cell without touching the sitting's other changes.
-// No published score or price can be smuggled into a release with the counts.
-func TestComputePolicyPickerTags(t *testing.T) {
-	world := newTestComputePolicyWorld(t)
-	previous := world.publishFirst(t)
+// Synthetic results of one bench release: a whole committed task set, and one cell of it whose every run failed.
+func testComputePolicyResults() sidecar.PickerResults {
 	cell := sidecar.PickerMeasurement{
 		Task: sidecar.PickerFiles, Combination: "fixture", Bench: "test", Date: "2026-12-01",
 		Worker: sidecar.PickerSetup{Provider: "fixture", Serving: "test", Quantization: "q4", Effort: "high", Strength: "strong"},
@@ -40,6 +37,15 @@ func TestComputePolicyPickerTags(t *testing.T) {
 		}
 	}
 	results.Cells = []sidecar.PickerMeasurement{cell}
+	return results
+}
+
+// The operator can import a measured cell without touching the sitting's other changes.
+// No published score or price can be smuggled into a release with the counts.
+func TestComputePolicyPickerTags(t *testing.T) {
+	world := newTestComputePolicyWorld(t)
+	previous := world.publishFirst(t)
+	results := testComputePolicyResults()
 	document, err := json.Marshal(results)
 	if err != nil {
 		t.Fatal(err)

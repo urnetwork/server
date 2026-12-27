@@ -23,7 +23,7 @@ func TestAuditDeviceDayMigrationContractFollowsItsMigration(t *testing.T) {
 func TestMigrationsAuditDeviceEventPartitionedCatalog(t *testing.T) {
 	migrationContractTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		server.ApplyDbMigrations(ctx)
+		applyPublishedMigrations(ctx)
 		server.Testing_PartitionAuditDeviceEvents(ctx, server.PartitionGranularityDaily.AddRanges(server.PartitionGranularityDaily.RangeStart(server.NowUtc()), -10))
 		if !server.IsAuditDeviceEventPartitioned(ctx) {
 			t.Fatal("the cutover left audit_device_event plain")
@@ -32,9 +32,9 @@ func TestMigrationsAuditDeviceEventPartitionedCatalog(t *testing.T) {
 		if drift != "" {
 			t.Fatalf("a partitioned audit_device_event reports drift at the head: %s", drift)
 		}
-		head := server.MigrationCount()
+		head := server.RegisteredMigrationCount()
 		for _, artifact := range migrationArtifacts() {
-			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
+			if head < artifact.requiredVersion || artifact.removedVersion != 0 && artifact.removedVersion <= head {
 				continue
 			}
 			if !migrationBool(row[artifact.rowColumn]) {

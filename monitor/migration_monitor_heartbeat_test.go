@@ -14,7 +14,7 @@ import (
 // The migrated table meets its contract; a changed column or a dropped key
 // breaks it and is reported as drift.
 func TestMonitorHeartbeatMigrationContractOnAMigratedDatabase(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		artifact := monitorHeartbeatMigrationContract().artifact
 		name := fmt.Sprintf("%s@v%d", artifact.name, artifact.requiredVersion)

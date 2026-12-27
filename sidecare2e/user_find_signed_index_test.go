@@ -19,11 +19,15 @@ import (
 // FIND-1's file index moves while a phone holds a page. An ordinary overwrite,
 // not an erasure or cache drop, changes the signed state of its local search.
 func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
-	requireUserFindHosted(t)
+	run := newUserVariantRun(t, "FIND-1", userVariantHosted)
+	requireUserSdkFixture(t)
+	settings := defaultCaseCloseSettings("FIND-1")
+	settings.Privacy.UnshownKindReasons["original query"] = "the laptop replaced the file before the phone opened it"
+	closing := newCaseClose(t, "FIND-1", settings)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		privacy := sidecartest.NewPrivacyCapture()
@@ -60,9 +64,6 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		if err := owner.Sidecar().BindSearchWrites(writer); err != nil {
 			t.Fatal(err)
 		}
@@ -124,12 +125,19 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		newWord := privacy.CanaryText("replacement query")
 		controlWord := privacy.CanaryText("unchanged query")
 		commonWord := privacy.CanaryText("paged query")
+		for kind, word := range map[string]string{
+			"original query": oldWord, "replacement query": newWord, "unchanged query": controlWord, "paged query": commonWord,
+		} {
+			closing.Plant(world.T3().Net().Capture(), kind, word)
+		}
 		oldBody := "Original file\n" + oldWord + " " + commonWord
 		newBody := "Replacement file\n" + newWord + " " + commonWord
 		controlBody := "// Unchanged file\n// " + controlWord + " " + commonWord + "\npackage witness\n"
 		original, _ := write(targetPath, oldBody)
 		control, originalPin := write(controlPath, controlBody)
 
+		// the version of each path that the phone opened
+		read := map[string]uint64{}
 		checkRead := func(path string, version int64, info *sidecar.EvsFileInfo, body string) {
 			t.Helper()
 			opened := userFindRead(ctx, t, evs, sdkRepoId, path, version)
@@ -138,6 +146,8 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 				opened.TimeMillis != info.Time.UnixMilli() || string(opened.Data) != body {
 				t.Fatalf("the phone opened a different signed version of %s", info.Path)
 			}
+			read[info.Path] = info.Version
+			showUserFind1(userFind1Opened, string(opened.Data))
 		}
 
 		// Only the control is read by the phone. The target's new word must be
@@ -182,12 +192,17 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 			}
 		}
 		// These words occur only in the body. A phone that holds the index but
-		// not that text presents possible hits until the person opens the file.
+		// not that text presents possible hits until the person opens the file,
+		// whose text then verifies them.
 		checkHit := func(hit *sdk.SidecarSearchHit, want *sidecar.EvsFileInfo) {
 			t.Helper()
+			state := sdk.SidecarSearchHitPossible
+			if want != nil && read[want.Path] == want.Version {
+				state = sdk.SidecarSearchHitVerified
+			}
 			if hit == nil || hit.RepoId == nil || hit.RepoId.String() != sdkRepoId.String() ||
 				hit.Path != want.Path || hit.Version != int64(want.Version) ||
-				hit.State != sdk.SidecarSearchHitPossible || hit.Partition != sdk.SidecarSearchPartitionLatest ||
+				hit.State != state || hit.Partition != sdk.SidecarSearchPartitionLatest ||
 				hit.By != "" || hit.Correction != "" {
 				t.Fatalf("the phone did not return the exact local indexed version of %s: %+v", want.Path, hit)
 			}
@@ -205,6 +220,7 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 				t.Fatalf("the phone returned %d hits instead of the indexed %s", len(hits), want.Path)
 			}
 			checkHit(hits[0], want)
+			showUserFind1Hits(hits...)
 			return hits[0]
 		}
 		expect(oldWord, original)
@@ -256,6 +272,9 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		checkHit(listed[0], replacement)
 		checkHit(listed[1], control)
 
+		// the phone's own index answers with evs away
+		loseUserFindEvs(t, world, run, func() { expect(newWord, replacement) })
+
 		// Enrollment (GKM ReaderKey) and the repo's signed reads (EVS) exercised
 		// the actual observers. Their heads include all HTTP header fields.
 		traffic := privacy.RequestLog("")
@@ -269,5 +288,14 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		}
 		t.Logf("the enrolled phone moved from signed index v%d to v%d, expired its old page and opened the exact new and unchanged files",
 			originalPin.Version, replacementPin.Version)
+		closing.Screens().Says(userVariantPhone, userFind1Opened, "Replacement file", "// Unchanged file")
+		closing.Screens().Says(userVariantPhone, userFind1Hits, targetPath, controlPath)
+		finishUserFindPhone(ctx, t, closing, network, phone, []*caseRepoFile{
+			{repo: repo, path: targetPath, versions: []*caseFileWrite{
+				{deviceName: userVariantLaptop, byteCount: len(oldBody)}, {deviceName: userVariantLaptop, byteCount: len(newBody)},
+			}},
+			{repo: repo, path: controlPath, versions: []*caseFileWrite{{deviceName: userVariantLaptop, byteCount: len(controlBody)}}},
+		}, "repo_create by laptop", "repo_grant by laptop")
+		run.Complete()
 	})
 }

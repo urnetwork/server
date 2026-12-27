@@ -1,10 +1,11 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// FL-4 reads a signed file, its current index hit and a mail message through the same running relay.
+// FL-4 reads a signed file and its current index hit through each session's relay.
 package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -12,42 +13,39 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
-	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The same arguments are used before binding a process, on the gateway and after revocation.
+// One document and the same two calls for it, whichever session makes them.
 type userFlDocument struct {
 	networkId sidecar.Id
 	repoId    sidecar.Id
 	signerId  sidecar.Id
 	text      string
 	write     *sidecar.EvsWriteResult
-	read      map[string]any
-	search    map[string]any
+	read      *userFlToolCall
+	search    *userFlToolCall
+	// What a hit says found it, and how the search covered the file's repo.
+	source string
+	state  string
 }
 
-// The writer and local indexer belong to the enrolled device running the relay. Only this new repo is searched.
-func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) *userFlDocument {
+// The laptop, which runs the relay, writes the file in a repo of its own, and
+// only this new repo is searched. The laptop indexes the file's words, on a
+// hosted store and on one that a device holds alike.
+func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text string) *userFlDocument {
 	t.Helper()
-	owner := network.Owner()
-	repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitWorldRepoKeys(t, ctx, world, network, repoId)
-	writer, err := owner.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitPassiveVaultT3(t, ctx, "the signed index format", func(context.Context) (bool, error) {
-		return writer.Format2Admitted(), nil
-	})
-	running := owner.Sidecar()
-	if err := running.BindSearchWrites(writer); err != nil {
-		t.Fatal(err)
+	laptop := self.member.devices[0]
+	repoId := self.share(t, ctx)
+	running := laptop.Sidecar()
+	writer := running.EvsClient()
+	if laptop.t3 != nil {
+		// an app binds both itself, as its replica opens
+		if err := running.BindSearchWrites(writer); err != nil {
+			t.Fatal(err)
+		}
+		running.BindMemberSearch(ctx, laptop.t3.EvsClient)
 	}
 	const path = "room.txt"
-	const text = "Harpsichord rehearsal in the east hall"
 	repo := writer.Repo(repoId)
 	write, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
 		Path: path, Content: strings.NewReader(text), Size: int64(len(text)), Versioning: sidecar.EvsVersioningOn,
@@ -61,7 +59,6 @@ func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network 
 		info.SignerSidecarId != signerId || info.PushId != write.PushId {
 		t.Fatalf("verify the private document: %v", err)
 	}
-	running.BindMemberSearch(ctx, owner.EvsClient)
 	running.SetSearchConditions(true, true, false)
 	running.SetSearchForeground(true)
 	window, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -74,16 +71,17 @@ func newUserFlDocument(t testing.TB, ctx context.Context, world *World, network 
 		return status != nil && status.IndexOn && status.FormatSupported && status.Uncovered == 0 && len(status.Excluded) == 0, err
 	})
 	return &userFlDocument{
-		networkId: network.NetworkId, repoId: repoId, signerId: signerId, text: text, write: write,
-		read: map[string]any{"repo": repoId.String(), "path": path},
-		search: map[string]any{
+		source: "index", state: "searched",
+		networkId: self.networkId, repoId: repoId, signerId: signerId, text: text, write: write,
+		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
+		search: &userFlToolCall{name: "search", args: map[string]any{
 			"query": "harpsichord", "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
-		},
+		}},
 	}
 }
 
 // A credential refusal, a miss, an incomplete index or a hit for another ref all fail the positive control.
-func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *userEnc3McpRelay, other string) {
+func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 	t.Helper()
 	var read struct {
 		Trust mcp.McpTrust
@@ -93,61 +91,91 @@ func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *us
 			SignerId string `json:"signer_id"`
 		}
 	}
-	userEnc3McpResult(ctx, t, session, "evs_read", self.read, other, &read)
+	session.toolAnswer(t, self.read, &read)
 	if read.Trust != mcp.McpTrustOwn || read.Data.Content != self.text || read.Data.Version != self.write.PathVersion || read.Data.SignerId != self.signerId.String() {
 		t.Fatal("the enrolled device's signed file is missing")
 	}
 	var search struct{ Data sidecar.SearchToolResult }
-	userEnc3McpResult(ctx, t, session, "search", self.search, other, &search)
+	session.toolAnswer(t, self.search, &search)
 	result := &search.Data
 	if !result.Status.Complete || result.Status.TooBroad || len(result.Hits) != 1 {
-		t.Fatal("the signed search did not yield one hit")
+		t.Fatalf("the search yielded %d hits of the file, %+v, over %s", len(result.Hits), result.Status, userFlCoverage(result))
 	}
 	hit := result.Hits[0]
 	if hit == nil || hit.Stub || hit.Network != self.networkId.String() || hit.RepoId != self.repoId.String() ||
-		hit.Ref == "" || hit.Source != "index" || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
-		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.read["path"] || len(hit.Doc.Key) != 32 {
-		t.Fatal("the search hit did not open the same verified local version")
+		hit.Ref == "" || hit.Source != self.source || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
+		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.read.args["path"] || len(hit.Doc.Key) != 32 {
+		t.Fatalf("the search hit did not open the same verified local version: %+v", hit)
 	}
 	for _, row := range result.Coverage {
-		if row != nil && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.State == "searched" && row.IndexedThrough >= self.write.Version {
+		if row != nil && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.State == self.state &&
+			(self.source != "index" || row.IndexedThrough >= self.write.Version) {
 			return
 		}
 	}
-	t.Fatal("the delivered search hit had no matching signed coverage")
+	t.Fatalf("the delivered search hit had no matching coverage: %s", userFlCoverage(result))
 }
 
-// The ordinary W grant still works without a gateway handle. Verify the committed push on the other admitted device.
-func checkUserFlWrite(t testing.TB, ctx context.Context, world *World, session *userEnc3McpRelay, network *WorldNetwork, other string) {
-	t.Helper()
-	repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-	if err != nil {
-		t.Fatal(err)
+// How a search covered each repo, for a failure to explain itself.
+func userFlCoverage(result *sidecar.SearchToolResult) string {
+	rows := []string{}
+	for _, row := range result.Coverage {
+		if row != nil {
+			rows = append(rows, fmt.Sprintf("%+v", *row))
+		}
 	}
-	awaitWorldRepoKeys(t, ctx, world, network, repoId)
+	return strings.Join(rows, "; ")
+}
+
+// The ordinary W grant still works without a gateway handle. Verify the
+// committed push on the person's other device. Where another device holds the
+// store, a write made behind a change that still waits for the holder (the
+// session's own record, here) is queued under a queue_id, and has its version
+// once it is delivered (D-MCP-36).
+func (self *userFlPlace) checkWrite(t testing.TB, ctx context.Context, session *userFlSession) {
+	t.Helper()
+	repoId := self.share(t, ctx)
 	const path = "notes.txt"
 	const text = "The rehearsal starts just after noon."
 	var wrote struct {
 		Data struct {
-			Status  string
-			Version uint64
-			PushId  string `json:"push_id"`
+			Status     string
+			Version    uint64
+			PushId     string `json:"push_id"`
+			QueueId    string `json:"queue_id"`
+			QueueCount int    `json:"queue_count"`
 		}
 	}
-	userEnc3McpResult(ctx, t, session, "evs_write", map[string]any{
+	session.toolAnswer(t, &userFlToolCall{name: "evs_write", args: map[string]any{
 		"repo": repoId.String(), "path": path, "content": text, "base_version": 0,
-	}, other, &wrote)
-	pushId, err := sidecar.ParseId(wrote.Data.PushId)
-	if err != nil || pushId == (sidecar.Id{}) || wrote.Data.Status != "written" || wrote.Data.Version != 1 {
-		t.Fatal("the read floor interfered with an authorized independent write")
+	}}, &wrote)
+	id, laptop := wrote.Data.PushId, self.member.devices[0]
+	queued := laptop.t3 == nil && wrote.Data.Status == "queued" && wrote.Data.PushId == "" && wrote.Data.Version == 0 && 0 < wrote.Data.QueueCount
+	if queued {
+		id = wrote.Data.QueueId
 	}
-	evs, err := network.Clients[1].EvsClient()
-	if err != nil {
-		t.Fatal(err)
+	changeId, err := sidecar.ParseId(id)
+	if err != nil || changeId == (sidecar.Id{}) || !queued && (wrote.Data.Status != "written" || wrote.Data.Version != 1) {
+		t.Fatalf("the read floor interfered with an authorized independent write: %+v", wrote.Data)
 	}
+	signerId := laptop.Sidecar().Identity().SidecarId
+	reader := self.member.devices[1].Sidecar().EvsClient().Repo(repoId)
 	var body strings.Builder
-	info, err := evs.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
-	if err != nil || info == nil || info.PushId != pushId || info.Version != wrote.Data.Version || body.String() != text {
-		t.Fatalf("verify the independent write: %v", err)
+	var info *sidecar.EvsFileInfo
+	read := func() error {
+		body.Reset()
+		info, err = reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
+		return err
+	}
+	if queued {
+		userRecoveryWait(ctx, t, "the queued write on the other device", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if err := read(); err != nil {
+		t.Fatalf("read the independent write: %v", err)
+	}
+	if info == nil || !queued && info.PushId != changeId || info.Version != 1 || info.SignerSidecarId != signerId || body.String() != text {
+		t.Fatalf("the other device reads another write: %+v, %q", info, body.String())
 	}
 }

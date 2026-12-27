@@ -3,7 +3,8 @@ package controller
 // §8.10's contract gate in CreateContract (ACL-M4-01; D-ACL-4, D-ACL-5, D-PROTO-18, R-ACL-8, I-10, I-12). A process
 // that hosts §8.9's gate cache installs one sidecar.AclContractGate over it (SetAclContractGate), and CreateContract
 // consults it while sidecar.yml's acl_contract_gate switch is on. An enabled host without verified heads refuses
-// protected operations. With the switch off every network takes the legacy path.
+// protected operations of every network that keeps a policy, and of no other (connect_acl_unread.go). With the switch off
+// every network takes the legacy path.
 //
 // The relationship's one query reads each end's facts (model.GetProvideRelationshipDetailsWithAcl) whether or not a
 // gate is on, since C13 seals the subject among them (PROTO-M4-02), so the gate adds no query, and decideContractAcl
@@ -11,7 +12,9 @@ package controller
 // from its heads snapshot and the cache's state alone, under DenyPostgresForTest and with no Redis call. Only a reply,
 // a non-companion that b's reach to a alone allows, reads Postgres again: CreateContract then waits for b's origin
 // contract to a with the companion path's bounded wait, and only with a head row and only when reach(a,b) failed
-// (plan-ACL-network-reply-contracts). A gate refusal answers ContractError_NoPermission and is never recorded as the
+// (plan-ACL-network-reply-contracts), and a dial toward another network's sidecar where the policy of either network is
+// its own devices', whose share api's row tells with what that network signed of it (owner decisions 816, 1593;
+// contractAclShareRowBinds). A gate refusal answers ContractError_NoPermission and is never recorded as the
 // route's rejection, since a grant can activate at any moment.
 //
 // A pair that a share alone covers (§8.11) also needs both networks' plans and the sharing network's standing at the
@@ -54,8 +57,9 @@ import (
 // The process's contract gate, nil while none is installed.
 var aclContractGate atomic.Pointer[sidecar.AclContractGate]
 
-// A gate with no heads refuses contracts and peer lists until the configured
-// process has installed its verifier. The protocol's platform exception holds.
+// A gate with no heads refuses the contracts and peer lists of networks that keep
+// a policy until the configured process has installed its verifier. The
+// protocol's platform exception holds.
 var unloadedContractGate sidecar.AclContractGate
 var contractGateChanges = connect.NewMonitor()
 
@@ -213,8 +217,9 @@ func activeAclContractGate() (*sidecar.AclContractGate, *server.SidecarConfig) {
 // downgrade's grace it has no head row, and one in a grace is left out of the read too (model.GetNetworkAclHeads;
 // question storage-plan-gates-in-grace, QD-1546), its frozen log being for evs's and gkm's gates alone. Either way
 // the gate skips the network as it skips any network the map lacks, one with no config repo (R-ACL-8): today's path,
-// its policy its sidecars' own to enforce. One that enters a grace keeps its head here, and the gate its frozen
-// policy, until the grace pass marks it, the closed direction.
+// its policy its sidecars' own to enforce. One that enters a grace keeps its head here until the grace pass marks it,
+// and the gate, which finds the network's log in a local store by then (sidecar.AclGateLocalStore), asks for its state
+// again and skips it meanwhile, as once it has no head.
 type aclContractModelHeads struct{}
 
 func (aclContractModelHeads) Heads(ctx context.Context) (heads map[sidecar.Id]uint64, returnErr error) {
@@ -256,8 +261,25 @@ func contractAclEnd(clientId server.Id, end *model.ProvideRelationshipAclEnd, co
 	return contractEnd
 }
 
-// The gate's verdict for one CreateContract at now, from the relationship's one query, on the request's own
-// Companion bit. Nothing here reads a store.
+// The gate's request for one CreateContract, from the relationship's one query, on the request's own Companion bit.
+func contractAclRequest(
+	config *server.SidecarConfig,
+	clientId server.Id,
+	destinationId server.Id,
+	createContract *protocol.CreateContract,
+	details *model.ProvideRelationshipDetails,
+) sidecar.AclContractRequest {
+	request := sidecar.AclContractRequest{
+		Source:      contractAclEnd(clientId, details.SourceAcl, config),
+		Destination: contractAclEnd(destinationId, details.DestinationAcl, config),
+		Companion:   createContract.Companion,
+	}
+	// QUOTA-M1-04's predicate, which CreateContract also refuses with in every network
+	request.Source.DeclaresNoEgress = details.DeclaredSourceRefused(model.ProvideModePublic)
+	return request
+}
+
+// The gate's verdict for one CreateContract at now. Nothing here reads a store.
 func decideContractAcl(
 	gate *sidecar.AclContractGate,
 	config *server.SidecarConfig,
@@ -267,13 +289,7 @@ func decideContractAcl(
 	details *model.ProvideRelationshipDetails,
 	now time.Time,
 ) sidecar.AclContractVerdict {
-	request := sidecar.AclContractRequest{
-		Source:      contractAclEnd(clientId, details.SourceAcl, config),
-		Destination: contractAclEnd(destinationId, details.DestinationAcl, config),
-		Companion:   createContract.Companion,
-	}
-	// QUOTA-M1-04's predicate, which CreateContract also refuses with in every network
-	request.Source.DeclaresNoEgress = details.DeclaredSourceRefused(model.ProvideModePublic)
+	request := contractAclRequest(config, clientId, destinationId, createContract, details)
 	return gate.Decide(&request, now)
 }
 
@@ -319,6 +335,31 @@ func contractAclReplyOrigin(
 	return false, err
 }
 
+// Whether api's share row binds the pair of a verdict that asks it (sidecar.AclContractVerdict.NeedsShareRow): the
+// source's network, invited, to the destination's, sharing. For each of the two whose policy its own devices keep, an
+// admin's device has to have signed that the end here has a part in the share, with an end that has not come
+// (model.NetworkBridgeShareCovers). Read only for a pair AclShareBetween could settle as a share's, a Public one toward a
+// sidecar's own client, so no other contract pays the query.
+func contractAclShareRowBinds(ctx context.Context, details *model.ProvideRelationshipDetails, verdict sidecar.AclContractVerdict) bool {
+	if details.Mode != model.ProvideModePublic || !details.DestinationStrictExp || details.SourceAcl == nil || details.DestinationAcl == nil {
+		return false
+	}
+	sourceAtHome, destinationAtHome := verdict.ShareRowHalves()
+	pair := &model.NetworkBridgeSharePair{SharingNetworkId: details.DestinationAcl.NetworkId, InvitedNetworkId: details.SourceAcl.NetworkId}
+	if destinationAtHome {
+		if pair.Host = details.DestinationAcl.SidecarId; pair.Host == nil {
+			return false
+		}
+	}
+	if sourceAtHome {
+		// an app device that is no sidecar's is named by no statement, and its network's policy can't be read here
+		if pair.Device = details.SourceAcl.SidecarId; pair.Device == nil {
+			return false
+		}
+	}
+	return model.NetworkBridgeShareCovers(ctx, pair, server.NowUtc())
+}
+
 // The bounded rejection cause a gate refusal counts under (contractRejectionCauses): acl_unavailable when the gate had
 // no heads snapshot or verified state to decide from, acl_no_permission when the rule refused. The reason itself goes
 // to the V(2) log and the gate's stats, so the counter's reviewed cells stay fixed.
@@ -360,12 +401,16 @@ func contractAclGate(
 			return sidecar.AclContractVerdict{Outcome: sidecar.AclContractSkip, Class: sidecar.AclContractClassData}, nil, nil
 		}
 		verdict = decideContractAcl(gate, config, clientId, destinationId, createContract, details, server.NowUtc())
+		verdict = contractAclUnread(ctx, config, clientId, destinationId, createContract, details, verdict)
 		if verdict.Outcome == sidecar.AclContractReply {
 			originStands, err := contractAclReplyOrigin(ctx, notifications, clientId, destinationId, contractManagerSettings)
 			if err != nil {
 				return verdict, nil, err
 			}
 			verdict = verdict.Origin(originStands)
+		}
+		if verdict.NeedsShareRow() {
+			verdict = verdict.ShareRow(contractAclShareRowBinds(ctx, details, verdict))
 		}
 		if verdict.Shared() {
 			// a share alone covers the pair, so a paused one refuses it. It stays covered in both networks' states, and

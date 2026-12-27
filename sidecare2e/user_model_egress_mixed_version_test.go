@@ -13,15 +13,19 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// The current app can read and edit its known settings without discarding a newer writer's opaque egress field.
+// The current app can read and edit its known settings without discarding a newer writer's opaque field.
 func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
+	closing := newUserModelClose(t, "MODEL-9", "no model is called", "the settings are one signed file of the member's vault, whose version and writer the case reads after each change")
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the settings name public models and public routes"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		settings.ProSidecarLimits["config_bases_per_min"] = 60
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -68,8 +72,8 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 		}
 
 		// Only the input format stands in for a newer client, down to the field order, whitespace and escape.
-		const egress = `{ "chutes" : "auto:de", "default" : "auto:\u0075s" }`
-		const seededModels = `{"egress" : ` + egress + `, "tee_only" : false, "allow" : [ "local-*" ]}`
+		const hints = `{ "chutes" : "near", "default" : "n\u0065ar" }`
+		const seededModels = `{"route_hints" : ` + hints + `, "tee_only" : false, "allow" : [ "local-*" ]}`
 		seed, err := laptopConfig.Update(ctx, &sidecar.MemberHarnessConfigUpdateArgs{Origin: sidecar.SidecarActConfirmed},
 			func(*sidecar.MemberHarnessConfigRead) ([]*sidecar.MemberHarnessConfigEdit, error) {
 				return []*sidecar.MemberHarnessConfigEdit{{Path: []string{"models"}, Value: json.RawMessage(seededModels)}}, nil
@@ -101,9 +105,9 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 				len(read.PassedOver) != 0 || !bytes.Equal(read.Bytes(), body.Bytes()) {
 				t.Fatalf("%s did not accept the same member config and writer: %v", phase, err)
 			}
-			raw, held := read.Key("models", "egress")
-			if !held || !bytes.Equal(raw, []byte(egress)) {
-				t.Fatalf("%s did not preserve the original egress bytes", phase)
+			raw, held := read.Key("models", "route_hints")
+			if !held || !bytes.Equal(raw, []byte(hints)) {
+				t.Fatalf("%s did not preserve the newer field's original bytes", phase)
 			}
 			return head
 		}
@@ -113,7 +117,9 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			t.Fatal("the phone did not verify the version the laptop committed")
 		}
 
-		models := net6SdkApp(t, ctx, phoneCore, sidecar.DaemonInferMethods(nil)).Models()
+		phoneApp := net6SdkApp(t, ctx, phoneCore, sidecar.DaemonInferMethods(nil))
+		hearCaseApp(t, phoneApp)
+		models := phoneApp.Models()
 		requireSettings := func(phase string, teeOnly bool) {
 			t.Helper()
 			raw, err := models.Settings()
@@ -122,17 +128,19 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			}
 			var view struct {
 				sidecar.InferModelsSettings
-				Egress json.RawMessage `json:"egress"`
+				RouteHints json.RawMessage `json:"route_hints"`
 			}
 			if err := json.Unmarshal([]byte(raw), &view); err != nil {
 				t.Fatalf("%s could not decode the app's model settings: %v", phase, err)
 			}
 			if view.Unreadable || view.TeeOnly != teeOnly || !slices.Equal(view.Allow, []string{"local-*"}) ||
-				len(view.Egress) != 0 || !slices.Equal(view.Warnings, []string{"models.egress is not known to this build"}) {
-				t.Fatalf("%s did not show the known settings and the egress compatibility warning: %+v", phase, view)
+				len(view.RouteHints) != 0 || !slices.Equal(view.Warnings, []string{"models.route_hints is not known to this build"}) {
+				t.Fatalf("%s did not show the known settings and the compatibility warning: %+v", phase, view)
 			}
+			closing.Screens().Showed(phone.Name, "the model settings", raw)
 		}
 		requireSettings("before the supported edit", false)
+		qualification.at(t, ctx, &userPlanWorld{store: &userPlanHostedStore{world: world}}, 0, &userPlanDevice{Name: laptop.Name, core: laptopCore})
 		if err := models.SetSettings(`{"tee_only":true}`); err != nil {
 			t.Fatalf("save tee_only through the phone's app: %v", err)
 		}
@@ -146,11 +154,11 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 		}
 		requireSettings("after the supported edit", true)
 
-		// Include a supported field that would change the head if the app silently dropped egress.
-		const unsupported = `{"tee_only":false,"egress":{"default":"auto:ca"}}`
-		const refusal = `models: the request is malformed: json: unknown field "egress"`
+		// Include a supported field that would change the head if the app silently dropped the unknown one.
+		const unsupported = `{"tee_only":false,"route_hints":{"default":"far"}}`
+		const refusal = `models: the request is malformed: json: unknown field "route_hints"`
 		if err := models.SetSettings(unsupported); err == nil || err.Error() != refusal {
-			t.Fatalf("the app did not refuse the unsupported egress setting: %v", err)
+			t.Fatalf("the app did not refuse the unsupported setting: %v", err)
 		}
 		after := readSignedHead("reopen the same head after refusal", laptopConfig, laptopRepo, phoneId, wantBytes)
 		if after.RefId != saved.RefId || after.HeadVersion != saved.HeadVersion || after.Version != saved.Version ||
@@ -158,5 +166,8 @@ func TestE2eUserModel9MixedVersionSignedVault(t *testing.T) {
 			t.Fatal("the refused change moved the signed member-vault head")
 		}
 		requireSettings("after the refused edit", true)
+		closing.Screens().Says(phone.Name, "the model settings", "local-*", "models.route_hints is not known to this build")
+		closing.finish(ctx, t)
+		qualification.complete()
 	})
 }

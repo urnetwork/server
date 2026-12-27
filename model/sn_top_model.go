@@ -778,7 +778,7 @@ type SnTopNetworkRow struct {
 	ContainsProfanity       bool
 }
 
-const snTopNetworkRowSelect = `
+var snTopNetworkRowSelect = `
 	SELECT
 		sn_top_network.network_id, sn_top_network.position, sn_top_network.projected_score,
 		sn_top_network.raw_last_tempo, sn_top_network.solo_score, sn_top_network.margin,
@@ -787,7 +787,7 @@ const snTopNetworkRowSelect = `
 		sn_top_network.measurable, sn_top_network.verify_eligible, sn_top_network.claim_prompt,
 		sn_top_network.claimed, sn_top_network.not_measurable_reason,
 		COALESCE(network.network_name, ''), COALESCE(network.emoji_tag, ''),
-		COALESCE(network.points_leaderboard_public, false), COALESCE(network.contains_profanity, false)
+		(COALESCE(network.points_leaderboard_public, false)` + networkNameShownSql() + `), COALESCE(network.contains_profanity, false)
 	FROM sn_top_network
 	LEFT JOIN network ON network.network_id = sn_top_network.network_id
 `

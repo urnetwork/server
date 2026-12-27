@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_s12_archive
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -31,9 +31,8 @@ import (
 )
 
 // Run with the tags and private environment of
-// TestE2eSdkSearchMoreThroughDesignatedMember, plus sidecar_s12_archive and
-// a paired Sidecar with the EVS archive test hook. Each branch enrolls its own
-// app and two native member devices. Closing a peer preserves its designation.
+// TestE2eSdkSearchMoreThroughDesignatedMember. Each branch enrolls its own app
+// and two native member devices. Closing a peer preserves its designation.
 func TestE2eSdkSearchMorePeerLoss(t *testing.T) {
 	t.Run("alternate", func(t *testing.T) { runS12SdkPeerLoss(t, false) })
 	t.Run("archive", func(t *testing.T) { runS12SdkPeerLoss(t, true) })
@@ -43,10 +42,7 @@ func runS12SdkPeerLoss(t *testing.T, withArchive bool) {
 	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
 		t.Skip("requires the opt-in private SDK fixture")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the SDK fixture requires a network namespace with only loopback")
-	}
+	requireLoopbackOnly(t, "the SDK fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
 		defer cancel()
@@ -61,8 +57,12 @@ func runS12SdkPeerLoss(t *testing.T, withArchive bool) {
 				http.NotFound(w, r)
 				return
 			}
-			req := r.Clone(r.Context())
-			req.RequestURI = ""
+			req, err := caseIngressRequest(w, r)
+			if err != nil {
+				t.Errorf("answer while the request is read: %v", err)
+				http.Error(w, "fixture API request failed", http.StatusInternalServerError)
+				return
+			}
 			req.URL.Scheme, req.URL.Host = "https", r.Host
 			reply, err := api.RoundTrip(req)
 			if err != nil {
@@ -88,7 +88,6 @@ func runS12SdkPeerLoss(t *testing.T, withArchive bool) {
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		features := strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ")
 		settings.SidecarYamlLines = []string{
-			"  format2: {enabled: true, percent: 100, purge: observe, drop: observe}",
 			"  auth_features:",
 			"    api: [" + features + "]",
 			"    evs: [" + features + "]",
@@ -186,9 +185,6 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	if err != nil {
 		t.Fatal(err)
 	}
-	if withArchive {
-		awaitS12SdkFormat2(ctx, t, writer)
-	}
 	repo := writer.Repo(repoId)
 	write, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
 	if err != nil || write == nil {
@@ -213,7 +209,6 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	var latestVersion uint64
 	indexedTime := file.Time.Truncate(time.Second)
 	if withArchive {
-		awaitS12SdkFormat2(ctx, t, read)
 		isAdmin := func(signer sidecar.Id) bool { return signer == primaryId }
 		uninstall, err := sidecar.InstallSearchTestIndexWriter(writer, &sidecar.SearchTestIndexWriterArgs{IsAdmin: isAdmin})
 		if err != nil {
@@ -413,25 +408,6 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	}
 	checkHit(fallback, expectedHit{state: sdk.SidecarSearchHitConfirmed})
 	t.Logf("SDK fallback fetched %d bytes and returned the archived revision after both designated members closed", p.FetchedByteCount)
-}
-
-func awaitS12SdkFormat2(ctx context.Context, t testing.TB, client *sidecar.EvsClient) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tick := time.NewTicker(25 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		admitted, known := client.Format2Gate()
-		if admitted && known {
-			return
-		}
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			t.Fatalf("EVS client did not confirm format 2: gate known %t, admitted %t: %v", known, admitted, ctx.Err())
-		}
-	}
 }
 
 func designateS12SdkPeerLossIndexer(ctx context.Context, t testing.TB, network *WorldNetwork, app *sdk.Sidecar, device *sidecart3.T3Device) {

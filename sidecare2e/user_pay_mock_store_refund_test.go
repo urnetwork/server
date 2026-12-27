@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -18,9 +18,12 @@ import (
 )
 
 func TestE2eUserPay2MockStoreReversals(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay2-mock-store-reversals")
+		note := closing.tierNote(ctx, t, buyer)
 		client := world.client(buyer.Owner())
 		month := world.clock.Now().UTC().Format("2006-01")
 		const amount = userPayStoreTierCredits * computeLedgerCredit
@@ -95,6 +98,7 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			return lots
 		}
 		lots := readLots()
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		if len(lots) != 0 {
 			t.Fatalf("the new buyer already has lots: %+v", lots)
 		}
@@ -153,8 +157,8 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 				}
 			}
 		}
-		if consumed, notBuilt := play.ConsumeCount(), play.NotBuiltRequests(); consumed != 0 || len(notBuilt) != 0 {
-			t.Fatalf("Play recorded %d consumes for subscriptions and the unsupported requests %v, want none", consumed, notBuilt)
+		if acknowledged, consumed, notBuilt := play.AcknowledgeCount(), play.ConsumeCount(), play.NotBuiltRequests(); acknowledged != 2 || consumed != 0 || len(notBuilt) != 0 {
+			t.Fatalf("Play took %d acknowledgements and %d consumes of two plans, and the unsupported requests %v", acknowledged, consumed, notBuilt)
 		}
 
 		readBalance := func(want int64) *sidecar.ComputeBalance {
@@ -205,5 +209,11 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			}
 			balance = first
 		}
+		// of each store's two plans the refunded one is reversed, and its credit with it
+		wallet := paySoloWallet(buyer, note, 2*amount, 0, nil)
+		wallet.says = []string{"state      " + string(sidecar.ComputeAccountStateActive)}
+		closing.expectWallets(ctx, t, wallet)
+		closing.finish(ctx, t)
 	})
+	run.qualify(t, childOutput, ranChild)
 }

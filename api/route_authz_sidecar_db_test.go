@@ -199,7 +199,12 @@ type strictExpBearer struct {
 // check against the key model.ClientProofPublicKey reads from the binding.
 func mintStrictExpBearer(t *testing.T, self *routeAccessDbFixture) *strictExpBearer {
 	t.Helper()
-	result := self.mintMarked(t, self.root(), map[string]any{"admin_refused": true, "strict_exp": true}, nil)
+	return bindStrictExpBearer(t, self, self.mintMarked(t, self.root(), map[string]any{"admin_refused": true, "strict_exp": true}, nil))
+}
+
+// Binds the strict_exp client an auth-client answer names to a sidecar and key of its own.
+func bindStrictExpBearer(t *testing.T, self *routeAccessDbFixture, result *model.AuthNetworkClientResult) *strictExpBearer {
+	t.Helper()
 	if !result.StrictExp {
 		t.Fatalf("the reply does not confirm strict_exp: %+v", result)
 	}

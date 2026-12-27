@@ -17,11 +17,19 @@ package model
 //	         retained log whose admin event the restored rows do not hold, in
 //	         position order, idempotent (config_log_effects.go): the entries
 //	         after the older dump's snapshot, which owe their deactivations,
-//	         identity revocations, member removals and rev/ objects again
+//	         identity revocations, member removals and rev/ objects again, and
+//	         the ends of the sign-ins that a person's removals took: an entry
+//	         from after the backup, or whose effects the backup says are owed,
+//	         is a new one to the restored rows, and an older one signs nobody
+//	         out (network_log_removal.go). On a network that keeps its own log
+//	         the device that signed a removal sends it again (sidecar.yml's
+//	         restored_since, DatabaseRestoredSinceMs; sidecar's
+//	         identity_remove_again.go)
 //	rev      RecreateRecentRevocations: rev/ objects for every client and sidecar
 //	         the restored rows record as removed less than rev/'s 20 minutes
-//	         ago, since a site loss took the objects and a service token issued
-//	         before them may still live (§7.8's life row)
+//	         ago, and for every one a Suspend named since then, by its entry's
+//	         admin events, since a site loss took the objects and a service
+//	         token issued before them may still live (§7.8's life row)
 //
 // None of these reads a request or writes a log entry.
 
@@ -37,6 +45,17 @@ import (
 
 	"github.com/urnetwork/server"
 )
+
+// The time from which a restored database lacks what was written, in unix milliseconds, as GET /sidecar/limits answers it
+// beside the limits: what has a device of a network that keeps its own log send the removals that it signed since then
+// again. 0 where nothing was ever restored.
+func DatabaseRestoredSinceMs() int64 {
+	since := server.CurrentSidecarConfig().RestoredSince()
+	if since.IsZero() {
+		return 0
+	}
+	return since.UnixMilli()
+}
 
 // What the heads step did for one network.
 type ConfigLogRestoreHead struct {
@@ -137,7 +156,8 @@ func (self *ConfigLogSequencer) verifiedTip(ctx context.Context, networkId serve
 
 // The effects step (see the file header) for one network: a walk of its whole
 // retained log from the start, whatever this process applied before, until no
-// entry is left. Answers how many entries' effects it applied.
+// entry is left. settings' RestoredSince is the backup's snapshot time, the
+// older of two. Answers how many entries' effects it applied.
 func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, settings *ConfigLogEffectsSettings) (int, error) {
 	if settings == nil {
 		settings = DefaultConfigLogEffectsSettings()
@@ -161,9 +181,18 @@ func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 	}
 }
 
+// Whom a rev/ object is of.
+type sidecarRevocationSubject struct {
+	networkId server.Id
+	kind      sidecar.RevocationKind
+	subjectId server.Id
+}
+
 // The rev step (see the file header): owes the rev/ objects of every client
 // deactivated and every sidecar identity revoked since now less rev/'s
-// DeleteAfter, each at its own removal time. Answers how many it owed.
+// DeleteAfter, each at its own removal time, and of every subject a Suspend
+// named since then, at its event's time, a moment after the entry's: a token
+// issued after a Suspend that was lifted passes. Answers how many it owed.
 func RecreateRecentRevocations(ctx context.Context, now time.Time, settings *SidecarRevSettings) (int, error) {
 	if !server.SidecarMg1Linked() {
 		return 0, nil
@@ -220,6 +249,49 @@ func RecreateRecentRevocations(ctx context.Context, now time.Time, settings *Sid
 						SubjectId: sidecarId,
 						NotBefore: SidecarRevocationNotBefore(revokeTime, settings),
 						Reason:    sidecar.RevocationReasonRevoked,
+					})
+				}
+			})
+			// a config entry's event targets a sidecar or a client only where
+			// the entry revoked it, which the rows above say, or suspended it
+			// (applyConfigLogEntryEffectInTx)
+			result, err = tx.Query(
+				ctx,
+				`
+					SELECT network_id, target_kind, target_id, MAX(event_time)
+					FROM network_admin_event
+					WHERE $1 <= event_time AND starts_with(action, $2) AND target_kind IN ($3, $4) AND target_id IS NOT NULL
+					GROUP BY network_id, target_kind, target_id
+					ORDER BY network_id, target_id
+				`,
+				since,
+				AdminEventActionConfigPrefix,
+				AdminEventTargetSidecar,
+				AdminEventTargetClient,
+			)
+			removedSubjects := map[sidecarRevocationSubject]bool{}
+			for _, revocation := range revocations {
+				removedSubjects[sidecarRevocationSubject{revocation.NetworkId, revocation.Kind, revocation.SubjectId}] = true
+			}
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var networkId, subjectId server.Id
+					var targetKind string
+					var eventTime time.Time
+					server.Raise(result.Scan(&networkId, &targetKind, &subjectId, &eventTime))
+					kind := sidecar.RevocationKindSidecar
+					if targetKind == AdminEventTargetClient {
+						kind = sidecar.RevocationKindClient
+					}
+					if removedSubjects[sidecarRevocationSubject{networkId, kind, subjectId}] {
+						continue
+					}
+					revocations = append(revocations, &SidecarRevocation{
+						NetworkId: networkId,
+						Kind:      kind,
+						SubjectId: subjectId,
+						NotBefore: SidecarRevocationNotBefore(eventTime, settings),
+						Reason:    sidecar.RevocationReasonSuspended,
 					})
 				}
 			})

@@ -304,6 +304,10 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		return nil, fmt.Errorf("%w: not exactly one proof", ErrInvalidDpopProof)
 	}
 	proofKey, err := exchangeProofKey(ctx, clientId)
+	if errors.Is(err, model.ErrClientKeyUnread) {
+		// the device's proof may well be good, and it asks again
+		return nil, fmt.Errorf("%w: %w", ErrExchangeUnavailable, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: the client has no bound key", ErrInvalidDpopProof)
 	}
@@ -319,7 +323,9 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		if errors.Is(err, session.ErrAuthUnavailable) {
 			return nil, fmt.Errorf("the proof's replay store is unavailable: %w", err)
 		}
-		return nil, fmt.Errorf("%w: the proof does not show the client's key", ErrInvalidDpopProof)
+		// which check failed, for the log alone: the caller's answer is fixed.
+		// Quoted, since a proof that does not parse can be named in it
+		return nil, fmt.Errorf("%w: client %s: %q", ErrInvalidDpopProof, clientId, err.Error())
 	}
 
 	if err := exchangeValidateClient(ctx, byJwt); err != nil {
@@ -361,6 +367,12 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		return nil, fmt.Errorf("%w: a Community network's %s is its local store's, outside a downgrade's grace", ErrInvalidTarget, audience)
 	}
 	community := local && !hostedAudience
+	// §19.10's authority step takes only networks whose log api writes and hosted copies in a grace. A Community
+	// network has no log here that could resume, so re-seed mode would hold its sockets, dns, certs and mail tokens
+	// for as long as the restore of the others runs
+	if community {
+		reseed = false
+	}
 	if reseed {
 		// re-seed mode ends for a network when its resume base lands (§7.9's
 		// site loss; QD-724), while reseed stays the switch that allows it at
@@ -375,8 +387,7 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 	switch {
 	case reseed:
 		// §7.8's re-seed mode (§19.10): only a source that mints its admin
-		// scopes answers, and every other request is restore_required, a
-		// Community network's too
+		// scopes answers, and every other request is restore_required
 		reseedSource, ok := currentExchangeScopeSource().(ExchangeReseedScopeSource)
 		if !ok {
 			return nil, fmt.Errorf("%w: a restore holds the exchange", ErrRestoreRequired)

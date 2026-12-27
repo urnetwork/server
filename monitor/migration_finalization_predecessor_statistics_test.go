@@ -33,7 +33,7 @@ func TestMigrationsUnresolvedStatisticsClosesOnlyItsCatalogGap(t *testing.T) {
 	}
 	// Exercise the public verdict as well as the contiguous-head census:
 	// only a complete known catalog can promote a live definition mismatch.
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	for _, test := range []struct {
 		name                string
 		dbHead, catalogHead int
@@ -48,10 +48,10 @@ func TestMigrationsUnresolvedStatisticsClosesOnlyItsCatalogGap(t *testing.T) {
 		row[contract.artifact.rowColumn] = "f"
 		catalog := syntheticMigrationCatalogRows(head)
 		if head < test.dbHead {
-			catalog = migrationFutureSchemaCatalogRows()
+			catalog = migrationFutureSchemaCatalogRowsAfter(server.RegisteredMigrationCount())
 		}
-		signal := NewMigrationsSignal().(*signalAdapter)
-		signal.probe = migrationsProbe{catalogContracts: test.contracts}
+		signal := newPublishedMigrationsSignal().(*signalAdapter)
+		signal.probe = migrationsProbe{catalogContracts: test.contracts, requiredHead: head}
 		alerts := migrationFutureSchemaAlerts(t, signal, test.name, row, catalog)
 		alert := requireAlertClass(t, alerts, test.wantClass)
 		if len(alerts) != 1 {

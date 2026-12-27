@@ -60,7 +60,7 @@ func newTestAbuseE2eNetwork(t testing.TB, ctx context.Context) (networkId server
 	t.Helper()
 	networkId = server.NewId()
 	ownerId = server.NewId()
-	model.Testing_CreateNetwork(ctx, networkId, "e2e-"+networkId.String()[:8], ownerId)
+	model.Testing_CreateNetwork(ctx, networkId, "e2e-"+networkId.String()[28:], ownerId)
 	label, err := model.EnsureNetworkLabel(ctx, networkId, testAbuseIntakeRoot)
 	if err != nil {
 		t.Fatal(err)

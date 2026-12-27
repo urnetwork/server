@@ -31,7 +31,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -87,6 +89,11 @@ type Settings struct {
 	// clock: on for a case catalog.yml flags store_clock, which RunRow holds. nil: off, and the stores' times are
 	// their own.
 	StoreClock *StoreClockSettings
+	// sidecar.yml records the build each of the Net's clusters runs as the one that passed the settle suite, and a
+	// capacity for the segment cluster (T3WorldFileClustersYaml), as an operator does before the first person's storage:
+	// the purge, evacuation's sweep and the drop jobs then delete from the stack's real store (owner decision 1586).
+	// It is the process's file while the Net is open. false: nothing is recorded, and nothing is deleted.
+	SettleRecorded bool
 	// The stores' own clock, which their LastModified, ttls and deadlines run on: real time.
 	Store sidecar.Clock
 	// The AclExchangeTier each Net names (acl_exchange_tier.go): FS-21's sidecars on an exchange of its own under
@@ -119,6 +126,12 @@ type Settings struct {
 	// below FileClusters.CheckStaleAfter, or a request after a move just short of it would find admin info stale: a Net
 	// whose threshold reaches CheckStaleAfter is not built. Non-positive: every move rereads.
 	AdminInfoRereadAfter time.Duration
+	// The Net's clock follows real time in small steps and is never moved by a jump, as under a load that arrives in
+	// real time (fault.EvsWorldSettings.ClockFollowInterval). The file clusters' own check, each CheckInterval of that
+	// clock, then keeps admin info fresh beside the requests, as a server's does, so past the first no request rereads
+	// it: one that did would wait for every host's answer about twice a minute, which a server's requests never do.
+	// false: AdminInfoRereadAfter says when.
+	ClockFollowsRealTime bool
 
 	// What this package's tests see of each Net's catch-ups with its clock: the admin info reread (faults.go) and
 	// the store clock's aging (clock.go). nil: nothing.
@@ -164,7 +177,8 @@ func LayoutSettings(t testing.TB) *Settings {
 	return settings
 }
 
-// Whether each NetSettings this package made turns the store clock on, so cases and clauses use their catalog flag.
+// Whether each NetSettings this package made turns the store clock on, so cases and clauses use their catalog flag. One is
+// let go as its test ends, since its hooks hold the test and the world the test closed.
 var netSettingsStoreClocks sync.Map
 
 // Each open T3 Net's Redis wrapper, so a scenario finds the keys the sidecar wrote.
@@ -210,6 +224,7 @@ func NetSettings(t testing.TB, settings *Settings) *sidecartest.NetSettings {
 	netSettings.ConfigLogApi = ConfigLogApi()
 	netSettings.ConfigLogSettings = ConfigLogSuiteSettings()
 	netSettingsStoreClocks.Store(&netSettings, settings.StoreClock != nil)
+	t.Cleanup(func() { netSettingsStoreClocks.Delete(&netSettings) })
 	return &netSettings
 }
 
@@ -267,6 +282,10 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 		buckets.remove()
 		return nil, nil, err
 	}
+	adminInfoRereadAfter := settings.AdminInfoRereadAfter
+	if settings.ClockFollowsRealTime {
+		adminInfoRereadAfter = math.MaxInt64
+	}
 	clocks := &netClocks{store: settings.Store}
 	var blobs sidecar.BlobStore = clusters
 	if settings.StoreClock != nil {
@@ -275,13 +294,14 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 		blobs = &storeClockBlobs{blobs: clusters, clock: clocks.storeClock}
 	}
 	netClockNets.Store(net, clocks)
+	netFileClusters.Store(net, clusters)
 	if layoutFaults != nil {
 		clusterFaultNets.Store(net, layoutFaults)
 	}
 	fakes := net.Fakes()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
 		Postgres:      true,
-		Blobs:         newFaultBlobs(blobs, clusters.Check, net, layoutFaults, settings.AdminInfoRereadAfter, settings.catchUpHooks),
+		Blobs:         newFaultBlobs(blobs, clusters.Check, net, layoutFaults, adminInfoRereadAfter, settings.catchUpHooks),
 		Push:          fakes.Push,
 		Quota:         fakes.Quota,
 		ServiceClient: fakes.ServiceClient,
@@ -323,6 +343,7 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 			clusterFaultNets.Delete(net)
 		}
 		netClockNets.Delete(net)
+		netFileClusters.Delete(net)
 		netFaultRedis.Delete(net)
 		clusters.Close()
 		buckets.remove()
@@ -330,7 +351,19 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 	if settings.ObserveFileClusters != nil {
 		settings.ObserveFileClusters(buckets.configs())
 	}
-	return host, closeHost, nil
+	if !settings.SettleRecorded {
+		return host, closeHost, nil
+	}
+	text := T3WorldFileClustersYaml(net)
+	if text == "" {
+		closeHost()
+		return nil, nil, errors.New("a cluster's hosts report no build to record, or two")
+	}
+	popConfig := server.Testing_PushSidecarConfig("sidecar:\n" + text)
+	return host, func() {
+		closeHost()
+		popConfig()
+	}, nil
 }
 
 const (
@@ -350,6 +383,8 @@ type bucketCluster struct {
 	region    string
 	bucket    string
 	client    *minio.Client
+	// the client's own, whose idle connections end with the bucket
+	transport *http.Transport
 }
 
 // The buckets of one Net: a metadata and a segment cluster on the local stack's MinIO, or on T3's layouts, made
@@ -400,14 +435,19 @@ func newBuckets(ctx context.Context, settings *Settings) (*buckets, error) {
 				return nil, err
 			}
 		}
+		transport, err := minio.DefaultTransport(false)
+		if err != nil {
+			return nil, err
+		}
 		client, err := minio.New(cluster.endpoints[0], &minio.Options{
-			Creds:  credentials.NewStaticV4(cluster.accessKey, cluster.secretKey, ""),
-			Region: cluster.region,
+			Creds:     credentials.NewStaticV4(cluster.accessKey, cluster.secretKey, ""),
+			Region:    cluster.region,
+			Transport: transport,
 		})
 		if err != nil {
 			return nil, err
 		}
-		cluster.client = client
+		cluster.client, cluster.transport = client, transport
 	}
 	for _, cluster := range self.clusters {
 		err := retrySetup(ctx, settings, func() error {
@@ -547,5 +587,10 @@ func (self *buckets) remove() {
 			_ = removal
 		}
 		cluster.client.RemoveBucket(ctx, cluster.bucket)
+	}
+	for _, cluster := range self.clusters {
+		if cluster.transport != nil {
+			cluster.transport.CloseIdleConnections()
+		}
 	}
 }

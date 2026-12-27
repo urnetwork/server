@@ -11,7 +11,7 @@ import (
 
 // After the one-shot terminal answers, the call's signed model receipt
 // must preserve its attestation for the independently enrolled reader.
-func TestE2eUserModel4NativeTeeRecordReadiness(t *testing.T) {
+func TestE2eModel4NativeTeeRecordReadiness(t *testing.T) {
 	runUserModel4SelectionFixture(t, func(t testing.TB, ctx context.Context, fixture *userModel4SelectionFixture) {
 		if entries := fixture.readCalls(t, ctx); len(entries) != 0 {
 			t.Fatalf("the peer read %d prior model calls", len(entries))

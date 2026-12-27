@@ -79,7 +79,7 @@ func TestMigrationUrlCompletionArtifactLifetimes(t *testing.T) {
 }
 
 func TestMigrationUrlCompletionPartialCatalogCannotPass(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -87,7 +87,7 @@ func TestMigrationUrlCompletionPartialCatalogCannotPass(t *testing.T) {
 		// The old detector's row ends before every newly required artifact.
 		return []Row{syntheticMigrationArtifactRow(head)[:143]}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,17 +178,17 @@ func TestMigrationUrlCompletionCatalogGuardsOnMigratedDatabase(t *testing.T) {
 				if matches[fault.version-732] {
 					t.Fatalf("%s passed its v%d guard", fault.name, fault.version)
 				}
-				row := syntheticMigrationArtifactRow(server.MigrationCount())
+				row := syntheticMigrationArtifactRow(server.RegisteredMigrationCount())
 				for index, matched := range matches {
 					row[index+143] = fmt.Sprint(matched)
 				}
 				source := &syntheticSource{postgresFn: func(emitted string) ([]Row, error) {
 					if strings.Contains(emitted, "FROM migration_catalog") {
-						return syntheticMigrationCatalogRows(server.MigrationCount()), nil
+						return syntheticMigrationCatalogRows(server.RegisteredMigrationCount()), nil
 					}
 					return []Row{row}, nil
 				}}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+				alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -225,7 +225,7 @@ func TestMigrationUrlCompletionCatalogGuardsOnMigratedDatabase(t *testing.T) {
 func migrationArtifactRetiredAtHead(version int) bool {
 	for _, artifact := range migrationArtifacts() {
 		if artifact.requiredVersion == version {
-			return artifact.removedVersion != 0 && artifact.removedVersion <= server.MigrationCount()
+			return artifact.removedVersion != 0 && artifact.removedVersion <= server.RegisteredMigrationCount()
 		}
 	}
 	return false

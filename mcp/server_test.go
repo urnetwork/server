@@ -196,6 +196,7 @@ func TestProvidersList(t *testing.T) {
 	// address.
 	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -441,6 +442,7 @@ func TestProvidersList(t *testing.T) {
 
 func TestStatelessTransport(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -486,6 +488,7 @@ func TestStatelessTransport(t *testing.T) {
 // exactly the "other token" the mcp spec says must not be accepted here.
 func TestRejectsNonOauthCredentials(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -553,6 +556,7 @@ func TestRejectsTokenForAnotherResource(t *testing.T) {
 // must be reachable without a token.
 func TestProtectedResourceMetadataIsPublic(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
 		serverURL, cleanup := startTestServer(t)
 		defer cleanup()
 
@@ -716,7 +720,7 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch, oauth.ScopeMcpEnclave})
 	})
 }
 
@@ -757,7 +761,7 @@ func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead})
 		connect.AssertEqual(t, oauth.HasScope(tokenInfo.Scopes, oauth.ScopeMcpFetch), false)
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead})
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave})
 	})
 }
 

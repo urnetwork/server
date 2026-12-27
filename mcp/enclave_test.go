@@ -8,11 +8,9 @@ package mcp
 // key is touched: tokens are minted under oauth's test signer.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +20,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 )
@@ -149,6 +148,7 @@ func (self *fakeDisclosures) count() int {
 }
 
 type enclaveTestStack struct {
+	places       *fakeAssistantPlaces
 	url          string
 	orchestrator *fakeMcpEnclaveOrchestrator
 	plans        *fakeTeamPlans
@@ -169,7 +169,7 @@ func testStandingApplicationSettings() *McpServerSettings {
 
 // The endpoint on fakes, its gates open as given, under oauth's test signer,
 // with the catalog listed: the enclave tools are listed only where it is.
-func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...string) *enclaveTestStack {
+func newEnclaveTestStack(t *testing.T, providers ...string) *enclaveTestStack {
 	t.Helper()
 	// the sidecar branch's oauth seams in place of main's Testing_InstallSigner (server 35ed6e905)
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.mcp.example"))
@@ -180,13 +180,14 @@ func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...strin
 		plans:        &fakeTeamPlans{teams: map[server.Id]bool{}},
 		networks:     &fakeAgentNetworks{agentOnly: map[server.Id]bool{}},
 		disclosures:  &fakeDisclosures{},
+		places:       &fakeAssistantPlaces{addresses: map[server.Id]*model.AssistantAddresses{}},
 	}
 	stack.deps = &McpEnclaveDependencies{
 		Orchestrator: stack.orchestrator,
 		Plans:        stack.plans,
 		Networks:     stack.networks,
 		Disclosures:  stack.disclosures,
-		Gates:        gates,
+		Places:       stack.places,
 	}
 	stack.start(t)
 	return stack
@@ -242,37 +243,51 @@ func callEnclaveTool(t *testing.T, session *mcpsdk.ClientSession, name string, a
 	return out
 }
 
-// With the gate closed, enclave_create answers not_available_yet naming M14,
-// and ur answers needs_enclave naming enclave_create and the install
-// (AGENT-16 step 3, AGENT-25 step 1).
-func TestEnclaveToolsAnswerWhatTheyNeed(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{})
-	token, _ := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead, oauth.ScopeMcpEnclave)
+// In a network with a person the enclave is theirs to start and to stop:
+// the tools tell what they do and ask for nothing, on every plan that can
+// have one; the status is what serves at the enclave's address.
+func TestEnclaveOfANetworkWithAPersonIsTheirs(t *testing.T) {
+	stack := newEnclaveTestStack(t, McpEnclaveProviderReference, McpEnclaveProviderCathedral)
+	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead, oauth.ScopeMcpEnclave)
 	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
 	defer session.Close()
 
-	created := callEnclaveTool(t, session, "enclave_create", nil)
-	if created.Answer != EnclaveAnswerNotAvailableYet || created.Milestone != "M14" {
-		t.Fatalf("closed gate: %+v", created)
-	}
 	status := callEnclaveTool(t, session, "enclave_status", nil)
-	if status.Answer != EnclaveAnswerOk || status.Enclave.State != McpEnclaveStateNone {
+	if status.Answer != EnclaveAnswerOk || status.Enclave.State != McpEnclaveStateNone || !strings.Contains(status.NextStep, "ur assistants on") {
 		t.Fatalf("status: %+v", status)
 	}
-	ur := callEnclaveTool(t, session, "ur", map[string]any{"command": "ur evs ls"})
-	if ur.Answer != EnclaveAnswerNeedsEnclave || ur.Install != UrInstallLine || !strings.Contains(ur.NextStep, "enclave_create") {
-		t.Fatalf("ur here: %+v", ur)
+	// on every plan their own computer serves, so no plan is asked for
+	for _, team := range []bool{false, true} {
+		stack.plans.teams[networkId] = team
+		created := callEnclaveTool(t, session, "enclave_create", nil)
+		if created.Answer != EnclaveAnswerPerson || created.Enclave != nil || created.Team != nil ||
+			!strings.Contains(created.Message, "every plan") || !strings.Contains(created.NextStep, "ur assistants on") {
+			t.Fatalf("with a Team plan %t: %+v", team, created)
+		}
 	}
-	if len(stack.orchestrator.creates) != 0 {
-		t.Fatal("a closed gate asked for an enclave")
+
+	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.network/mcp"})
+	status = callEnclaveTool(t, session, "enclave_status", nil)
+	if status.Enclave.State != McpEnclaveStateRunning || status.Enclave.Address != "https://mcp.netx.ur.network/mcp" || status.Enclave.Resource != status.Enclave.Address {
+		t.Fatalf("running: %+v", status)
+	}
+	if again := callEnclaveTool(t, session, "enclave_create", nil); again.Answer != EnclaveAnswerAlreadyExists {
+		t.Fatalf("a second enclave: %+v", again)
+	}
+	if stopped := callEnclaveTool(t, session, "enclave_stop", nil); stopped.Answer != EnclaveAnswerPerson {
+		t.Fatalf("stop: %+v", stopped)
+	}
+	if len(stack.orchestrator.creates) != 0 || len(stack.orchestrator.statuses) != 0 {
+		t.Fatal("a tool started or stopped a person's enclave")
 	}
 }
 
-// AGENT-4: an MCP enclave needs a Team plan, a network has at most one, and
-// a network with a person waits for its device's approval.
-func TestEnclaveCreateNeedsATeamPlanAndIsOnePerNetwork(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true}, McpEnclaveProviderReference, McpEnclaveProviderOwnCloud)
+// An agent-only network's enclave needs a Team plan, and a network has at
+// most one, which its agent stops.
+func TestAgentOnlyEnclaveNeedsATeamPlanAndIsOnePerNetwork(t *testing.T) {
+	stack := newEnclaveTestStack(t, McpEnclaveProviderReference, McpEnclaveProviderAttested)
 	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead, oauth.ScopeMcpEnclave)
+	stack.networks.agentOnly[networkId] = true
 	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
 	defer session.Close()
 
@@ -286,11 +301,11 @@ func TestEnclaveCreateNeedsATeamPlanAndIsOnePerNetwork(t *testing.T) {
 
 	stack.plans.teams[networkId] = true
 	created = callEnclaveTool(t, session, "enclave_create", nil)
-	if created.Answer != EnclaveAnswerOk || created.Enclave.State != McpEnclaveStateAwaitingApproval || created.Enclave.Provider != McpEnclaveProviderOwnCloud {
+	if created.Answer != EnclaveAnswerOk || created.Enclave.State != McpEnclaveStateBirthPending || created.Enclave.Provider != McpEnclaveProviderAttested {
 		t.Fatalf("with a Team plan: %+v", created)
 	}
-	if stack.orchestrator.creates[0].AgentOnly {
-		t.Fatal("a network with a person was created as agent-only")
+	if !stack.orchestrator.creates[0].AgentOnly {
+		t.Fatal("an agent-only network was created as one with a person")
 	}
 	again := callEnclaveTool(t, session, "enclave_create", nil)
 	if again.Answer != EnclaveAnswerAlreadyExists {
@@ -312,7 +327,7 @@ func TestEnclaveCreateNeedsATeamPlanAndIsOnePerNetwork(t *testing.T) {
 // Q-AG-22). Every answer says that URnetwork and Cathedral can run commands
 // inside, and the birth completes at the enclave, never here.
 func TestAgentOnlyEnclaveOnCathedralAfterItsDisclosure(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true}, McpEnclaveProviderReference, McpEnclaveProviderCathedral)
+	stack := newEnclaveTestStack(t, McpEnclaveProviderReference, McpEnclaveProviderCathedral)
 	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead, oauth.ScopeMcpEnclave)
 	stack.plans.teams[networkId] = true
 	stack.networks.agentOnly[networkId] = true
@@ -343,7 +358,7 @@ func TestAgentOnlyEnclaveOnCathedralAfterItsDisclosure(t *testing.T) {
 		t.Fatalf("recorded as %+v", recorded)
 	}
 	other := callEnclaveTool(t, session, "disclosure_ack", map[string]any{"disclosure": "search:parallel"})
-	if other.Answer != EnclaveAnswerNeedsEnclave {
+	if other.Answer != EnclaveAnswerRefused || stack.disclosures.count() != 1 {
 		t.Fatalf("a disclosure the enclave takes: %+v", other)
 	}
 
@@ -351,7 +366,7 @@ func TestAgentOnlyEnclaveOnCathedralAfterItsDisclosure(t *testing.T) {
 	if created.Answer != EnclaveAnswerOk || created.Enclave.Provider != McpEnclaveProviderCathedral || !created.Enclave.NoAttestation || created.Enclave.ProviderNotice != McpEnclaveCathedralNotice {
 		t.Fatalf("after the disclosure: %+v", created)
 	}
-	if created.Enclave.State != McpEnclaveStateBirthPending || !strings.Contains(created.NextStep, "never the plain front") {
+	if created.Enclave.State != McpEnclaveStateBirthPending || !strings.Contains(created.NextStep, "where TLS ends in the enclave") {
 		t.Fatalf("the birth is not left to the enclave: %+v", created)
 	}
 	createArgs := stack.orchestrator.creates[0]
@@ -393,7 +408,7 @@ func TestMcpEnclaveProviderChoice(t *testing.T) {
 // In a network with a person, disclosure_ack is refused: the person
 // acknowledges on their device.
 func TestDisclosureAckIsOnlyForAgentOnlyNetworks(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true}, McpEnclaveProviderCathedral)
+	stack := newEnclaveTestStack(t, McpEnclaveProviderCathedral)
 	token, _ := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead, oauth.ScopeMcpEnclave)
 	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
 	defer session.Close()
@@ -405,7 +420,7 @@ func TestDisclosureAckIsOnlyForAgentOnlyNetworks(t *testing.T) {
 
 // A token without mcp:enclave can read the status but not start an enclave.
 func TestEnclaveCreateNeedsItsScope(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true}, McpEnclaveProviderOwnCloud)
+	stack := newEnclaveTestStack(t, McpEnclaveProviderOwnCloud)
 	token, _ := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
 	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
 	defer session.Close()
@@ -437,143 +452,120 @@ func postEnclaveTestJson(t *testing.T, url string, token string, body string) *h
 
 const enclaveTestInitialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
 
-// AGENT-13 step 1: while the enclave runs, a request at the root is answered
-// 307 to the enclave's address, naming its protected resource metadata;
-// before, the endpoint answers itself.
-func TestHandoffWhileTheEnclaveRuns(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true})
+// While a network's private tools are served elsewhere, nothing here is
+// redirected or relayed (owner decision 1596): the root answers itself, and
+// there is no front.
+func TestNothingIsRedirectedToTheEnclave(t *testing.T) {
+	stack := newEnclaveTestStack(t)
 	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
-
-	response := postEnclaveTestJson(t, stack.url, token, enclaveTestInitialize)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("no enclave: status %d, want the endpoint's own answer", response.StatusCode)
-	}
-
 	stack.orchestrator.setRunning(networkId, McpEnclaveProviderAttested)
-	response = postEnclaveTestJson(t, stack.url, token, enclaveTestInitialize)
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusTemporaryRedirect {
-		t.Fatalf("status %d, want 307", response.StatusCode)
-	}
-	if location := response.Header.Get("Location"); location != "https://mcp.netx.ur.network/mcp" {
-		t.Fatalf("location %q", location)
-	}
-	if link := response.Header.Get("Link"); !strings.Contains(link, "https://mcp.netx.ur.network/.well-known/oauth-protected-resource") {
-		t.Fatalf("link %q", link)
-	}
-	handoff := &EnclaveHandoff{}
-	if err := json.NewDecoder(response.Body).Decode(handoff); err != nil || handoff.Resource != "https://mcp.netx.ur.network" {
-		t.Fatalf("handoff %+v, %v", handoff, err)
-	}
-
-	// another network's token is not handed off to this enclave
-	otherToken, _ := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
-	other := postEnclaveTestJson(t, stack.url, otherToken, enclaveTestInitialize)
-	other.Body.Close()
-	if other.StatusCode != http.StatusOK {
-		t.Fatalf("another network: status %d", other.StatusCode)
-	}
-}
-
-// A stand-in enclave endpoint: it takes only tokens bound to its own
-// resource and records the front's header.
-type enclaveTestEndpoint struct {
-	server      *httptest.Server
-	lock        sync.Mutex
-	relays      int
-	frontHeader []string
-	answer      string
-}
-
-func startEnclaveTestEndpoint(t *testing.T, resource string, answer string) *enclaveTestEndpoint {
-	endpoint := &enclaveTestEndpoint{answer: answer}
-	endpoint.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if _, err := oauth.VerifyAccessToken(token, resource); err != nil {
-			http.Error(w, "wrong audience", http.StatusUnauthorized)
-			return
+	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.network/mcp"})
+	for _, path := range []string{"", "/front"} {
+		response := postEnclaveTestJson(t, stack.url+path, token, enclaveTestInitialize)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK || response.Header.Get("Location") != "" || response.Header.Get("Link") != "" {
+			t.Fatalf("%q answers %d to %q", path, response.StatusCode, response.Header.Get("Location"))
 		}
-		io.ReadAll(r.Body)
-		endpoint.lock.Lock()
-		endpoint.relays += 1
-		endpoint.frontHeader = append(endpoint.frontHeader, r.Header.Get(PlainFrontHeader))
-		endpoint.lock.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, endpoint.answer)
-	}))
-	t.Cleanup(endpoint.server.Close)
-	return endpoint
+	}
 }
 
-func readEnclaveTestRpcError(t *testing.T, response *http.Response) string {
+type fakeAssistantPlaces struct {
+	lock      sync.Mutex
+	addresses map[server.Id]*model.AssistantAddresses
+	err       error
+	users     []server.Id
+}
+
+func (self *fakeAssistantPlaces) set(networkId server.Id, addresses *model.AssistantAddresses) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	self.addresses[networkId] = addresses
+}
+
+func (self *fakeAssistantPlaces) AssistantAddresses(ctx context.Context, networkId server.Id, userId server.Id) (*model.AssistantAddresses, error) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	self.users = append(self.users, userId)
+	if self.err != nil {
+		return nil, self.err
+	}
+	if addresses := self.addresses[networkId]; addresses != nil {
+		return addresses, nil
+	}
+	return &model.AssistantAddresses{}, nil
+}
+
+// A private tool's answer: its text, and its result.
+func callPrivateTool(t *testing.T, session *mcpsdk.ClientSession, name string) (string, *PrivateToolResult) {
 	t.Helper()
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	answer := struct {
-		Error *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}{}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.Error == nil || answer.Error.Code != plainFrontErrorCode {
-		t.Fatalf("not the front's error: %s", body)
+	called, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: name, Arguments: map[string]any{"path": "secret-argument"}})
+	if err != nil || !called.IsError {
+		t.Fatalf("%s: %+v, %v", name, called, err)
 	}
-	return answer.Error.Message
-}
-
-// AGENT-13 steps 2 and 3: closed, the plain front relays nothing and answers
-// the handoff's instructions; open, it relays under a token for the
-// enclave's audience, marked as fronted, refuses a birth and a recovery
-// code, and drops an answer carrying one (AGENT-7 step 3).
-func TestPlainFrontBehindItsGate(t *testing.T) {
-	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true})
-	endpoint := startEnclaveTestEndpoint(t, "https://mcp.netx.ur.network", `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
-	stack.orchestrator.address = endpoint.server.URL + "/mcp"
-	stack.deps.FrontClient = endpoint.server.Client()
-	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
-	stack.orchestrator.setRunning(networkId, McpEnclaveProviderAttested)
-	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
-
-	message := readEnclaveTestRpcError(t, postEnclaveTestJson(t, stack.url+PlainFrontPath, token, list))
-	if !strings.Contains(message, "not open") || endpoint.relays != 0 {
-		t.Fatalf("closed gate: %q, %d relays", message, endpoint.relays)
+	texts := []string{}
+	for _, content := range called.Content {
+		texts = append(texts, content.(*mcpsdk.TextContent).Text)
 	}
-
-	stack.deps.Gates.PlainFront = true
-	response := postEnclaveTestJson(t, stack.url+PlainFrontPath, token, list)
-	body, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"tools":[]`)) {
-		t.Fatalf("relay: %d %s", response.StatusCode, body)
+	if strings.Contains(strings.Join(texts, " "), "secret-argument") {
+		t.Fatalf("%s echoes its arguments", name)
 	}
-	endpoint.lock.Lock()
-	if endpoint.relays != 1 || endpoint.frontHeader[0] != "plain" {
-		t.Fatalf("relays %d, header %v", endpoint.relays, endpoint.frontHeader)
-	}
-	endpoint.lock.Unlock()
-
-	for _, refused := range []string{
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"enclave_create","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"enclave_recover","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ur","arguments":{"command":"ur recover","recovery_code":"x"}}}`,
-	} {
-		message := readEnclaveTestRpcError(t, postEnclaveTestJson(t, stack.url+PlainFrontPath, token, refused))
-		if !strings.Contains(message, "never carries a birth or a recovery code") {
-			t.Fatalf("%s: %q", refused, message)
+	result := &PrivateToolResult{}
+	if len(texts) == 2 {
+		if err := json.Unmarshal([]byte(texts[1]), result); err != nil {
+			t.Fatal(err)
 		}
 	}
-	endpoint.lock.Lock()
-	if endpoint.relays != 1 {
-		t.Fatalf("a refused call was relayed: %d", endpoint.relays)
-	}
-	endpoint.lock.Unlock()
+	return texts[0], result
+}
 
-	endpoint.answer = `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"recovery_code":"never-here"}}}`
-	response = postEnclaveTestJson(t, stack.url+PlainFrontPath, token, list)
-	body, _ = io.ReadAll(response.Body)
-	response.Body.Close()
-	if bytes.Contains(body, []byte("never-here")) {
-		t.Fatal("the plain front carried a recovery code")
+// A private tool answers with the person's own addresses, in words that an
+// assistant's model reads, and without one with what the person can do. It
+// asks for the addresses of the user the token names.
+func TestPrivateToolsAnswerWithThePersonsAddress(t *testing.T) {
+	stack := newEnclaveTestStack(t)
+	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
+	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
+	defer session.Close()
+
+	for _, name := range []string{"evs_read", "mail_send", "harness_run", "compute_balance", "ur"} {
+		text, result := callPrivateTool(t, session, name)
+		if result.Answer != PrivateToolAnswerOwnAddress || result.Tool != name || len(result.Addresses) != 0 || result.Install != UrInstallLine {
+			t.Errorf("%s answers %+v", name, result)
+		}
+		if !strings.HasPrefix(text, name+" ") || !strings.Contains(text, "ur assistants on") {
+			t.Errorf("%s says %q", name, text)
+		}
+	}
+	computer, enclave := "https://assistant-abcdefgh23456723.netx.ur.network/mcp", "https://mcp.netx.ur.network/mcp"
+	stack.places.set(networkId, &model.AssistantAddresses{Computers: []string{computer}, Enclave: enclave})
+	text, result := callPrivateTool(t, session, "evs_read")
+	if len(result.Addresses) != 2 || *result.Addresses[0] != (PrivateToolAddress{Kind: PrivateToolKindComputer, Address: computer}) ||
+		*result.Addresses[1] != (PrivateToolAddress{Kind: PrivateToolKindEnclave, Address: enclave}) || result.Install != "" {
+		t.Errorf("%+v", result)
+	}
+	if !strings.Contains(text, computer+" or "+enclave+".") || !strings.Contains(text, "approval") {
+		t.Errorf("%q", text)
+	}
+	for _, userId := range stack.places.users {
+		if userId == (server.Id{}) || userId != stack.places.users[0] {
+			t.Errorf("asked for %s's computers", userId)
+		}
+	}
+
+	stack.places.err = errAssistantPlacesUnread
+	if text, result := callPrivateTool(t, session, "evs_read"); text != msgPrivateToolUnread || result.Answer != "" {
+		t.Errorf("unread: %q %+v", text, result)
+	}
+}
+
+// No tool pays: buy says where the person does, and buys nothing.
+func TestBuyPaysNothing(t *testing.T) {
+	stack := newEnclaveTestStack(t)
+	token, _ := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpFetch)
+	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
+	defer session.Close()
+	called, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "buy", Arguments: map[string]any{"sku": "pro_1month", "payment": "e30="}})
+	if err != nil || !called.IsError || !strings.Contains(called.Content[0].(*mcpsdk.TextContent).Text, oauth.ScopeMcpRead) {
+		t.Fatalf("without its scope: %+v, %v", called, err)
 	}
 }

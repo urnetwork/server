@@ -230,6 +230,7 @@ func TestComputeModelRoutesServeConfig(t *testing.T) {
 // client's, the network's, an API key, a malformed bearer and a cookie are each answered byte for byte as a request
 // with none, no forwarding mark is looked up, and each request is counted by the same address.
 func TestComputeModelTokenNotRead(t *testing.T) {
+	useRouteAccessTestKey(t)
 	counted := setTestComputeModelAddressCount(t)
 	file := serveTestComputeModelFile(t, bytes.Repeat([]byte("model bytes "), 9), 50)
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {

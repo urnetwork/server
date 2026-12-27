@@ -1,0 +1,360 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TIER-4: when the plan sheet opens by itself, and when it stays away.
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userTierNeededBudget    = "an agent at its daily budget"
+	userTierNeededHeld      = "a call behind open holds"
+	userTierNeededLocal     = "a local model with no balance"
+	userTierNeededDismissed = "a day of refusals after Not now"
+
+	userTierProLine      = "Compute Pro adds 15 compute credits each month"
+	userTierRemotePrompt = "Review the synthetic catalog."
+)
+
+// TIER-4. The plan sheet is for what the balance can't cover and nothing else: an agent's own budget, a wait for open
+// holds and a local model never open it, and once Dana has said Not now it stays away until the next day. The balance
+// falls to its last dollar and then to nothing as the case goes on, so its steps run in that order.
+func runUserTierNeeded(t *testing.T) {
+	top := t
+	runUserTierSheets(t, "TIER-4", []string{
+		userTierNeededBudget, userTierNeededHeld, userTierNeededLocal, userTierNeededDismissed,
+	}, func(ctx context.Context, world *userTierSheets) {
+		t := world.t
+		executable := buildUserGatewayUr(top)
+		localName := computetest.ScriptedModelDefaultName
+		local := newUserBotFileModel(t, []*computetest.ScriptedTurn{
+			userBot4Turn(localName, "Outline the synthetic rehearsal.", "Two acts and an interval."),
+			userBot4Turn(localName, "And the interval?", "Fifteen minutes."),
+			userBot4Turn(localName, userTierRemotePrompt, "The device answered."),
+		})
+		sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
+		world.publishCatalog(ctx)
+		dana := world.open(ctx, "dana-tier4", "Dana's Mac", "Dana's iPhone")
+		mac, iphone := dana.devices[0], dana.devices[1]
+		world.endFixturePro(ctx, dana.networkId())
+		world.paidLot(ctx, dana.networkId(), 2*computeLedgerCredit)
+		if err := mac.core.SetInferLocalEngine(local); err != nil {
+			t.Fatal(err)
+		}
+		gate, err := world.InstallApprovalGate(ctx, mac.device)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Dana starts a chat with the local model while she has $2
+		chat := mac.openBot(ctx, t, "dana-local", localName, nil)
+		chat.answered(ctx, t, "Outline the synthetic rehearsal.")
+
+		// her agent has spent all but ten cents of the $5 it may spend today
+		agent := mac.openBot(ctx, t, "dana-researcher", directFixtureModel, &sidecar.HarnessBudget{Id: sidecar.NewId(), DayNanoUsd: 5_000_000_000})
+		mac.spendAgentDay(ctx, t, "dana-researcher", 4_900_000_000)
+		agent.prompt(ctx, t, "Research the synthetic catalog.")
+		choice := agent.refusal(ctx, t)
+		if !slices.Contains(choice.Options, sidecar.HarnessFailureRaiseBudget) || slices.Contains(choice.Options, sidecar.HarnessFailureAddCredit) ||
+			strings.Contains(choice.Message, "compute credits") {
+			t.Fatalf("at its daily budget the run offered %v: %q", choice.Options, choice.Message)
+		}
+		agent.answer(ctx, t, choice, sidecar.HarnessFailureRaiseBudget)
+		// the raise waits for Dana in her phone's app, as kind 21; she declines it there and the run stops where it was
+		agent.next(ctx, t, sidecar.HarnessEventApprovalPending)
+		raise := newCasePerson(world.closing, "dana", nil).decline(ctx, t, iphone.name, iphone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindRequest, Action: "compute_budget_raise", Reads: []string{"Raise agent ", "to $10.00 a day, from $5.00"},
+		})
+		if !raise.Decisions.Contains(sdk.SidecarDecisionApprove) || strings.Contains(raise.Text, "Compute Pro") {
+			t.Fatalf("Dana's phone shows the raise %+v", raise)
+		}
+		if err := gate.Inbox().Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if reason, message := agent.settled(ctx, t); reason != sidecar.HarnessStopError || !strings.Contains(message, "budget") {
+			t.Fatalf("after Dana declined the raise the run ended %q: %s", reason, message)
+		}
+		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
+		if calls := len(world.broker.provider.Calls()); calls != 0 {
+			t.Fatalf("an agent past its budget made %d provider calls", calls)
+		}
+		// her own command shows what ran out: the agent's day, not her credit, by the name she gave it
+		terminal := newUserPay2Cli(t, ctx, executable, mac.core)
+		listed, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "compute", "budget"))
+		if err != nil {
+			t.Fatalf("ur compute budget: %v\n%s", err, listed)
+		}
+		if row := "  $5.00 a day, $0.10 left  dana-researcher"; !strings.Contains(string(listed), row) {
+			t.Fatalf("ur compute budget printed\n%s\nwant %q", listed, row)
+		}
+		world.checkpoint(ctx, userTierNeededBudget, dana)
+
+		// a dollar is left, and two of her own calls hold all of it
+		world.spendTo(ctx, mac, computeLedgerCredit)
+		gateway := world.openGateway(ctx, executable, mac)
+		answers := []<-chan directFixtureResult{}
+		stalls := []*computetest.ScriptedStall{}
+		for range 2 {
+			stall := computetest.NewScriptedStall(1)
+			defer stall.Release()
+			turn := directFixtureTurn()
+			turn.Stall = stall
+			world.broker.provider.Script(turn)
+			answers, stalls = append(answers, startDirectCall(t, ctx, mac.caller, directFixtureRequest(), stall)), append(stalls, stall)
+		}
+		if balance := readUserTierBalance(t, mac.app); balance.BalanceNanoUsd != computeLedgerCredit || balance.HeldNanoUsd != 2*userTierCallHold {
+			t.Fatalf("two open calls hold %+v", balance)
+		}
+		asked := time.Now()
+		held := requireDirectInferError(t, callDirect(ctx, mac.caller, directFixtureRequest()).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonHeld)
+		if held.RetryAtMs <= asked.UnixMilli() || held.RetryAtMs > asked.Add(time.Hour).UnixMilli() {
+			t.Fatalf("the held call's retry time is %d, asked at %d", held.RetryAtMs, asked.UnixMilli())
+		}
+		// the gateway's caller is told to wait too, never that credit ran out, and is offered nothing (D-GW-4)
+		status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes.")
+		if status != http.StatusTooManyRequests || !strings.Contains(body, `"code":"`+sidecar.GatewayErrorCodeRateLimitExceeded+`"`) ||
+			!strings.Contains(body, "Please try again in ") || strings.Contains(body, string(sidecar.InferErrorInsufficientQuota)) ||
+			strings.Contains(body, "Compute Pro") || strings.Contains(body, "$") {
+			t.Fatalf("the gateway answered a held call %d %s", status, body)
+		}
+		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
+		for index, stall := range stalls {
+			stall.Release()
+			if answer := finishDirectCall(t, ctx, answers[index]); answer.err != nil || answer.text != directFixtureAnswer {
+				t.Fatalf("open call %d ended with %+v", index, answer)
+			}
+		}
+		world.settleCalls(ctx, mac, 2)
+		world.checkpoint(ctx, userTierNeededHeld, dana)
+
+		// the rest goes while she chats, and the local model answers as before
+		world.spendTo(ctx, mac, 0)
+		chat.answered(ctx, t, "And the interval?")
+		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
+		if balance := readUserTierBalance(t, mac.app); balance.BalanceNanoUsd != 0 || balance.HeldNanoUsd != 0 {
+			t.Fatalf("a local answer moved the balance to %+v", balance)
+		}
+		if calls := len(world.broker.provider.Calls()); calls != 2 {
+			t.Fatalf("a local chat made %d provider calls", calls-2)
+		}
+		world.checkpoint(ctx, userTierNeededLocal, dana)
+
+		// a remote call the balance can't cover: her app hears of it once and opens the sheet, and she says Not now
+		remote := mac.openBot(ctx, t, "dana-remote", directFixtureModel, nil)
+		refuse := func() *sidecar.HarnessUiRequest {
+			t.Helper()
+			remote.prompt(ctx, t, userTierRemotePrompt)
+			choice := remote.refusal(ctx, t)
+			if !strings.Contains(choice.Message, userTierProLine) || slices.Contains(choice.Options, sidecar.HarnessFailureRaiseBudget) {
+				t.Fatalf("the refusal in Bot offers %v: %q", choice.Options, choice.Message)
+			}
+			return choice
+		}
+		dismiss := func(choice *sidecar.HarnessUiRequest) {
+			t.Helper()
+			remote.answer(ctx, t, choice, "")
+			if reason, message := remote.settled(ctx, t); reason != sidecar.HarnessStopError || strings.Contains(message, "Compute Pro") {
+				t.Fatalf("the refused run ended %q: %s", reason, message)
+			}
+		}
+		choice = refuse()
+		mac.requireNeeded(ctx, t, sidecar.ComputeActionModel)
+		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "tiers" || sheet.Plan != "pro" {
+			t.Fatalf("Dana's sheet is %+v, want the plans with Compute Pro chosen", sheet)
+		}
+		if err := mac.app.Compute().NotNow(sidecar.ComputeActionModel); err != nil {
+			t.Fatalf("Not now: %v", err)
+		}
+		dismiss(choice)
+		for range 2 {
+			dismiss(refuse())
+		}
+		// the third that day is the gateway's, whose caller is told how to fix it and no price
+		if status, body := gateway.ask(ctx, t, directFixtureModel, "Summarize the synthetic notes."); status != http.StatusTooManyRequests ||
+			!strings.Contains(body, tier14Fix) || strings.Contains(body, "$") {
+			t.Fatalf("the gateway answered with no balance %d %s", status, body)
+		}
+		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
+
+		// what an agent reads: whether the network can pay, never what a plan costs or that there is one
+		mac.requireNoPlanForAgents(ctx, t)
+		// Dana picks the model on her Mac herself, since the one it runs here is no device's recommended model
+		choice = refuse()
+		remote.answer(ctx, t, choice, sidecar.HarnessFailureAnotherModel)
+		models := remote.next(ctx, t, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled).UiRequest()
+		if models == nil || !slices.Contains(models.Options, localName) {
+			t.Fatalf("Bot offers the other models %+v, want %s among them", models, localName)
+		}
+		remote.answer(ctx, t, models, localName)
+		if reason, message := remote.settled(ctx, t); reason != sidecar.HarnessStopEnded {
+			t.Fatalf("Bot went on with the local model and ended %q: %s", reason, message)
+		}
+		calls := local.Calls()
+		seen, err := json.Marshal(calls[len(calls)-1].Request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireNoPlanText(t, "the model Bot went on with", string(seen))
+		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
+
+		// the next day's first refusal is raised again
+		mac.clock.advanceTo(time.Now().Add(24*time.Hour + time.Minute))
+		if err := remote.agent.SetModel(directFixtureModel); err != nil {
+			t.Fatal(err)
+		}
+		choice = refuse()
+		mac.requireNeeded(ctx, t, sidecar.ComputeActionModel)
+		dismiss(choice)
+		if calls := len(world.broker.provider.Calls()); calls != 2 {
+			t.Fatalf("%d refused calls reached the provider", calls-2)
+		}
+		world.checkpoint(ctx, userTierNeededDismissed, dana)
+	})
+}
+
+// One turn the model answers in full.
+func (self *userTierBot) answered(ctx context.Context, t testing.TB, text string) {
+	t.Helper()
+	self.prompt(ctx, t, text)
+	if reason, message := self.settled(ctx, t); reason != sidecar.HarnessStopEnded {
+		t.Fatalf("Bot's turn %q ended %q: %s", text, reason, message)
+	}
+}
+
+// Brings the agent's own tally for today to spent, as its earlier calls would, in the device's budget ledger.
+func (self *userTierDevice) spendAgentDay(ctx context.Context, t testing.TB, name string, spent uint64) {
+	t.Helper()
+	agents, err := self.core.AgentsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := agents.Card(ctx, sidecar.AgentName(name))
+	if err != nil || card == nil || card.Card == nil || card.Card.AgentId == (sidecar.Id{}) {
+		t.Fatalf("read %s's card: %+v, %v", name, card, err)
+	}
+	ledger, err := self.core.BudgetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := &sidecar.ComputeBudget{
+		Name: sidecar.ComputeBudgetNameAgent, SubjectId: card.Card.AgentId, Period: sidecar.ComputeBudgetPeriodDay,
+		DeviceCounts: true, CapNanoUsd: 5_000_000_000,
+	}
+	if err := spendReviewFixture(ledger, day, spent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Settles the calls the device finished, each receipt delivered twice, and books them once each.
+func (self *userTierSheets) settleCalls(ctx context.Context, device *userTierDevice, count int) {
+	t := self.t
+	t.Helper()
+	calls, _ := device.caller.keeps.snapshot()
+	if len(calls) != count {
+		t.Fatalf("%s kept %d finished calls, want %d", device.name, len(calls), count)
+	}
+	before := readUserTierBalance(t, device.app)
+	for _, call := range calls {
+		self.broker.settleReceipt(ctx, call)
+		self.broker.settleReceipt(ctx, call)
+	}
+	self.book(ctx, device.core.Identity().NetworkId, count)
+	after := readUserTierBalance(t, device.app)
+	if after.HeldNanoUsd != 0 || after.BalanceNanoUsd != before.BalanceNanoUsd-int64(count)*directFixtureCharge {
+		t.Fatalf("%d calls moved %s's balance from %+v to %+v", count, device.name, before, after)
+	}
+}
+
+// An agent asks MCP whether the network can pay. The answer holds its own budget and no balance, price or plan.
+func (self *userTierDevice) requireNoPlanForAgents(ctx context.Context, t testing.TB) {
+	t.Helper()
+	session, closeSession, err := openAgentsMcp(ctx, self.device, "dana-mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSession()
+	result, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: "compute_balance", Arguments: map[string]any{}})
+	if err != nil || result.IsError {
+		t.Fatalf("compute_balance answered %+v, %v", result, err)
+	}
+	text, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNoPlanText(t, "compute_balance", string(text))
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if strings.HasPrefix(tool.Name, "compute_") && (strings.Contains(tool.Name, "plan") || strings.Contains(tool.Name, "tier") || strings.Contains(tool.Name, "buy")) {
+			t.Fatalf("an agent is given the tool %s", tool.Name)
+		}
+	}
+}
+
+// No plan's name, price or grant in what an agent or its model reads.
+func requireNoPlanText(t testing.TB, reader, text string) {
+	t.Helper()
+	for _, word := range []string{"Compute Mini", "Compute Pro", "Compute Ultra", "compute credits each month", "14.99", "29.99", "99.99", "ur compute plan"} {
+		if strings.Contains(text, word) {
+			t.Fatalf("%s reads %q: %s", reader, word, text)
+		}
+	}
+}
+
+// A harness that reaches the model through ur's gateway.
+type userTierGateway struct {
+	cli   *userGatewayCli
+	count int
+}
+
+// The gateway of the device, through the stock command.
+func (self *userTierSheets) openGateway(ctx context.Context, executable string, device *userTierDevice) *userTierGateway {
+	t := self.t
+	t.Helper()
+	cli := newUserGatewayCli(t, ctx, executable, device.core, device.caller.Router)
+	return &userTierGateway{cli: cli}
+}
+
+// One prompt under ur gateway run, sent as Codex sends its Responses requests: the status and the whole body the
+// harness was given.
+func (self *userTierGateway) ask(ctx context.Context, t testing.TB, model, prompt string) (int, string) {
+	t.Helper()
+	self.count += 1
+	request, err := json.Marshal(map[string]any{
+		"path": "/v1/responses",
+		"headers": map[string]string{
+			"Content-Type": "application/json", "Accept": "text/event-stream", "Session-Id": fmt.Sprintf("dana-gateway-%d", self.count),
+		},
+		"body": map[string]any{"model": model, "store": false, "stream": true, "input": []any{
+			map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": prompt}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(self.cli.home, fmt.Sprintf("request-%d.json", self.count))
+	if err := os.WriteFile(path, request, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answer := self.cli.runTier14Harness(t, ctx, "codex", path)
+	return answer.Status, answer.Body
+}

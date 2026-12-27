@@ -11,7 +11,7 @@ import (
 )
 
 func TestMigrationsSignalClientKeyNamespaceLifetime(t *testing.T) {
-	for _, version := range []int{743, 744, server.MigrationCount()} {
+	for _, version := range []int{743, 744, server.RegisteredMigrationCount()} {
 		row := syntheticMigrationArtifactRow(version)
 		row[62] = "f"
 		source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
@@ -22,7 +22,7 @@ func TestMigrationsSignalClientKeyNamespaceLifetime(t *testing.T) {
 		}}
 		assertDrift := func(want string) {
 			t.Helper()
-			alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,7 +49,7 @@ func TestMigrationsSignalClientKeyNamespaceLifetime(t *testing.T) {
 func TestMigrationsSignalClientKeyNamespaceExecutesActualSchema(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		for _, version := range []int{743, 744, server.MigrationCount()} {
+		for _, version := range []int{743, 744, server.RegisteredMigrationCount()} {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			_, drift := migrationPingDatabaseCheck(t, ctx)
 			if drift != "" {

@@ -23,7 +23,8 @@ func TestRedisAdmissionDoesNotWaitForRetiredPolicyTable(t *testing.T) {
 		server.Raise(err)
 		defer tx.Rollback(context.WithoutCancel(ctx))
 		server.RaisePgResult(tx.Exec(ctx, `LOCK TABLE redis_contract_admission_policy IN ACCESS EXCLUSIVE MODE`))
-		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		// the lock is held to the end of the test, so a creation that waits for it ends here, however long the bound
+		bounded, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		escrow, err := CreateTransferEscrow(bounded, f.sourceNetworkId, f.sourceId, f.destinationNetworkId, f.destinationId, 17)
 		if err != nil || escrow == nil {

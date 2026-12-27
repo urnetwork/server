@@ -45,7 +45,7 @@ func TestMigrationsCompetitionPostCloseRecoveryNativeFaultCustody(t *testing.T) 
 	}
 	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
 		heads := []int{distributed - 1, distributed}
-		if head := server.MigrationCount(); head > distributed {
+		if head := server.RegisteredMigrationCount(); head > distributed {
 			heads = append(heads, head)
 		}
 		for _, head := range heads {

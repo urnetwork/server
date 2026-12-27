@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -219,7 +220,6 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 	}
 	networkId := server.Id(world.NetworkId())
 	retentionSettings := DefaultConfigLogRetentionSettings()
-	retentionSettings.Enabled = true
 	result, err := sequencer.RetainNetwork(t.Context(), networkId, world.Clock().Now().Add(400*24*time.Hour), retentionSettings)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.Point, uint64(1))
@@ -230,9 +230,9 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 	connect.AssertEqual(t, read.SignedGenesis != nil, true)
 }
 
-// Until retention is enabled a pass deletes nothing, however old the log: the same log, with two bases long past their
-// keep, loses its entries before the retention point once it is.
-func TestConfigLogRetentionIsOffByDefault(t *testing.T) {
+// Once two bases are long past their keep, the entries before the retention point go, and the log is the same to who
+// starts afterwards: the next process of api, and a reader that api gives what is left.
+func TestConfigLogAfterRetentionStartsAtItsBase(t *testing.T) {
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()
@@ -255,32 +255,34 @@ func TestConfigLogRetentionIsOffByDefault(t *testing.T) {
 		}
 	}
 	networkId := server.Id(world.NetworkId())
+	before, err := sequencer.CaughtUpState(t.Context(), networkId)
+	connect.AssertEqual(t, err, nil)
+
 	now := world.Clock().Now().Add(400 * 24 * time.Hour)
-	objectCount := func() int {
-		count := 0
-		for _, prefix := range []string{sidecar.ConfigEntryKeyPrefix(world.NetworkId()), configLogRowsKeyPrefix(world.NetworkId())} {
-			infos, more, err := cluster.List(t.Context(), prefix, "", 100)
-			if err != nil || more {
-				t.Fatalf("the store's objects: more %t, %v", more, err)
-			}
-			count += len(infos)
-		}
-		return count
+	result, err := sequencer.RetainNetwork(t.Context(), networkId, now, DefaultConfigLogRetentionSettings())
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, 1 < result.Point && 0 < result.DeletedCount, true)
+
+	next := NewConfigLogSequencer(cluster, settings, nil)
+	read, err := next.Read(t.Context(), networkId, 0)
+	connect.AssertEqual(t, err, nil)
+	first := &bridge.AuthEntry{}
+	connect.AssertEqual(t, proto.Unmarshal(read.Entries[0], first), nil)
+	connect.AssertEqual(t, first.GetN(), result.Point)
+	connect.AssertEqual(t, first.GetKind(), bridge.AuthEntryKindBase)
+
+	retained := &sidecar.ConfigRetained{SignedGenesis: read.SignedGenesis, Entries: read.Entries, Rows: map[[sha256.Size]byte][]byte{}}
+	for _, rows := range read.Rows {
+		retained.Rows[sha256.Sum256(rows)] = rows
 	}
-	before := objectCount()
-
-	retentionSettings := DefaultConfigLogRetentionSettings()
-	connect.AssertEqual(t, retentionSettings.Enabled, false)
-	result, err := sequencer.RetainNetwork(t.Context(), networkId, now, retentionSettings)
+	reader, err := sidecar.RestoreConfigLogRowsOnly(nil, retained, sidecar.ConfigNoRowsSource{}, nil)
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, result.DeletedCount, 0)
-	connect.AssertEqual(t, objectCount(), before)
-
-	retentionSettings.Enabled = true
-	result, err = sequencer.RetainNetwork(t.Context(), networkId, now, retentionSettings)
+	state, err := next.CaughtUpState(t.Context(), networkId)
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, 0 < result.DeletedCount, true)
-	connect.AssertEqual(t, objectCount(), before-result.DeletedCount)
+	for _, started := range []*sidecar.ConfigState{state, reader.State()} {
+		connect.AssertEqual(t, proto.Equal(started.Pin(), before.Pin()), true)
+		connect.AssertEqual(t, proto.Equal(started.Rows(), before.Rows()), true)
+	}
 }
 
 // The admission suite's api over server's sequencer on T2's fake cluster: its three appends and the read; it
@@ -979,5 +981,83 @@ func TestAnActivationKeepsToConfigAdmissions(t *testing.T) {
 			t.Fatalf("the run after a removal freed the room: %+v", activated)
 		}
 		net.CheckAgreement()
+	})
+}
+
+// A recovery whose activation was never scheduled, as after a kill between its entry and the schedule or a database
+// away for that moment (QD-745): no other signature may ever come, in a network of one person none can, so the effects
+// task the append owes schedules it, at its window's end. A run that already walked the entry schedules nothing more; a
+// fresh process's does, and makes no second task; and a proposal that closed meanwhile is scheduled by nobody.
+func TestTheEffectsScheduleAnActivationTheAppendLost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		net := newTestConfigLogActivationNet(t)
+		networkId := server.Id(net.NetworkId())
+		owner := net.Owner()
+		key := net.ownerKey()
+		phoneId := net.ProposeByRecovery(key, net.Device("owner phone", owner.MemberId))
+		// the append's own schedule goes nowhere
+		due := net.mustSchedule(phoneId)
+		functionName := task.NewTaskTarget(AppendConfigLogActivationTask).TargetFunctionName()
+		read := func() map[string]time.Time {
+			tasks := map[string]time.Time{}
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, `SELECT run_once_key, run_at FROM pending_task WHERE function_name = $1`, functionName)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var key string
+						var runAt time.Time
+						server.Raise(result.Scan(&key, &runAt))
+						tasks[key] = runAt
+					}
+				})
+			})
+			return tasks
+		}
+		taskKey := func(proposalId []byte) string {
+			return task.RunOnce("config_log_activation", networkId, hex.EncodeToString(proposalId)).String()
+		}
+		apply := func(sequencer *ConfigLogSequencer) {
+			t.Helper()
+			result, err := ApplyConfigLogEffects(ctx, sequencer, networkId, DefaultConfigLogEffectsSettings())
+			if err != nil || result.Through != net.Tip().GetVersion() {
+				t.Fatalf("the effects: %+v, %v", result, err)
+			}
+		}
+		fresh := func() *ConfigLogSequencer {
+			settings := DefaultConfigLogSettings()
+			settings.Clock = net.Clock()
+			return NewConfigLogSequencer(net.cluster, settings, nil)
+		}
+		if tasks := read(); len(tasks) != 0 {
+			t.Fatalf("before the effects: %v", tasks)
+		}
+		worker := fresh()
+		apply(worker)
+		if tasks := read(); len(tasks) != 1 || !tasks[taskKey(phoneId)].Equal(due) {
+			t.Fatalf("after the effects: %v, not one at %s", tasks, due)
+		}
+
+		// the task went and the worker walked the entry: it owes nothing more, a fresh process schedules it once
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM pending_task WHERE function_name = $1`, functionName))
+		})
+		apply(worker)
+		if tasks := read(); len(tasks) != 0 {
+			t.Fatalf("a run that walked nothing scheduled %v", tasks)
+		}
+		apply(fresh())
+		apply(fresh())
+		if tasks := read(); len(tasks) != 1 || !tasks[taskKey(phoneId)].Equal(due) {
+			t.Fatalf("after two fresh processes: %v", tasks)
+		}
+
+		// a second one, vetoed before any run saw it
+		tabletId := net.ProposeByRecovery(key, net.Device("owner tablet", owner.MemberId))
+		net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_RECOVERY_VETO, net.RecoveryVeto(tabletId)))
+		apply(worker)
+		if tasks := read(); len(tasks) != 1 {
+			t.Fatalf("a vetoed proposal is scheduled: %v", tasks)
+		}
 	})
 }

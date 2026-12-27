@@ -22,7 +22,7 @@ func newMemberSuspendFixture(t testing.TB, label string) (*memberLeaveFixture, *
 	self, owner := newMemberLeaveFixture(t, context.Background(), label)
 	self.removals = &networkMemberRemovals{
 		now:         self.leavings.now,
-		requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
+		requireTeam: model.RequireTeam,
 		adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
 			if self.signaturesErr != nil {
 				// as model.GetNetworkAdminSignatures: a log that didn't read says nothing
@@ -36,7 +36,7 @@ func newMemberSuspendFixture(t testing.TB, label string) (*memberLeaveFixture, *
 
 func (self *memberLeaveFixture) remove(t testing.TB, caller *lastOwnerRoutePerson, target *lastOwnerRoutePerson) *RemoveNetworkMemberResult {
 	t.Helper()
-	result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: target.member.MemberId}, caller.teamSession)
+	result, err := self.removals.remove(signedRemoval(t, target.member.MemberId, caller.teamSession), caller.teamSession)
 	if err != nil || result == nil {
 		t.Fatalf("the removal answered %+v %v", result, err)
 	}
@@ -46,11 +46,13 @@ func (self *memberLeaveFixture) remove(t testing.TB, caller *lastOwnerRoutePerso
 // Suspends or brings back, and answers the refusal's code, "" for done.
 func (self *memberLeaveFixture) setSuspended(t testing.TB, caller *lastOwnerRoutePerson, target *lastOwnerRoutePerson, suspended bool) (code string, message string) {
 	t.Helper()
-	act := RestoreNetworkMember
+	act, kind := RestoreNetworkMember, testActRestore
 	if suspended {
-		act = SuspendNetworkMember
+		act, kind = SuspendNetworkMember, testActSuspend
 	}
-	result, err := act(&SuspendNetworkMemberArgs{MemberId: target.member.MemberId}, caller.teamSession)
+	result, err := act(&SuspendNetworkMemberArgs{
+		MemberId: target.member.MemberId, Statement: signedMemberAct(t, kind, target.member.MemberId, caller.teamSession),
+	}, caller.teamSession)
 	switch {
 	case err != nil || result == nil:
 		t.Fatalf("suspended %t answered %+v %v", suspended, result, err)

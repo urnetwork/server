@@ -198,9 +198,11 @@ type e2eCredentials struct {
 	ticketKeyFile []byte
 	// smtpedge's X-UR-Ref keys (smtpedge-x-ur-ref.yml).
 	xUrRefKeys []*smtpedgeservice.SmtpXUrRefKey
-	// The dns API's bearer digests (internal-verify.yml), over the edge's bearer (internal-dnsedge.yml).
-	dnsBearer string
-	dnsAuth   dnsservice.DnsInternalAuth
+	// The dns API's bearer digests (internal-verify.yml), over the edge's bearer (internal-dnsedge.yml) and the site
+	// monitor's (internal-monitor.yml).
+	dnsBearer        string
+	dnsMonitorBearer string
+	dnsAuth          dnsservice.DnsInternalAuth
 	// The dns root's KSK, the edge's ZSK (dns-zsk.private), and the window the KSK signed over both, which the API
 	// releases.
 	dnsKskRecord *dns.DNSKEY
@@ -249,8 +251,10 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 	self.xUrRefKeys = []*smtpedgeservice.SmtpXUrRefKey{{KeyId: 1, Key: random(32)}}
 
 	self.dnsBearer = base64.RawURLEncoding.EncodeToString(random(32))
-	digest := sha256.Sum256([]byte(self.dnsBearer))
-	self.dnsAuth, err = dnsservice.NewDnsInternalVerifier([]byte("dnsedge-1: {class: dnsedge, sha256: [" + hex.EncodeToString(digest[:]) + "]}\n"))
+	self.dnsMonitorBearer = base64.RawURLEncoding.EncodeToString(random(32))
+	digest, monitorDigest := sha256.Sum256([]byte(self.dnsBearer)), sha256.Sum256([]byte(self.dnsMonitorBearer))
+	self.dnsAuth, err = dnsservice.NewDnsInternalVerifier([]byte("dnsedge-1: {class: dnsedge, sha256: [" + hex.EncodeToString(digest[:]) + "]}\n" +
+		"monitor: {class: monitor, sha256: [" + hex.EncodeToString(monitorDigest[:]) + "]}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +299,7 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 		Rrsigs:    []string{rdata(rrsig)},
 	}
 
-	certificateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certificateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,6 +336,16 @@ type e2eProcess struct {
 	client *http.Client
 }
 
+// When a case that starts now ends every wait: CaseTimeout from now, or with t's context where that ends sooner, which
+// it does a while before go test ends the binary (e2eTestEnv).
+func (self *e2eHostsSettings) caseDeadline(t testing.TB) time.Time {
+	deadline := time.Now().Add(self.CaseTimeout)
+	if ends, ok := t.Context().Deadline(); ok && ends.Before(deadline) {
+		return ends
+	}
+	return deadline
+}
+
 // The process's state for one test, put back when it ends: sidecar.yml for every block, and mcp's seal key and the
 // issuer its resource metadata names.
 func newE2eProcess(t testing.TB) *e2eProcess {
@@ -341,7 +355,7 @@ func newE2eProcess(t testing.TB) *e2eProcess {
 		settings:      settings,
 		credentials:   newE2eCredentials(t, settings, time.Now()),
 		urnetworkEdge: connect.NewId(),
-		caseDeadline:  time.Now().Add(settings.CaseTimeout),
+		caseDeadline:  settings.caseDeadline(t),
 		client:        &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 	}
 	t.Cleanup(server.Testing_PushSidecarConfig(e2eSidecarYaml(self.urnetworkEdge)))

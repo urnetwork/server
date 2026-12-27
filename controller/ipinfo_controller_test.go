@@ -227,7 +227,11 @@ func TestGeoLite2TestsSkipWithoutTheDatabase(t *testing.T) {
 		}
 	}
 
-	command := exec.Command(os.Args[0], "-test.run=^("+strings.Join(testNames, "|")+")$", "-test.count=1", "-test.v")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "-test.run=^("+strings.Join(testNames, "|")+")$", "-test.count=1", "-test.v")
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if !slices.Contains([]string{"WARP_CONFIG_HOME", "URNETWORK_TEST_CONFIG_DIR", "URNETWORK_CONFIG_ROOT"}, name) {
@@ -261,24 +265,26 @@ func TestGetMyIpInfo(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
-		// a long-lived hosting network in the US. Only the facts that do not
-		// move between GeoLite2 builds are asserted (server/ip_geolite2_test.go
-		// pins exact records against one build)
-		clientIp := "65.19.157.62"
+		// a cable network's address in Montreal, whose record is the same in
+		// every GeoLite2 build of config (server/ip_geolite2_test.go pins it).
+		// An address that builds move, as a hosting network's, is located only
+		// to its country in some of them, with no region to assert
+		clientIp := "24.48.0.1"
 		clientSession := session.NewLocalClientSession(ctx, clientIp+":12345", nil)
 
 		result, err := GetMyIpInfo(clientSession)
 		connect.AssertEqual(t, err, nil)
 
 		connect.AssertEqual(t, result.Info.IP, clientIp)
-		connect.AssertEqual(t, result.Info.Location.Country.Code, "us")
-		connect.AssertEqual(t, result.Info.Location.Country.Name, "United States")
+		connect.AssertEqual(t, result.Info.Location.Country.Code, "ca")
+		connect.AssertEqual(t, result.Info.Location.Country.Name, "Canada")
 		connect.AssertEqual(t, result.Info.Location.Continent.Code, "na")
 		connect.AssertEqual(t, result.Info.Location.Continent.Name, "North America")
-		connect.AssertNotEqual(t, result.Info.Location.Region, "")
-		connect.AssertEqual(t, strings.HasPrefix(result.Info.Location.Timezone, "America/"), true)
-		connect.AssertNotEqual(t, result.Info.Location.Coordinates.Latitude, float64(0.0))
-		connect.AssertNotEqual(t, result.Info.Location.Coordinates.Longitude, float64(0.0))
+		connect.AssertEqual(t, result.Info.Location.Region, "Quebec")
+		connect.AssertEqual(t, result.Info.Location.City, "Montreal")
+		connect.AssertEqual(t, result.Info.Location.Timezone, "America/Toronto")
+		connect.AssertEqual(t, result.Info.Location.Coordinates.Latitude, 45.6085)
+		connect.AssertEqual(t, result.Info.Location.Coordinates.Longitude, -73.5493)
 		connect.AssertEqual(t, result.ConnectedToNetwork, false)
 
 		resultJson, err := json.Marshal(result)

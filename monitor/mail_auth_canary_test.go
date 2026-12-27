@@ -28,6 +28,7 @@ type mailAuthTestSender struct {
 	refuse  string
 	stale   string
 	swapped string
+	spam    string
 	reads   int
 }
 
@@ -51,7 +52,7 @@ func (self *mailAuthTestSender) SendOnce(ctx context.Context, day string, route 
 		day = "2025-12-31"
 	}
 	if self.swapped == route.Provider {
-		route.Burner = !route.Burner
+		route.Address = netip.MustParseAddr("192.0.2.3")
 	}
 	return &mailAuthTestReceipt{sender: self, day: day, route: route}, nil
 }
@@ -61,21 +62,22 @@ func (self *mailAuthTestReceipt) Delivery() (string, MailAuthRoute) {
 	return self.day, self.route
 }
 
-// Fail only one of the four independent deliveries to the affected provider.
+// The provider that puts every message into its spam folder.
+func (self *mailAuthTestReceipt) Spam() bool {
+	return self.sender.spam == self.route.Provider
+}
+
+// Fail only one of the two independent deliveries to the affected provider.
 func (self *mailAuthTestReceipt) AuthenticationResults(ctx context.Context) (string, bool, error) {
 	self.sender.reads++
 	if self.route.Provider == self.sender.pending {
 		return "", true, nil
 	}
-	domain := "network.example"
 	status := "pass"
-	if self.route.Burner {
-		domain = "reply." + domain
-		if self.sender.fail == self.route.Provider && self.route.Address == netip.MustParseAddr("192.0.2.2") {
-			status = "fail"
-		}
+	if self.sender.fail == self.route.Provider && self.route.Address == netip.MustParseAddr("192.0.2.2") {
+		status = "fail"
 	}
-	return self.route.Provider + ".example; spf=pass; dkim=" + status + " (private test detail) header.d=" + domain + "; dmarc=pass", false, nil
+	return self.route.Provider + ".example; spf=pass; dkim=" + status + " (private test detail) header.d=network.example; dmarc=pass", false, nil
 }
 
 // The private directory and socket exercise the same access checks as the site.
@@ -98,7 +100,7 @@ func mailAuthTestSite(t *testing.T) (*DnsCanarySettings, *mailAuthTestSender) {
 		t.Fatal(err)
 	}
 	settings.MailAuth = &MailAuthSettings{
-		Socket: filepath.Join(dir, "s"), NetworkDomain: "network.example", BurnerDomain: "reply.network.example",
+		Socket: filepath.Join(dir, "s"), NetworkDomain: "network.example",
 		Gmail: "gmail.example", Outlook: "outlook.example", Yahoo: "yahoo.example",
 	}
 	return settings, &mailAuthTestSender{sent: map[string]map[MailAuthRoute]bool{}}
@@ -146,7 +148,7 @@ func mailAuthTestProbe() dnsCanaryProbe {
 	return probe
 }
 
-// A single failing burner warns once for its provider. Each other path is
+// A single failing delivery warns once for its provider. Each other path is
 // measured, including after restart, and a healthy next day clears the warning.
 func TestMailAuthDaily(t *testing.T) {
 	settings, sender := mailAuthTestSite(t)
@@ -154,8 +156,8 @@ func TestMailAuthDaily(t *testing.T) {
 	now := time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)
 	sender.fail = "outlook"
 	got := mailAuthTestTick(t, probe, settings, now, sender)
-	if len(got) != 1 || got[0].target != "outlook" || sender.reads != 12 {
-		t.Fatalf("one failure in twelve tests yielded %d warnings and %d reads", len(got), sender.reads)
+	if len(got) != 1 || got[0].target != "outlook" || sender.reads != 6 {
+		t.Fatalf("one failure in six tests yielded %d warnings and %d reads", len(got), sender.reads)
 	}
 	alert := alertFromFinding(SignalSettings{Now: func() time.Time { return now }}, "34.1", "dns-canary", "DNS canary", got[0])
 	if alert.Severity != SeverityWarn || alert.Sustain != 1 || alertClassKinds[alert.Class] != incidentAlertClass {
@@ -168,10 +170,8 @@ func TestMailAuthDaily(t *testing.T) {
 	}
 	for _, address := range []string{"192.0.2.1", "192.0.2.2"} {
 		for _, provider := range []string{"gmail", "outlook", "yahoo"} {
-			for _, burner := range []bool{true, false} {
-				if !sender.sent["2026-01-02"][MailAuthRoute{Address: netip.MustParseAddr(address), Provider: provider, Burner: burner}] {
-					t.Fatalf("missed a route for %s, burner %t", provider, burner)
-				}
+			if !sender.sent["2026-01-02"][MailAuthRoute{Address: netip.MustParseAddr(address), Provider: provider}] {
+				t.Fatalf("missed a route for %s", provider)
 			}
 		}
 	}
@@ -180,12 +180,12 @@ func TestMailAuthDaily(t *testing.T) {
 		t.Fatal("repeated tick lost the cached verdict or tried to dispatch again")
 	}
 	probe = mailAuthTestProbe()
-	if len(mailAuthTestTick(t, probe, settings, now, sender)) != 1 || len(sender.sent["2026-01-02"]) != 12 {
+	if len(mailAuthTestTick(t, probe, settings, now, sender)) != 1 || len(sender.sent["2026-01-02"]) != 6 {
 		t.Fatal("restart changed the daily delivery keys")
 	}
 	sender.fail = ""
 	next := now.Add(time.Minute).In(time.FixedZone("west", -6*3600))
-	if len(mailAuthTestTick(t, probe, settings, next, sender)) != 0 || len(sender.sent["2026-01-03"]) != 12 {
+	if len(mailAuthTestTick(t, probe, settings, next, sender)) != 0 || len(sender.sent["2026-01-03"]) != 6 {
 		t.Fatal("healthy next UTC day did not recover")
 	}
 }
@@ -211,7 +211,7 @@ func TestMailAuthWait(t *testing.T) {
 	sender.pending = ""
 	sender.refuse = "gmail"
 	before := sender.reads
-	if got := mailAuthTestTick(t, probe, settings, now, sender); len(got) != 1 || got[0].target != "gmail" || sender.reads-before != 8 {
+	if got := mailAuthTestTick(t, probe, settings, now, sender); len(got) != 1 || got[0].target != "gmail" || sender.reads-before != 4 {
 		t.Fatal("failed dispatch produced a read or wrong warning")
 	}
 }
@@ -238,7 +238,6 @@ func TestMailAuthScope(t *testing.T) {
 	for _, mutate := range []func(*DnsCanarySettings){
 		func(s *DnsCanarySettings) { s.MailAuth.Socket = "relative" },
 		func(s *DnsCanarySettings) { s.MailAuth.NetworkDomain = "wrong.invalid" },
-		func(s *DnsCanarySettings) { s.MailAuth.BurnerDomain = "other.example" },
 		func(s *DnsCanarySettings) { s.MailAuth.Yahoo = s.MailAuth.Gmail },
 		func(s *DnsCanarySettings) { s.MailAuth.Outlook = "" },
 		func(s *DnsCanarySettings) { s.MailAuthWait = 0 },
@@ -322,6 +321,10 @@ func TestMailAuthReplay(t *testing.T) {
 		func(r *mailAuthReport) { r.Deliveries = r.Deliveries[1:] },
 		func(r *mailAuthReport) { r.Deliveries[0] = r.Deliveries[1] },
 		func(r *mailAuthReport) { r.Deliveries[0].Route.Address = netip.MustParseAddr("192.0.2.3") },
+		func(r *mailAuthReport) { r.Deliveries[0].Spam, r.Deliveries[0].Results = true, "" },
+		func(r *mailAuthReport) {
+			r.Deliveries[0].Spam, r.Deliveries[0].Results, r.Deliveries[0].Pending = true, "", true
+		},
 	} {
 		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: settings.MailAuth.Socket, Net: "unix"})
 		if err != nil {
@@ -341,11 +344,7 @@ func TestMailAuthReplay(t *testing.T) {
 				return
 			}
 			for _, route := range mailAuthRoutes(settings.Dns) {
-				domain := settings.MailAuth.NetworkDomain
-				if route.Burner {
-					domain = settings.MailAuth.BurnerDomain
-				}
-				report.Deliveries = append(report.Deliveries, mailAuthDelivery{Route: route, Results: route.Provider + ".example; spf=pass; dkim=pass header.d=" + domain + "; dmarc=pass"})
+				report.Deliveries = append(report.Deliveries, mailAuthDelivery{Route: route, Results: route.Provider + ".example; spf=pass; dkim=pass header.d=network.example; dmarc=pass"})
 			}
 			alter(&report)
 			data, err := json.Marshal(report)
@@ -380,7 +379,7 @@ func TestMailAuthReload(t *testing.T) {
 	if err := settings.Dns.SetSendingAddresses(senders); err != nil {
 		t.Fatal(err)
 	}
-	if len(mailAuthTestTick(t, probe, settings, now, sender)) != 0 || len(sender.sent["2026-01-02"]) != 18 {
+	if len(mailAuthTestTick(t, probe, settings, now, sender)) != 0 || len(sender.sent["2026-01-02"]) != 9 {
 		t.Fatal("new sending address was omitted")
 	}
 	settings.MailAuth.Gmail = "changed.example"

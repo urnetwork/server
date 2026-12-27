@@ -5,7 +5,7 @@
 {{define "headline"}}{{.Subject}}{{end}}
 {{define "why"}}Sent to the billing contacts of a network that brought its storage home.{{end}}
 {{define "content"}}
-<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">You brought your storage home. Your files are on your own device, and nothing changes there.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">You brought your storage home. Your files are on your own device, and nothing changes there.{{if .PaymentFailed}} Your {{.FromPlan}} plan ended because the payment didn't go through.{{end}}</p>
 <p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">Our servers still have what is left of your old storage with us, such as the list of its devices, people and repositories. We delete it on {{.DeletionDay}}.</p>
 <p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">You don't need to do anything. To store with us again, choose a plan.</p>
 <table role="presentation" class="ur-btn-t" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 0;"><tr>

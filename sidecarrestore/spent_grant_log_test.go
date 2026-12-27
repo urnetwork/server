@@ -99,7 +99,11 @@ func TestTheRestoresApiStepReplaysALogWithAnApproval(t *testing.T) {
 			Sequencer:    model.NewConfigLogSequencer(storage.first, nil, model.AdvanceNetworkAclHead),
 			FirstCluster: storage.first,
 			RestoreHeld:  func() bool { return true },
-			Now:          server.NowUtc,
+			RestoredSince: func() time.Time {
+				// the older snapshot of testIncidentList
+				return time.Date(2026, 11, 6, 1, 0, 0, 0, time.UTC)
+			},
+			Now: server.NowUtc,
 		}, &StepRun{Incident: incident, Out: &bytes.Buffer{}})
 		head, headErr := model.GetNetworkAclHead(ctx, server.Id(storage.kept.NetworkId()))
 		if headErr != nil {

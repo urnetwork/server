@@ -55,7 +55,7 @@ func TestComputePaymentMigrationDrift(t *testing.T) {
 	if !start || !end {
 		t.Fatal("the migration signal omitted its index catalog")
 	}
-	snMainnetMigrationTestEnv().Run(t, func(tb testing.TB) {
+	linkedMigrationTestEnv().Run(t, func(tb testing.TB) {
 		for _, fault := range []struct{ id, sql string }{
 			{id: "compute_tee_grant", sql: "ALTER TABLE compute_tee_grant DROP CONSTRAINT compute_tee_grant_lookup_id_key"},
 			{id: "compute_tee_grant_unused", sql: "DROP INDEX compute_tee_grant_unused"},

@@ -482,6 +482,50 @@ func TestStarAndRatingAskFooter(t *testing.T) {
 	}
 }
 
+// A lapse's warning blames the payment only where the market said that it failed (§20.7's grace_reason).
+func TestStorageGraceWarningNamesAFailedPaymentOnlyWhenKnown(t *testing.T) {
+	for _, paymentFailed := range []bool{false, true} {
+		_, html, text, err := RenderEmailTemplate(&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
+			Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 7, HostedByteCount: 128,
+			DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro", PaymentFailed: paymentFailed,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{html, text} {
+			if strings.Contains(body, "Your Pro plan ended because the payment didn't go through") != paymentFailed || strings.Contains(body, "payment") != paymentFailed {
+				t.Errorf("a lapse whose payment failed is known %t says:\n%s", paymentFailed, body)
+			}
+		}
+	}
+}
+
+// A warning that went out late names the days left and their day, never its lead beside another day.
+func TestStorageGraceWarningSentLateNamesTheDaysLeft(t *testing.T) {
+	for _, c := range []struct {
+		leadDays int
+		daysLeft int
+		want     string
+	}{
+		{leadDays: 7, daysLeft: 0, want: "in 7 days"},
+		{leadDays: 7, daysLeft: 4, want: "in 4 days"},
+		{leadDays: 7, daysLeft: 1, want: "tomorrow"},
+		{leadDays: 1, daysLeft: 0, want: "tomorrow"},
+	} {
+		subject, html, text, err := RenderEmailTemplate(&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
+			Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: c.leadDays, DaysLeft: c.daysLeft, HostedByteCount: 128,
+			DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "The rest of your old storage is deleted " + c.want
+		if strings.TrimSpace(subject) != want || !strings.Contains(html, want) || !strings.Contains(text, want) || !strings.Contains(text, "February 3, 2027") {
+			t.Errorf("a %d-day warning with %d days left says %q:\n%s", c.leadDays, c.daysLeft, subject, text)
+		}
+	}
+}
+
 // A grace stands only for a network that brought its storage home, so its warning never says that the files themselves or
 // a subscription end, whatever its kind, nor how much is left here.
 func TestStorageGraceWarningSaysThatTheRestGoes(t *testing.T) {

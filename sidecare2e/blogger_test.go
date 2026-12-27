@@ -300,7 +300,7 @@ func (self *bloggerBlog) writerOfSpki(spkiSha256 []byte) *bloggerWriter {
 func (self *bloggerBlog) listen(ctx context.Context, writer *bloggerWriter) (*sidecar.SocketListener, error) {
 	settings := self.settings
 	name := settings.socketName()
-	listenSettings := &sidecar.SocketListenSettings{AppMode: "raw", Alpn: slices.Clone(settings.Alpns)}
+	listenSettings := &sidecar.SocketListenSettings{AppMode: "raw", Alpn: slices.Clone(settings.Alpns), Weight: writer.weight}
 	startedAt := time.Now()
 	listener, err := self.world.Listen(ctx, writer.device, name, listenSettings, settings.Tls)
 	if err != nil {

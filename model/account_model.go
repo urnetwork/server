@@ -202,10 +202,11 @@ func GetRemoveNetworkStoreSnapshot(ctx context.Context, networkId server.Id) *Re
 	return storeSnapshot
 }
 
-// Reads every App Store and Google Play renewal, Pro's and a Team's, whose
-// window has not ended, including one queued to start later (as the Stripe check reads Stripe
-// renewals). The snapshot and the check under the deletion lock read the same
-// rows, so only a renewal credited in between tells them apart.
+// Reads every App Store and Google Play renewal, Pro's and a Team's included
+// seats' (team_store_model.go), whose window has not ended, including one queued
+// to start later (as the Stripe check reads Stripe renewals). The snapshot and
+// the check under the deletion lock read the same rows, so only a renewal
+// credited in between tells them apart.
 func removeNetworkStoreRenewals(
 	ctx context.Context,
 	query server.PgCanQuery,
@@ -222,16 +223,15 @@ func removeNetworkStoreRenewals(
 			FROM subscription_renewal
 			WHERE
 				network_id = $1
-				AND subscription_type IN ($2, $5)
+				AND subscription_type = ANY($2::varchar[])
 				AND market IN ($3, $4)
 				AND now() < end_time
 			ORDER BY market, end_time DESC, start_time DESC
 		`,
 		networkId,
-		SubscriptionTypeSupporter,
+		[]string{SubscriptionTypeSupporter, SubscriptionTypeTeam},
 		SubscriptionMarketApple,
 		SubscriptionMarketGoogle,
-		SubscriptionTypeTeam,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
@@ -430,7 +430,8 @@ func removeNetworkWithAuthority(
 			`SELECT network_name FROM network WHERE network_id = $1`,
 			networkId,
 		).Scan(&networkName))
-		releaseNetworkNameInTx(ctx, tx, networkName, server.NowUtc().Add(DefaultNetworkRenameSettings().ReclaimCooldown))
+		letNetworkNameGoInTx(ctx, tx, networkId, networkName, NetworkNameCauseDelete, DefaultNetworkRenameSettings().ReclaimCooldown, server.NowUtc())
+		endNetworkNameClaimsOfNetworkInTx(ctx, tx, networkId, server.NowUtc())
 		// §5.15's identities are never reaped, so they go only here, with
 		// their network
 		if server.SidecarMg1Linked() {

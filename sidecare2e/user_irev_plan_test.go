@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,10 +32,24 @@ type userReviewCompanies struct {
 // no evidence and must never be used by the reviewer.
 func newUserReviewCompanies(t testing.TB, world *directComputeWorld) *userReviewCompanies {
 	t.Helper()
+	return newUserPlanCompanies(t, world, func(computetest.FakePlanKind) []computetest.FakePlanModel {
+		return []computetest.FakePlanModel{
+			{Id: "judge", Visible: true, ContextWindow: 65536},
+			{Id: "withdrawn", Visible: false, ContextWindow: 65536},
+		}
+	})
+}
+
+// The two companies, each listing models to the one person both know.
+func newUserPlanCompanies(t testing.TB, world *directComputeWorld, models func(computetest.FakePlanKind) []computetest.FakePlanModel) *userReviewCompanies {
+	t.Helper()
 	people := &userReviewCompanies{name: "review-person"}
+	// a company takes a request as long as the windows it sells, not one of an issuer's forms
+	settings := computetest.DefaultFakePlanIssuerSettings()
+	settings.BodyMaxByteCount = 4 * 1024 * 1024
 	issuer := func(kind computetest.FakePlanKind, beside *computetest.FakePlanIssuer) (*computetest.FakePlanIssuer, *computetest.FakePlanApi) {
 		t.Helper()
-		company, err := computetest.NewFakePlanIssuer(&computetest.FakePlanIssuerArgs{Kind: kind, Clock: world.clock, Seed: t.Name() + string(kind), Beside: beside})
+		company, err := computetest.NewFakePlanIssuer(&computetest.FakePlanIssuerArgs{Kind: kind, Settings: settings, Clock: world.clock, Seed: t.Name() + string(kind), Beside: beside})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,10 +57,7 @@ func newUserReviewCompanies(t testing.TB, world *directComputeWorld) *userReview
 		if err := company.AddPerson(people.name); err != nil {
 			t.Fatal(err)
 		}
-		api, err := computetest.NewFakePlanApi(&computetest.FakePlanApiArgs{Issuer: company, Models: []computetest.FakePlanModel{
-			{Id: "judge", Visible: true, ContextWindow: 65536},
-			{Id: "withdrawn", Visible: false, ContextWindow: 65536},
-		}})
+		api, err := computetest.NewFakePlanApi(&computetest.FakePlanApiArgs{Issuer: company, Models: models(kind)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,35 +74,9 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 	t.Helper()
 	policy := world.fakePolicy.NewPolicy(1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
-	lines := []map[string]any{}
-	for _, id := range []string{sidecar.PlanIdGrok, sidecar.PlanIdChatGpt} {
-		name, family := "Grok", "grok"
-		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
-		renewal := map[string]any{"kind": "strict", "grace_seconds": 0}
-		if id == sidecar.PlanIdChatGpt {
-			name, family = "ChatGPT", "gpt"
-			signin = map[string]any{"kind": "browser", "client_id": "synthetic-browser-registration", "name_hint": "Test Client", "register_at_first_use": true, "pkce": "S256", "scopes": []string{"openid", "email", "offline_access", "fixture_plan"}}
-			renewal["access_token_seconds"] = 3600
-		}
-		disclosure := world.fakePolicy.Disclosure(sidecar.PlanDisclosureId(id), 1, time.UnixMilli(policy.Disclosures[0].SinceMs))
-		disclosure.Locales[0].Summary = name + " receives the synthetic task, answer and evidence."
-		policy.Disclosures = append(policy.Disclosures, disclosure)
-		lines = append(lines, map[string]any{
-			"id": id, "name": name, "on": true, "signin": signin, "renewal": renewal, "disclosure": sidecar.PlanDisclosureId(id),
-			"hosts":          map[string]string{"issuer": "https://auth." + id + ".plan.example", "api": "https://api." + id + ".plan.example"},
-			"api":            map[string]any{"responses": map[string]string{"method": "POST", "path": "/v1/responses"}, "models": map[string]string{"method": "GET", "path": "/v1/models"}, "store": false, "stream": true},
-			"errors":         map[string]any{"limit": []string{"plan_limit"}, "not_allowed": []string{"plan_not_allowed"}, "revoked": []string{"refresh_token_reused"}},
-			"model_families": []sidecar.PlanModelFamily{{ModelId: "judge", Family: family}},
-		})
-	}
-	raw, err := json.Marshal(lines)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if definitions, err := sidecar.ParsePlanDefinitions(raw, policy.Version, nil); err != nil || len(definitions.List()) != 2 {
-		t.Fatalf("private plans: %v", err)
-	}
-	policy.Plans = raw
+	self.addPlans(t, world, policy, func(id string) []sidecar.PlanModelFamily {
+		return []sidecar.PlanModelFamily{{ModelId: "judge", Family: map[string]string{sidecar.PlanIdGrok: "grok", sidecar.PlanIdChatGpt: "gpt"}[id]}}
+	})
 	tee := policy.Provider(userTeeProvider)
 	if tee == nil || len(tee.Models) != 1 || tee.Models[0].Model != "testmodel" {
 		t.Fatal("missing synthetic TEE model")
@@ -101,12 +87,60 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 			tee.Models = append(tee.Models, &sidecar.ComputePolicyModel{Model: family, Family: family, ProviderModelId: sidecar.NewId().String()})
 		}
 	}
+	publishUserPlanPolicy(t, world, policy)
+}
+
+// Signs policy as the world's own, for every device enrolled from now on.
+func publishUserPlanPolicy(t testing.TB, world *directComputeWorld, policy *sidecar.ComputePolicy) {
+	t.Helper()
 	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	world.policy = signed
 	world.tickets.Publish(signed)
+}
+
+// Puts both plans on policy, each with its disclosure and what families gives
+// as the makers of its models.
+func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorld, policy *sidecar.ComputePolicy, families func(id string) []sidecar.PlanModelFamily) {
+	t.Helper()
+	lines := []map[string]any{}
+	for _, id := range []string{sidecar.PlanIdGrok, sidecar.PlanIdChatGpt} {
+		name := "Grok"
+		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "name_hint": "URnetwork", "referrer": "urnetwork-test",
+			"scopes": []string{"openid", "profile", "email", "offline_access", "fixture_plan"}, "plan_scope": "fixture_plan"}
+		renewal := map[string]any{"kind": "strict", "grace_seconds": 0}
+		if id == sidecar.PlanIdChatGpt {
+			name = "ChatGPT"
+			signin = map[string]any{"kind": "browser", "client_id": computetest.FakePlanDynamicClient, "name_hint": "URnetwork", "register_at_first_use": true, "pkce": "S256",
+				"scopes": []string{"openid", "email", "offline_access", "fixture_plan"}, "plan_scope": "fixture_plan", "resource": self.browser.Resource()}
+			renewal["access_token_seconds"] = 3600
+		}
+		disclosure := world.fakePolicy.Disclosure(sidecar.PlanDisclosureId(id), 1, time.UnixMilli(policy.Disclosures[0].SinceMs))
+		disclosure.Locales[0].Summary = name + " receives the synthetic task, answer and evidence."
+		policy.Disclosures = append(policy.Disclosures, disclosure)
+		line := map[string]any{
+			"id": id, "name": name, "on": true, "signin": signin, "renewal": renewal, "disclosure": sidecar.PlanDisclosureId(id),
+			"hosts":          map[string]string{"issuer": "https://auth." + id + ".plan.example", "api": "https://api." + id + ".plan.example"},
+			"api":            map[string]any{"responses": map[string]string{"method": "POST", "path": "/v1/responses"}, "models": map[string]string{"method": "GET", "path": "/v1/models"}, "store": false, "stream": true},
+			"errors":         map[string]any{"limit": []string{"plan_limit"}, "not_allowed": []string{"plan_not_allowed"}, "revoked": []string{"refresh_token_reused"}},
+			"model_families": families(id),
+		}
+		if id == sidecar.PlanIdChatGpt {
+			// its list names no windows
+			line["model_defaults"] = map[string]any{"context_window": 65536, "max_output": 4096}
+		}
+		lines = append(lines, line)
+	}
+	raw, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if definitions, err := sidecar.ParsePlanDefinitions(raw, policy.Version, nil); err != nil || len(definitions.List()) != 2 {
+		t.Fatalf("private plans: %v", err)
+	}
+	policy.Plans = raw
 }
 
 // Preserve the provider's verified base row and add three named synthetic
@@ -131,7 +165,8 @@ func publishUserReviewFamilies(t testing.TB, ctx context.Context, world *directC
 		version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
 			Provider: provider.Id, Model: row.Model, ProviderModelId: row.ProviderModelId,
 			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
+			ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp,
+			Efforts:               []string{"off"}, DefaultEffort: "off", ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
 			InputNanoUsdPerMillion: 2_125_000_000, OutputNanoUsdPerMillion: 2_621_093_750,
 		})
 	}
@@ -152,7 +187,7 @@ func publishUserReviewFamilies(t testing.TB, ctx context.Context, world *directC
 // not approve review, grant a prompt or satisfy a Team's policy.
 func (self *userReviewCompanies) connect(t testing.TB, ctx context.Context, device *sidecar.EnrolledDirectInferTest, core *sidecar.Sidecar) {
 	t.Helper()
-	signin, err := device.ReviewPlansForTest(self.browser, self.name)
+	signin, err := device.ReviewPlansForTest(self.browser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +224,12 @@ func (self *userReviewCompanies) connect(t testing.TB, ctx context.Context, devi
 	if result, err := code.Wait(ctx); err != nil || result == nil || result.How != sidecar.PlanSigninNew {
 		t.Fatalf("synthetic device sign-in: %v", err)
 	}
+	self.signInBrowser(t, ctx, signin)
+}
+
+// Signs the person in to ChatGPT on the device of signin, whose disclosure they took, by the company's page in a browser there.
+func (self *userReviewCompanies) signInBrowser(t testing.TB, ctx context.Context, signin *sidecar.PlanSignin) {
+	t.Helper()
 	browser, err := signin.BeginBrowser(ctx, &sidecar.PlanSigninArgs{Origin: sidecar.SidecarActConfirmed, PlanId: sidecar.PlanIdChatGpt})
 	if err != nil {
 		t.Fatal(err)
@@ -267,13 +308,42 @@ func userReviewRequests(t testing.TB, api *computetest.FakePlanApi) int {
 	return count
 }
 
+// The compute world whose vault host takes the format this release's member
+// vaults are created in, which the shared direct world leaves off. configure
+// adds a case's own settings.
+func runUserReviewCompute(t *testing.T, run func(context.Context, *directComputeWorld), configure ...func(*WorldSettings)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		configureComputeLedgerWorld(settings, "")
+		for _, add := range configure {
+			add(settings)
+		}
+		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
+		defer world.Close()
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		run(ctx, newDirectComputeWorld(t, ctx, world))
+	})
+}
+
 // Verify the full TEE and plan mix through the device's public picker and
 // the independent program quote. A personal login remains private, even
 // when its maker is known to the delivery reviewer.
-func runUserReviewFamilies(t *testing.T) {
+//
+// Dana meets it on her desktop. She opens her agent in the app, a Qwen worker
+// with a Grok mentor, and reads each reviewer sheet in the terminal before
+// she answers it.
+func runUserReviewFamilies(t *testing.T, closing *caseClose, directory string, qualification *userReviewQualification) {
 	t.Helper()
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
+		tees := map[string]string{"qwen": userPolicyTee, "gemma": "chutes-gemma-off", "kimi": "chutes-kimi-off", "glm": "chutes-glm-off"}
+		useUserReviewStrengths(t, "tee", tees)
 		companies := newUserReviewCompanies(t, world)
 		companies.install(t, world, true)
 		path := installBotHiringTee(t, ctx, world)
@@ -294,8 +364,6 @@ func runUserReviewFamilies(t *testing.T) {
 			t.Fatalf("picker: %v", err)
 		}
 		seen := map[string]bool{}
-		best := ""
-		score := -1.0
 		for _, row := range view.Picker.Rows {
 			if row == nil || row.Worker == nil || row.Mentor != nil || row.WholeTask || row.Disabled != "" || row.Worker.Unavailable != "" || row.Tag.Disabled || row.Tag.Task != sidecar.PickerChat {
 				continue
@@ -310,11 +378,6 @@ func runUserReviewFamilies(t *testing.T) {
 				if !model.Signed || model.Kind != sidecar.InferCatalogKindTee || model.Label != sidecar.ComputeLabelAp {
 					t.Fatal("TEE row lost its signed label")
 				}
-				if model.Name != userPolicyTee {
-					if value := row.Tag.Worker.Success; value > score || value == score && model.Name < best {
-						best, score = model.Name, value
-					}
-				}
 			default:
 				if strings.Contains(model.Name, "withdrawn") {
 					t.Fatal("private hidden model available")
@@ -323,8 +386,14 @@ func runUserReviewFamilies(t *testing.T) {
 			}
 			seen[model.Name] = true
 		}
-		if len(seen) != 6 || best == "" {
-			t.Fatalf("eligible fixture models %d", len(seen))
+		if len(seen) != 6 {
+			var rows []string
+			for _, row := range view.Picker.Rows {
+				if row != nil && row.Worker != nil {
+					rows = append(rows, fmt.Sprintf("%s (%s %q %q %q)", row.Id, row.Worker.Kind, row.Disabled, row.Worker.Unavailable, row.Tag.Status))
+				}
+			}
+			t.Fatalf("the member can choose from %d of the 6 fixture models: %s; remote models: %q", len(seen), strings.Join(rows, ", "), view.RemoteUnavailable)
 		}
 		inspect := func(want, choice string, same bool) {
 			t.Helper()
@@ -335,26 +404,58 @@ func runUserReviewFamilies(t *testing.T) {
 			}
 			body := &sidecar.ProgramStandingApproval{Agents: []*sidecar.ProgramStandingAgent{{Name: spec.Name, Model: userPolicyTee, Label: string(sidecar.ComputeLabelAp), Reviewer: card}}}
 			text := strings.Join(body.Lines(), "\n")
-			if !strings.Contains(text, want) || strings.Contains(text, "Same family as the worker: no other is allowed here") != (same && choice == "auto") {
+			if !strings.Contains(text, want) || strings.Contains(text, irevSameFamily) != (same && choice == "auto") {
 				t.Fatal("missing selection or Auto fallback on approval")
 			}
 		}
+		checkUserReviewStrengths(t, view.Picker, sidecar.PickerChat, tees)
+		best := tees["glm"]
 		inspect(best, "auto", false)
+		program.Agents[0].Spec.Task = string(sidecar.PickerHardBug)
+		inspect(tees["kimi"], "auto", false)
+		program.Agents[0].Spec.Task = ""
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: userPolicyTee}
 		inspect(userPolicyTee, "named", true)
 		program.Agents[0].Spec.Reviewer = nil
+
+		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
+		const name, held = "april-inventory", irevTeeCost
+		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
+			t.Fatalf("open Dana's agent with its mentor: %v", err)
+		}
+		everything := append([]string{mentor, "chatgpt-judge-off", userPolicyTee}, irevTeeOthers...)
+		desk.models(t, ctx, everything, nil)
+		qualification.checkpoint(t, world.World)
+		sheets := desk.reviewer(t, ctx, name, "auto", best, "", held, "n")
+		if _, chosen := desk.reviewers(t).Agents[name]; chosen {
+			t.Fatal("a declined sheet changed the reviewer")
+		}
+		sheets += desk.reviewer(t, ctx, name, "auto", best, "", held, "y")
+		if choice := desk.reviewers(t).Agents[name]; !choice.On || choice.Model != "auto" {
+			t.Fatalf("the reviewer Dana turned on is not Auto: %+v", choice)
+		}
 		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelNone, userTeeProvider, sidecar.PlanIdGrok)
 		allow := []string{userPolicyTee, mentor}
 		if _, err := core.InferSetModels(ctx, &sidecar.InferModelsChange{Allow: &allow}); err != nil {
 			t.Fatal(err)
 		}
 		inspect(userPolicyTee, "auto", true)
+		desk.models(t, ctx, allow, everything)
+		qualification.checkpoint(t, world.World)
+		sheets += desk.reviewer(t, ctx, name, "auto", userPolicyTee, irevSameFamily+". ", held, "y")
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: userPolicyTee}
 		inspect(userPolicyTee, "named", true)
+		sheets += desk.reviewer(t, ctx, name, userPolicyTee, "", "", held, "y")
+		if choice := desk.reviewers(t).Agents[name]; !choice.On || choice.Model != userPolicyTee {
+			t.Fatalf("the reviewer Dana named was not kept: %+v", choice)
+		}
 		if path.invokes.Load() != 0 || userReviewRequests(t, companies.chat) != 0 || userReviewRequests(t, companies.grok) != 0 {
 			t.Fatal("a setup quote invoked a model")
 		}
-	})
+		sayUserReview(irevDesktop, irevSheets, sheets, name, best, irevSameFamily)
+		closing.Plant(closing.currentCapture(), "an agent's name", name)
+		closing.finish(ctx, t)
+	}, closing.join)
 }
 
 // Admit the worker once on each run. The second run has the extra
@@ -378,190 +479,6 @@ func (self *userReviewTeeChecks) Infer(ctx context.Context, call *sidecar.InferC
 		return self.second.Infer(ctx, call, emit)
 	}
 	return self.first.Infer(ctx, call, emit)
-}
-
-// Check actual reviewer dispatch and settlement. A persisted personal
-// choice must never result in an implicit second confirmation during a run.
-func (self *userReviewTeeChecks) prompt(ctx context.Context, t testing.TB, name, want string, taint bool) {
-	t.Helper()
-	host, err := self.core.Harness()
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := &sidecar.HarnessAgentSpec{Name: name, Model: userPolicyTee, Instructions: "Check a private inventory.", Tools: []string{"read"}, Budget: &sidecar.HarnessBudget{Id: sidecar.NewId(), RunNanoUsd: 450_000_000}}
-	agent, err := host.NewAgent(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer agent.Close()
-	self.run, self.actor, self.taint = agent.Run().Id(), agent.Id(), taint
-	if taint {
-		if err := agent.Run().Taint(ctx, sidecar.RunTaintUntrustedData); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if agent.Run().Tainted() != taint {
-		t.Fatal("unexpected initial mark")
-	}
-	events := make(chan *sidecar.HarnessEvent, 16)
-	release := agent.Subscribe(func(event *sidecar.HarnessEvent) {
-		switch event.Type {
-		case sidecar.HarnessEventReview, sidecar.HarnessEventAgentSettled, sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			select {
-			case events <- event:
-			case <-ctx.Done():
-			}
-		}
-	})
-	defer release()
-	if err := agent.Prompt(ctx, irevGoal, nil); err != nil {
-		t.Fatal(err)
-	}
-	checks := 0
-	for {
-		select {
-		case event := <-events:
-			switch event.Type {
-			case sidecar.HarnessEventReview:
-				var model string
-				var verdict sidecar.HarnessReviewVerdict
-				if !event.Decode("model", &model) || model != want || !event.Decode("verdict", &verdict) || !verdict.Pass {
-					t.Fatal("unexpected reviewer or verdict")
-				}
-				checks++
-			case sidecar.HarnessEventAgentSettled:
-				if err := agent.WaitForIdle(ctx); err != nil {
-					t.Fatal(err)
-				}
-				var reason string
-				if !event.Decode("stopReason", &reason) || reason != sidecar.HarnessStopEnded || checks != 1 || agent.Run().Tainted() != taint {
-					t.Fatalf("settled %q with %d checks or changed taint", reason, checks)
-				}
-				return
-			default:
-				t.Fatalf("unexpected additional approval: %s", event.Type)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
-}
-
-// The exact reviewed row, disclosure, confirmation and setting are one
-// private edit. An action from another caller may not record it.
-func setUserReviewPlan(t testing.TB, ctx context.Context, core *sidecar.Sidecar, name, model string) {
-	t.Helper()
-	args := &sidecar.HarnessReviewerParams{Model: model, Agent: name, Inspect: true}
-	preview, err := core.HarnessReviewerPreview(ctx, args)
-	if err != nil || preview == nil || preview.Quote == "" || !preview.Choice.On || preview.Choice.Model != model {
-		t.Fatalf("reviewer preview: %v", err)
-	}
-	if model != "auto" {
-		d := preview.Disclosure
-		if d == nil || d.Id != "plan:grok" || d.Model != model || d.Version != 1 || d.Label != "none" || strings.Count(preview.Summary, "Grok receives") != 1 {
-			t.Fatal("missing exact private company disclosure")
-		}
-	}
-	args.Inspect = false
-	args.Quote = preview.Quote
-	if err := core.SetHarnessReviewer(ctx, args, false); !errors.Is(err, sidecar.ErrHarnessReviewPersonOnly) {
-		t.Fatal("unconfirmed personal change")
-	}
-	if err := core.SetHarnessReviewer(ctx, args, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.SetHarnessReviewer(ctx, args, true); !errors.Is(err, sidecar.ErrHarnessReviewAcknowledgment) {
-		t.Fatal("reused a consumed confirmation")
-	}
-	choices, err := core.HarnessReviewers(ctx)
-	if err != nil || choices.Agents[name] != preview.Choice {
-		t.Fatal("lost the approved reviewer")
-	}
-	raw, err := json.Marshal(choices)
-	if err != nil || strings.Contains(string(raw), "plan_binding") {
-		t.Fatal("private binding was exported")
-	}
-}
-
-// A known but disallowed reviewer must give the person the effective
-// restriction. An automatic choice may not silently replace a named one.
-func refuseUserReviewPlan(t testing.TB, ctx context.Context, core *sidecar.Sidecar, why string) {
-	t.Helper()
-	view, err := core.HarnessReviewerPreview(ctx, &sidecar.HarnessReviewerParams{Model: "grok-judge-off", Agent: "private-review", Inspect: true})
-	if err == nil || view != nil || !strings.Contains(err.Error(), why) {
-		t.Fatalf("missing binding refusal for %q: %v", why, err)
-	}
-}
-
-// IREV-7. A personal choice, then TEE only for the same device, and a
-// different enrolled member with an independent Team policy.
-func runUserReviewFloors(t *testing.T) {
-	t.Helper()
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
-		companies := newUserReviewCompanies(t, world)
-		companies.install(t, world, false)
-		first := installBotHiringTee(t, ctx, world)
-		publishUserReviewBudget(t, ctx, world)
-		world.awaitBroker(ctx)
-		worker := func() *computetest.ScriptedTurn {
-			turn := userBot4Turn(userPolicyTee, irevGoal, "The total is 4.")
-			turn.Usage.ChargeNanoUsd = 150_000_000
-			return turn
-		}
-		judge := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userPolicyTee}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 120, OutputTokens: 30, ChargeNanoUsd: 40_000_000}}
-		backend := func(path *userModelTeePath, turns ...*computetest.ScriptedTurn) *userBot8ScriptedTeePath {
-			t.Helper()
-			model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return &userBot8ScriptedTeePath{evidence: path, model: model, policy: world.policy}
-		}
-		dana := world.addCallersWithFunding(ctx, "review-floor", 1, 0)[0]
-		core := dana.device.Sidecar()
-		calls := &userReviewTeeChecks{core: core, first: backend(first, worker()), second: backend(newUserModelTeePath(t, ctx, world.clock), worker(), judge)}
-		userReviewDevice(t, ctx, world, core, companies, calls)
-		const model = "grok-judge-off"
-		setUserReviewPlan(t, ctx, core, "private-review", model)
-		if userReviewRequests(t, companies.grok) != 0 || userReviewRequests(t, companies.chat) != 0 {
-			t.Fatal("setup invoked a reviewer")
-		}
-		if err := companies.grok.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{irevPass}, Usage: computetest.FakeInferenceUsage{InputTokens: 120, OutputTokens: 30}}); err != nil {
-			t.Fatal(err)
-		}
-		calls.prompt(ctx, t, "private-review", model, false)
-		if companies.grok.Remaining() != 0 || userReviewRequests(t, companies.grok) != 1 || calls.first.model.Remaining() != 0 {
-			t.Fatal("missing personal review")
-		}
-		only := true
-		if _, err := core.InferSetModels(ctx, &sidecar.InferModelsChange{TeeOnly: &only}); err != nil {
-			t.Fatal(err)
-		}
-		refuseUserReviewPlan(t, ctx, core, userPolicyTeeOnlyText)
-		setUserReviewPlan(t, ctx, core, "private-auto", "auto")
-		calls.prompt(ctx, t, "private-auto", userPolicyTee, true)
-		history := calls.second.model.Calls()
-		if len(history) != 2 || calls.second.model.Remaining() != 0 || history[1].Request.ToolChoice != "none" || len(history[1].Request.Tools) != 0 || history[1].Request.RunId == nil || *history[1].Request.RunId != calls.run || !core.RunTainted(calls.run) {
-			t.Fatal("TEE-only review lost its tool or taint boundary")
-		}
-		team, ana, cleo := newUserModelPolicyTeam(t, ctx, world)
-		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
-		colleague := cleo.Sidecar()
-		second := *companies
-		second.name = "review-colleague"
-		for _, issuer := range []*computetest.FakePlanIssuer{second.code, second.browser} {
-			if err := issuer.AddPerson(second.name); err != nil {
-				t.Fatal(err)
-			}
-		}
-		userReviewDevice(t, ctx, world, colleague, &second, newUserModelTeePath(t, ctx, world.clock))
-		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelAp, userTeeProvider, sidecar.PlanIdGrok, sidecar.PlanIdChatGpt)
-		refuseUserReviewPlan(t, ctx, colleague, userPolicyFloorText)
-		if userReviewRequests(t, companies.grok) != 1 || userReviewRequests(t, companies.chat) != 0 {
-			t.Fatal("a protected run reached a plan")
-		}
-	})
 }
 
 // A direct chat with the chosen model is not an unattended agent. No

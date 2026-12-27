@@ -3,9 +3,10 @@
 package model
 
 // QUOTA-M2-06: FlushServiceDebits under -tags sidecar_pending through .stack/server-test.sh. A kill at
-// each step reruns to the same end with nothing debited twice and every token released; a busy balance
-// is skipped and revisited; a debit's day row lands on the day it applied, across 00:00 UTC; nothing
-// pays anyone; a page stops at its deadline and hands on its cursor; FI-13(a) after each.
+// each step reruns to the same end with nothing debited twice and every token released; a database
+// failover costs no debit and repeats none; a busy balance is skipped and revisited; a debit's day row
+// lands on the day it applied, across 00:00 UTC; nothing pays anyone; a page stops at its deadline and
+// hands on its cursor; FI-13(a) after each.
 
 import (
 	"context"
@@ -173,6 +174,99 @@ func TestServiceDebitFlushKillPoints(t *testing.T) {
 			usage := testingServiceUsage(ctx, networkId)
 			connect.AssertEqual(t, usage, map[string]int64{"2026-04-01 tls": 300, "2026-04-01 relay": 200, "2026-04-01 evs": 100})
 		}
+	})
+}
+
+// Ends the count idle sessions that the next owned transactions would run on, as a database failover ends every one.
+func testingEndIdleOwnerSessions(t testing.TB, ctx context.Context, count int) {
+	t.Helper()
+	conns := []server.PgConn{}
+	for range count {
+		conns = append(conns, server.RaisePgResult(server.AcquireMaintenanceDbConn(ctx)))
+	}
+	pids := []int32{}
+	for _, conn := range conns {
+		pids = append(pids, int32(conn.Conn().PgConn().PID()))
+		conn.Release()
+	}
+	endedCount := 0
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`SELECT COUNT(*) FILTER (WHERE pg_terminate_backend(pid, 5000)) FROM unnest($1::integer[]) AS idle(pid)`,
+			pids,
+		).Scan(&endedCount))
+	}, server.OptNoRetry())
+	connect.AssertEqual(t, endedCount, count)
+}
+
+// A database failover ends every session. The debit it cuts before its commit leaves the balance and its rows as they
+// were, and the next flush debits them once. The ended sessions that still sit in the pool fail no flush: not that one,
+// and not one the failover meets between its commit and its delete.
+func TestServiceDebitFlushAcrossDatabaseFailover(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := time.Date(2026, time.April, 1, 12, 0, 0, 0, time.UTC)
+		clock := sidecartest.NewFakeClock(now)
+		networkId := server.NewId()
+		balanceId := testingShardBalance(ctx, networkId, 6, 10000, now)
+		lease := testingJournalServiceDebit(ctx, balanceId, sidecar.QuotaMeterTls, 300)
+		testingJournalServiceDebit(ctx, balanceId, sidecar.QuotaMeterEvs, 100)
+		leaseToken := "svc/" + lease.String()
+		testingReserveToken(ctx, balanceId, leaseToken, 300)
+
+		// the failover while the debit's transaction is open
+		cutCount := 0
+		_, _, err := testingFlushBalance(t, ctx, balanceId, clock, &serviceDebitFlushHooks{beforeCommit: func(server.Id) error {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT COUNT(*) FILTER (WHERE pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
+					WHERE datname = current_database() AND pid != pg_backend_pid() AND state = 'idle in transaction'
+				`).Scan(&cutCount))
+			}, server.OptNoRetry())
+			return nil
+		}})
+		connect.AssertEqual(t, cutCount, 1)
+		if !server.IsDependencyUnavailable(err) {
+			t.Fatalf("a debit whose session ended before its commit answered %v", err)
+		}
+		rowCount, appliedCount := testingServiceDebitRowCounts(ctx, balanceId)
+		connect.AssertEqual(t, rowCount, 2)
+		connect.AssertEqual(t, appliedCount, 0)
+		connect.AssertEqual(t, testingBalanceByteCount(ctx, balanceId), int64(10000))
+		connect.AssertEqual(t, testingTokenHeld(ctx, balanceId, leaseToken), true)
+		connect.AssertEqual(t, testingServiceUsage(ctx, networkId), map[string]int64{})
+
+		// the next flush, over the idle sessions the failover ended
+		testingEndIdleOwnerSessions(t, ctx, 3)
+		result, err := FlushServiceDebits(ctx, 6, nil, clock)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Failed, 0)
+		connect.AssertEqual(t, result.Applied, 2)
+		connect.AssertEqual(t, result.Released, 2)
+		connect.AssertEqual(t, testingBalanceByteCount(ctx, balanceId), int64(9600))
+		connect.AssertEqual(t, testingTokenHeld(ctx, balanceId, leaseToken), false)
+
+		// a failover between the commit and the delete of the rows it applied
+		testingJournalServiceDebit(ctx, balanceId, sidecar.QuotaMeterEvs, 50)
+		applied, released, err := testingFlushBalance(t, ctx, balanceId, clock, &serviceDebitFlushHooks{afterCommit: func(server.Id) error {
+			testingEndIdleOwnerSessions(t, ctx, 1)
+			return nil
+		}})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, applied, 1)
+		connect.AssertEqual(t, released, 1)
+
+		// nothing is left to debit, and nothing was debited twice
+		result, err = FlushServiceDebits(ctx, 6, nil, clock)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Applied, 0)
+		rowCount, _ = testingServiceDebitRowCounts(ctx, balanceId)
+		connect.AssertEqual(t, rowCount, 0)
+		connect.AssertEqual(t, testingBalanceByteCount(ctx, balanceId), int64(9550))
+		connect.AssertEqual(t, testingServiceUsage(ctx, networkId), map[string]int64{"2026-04-01 tls": 300, "2026-04-01 evs": 150})
 	})
 }
 

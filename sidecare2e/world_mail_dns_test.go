@@ -59,6 +59,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	moxdkim "github.com/mjl-/mox/dkim"
@@ -197,6 +198,31 @@ type worldDnssec struct {
 	sender *worldInternetSender
 	// one token a TCP question to the dns edge holds (TcpExchangeCount)
 	tcpExchanges chan struct{}
+	// the customers' zones at DNS hosts outside the world, once World.StartDnsHosts attached them; shared by a copy
+	attached *worldDnsAttached
+	// who asks, for the log of those hosts' resolver and name servers (As)
+	from string
+}
+
+// The same resolver for one party, whose questions the DNS hosts' logs then name.
+func (self *worldDnssec) As(from string) *worldDnssec {
+	party := *self
+	party.from = from
+	return &party
+}
+
+// The DNS hosts attached to a world's resolvers, or none.
+type worldDnsAttached struct {
+	internet atomic.Pointer[sidecartest.FakeDnsInternet]
+}
+
+// The attached DNS hosts where name is one of their customers', else nil.
+func (self *worldDnsAttached) at(name string) *sidecartest.FakeDnsInternet {
+	internet := self.internet.Load()
+	if internet == nil || !internet.Serves(name) {
+		return nil
+	}
+	return internet
 }
 
 var _ sidecar.DnsWatchDnssecForwarder = (*worldDnssec)(nil)
@@ -216,6 +242,8 @@ func newWorldDnssec(world *World, settings *worldDnssecSettings) (*worldDnssec, 
 		root:         root,
 		zones:        map[string]*worldDnssecZone{},
 		tcpExchanges: make(chan struct{}, tcpExchangeCount),
+		attached:     &worldDnsAttached{},
+		from:         "device",
 	}
 	addZone := func(name string) (*worldDnssecZone, error) {
 		name = dns.CanonicalName(name)
@@ -479,6 +507,9 @@ func (self *worldDnssec) ForwardDnssec(ctx context.Context, qType dnsmessage.Typ
 		packed, err := answer.Pack()
 		return packed, err == nil
 	}
+	if internet := self.attached.at(name); internet != nil {
+		return internet.Resolver(worldDnsDeviceResolver).Forwarder(self.from).ForwardDnssec(ctx, qType, domain)
+	}
 	answer, err := self.answer(name, uint16(qType), true)
 	if err != nil {
 		return nil, false
@@ -499,6 +530,8 @@ func (self *worldDnssec) Forward(ctx context.Context, qType dnsmessage.Type, dom
 		answer, err = self.exchange(ctx, name, uint16(qType), false)
 	case self.atSender(name):
 		answer, err = self.answer(name, uint16(qType), false)
+	case self.attached.at(name) != nil:
+		return self.attached.at(name).Resolver(worldDnsDeviceResolver).Forwarder(self.from).Forward(ctx, qType, domain)
 	default:
 		return nil, false
 	}
@@ -646,7 +679,8 @@ func (self *worldDnssecZone) nsec(owner string, ttl uint32) *dns.NSEC {
 
 // One question to the dns edge, DO set when dnssec, as a recursive resolver with checking disabled relays it: over
 // UDP, then over TCP where that answer was truncated or none came, at most TcpExchangeCount at once (the setting's
-// row); the answer marked a response with recursion available.
+// row); the answer marked a response with recursion available. With DNS hosts attached the devices' own resolver
+// relays it, through the relays before ns1 and ns2, so its log has the question and their faults act on the answer.
 func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16, dnssec bool) (*dns.Msg, error) {
 	edge := self.world.Block(WorldBlockDnsedge)
 	if edge == nil {
@@ -657,6 +691,9 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 	question.RecursionDesired = true
 	question.CheckingDisabled = true
 	question.SetEdns0(self.settings.UdpBufferByteCount, dnssec)
+	if internet := self.attached.internet.Load(); internet != nil {
+		return internet.Resolver(worldDnsDeviceResolver).ExchangeDns(ctx, self.from, question)
+	}
 	answer, err := func() (*dns.Msg, error) {
 		address := edge.UdpAddress()
 		if address == "" {
@@ -691,8 +728,40 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 	return answer, nil
 }
 
-// smtpedge's resolver (the file's header): names under the world's root and in the sender's zones validated through
-// the world's DNSSEC from its anchor, every other name the MX world's.
+// See sidecar.MailAuthorityDial: a sending device's connection to ns1 or ns2 at the glue its zone answers, which reaches
+// the world's dns edge, so a selector signs once the edge serves it, through the relay at that address where DNS
+// hosts are attached. Any other endpoint is refused: the world has no other name server.
+func (self *worldDnssec) DialAuthority(ctx context.Context, network string, endpoint string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	glued := false
+	for _, addresses := range self.world.HostsSettings().DnsNsGlue {
+		glued = glued || slices.Contains(addresses, host)
+	}
+	if !glued || port != "53" {
+		return nil, fmt.Errorf("%s is no name server of the world's root", endpoint)
+	}
+	if internet := self.attached.internet.Load(); internet != nil {
+		return internet.Network().Dialer(self.from)(ctx, network, endpoint)
+	}
+	edge := self.world.Block(WorldBlockDnsedge)
+	if edge == nil {
+		return nil, errors.New("the world runs no dns edge")
+	}
+	address := edge.UdpAddress()
+	if network == "tcp" {
+		address = edge.DirectAddress(worldDnsPort)
+	}
+	if address == "" {
+		return nil, errors.New("the dns edge is stopped")
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
+// smtpedge's resolver (the file's header): names under the world's root, in the sender's zones and in the customers'
+// zones of attached DNS hosts validated through the world's DNSSEC from its anchor, every other name the MX world's.
 type worldSmtpMxResolver struct {
 	dnssec  *worldDnssec
 	world   sidecar.SmtpMxResolver
@@ -716,7 +785,7 @@ func newWorldSmtpMxResolver(dnssec *worldDnssec, outside sidecar.SmtpMxResolver)
 
 func (self *worldSmtpMxResolver) pick(name string) sidecar.SmtpMxResolver {
 	canonical := dns.CanonicalName(dns.Fqdn(strings.TrimSpace(name)))
-	if dns.IsSubDomain(self.dnssec.root, canonical) || self.dnssec.atSender(canonical) {
+	if dns.IsSubDomain(self.dnssec.root, canonical) || self.dnssec.atSender(canonical) || self.dnssec.attached.at(canonical) != nil {
 		return self.world
 	}
 	return self.outside
@@ -732,6 +801,64 @@ func (self *worldSmtpMxResolver) LookupTlsa(ctx context.Context, host string) (*
 
 func (self *worldSmtpMxResolver) LookupAddresses(ctx context.Context, host string) ([]netip.Addr, error) {
 	return self.pick(host).LookupAddresses(ctx, host)
+}
+
+// What smtpedge's resolver reads of domain's mail now, for a send that did not go: the MX and each host's TLSA as it
+// validates them, and under them the signed answers they rest on, down each name from the root.
+func (self *worldDnssec) DescribeMx(ctx context.Context, domain string) string {
+	resolver, err := newWorldSmtpMxResolver(self, nil)
+	if err != nil {
+		return err.Error()
+	}
+	lines := []string{}
+	asked := map[string]bool{}
+	ask := func(name string, qType uint16) {
+		name = dns.CanonicalName(dns.Fqdn(name))
+		question := dns.TypeToString[qType] + " " + name
+		if asked[question] {
+			return
+		}
+		asked[question] = true
+		packed, usable := self.ForwardDnssec(ctx, dnsmessage.Type(qType), name)
+		answer := &dns.Msg{}
+		if !usable || answer.Unpack(packed) != nil {
+			lines = append(lines, "  "+question+": no answer")
+			return
+		}
+		lines = append(lines, fmt.Sprintf("  %s: %s, %d answers", question, dns.RcodeToString[answer.Rcode], len(answer.Answer)))
+		for _, record := range slices.Concat(answer.Answer, answer.Ns) {
+			if signature, ok := record.(*dns.RRSIG); ok {
+				lines = append(lines, fmt.Sprintf("    %s signed by %s, algorithm %d, key %d, %d labels", dns.TypeToString[signature.TypeCovered], signature.SignerName, signature.Algorithm, signature.KeyTag, signature.Labels))
+			} else {
+				lines = append(lines, "    "+strings.ReplaceAll(record.String(), "\t", " "))
+			}
+		}
+	}
+	path := func(name string) {
+		labels := dns.SplitDomainName(name)
+		ask(".", dns.TypeDNSKEY)
+		for index := len(labels) - 1; 0 <= index; index -= 1 {
+			ask(strings.Join(labels[index:], "."), dns.TypeDS)
+		}
+		ask(self.root, dns.TypeDNSKEY)
+	}
+	mx, err := resolver.LookupMx(ctx, domain)
+	if err != nil {
+		lines = append(lines, fmt.Sprintf("%s's MX: %v", domain, err))
+	} else {
+		lines = append(lines, fmt.Sprintf("%s's MX: secure %t, a chain of %d bytes, %d hosts", domain, mx.Secure, len(mx.Chain), len(mx.Hosts)))
+		for _, host := range mx.Hosts {
+			if tlsa, err := resolver.LookupTlsa(ctx, host.Host); err != nil {
+				lines = append(lines, fmt.Sprintf("%s's TLSA: %v", host.Host, err))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s's TLSA: secure %t, a chain of %d bytes, %d records", host.Host, tlsa.Secure, len(tlsa.Chain), len(tlsa.Records)))
+			}
+			ask("_25._tcp."+host.Host, dns.TypeTLSA)
+		}
+	}
+	ask(domain, dns.TypeMX)
+	path(domain)
+	return strings.Join(lines, "\n")
 }
 
 // smtpedge's dialer (runSmtpedge): the internet sender's MX address to its MX, any other the MX world's.
@@ -871,7 +998,11 @@ func (self *worldInternetSender) Message(ctx context.Context, kind worldSenderKi
 
 // A scheduled sender supplies the Date before DKIM signs the message.
 func (self *worldInternetSender) messageAt(ctx context.Context, kind worldSenderKind, from string, to string, subject string, messageId string, body string, at time.Time) ([]byte, error) {
-	message := worldMailMessageBytesAt(from, to, subject, messageId, body, at)
+	return self.sign(ctx, kind, from, worldMailMessageBytesAt(from, to, subject, messageId, body, at))
+}
+
+// message under the sender's DKIM key as kind sends it, for a message a case composes itself.
+func (self *worldInternetSender) sign(ctx context.Context, kind worldSenderKind, from string, message []byte) ([]byte, error) {
 	localPart, domainText, ok := strings.Cut(from, "@")
 	if !ok || !strings.EqualFold(domainText, self.Domain()) {
 		return nil, fmt.Errorf("%s is no address of %s", from, self.Domain())

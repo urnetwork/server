@@ -42,8 +42,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Dana's approved draft survives a relay crash after the effect, before its reply.
 func TestE2eUserRec2(t *testing.T) {
+	runUserRec2(t, newUserVariantRun(t, "REC-2", userVariantHosted, userVariantStore, userVariantIsland))
+}
+
+// Dana's approved draft survives a relay crash after the effect, before its reply. Her run is tainted by mail that
+// really came from outside, which her own `ur` cannot take within REC-2's five minutes.
+func TestE2eUserRec2HostedRelayCrash(t *testing.T) {
 	stock := readUserRecordApprovalStock(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
@@ -51,9 +56,14 @@ func TestE2eUserRec2(t *testing.T) {
 	testUserRecordApproval(t, true, stock)
 }
 
-// Dana approves the original draft on her phone and declines the changed draft.
+// Dana approves the original draft on her phone and declines the changed draft, whose answer cannot leave her phone at
+// once.
 func TestE2eUserRec2HostedMailApproval(t *testing.T) {
-	testUserRecordApproval(t, false, nil)
+	stock := readUserRecordApprovalStock(t)
+	if stock != nil {
+		t.Cleanup(func() { stock.report(t) })
+	}
+	testUserRecordApproval(t, false, stock)
 }
 
 type userRecordApprovalCheckpoint string
@@ -196,6 +206,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "REC-2", nil)
 	executable := ""
 	if crashAfterEffect {
 		executable = os.Getenv("UR_START3_CLI")
@@ -211,7 +222,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		t.Fatalf("locate the fixture's ur CLI: %v", err)
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 		})
@@ -227,6 +238,13 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		capture := world.T3().Net().Capture()
 		authorization := sidecartest.NewPrivacyCapture()
 		captureUserRecordEvs(t, world, capture, authorization)
+		// the key a listener's tickets are admitted by, which the socket service keeps in that listener's lease and gives
+		// it (DESIGN D-SOCK-23)
+		for _, view := range []*sidecartest.PrivacyCapture{capture, authorization} {
+			if err := view.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		canary := func(label string) string {
 			value := capture.CanaryText(label)
 			authorization.Forbid(label, []byte(value))
@@ -299,6 +317,9 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		userRecordApprovalDeliver(ctx, t, world, laptop, receiver, ownerMail, from, inboundSubject, inboundText, mailSettings.Mail)
 
 		harness := newUserRecordHarness(ctx, t, executable, t.TempDir(), git, laptop)
+		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+		// host starts ur is REC-1's to time
+		harness.startAllowance = userRecordHarnessStart
 		harness.install(ctx, t)
 		const sessionId = "dana-outside-mail"
 		harness.writeTranscript(t, sessionId, "I found the rehearsal change in your mail.")
@@ -310,7 +331,8 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		}
 		session, relay := openUserRecordApprovalRelay(ctx, t, harness)
 		defer session.Close()
-		userRecordApprovalReadMail(ctx, t, session, inboundSubject, inboundText)
+		closing.Screens().Showed("laptop", "mail", userRecordApprovalReadMail(ctx, t, session, inboundSubject, inboundText))
+		closing.Screens().Says("laptop", "mail", inboundText)
 		if !slices.Contains(harness.runs.TaintReasons(runId), sidecar.RunTaintUntrustedData) {
 			t.Fatal("outside mail did not taint the installed harness run")
 		}
@@ -392,6 +414,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		approvals := phone.app.GetApprovals()
 		laptopId := laptop.Sidecar().Identity().SidecarId
 		shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvedId)
+		closing.Screens().Showed("phone", "approval", shown.Text)
 		approved := checkUserRecordApprovalRequest(ctx, t, phoneRecord, shown, approvedId, runId, draft)
 		stock.checkRequest(ctx, t, world, phoneVault, userRecordApprovalAfterWake, phoneRecord.Reader(), laptopId, approved)
 		approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, approvedId, sdk.SidecarDecisionApprove, phoneId, approved)
@@ -407,11 +430,17 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 			t.Fatal(err)
 		}
 		shown = awaitUserRecordApprovalItem(ctx, t, approvals, deniedId)
+		closing.Screens().Showed("phone", "changed approval", shown.Text)
 		denied := checkUserRecordApprovalRequest(ctx, t, phoneRecord, shown, deniedId, runId, revised)
 		if bytes.Equal(approved.Request.GetActionId(), denied.Request.GetActionId()) {
 			t.Fatal("the two drafts shared their canonical action id")
 		}
-		approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, deniedId, sdk.SidecarDecisionDeny, phoneId, denied)
+		if crashAfterEffect {
+			approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, deniedId, sdk.SidecarDecisionDeny, phoneId, denied)
+		} else {
+			declineUserRecordActionUnsent(ctx, t, world, vault, phone.app, session, writer, denied, revised)
+			checkUserRecordAnswer(ctx, t, writer, gate, deniedId, sdk.SidecarDecisionDeny, phoneId, denied)
+		}
 		userRecordApprovalStatus(ctx, t, session, denied, "denied", 0, revised)
 		_, err = session.CallTool(ctx, &mcpclient.CallToolParams{Name: "mail_send", Arguments: revised})
 		var refusal *jsonrpc.Error
@@ -464,6 +493,40 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		}
 		stock.checkRequest(ctx, t, world, phoneVault, userRecordApprovalAfterSend, phoneRecord.Reader(), laptopId, approved)
 		checkUserRecordApprovalPrivacy(t, world, capture, authorization)
+		closing.settings.Privacy.UnshownKindReasons["outgoing mail recipient"] = "the address carries its first 24 characters alone, which the scan looks for by themselves and the phone's card shows"
+		closing.Plant(capture, "recipient", recipient)
+		closing.Plant(capture, "draft", draft.Text)
+		closing.Plant(capture, "changed draft", revised.Text)
+		closing.Plant(capture, "mail", inboundText)
+		closing.Screens().Showed("phone", "the run", userRecordShown(t, phoneRecord.Reader(), vault))
+		closing.Screens().Says("phone", "approval", recipient, draft.Subject, draft.Text)
+		closing.Screens().Says("phone", "changed approval", revised.Text)
+		closing.Effects().Did("mail queued", approvedId.String())
+		closing.Effects().Refused("mail queued", deniedId.String())
+		closing.Effects().Read("mail queued", func(ctx context.Context) ([]string, error) {
+			keys, err := mailbox.ListOutbox(ctx)
+			if err != nil {
+				return nil, err
+			}
+			queued := []string{}
+			for _, key := range keys {
+				if bytes.Equal(key, original.message.EffectKey) {
+					queued = append(queued, approvedId.String())
+				} else {
+					queued = append(queued, fmt.Sprintf("another message %x", key))
+				}
+			}
+			return queued, nil
+		})
+		deviceNames := map[sidecar.Id]string{laptopId: "laptop", receiver.Sidecar().Identity().SidecarId: "receiver", phoneId: "phone"}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(), deviceNames: deviceNames,
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterMx: 1},
+			statements: slices.Concat([]string{"sidecar_admit by laptop", "sidecar_admit by laptop"},
+				userRecordVaultSigned(ctx, t, laptop.Follower().Client(), deviceNames),
+				[]string{"repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop"}),
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.completed = true
 		}
@@ -573,7 +636,7 @@ func userRecordApprovalDeliver(ctx context.Context, t testing.TB, world *World, 
 }
 
 // Opens the outside message through the released MCP tools.
-func userRecordApprovalReadMail(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, subject, text string) {
+func userRecordApprovalReadMail(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, subject, text string) string {
 	t.Helper()
 	var listed struct {
 		Messages []struct{ Id, Subject string }
@@ -588,6 +651,7 @@ func userRecordApprovalReadMail(ctx context.Context, t testing.TB, session *mcpc
 	if opened.Trust != "untrusted" || !strings.Contains(opened.Text, text) || !strings.Contains(opened.Text, "BEGIN UNTRUSTED DATA") {
 		t.Fatal("the harness did not open the outside message as untrusted text")
 	}
+	return opened.Text
 }
 
 // The exact one-recipient draft sent by the installed MCP relay.
@@ -653,7 +717,7 @@ func startUserRecordApprovalWake(ctx context.Context, t testing.TB, world *World
 		t.Fatalf("lease Dana's approval notices: %v", err)
 	}
 	host := world.T3().Host()
-	vendor := sidecartest.NewFakeWakeVendor(pushservice.WakePlatformApns, host.ClockOrReal())
+	vendor := newCaseWakeVendor(world, pushservice.WakePlatformApns)
 	wake := &userRecordApprovalWake{
 		redis: host.Redis, clientId: connect.Id(phone.Core().Identity().ClientId), token: token, vendor: vendor,
 		settled: make(chan *pushservice.WakeSettled, 64),
@@ -707,10 +771,9 @@ func (self *userRecordApprovalWake) drainRecordHint(ctx context.Context, t testi
 			t.Fatal("the landed request has no verified record stream")
 		}
 		stream := streams[index]
-		version := stream.Pushes[len(stream.Pushes)-1].Version
-		hintId, hintVersion := self.awaitHint(ctx, t, vault, "the preceding record-stream hint", func(changed *protocol.EvsHeadChanged) bool {
-			return bytes.Equal(changed.GetRefId(), stream.RefId.Bytes()) && changed.GetVersion() == version
-		})
+		push := stream.Pushes[len(stream.Pushes)-1]
+		hintId, hintVersion := self.awaitTimedHint(ctx, t, vault, "the preceding record-stream hint",
+			userWakeHintTells(stream.RefId, push.Version, time.UnixMilli(push.TimeMillis)))
 		settled := self.awaitSettlement(ctx, t, hintId, hintVersion)
 		if !settled.Acked {
 			t.Fatal("the preceding record-stream wake stayed in the queue")
@@ -723,9 +786,21 @@ func (self *userRecordApprovalWake) drainRecordHint(ctx context.Context, t testi
 	})
 }
 
-// Finds a new phone-targeted hint by its originating EVS change.
-func (self *userRecordApprovalWake) awaitHint(ctx context.Context, t testing.TB, vault sidecar.Id, description string,
-	match func(*protocol.EvsHeadChanged) bool) (string, uint64) {
+// Whether a hint tells the phone of the commit that took refId to version at the time given. evs sends a repo's hints a
+// tenth of a second apart as one, the newest commit's, so a commit right after it may stand for it: any news of the repo
+// from after it has the phone read it.
+func userWakeHintTells(refId sidecar.Id, version uint64, at time.Time) func(time.Time, *protocol.EvsHeadChanged) bool {
+	return func(entered time.Time, changed *protocol.EvsHeadChanged) bool {
+		if bytes.Equal(changed.GetRefId(), refId.Bytes()) {
+			return version <= changed.GetVersion()
+		}
+		return entered.After(at)
+	}
+}
+
+// Finds a new phone-targeted hint by the change it tells of and when it entered the client's stream.
+func (self *userRecordApprovalWake) awaitTimedHint(ctx context.Context, t testing.TB, vault sidecar.Id, description string,
+	match func(time.Time, *protocol.EvsHeadChanged) bool) (string, uint64) {
 	t.Helper()
 	var hintId string
 	var version uint64
@@ -746,7 +821,12 @@ func (self *userRecordApprovalWake) awaitHint(ctx context.Context, t testing.TB,
 			if err := proto.Unmarshal(hint.GetHint(), changed); err != nil {
 				return false, err
 			}
-			if match(changed) {
+			millis, _, _ := strings.Cut(entry.Id, "-")
+			entered, err := strconv.ParseInt(millis, 10, 64)
+			if err != nil {
+				return false, err
+			}
+			if match(time.UnixMilli(entered), changed) {
 				hintId, version = entry.Id, hint.GetVersion()
 				return true, nil
 			}
@@ -794,13 +874,11 @@ func (self *userRecordApprovalWake) awaitSettlement(ctx context.Context, t testi
 	}
 }
 
-// Requires the exact notice's queue entry to reach the vendor with a bodyless payload.
+// Requires the queue entry of the hint that tells of the notice to reach the vendor with a bodyless payload.
 func (self *userRecordApprovalWake) wait(ctx context.Context, t testing.TB, vault sidecar.Id, notice *sidecar.EvsFileInfo) {
 	t.Helper()
-	hintId, version := self.awaitHint(ctx, t, vault, "the targeted hint for Dana's approval notice", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), notice.PushId.Bytes()) && bytes.Equal(changed.GetRefId(), notice.RefId.Bytes()) &&
-			changed.GetVersion() == notice.CommitVersion
-	})
+	hintId, version := self.awaitTimedHint(ctx, t, vault, "the targeted hint for Dana's approval notice",
+		userWakeHintTells(notice.RefId, notice.CommitVersion, notice.Time))
 	settled := self.awaitSettlement(ctx, t, hintId, version)
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent {
 		t.Fatalf("the sender settled the approval's actual wake as %s", settled.Result)
@@ -921,6 +999,13 @@ func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.S
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	checkUserRecordAnswer(ctx, t, writer, gate, id, verdict, phoneId, request)
+}
+
+// The decision evs holds is the one the phone signed for the displayed draft, and the requester keeps it.
+func checkUserRecordAnswer(ctx context.Context, t testing.TB, writer *sidecar.SidecarRecord, gate *sidecar.ApprovalGate, id sidecar.Id,
+	verdict string, phoneId sidecar.Id, request *sidecar.StoredApprovalRequest) {
+	t.Helper()
 	decision, err := writer.Approvals().Decision(ctx, id)
 	if err != nil || !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), phoneId.Bytes()) ||
 		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
@@ -935,8 +1020,15 @@ func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.S
 	if verdict == sdk.SidecarDecisionDeny {
 		expected = sidecar.ApprovalStatusDenied
 	}
-	if err != nil || status.State != expected {
+	if err != nil {
 		t.Fatalf("the requester did not keep the phone's %s decision: %v", verdict, err)
+	}
+	// an agent's waiting call takes its one use as soon as the approval reaches it, which can be before this reads it:
+	// the state is then uncertain while the call runs and spent after, and no use is taken but on a kept approval. What
+	// became of the call is the caller's to hold.
+	used := expected == sidecar.ApprovalStatusApproved && status.Uses == 1 && status.UsedCount == 1
+	if status.State != expected && !used {
+		t.Fatalf("the requester keeps the phone's %s decision as %s, %d of %d used", verdict, status.State, status.UsedCount, status.Uses)
 	}
 }
 

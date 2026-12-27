@@ -1,11 +1,11 @@
-// §19.11's format2 gate at the evs block (EVS2-M10-05; §11.6's format row, D-OPS-10, D-PHASE-10): the engine reads
-// it through ServiceHost.Gates, which sidecarhost.NewServiceHost builds on server's reader of
-// config/<env>/sidecar.yml and renews every 60 s. This file adds no reader of its own, so the block and every other
-// process answer one file by one rule: a network is in when `enabled` and listed, or `enabled` and its bucket is
-// under `percent`; an absent or unparsable file reads as off; and `purge` and `drop` read observe unless exactly
-// `on`, so every failure keeps content.
+// §19.11's format2 modes at the evs block (EVS2-M10-05; §11.13's gates row, D-OPS-10; owner decision 1585): whether the
+// purge and the drops delete or only observe. The engine reads them through ServiceHost.Gates, which
+// sidecarhost.NewServiceHost builds on server's reader of config/<env>/sidecar.yml and renews every 60 s. This file adds
+// no reader of its own, so the block and every other process answer one file by one rule: `purge` and `drop` read
+// observe unless exactly `on`, an absent or unparsable file among them, so every failure keeps content. The format itself
+// has no gate: every repo is format 2.
 //
-// A job in this process that deletes for format 2 (EVSB-M10-01's purge, EVSB-M10-03's drops) asks the same gate
+// A job in this process that deletes for format 2 (EVSB-M10-01's purge, EVSB-M10-03's drops) asks the same modes
 // through Host.Format2Gate, never a copy of the file.
 
 package evshost
@@ -14,9 +14,7 @@ import (
 	"github.com/urnetwork/sidecar/evsservice"
 )
 
-// The format2 gate the block's engine holds its pushes to, read per call from the host's gates: which networks'
-// pushes may carry format 2, and whether the purge and drop jobs delete or only observe. A host given no gates
-// answers closed and observe.
+// The modes the block's purge and drops run in, read per call from the host's gates.
 func (self *Host) Format2Gate() evsservice.Format2Gate {
 	return self.engine.Format2Gate()
 }

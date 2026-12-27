@@ -76,7 +76,7 @@ func TestMigrationsSignalStagingWinnerPinsPublishedFunctions(t *testing.T) {
 			t.Fatalf("%s monitor contract differs from its published migration body", guard.name)
 		}
 	}
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 		if strings.Contains(query, "FROM migration_catalog") {
 			return syntheticMigrationCatalogRows(head), nil
@@ -103,7 +103,7 @@ func TestMigrationsSignalStagingWinnerPinsPublishedFunctions(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil || len(alerts) != 0 {
 		t.Fatalf("published staging winner contract produced alerts=%+v error=%v", alerts, err)
 	}
@@ -269,7 +269,7 @@ func TestMigrationsSignalStagingWinnerExecutesAutomaticGuard(t *testing.T) {
 			guardCases = append(guardCases, guardCase{name: name + "/" + fault})
 		}
 	}
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	server.Db(ctx, func(conn server.PgConn) {
@@ -351,7 +351,7 @@ func TestMigrationsSignalStagingWinnerExecutesAutomaticGuard(t *testing.T) {
 				row[102] = fmt.Sprint(admitted)
 				return []Row{row}, nil
 			}}
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 			if err != nil {
 				t.Fatalf("%s: %v", test.name, err)
 			}
