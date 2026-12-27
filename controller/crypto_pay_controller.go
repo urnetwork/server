@@ -265,12 +265,14 @@ type CryptoPaymentIntentResult struct {
 	Plan       string `json:"plan"`
 	ItemId     string `json:"item_id"`
 	// item_id compute_credits: the invoice's number of $5 steps; else 0
-	Quantity     int64   `json:"quantity,omitempty"`
-	Delivery     string  `json:"delivery"`
-	NetworkName  string  `json:"network_name"`
-	Tier         string  `json:"tier"`
-	OfferApplied bool    `json:"offer_applied"`
-	PriceUsd     float64 `json:"price_usd"`
+	Quantity    int64  `json:"quantity,omitempty"`
+	Delivery    string `json:"delivery"`
+	NetworkName string `json:"network_name"`
+	// when the name went to another network, for 90 days after, 0 for any other
+	NameChangedMs int64   `json:"name_changed_ms,omitempty"`
+	Tier          string  `json:"tier"`
+	OfferApplied  bool    `json:"offer_applied"`
+	PriceUsd      float64 `json:"price_usd"`
 	// the item's regular price (the offer's full yearly price)
 	RegularPriceUsd float64 `json:"regular_price_usd"`
 	// the coin's USD rate the amount was quoted at (1 for USDC)
@@ -1359,6 +1361,7 @@ func cryptoIntentResult(
 		Quantity:                 cryptoComputeQuantity(intent),
 		Delivery:                 intent.Delivery,
 		NetworkName:              networkName,
+		NameChangedMs:            model.NetworkNameChangedMs(ctx, networkName),
 		Tier:                     intent.Tier,
 		OfferApplied:             intent.OfferApplied,
 		PriceUsd:                 model.NanoCentsToUsd(intent.PriceUsdNanoCents),

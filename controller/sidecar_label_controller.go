@@ -80,6 +80,7 @@ func GetSidecarLabel(clientSession *session.ClientSession) (*sidecar.SidecarLabe
 			}
 			answer.Label = label
 			answer.Alias = model.GetNetworkDnsAliasNameInTx(ctx, tx, networkId, root)
+			answer.AliasNoMail = model.NetworkDnsAliasNoMailInTx(ctx, tx, networkId, root, answer.Alias)
 			answer.RetiringAliases = model.GetNetworkDnsRetiringAliasesInTx(ctx, tx, networkId, root)
 		}, server.TxReadCommitted)
 	}()
