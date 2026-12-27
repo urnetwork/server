@@ -49,9 +49,8 @@ type dueHostWorldSettings struct {
 	ContextWindow int64
 	// The models each host serves beside its default one.
 	Models []*sidecar.InferManifestModel
-	// Whether the network keeps its agents repo and its agents sign what they
-	// record, which an agent launched on another host is checked against. The
-	// shipped default signs nothing until M6's rollout, and refuses that launch.
+	// Whether the network keeps its agents repo, which an agent launched on
+	// another host is checked against.
 	Agents bool
 	// Whether each host's record runs as its daemon runs it, so that what a run journals leaves for evs while the run
 	// works. Without it nothing leaves until the case flushes the host's record.
@@ -161,9 +160,6 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 			sidecarSettings.Harness.SessionClaimDuration, sidecarSettings.Harness.SessionClaimMaxDuration = dueClaimTerm, dueClaimTerm
 			sidecarSettings.Harness.SessionClaimRenewAfter = dueClaimTerm / 2
 			hosts[names[name]].install(sidecarSettings)
-			if settings.Agents {
-				sidecarSettings.AgentSubkeys.SignRecordEntries = true
-			}
 			if settings.Configure != nil {
 				settings.Configure(names[name], sidecarSettings)
 			}
