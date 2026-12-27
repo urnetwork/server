@@ -48,6 +48,25 @@ func TestSpeedRunsBoundTheRunsOfAProcess(t *testing.T) {
 	}
 }
 
+// By default a process has one run at a time: another proxy's run is refused
+// while it goes on, and taken as soon as it has ended.
+func TestSpeedRunsAreOneAtATimeByDefault(t *testing.T) {
+	runs := newSpeedRuns(DefaultSpeedRunSettings())
+	now := time.Unix(1_800_000_000, 0)
+	release, ok := runs.start(server.NewId(), now)
+	if !ok {
+		t.Fatal("the first run is refused")
+	}
+	waiting := server.NewId()
+	if _, ok := runs.start(waiting, now); ok {
+		t.Fatal("two runs at once")
+	}
+	release()
+	if _, ok := runs.start(waiting, now); !ok {
+		t.Fatal("a run is refused after the other one ended")
+	}
+}
+
 // One proxy starts at most its count of runs within the interval, also after
 // they ended; other proxies are not held, and no record outlives the interval.
 func TestSpeedRunsBoundTheRunsOfAProxy(t *testing.T) {
