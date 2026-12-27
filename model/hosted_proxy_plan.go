@@ -61,7 +61,7 @@ const ReasonProxyProRequired = "proxy_pro_required"
 // names both ways on: Pro, and the Embed plan for many proxies. The published
 // browser extensions show it as it is, to people who never read "hosted proxy"
 // there, so it names the extension and where Pro is.
-const HostedProxyProRequiredMessage = "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
+const HostedProxyProRequiredMessage = "Hosted proxies and the browser extension come with UR Pro, together with 10 TiB a month. Get UR Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
 
 // HostedProxyAgentMessage is what an agent is told in its place: agents buy
 // Teams, not Pro (owner 2026-12-18), so it names no plan to buy. Where x402
