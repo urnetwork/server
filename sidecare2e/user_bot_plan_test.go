@@ -211,7 +211,7 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 		}
 		terminal := laptop.terminal(t, ctx, executable)
 		connectUserPlanChatGpt(t, ctx, plans, terminal, companies.name, "connect")
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone)
+		plans.signInEach(t, ctx, sidecar.PlanIdChatGpt, laptop, phone)
 		desk := &userBot7Plan{app: laptop.app(t, ctx), laptop: laptop, api: companies.chat}
 
 		// The terminal and the app show the mark the policy signs, and none for the model it says nothing of.
@@ -358,7 +358,7 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 		plans.checkTokens(t)
 		requireUserBot7PlanOnce(t, loop.name, userPlanCalls(t, desk.api)[before:], userBot7PlanLoop+2)
 		// two short tasks of two calls each, and the longer run's turns, its answer and its grade
-		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 2*2 + userBot7PlanLoop + 2}, sidecar.PlanIdChatGpt)
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 2*2 + userBot7PlanLoop + 2}, sidecar.PlanIdChatGpt, sidecar.PlanIdChatGpt)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	}, closing.join)

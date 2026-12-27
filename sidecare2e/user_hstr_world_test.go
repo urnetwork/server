@@ -90,9 +90,8 @@ func runUserHstr(t *testing.T, args *userHstrArgs, run func(ctx context.Context,
 	t.Helper()
 	bot := &userBot7Args{name: args.name, closing: args.closing, tee: args.tee, outputNanoUsd: args.outputNanoUsd, fundingNanoUsd: args.fundingNanoUsd}
 	if len(args.plan) != 0 {
-		// a build whose host turned plan sign-in on (QD-1772 leaves it off), with a device's syncs seconds apart
+		// a device's syncs seconds apart
 		bot.configure = func(_ string, settings *sidecar.SidecarSettings) {
-			settings.Plan.SignInOn = true
 			settings.Oauth.Seal.SyncInterval = 2 * time.Second
 			settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
 		}

@@ -107,7 +107,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{}}
 	const one = sidecar.PlanIdChatGpt
 	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
-	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, server)
+	plans.signInEach(t, ctx, sidecar.PlanIdChatGpt, laptop, phone)
 	acknowledgeUserModel9(t, ctx, terminal)
 	chat.plan = newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel)
 	chat.paid = newUserPlanChat(t, ctx, app, phone, "phone-paid-chat", directFixtureModel)
@@ -249,12 +249,13 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
 	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
-	plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", userModel9Local}, {phone.Name, userModelChatView}: {userModel7Answer, directFixtureAnswer}})
+	plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {userPlanChatGptAsks, userModel9Local}, {phone.Name, userModelChatView}: {userModel7Answer, directFixtureAnswer}})
 	qualification.complete()
 }
 
-// ur.io has no address of its own, so it does not offer this device. A plan Dana leaves on this device leaves there by
-// one exit of URnetwork's, beside her laptop's calls by its own address, and the country she then picks holds for both.
+// ur.io has no address of its own, so it does not offer this device. Dana signs in to her Grok plan on her laptop and on the
+// page, each for itself. A plan she leaves on this device leaves the page by one exit of URnetwork's, beside her laptop's
+// calls by its own address, and the country she then picks holds for both.
 // Nothing changes a choice without her yes at a terminal. A native device stands in for the page's Worker
 // (sidecar.PlanPageHostForTest).
 func TestE2eUserModel9Page(t *testing.T) {
@@ -268,7 +269,7 @@ func TestE2eUserModel9Page(t *testing.T) {
 		plans.closing = closing
 		dana := plans.enrollAlone(t, ctx, "dana-web", 2, nil)
 		laptop, browser := dana.devices[0], dana.devices[1]
-		terminal, chat := laptop.terminal(t, ctx, executable), plans.companies.chat
+		terminal, chat := laptop.terminal(t, ctx, executable), plans.companies.grok
 		page := &userDec10Page{host: browser.Sidecar().PlanPageHostForTest(ctx)}
 		defer page.host.Close()
 		for device, refused := range map[*userPlanDevice]sidecar.ModelEgressRefusal{laptop: "", browser: sidecar.ModelEgressRefusedPage} {
@@ -285,10 +286,17 @@ func TestE2eUserModel9Page(t *testing.T) {
 			}
 		}
 
-		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, browser)
-		atLaptop := &userModel7Asker{name: "the laptop", exit: laptop.leaf.device, ask: askUserModel7AtTerminal(ctx, terminal)}
-		onUrIo := &userModel7Asker{name: "ur.io", exits: plans.providers, ask: askUserModel7On(ctx, browser)}
+		if shown, err := connectUserPlanGrok(t, ctx, plans, terminal, func(page, code string) {
+			if err := plans.answerCode(ctx, page, code, plans.companies.name, "approve"); err != nil {
+				t.Fatal(err)
+			}
+		}); err != nil {
+			t.Fatalf("ur plan connect grok: %v\n%s", err, shown)
+		}
+		signInUserDec10Grok(t, ctx, plans, page)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, laptop, browser)
+		atLaptop := &userModel7Asker{name: "the laptop", exit: laptop.leaf.device, ask: askUserModel7AtTerminal(ctx, terminal, userPlanGrokModel)}
+		onUrIo := &userModel7Asker{name: "ur.io", exits: plans.providers, ask: askUserModel7On(ctx, browser, userPlanGrokModel)}
 		askUserModel7Together(t, chat, "with nothing chosen", 1, atLaptop, onUrIo)
 		// She names this device herself. It means the laptop's own address there, and ur.io keeps the exit it had.
 		setUserModel9AtTerminal(t, ctx, terminal, userModel9Default, "unset", sidecar.ModelEgressDevice)
@@ -296,7 +304,7 @@ func TestE2eUserModel9Page(t *testing.T) {
 		awaitUserModel9(t, ctx, chosen, laptop, browser)
 		askUserModel7Together(t, chat, "with this device chosen", 1, atLaptop, onUrIo)
 		// list checks that the page says why it does not offer this device
-		if listed, _ := page.list(t, ctx); listed[sidecar.PlanIdChatGpt] == nil || listed[sidecar.PlanIdChatGpt]["exit"] != string(sidecar.ModelEgressAuto) {
+		if listed, _ := page.list(t, ctx); listed[sidecar.PlanIdGrok] == nil || listed[sidecar.PlanIdGrok]["exit"] != string(sidecar.ModelEgressAuto) {
 			t.Fatalf("ur.io's plans with this device chosen: %v", listed)
 		}
 		qualification.at(t, ctx, plans, 0, laptop)
@@ -307,8 +315,8 @@ func TestE2eUserModel9Page(t *testing.T) {
 		}
 		requireUserModel9(t, ctx, chosen, laptop, browser)
 
-		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, "unset", "auto:ca")
-		chosen[sidecar.PlanIdChatGpt] = "auto:ca"
+		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdGrok, "unset", "auto:ca")
+		chosen[sidecar.PlanIdGrok] = "auto:ca"
 		awaitUserModel9(t, ctx, chosen, laptop, browser)
 		atLaptop.exit, atLaptop.exits = nil, plans.providersIn("ca")
 		askUserModel7Together(t, chat, "from Canada", 1, atLaptop)
@@ -321,7 +329,7 @@ func TestE2eUserModel9Page(t *testing.T) {
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, map[string][]byte{"what ur.io was told": page.told.Bytes()})
 		closing.plant(userModelTold, userModel7Answer)
-		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", userModel7Answer, "auto:ca"}})
+		plans.finishClose(ctx, t, map[[2]string][]string{{laptop.Name, userModelTerminalView}: {"Connected grok.", userModel7Answer, "auto:ca"}})
 		qualification.complete()
 	}, closing.join)
 }
