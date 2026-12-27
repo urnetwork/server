@@ -754,6 +754,12 @@ func TestPageClassesHoldSection19_8sM10Rows(t *testing.T) {
 	for class, want := range map[string]pageClass{
 		"evs-drop-refused":   {class: "evs-drop-refused", row: integrityRow, firstMilestone: "M10", action: integrityAction},
 		"evs-drop-late-mark": {class: "evs-drop-late-mark", row: integrityRow, firstMilestone: "M10", action: integrityAction},
+		"evs-deleted-more-than-replaced": {
+			class:          "evs-deleted-more-than-replaced",
+			row:            "more stored content deleted than people replaced, removed or dropped (owner decision 1586)",
+			firstMilestone: "M10",
+			action:         "`warpctl switches close <env> format2.deletes --why=...` at once: every host reads observe within a minute (19.11)",
+		},
 		"evs-drop-index-corrupt": {
 			class:          "evs-drop-index-corrupt",
 			row:            "a drop job's list file failing its trailer or layout",

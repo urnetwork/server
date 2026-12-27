@@ -52342,8 +52342,20 @@ none with a network or repo label, in these partitions:
 - `turn_on`: the turn-on pass's DELETEs over the same 14 days,
   `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
   result, since a rerun finds what an earlier one deleted absent.
+- `purged` and `replaced`: what the committing processes' purge deleted over the
+  last day, `urnetwork_evs_versionless_purge_deletes_total`, and the content ids
+  that the versions replaced or removed over the last 3 days name,
+  `urnetwork_evs_versionless_replaced_total`, which evs counts as it records each
+  push, before it makes any list of candidates.
+- `drop_deleted_day`: drop jobs' DELETEs over the last day,
+  `urnetwork_evs_drop_deletes_total{result="deleted"}`.
+- `deletes_withheld`: `urnetwork_filecluster_deletes_withheld{cluster}`, the
+  largest fresh reading of any process: 1 while sidecar.yml's `format2` asks for
+  real deletion and that process finds no passed build, or on the segment cluster
+  no measured capacity, recorded for what the cluster runs
+  (`server/file_cluster_deletes.go`). It is a gauge, not counted over a window.
 
-Every partition is counted per process series: each process pushes its own (its
+Every other partition is counted per process series: each process pushes its own (its
 `instance` label), which never resets, so its count in the window is its largest
 value there less its last value before the window, or less zero for a series born
 inside it. `increase()` reads a series born at its total as flat, and these
@@ -52402,6 +52414,22 @@ Classes:
   FILE-CLUSTERS.md's format 2 rollout, step 2); the pass is idempotent, and what
   observe kept costs storage, never content. The warn clears once a turn-on
   DELETE counts, or 14 days after observe's last keep.
+- `evs-deleted-more-than-replaced` **PAGE** (owner decision 1586): in a day the
+  purge and evacuation's sweep deleted more than 1.1 times what `replaced` holds
+  and 1,000 ids more, or drop jobs deleted although no drop moved into or out of
+  executing in 7 days. Turn real deletion off first: `warpctl switches close
+  <env> format2.deletes --why=...` (§19.11). Every host reads observe within a
+  minute, restarting nothing, and nothing more is deleted; sidecar.yml's own
+  `purge` and `drop` reach a block only as it restarts. Then find out whose
+  DELETEs they were. The hold-end and turn-on passes delete what
+  was replaced long before, and stay out. An evacuation that stood still for more
+  than 3 days and catches up can ring it with nothing wrong: compare with
+  `evacuate_stuck`.
+- `evs-delete-not-allowed` **WARN**, sustained 2 runs (owner decision 1585):
+  a cluster deletes nothing although sidecar.yml asks for it. `sidecarctl evs
+  delete-status <env>` names each cluster's reason; record the build that passed
+  filecluster-suite, or the measured capacity. Nothing is lost, and no room is
+  freed, meanwhile.
 - `evs-format2-unobservable` (visibility): Mimir did not read, or the env's
   sidecar.yml did not.
 

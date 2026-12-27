@@ -177,6 +177,12 @@ var pageClasses = []pageClass{
 		action:         pageActionDropIntegrity,
 	},
 	{
+		class:          "evs-deleted-more-than-replaced",
+		row:            "more stored content deleted than people replaced, removed or dropped (owner decision 1586)",
+		firstMilestone: "M10",
+		action:         "`warpctl switches close <env> format2.deletes --why=...` at once: every host reads observe within a minute (19.11)",
+	},
+	{
 		class:          "evs-drop-index-corrupt",
 		row:            "a drop job's list file failing its trailer or layout",
 		firstMilestone: "M10",

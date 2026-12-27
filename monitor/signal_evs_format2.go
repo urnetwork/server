@@ -31,6 +31,16 @@ package monitor
 //     stays quiet after a pass that ran: observe stops keeping once purge reads on, so its keeps leave the window no
 //     later than the pass's DELETEs do. Its result label is summed, since a rerun finds what an earlier one deleted
 //     absent. A pass short enough for one push to carry whole still counts (evsFormat2Query);
+//   - more deleted than people replaced (owner decision 1586): over the last day the committing processes' purge
+//     (urnetwork_evs_versionless_purge_deletes_total) and evacuation's sweep deleted more than 1.1 times the content ids
+//     that the versions replaced or removed over the last three days name (urnetwork_evs_versionless_replaced_total,
+//     counted as each push is recorded, apart from any candidate list), and 1,000 more, or drop jobs deleted in a day
+//     while no drop moved into or out of executing over DropJobLookback: paged as evs-deleted-more-than-replaced at any
+//     hour, the first action being the live switch format2.deletes closed, which makes purge and drop read observe. Three days, since a sweep deletes a day after the
+//     replacement; a hold's end and the turn-on pass delete what was replaced long before, so they stay out;
+//   - deletion asked for and withheld (owner decision 1585): urnetwork_filecluster_deletes_withheld{cluster} reads 1 in
+//     some process, since sidecar.yml records no passed build or capacity for what the cluster runs (server's
+//     file_cluster_deletes.go), warned as evs-delete-not-allowed;
 //   - evs-format2-unobservable reports a query Mimir did not answer, or a sidecar.yml whose read failed.
 //
 // The file is read as every service and `sidecarctl evs purge-turn-on` read it (server.CurrentSidecarConfig). How long it has read
@@ -41,7 +51,9 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,6 +78,8 @@ const (
 	evsFormat2ClassDropStalled   = "evs-drop-stalled"
 	evsFormat2ClassTurnOnMissing = "evs-purge-turn-on-missing"
 	evsFormat2ClassUnobservable  = "evs-format2-unobservable"
+	evsFormat2ClassOverDeleted   = "evs-deleted-more-than-replaced"
+	evsFormat2ClassNotAllowed    = "evs-delete-not-allowed"
 )
 
 // The target of a finding about the env's sidecar.yml.
@@ -104,6 +118,10 @@ const (
 	evsFormat2CheckDropDeleted  = "drop_deleted"
 	evsFormat2CheckObserved     = "observed"
 	evsFormat2CheckTurnOn       = "turn_on"
+	evsFormat2CheckPurged       = "purged"
+	evsFormat2CheckReplaced     = "replaced"
+	evsFormat2CheckDropDay      = "drop_deleted_day"
+	evsFormat2CheckWithheld     = "deletes_withheld"
 )
 
 // The drop states a job leaves executing for (evsservice's DropState labels).
@@ -128,6 +146,10 @@ func evsFormat2Query(environment string, settings *SidecarStorageSettings) strin
 		counted("urnetwork_evs_drop_deletes_total", settings.DropProgressWindow, evsFormat2CheckDropDeleted, ""),
 		counted("urnetwork_evs_versionless_observed_total", settings.PurgeTurnOnLookback, evsFormat2CheckObserved, ""),
 		counted("urnetwork_evs_versionless_sweep_deletes_total", settings.PurgeTurnOnLookback, evsFormat2CheckTurnOn, "", `pass="turn_on"`),
+		counted("urnetwork_evs_versionless_purge_deletes_total", settings.SweepShareWindow, evsFormat2CheckPurged, ""),
+		counted("urnetwork_evs_versionless_replaced_total", settings.ReplacedLookback, evsFormat2CheckReplaced, ""),
+		counted("urnetwork_evs_drop_deletes_total", settings.SweepShareWindow, evsFormat2CheckDropDay, "", `result="deleted"`),
+		sidecarStorageTag("max by (cluster) ("+sidecarStorageFresh(sidecarStorageSelector(environment, "urnetwork_filecluster_deletes_withheld"), settings.MetricFreshness)+")", evsFormat2CheckWithheld),
 	)
 }
 
@@ -202,6 +224,7 @@ func (self *evsFormat2Probe) evaluate(settings *SidecarStorageSettings, samples 
 	values := map[string]float64{}
 	refused := map[string]float64{}
 	lateMarks := map[string]float64{}
+	withheldClusterIds := []string{}
 	for _, sample := range samples {
 		if !sidecarStorageCount(sample.value) {
 			continue
@@ -211,6 +234,10 @@ func (self *evsFormat2Probe) evaluate(settings *SidecarStorageSettings, samples 
 			refused[sample.label("state")] += sample.value
 		case evsFormat2CheckDropLateMark:
 			lateMarks[sample.label("bound")] += sample.value
+		case evsFormat2CheckWithheld:
+			if 0 < sample.value {
+				withheldClusterIds = append(withheldClusterIds, sample.label("cluster"))
+			}
 		default:
 			values[sample.check] += sample.value
 		}
@@ -224,6 +251,31 @@ func (self *evsFormat2Probe) evaluate(settings *SidecarStorageSettings, samples 
 			fmt.Sprintf("deleted=%g of %g evacuation sweep DELETEs over %s", deleted, all, settings.SweepShareWindow)))
 	} else {
 		findings = append(findings, healthyFinding(evsFormat2ProbeId, tierWarn, evsFormat2ClassSweepShare, "sweep"))
+	}
+
+	overDeleted := []string{}
+	purgedAndSwept, replaced := values[evsFormat2CheckPurged]+deleted, values[evsFormat2CheckReplaced]
+	if line := settings.OverDeletedShare*replaced + settings.OverDeletedCount; line < purgedAndSwept {
+		overDeleted = append(overDeleted, fmt.Sprintf("purge and sweep deleted %g over %s, past %g: replaced versions named %g over %s", purgedAndSwept, settings.SweepShareWindow, line, replaced, settings.ReplacedLookback))
+	}
+	if dropped := values[evsFormat2CheckDropDay]; 0 < dropped && values[evsFormat2CheckDropEntered] == 0 && values[evsFormat2CheckDropLeft] == 0 {
+		overDeleted = append(overDeleted, fmt.Sprintf("drop jobs deleted %g over %s, and no drop executed over %s", dropped, settings.SweepShareWindow, settings.DropJobLookback))
+	}
+	if 0 < len(overDeleted) {
+		findings = append(findings, self.format2Finding(settings, evsFormat2ClassOverDeleted, "deletes", "",
+			"more stored content was deleted than people replaced, removed or dropped: a purge or a drop may be deleting what is still read",
+			strings.Join(overDeleted, "; ")))
+	} else {
+		findings = append(findings, healthyFinding(evsFormat2ProbeId, tierPage, evsFormat2ClassOverDeleted, "deletes"))
+	}
+
+	if 0 < len(withheldClusterIds) {
+		slices.Sort(withheldClusterIds)
+		findings = append(findings, self.format2Finding(settings, evsFormat2ClassNotAllowed, "file-clusters", "",
+			"sidecar.yml's format2 asks for real deletion and a file cluster deletes nothing: replaced and dropped content stays stored, and its room is not freed",
+			"clusters: "+strings.Join(withheldClusterIds, ", ")))
+	} else {
+		findings = append(findings, healthyFinding(evsFormat2ProbeId, tierWarn, evsFormat2ClassNotAllowed, "file-clusters"))
 	}
 
 	if verify, mismatch := refused["refused_verify"], refused["refused_mismatch"]; 0 < verify || 0 < mismatch {
@@ -313,6 +365,13 @@ func (self *evsFormat2Probe) format2Finding(settings *SidecarStorageSettings, cl
 	case evsFormat2ClassTurnOnMissing:
 		finding.sustain = settings.WarnSustain
 		finding.action = "Run `sidecarctl evs purge-turn-on <env>` (xops FILE-CLUSTERS.md's format 2 rollout, step 2): the pass is idempotent, and what observe kept costs storage, never content. If it ran, read its evs.sweep jobs on taskworker: a pass on a host that still read observe kept everything, and one whose every candidate a hold keeps or the newest version names deletes and counts nothing; run it again once the hosts read on."
+	case evsFormat2ClassOverDeleted:
+		finding.tier = tierPage
+		finding.sustain = 1
+		finding.action = "Turn real deletion off at once: `warpctl switches close <env> format2.deletes --why=...`. Every host reads observe within a minute, restarting nothing, and nothing more is deleted; sidecar.yml's own purge and drop reach a block only as it restarts. Then find whose DELETEs they were in evs's and taskworker's logs before turning either on again; the storage's own history keeps no deleted bytes, so mirrors and backups are where lost content comes back from (xops SIDECAR-RECOVERY.md)."
+	case evsFormat2ClassNotAllowed:
+		finding.sustain = settings.WarnSustain
+		finding.action = "Run `sidecarctl evs delete-status <env>`, which names each cluster's reason: run filecluster-suite against the build the cluster runs and record it as settle_passed_build, or measure the capacity and record hdd_capacity_ops (xops FILE-CLUSTERS.md). Nothing is lost meanwhile."
 	case evsFormat2ClassUnobservable:
 		finding.sustain = 1
 		finding.unobservable = true

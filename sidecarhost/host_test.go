@@ -11,6 +11,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -214,6 +215,30 @@ func TestGatesRenewFromTheReader(t *testing.T) {
 	gates.renew()
 	if gates.Service(sidecar.ServiceGateEvs).Admits(networkId) {
 		t.Fatal("the renewal kept the old read")
+	}
+}
+
+// The switch back from real deletion (owner decision 1586): a running evs host's purge and drop read observe from the
+// first renewal after the config the process reads says so, through the gate they were built with; and a renewal comes at
+// most 65 s after it, the reader's interval and a poll. In production that is the live switch format2.deletes: a new
+// config version's file reaches a block only as it restarts.
+func TestFormat2BackToObserveReachesARunningHost(t *testing.T) {
+	popOn := server.Testing_PushSidecarConfig("sidecar:\n  format2: {purge: on, drop: on}\n")
+	defer popOn()
+	// no renewal but the test's own
+	gates := newGates(t.Context(), &GatesSettings{PollInterval: time.Hour, RetryAfter: time.Minute}, server.CurrentSidecarConfig)
+	format2 := evsservice.NewFormat2Gate(&sidecar.ServiceHost{Gates: gates})
+	if format2.PurgeMode() != sidecar.Format2On || format2.DropMode() != sidecar.Format2On {
+		t.Fatalf("purge %s, drop %s", format2.PurgeMode(), format2.DropMode())
+	}
+	popObserve := server.Testing_PushSidecarConfig("sidecar:\n  format2: {purge: observe, drop: observe}\n")
+	defer popObserve()
+	gates.renew()
+	if format2.PurgeMode() != sidecar.Format2Observe || format2.DropMode() != sidecar.Format2Observe {
+		t.Fatalf("after the renewal purge %s, drop %s", format2.PurgeMode(), format2.DropMode())
+	}
+	if lag := server.DefaultSidecarConfigSettings().RereadInterval + DefaultGatesSettings().PollInterval; 65*time.Second < lag {
+		t.Errorf("a host follows sidecar.yml after up to %s", lag)
 	}
 }
 
