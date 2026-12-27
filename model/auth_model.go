@@ -160,6 +160,10 @@ func AuthLogin(
 		 * we allow the login and associate the new SSO auth
 		 */
 
+		if message := ssoAuthOffMessage(AuthType(*login.AuthJwtType)); message != "" {
+			return &AuthLoginResult{Error: &AuthLoginResultError{Message: message}}, nil
+		}
+
 		authJwt := parseSsoAuthJwt("login", *login.AuthJwt, AuthType(*login.AuthJwtType))
 
 		if authJwt == nil {
