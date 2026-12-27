@@ -951,8 +951,10 @@ type TeamSeatChange struct {
 	ChangeId        server.Id
 	NetworkId       server.Id
 	SubscriptionRef string
-	FromSeatCount   int64
-	ToSeatCount     int64
+	// the seats Stripe billed from the next period on, or for a plan that ends whole those it billed
+	// last, and the seats asked for
+	FromSeatCount int64
+	ToSeatCount   int64
 	// who asked for it
 	UserId     server.Id
 	CreateTime time.Time
