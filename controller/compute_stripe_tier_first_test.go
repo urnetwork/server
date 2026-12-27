@@ -215,13 +215,7 @@ func TestComputeFirstPlanAskedTwiceAtOnceIsOnePage(t *testing.T) {
 func TestComputeFirstPlanWithoutItsTurnOpensNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newTestComputePayOnce(tb, "first-busy")
-		previous := paymentPageSettingsFunc
-		defer func() { paymentPageSettingsFunc = previous }()
-		paymentPageSettingsFunc = func() *paymentPageSettings {
-			settings := defaultPaymentPageSettings()
-			settings.WaitTimeout = 200 * time.Millisecond
-			return settings
-		}
+		defer testSetPaymentPageWait(200 * time.Millisecond)()
 		if err := paymentPageAlone(self.ctx, paymentPageComputePlan, self.networkId, func() {
 			if answer, err := self.instance.TierCheckout(self.ctx, self.request(self.payerId, sidecar.ComputeTierPro)); err == nil {
 				tb.Fatalf("without its turn: %+v", answer)

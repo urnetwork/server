@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -215,46 +216,132 @@ func TestTeamCheckoutPassesThePageOfTheProItCredits(t *testing.T) {
 	})
 }
 
-// One request of a network and a kind has the turn. Another waits, is told after its wait, and asked nothing; other
-// networks and the other kind do not wait; and a turn that fails is over.
+// One request of a network has the turn. Another waits, is told after its wait, and asks Stripe nothing; other networks do
+// not wait; and a turn that fails is over.
 func TestPaymentPageIsOneRequestsTurn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		env := newTeamStripeTestEnv(t)
 		defer model.Testing_SetEscrowDrawOrder(true)()
 		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
-		previous := paymentPageSettingsFunc
-		defer func() { paymentPageSettingsFunc = previous }()
-		paymentPageSettingsFunc = func() *paymentPageSettings {
-			settings := defaultPaymentPageSettings()
-			settings.WaitTimeout = 200 * time.Millisecond
-			return settings
-		}
-		ran := func(ctx context.Context, kind string, networkId server.Id) (ran bool, err error) {
+		defer testSetPaymentPageWait(200 * time.Millisecond)()
+		ran := func(kind string, networkId server.Id) (ran bool, err error) {
 			err = paymentPageAlone(ctx, kind, networkId, func() { ran = true })
 			return
 		}
 		if err := paymentPageAlone(ctx, paymentPageTeamPlan, networkId, func() {
-			if ran, err := ran(ctx, paymentPageTeamPlan, networkId); ran || !errors.Is(err, errPaymentPageBusy) {
+			if ran, err := ran(paymentPageTeamPlan, networkId); ran || !errors.Is(err, errPaymentPageBusy) {
 				t.Fatalf("a second request within the turn ran %t, %v", ran, err)
 			}
 			requireTeamPageRefused(t, "without its turn", &TeamCheckoutArgs{}, clientSession, PurchaseErrorCodeStartFailed)
-			for _, c := range []struct {
-				kind      string
-				networkId server.Id
-			}{{paymentPageComputePlan, networkId}, {paymentPageTeamPlan, server.NewId()}} {
-				if ran, err := ran(ctx, c.kind, c.networkId); !ran || err != nil {
-					t.Fatalf("%s of %s waited: %v", c.kind, c.networkId, err)
-				}
+			if ran, err := ran(paymentPageTeamPlan, server.NewId()); !ran || err != nil {
+				t.Fatalf("another network waited: %v", err)
 			}
 		}); err != nil {
 			t.Fatal(err)
 		}
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
+
+		// the turn of another process
+		connect.AssertEqual(t, server.QueuedOwnedRun(ctx, server.NewPgOwnershipKey(paymentPageTeamPlan, networkId), 0, func(*server.PgOwnedRun) {
+			if ran, err := ran(paymentPageTeamPlan, networkId); ran || !errors.Is(err, errPaymentPageBusy) {
+				t.Fatalf("a request within another process's turn ran %t, %v", ran, err)
+			}
+			if ran, err := ran(paymentPageComputePlan, networkId); !ran || err != nil {
+				t.Fatalf("a compute plan waited for a Team's: %v", err)
+			}
+		}), true)
+
 		failed := errors.New("synthetic failure")
 		if err := paymentPageAlone(ctx, paymentPageTeamPlan, networkId, func() { panic(failed) }); err == nil {
 			t.Fatal("a turn that failed said nothing")
 		}
 		requireTeamPage(t, "once the turn is over", &TeamCheckoutArgs{}, clientSession)
+		connect.AssertEqual(t, paymentPageNetworks.requestCount(networkId), 0)
+	})
+}
+
+func testSetPaymentPageWait(waitTimeout time.Duration) func() {
+	previous := paymentPageSettingsFunc
+	paymentPageSettingsFunc = func() *paymentPageSettings {
+		settings := defaultPaymentPageSettings()
+		settings.WaitTimeout = waitTimeout
+		return settings
+	}
+	return func() { paymentPageSettingsFunc = previous }
+}
+
+// One network that asks more often at once than a process has sessions to give holds one of them: another network has its
+// turn at once. The requests that waited then run one after the other.
+func TestPaymentPageOneNetworkLeavesRoomForOthers(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		busyId := server.NewId()
+		requestCount := 2 * defaultPaymentPageSettings().ProcessMaxCount
+		started, release := make(chan struct{}, requestCount), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		var within atomic.Int32
+		ended := make(chan error, requestCount)
+		for index := range requestCount {
+			kind := []string{paymentPageComputePlan, paymentPageTeamPlan}[index%2]
+			go func() {
+				ended <- paymentPageAlone(ctx, kind, busyId, func() {
+					if within.Add(1) != 1 {
+						t.Errorf("two requests of one network have a session")
+					}
+					started <- struct{}{}
+					<-release
+					within.Add(-1)
+				})
+			}()
+		}
+		select {
+		case <-started:
+		case err := <-ended:
+			t.Fatalf("a request ended before its turn: %v", err)
+		}
+		for deadline := time.Now().Add(10 * time.Second); paymentPageNetworks.requestCount(busyId) < requestCount; time.Sleep(time.Millisecond) {
+			if deadline.Before(time.Now()) {
+				t.Fatalf("%d of %d requests came", paymentPageNetworks.requestCount(busyId), requestCount)
+			}
+		}
+		connect.AssertEqual(t, len(paymentPageSlots), 1)
+		ran := false
+		if err := paymentPageAlone(ctx, paymentPageTeamPlan, server.NewId(), func() { ran = true }); err != nil || !ran {
+			t.Fatalf("another network had no turn: %v", err)
+		}
+		unblock()
+		for range requestCount {
+			connect.AssertEqual(t, <-ended, nil)
+		}
+		connect.AssertEqual(t, paymentPageNetworks.requestCount(busyId), 0)
+		connect.AssertEqual(t, len(paymentPageSlots), 0)
+	})
+}
+
+// A request's waits are one: what it waited for its network's place is gone from its wait for the turn.
+func TestPaymentPageWaitsOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		const wait = 3 * time.Second
+		defer testSetPaymentPageWait(wait)()
+		networkId := server.NewId()
+		// another process has the turn all the while
+		connect.AssertEqual(t, server.QueuedOwnedRun(ctx, server.NewPgOwnershipKey(paymentPageTeamPlan, networkId), 0, func(*server.PgOwnedRun) {
+			startTime := time.Now()
+			ended := make(chan error, 2)
+			for range 2 {
+				go func() {
+					ended <- paymentPageAlone(ctx, paymentPageTeamPlan, networkId, func() { t.Error("a request ran within another's turn") })
+				}()
+			}
+			for range 2 {
+				connect.AssertEqual(t, errors.Is(<-ended, errPaymentPageBusy), true)
+			}
+			if waited := time.Since(startTime); 2*wait <= waited {
+				t.Errorf("two requests waited %s, one after the other", waited)
+			}
+		}), true)
 	})
 }
