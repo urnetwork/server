@@ -94,15 +94,26 @@ func (self *testGraceNetwork) configRepoId() sidecar.Id {
 	return config
 }
 
+// Places the network's config repo on clusterId, by a create that has written no repo/ there.
+func (self *testGraceNetwork) placeConfigAlone(clusterId string) sidecar.Id {
+	world := self.world
+	world.t.Helper()
+	config := self.configRepoId()
+	place, err := (&sidecar.EvsRepoPlace{ClusterId: clusterId, CreatorSidecarId: self.log.world.OwnerSidecarId()}).Marshal()
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	if _, err := world.first.PutIfNoneMatch(world.ctx, sidecar.EvsPlaceKey(config), place, nil); err != nil {
+		world.t.Fatal(err)
+	}
+	return config
+}
+
 // Places the network's config repo on the first cluster, active.
 func (self *testGraceNetwork) placeConfig() sidecar.Id {
 	world := self.world
 	world.t.Helper()
-	config := self.configRepoId()
-	place, err := (&sidecar.EvsRepoPlace{ClusterId: world.first.ClusterId(), CreatorSidecarId: self.log.world.OwnerSidecarId()}).Marshal()
-	if err != nil {
-		world.t.Fatal(err)
-	}
+	config := self.placeConfigAlone(world.first.ClusterId())
 	object, err := sidecar.MarshalEvsRepoObject(&protocol.EvsRepoObject{
 		RepoId: config.Bytes(), NetworkId: self.networkId.Bytes(), State: protocol.EvsRepoState_EVS_REPO_ACTIVE,
 		Format: sidecar.EvsRepoFormat1, Kind: protocol.RepoKind_REPO_KIND_CONFIG,
@@ -110,10 +121,8 @@ func (self *testGraceNetwork) placeConfig() sidecar.Id {
 	if err != nil {
 		world.t.Fatal(err)
 	}
-	for key, value := range map[string][]byte{sidecar.EvsPlaceKey(config): place, sidecar.EvsRepoObjectKey(config): object} {
-		if _, err := world.first.PutIfNoneMatch(world.ctx, key, value, nil); err != nil {
-			world.t.Fatal(err)
-		}
+	if _, err := world.first.PutIfNoneMatch(world.ctx, sidecar.EvsRepoObjectKey(config), object, nil); err != nil {
+		world.t.Fatal(err)
 	}
 	return config
 }
@@ -689,6 +698,47 @@ func TestPlanEndDeleteSharesTheGraceSlot(t *testing.T) {
 			network.assertPlanEndDeleted(0)
 		}
 		world.assertArgsFixedPerOnceKey()
+	})
+}
+
+// A config repo whose create never wrote it holds no bytes, so its network's deletion ends. One on a cluster that does
+// not answer lets nothing of its network go, and one that does not count leaves the deletion open until it does. No
+// other network waits for either, and no run fails.
+func TestPlanEndDeleteWaitsForNoOtherConfigRepo(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world := newPlanEndWorld(t)
+		ended := func(label string) *testGraceNetwork {
+			return world.planEnded(label, time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		}
+		unwritten, unread, uncounted, later := ended("unwritten"), ended("unread"), ended("uncounted"), ended("later")
+		unwritten.placeConfigAlone(world.first.ClusterId())
+		unread.placeConfigAlone("synthetic-unknown-cluster")
+		later.placeConfig()
+		body := []byte("synthetic settings")
+		packKey := world.putPack(uncounted.placeConfig(), body)
+		if _, err := world.faults.Add(&sidecartest.FaultPlan{
+			Op: sidecartest.FaultOpList, KeyPrefix: packKey[:strings.LastIndexByte(packKey, '/')+1], Result: sidecartest.FailBeforeApply, Repeat: -1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		world.start()
+		world.runDue()
+		// one network's shreds hold the cluster at a time
+		for range 4 {
+			world.settle()
+		}
+		unwritten.assertPlanEndDeleted(0)
+		later.assertPlanEndDeleted(0)
+		startTime, deletedTime, storedByteCount := unread.planEndRow()
+		connect.AssertEqual(t, unread.takenCount() == 0 && startTime == nil && deletedTime == nil && storedByteCount == 8192, true)
+		startTime, deletedTime, storedByteCount = uncounted.planEndRow()
+		connect.AssertEqual(t, uncounted.takenCount() == 1 && startTime != nil && deletedTime == nil && storedByteCount == 8192, true)
+		connect.AssertEqual(t, world.chain("").RunAt.Equal(world.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().IdleInterval)), true)
+
+		world.faults.Clear()
+		world.nextLook()
+		uncounted.assertPlanEndDeleted(int64(len(body)))
 	})
 }
 

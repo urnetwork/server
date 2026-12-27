@@ -1091,7 +1091,8 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 }
 
 // The config repo that a network keeps after its plan's end, and whether it stands here as one that stays: active, or
-// never placed, which holds nothing. In any other state its storage is on its way somewhere.
+// with no repo/ at all, never placed or placed by a create that didn't write it, which holds nothing. In any other state
+// its storage is on its way somewhere.
 func (self *downgradeGraceDeleteRun) planEndConfigRepo(networkId server.Id) (*EvsRepoRead, bool, error) {
 	if self.configRepoId == (sidecar.Id{}) {
 		return nil, false, ErrDowngradeGraceDeleteDeps
@@ -1100,10 +1101,10 @@ func (self *downgradeGraceDeleteRun) planEndConfigRepo(networkId server.Id) (*Ev
 	if err != nil {
 		return nil, false, err
 	}
-	if read.Cluster == nil {
+	if read.Object == nil {
 		return read, true, nil
 	}
-	return read, read.Object != nil && read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_ACTIVE &&
+	return read, read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_ACTIVE &&
 		read.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG, nil
 }
 
@@ -1143,26 +1144,28 @@ func (self *downgradeGraceDeleteRun) beginPlanEnd(due *model.DowngradeGraceDue, 
 }
 
 // Ends the deletion after a plan's end once every other repo is gone or held for good. The network keeps its log and its
-// config repo, whose bytes are what it stores from then on. No placement means that the repo was never written.
+// config repo, whose bytes are what it stores from then on. A config repo that does not read or count leaves the network
+// due until the next look, and is no error of the run: the chain would start over at each, and never reach a later one.
 func (self *downgradeGraceDeleteRun) finishPlanEnd(due *model.DowngradeGraceDue) error {
 	if !self.planEnd || due.PlanEnd == nil {
 		return ErrDowngradeGraceDeleteDeps
 	}
 	deps := self.deps.PlanEnd
+	var remaining int64
 	retained, stays, err := self.planEndConfigRepo(due.NetworkId)
+	if err == nil && stays && retained.Object != nil {
+		remaining, err = storedRepoBytes(self.ctx, deps.Host, deps.Evs, retained.Cluster, self.configRepoId, due.NetworkId)
+	}
 	if err != nil {
-		return err
+		if ctxErr := self.ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		glog.Errorf("[quota][plan end]%s's deletion does not end now, since its config repo did not count: %v\n", due.NetworkId, err)
+		return nil
 	}
 	if !stays {
 		glog.Infof("[quota][plan end]%s's config repo is moving, so its deletion does not end now\n", due.NetworkId)
 		return nil
-	}
-	var remaining int64
-	if retained.Cluster != nil {
-		remaining, err = storedRepoBytes(self.ctx, deps.Host, deps.Evs, retained.Cluster, self.configRepoId, due.NetworkId)
-		if err != nil {
-			return err
-		}
 	}
 	if halted, wait := self.halted(); halted {
 		return &downgradeGraceHaltedError{wait: wait}
