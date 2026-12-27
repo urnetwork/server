@@ -69,7 +69,7 @@ var searchSignerMigrations = slices.Concat(
 )
 
 // MG-S1's §21.5 part, SRCH's (SRCH-M13-03): search_signer_nonce, search_signer_day, search_signer_engine_day,
-// search_signer_cursor, search_signer_facilitator, search_signer_screen and search_signer_operator_stop, from
+// search_signer_cursor, search_signer_facilitator, search_signer_screen, search_signer_operator_stop and search_signer_float, from
 // searchsigner's own SearchSignerMigrations, each a statement.
 func sidecarMgS1SignerMigrations() []any {
 	return sidecarComputeMigrationValues(searchsigner.SearchSignerMigrations())
