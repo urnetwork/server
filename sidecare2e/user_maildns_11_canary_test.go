@@ -212,7 +212,7 @@ func (self *maildns11Canary) SendOnce(ctx context.Context, day string, route mon
 	key := day + " " + maildns11Route(route)
 	mailbox, sent := self.mailboxes[key]
 	if !sent {
-		mailbox = self.fix.world.dnssec.sender.Address(strings.NewReplacer(" ", "-", ":", "-").Replace(maildns11Route(route)+" "+day))
+		mailbox = self.fix.world.dnssec.sender.Address(strings.NewReplacer(" ", "-", ":", "-").Replace(maildns11Route(route) + " " + day))
 		const subject, text = "URnetwork's delivery test", "This is a test of URnetwork's own mail."
 		if _, err := self.network.client.Send(ctx, &sidecar.MailSendArgs{From: self.network.address, To: []string{mailbox}, Subject: subject, Text: text}); err != nil {
 			return nil, err
