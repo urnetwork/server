@@ -169,14 +169,21 @@ func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
 }
 
 // The approvals that wait at core, as a daemon that hosts its network alone lists them: for a call that names that network
-// or none. One that names another by its id is refused, so an app that names the wrong network shows.
-func userPendingApprovals(core *sidecar.Sidecar) func(network string) ([]*sidecar.SidecarApprovalItem, error) {
-	return func(network string) ([]*sidecar.SidecarApprovalItem, error) {
+// or none. One that names another by its id is refused, so an app that names the wrong network shows. With them, what the
+// devices that wait say of themselves: both are sidecar.DaemonApprovalListMethod's arguments.
+func userPendingApprovals(core *sidecar.Sidecar) (pending func(ctx context.Context, network string) ([]*sidecar.SidecarApprovalItem, error),
+	claims func(ctx context.Context, network string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]sidecar.SidecarAdmissionClaims,
+) {
+	pending = func(_ context.Context, network string) ([]*sidecar.SidecarApprovalItem, error) {
 		if id, err := sidecar.ParseId(network); err == nil && core.NetworkId() != nil && id != *core.NetworkId() {
 			return nil, fmt.Errorf("network %s is not hosted here", id)
 		}
 		return core.PendingApprovals()
 	}
+	claims = func(ctx context.Context, _ string, items []*sidecar.SidecarApprovalItem) map[sidecar.Id]sidecar.SidecarAdmissionClaims {
+		return core.AdmissionClaims(ctx, items)
+	}
+	return pending, claims
 }
 
 // The same, with a device's own request asked of the presence check that stands when the person answers.

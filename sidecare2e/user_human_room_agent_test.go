@@ -112,8 +112,8 @@ func TestE2eUserHuman1(t *testing.T) {
 			t.Fatal(err)
 		}
 		shown := dana.requireDialog(ctx, t, 0, "ssh_exec", userHumanRoomLogin, "password", "Registry")
-		if shown.Agent != agent.agentId || shown.AgentName != "build-helper" || shown.Task != "Log in to my registry" || shown.PendingCount != 1 {
-			t.Errorf("the dialog says %q (%s) asks for the task %q, %d waiting", shown.AgentName, shown.Agent, shown.Task, shown.PendingCount)
+		if shown.Agent != "build-helper" || shown.Task != "Log in to my registry" || shown.PendingCount != 1 {
+			t.Errorf("the dialog says %q asks for the task %q, %d waiting", shown.Agent, shown.Task, shown.PendingCount)
 		}
 		if field := shown.Fields.Get(0); field.CanUseForRun || !field.CanSave {
 			t.Errorf("the dialog of a run that read the enclave's output offers %+v", field)
