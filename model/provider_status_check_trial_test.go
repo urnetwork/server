@@ -1,0 +1,96 @@
+package model
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
+)
+
+// What each record tells of the trial, as the status answer carries it.
+func TestProviderCheckTrial(t *testing.T) {
+	settings := DefaultProviderIntentSettings()
+	attemptTime := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, testCase := range []struct {
+		name  string
+		state *ProviderIntentState
+		json  string
+	}{
+		{name: "no record", state: nil, json: `null`},
+		{name: "running", state: &ProviderIntentState{Status: ProviderIntentStatusPending, AttemptTime: attemptTime}, json: `{"status":"running"}`},
+		{name: "passed", state: &ProviderIntentState{Status: ProviderIntentStatusQualified, AttemptTime: attemptTime}, json: `{"status":"passed"}`},
+		{name: "failed with a place", state: &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
+		{name: "failed and exempt", state: &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime, GroupExempt: true}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
+		{name: "failed without a place", state: &ProviderIntentState{Status: ProviderIntentStatusOverLimit, AttemptTime: attemptTime}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
+		{name: "a status of a later release", state: &ProviderIntentState{Status: "other", AttemptTime: attemptTime}, json: `null`},
+	} {
+		trialJson, err := json.Marshal(newProviderCheckTrial(testCase.state, settings))
+		if err != nil || string(trialJson) != testCase.json {
+			t.Errorf("%s: %s, not %s (%v)", testCase.name, trialJson, testCase.json, err)
+		}
+	}
+	// the wait after repeated DNS failures is the one the next trial really has
+	state := &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime, DnsFailureCount: 3}
+	nextTrialTime := *newProviderCheckTrial(state, settings).NextTrialTime
+	if state.attemptAllowed(nextTrialTime.Add(-time.Second), settings) || !state.attemptAllowed(nextTrialTime, settings) {
+		t.Errorf("the next trial doesn't start at %s", nextTrialTime)
+	}
+}
+
+// Both forms of the status carry the trial, and neither an absent one.
+func TestProviderCheckTrialInBothForms(t *testing.T) {
+	trial := &ProviderCheckTrial{Status: ProviderCheckTrialPassed}
+	status := &ProviderStatus{CheckTrial: trial}
+	connect.AssertEqual(t, NewProviderStatusCompact(status).CheckTrial, trial)
+	for _, form := range []any{&ProviderStatus{}, NewProviderStatusCompact(&ProviderStatus{})} {
+		formJson, err := json.Marshal(form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := map[string]any{}
+		if err := json.Unmarshal(formJson, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["check_trial"]; ok {
+			t.Fatalf("%T carries an absent trial", form)
+		}
+	}
+}
+
+// The states come from live records alone, across more clients than one read
+// asks for. A record over the limit is a reason only while the limit is
+// enforced: while it is only counted, it turned nobody away.
+func TestGetProviderIntentStates(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId := testingProviderIntentNetwork(ctx)
+		now := server.NowUtc()
+		settings := DefaultProviderIntentSettings()
+		clientIds := []server.Id{}
+		statuses := map[server.Id]ProviderIntentStatus{}
+		for _, status := range []ProviderIntentStatus{ProviderIntentStatusPending, ProviderIntentStatusQualified, ProviderIntentStatusNormal, ProviderIntentStatusOverLimit} {
+			clientId := server.NewId()
+			testingSetProviderIntentState(t, ctx, networkId, clientId, &ProviderIntentState{Status: status, AttemptTime: now, CheckTime: now.Add(settings.AttemptAllowance)}, 0, now)
+			clientIds = append(clientIds, clientId)
+			statuses[clientId] = status
+		}
+		for range providerIntentStateReadCount {
+			clientIds = append(clientIds, server.NewId())
+		}
+		states := getProviderIntentStates(ctx, networkId, clientIds)
+		connect.AssertEqual(t, len(states), len(statuses))
+		for clientId, status := range statuses {
+			connect.AssertEqual(t, states[clientId].Status, status)
+			for _, enforce := range []bool{true, false} {
+				restore := Testing_SetEnforceConcurrentClients(enforce)
+				connect.AssertEqual(t, providerIntentTurnedAway(states[clientId]), enforce && status == ProviderIntentStatusOverLimit)
+				restore()
+			}
+		}
+		connect.AssertEqual(t, len(getProviderIntentStates(ctx, networkId, nil)), 0)
+		connect.AssertEqual(t, providerIntentTurnedAway(nil), false)
+	})
+}

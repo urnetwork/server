@@ -383,6 +383,9 @@ type ProviderStatus struct {
 	// the data SN25 counted for the client in the newest settled epoch
 	// (provider_status_provided.go); absent while no epoch's rows are read
 	Provided *ProviderStatusProvided `json:"provided,omitempty"`
+	// the client's network check trial (provider_status_check_trial.go); absent
+	// while the client has none
+	CheckTrial *ProviderCheckTrial `json:"check_trial,omitempty"`
 }
 
 // A ProviderRankingNumber without its explanation. It gives a value, minimum
@@ -421,6 +424,7 @@ type ProviderStatusCompact struct {
 	EvaluateTime time.Time                       `json:"evaluate_time"`
 	Appearances  *ProviderAppearanceHistogram    `json:"appearances,omitempty"`
 	Provided     *ProviderStatusProvided         `json:"provided,omitempty"`
+	CheckTrial   *ProviderCheckTrial             `json:"check_trial,omitempty"`
 }
 
 // The compact form of status: the same facts, without the reason text and
@@ -435,6 +439,7 @@ func NewProviderStatusCompact(status *ProviderStatus) *ProviderStatusCompact {
 		EvaluateTime: status.EvaluateTime,
 		Appearances:  status.Appearances,
 		Provided:     status.Provided,
+		CheckTrial:   status.CheckTrial,
 	}
 	for _, number := range status.Ranking {
 		compactNumber := &ProviderRankingNumberCompact{
@@ -598,7 +603,9 @@ type providerStatusFacts struct {
 	hasRollup bool
 	// the client limit turned the client away: its qualification failed and
 	// its network had no free slot
-	clientLimited            bool
+	clientLimited bool
+	// the client's network check trial, nil for none
+	checkTrial               *ProviderCheckTrial
 	connected                bool
 	valid                    bool
 	netTypeScore             int
@@ -965,6 +972,7 @@ func newProviderStatus(
 		},
 		Ranking:      []*ProviderRankingNumber{},
 		EvaluateTime: now,
+		CheckTrial:   facts.checkTrial,
 	}
 	if egress != ProviderEgressUnprobed && hasHealthCounts {
 		measuredAt := healthCounts.MeasuredAt.UTC()
@@ -1162,16 +1170,14 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 		return statuses
 	}
 	factClientIds := make([]server.Id, 0, len(allFacts))
-	disconnectedClientIds := []server.Id{}
 	for _, facts := range allFacts {
 		factClientIds = append(factClientIds, facts.clientId)
-		if !facts.hasRollup || !facts.connected {
-			disconnectedClientIds = append(disconnectedClientIds, facts.clientId)
-		}
 	}
-	clientLimitedIds := getProviderIntentClientLimitedIds(ctx, networkId, disconnectedClientIds)
+	intentStates := getProviderIntentStates(ctx, networkId, factClientIds)
+	intentSettings := DefaultProviderIntentSettings()
 	for _, facts := range allFacts {
-		facts.clientLimited = clientLimitedIds[facts.clientId]
+		facts.clientLimited = providerIntentTurnedAway(intentStates[facts.clientId])
+		facts.checkTrial = newProviderCheckTrial(intentStates[facts.clientId], intentSettings)
 	}
 
 	egressSettings := egressIndexSettings()
