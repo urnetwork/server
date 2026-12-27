@@ -62,9 +62,13 @@ func DecodeProviderStatusCursor(networkId server.Id, cursor string) (afterClient
 	if cursor == "" {
 		return server.Id{}, true
 	}
-	// strict, so one place in a walk has one cursor
-	cursorBytes, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
+	cursorBytes, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil || len(cursorBytes) != providerStatusCursorIdByteCount+providerStatusCursorCheckByteCount {
+		return server.Id{}, false
+	}
+	// One place in a walk has one cursor, and the decoder skips line breaks: only
+	// the text it was cut as reads.
+	if base64.RawURLEncoding.EncodeToString(cursorBytes) != cursor {
 		return server.Id{}, false
 	}
 	clientId, err := server.IdFromBytes(cursorBytes[:providerStatusCursorIdByteCount])

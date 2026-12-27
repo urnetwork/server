@@ -59,13 +59,14 @@ func TestProviderStatusCursorIsBoundToItsNetwork(t *testing.T) {
 func TestProviderStatusFactsDecideOnlyWhatNoEvidenceChanges(t *testing.T) {
 	decidedCauses := map[string]bool{}
 	undecided := 0
-	for state := range 1 << 5 {
+	for state := range 1 << 6 {
 		facts := testingProviderStatusFacts()
 		facts.providePublic = state&1 != 0
 		facts.provideNetwork = state&2 != 0
 		facts.hasRollup = state&4 != 0
 		facts.connected = state&8 != 0
 		facts.valid = state&16 != 0
+		facts.clientLimited = state&32 != 0
 
 		clean := testingProviderStatusFilter(facts)
 		testingProviderStatusModern(facts, &clean)
@@ -78,19 +79,19 @@ func TestProviderStatusFactsDecideOnlyWhatNoEvidenceChanges(t *testing.T) {
 		if ok {
 			decidedCauses[cause] = true
 			if cleanEvaluation.cause != cause || signalEvaluation.cause != cause {
-				t.Errorf("state %05b: the facts decide %s, the status says %s and with a signal %s", state, cause, cleanEvaluation.cause, signalEvaluation.cause)
+				t.Errorf("state %06b: the facts decide %s, the status says %s and with a signal %s", state, cause, cleanEvaluation.cause, signalEvaluation.cause)
 			}
 			if code := providerStatusOutcomeOf(cause).code; cleanEvaluation.code != code || signalEvaluation.code != code {
-				t.Errorf("state %05b: code %s, the status says %s and with a signal %s", state, code, cleanEvaluation.code, signalEvaluation.code)
+				t.Errorf("state %06b: code %s, the status says %s and with a signal %s", state, code, cleanEvaluation.code, signalEvaluation.code)
 			}
 			continue
 		}
 		undecided += 1
 		if cause != "" || cleanEvaluation.code != ProviderStatusCodeNone || signalEvaluation.code != ProviderStatusCodeWithheld {
-			t.Errorf("state %05b: undecided with cause %q, the status says %s and with a signal %s", state, cause, cleanEvaluation.code, signalEvaluation.code)
+			t.Errorf("state %06b: undecided with cause %q, the status says %s and with a signal %s", state, cause, cleanEvaluation.code, signalEvaluation.code)
 		}
 	}
-	if len(decidedCauses) != 4 || undecided == 0 {
+	if len(decidedCauses) != 5 || undecided == 0 {
 		t.Fatalf("decided causes %v, %d undecided states", decidedCauses, undecided)
 	}
 }
