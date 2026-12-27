@@ -229,19 +229,19 @@ func TestEvsFormat2DatesTheTurnOnFromItsReads(t *testing.T) {
 	requireSidecarStorageRaised(t, run(), missing)
 }
 
-// Purge reads on only where the services' loader reads format2 enabled with purge exactly on, the state in which
-// `sidecarctl evs purge-turn-on` schedules the pass: a gate off, observe, a mode spelled otherwise, no format2 block
-// and no file at all read off, so the row owes no pass there.
+// Purge reads on only where the services' loader reads it exactly on, the state in which `sidecarctl evs purge-turn-on`
+// schedules the pass: observe, a mode spelled otherwise, no format2 block and no file at all read off, so the row owes no
+// pass there. The keys of the rollout's gate say nothing any more.
 func TestEvsFormat2ReadsPurgeAsTheServicesDo(t *testing.T) {
 	for _, c := range []struct {
 		file string
 		on   bool
 	}{
-		{file: "sidecar:\n  format2: {enabled: true, networks: [], percent: 0, purge: on, drop: observe}\n", on: true},
-		{file: "sidecar:\n  format2: {enabled: true, purge: \"on\"}\n", on: true},
-		{file: "sidecar:\n  format2: {enabled: false, purge: \"on\"}\n"},
-		{file: "sidecar:\n  format2: {enabled: true, purge: observe}\n"},
-		{file: "sidecar:\n  format2: {enabled: true, purge: \"On\"}\n"},
+		{file: "sidecar:\n  format2: {purge: on, drop: observe}\n", on: true},
+		{file: "sidecar:\n  format2: {purge: \"on\"}\n", on: true},
+		{file: "sidecar:\n  format2: {enabled: false, purge: \"on\"}\n", on: true},
+		{file: "sidecar:\n  format2: {purge: observe}\n"},
+		{file: "sidecar:\n  format2: {purge: \"On\"}\n"},
 		{file: "sidecar:\n  evs: {enabled: true}\n"},
 		{file: ""},
 	} {

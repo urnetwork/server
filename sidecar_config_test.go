@@ -95,13 +95,8 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 		}
 	}
 	format2 := config.Format2()
-	if format2.Gate().Enabled() || format2.Purge() != SidecarFormat2Observe || format2.Drop() != SidecarFormat2Observe {
-		t.Errorf("%s: format2 is enabled or deletes", name)
-	}
-	for _, networkId := range probeIds {
-		if format2.Admits(networkId) {
-			t.Errorf("%s: format2 admits %s", name, networkId)
-		}
+	if format2.Purge() != SidecarFormat2Observe || format2.Drop() != SidecarFormat2Observe {
+		t.Errorf("%s: format2 deletes", name)
 	}
 	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchCommunityLocal} {
 		if config.Switch(switchName) {

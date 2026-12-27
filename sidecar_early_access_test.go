@@ -14,7 +14,6 @@ func TestEarlyAccessRefreshesOneSetForAllGates(t *testing.T) {
 	file, err := parseSidecarConfig([]byte(`sidecar:
   evs: {enabled: true, writes: false}
   gkm: {enabled: false, percent: 100}
-  format2: {enabled: true}
   sockets: {enabled: true, percent: 100}
 `))
 	if err != nil {
@@ -48,7 +47,7 @@ func TestEarlyAccessRefreshesOneSetForAllGates(t *testing.T) {
 		if cfg.previewNetworkIds[member] {
 			t.Fatal("the membership set was copied into the file list")
 		}
-		if !cfg.PreviewNetwork(member) || cfg.PreviewNetwork(other) || !gate.Admits(member) || gate.Admits(other) || gate.Writes() || !cfg.Format2().Admits(member) ||
+		if !cfg.PreviewNetwork(member) || cfg.PreviewNetwork(other) || !gate.Admits(member) || gate.Admits(other) || gate.Writes() ||
 			!slices.Contains(gate.NetworkIds(), member) || cfg.Service(SidecarGateGkm).Admits(member) || !cfg.Service(SidecarGateSockets).Admits(other) {
 			t.Fatal("member listing bypassed a gate or failed to reach one")
 		}
@@ -58,7 +57,7 @@ func TestEarlyAccessRefreshesOneSetForAllGates(t *testing.T) {
 	}
 	admitted = false
 	now = now.Add(time.Minute)
-	if cfg := reader.get(file, true); cfg.PreviewNetwork(member) || cfg.Format2().Admits(member) || cfg.Service(SidecarGateEvs).Admits(member) || reads != 3 {
+	if cfg := reader.get(file, true); cfg.PreviewNetwork(member) || cfg.Service(SidecarGateEvs).Admits(member) || reads != 3 {
 		t.Fatalf("left member still listed after %d reads", reads)
 	}
 }

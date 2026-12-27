@@ -238,10 +238,6 @@ func (self *userMail6Home) linkCalendar(ctx context.Context, t testing.TB) {
 	}
 	self.Outside.addProxiedSite(t, computetest.FakeCalendarCaldavHost, provider.RootCAs(), provider.DialContext)
 	self.Calendar = provider
-	for _, device := range []*bwApp{self.Receiver, self.Handset} {
-		core := device.app.Core()
-		userRecoveryWait(ctx, t, "the "+device.Name+"'s format-2 admission", func() (bool, error) { return core.EvsClient().Format2Admitted(), nil })
-	}
 	calendars := self.Handset.app.Calendar()
 	request := map[string]any{
 		"label": userMail6Calendar, "form": sidecar.CalendarLinkFormCaldav, "address": computetest.FakeCalendarCaldavHost,

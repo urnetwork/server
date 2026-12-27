@@ -1656,11 +1656,6 @@ func TestE2eUserTier24(t *testing.T) {
 		settings := defaultUserTierStorageSettings()
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
-			worldSettings.SidecarYamlLines = slices.DeleteFunc(worldSettings.SidecarYamlLines, func(line string) bool {
-				return strings.HasPrefix(line, "  format2:")
-			})
-			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, userStoreRetentionFormat,
-				"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		}
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()

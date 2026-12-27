@@ -48,7 +48,7 @@ func TestSidecarAvailabilitySharesTheMintPreviewDecision(t *testing.T) {
 func TestSidecarAvailabilityReportsEachOpenComponent(t *testing.T) {
 	defer Testing_SetSidecarStage2Live(false)()
 	networkId := server.NewId()
-	componentNames := []string{"evs", "format2", "gkm", "sockets", "tlsedge", "mxedge", "smtpedge", "dns", "push", "bridge", "compute"}
+	componentNames := []string{"evs", "gkm", "sockets", "tlsedge", "mxedge", "smtpedge", "dns", "push", "bridge", "compute"}
 	for _, closed := range componentNames {
 		var config strings.Builder
 		fmt.Fprintf(&config, "sidecar:\n  availability: {enabled: true}\n  preview_networks: [%q]\n", networkId)

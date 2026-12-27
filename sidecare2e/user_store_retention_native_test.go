@@ -47,11 +47,6 @@ func TestE2eUserStore4Laptops(t *testing.T) {
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = true
 		settings.Configure = append(settings.Configure, closing.join, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
-				return strings.HasPrefix(line, "  format2: ")
-			})
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, userStoreRetentionFormat,
-				"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		})
 		home := newUserVariantBase(t, settings)
 		ctx, cancel := home.World.StepContext(t.Context(), 7*time.Minute)
@@ -160,13 +155,9 @@ func newUserStore4Laptops(ctx context.Context, t testing.TB, home *userVariantWo
 	return self
 }
 
-// Writes the versions the case drops, once the repo takes format 2.
+// Writes the versions the case drops.
 func (self *userStore4Laptops) write(ctx context.Context, t testing.TB) {
 	t.Helper()
-	userRecoveryWait(ctx, t, "the repo's format 2 on Ana's device", func() (bool, error) {
-		client, err := self.ana.EvsClient()
-		return err == nil && client.Format2Admitted(), err
-	})
 	seed := byte(1)
 	for _, file := range []struct {
 		path  string
@@ -620,8 +611,6 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			run.AddFaults(1)
 		}
 
-		world.Nas.TurnOnFormat2(ctx, t, userFormat2Drop)
-		awaitUserFormat2(ctx, t, "the phone", core)
 		dropUserStore4OnNas(ctx, t, world, closing, privacy)
 
 		eraseUserStore4File(ctx, t, closing, phone, repoId, secretPath, len(secret), laptop, sidecar.StorageModeNetwork)

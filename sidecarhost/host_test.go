@@ -43,10 +43,8 @@ type gateTableService struct {
 type gateTableExpect struct {
 	Services map[string]gateTableService `yaml:"services"`
 	Format2  *struct {
-		Admits  []string `yaml:"admits"`
-		Refuses []string `yaml:"refuses"`
-		Purge   string   `yaml:"purge"`
-		Drop    string   `yaml:"drop"`
+		Purge string `yaml:"purge"`
+		Drop  string `yaml:"drop"`
 	} `yaml:"format2"`
 	Switches          map[string]bool `yaml:"switches"`
 	PlaceNew          string          `yaml:"place_new"`
@@ -130,28 +128,11 @@ func requireGateTableCase(t *testing.T, table *gateTable, c gateTableCase, gates
 
 	format2 := gates.Format2()
 	if c.Expect.Format2 == nil {
-		for _, networkId := range bucketIds {
-			if format2.Admits(networkId) {
-				t.Errorf("%s: closed format2 admits %s", c.Name, networkId)
-			}
-		}
 		if format2.Purge() != sidecar.Format2Observe || format2.Drop() != sidecar.Format2Observe {
-			t.Errorf("%s: closed format2 deletes", c.Name)
+			t.Errorf("%s: a file with no format2 line deletes", c.Name)
 		}
-	} else {
-		for _, idStr := range c.Expect.Format2.Admits {
-			if !format2.Admits(gateTableId(t, idStr)) {
-				t.Errorf("%s: format2 refuses %s", c.Name, idStr)
-			}
-		}
-		for _, idStr := range c.Expect.Format2.Refuses {
-			if format2.Admits(gateTableId(t, idStr)) {
-				t.Errorf("%s: format2 admits %s", c.Name, idStr)
-			}
-		}
-		if string(format2.Purge()) != c.Expect.Format2.Purge || string(format2.Drop()) != c.Expect.Format2.Drop {
-			t.Errorf("%s: format2 purge %s drop %s", c.Name, format2.Purge(), format2.Drop())
-		}
+	} else if string(format2.Purge()) != c.Expect.Format2.Purge || string(format2.Drop()) != c.Expect.Format2.Drop {
+		t.Errorf("%s: format2 purge %s drop %s", c.Name, format2.Purge(), format2.Drop())
 	}
 
 	for _, name := range []string{sidecar.GateSwitchPush, sidecar.GateSwitchWake, sidecar.GateSwitchBridge, sidecar.GateSwitchEscrowDrawOrder, "other"} {

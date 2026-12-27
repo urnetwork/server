@@ -43,9 +43,6 @@ type userModel9Place struct {
 	server    *userPlanDevice
 	// nil on Community, where this case enrolls no enclave
 	room *userPlanDevice
-	// On Community, where Dana's NAS keeps no plan's login until she turns storage format 2 on there: her act. nil on the
-	// hosted store.
-	keepLogins func()
 	// Saves the network's policy: her calls may leave through her server, and egress is what model calls may take.
 	limit func(egress sidecar.AclComputeModelEgress)
 }
@@ -108,10 +105,6 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
 	awaitUserModel9Listed(t, ctx, laptop, phone)
 	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{}}
-	if place.keepLogins != nil {
-		requireUserModel9NoPlan(t, ctx, plans, terminal)
-		place.keepLogins()
-	}
 	const one = sidecar.PlanIdChatGpt
 	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
 	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, server)

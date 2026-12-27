@@ -25,7 +25,6 @@ func withParSubscriptions(t *testing.T, closing *caseClose, run func(ctx context
 		// the network keeps a plan's login only in the newer format of its encrypted store
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		closing.join(settings)
 		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))

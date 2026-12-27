@@ -112,7 +112,6 @@ func TestE2eUserStore3FormatOff(t *testing.T) {
 			refused("after the daemon ended")
 		}
 
-		laptop.TurnOnFormat2(ctx, t)
 		imported = userStore3Finished.FindStringSubmatch(laptop.Terminal(ctx, t, "evs", "import", journey.repoId.String(), source.dir, "refs/heads/main").Finish())
 		if imported == nil || imported[3] != tip {
 			t.Fatalf("the import on format 2 came to %q, want %s", imported, tip)

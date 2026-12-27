@@ -82,7 +82,6 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		settings.KeyResyncInterval = time.Second
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, settings)
 		defer world.Close()
 		if scheduled {
@@ -262,17 +261,6 @@ func authorUserHome3History(ctx context.Context, t testing.TB, laptop *sidecart3
 	client, err := laptop.EvsClient()
 	if err != nil {
 		t.Fatal(err)
-	}
-	ready, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for !client.Format2Admitted() {
-		select {
-		case <-tick.C:
-		case <-ready.Done():
-			t.Fatalf("wait for the laptop's Format 2 authoring scope: %v", ready.Err())
-		}
 	}
 	repoId := material.repoId
 	shrinkAt := laptop.Follower().VerifiedState().Repo(repoId).GetHoldersShrunkAt()

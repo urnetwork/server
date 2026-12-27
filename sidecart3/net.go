@@ -258,6 +258,7 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 		blobs = &storeClockBlobs{blobs: clusters, clock: clocks.storeClock}
 	}
 	netClockNets.Store(net, clocks)
+	netFileClusters.Store(net, clusters)
 	if layoutFaults != nil {
 		clusterFaultNets.Store(net, layoutFaults)
 	}
@@ -306,6 +307,7 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 			clusterFaultNets.Delete(net)
 		}
 		netClockNets.Delete(net)
+		netFileClusters.Delete(net)
 		netFaultRedis.Delete(net)
 		clusters.Close()
 		buckets.remove()

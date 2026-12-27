@@ -101,10 +101,10 @@ func evsPurgeTurnOnTestCommands(settings *evsPurgeTurnOnSettings) *sidecarctlCom
 	return commands
 }
 
-// With the gate enabled and purge on, a run reads the gate once, schedules the turn-on once, due the start delay
+// With purge on, a run reads the gate once, schedules the turn-on once, due the start delay
 // after the run, prints what it scheduled and exits 0.
 func TestEvsPurgeTurnOnSchedulesOneTurnOnRequest(t *testing.T) {
-	fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{enabled: true, purge: "on"})
+	fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{purge: "on"})
 	now := evsPurgeTurnOnTestNow
 	openedEnvs := []string{}
 	settings := fakeEvsPurgeTurnOnSettings(fake, &now, &openedEnvs)
@@ -132,18 +132,16 @@ func TestEvsPurgeTurnOnSchedulesOneTurnOnRequest(t *testing.T) {
 	}
 }
 
-// Under observe, with the gate off, or with a purge that is not exactly on, a run refuses with exit 1, saying why,
+// Under observe, or with a purge that is not exactly on, a run refuses with exit 1, saying why,
 // and schedules nothing.
-func TestEvsPurgeTurnOnRefusesUnderObserveOrWithTheGateOff(t *testing.T) {
+func TestEvsPurgeTurnOnRefusesUnderObserve(t *testing.T) {
 	cases := []struct {
 		gate       *evsFormat2GateRead
 		wantStderr string
 	}{
-		{gate: &evsFormat2GateRead{enabled: true, purge: "observe"}, wantStderr: `format2.purge reads "observe"`},
-		{gate: &evsFormat2GateRead{enabled: true, purge: "On"}, wantStderr: `format2.purge reads "On"`},
-		{gate: &evsFormat2GateRead{enabled: true, purge: ""}, wantStderr: `format2.purge reads ""`},
-		{gate: &evsFormat2GateRead{enabled: false, purge: "on"}, wantStderr: "format2 is not enabled"},
-		{gate: &evsFormat2GateRead{enabled: false, purge: "observe"}, wantStderr: "format2 is not enabled"},
+		{gate: &evsFormat2GateRead{purge: "observe"}, wantStderr: `format2.purge reads "observe"`},
+		{gate: &evsFormat2GateRead{purge: "On"}, wantStderr: `format2.purge reads "On"`},
+		{gate: &evsFormat2GateRead{purge: ""}, wantStderr: `format2.purge reads ""`},
 	}
 	for _, c := range cases {
 		fake := newFakeEvsPurgeTurnOnEnv(c.gate)
@@ -170,7 +168,7 @@ func TestEvsPurgeTurnOnRefusesUnderObserveOrWithTheGateOff(t *testing.T) {
 // A second run is no mistake: it asks for the same request again, which the queue folds into the pending one at the
 // sooner due time, so the pass is queued once.
 func TestEvsPurgeTurnOnSecondRunFoldsIntoThePendingRequest(t *testing.T) {
-	fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{enabled: true, purge: "on"})
+	fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{purge: "on"})
 	now := evsPurgeTurnOnTestNow
 	openedEnvs := []string{}
 	commands := evsPurgeTurnOnTestCommands(fakeEvsPurgeTurnOnSettings(fake, &now, &openedEnvs))
@@ -266,7 +264,7 @@ func TestEvsPurgeTurnOnSchedulesNothingWhenTheEnvFails(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{enabled: true, purge: "on"})
+		fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{purge: "on"})
 		now := evsPurgeTurnOnTestNow
 		openedEnvs := []string{}
 		settings := fakeEvsPurgeTurnOnSettings(fake, &now, &openedEnvs)
@@ -295,7 +293,7 @@ func TestEvsPurgeTurnOnSchedulesNothingWhenTheEnvFails(t *testing.T) {
 // usage mistake, exit 2, and opens no env.
 func TestEvsPurgeTurnOnRefusesCommandLinesItCannotTake(t *testing.T) {
 	for _, args := range [][]string{{}, {"test", "main"}, {"test", "--dry-run"}, {"../test"}, {"test/x"}, {"."}, {".."}, {".test"}, {""}} {
-		fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{enabled: true, purge: "on"})
+		fake := newFakeEvsPurgeTurnOnEnv(&evsFormat2GateRead{purge: "on"})
 		now := evsPurgeTurnOnTestNow
 		openedEnvs := []string{}
 		stderr := &bytes.Buffer{}

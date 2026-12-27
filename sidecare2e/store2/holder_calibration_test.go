@@ -59,11 +59,10 @@ func newSyntheticCommunityHolder(t *testing.T) (*syntheticCommunityHolder, *evsg
 	// No device has a local Git tier. The world only requires a hook command
 	// when constructing its client fixture.
 	settings.HookCommand = []string{"unused"}
-	settings.Format2 = true
 	settings.Evs = &evsgit.WorldEvs{
 		NewHost: func(ctx context.Context, deps *evsgit.WorldEvsDeps) (*evsgit.WorldEvsHost, error) {
 			fixture.deps = deps
-			if err := fixture.host.Gates.Set(evsgit.WorldGates(deps.NetworkId, true)); err != nil {
+			if err := fixture.host.Gates.Set(evsgit.WorldGates(deps.NetworkId)); err != nil {
 				return nil, err
 			}
 			fixture.host.Quota.SetBalance(connect.Id(deps.NetworkId), 1<<40)

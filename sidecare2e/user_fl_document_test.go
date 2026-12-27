@@ -43,9 +43,6 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 	writer := running.EvsClient()
 	indexed := laptop.t3 != nil
 	if indexed {
-		awaitPassiveVaultT3(t, ctx, "the signed index format", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		// an app binds both itself, as its replica opens
 		if err := running.BindSearchWrites(writer); err != nil {
 			t.Fatal(err)

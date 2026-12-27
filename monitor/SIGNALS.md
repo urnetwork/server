@@ -52359,8 +52359,8 @@ format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does
 
 The turn-on row also reads `config/<env>/sidecar.yml` through server's loader,
 as every service and `sidecarctl evs purge-turn-on` read it: purge counts as on
-while `format2` is enabled with `purge: on`, the state the command needs to
-schedule the pass. How long it has read on is this watcher's memory, dated from
+while `format2` reads `purge: on`, the state the command needs to schedule the
+pass. How long it has read on is this watcher's memory, dated from
 its first read of on and forgotten at a read of off, so a restarted watcher
 warns up to a day late; a read that fails leaves the memory and is blind for the
 row. The turn-on pass's DELETEs are counted over the same 14 days as observe's

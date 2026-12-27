@@ -23,7 +23,7 @@ package monitor
 //     capacity or whose candidates are young, which no series shows yet: a job waiting for either by design may
 //     warn, and the finding says so;
 //   - §19.8's fourth format-2 row, the purge's turn-on pass not run (owner decision 206, QD-855): the env's
-//     sidecar.yml has read format2 enabled with purge: on at every read of this watcher for a day,
+//     sidecar.yml has read format2's purge: on at every read of this watcher for a day,
 //     urnetwork_evs_versionless_observed_total rose over the last two weeks (observe mode kept replaced content), and
 //     urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"} did not, which warns as
 //     evs-purge-turn-on-missing: `sidecarctl evs purge-turn-on <env>` was not run, or its pass did no work. The
@@ -33,8 +33,7 @@ package monitor
 //     absent. A pass short enough for one push to carry whole still counts (evsFormat2Query);
 //   - evs-format2-unobservable reports a query Mimir did not answer, or a sidecar.yml whose read failed.
 //
-// The file is read as every service and `sidecarctl evs purge-turn-on` read it (server.CurrentSidecarConfig), and
-// purge counts as on only while format2 is enabled too, as the command needs to schedule the pass. How long it has read
+// The file is read as every service and `sidecarctl evs purge-turn-on` read it (server.CurrentSidecarConfig). How long it has read
 // on is this watcher's memory: a restarted watcher dates the turn-on from its first read, so it warns up to a day later
 // than one that ran throughout, and a read that fails leaves the memory as it was. Like the other storage signals it
 // runs only under monitor.yml's file_clusters block, and reports itself configured off without one.
@@ -134,7 +133,7 @@ func evsFormat2Query(environment string, settings *SidecarStorageSettings) strin
 
 // The env's format2.purge as this watcher has read it.
 type evsFormat2PurgeReading struct {
-	// the file reads format2 enabled with purge: on
+	// the file reads format2's purge: on
 	on bool
 	// how long it has read so at every read of this watcher that answered; zero while it reads off
 	onFor time.Duration
@@ -142,7 +141,7 @@ type evsFormat2PurgeReading struct {
 	err error
 }
 
-// Whether config/<env>/sidecar.yml reads format2 enabled with purge: on, as every service reads the file
+// Whether config/<env>/sidecar.yml reads format2's purge: on, as every service reads the file
 // (server/sidecar_config.go) and `sidecarctl evs purge-turn-on` needs it to schedule the pass. A file that is absent,
 // unreadable or does not parse reads off there, so the row never warns on a broken file; only a loader that panics is
 // an error.
@@ -152,8 +151,7 @@ func readSidecarFormat2PurgeOn() (on bool, returnErr error) {
 			on, returnErr = false, fmt.Errorf("server's sidecar.yml loader failed: %v", recovered)
 		}
 	}()
-	format2 := server.CurrentSidecarConfig().Format2()
-	return format2.Gate().Enabled() && format2.Purge() == server.SidecarFormat2On, nil
+	return server.CurrentSidecarConfig().Format2().Purge() == server.SidecarFormat2On, nil
 }
 
 // Reads the file at now and moves this watcher's memory of how long it has read purge on: a read off forgets it, a

@@ -336,9 +336,6 @@ func (self *userSite3) connectNotes(ctx context.Context, t testing.TB) (*userToo
 	self.public.awaitPolicy(ctx, core)
 	services := startUserToolServices(t, self.public)
 	services.install(ctx, core)
-	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
 	if err := services.microsoft.AddUser(&computetest.FakeOauthUserArgs{Name: "sam"}); err != nil {
 		t.Fatal(err)
 	}

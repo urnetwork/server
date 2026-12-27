@@ -43,8 +43,6 @@ func TestE2eUserNet6(t *testing.T) {
 		worldSettings.NetworkCount = 0
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
-		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines,
-			"  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		// what the store has yet to purge as it stops is nothing a list's reader sees
 		worldSettings.EvsPurgeDrainTimeout = time.Second
 		closing.join(worldSettings)

@@ -85,17 +85,6 @@ func exportUserHomeBackupSignedRef(ctx context.Context, t testing.TB, laptop, ph
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for !writer.Format2Admitted() || !reader.Format2Admitted() {
-		select {
-		case <-tick.C:
-		case <-ready.Done():
-			t.Fatalf("wait for the private repo clients' Format 2 admission: %v", ready.Err())
-		}
-	}
 	repoId := material.repoId
 	writeKey := material.laptopKey
 	aclRepo := laptop.Follower().VerifiedState().Repo(repoId)

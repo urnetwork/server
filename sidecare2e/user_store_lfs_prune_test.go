@@ -102,13 +102,6 @@ func runUserStore3Prune(t *testing.T, run *userVariantRun, window time.Duration,
 			return app
 		}
 		settings.Configure = append(settings.Configure, closing.join, func(settings *WorldSettings) {
-			for i, line := range settings.SidecarYamlLines {
-				if strings.HasPrefix(line, "  format2: ") {
-					settings.SidecarYamlLines[i] = userStore2Format
-				}
-			}
-			// the private MinIO names no build that passed the settle cases, which the purge waits for
-			settings.EvsStore = func(store sidecar.BlobStore) sidecar.BlobStore { return userStoreRetentionBlobs{store} }
 		})
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
@@ -117,10 +110,6 @@ func runUserStore3Prune(t *testing.T, run *userVariantRun, window time.Duration,
 			world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), holder: world.Nas, author: "Dana Fieldrecordist", fileName: "takes.raw",
 		}}
 		journey.desktop = world.AddNative(ctx, t, userStore1Desktop)
-		if world.Nas != nil {
-			world.Nas.TurnOnFormat2(ctx, t, userFormat2Purge)
-		}
-		awaitUserFormat2(ctx, t, "the phone", world.Phone.app.Core())
 
 		story(ctx, t, journey)
 		closing.finish(ctx, t)

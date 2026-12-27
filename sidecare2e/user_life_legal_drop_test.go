@@ -188,11 +188,6 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
 		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
-				return strings.HasPrefix(line, "  format2:")
-			})
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, userStoreRetentionFormat,
-				"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		})
 		defer world.Close()
 		defer space.Close()
@@ -222,9 +217,6 @@ func TestE2eUserLife3PendingDrop(t *testing.T) {
 			t.Fatal(err)
 		}
 		phoneClient := phone.app.Core().EvsClient()
-		awaitPassiveVaultT3(t, ctx, "both devices' Format 2 admission", func(context.Context) (bool, error) {
-			return ownerClient.Format2Admitted() && phoneClient.Format2Admitted(), nil
-		})
 		ownerRepo, phoneRepo := ownerClient.Repo(repoId), phoneClient.Repo(repoId)
 		worker, err := newEvsConcurrencyWorker(world)
 		if err != nil {

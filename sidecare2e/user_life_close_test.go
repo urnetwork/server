@@ -41,7 +41,6 @@ func runUserLife4HostedDeauthorization(t *testing.T, qualification *userLife4Qua
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 		worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		worldSettings.KeyResyncInterval = time.Second
-		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
