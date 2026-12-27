@@ -20,5 +20,10 @@ func computeEnclaveBalanceMigrationContracts() []snMainnetMigrationContract {
 				snMainnetMigrationColumn{name: "price_read", kind: "bigint"},
 				snMainnetMigrationColumn{name: "cost_per_hour_nano_usd", kind: "bigint"},
 				snMainnetMigrationColumn{name: "chip_id", kind: "text"})),
+		migrationCurrentSuffix(server.ComputeEnclaveIndexerMigrationVersion(), "indexer enclave start, stop and enrollment key",
+			snMainnetMigrationColumns("compute_enclave",
+				snMainnetMigrationColumn{name: "keeper_start", kind: "boolean", notNull: true, defaultExpression: "false"},
+				snMainnetMigrationColumn{name: "stop_asked", kind: "boolean", notNull: true, defaultExpression: "false"},
+				snMainnetMigrationColumn{name: "auth_key_id", kind: "uuid"})),
 	}
 }
