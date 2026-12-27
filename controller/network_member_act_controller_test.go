@@ -27,8 +27,25 @@ type testActDevice struct {
 	key       *bridge.SigningSeamKey
 }
 
-// A device that member enrolled age ago. Its client counts as nobody's in what a removal ends.
-func newTestActDevice(t testing.TB, ctx context.Context, member *model.NetworkMember, age time.Duration) *testActDevice {
+// A device of member's that the team let in, with no key of its own. Its client counts as nobody's in what a removal ends.
+func newTestActDevice(t testing.TB, ctx context.Context, member *model.NetworkMember) *testActDevice {
+	t.Helper()
+	self := newTestSignedUpDevice(t, ctx, member, 0)
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time)
+				VALUES ($1, $2, $3, 'device', false, $4)
+			`,
+			self.sidecarId, member.NetworkId, member.UserId, server.NowUtc(),
+		))
+	})
+	return self
+}
+
+// A device that a sign-in of member's signed up age ago, and that the team didn't let in.
+func newTestSignedUpDevice(t testing.TB, ctx context.Context, member *model.NetworkMember, age time.Duration) *testActDevice {
 	t.Helper()
 	t.Cleanup(model.Testing_SetNetworkMemberActLog(func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, bool, error) {
 		return nil, true, nil
@@ -90,8 +107,6 @@ func (self *testActDevice) sign(t testing.TB, subject *sidecar.MemberActSubject,
 	return signedBytes
 }
 
-const testActDeviceAge = 8 * 24 * time.Hour
-
 // The statement that clientSession's person signs about memberId on a device of theirs.
 func signedMemberAct(t testing.TB, kind protocol.MemberActKind, memberId server.Id, clientSession *session.ClientSession) []byte {
 	t.Helper()
@@ -99,7 +114,7 @@ func signedMemberAct(t testing.TB, kind protocol.MemberActKind, memberId server.
 	if caller == nil {
 		t.Fatal("the caller is no member")
 	}
-	return newTestActDevice(t, clientSession.Ctx, caller, testActDeviceAge).sign(t, &sidecar.MemberActSubject{Kind: kind, MemberId: sidecar.Id(memberId)}, nil)
+	return newTestActDevice(t, clientSession.Ctx, caller).sign(t, &sidecar.MemberActSubject{Kind: kind, MemberId: sidecar.Id(memberId)}, nil)
 }
 
 // A removal as clientSession's person sends it: signed.
@@ -176,9 +191,9 @@ func TestAStolenSignInDoesNoneOfTheFourActs(t *testing.T) {
 		signIn := self.sessions[model.NetworkMemberRoleOwner]
 		deviceClientId := self.addClient(t, target, false)
 		teamServer := self.addClient(t, target, true)
-		device := newTestActDevice(t, self.ctx, owner, testActDeviceAge)
-		enrolled := newTestActDevice(t, self.ctx, owner, time.Hour)
-		others := newTestActDevice(t, self.ctx, self.members[model.NetworkMemberRoleAdmin], testActDeviceAge)
+		device := newTestActDevice(t, self.ctx, owner)
+		enrolled, waited := newTestSignedUpDevice(t, self.ctx, owner, 0), newTestSignedUpDevice(t, self.ctx, owner, 60*24*time.Hour)
+		others := newTestActDevice(t, self.ctx, self.members[model.NetworkMemberRoleAdmin])
 		forged := *device
 		forged.key = enrolled.key
 
@@ -196,6 +211,7 @@ func TestAStolenSignInDoesNoneOfTheFourActs(t *testing.T) {
 				{"nothing", nil, model.NetworkMemberActCodeNeeded},
 				{"no statement", []byte("synthetic"), model.NetworkMemberActCodeInvalid},
 				{"a device enrolled by the same sign-in", enrolled.sign(t, about, nil), model.NetworkMemberActCodeDevice},
+				{"one enrolled by it weeks ago", waited.sign(t, about, nil), model.NetworkMemberActCodeDevice},
 				{"somebody else's device", others.sign(t, about, nil), model.NetworkMemberActCodeDevice},
 				{"another key than the device's", forged.sign(t, about, nil), model.NetworkMemberActCodeInvalid},
 			} {
@@ -233,7 +249,7 @@ func TestASignedActIsGoodForItselfAloneAndOnce(t *testing.T) {
 		self := newMemberRemoveFixture(t, "once")
 		signIn := self.sessions[model.NetworkMemberRoleOwner]
 		target, other := self.members[model.NetworkMemberRoleMember], self.members[model.NetworkMemberRoleAuditor]
-		device := newTestActDevice(t, self.ctx, self.members[model.NetworkMemberRoleOwner], testActDeviceAge)
+		device := newTestActDevice(t, self.ctx, self.members[model.NetworkMemberRoleOwner])
 		about := testActAbout(testActSuspend, target.MemberId)
 		for _, test := range []struct {
 			name string
@@ -292,7 +308,7 @@ func TestOnlyOthersClientsTakeAStatement(t *testing.T) {
 		limitedJwt := *signIn.ByJwt
 		limitedJwt.Limited = true
 		limited := session.Testing_CreateClientSession(self.ctx, &limitedJwt)
-		device := newTestActDevice(t, self.ctx, owner, testActDeviceAge)
+		device := newTestActDevice(t, self.ctx, owner)
 
 		own, ownToo := self.addClient(t, owner, false), self.addClient(t, owner, false)
 		if code := self.act(t, signIn, testActAbout(testActClients, own), nil); code != "" || self.clientActive(t, own) {

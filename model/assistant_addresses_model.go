@@ -1,8 +1,9 @@
 package model
 
 // Where a person's assistants reach the private tools: the computers of
-// theirs that serve them now, and their network's MCP enclave (sidecar
-// assistant_address.go; owner decisions 1596 and 1597).
+// theirs that serve them now, a cloud computer of theirs included, and their
+// network's MCP enclave (sidecar assistant_address.go; owner decisions 1596,
+// 1597 and 1613).
 //
 // Read from the live names of the network and from whose device each one is,
 // so no app reports it and nothing is stored. A name is live only while its
@@ -89,7 +90,8 @@ func (self *SocketStore) liveNamesFrom(ctx context.Context, networkId connect.Id
 }
 
 // The devices of the network that the user signed in themself, by each one's
-// current binding. A tagged device is nobody's own.
+// current binding, and the tagged ones that they sponsor: a cloud computer
+// serves on its sponsor's yes, and no other tagged device can hold such a name.
 func getSidecarsOfUser(ctx context.Context, networkId server.Id, userId server.Id) (sidecarIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -101,8 +103,10 @@ func getSidecarsOfUser(ctx context.Context, networkId server.Id, userId server.I
 				INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
 				WHERE
 					sidecar_identity.network_id = $1 AND
-					network_client_owner.owner_user_id = $2 AND
-					NOT network_client_owner.tagged AND
+					(
+						NOT network_client_owner.tagged AND network_client_owner.owner_user_id = $2 OR
+						network_client_owner.tagged AND network_client_owner.sponsor_user_id = $2
+					) AND
 					sidecar_identity_binding.generation = (
 						SELECT MAX(current_binding.generation)
 						FROM sidecar_identity_binding current_binding
