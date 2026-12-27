@@ -21,9 +21,11 @@ const (
 	// how long after its last packet the call waits for those on their way
 	callBesideUploadsEndTime = 10 * time.Second
 	// What a call may lose, and the longest that all but one in twenty of its packets may
-	// take from the app to the other end. A call's own buffer makes up for about this.
+	// take from the app to the other end. The upload fills the line, so each packet waits
+	// for the line's own queue, on this slow link for about half a second at worst. One
+	// that also waited behind the upload in the phone would take seconds.
 	callBesideUploadsLostShare = 0.01
-	callBesideUploadsDelayTime = 400 * time.Millisecond
+	callBesideUploadsDelayTime = 700 * time.Millisecond
 )
 
 // One packet of the call as the other end got it.

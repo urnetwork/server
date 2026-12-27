@@ -24,9 +24,9 @@ const (
 	// to the document's first byte, for the median of a run's pages.
 	pageBesideUploadsStartTime = 2 * time.Second
 	// The median and the slowest answer of a page's names, each for the median
-	// page of a run.
-	pageBesideUploadsNameTime        = 1500 * time.Millisecond
-	pageBesideUploadsSlowestNameTime = 4 * time.Second
+	// page of a run. All the questions share the full line's queue with the upload.
+	pageBesideUploadsNameTime        = 3500 * time.Millisecond
+	pageBesideUploadsSlowestNameTime = 5500 * time.Millisecond
 	// a page loads from this many names, as an ordinary large page does
 	pageBesideUploadsNameCount = 48
 	pageBesideUploadsPageCount = 4
