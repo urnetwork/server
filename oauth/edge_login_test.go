@@ -798,11 +798,10 @@ func testEdgeGrantGate(t testing.TB, visitorPays protocol.AclVisitorPays, hosts 
 	return &testExchangeGate{status: sidecar.AclGateLoaded, snapshot: &sidecar.AclGateSnapshot{Config: &sidecar.ConfigState{}, Acl: state}}
 }
 
-// Community's rule on for the test (model.NetworkLogLocalSettings.CommunityLocal), with api holding entry 0 of every
-// hosted network's log: a Community network's log is then local and a compute plan's api's.
-func installTestCommunityLocal(t testing.TB) {
+// Api holds entry 0 of every hosted network's log for the test: a Community network's log is local and a compute
+// plan's api's.
+func installTestHostedGenesis(t testing.TB) {
 	t.Helper()
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) {
 		return true, nil
 	}))
@@ -825,17 +824,17 @@ func testEdgeProNetwork(t testing.TB, ctx context.Context, networkId server.Id) 
 	connect.AssertEqual(t, model.NetworkTierOfFresh(ctx, networkId), model.NetworkTierPro)
 }
 
-// A Community endpoint signs in on the network's names alone, whatever any projection holds: a host no grant names and
-// the apex sign the owner in, and a platform host, another network's member and a scope host do not. A compute plan's
-// twin, under the same verified state, still needs the grant: the host its grant names signs in, and the one it does
-// not is no client. With the rule off the Community network takes the projection, as before; and a code minted on a name alone
-// redeems nothing once the network's log is api's and no grant names the host.
+// A Community endpoint signs in on the network's names alone, whatever any projection holds: a host no grant names
+// and the apex sign the owner in, and a platform host, another network's member and a scope host do not. A compute
+// plan's twin, under the same verified state, still needs the grant: the host its grant names signs in, and the one
+// it does not is no client. A code minted on a name alone redeems nothing once the network's log is api's and no
+// grant names the host.
 func TestEdgeLoginCommunityEndpointSignsInOnItsNamesAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		installTestSignerKeys(t)
 		source := installTestCommunityEdgeLoginSource(t, testEdgeGrantGate(t, protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, "web"))
-		installTestCommunityLocal(t)
+		installTestHostedGenesis(t)
 		communityId, owner := testEdgeNetwork(t, ctx)
 		proId, proOwner := testEdgeNetwork(t, ctx)
 		testEdgeProNetwork(t, ctx, proId)
@@ -914,19 +913,6 @@ func TestEdgeLoginCommunityEndpointSignsInOnItsNamesAlone(t *testing.T) {
 		connect.AssertEqual(t, claims.NetworkId, proId)
 		refused(proBlog, proOwner)
 
-		// the rule off: every network takes its projection, as before
-		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false})
-		refused(communityBlog, owner)
-		signIn(communityWeb, owner, "nonce-off", false)
-		hostedCode, err := Authorize(ctx, testEdgeRequest(communityWeb, "nonce-hosted"), owner)
-		if err != nil {
-			t.Fatal(err)
-		}
-		restore()
-		if response, err := testEdgeRedeem(ctx, communityWeb, hostedCode); response != nil || !errors.Is(err, ErrInvalidCode) {
-			t.Fatal("a hosted code crossed into local policy")
-		}
-
 		// a code minted on a name alone, its network then Pro, its log api's: the redemption reads the grant, which
 		// names no blog
 		code, err := Authorize(ctx, testEdgeRequest(communityBlog, "nonce-upgrade"), owner)
@@ -957,7 +943,7 @@ func TestEdgeLoginCommunityVisitorPaysIsTheFrontsStatement(t *testing.T) {
 		ctx := t.Context()
 		installTestSignerKeys(t)
 		source := installTestCommunityEdgeLoginSource(t, testEdgeGrantGate(t, protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, "shop"))
-		installTestCommunityLocal(t)
+		installTestHostedGenesis(t)
 		communityId, owner := testEdgeNetwork(t, ctx)
 		proId, proOwner := testEdgeNetwork(t, ctx)
 		testEdgeProNetwork(t, ctx, proId)
@@ -1065,7 +1051,7 @@ func TestEdgeLoginCommunityChargeRequiresFreshConsentAfterUpgrade(t *testing.T) 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		installTestSignerKeys(t)
-		installTestCommunityLocal(t)
+		installTestHostedGenesis(t)
 		gate := &testExchangeGate{status: sidecar.AclGateLoaded}
 		source := installTestCommunityEdgeLoginSource(t, gate)
 		accepted := true

@@ -21,6 +21,8 @@ type sidecarAdmissionRead struct {
 
 // A refresh has one owner. Availability may wait for that owner to finish.
 type sidecarAdmissionRefresh struct {
+	// the read of sidecar.yml that the set is for
+	file *SidecarConfig
 	done chan struct{}
 }
 
@@ -65,29 +67,13 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 	if config := self.fresh(file, now); config != nil {
 		return config
 	}
-	refresh := self.refreshing.Load()
-	if refresh == nil {
-		candidate := &sidecarAdmissionRefresh{done: make(chan struct{})}
-		if self.refreshing.CompareAndSwap(nil, candidate) {
-			refresh = candidate
-			go func() {
-				defer close(refresh.done)
-				defer self.refreshing.Store(nil)
-				if self.fresh(file, now) != nil {
-					return
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), self.settings.AdmissionTimeout)
-				defer cancel()
-				var members map[Id]bool
-				HandleError(func() { members = self.load(ctx) })
-				config := file.withAdmissions(members)
-				self.latest.Store(&sidecarAdmissionRead{file: file, config: config, members: members, expires: now.Add(self.settings.RereadInterval)})
-			}()
-		} else {
-			refresh = self.refreshing.Load()
-		}
+	refresh := self.refresh(file, now)
+	// a refresh under way may be an earlier file's, whose set doesn't stand for this one: the next is this file's
+	for wait && refresh.file != file && self.fresh(file, now) == nil {
+		<-refresh.done
+		refresh = self.refresh(file, now)
 	}
-	if wait && refresh != nil {
+	if wait {
 		<-refresh.done
 	}
 	if config := self.fresh(file, now); config != nil {
@@ -105,6 +91,36 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 		}
 	}
 	return file
+}
+
+// The refresh under way, or a new one for file where none is.
+func (self *sidecarAdmissionReader) refresh(file *SidecarConfig, now time.Time) *sidecarAdmissionRefresh {
+	refresh := self.refreshing.Load()
+	for refresh == nil {
+		candidate := &sidecarAdmissionRefresh{file: file, done: make(chan struct{})}
+		if !self.refreshing.CompareAndSwap(nil, candidate) {
+			refresh = self.refreshing.Load()
+			continue
+		}
+		go self.read(candidate, now)
+		return candidate
+	}
+	return refresh
+}
+
+// Reads the set for refresh's file, and ends the refresh.
+func (self *sidecarAdmissionReader) read(refresh *sidecarAdmissionRefresh, now time.Time) {
+	defer close(refresh.done)
+	defer self.refreshing.Store(nil)
+	if self.fresh(refresh.file, now) != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), self.settings.AdmissionTimeout)
+	defer cancel()
+	var members map[Id]bool
+	HandleError(func() { members = self.load(ctx) })
+	config := refresh.file.withAdmissions(members)
+	self.latest.Store(&sidecarAdmissionRead{file: refresh.file, config: config, members: members, expires: now.Add(self.settings.RereadInterval)})
 }
 
 // Only listing changes. Enabled, writes, percent and every switch stay as

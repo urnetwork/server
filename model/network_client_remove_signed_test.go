@@ -44,7 +44,6 @@ type testRemoveSignedDevice struct {
 func newTestRemoveSignedNetwork(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
-	t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
 }
 
 // A device minted under mintSession, ephemeral or not, and bound to a new sidecar.
@@ -264,10 +263,10 @@ func TestRemoveClientSignedRemovesTheSubjectAtOnce(t *testing.T) {
 	})
 }
 
-// Each refusal answers its code in the 200 and changes nothing: the rule off, a client_id beside signed, a network
-// credential, a tagged or ephemeral client, bytes that are no statement, another sidecar's signature, a signature that
-// does not verify, another type, another network, a proposal carrying another type, an unpairing (alone and in a
-// proposal), and a subject the network does not hold.
+// Each refusal answers its code in the 200 and changes nothing: a client_id beside signed, a network credential, a
+// tagged or ephemeral client, bytes that are no statement, another sidecar's signature, a signature that does not
+// verify, another type, another network, a proposal carrying another type, an unpairing (alone and in a proposal),
+// and a subject the network does not hold.
 func TestRemoveClientSignedRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -306,10 +305,6 @@ func TestRemoveClientSignedRefusals(t *testing.T) {
 			}
 			requireRemoveSignedRefused(t, test.name, &RemoveNetworkClientArgs{Signed: corruptedBytes}, signer.session, RemoveClientSignedCodeSignedInvalid)
 		}
-
-		withoutRule := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		requireRemoveSignedRefused(t, "the rule off", &RemoveNetworkClientArgs{Signed: valid}, signer.session, RemoveClientSignedCodeNotLocal)
-		withoutRule()
 
 		requireRemoveSignedRefused(t, "a client_id beside signed", &RemoveNetworkClientArgs{ClientId: subject.clientId, Signed: valid}, signer.session, RemoveClientSignedCodeBadRequest)
 		requireRemoveSignedRefused(t, "the network credential", &RemoveNetworkClientArgs{Signed: valid}, owner, RemoveClientSignedCodeCallerRefused)
@@ -483,8 +478,8 @@ func TestRemoveClientSignedUnreadableRuleAnswersUnavailable(t *testing.T) {
 }
 
 // An ephemeral reap revokes the reaped client's identity where the network's log is local: a free network's, and a
-// paid one's whose upgrade has not adopted its log (no head). With the rule off, or on a paid network whose log api
-// holds, the reap deactivates the client alone, as before, and the tick's effects revoke the identity later.
+// paid one's whose upgrade has not adopted its log (no head). On a paid network whose log api holds, the reap
+// deactivates the client alone, as before, and the tick's effects revoke the identity later.
 func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -520,11 +515,7 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 			return identityActive
 		}
 
-		// the rule off: every log api's
-		ruleOff := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-rule-off", false, false, false), true)
-		connect.AssertEqual(t, reap(ruleOff), true)
-
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 		free := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-free", false, false, false), true)
 		connect.AssertEqual(t, reap(free), false)
 		if len(pendingRevWrites(t, ctx, free.sidecarId)) == 0 {

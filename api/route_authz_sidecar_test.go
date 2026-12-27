@@ -218,6 +218,7 @@ var sidecarAllowlist = []string{
 	// §5.15's (CORE-M1-06)
 	"POST /sidecar/bind",
 	"POST /sidecar/cloud-invite",
+	"POST /sidecar/enclave-invite",
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
 	"GET /sidecar/signing-key/([^/]+)",
@@ -579,7 +580,7 @@ func TestAnUnclassifiedRouteRefusesAStrictExpToken(t *testing.T) {
 	}
 }
 
-// Renewal, child minting and cloud invites require proof at the gate.
+// Renewal, child minting and both invites require proof at the gate.
 // The exchange checks its own (oauth/exchange.go).
 func TestStrictExpProofRoutes(t *testing.T) {
 	for _, route := range Routes() {
@@ -591,7 +592,7 @@ func TestStrictExpProofRoutes(t *testing.T) {
 			t.Errorf("%s wants a proof and is off the allowlist", key)
 		}
 	}
-	for _, key := range []string{"GET /auth/refresh", "POST /network/auth-client", "POST /sidecar/cloud-invite"} {
+	for _, key := range []string{"GET /auth/refresh", "POST /network/auth-client", "POST /sidecar/cloud-invite", "POST /sidecar/enclave-invite"} {
 		if !strictExpProofRoutes[key] {
 			t.Errorf("%s wants no proof", key)
 		}
@@ -672,7 +673,7 @@ func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 		authorization := "Bearer " + self.tokens.strictToken
 
 		routes := proofRoutes()
-		if len(routes) != 3 {
+		if len(routes) != 4 {
 			t.Fatalf("the proof routes = %d", len(routes))
 		}
 		for _, route := range routes {

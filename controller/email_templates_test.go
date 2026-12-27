@@ -150,6 +150,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{securityWalletNoticeSample(), false},
 		{securitySignInNoticeSample(model.SecuritySignInAdded, model.SecuritySignInRemoved), false},
 		{securityApiKeyNoticeSample(model.SecurityApiKeyCreated, model.SecurityApiKeyDeleted), false},
+		// a start of the indexer enclave that no person asked for, email only
+		{indexerRestartedSample(), false},
 		// the warning of a hosted proxy that sent to SMTP's port 25, email
 		// only
 		{hostedProxySmtpWarningSample(), false},

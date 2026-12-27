@@ -9,7 +9,7 @@ package model
 //	read        the team's IdPs and whether it requires one
 //	secret      give an IdP a new client secret
 //	remove      remove an IdP
-//	not require end the requirement
+//	not require end the requirement, and with it their own ended access
 //
 // and nothing else. The repair is no session and no token of the server's: it is
 // a random word that only POST /auth/team-repair reads, in its body, so no other
@@ -24,6 +24,11 @@ package model
 // can sign in in full, a repair does neither (owner decision 1453), whatever it
 // could do when it was given. Reading and a new secret stay open, since a secret
 // lets in nobody whom the provider keeps out.
+//
+// Ending the requirement lets that Owner in again in their own way, as removing
+// the IdP does and under the same condition: their own window, where it has
+// ended, goes with it. Nobody else's does. The team's log has it as a member let
+// in again, and the others are told so.
 //
 // Who gets one is a live Owner of the team: in its member rows, and in its
 // verified log, where no open proposal is about to remove them, change their
@@ -505,6 +510,7 @@ func (self *networkTeamRepairs) change(
 				refusal = change.removeInTx(tx, *args.IdpId, ssoRequired)
 			case NetworkTeamRepairNotRequire:
 				change.setSsoRequiredInTx(tx, false)
+				change.readmitOwnerInTx(tx, record.MemberId)
 			}
 			if refusal != "" {
 				result = refuse(NetworkTeamRepairErrorRefused, refusal)

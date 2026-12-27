@@ -66,7 +66,7 @@ type logMoveTest struct {
 
 func newLogMoveTest(t testing.TB, ctx context.Context, label string) *logMoveTest {
 	t.Helper()
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: false}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: false}))
 	t.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n"))
 	clientSession, userId := newSidecarBindTestClient(t, ctx, label)
 	keys := newSidecarBindTestKeys(t)

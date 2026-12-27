@@ -73,25 +73,25 @@ func testInternalGateNetworkCert(t testing.TB, world *internalGateTestWorld, net
 // mail and names: api, whose cache holds no log of it, says in the facts that its scope labels are not known here, before
 // its cache asked for the log and after it found none. smtp/25/mx, a one-label host and the policy's own host are
 // admitted for the network's device; a host in a scope and a scope's mail host are refused, since nothing here can prove
-// a scope of such a network. A compute plan's network, whose log api holds, answers 503 until that log is read, and its
+// a scope of such a network. A Team with a device from before it was one, its log not at api yet, gets the same facts,
+// and the sockets service, which reads it as hosted by its limits, opens nothing for it. A compute plan's network, whose log api holds, answers 503 until that log is read, and its
 // mail stays undecided till then.
 func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		if !server.SidecarMg5Linked() || !server.SidecarMg7Linked() || !server.SidecarMgC1Linked() {
+		if !server.SidecarMg1Linked() || !server.SidecarMg5Linked() || !server.SidecarMg6Linked() || !server.SidecarMg7Linked() || !server.SidecarMgC1Linked() {
 			return
 		}
 		ctx := tb.Context()
 		world := newInternalGateTestWorld(t, 2, 2)
 		tb.Cleanup(model.Testing_SetEnforceSidecarLimits(false))
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		// the world's log is at api, in its own store
 		hostedId := world.networkId
 		tb.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
 			return networkId == hostedId, nil
 		}))
 		now := server.NowUtc()
-		communityId, proId := server.NewId(), server.NewId()
-		for _, networkId := range []server.Id{communityId, proId, hostedId} {
+		communityId, proId, teamId := server.NewId(), server.NewId(), server.NewId()
+		for _, networkId := range []server.Id{communityId, proId, teamId, hostedId} {
 			model.Testing_CreateNetwork(ctx, networkId, "facts-"+networkId.String(), server.NewId())
 			if networkId != communityId {
 				model.AddTransferBalance(ctx, &model.TransferBalance{
@@ -109,6 +109,14 @@ func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO mail_network (network_id, create_time) VALUES ($1, $2)`, networkId, now))
 			})
 		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, teamId))
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, teamId))
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
+			`, server.NewId(), teamId, make([]byte, 32), now.Add(-48*time.Hour)))
+		})
 		model.Testing_SetNetworkComputePlan(ctx, hostedId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
 
 		// api's own cache over its own store, and the scope labels it verifies
@@ -242,6 +250,25 @@ func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 			}
 		}
 
+		// a Team whose log its own device still holds: the facts say so, and no listen of it is judged at all
+		if facts, err := deps.TlsListenFacts.ListenFacts(ctx, connect.Id(teamId)); err != nil || facts == nil || !facts.ScopeLabelsLocal || len(facts.ScopeLabels) != 0 {
+			t.Fatalf("the Team's facts are %+v, %v", facts, err)
+		}
+		if _, err := deps.Source.Genesis(ctx, sidecar.Id(teamId)); !errors.Is(err, sidecar.ErrAclGateApiReply) {
+			t.Fatalf("the sockets gate's source took api's marker for the Team: %v", err)
+		}
+		_, loaded := gate.Loads()
+		for _, read := range []string{"before its load", "after its load"} {
+			if view, err := gate.View(connect.Id(teamId)); view != nil || !errors.Is(err, socketsservice.ErrSocketGateUnloaded) {
+				t.Fatalf("%s the sockets gate judges the Team's listens by %T, %v", read, view, err)
+			}
+			select {
+			case <-loaded:
+			case <-time.After(time.Minute):
+				t.Fatal("the sockets gate never tried to load the Team")
+			}
+		}
+
 		// a log api holds: nothing is said of the network until it is read
 		if facts, err := deps.TlsListenFacts.ListenFacts(ctx, connect.Id(hostedId)); facts != nil || err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 			t.Fatalf("a log not read yet answered %+v, %v", facts, err)
@@ -261,14 +288,6 @@ func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 		}
 		if enabled, err := names.MailEnabled(ctx, connect.Id(hostedId)); err != nil || !enabled {
 			t.Fatalf("the hosted network's mail: %v, %v", enabled, err)
-		}
-
-		// with Community's rules off at api every log is api's, and one it does not hold is not read
-		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{})
-		facts, err = deps.TlsListenFacts.ListenFacts(ctx, connect.Id(communityId))
-		restore()
-		if facts != nil || err == nil || !strings.Contains(err.Error(), "HTTP 503") {
-			t.Fatalf("with the rules off the network answered %+v, %v", facts, err)
 		}
 	})
 }

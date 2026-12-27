@@ -543,7 +543,7 @@ func TestComputeTierRecordsTheNetworksPaidPeriod(t *testing.T) {
 		}
 		grant("pi_t3_tier_1", start, end)
 		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, start, end, model.ComputeTierStateActive)
-		if err := controller.ComputeMonthlyPaymentFailed(renewing.env, t3.ctx, renewing.settings, subscriptionId, "in_t3_tier_failed"); err != nil {
+		if err := controller.ComputeMonthlyPaymentFailed(renewing.env, t3.ctx, renewing.settings, subscriptionId, "in_t3_tier_failed", ""); err != nil {
 			t.Fatal(err)
 		}
 		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, start, end, model.ComputeTierStateRetry)

@@ -142,6 +142,26 @@ func TestEveryLiveSwitchIsRead(t *testing.T) {
 	}
 }
 
+// The plans' limits are lifted by one closing, with no line in sidecar.yml, and hold again once it is opened.
+func TestLivePlanLimitsLiftAndHoldAgain(t *testing.T) {
+	live := newTestLiveSwitches(t, "sidecar: {}")
+	if !live.next().PlanLimits() {
+		t.Fatal("the plans' limits do not hold before anything was sent")
+	}
+	live.send(switches.Closed, nil, "evs")
+	if !live.next().PlanLimits() {
+		t.Fatal("closing another switch lifts the plans' limits")
+	}
+	live.send(switches.Closed, nil, SidecarSwitchPlanLimits)
+	if live.next().PlanLimits() {
+		t.Fatal("closed, the plans' limits still hold")
+	}
+	live.send(switches.Open, nil, SidecarSwitchPlanLimits)
+	if !live.next().PlanLimits() {
+		t.Fatal("opened again, the plans' limits do not hold")
+	}
+}
+
 // What is wrong with the file on the host never opens a switch that was closed,
 // nor closes one that is open.
 func TestLiveSwitchesKeepTheLastGoodRead(t *testing.T) {

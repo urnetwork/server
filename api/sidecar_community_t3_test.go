@@ -3,14 +3,14 @@
 package api
 
 // FS-139's server half and FS-128's server clauses at T3 (storage-community-api; DESIGN.md §7.8's Community rows,
-// §7.10's Community paragraph, D-TEAM-38, D-ACL-26, §8.9; owner decision 816; questions storage-plan-remove-client-signed
-// and storage-plan-gates-in-grace): api's own route table and handlers over Postgres and Redis, with Community's rule
-// on (model.NetworkLogLocalSettings) for a free network and the MG groups sidecar_pending links. api writes no object
-// for a Community network, which is the clause, so nothing here needs the local stack's object store; no listing of
-// a store checks that no proj/ object was written, the paths here writing none.
+// §7.10's Community paragraph, D-TEAM-38, D-ACL-26, §8.9; owner decision 816; questions
+// storage-plan-remove-client-signed and storage-plan-gates-in-grace): api's own route table and handlers over
+// Postgres and Redis, for a free network and the MG groups sidecar_pending links. api writes no object for a
+// Community network, which is the clause, so nothing here needs the local stack's object store; no listing of a store
+// checks that no proj/ object was written, the paths here writing none.
 //
-//   - enrollment: an ephemeral key enrolls before any base with no no_genesis, which the rule off answers 403; an
-//     admission is refused 409 local_store, and an unreadable rule 503, with none of the key's uses spent
+//   - enrollment: an ephemeral key enrolls before any base with no no_genesis; an admission is refused 409
+//     local_store, and an unreadable rule 503, with none of the key's uses spent
 //   - api holds no projection: no network_acl_head row, no {acl_} key, GetNetworkAclHeads leaves the network out, and
 //     the internal projection and rows routes answer the gates' bearers 409 local_store, never cached, with 503 for a
 //     failed read of the rule; a network whose log is api's reads past the marker
@@ -65,7 +65,7 @@ func newCommunityT3Fixture(t testing.TB, ctx context.Context) (*routeAccessDbFix
 	t.Helper()
 	self := newRouteAccessDbFixture(t, ctx)
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.networkId)))
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.networkId, UserId: self.userId, NetworkName: self.networkName})
 	t.Cleanup(owner.Cancel)
 	return self, owner
@@ -123,24 +123,14 @@ func requireCommunityT3Refusal(t testing.TB, name string, w *httptest.ResponseRe
 	}
 }
 
-// Enrollment on Community (§7.8's enroll row, D-TEAM-38): an ephemeral key's enrollment waits for no base, where the
-// rule off answers 403 no_genesis before the network's base 1; an admission is refused 409 local_store, api having
-// no log to append it to, before the key's use is spent; a failed read of the rule answers 503 with nothing spent; and
-// the network gains no head or {acl_} key by any.
+// Enrollment on Community (§7.8's enroll row, D-TEAM-38): an ephemeral key's enrollment waits for no base; an
+// admission is refused 409 local_store, api having no log to append it to, before the key's use is spent; a failed
+// read of the rule answers 503 with nothing spent; and the network gains no head or {acl_} key by any.
 func TestCommunityEnrollmentWaitsForNoGenesisAndTakesNoAdmission(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self, owner := newCommunityT3Fixture(t, ctx)
 		bearer, authKeyId := newCommunityT3AuthKey(t, owner, &model.CreateAuthKeyArgs{Ephemeral: true})
-
-		// the rule off, api's log has no base 1 yet
-		withoutRule := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false})
-		withoutGenesis := model.Testing_SetNetworkEnrollHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
-			return false, nil
-		})
-		requireCommunityT3Refusal(t, "the rule off", self.communityEnroll(t, bearer, nil), http.StatusForbidden, model.NetworkEnrollCodeNoGenesis)
-		withoutGenesis()
-		withoutRule()
 
 		var enrolled model.NetworkEnrollResult
 		w := self.communityEnroll(t, bearer, nil)
@@ -267,8 +257,7 @@ func (self *communityT3Gate) require(t testing.TB, name string, networkId server
 }
 
 // api holds no projection of a Community network outside a grace, and its gates learn so: the internal routes answer
-// the local_store marker, and a failed read of the rule answers 503, never the marker. A network whose log is api's,
-// the rule off, reads past the marker to the sequencer, which this process does not hold (503).
+// the local_store marker, and a failed read of the rule answers 503, never the marker.
 func TestCommunityApiHoldsNoProjectionAndGatesLearnTheNetworkIsLocal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -280,15 +269,18 @@ func TestCommunityApiHoldsNoProjectionAndGatesLearnTheNetworkIsLocal(t *testing.
 			return false, errors.New("the tier is unreadable")
 		}).require(t, "an unreadable rule", self.networkId, http.StatusServiceUnavailable, false)
 
-		withoutRule := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false})
-		defer withoutRule()
-		newCommunityT3Gate(t, ctx, nil).require(t, "the rule off", self.networkId, http.StatusServiceUnavailable, true)
+		// a network whose log api holds reads past the marker to the sequencer, which this process does not hold
+		hosted := newRouteAccessDbFixture(t, ctx)
+		if err := model.Testing_HoldNetworkLog(ctx, hosted.networkId); err != nil {
+			t.Fatal(err)
+		}
+		newCommunityT3Gate(t, ctx, nil).require(t, "a log api holds", hosted.networkId, http.StatusServiceUnavailable, true)
 	})
 }
 
 // In a downgrade's grace the head stands for evs's and gkm's gates, while GetNetworkAclHeads, the contract gate's
 // heads, leaves the network out once the grace pass has started it (QD-1546), and the internal routes answer the
-// marker; a network with a head and no grace stays in the map, and with the rule off every head is there.
+// marker; a network with a head and no grace stays in the map.
 func TestCommunityGraceLeavesTheNetworkOutOfTheGatesHeads(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -319,13 +311,6 @@ func TestCommunityGraceLeavesTheNetworkOutOfTheGatesHeads(t *testing.T) {
 		_, listed = heads[hosted.networkId]
 		connect.AssertEqual(t, listed, true)
 		newCommunityT3Gate(t, ctx, nil).require(t, "a grace", self.networkId, http.StatusConflict, false)
-
-		withoutRule := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false})
-		defer withoutRule()
-		heads, err = model.GetNetworkAclHeads(ctx)
-		connect.AssertEqual(t, err, nil)
-		_, listed = heads[self.networkId]
-		connect.AssertEqual(t, listed, true)
 	})
 }
 

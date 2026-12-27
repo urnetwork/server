@@ -742,6 +742,10 @@ func (self *ConnectionAnnounce) run() {
 			// an isolated client (ACL group "isolated") is counted at once but
 			// is never a peer: no metadata, events or subscriptions
 			model.AddNetworkIsolatedPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
+		} else if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategorySidecar && peerProfile != nil {
+			// a device whose client is a declared no-egress sidecar's is
+			// counted at once and never a peer either
+			model.AddNetworkSidecarPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
 		} else if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategoryClient && peerProfile != nil {
 			// ttl 0: read-only lookup — extending the resident record's expiry
 			// is the resident keepalive's job, not the announce's
@@ -762,10 +766,9 @@ func (self *ConnectionAnnounce) run() {
 			}
 		}
 	}
-	// nothing is written toward sidecar_clients here: the resident's nomination
-	// counted and added a sidecar's client in one step, and its poll keeps the
-	// entry (model.AdmitSidecarClient). A write here could add a client the gate
-	// never admitted, one returning to a resident whose entry lapsed
+	// nothing is written to the connected sidecar set here: the resident's
+	// nomination added a sidecar's client, and its poll keeps the entry
+	// (model.AdmitSidecarClient)
 
 	nextTestTime := server.NowUtc().Add(self.settings.MaxTestTimeout)
 	nextTest := func() time.Duration {

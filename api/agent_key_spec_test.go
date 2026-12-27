@@ -158,6 +158,7 @@ var agentKeySpecAnswersFirst = map[string]int{
 	"GET /sidecar/identity":            http.StatusBadRequest,
 	"GET /sidecar/signing-key/([^/]+)": http.StatusBadRequest,
 	"POST /sidecar/cloud-invite":       http.StatusBadRequest,
+	"POST /sidecar/enclave-invite":     http.StatusBadRequest,
 }
 
 // Every route the spec says refuses an agent key answers a real one 403 with

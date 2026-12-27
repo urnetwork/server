@@ -137,3 +137,38 @@ func TestEarlyAccessRefreshKeepsMembersWithoutKeepingDisabledGates(t *testing.T)
 		t.Error("member retained after leaving")
 	}
 }
+
+// The file is read again while a refresh for its earlier read is under way: a caller that waits gets its own set, and a
+// member isn't told that they are out.
+func TestEarlyAccessWaitsForItsOwnFilesSet(t *testing.T) {
+	parse := func() *SidecarConfig {
+		file, err := parseSidecarConfig([]byte("sidecar: {evs: {enabled: true}}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	member := NewId()
+	release, entered := make(chan struct{}), make(chan struct{}, 2)
+	reader := &sidecarAdmissionReader{
+		settings: DefaultSidecarConfigSettings(), now: time.Now,
+		load: func(context.Context) map[Id]bool {
+			entered <- struct{}{}
+			<-release
+			return map[Id]bool{member: true}
+		},
+	}
+	reader.get(parse(), false)
+	<-entered
+	answers := make(chan bool)
+	go func() { answers <- reader.get(parse(), true).PreviewNetwork(member) }()
+	select {
+	case <-answers:
+		t.Fatal("a caller that waits got an answer before the set was read")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if !<-answers {
+		t.Fatal("a member was told that they are out")
+	}
+}

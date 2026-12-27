@@ -617,6 +617,139 @@ func TestATeamsRepairLeavesRemovalToAnotherOwner(t *testing.T) {
 	})
 }
 
+// An Owner whose window ended while the provider was broken ends the requirement
+// with their repair, and signs in their own way then: their own window goes with
+// it, theirs alone, once, in the log and told to the others. While another Owner
+// can sign in, who may come back between the page and the act, nothing is lifted.
+// A window still ahead stays, and so does everybody's where a full sign-in ends
+// the requirement.
+func TestARepairThatEndsTheRequirementLetsItsOwnerBackIn(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		type stand struct {
+			self          *idpChangeFixture
+			now           *time.Time
+			repairs       *networkTeamRepairs
+			ownerUserId   server.Id
+			ownerMemberId server.Id
+			otherUserId   server.Id
+			otherMemberId server.Id
+			lateUserId    server.Id
+		}
+		newStand := func(ownerWindow time.Duration) *stand {
+			self := newIdpChangeFixture(t)
+			now := server.NowUtc()
+			at := &stand{self: self, now: &now, repairs: testNetworkTeamRepairs(&now), ownerUserId: self.owner.ByJwt.UserId}
+			at.ownerMemberId = GetNetworkMemberOfUser(self.ctx, self.networkId, at.ownerUserId).MemberId
+			at.otherUserId, at.otherMemberId, _ = self.person(t, NetworkMemberRoleOwner)
+			at.lateUserId, _, _ = self.person(t, NetworkMemberRoleMember)
+			self.signIn(self.first, at.ownerUserId, now.Add(-ownerWindow))
+			self.signIn(self.first, at.otherUserId, now.Add(-9*24*time.Hour))
+			self.signIn(self.first, at.lateUserId, now.Add(-9*24*time.Hour))
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, self.networkId))
+			})
+			log := testTeamLog{at.ownerMemberId: true, at.otherMemberId: true}
+			at.repairs.tipLog = func(ctx context.Context, networkId server.Id) (networkTeamRepairLog, error) { return log, nil }
+			return at
+		}
+		give := func(at *stand) string {
+			t.Helper()
+			repair, err := at.repairs.give(at.self.ctx, at.self.networkId, at.ownerUserId)
+			if err != nil || repair == nil {
+				t.Fatalf("the repair: %v", err)
+			}
+			return repair.Token
+		}
+		notRequire := func(at *stand, token string) *NetworkTeamRepairResult {
+			t.Helper()
+			result, err := at.repairs.repair(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairNotRequire}, at.self.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		deadlineOf := func(at *stand, userId server.Id) *time.Time {
+			return GetNetworkMemberOfUser(at.self.ctx, at.self.networkId, userId).ReauthDeadline
+		}
+
+		// the other came back after the page was read: refused, and nothing is lifted
+		at := newStand(8 * 24 * time.Hour)
+		ctx, networkId := at.self.ctx, at.self.networkId
+		token := give(at)
+		at.self.signIn(at.self.first, at.otherUserId, *at.now)
+		if result := notRequire(at, token); result.Error == nil || result.Error.Code != NetworkTeamRepairErrorOtherOwner {
+			t.Fatalf("while another Owner can sign in: %+v", result)
+		}
+		if deadlineOf(at, at.ownerUserId) == nil || at.self.isIn(at.ownerUserId) || !GetNetworkTeam(ctx, networkId).SsoRequired || testAdminEventCount(ctx, networkId, AdminEventActionMemberReadmit) != 0 {
+			t.Fatal("a refused repair let its Owner in")
+		}
+
+		// the other's window ends again
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET reauth_deadline = $2 WHERE member_id = $1`, at.otherMemberId, *at.now))
+		})
+		if result := notRequire(at, token); result.Error != nil || result.Idp.SsoRequired {
+			t.Fatalf("the requirement's end: %+v", result)
+		}
+		if !at.self.isIn(at.ownerUserId) || deadlineOf(at, at.ownerUserId) != nil {
+			t.Fatal("the Owner who repaired it is still refused in their own way")
+		}
+		if _, _, err := MintNetworkSignIn(ctx, at.ownerUserId, networkId, "password", false); err != nil {
+			t.Fatalf("the Owner's full sign-in after the repair: %v", err)
+		}
+		if at.self.isIn(at.otherUserId) || at.self.isIn(at.lateUserId) || deadlineOf(at, at.otherUserId) == nil || deadlineOf(at, at.lateUserId) == nil {
+			t.Fatal("somebody else came back with the Owner who repaired it")
+		}
+		connect.AssertEqual(t, testAdminEventCount(ctx, networkId, AdminEventActionSsoRequiredOff), 1)
+		readmits := 0
+		for _, event := range GetNetworkAdminEvents(ctx, networkId, 0, 100) {
+			if event.Action == AdminEventActionMemberReadmit {
+				readmits += 1
+				if event.TargetId == nil || *event.TargetId != at.ownerMemberId || event.ActorId == nil || *event.ActorId != at.ownerUserId {
+					t.Fatalf("the log's event is of another: %+v", event)
+				}
+			}
+		}
+		connect.AssertEqual(t, readmits, 1)
+		told := map[string]bool{}
+		for _, notice := range unsentTestNotices(t, ctx, networkId, SecurityNetworkAuthorityTemplateName) {
+			for _, change := range notice.changes(t) {
+				action, _ := change["action"].(string)
+				told[action] = true
+			}
+		}
+		if !told[SecurityNetworkAuthorityMemberReadmit] || !told[SecurityNetworkAuthoritySsoNotRequired] {
+			t.Fatalf("the others were told of %v", told)
+		}
+		// once: a window that ends later stays ended for the same repair
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET reauth_deadline = $2 WHERE member_id = $1`, at.ownerMemberId, *at.now))
+		})
+		notRequire(at, token)
+		if at.self.isIn(at.ownerUserId) || testAdminEventCount(ctx, networkId, AdminEventActionMemberReadmit) != 1 {
+			t.Fatal("one repair let its Owner in twice")
+		}
+
+		// a window still ahead is no ended access
+		ahead := newStand(24 * time.Hour)
+		before := *deadlineOf(ahead, ahead.ownerUserId)
+		if result := notRequire(ahead, give(ahead)); result.Error != nil {
+			t.Fatalf("with a window ahead: %+v", result.Error)
+		}
+		if after := deadlineOf(ahead, ahead.ownerUserId); after == nil || !after.Equal(before) || testAdminEventCount(ahead.self.ctx, ahead.self.networkId, AdminEventActionMemberReadmit) != 0 {
+			t.Fatalf("a window ahead became %v", after)
+		}
+
+		// a full sign-in's end of the requirement lets nobody in
+		full := newStand(24 * time.Hour)
+		result, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: false}, full.self.owner)
+		requireIdpChange(t, "no longer required", result, err, "")
+		if full.self.isIn(full.otherUserId) || full.self.isIn(full.lateUserId) || testAdminEventCount(full.self.ctx, full.self.networkId, AdminEventActionMemberReadmit) != 0 {
+			t.Fatal("the end of the requirement let somebody in")
+		}
+	})
+}
+
 // The log went on after a repair read it: it reads the log again, and gives up
 // where that never catches up.
 func TestATeamsRepairReadsALogThatWentOnAgain(t *testing.T) {

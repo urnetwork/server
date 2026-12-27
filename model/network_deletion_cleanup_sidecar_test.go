@@ -161,7 +161,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 var (
 	deletedNetworkOwedGoneTables = []string{
 		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "mail_dns_observation", "smtp_dmarc_source", "feedback_pause",
-		"compute_terms", "compute_auto_renew", "compute_other_plan", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
+		"compute_terms", "compute_auto_renew", "compute_other_plan", "compute_abuse_hold", "compute_credit_closed", "compute_overrun_question", "compute_direct_mismatch",
 		"compute_mcp_enclave",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
@@ -261,6 +261,7 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 			networkId,
 		))
 		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO compute_overrun_question (network_id,provider,paused,revision) VALUES ($1,2,true,2)`, networkId))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO compute_credit_closed (network_id, start_time, seen_time, extended_days) VALUES ($1, now(), now(), 0)`, networkId))
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`

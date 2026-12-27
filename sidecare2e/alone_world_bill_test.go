@@ -23,8 +23,14 @@ type aloneChutesBill struct {
 var _ computeservice.ComputeTeeAuthority = (*aloneChutesBill)(nil)
 var _ computeservice.ComputeTeeServedAuthority = (*aloneChutesBill)(nil)
 
+// Until when the account and a price stand: the broker asks for both more than once during a call, and refuses it as out of
+// capacity where an answer moved with the clock.
+func aloneBillUntil(now time.Time) time.Time {
+	return now.UTC().Truncate(24 * time.Hour).Add(48 * time.Hour)
+}
+
 func (self *aloneChutesBill) eligibility(now time.Time) computeservice.ComputeTeeEligibility {
-	return computeservice.ComputeTeeEligibility{AccountId: aloneChutesAccount, UnitId: aloneChutesUnit, Until: now.Add(time.Hour)}
+	return computeservice.ComputeTeeEligibility{AccountId: aloneChutesAccount, UnitId: aloneChutesUnit, Until: aloneBillUntil(now)}
 }
 
 func (self *aloneChutesBill) CheckAccount(_ context.Context, now time.Time) (computeservice.ComputeTeeEligibility, error) {
@@ -37,7 +43,7 @@ func (self *aloneChutesBill) CheckTechnical(_ context.Context, _ *sidecar.Comput
 
 // A cent a call at most.
 func (self *aloneChutesBill) Quote(context.Context, string, uint64) (computeservice.ComputeTeeQuote, error) {
-	return computeservice.ComputeTeeQuote{ContractId: "journeys-prices", BillingScope: "journeys", Until: time.Now().Add(30 * time.Minute), ReserveUnits: 10_000_000, NanoUsdPerUnit: 1}, nil
+	return computeservice.ComputeTeeQuote{ContractId: "journeys-prices", BillingScope: "journeys", Until: aloneBillUntil(time.Now()), ReserveUnits: 10_000_000, NanoUsdPerUnit: 1}, nil
 }
 
 func (self *aloneChutesBill) Bind(_ context.Context, lookup computeservice.ComputeTeeLookup) (computeservice.ComputeTeeLookup, error) {

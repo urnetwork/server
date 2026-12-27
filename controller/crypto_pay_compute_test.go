@@ -6,6 +6,7 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // The amount of a quantity of steps: $5 a step, 1 to 20 steps, nothing else.
@@ -130,6 +132,44 @@ func TestCryptoComputeIntentRefusals(t *testing.T) {
 	result, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: CryptoItemComputeCredits, NetworkName: "someone"}, clientSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.Error != nil && result.Error.Code == PurchaseErrorCodeItemUnavailable, true)
+}
+
+// Where the network keeps its own storage, compute credit takes the person's own sign-in: a device's token and a key are
+// refused before anything is priced, and everything else sells as before.
+func TestCryptoComputeIntentTakesThePersonsSignInWhereTheNetworkKeepsItsStorage(t *testing.T) {
+	cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
+	cryptoTestResetLimiters()
+	t.Cleanup(cryptoTestResetLimiters)
+	deps, ownStorage := cryptoComputeDeps, cryptoComputeNetworkOwnStorage
+	cryptoComputeDeps = &ComputeStoreDeps{Active: func() bool { return false }}
+	t.Cleanup(func() { cryptoComputeDeps, cryptoComputeNetworkOwnStorage = deps, ownStorage })
+	cryptoTestHasAuthMethod(t, true)
+	keyId := server.NewId()
+	for name, edit := range map[string]func(clientSession *session.ClientSession){
+		"the person": nil,
+		"a device": func(clientSession *session.ClientSession) {
+			clientSession.ByJwt = clientSession.ByJwt.Client(server.NewId(), server.NewId())
+		},
+		"a key":           func(clientSession *session.ClientSession) { clientSession.ApiKeyAuthenticated = true },
+		"a key's sign-in": func(clientSession *session.ClientSession) { clientSession.ByJwt.ApiKeyId = &keyId },
+	} {
+		for _, own := range []bool{true, false} {
+			cryptoComputeNetworkOwnStorage = func(ctx context.Context, networkId server.Id) bool { return own }
+			clientSession := solanaTestPaymentSession(server.NewId())
+			if edit != nil {
+				edit(clientSession)
+			}
+			result, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: CryptoItemComputeCredits, Quantity: 5}, clientSession)
+			// past the refusal it is the ledger that this binary lacks
+			code := PurchaseErrorCodeItemUnavailable
+			if own && edit != nil {
+				code = PurchaseErrorCodeMayNotBuy
+			}
+			if err != nil || result == nil || result.Error == nil || result.Error.Code != code {
+				t.Errorf("%s, own storage %v: %+v, %v", name, own, result, err)
+			}
+		}
+	}
 }
 
 // One slot may never hand out an invoice of another quantity, even if it

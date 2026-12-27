@@ -365,6 +365,40 @@ func (self *networkIdpChange) setSsoRequiredInTx(tx server.PgTx, required bool) 
 	}
 }
 
+// Lifts the caller's own window where it has ended, for an Owner whose repair
+// ended the requirement while no other Owner can sign in (the caller of this has
+// asked that in tx). It is a member let in again, in the log and to the others.
+func (self *networkIdpChange) readmitOwnerInTx(tx server.PgTx, memberId server.Id) {
+	tag := server.RaisePgResult(tx.Exec(
+		self.ctx,
+		`
+			UPDATE network_member
+			SET reauth_deadline = NULL
+			WHERE
+				network_id = $1 AND
+				member_id = $2 AND
+				user_id = $3 AND
+				role = $4 AND
+				NOT pending AND
+				reauth_deadline <= $5
+		`,
+		self.networkId,
+		memberId,
+		self.userId,
+		string(NetworkMemberRoleOwner),
+		self.now,
+	))
+	if tag.RowsAffected() != 1 {
+		return
+	}
+	AddAdminEventInTx(self.ctx, tx, self.event(AdminEventActionMemberReadmit, AdminEventTargetMember, &memberId))
+	oweSecurityNetworkAuthorityNoticeInTx(self.ctx, tx, self.networkId, &SecurityNetworkAuthorityChange{
+		ChangeTime: self.now,
+		Action:     SecurityNetworkAuthorityMemberReadmit,
+		Via:        securityNoticeVia(self.ctx),
+	})
+}
+
 // Whether the caller signed in through the IdP the team uses within a window:
 // their identity there is linked, and their access runs from such a sign-in.
 func (self *networkIdpChange) signedInThroughUsedIdpInTx(tx server.PgTx) (signedIn bool) {

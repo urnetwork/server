@@ -27,13 +27,12 @@ package model
 //	             closes or expires
 //
 // A log api holds frozen through a downgrade's grace takes no tick (owner
-// decision of 2026-12-08): while Community's rules hold at api, both tasks skip a
-// network whose grace the pass has started, by GetNetworkAclHeads's own test
-// (NetworkAclLogFrozenInGrace). A reap's tick then appends nothing, and the
-// network's next tick, which a later reap schedules, names those reaps too, as it
-// names one whose tick a crash lost; an activation is looked at again
-// ActivationRecheckInterval on, as one api does not take yet, and lands once the
-// grace ends.
+// decision of 2026-12-08): both tasks skip a network whose grace the pass has
+// started, by GetNetworkAclHeads's own test (NetworkAclLogFrozenInGrace). A
+// reap's tick then appends nothing, and the network's next tick, which a
+// later reap schedules, names those reaps too, as it names one whose tick a
+// crash lost; an activation is looked at again ActivationRecheckInterval on,
+// as one api does not take yet, and lands once the grace ends.
 //
 // A tick is judged by ConfigLog.CheckTick, the verdict every reader gives it at
 // its position, an activation from its proposal's row, so api appends no tick

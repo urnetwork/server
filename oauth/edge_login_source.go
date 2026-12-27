@@ -22,9 +22,7 @@ import (
 // downgrade's grace too, while api's frozen log stands, since only evs's and gkm's gates
 // judge that state (question storage-plan-gates-in-grace, QD-1546), and for a paid network
 // whose log stays local until its adoption. The rule is read fresh, ahead of the
-// projection, and a read that fails answers an error, so no endpoint is guessed. With the
-// rule off (NetworkLogLocalSettings.CommunityLocal) every network takes the projection, as
-// before.
+// projection, and a read that fails answers an error, so no endpoint is guessed.
 type projectionEdgeLoginSource struct {
 	gate ExchangeGate
 }

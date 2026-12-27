@@ -25,6 +25,8 @@ import (
 
 type aloneEdge struct {
 	stack *dnsCertsStack
+	// ends the work on the certificates' orders: before the test returns, since its database goes then
+	stop func()
 
 	stateLock sync.Mutex
 	// the cookies of each browser, by the name that a journey gives it
@@ -59,10 +61,10 @@ func startAloneEdge(t testing.TB, world *World) *aloneEdge {
 			}
 		}
 	})
-	world.T3().OnClose(func() {
+	self.stop = func() {
 		cancel()
 		orders.Wait()
-	})
+	}
 	return self
 }
 
