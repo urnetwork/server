@@ -703,6 +703,7 @@ func removeSidecarIdentitiesInTx(ctx context.Context, tx server.PgTx, networkId 
 		}
 	})
 	WriteRevocations(ctx, tx, revocations)
+	removeSidecarLetInsInTx(ctx, tx, networkId)
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`

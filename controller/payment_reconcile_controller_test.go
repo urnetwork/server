@@ -360,6 +360,8 @@ type stripeReconcileTestEnv struct {
 	// in disputes, and answers any other id 404 as Stripe does
 	disputeReadRequests atomic.Int64
 
+	cancellations stripeTestCancellations
+
 	testServer *httptest.Server
 }
 
@@ -426,6 +428,12 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
+		env.cancellations.handler(func() map[string]map[string]any { return env.fullInvoices }, func(w http.ResponseWriter, object any) {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(object)
+		})(w, r)
+	})
 	mux.HandleFunc("GET /v1/invoices", func(w http.ResponseWriter, r *http.Request) {
 		env.listRequests.Add(1)
 		if subscriptionId := r.URL.Query().Get("subscription"); subscriptionId != "" {

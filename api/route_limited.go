@@ -200,6 +200,7 @@ var limitedSignInRefusedRoutes = map[string]bool{
 	"POST /sidecar/bind":                   true,
 	"POST /sidecar/cloud-invite":           true,
 	"POST /sidecar/enclave-invite":         true,
+	"POST /sidecar/let-in":                 true,
 	"POST /sidecar/waiting-refuse":         true,
 
 	"PUT /network/bridge/share/([^/]+)/statement": true,
@@ -208,7 +209,7 @@ var limitedSignInRefusedRoutes = map[string]bool{
 // Whether a limited sign-in is refused on the route.
 func limitedSignInRefused(routeKey string, access routeAccess) bool {
 	switch access {
-	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout:
+	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 		return !limitedSignInRoutes[routeKey]
 	}
 	return limitedSignInRefusedRoutes[routeKey]

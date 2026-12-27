@@ -264,6 +264,7 @@ func TestAgentKeysClientTokensAdministerNothing(t *testing.T) {
 				routeAccessNetwork,
 				routeAccessAppAdmin,
 				routeAccessOwnClientPayout,
+				routeAccessOwnDevice,
 			)
 		}
 

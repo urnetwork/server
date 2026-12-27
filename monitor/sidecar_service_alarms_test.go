@@ -40,7 +40,7 @@ func TestSidecarServiceAlarmWarnsFromItsFirstLine(t *testing.T) {
 		frame   string
 	}{
 		{service: "evs", line: envelope("evs", "E", "place.go:474") + "[evs] alarm place_invalid: " + said, frame: "evs/place_invalid"},
-		{service: "gkm", line: envelope("gkm", "E", "service.go:283") + "[gkm] alarm key_package_ref: a KeyPackageRef holds other bytes", frame: "gkm/key_package_ref"},
+		{service: "gkm", line: envelope("gkm", "E", "service.go:283") + "[gkm] alarm delegation_key_conflict: a forwarding Delegation's key object holds other bytes", frame: "gkm/delegation_key_conflict"},
 		{service: "taskworker", line: "E1225 07:30:32.451126    8440 evs_budget_loop.go:143] [evs] alarm evacuate_stuck: 4 minute directories wait", frame: "evs/evacuate_stuck"},
 		// a kind followed by a word, and an error that reads as a transport's
 		{service: "evs", line: envelope("evs", "E", "read_streams.go:149") + "[evs] alarm read streams: repo 0123456789abcdef ref 01: i/o timeout", frame: "evs/read"},

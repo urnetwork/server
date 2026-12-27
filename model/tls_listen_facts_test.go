@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/socketsservice"
 
 	"github.com/urnetwork/server"
@@ -37,6 +38,19 @@ func testDnsScopeSource(t testing.TB, networkId server.Id, scopes ...string) {
 		}
 		return scopes, true
 	}))
+}
+
+// Installs the scope source of a process that has read no log yet: its own gate cache over an empty store.
+func testDnsScopeSourceUnread(t testing.TB, ctx context.Context) {
+	t.Helper()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	settings := sidecar.DefaultAclGateSettings()
+	settings.PollInterval = 0
+	settings.Log = sidecar.NewNoopLogger()
+	source := sidecar.NewAclGateDirectSource(sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil), sidecartest.NewFakeBlobs(clock, nil, nil, nil), settings)
+	cache := sidecar.NewAclGateCache(ctx, source, clock, settings)
+	t.Cleanup(cache.Close)
+	t.Cleanup(SetDnsScopeLabelSource(DnsScopeLabelSourceOf(cache)))
 }
 
 // A P-256 CSR naming names.

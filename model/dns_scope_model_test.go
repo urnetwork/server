@@ -23,7 +23,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -195,19 +194,6 @@ func TestDnsRecordsJudgeEachOwnerInItsScope(t *testing.T) {
 			t.Errorf("no source: %v", err)
 		}
 	})
-}
-
-// Installs the scope source of a process that has read no log yet: its own gate cache over an empty store.
-func testDnsScopeSourceUnread(t testing.TB, ctx context.Context) {
-	t.Helper()
-	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
-	settings := sidecar.DefaultAclGateSettings()
-	settings.PollInterval = 0
-	settings.Log = sidecar.NewNoopLogger()
-	source := sidecar.NewAclGateDirectSource(sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil), sidecartest.NewFakeBlobs(clock, nil, nil, nil), settings)
-	cache := sidecar.NewAclGateCache(ctx, source, clock, settings)
-	t.Cleanup(cache.Close)
-	t.Cleanup(SetDnsScopeLabelSource(DnsScopeLabelSourceOf(cache)))
 }
 
 // Gives the network a head row, and api its log, as its first base does.

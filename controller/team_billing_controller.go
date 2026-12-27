@@ -206,15 +206,13 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 		result.Seats = seats
 		for _, seat := range model.LiveTeamSeatsWithQuery(ctx, tx, networkId, now) {
 			subscription := &NetworkTeamSubscription{
-				Market:  string(seat.Market),
-				Term:    teamTermOf(seat.YearTerm),
-				Seats:   seat.SeatCount,
-				Renews:  seat.Renews,
-				EndTime: seat.PeriodEndTime,
-				Metered: seat.Market == model.SubscriptionMarketStripe && !seat.YearTerm && 0 < seat.BaseSeatCount,
-			}
-			if seat.Renews {
-				subscription.NextSeats = seat.NextSeatCount
+				Market:    string(seat.Market),
+				Term:      teamTermOf(seat.YearTerm),
+				Seats:     seat.SeatCount,
+				NextSeats: seat.RenewedSeatCount(),
+				Renews:    seat.Renews,
+				EndTime:   seat.PeriodEndTime,
+				Metered:   seat.Market == model.SubscriptionMarketStripe && !seat.YearTerm && 0 < seat.BaseSeatCount,
 			}
 			seats.Next += subscription.NextSeats
 			seats.Least += seat.BaseSeatCount

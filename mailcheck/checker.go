@@ -219,7 +219,7 @@ func (self *Checker) send(ctx context.Context, key string, route monitor.MailAut
 		next.State = stateRefused
 		self.say("send "+route.Provider, "test mail to "+name+" was refused by ur, and isn't tried again today: see mailcheck ur mail status")
 	default:
-		self.say("send "+route.Provider, "nobody knows whether test mail to "+name+" went, so it isn't sent again today")
+		self.say("send "+route.Provider, "nobody knows whether test mail to "+name+" went, so it isn't sent again today: mailcheck ur mail status says whether ur can send")
 	}
 	if err := self.journal.put(key, next); err != nil {
 		self.say("journal", "what was sent can't be written down, so after a restart it counts as unknown: "+err.Error())

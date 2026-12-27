@@ -36,7 +36,7 @@ stages:
         open: "people and production: the three documents published and the canary live (owner decisions 77, 99, 119)"
       - item: "track B staffed by M2's exit, or §23.5's fallback (R-PHASE-10, X15)"
         open: "people: four engineers on mail and burner by M2's exit (owner decision 9), or team A builds M5 before M6 and the owner hears then"
-      - item: "§23.7's M0 lead times and the MLS subset's start in M0 (D-PHASE-4)"
+      - item: "§23.7's M0 lead times (D-PHASE-4)"
         open: "people and hardware: the file cluster's hosts and PM9A3 set before M2's exit, urnetwork/minio before any push, the app releases before stage 2, and ur.network renewed past 2027-07-02 (§23.7)"
       - item: "a person signs RS1 (§23.8)"
         open: "people: the owner approves the release"

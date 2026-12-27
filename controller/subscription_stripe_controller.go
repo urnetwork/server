@@ -1499,6 +1499,29 @@ func stripeCreditInvoicePaidInConn(connOwner server.PgConn,
 // in full, or disputed with the funds withdrawn, before its credit.
 const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
 
+// Whether the invoice's payment went back before its credit, so that nothing
+// is granted. Support has the record once however many deliveries come.
+func stripeWithholdReversedCreditInTx(tx server.PgTx, ctx context.Context, networkId server.Id, invoiceId string) (withheld bool) {
+	reversal := model.GetStripeInvoiceReversalInTx(tx, ctx, invoiceId)
+	if reversal == nil {
+		return false
+	}
+	model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketStripe,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionCreditWithheld,
+		Evidence:  invoiceId,
+		Details: map[string]any{
+			"reason":   stripeCreditWithheldReasonPaymentReversed,
+			"reversal": reversal.ReversalId,
+			"charge":   reversal.ChargeId,
+		},
+	})
+	glog.Infof("[sub]invoice %s: its payment was refunded or disputed before its credit; not credited\n", invoiceId)
+	return true
+}
+
 // stripeCreditInvoicePaidInTx is one attempt of the credit, in the caller's
 // ReadCommitted transaction: the stripe_invoice ledger gate, then the renewal
 // and the pro balance, then the sales notice of the new payment. The credit's
@@ -1539,22 +1562,7 @@ func stripeCreditInvoicePaidInTx(
 		glog.Infof("[sub]invoice %s already credited; ignoring redelivery\n", invoiceId)
 		return false, nil
 	}
-	if reversal := model.GetStripeInvoiceReversalInTx(tx, ctx, invoiceId); reversal != nil {
-		// the money went back before the credit: nothing is granted, and
-		// support has the record once however many deliveries come
-		model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
-			RunId:     server.NewId(),
-			Store:     model.SubscriptionMarketStripe,
-			NetworkId: &networkId,
-			Action:    model.PaymentReconcileActionCreditWithheld,
-			Evidence:  invoiceId,
-			Details: map[string]any{
-				"reason":   stripeCreditWithheldReasonPaymentReversed,
-				"reversal": reversal.ReversalId,
-				"charge":   reversal.ChargeId,
-			},
-		})
-		glog.Infof("[sub]invoice %s: its payment was refunded or disputed before its credit; not credited\n", invoiceId)
+	if stripeWithholdReversedCreditInTx(tx, ctx, networkId, invoiceId) {
 		return false, nil
 	}
 
@@ -1693,6 +1701,8 @@ func stripeRecordSecondSubscriptionInTx(
 //	    -> end the invoice's renewal + the pro balance it granted
 //	       (EndReconciledEntitlementForTransactions, market=stripe scoped to
 //	       that invoice -- the same shape the reconciler's end repair uses)
+//	    -> a Team's: the period or the added seats that it paid for, and the
+//	       compute credit it billed (team_stripe_refund.go)
 //	charge carries an invoice we never credited        -> refund_unmatched event
 //	    (the invoice's credit, if it comes later, is withheld unless the
 //	    refund was partial: stripeCreditInvoicePaidInTx)
@@ -1907,9 +1917,17 @@ func stripeHandleDisputeFunds(
 //   - the dispute's own clawback ended it (its disputed event says so). A window
 //     cut for another reason stays cut.
 //   - the charge is not refunded in full.
-//   - Stripe still bills the subscription: the hourly reconcile ends a window
-//     whose subscription is over, so a restore there would not last.
-//   - the paid period, with its manual-payment grace, is still running.
+//   - the paid period is still running, with its manual-payment grace while
+//     Stripe bills the subscription.
+//
+// The subscription can be over: the server cancels it with a chargeback that
+// ends the plan (stripe_refund_cancel.go), and a won one doesn't renew it. The
+// time paid for comes back all the same, and the hourly reconcile leaves such a
+// window to the end of its paid period (model.StripePaymentWonBackInConn).
+//
+// A Team's payment gives back its period or its added seats by the record its
+// dispute's event keeps, to the end of the paid period, too
+// (model.RestoreTeamCardPaymentInTx).
 //
 // The renewal and its Pro balance get the end the invoice's credit computes. A
 // balance retention already removed has a zero-byte Pro marker in its place
@@ -2049,6 +2067,12 @@ func stripeRestoreWonDisputeInConn(
 		if giftOrderId := model.GetGiftOrderIdForStripeSessionInConn(connOwner, ctx, checkoutSessionId); giftOrderId != nil {
 			return stripeHandleGiftDisputeClosedInConn(connOwner, dispute, charge.Id, *giftOrderId, clientSession, audit)
 		}
+		if checkoutSessionId == "" {
+			// a charge of an API version that names no invoice
+			if charge.Invoice, err = stripeInvoiceIdForPaymentIntent(ctx, charge.PaymentIntent); err != nil {
+				return nil, err
+			}
+		}
 	}
 	details := map[string]any{
 		"charge":     charge.Id,
@@ -2057,6 +2081,7 @@ func stripeRestoreWonDisputeInConn(
 	}
 	reason := ""
 	var credit *stripeInvoiceCredit
+	teamSubscription := &model.TeamCardSubscription{}
 	switch {
 	case charge.Invoice == "" && checkoutSessionId == "":
 		// paid through nothing this server sold
@@ -2086,15 +2111,17 @@ func stripeRestoreWonDisputeInConn(
 			return nil, err
 		}
 		details["subscription_status"] = sub.Status
-		if !stripeSubscriptionBilling(sub.Status) {
-			reason = "subscription_not_billing"
-		} else if !now.Before(credit.endTime) {
+		if credit.team != nil {
+			teamSubscription.Ended = stripeSubscriptionTerminal(sub.Status)
+			teamSubscription.Renews = !sub.CancelAtPeriodEnd
+		} else if !now.Before(credit.endTime) || !stripeSubscriptionBilling(sub.Status) && !now.Before(credit.paidEndTime) {
 			reason = "paid_period_over"
 		}
 	}
 
 	handled := false
 	var restored *model.ReconcileSubscriptionRenewal
+	teamRestored := false
 	var codesRestored *model.BalanceCodeClawbackRestoration
 	var eventNetworkId *server.Id
 	if credit != nil {
@@ -2106,6 +2133,7 @@ func stripeRestoreWonDisputeInConn(
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		handled = false
 		restored = nil
+		teamRestored = false
 		codesRestored = nil
 		outcome = &stripeDisputeWonOutcome{}
 		// after a clawback in flight, so what it took is read below
@@ -2145,7 +2173,26 @@ func stripeRestoreWonDisputeInConn(
 		} else if attemptReason == "" && !model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id) {
 			attemptReason = "dispute_ended_nothing"
 		}
-		if attemptReason == "" && charge.Invoice != "" {
+		if attemptReason == "" && credit != nil && credit.team != nil {
+			attemptReason = "dispute_ended_nothing"
+			if end := model.GetDisputeTeamCardPaymentEndInTx(ctx, tx, dispute.Id); end != nil {
+				subscription := *teamSubscription
+				if end.PlanEnded {
+					// canceled with the chargeback, whether Stripe has confirmed it yet or not
+					subscription.Ended = true
+				}
+				_, teamReason, restoreErr := model.RestoreTeamCardPaymentInTx(ctx, tx, charge.Invoice, end, &subscription, stripeDunningNow())
+				switch {
+				case errors.Is(restoreErr, model.ErrPaymentNetworkNotFound):
+					attemptReason = "network_deleted"
+				case restoreErr != nil:
+					server.Raise(restoreErr)
+				default:
+					attemptReason = teamReason
+					teamRestored = teamReason == ""
+				}
+			}
+		} else if attemptReason == "" && charge.Invoice != "" {
 			var restoreErr error
 			restored, restoreErr = model.RestoreDisputedStripeEntitlementInTx(
 				tx,
@@ -2166,7 +2213,7 @@ func stripeRestoreWonDisputeInConn(
 			}
 		}
 
-		eventDetails := map[string]any{"restored": restored != nil}
+		eventDetails := map[string]any{"restored": restored != nil || teamRestored}
 		for key, value := range details {
 			eventDetails[key] = value
 		}
@@ -2205,6 +2252,15 @@ func stripeRestoreWonDisputeInConn(
 
 	if handled {
 		countStripeDisputeWon(audit.source, outcome.restored)
+	}
+	if handled && credit != nil && stripeInvoiceBilledComputeInConn(connOwner, ctx, credit.networkId, charge.Invoice) {
+		// the compute credit the chargeback reversed waits for a person's review
+		computeStripeProcess().disputeWon()
+	}
+	if handled && teamRestored {
+		model.UpdateProNetworkInConn(connOwner, ctx, credit.networkId)
+		clearSubscriptionDetailsCached(ctx, credit.networkId)
+		glog.Infof("[sub][team]won dispute %s (charge %s, found by the %s): restored invoice %s\n", dispute.Id, charge.Id, audit.source, charge.Invoice)
 	}
 	if handled && codesRestored != nil {
 		// a restored balance may carry Pro (a data code's balance from before
@@ -2361,6 +2417,27 @@ func stripeHandleRefundInConn(
 			return false, nil, err
 		}
 		stripeSessionId = sessionId
+		if sessionId == "" {
+			// a charge of an API version that names no invoice
+			if invoiceId, err = stripeInvoiceIdForPaymentIntent(ctx, paymentIntentId); err != nil {
+				return false, nil, err
+			}
+		}
+	}
+	var teamPayment *model.TeamCardPayment
+	if invoiceId != "" && !keepsPaidAmount {
+		payment, err := stripeReversedTeamPaymentInConn(connOwner, clientSession, refundId, invoiceId)
+		if err != nil {
+			return false, nil, err
+		}
+		teamPayment = payment
+		if connOwner == nil {
+			// the compute credit the invoice billed, before the ledger below has the reversal, so a
+			// failure is delivered again
+			if err := computeStripeProcess().invoiceReversed(ctx, refundId, invoiceId, chargeId, action == model.PaymentReconcileActionDisputed); err != nil {
+				return false, nil, err
+			}
+		}
 	}
 	// a gift order's checkout: its refunds and disputes follow the gift's own
 	// rules, never the data pack clawback (gift_refund_controller.go)
@@ -2431,6 +2508,8 @@ func stripeHandleRefundInConn(
 			details["invoice"] = invoiceId
 			if ledgerNetworkId != nil && keepsPaidAmount {
 				details["ended"] = false
+			} else if team, teamNetworkIds := stripeEndTeamPaymentInTx(ctx, tx, invoiceId, teamPayment, details); team {
+				endedNetworkIds = teamNetworkIds
 			} else if ledgerNetworkId != nil {
 				// a subscription invoice we credited: end its renewal and the
 				// pro balance it granted
@@ -2442,6 +2521,12 @@ func stripeHandleRefundInConn(
 					now,
 				)
 				details["ended"] = 0 < len(endedNetworkIds)
+				for _, networkId := range endedNetworkIds {
+					if model.StripeProEndedByReversalInTx(ctx, tx, networkId, invoiceId, now) {
+						scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, networkId, invoiceId)
+						break
+					}
+				}
 			} else {
 				// the invoice never credited here -- nothing was granted,
 				// nothing to claw back. A credit that comes later reads this
@@ -2525,6 +2610,9 @@ func stripeHandleRefundInConn(
 			// the entitlement changed under the network -- make the downgrade
 			// visible immediately rather than after ProCacheTtl
 			model.UpdateProNetworkInConn(connOwner, ctx, networkId)
+			if teamPayment != nil {
+				clearSubscriptionDetailsCached(ctx, networkId)
+			}
 		}
 		glog.Infof(
 			"[sub]%s %s (charge %s): action=%s ended=%d\n",

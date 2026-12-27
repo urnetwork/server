@@ -237,8 +237,8 @@ func TestTeamSeatAddedAtOnceAdmitsWhoWaits(t *testing.T) {
 
 // The money of a seat added inside a period is on file once an invoice, as a team_seat renewal over
 // what was left of the period: also when Stripe sends the event again, or before the subscription's
-// change, and when two seats are bought in one second. It gives no period and no data. Its refund
-// leaves what the refund of the period's own invoice leaves.
+// change, and when two seats are bought in one second. It gives no period and no data. Its refund,
+// as that of the period's own invoice, ends its renewal once and leaves its revenue on file.
 func TestTeamSeatRevenueIsOnFileOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -262,12 +262,14 @@ func TestTeamSeatRevenueIsOnFileOnce(t *testing.T) {
 			}
 			connect.AssertEqual(t, testTeamRenewals(t, ctx, team.networkId, model.SubscriptionTypeTeam), period)
 		}
-		seatLine := func(cents int64) map[string]any {
-			return testTeamInvoiceLine(team.subscriptionId, testTeamPriceSeatMonth, cents, now, team.end)
+		seatLine := func(cents int64, quantity int64) map[string]any {
+			line := testTeamInvoiceLine(team.subscriptionId, testTeamPriceSeatMonth, cents, now, team.end)
+			line["quantity"] = quantity
+			return line
 		}
 
 		// the invoice comes before the change it pays for, and twice
-		env.setInvoice("in_revenue_one", team.subscriptionId, "paid", "subscription_update", 500, seatLine(500))
+		env.setInvoice("in_revenue_one", team.subscriptionId, "paid", "subscription_update", 500, seatLine(500, 1))
 		for range 2 {
 			env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_revenue_one")
 			requireSeatRevenue("in_revenue_one")
@@ -279,11 +281,14 @@ func TestTeamSeatRevenueIsOnFileOnce(t *testing.T) {
 		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(4))
 
 		// a second seat in the same second, as Stripe prorates it, and the first event once more
-		env.setInvoice("in_revenue_two", team.subscriptionId, "paid", "subscription_update", 500, seatLine(-500), seatLine(1000))
+		env.setInvoice("in_revenue_two", team.subscriptionId, "paid", "subscription_update", 500, seatLine(-500, 1), seatLine(1000, 2))
 		for _, invoiceId := range []string{"in_revenue_two", "in_revenue_one", "in_revenue_two"} {
 			env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", invoiceId)
 		}
 		requireSeatRevenue("in_revenue_one", "in_revenue_two")
+		env.setSubscriptionSeats(team.subscriptionId, false, true, 2, team.start, team.end)
+		env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(5))
 
 		// metered usage alone is no seat's
 		env.setInvoice("in_revenue_usage", team.subscriptionId, "paid", "subscription_cycle", 300,
@@ -292,19 +297,28 @@ func TestTeamSeatRevenueIsOnFileOnce(t *testing.T) {
 		requireSeatRevenue("in_revenue_one", "in_revenue_two")
 
 		// given back: on file for the network, once, the same for the period's invoice as for a seat's
-		for invoiceId, cents := range map[string]int{"in_first_revenue": 1000, "in_revenue_one": 500} {
+		for _, refunded := range []struct {
+			invoiceId string
+			cents     int64
+			seats     int64
+		}{
+			{"in_revenue_one", 500, 4},
+			{"in_first_revenue", 1000, 1},
+		} {
+			env.setCharge(refunded.invoiceId, refunded.cents, refunded.cents)
 			for range 2 {
-				result, err := StripeWebhook(stripeWebhookEvent(t, "charge.refunded", map[string]any{
-					"id": "ch_" + invoiceId, "invoice": invoiceId, "amount": cents, "amount_refunded": cents,
-					"refunds": map[string]any{"data": []any{map[string]any{"id": "re_" + invoiceId, "charge": "ch_" + invoiceId, "amount": cents}}},
-				}), team.clientSession)
-				if err != nil || result == nil {
-					t.Fatalf("the refund of %s: %+v %v", invoiceId, result, err)
-				}
+				deliverTestTeamRefund(t, env, team, "charge.refunded", refunded.invoiceId, "re_"+refunded.invoiceId, refunded.cents)
 			}
-			connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionRefunded, "re_"+invoiceId), 1)
+			connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionRefunded, "re_"+refunded.invoiceId), 1)
+			connect.AssertEqual(t, team.seats(ctx, now).Paid, refunded.seats)
 		}
-		requireSeatRevenue("in_revenue_one", "in_revenue_two")
+		renewals := append(testTeamRenewals(t, ctx, team.networkId, model.SubscriptionTypeTeam), testTeamRenewals(t, ctx, team.networkId, model.SubscriptionTypeTeamSeat)...)
+		connect.AssertEqual(t, len(renewals), 3)
+		for i, endTime := range []time.Time{now, now, team.end} {
+			connect.AssertEqual(t, renewals[i].endTime, endTime)
+		}
+		connect.AssertEqual(t, renewals[0].netRevenue, period[0].netRevenue)
+		connect.AssertEqual(t, renewals[1].netRevenue, model.UsdToNanoCents(3.5))
 	})
 }
 

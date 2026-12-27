@@ -60,6 +60,13 @@ const (
 	// client tokens. An adopted device's client token is refused on every
 	// network (§14)
 	routeAccessOwnClientPayout
+	// a read of what the caller's network has, which a person's app asks by its
+	// device's client too: Windows' and Linux's apps hold no other sign-in after
+	// a restart, and their clients are minted admin_refused. It administers
+	// nothing. A client token of an Embed network is refused, and so are those
+	// of a client an agent key opened, an adopted device's and a child client's:
+	// none of them is a device of the network's own people
+	routeAccessOwnDevice
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
 	// tokens to a third party (the Embed plan) is refused, and so are the token
@@ -348,6 +355,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /sn/openapi\\.yml":                         routeAccessPublic,
 	"GET /sn/claim-relay":                           routeAccessOwnClientPayout, // the network's own claim status
 	"POST /sn/claim-relay/claim-now":                routeAccessOwnClientPayout, // queues a claim to the network's own coldkey
+	"GET /sidecar/availability":                     routeAccessOwnDevice,       // the signed-in network's rollout (AN-2). The handler refuses API keys.
 	"GET /sn/attempt-artifact":                      routeAccessPublic,
 	"HEAD /sn/attempt-artifact":                     routeAccessPublic,
 	"POST /sn/attempt-artifact":                     routeAccessClient,
@@ -449,10 +457,10 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/admin-events":                     routeAccessNetwork,  // a team's admin events (§7.11), Auditors and above by the role gate
 	"GET /network/usage":                            routeAccessNetwork,  // the network's usage and limits (§20.14), the read roles by the role gate
 	"POST /network/audit-webhook":                   routeAccessNetwork,  // sends a team's admin events to a SIEM (§7.11), the Owner's by its role gate
-	"GET /sidecar/availability":                     routeAccessNetwork,  // the signed-in network's rollout (AN-2). The handler also refuses API keys.
 	"POST /sidecar/cloud-invite":                    routeAccessClient,   // a proved device of the same member (QD-2030)
 	"POST /sidecar/enclave-invite":                  routeAccessClient,   // an Owner's or Admin's proved device, for the indexer enclave it started (DESIGN-COMPUTE 11.10)
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
+	"POST /sidecar/let-in":                          routeAccessClient,   // what the bearer's own device signed of who is let in (§7.10)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
 	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
@@ -704,6 +712,7 @@ var strictExpRoutes = map[string]bool{
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
 	"POST /sidecar/bind":               true,
+	"POST /sidecar/let-in":             true,
 	"POST /sidecar/cloud-invite":       true,
 	"POST /sidecar/enclave-invite":     true,
 	"GET /sidecar/identity/([^/]+)":    true,
@@ -975,6 +984,12 @@ func refuseClientAdmin(ctx context.Context, routeKey string, byJwt *session.ByJw
 	return false
 }
 
+// Whether a client token on an own device route is no device of the network's
+// own people. A client that is top-level is its own root.
+func refuseOtherDevice(ctx context.Context, byJwt *session.ByJwt) bool {
+	return byJwt.RootClientId != nil && *byJwt.RootClientId != *byJwt.ClientId || clientCredentialRefusesAdmin(ctx, byJwt)
+}
+
 // Whether a strict_exp bearer on a route forwardOnlyRoutes does not hold is a
 // forwarding client's, which it then refuses: true too when the mark cannot be
 // read, so a failed lookup never widens a forwarding client's routes.
@@ -1092,6 +1107,8 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 			route = router.RefuseClientCredentials(route, func(ctx context.Context, byJwt *session.ByJwt) bool {
 				return refuseClientAdmin(ctx, routeKey, byJwt)
 			})
+		case routeAccessOwnDevice:
+			route = router.RefuseClientCredentials(route, refuseOtherDevice)
 		}
 		switch {
 		case credentialUnread:

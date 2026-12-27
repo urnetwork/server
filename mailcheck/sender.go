@@ -39,12 +39,12 @@ type mailSender interface {
 	Send(ctx context.Context, to string, subject string, text string) (messageId string, outcome sendOutcome)
 }
 
-// The codes of `ur`'s own refusals that say that nothing went (sidecar's mcp package, which only `ur` links).
+// The codes of `ur`'s own refusals that say that nothing went (sidecar's mcp package, which only `ur` links). Its code
+// for what is unavailable, -32011, isn't one: a write whose answer was lost has it too.
 const (
 	urCodeFailedPrecondition = -32004
 	urCodeRateLimited        = -32005
 	urCodeRefused            = -32008
-	urCodeUnavailable        = -32011
 )
 
 // Sends through the installed `ur`, the test network's own profile, as mail_send of `ur mcp`. That is the way a program
@@ -158,7 +158,7 @@ func sendErrorOutcome(err error) sendOutcome {
 		return sendUncertain
 	}
 	switch refusal.Code {
-	case urCodeUnavailable, urCodeRateLimited:
+	case urCodeRateLimited:
 		return sendLater
 	case urCodeRefused, urCodeFailedPrecondition, jsonrpc.CodeInvalidParams, jsonrpc.CodeMethodNotFound:
 		return sendRefused

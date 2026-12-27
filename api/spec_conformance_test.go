@@ -282,6 +282,7 @@ func registry() []specEndpoint {
 		{"GET", "/network/member-invites", nil, rt(model.GetNetworkMemberInvitesResult{})},
 		{"POST", "/network/member-invite-read", rt(model.ReadNetworkMemberInviteArgs{}), rt(model.ReadNetworkMemberInviteResult{})},
 		{"POST", "/network/member-invite-revoke", rt(model.RevokeNetworkMemberInviteArgs{}), rt(model.RevokeNetworkMemberInviteResult{})},
+		{"POST", "/sidecar/let-in", rt(model.SidecarLetInArgs{}), rt(controller.SidecarLetInResult{})},
 		{"POST", "/sidecar/waiting-refuse", rt(controller.SidecarWaitingRefuseArgs{}), rt(controller.SidecarWaitingRefuseResult{})},
 		{"POST", "/sidecar/removal-preview", rt(controller.SidecarRemovalPreviewArgs{}), rt(controller.SidecarRemovalPreviewResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
@@ -894,8 +895,8 @@ func TestSpecSidecarAvailability(t *testing.T) {
 	const path = "/sidecar/availability"
 	operation := asMap(asMap(spec.paths[path])["get"])
 	security := asSlice(operation["security"])
-	if len(security) != 1 || len(asMap(security[0])) != 1 || asMap(security[0])["NetworkJwtAuth"] == nil {
-		t.Fatalf("%s security = %v, want the network JWT alone", path, security)
+	if len(security) != 1 || len(asMap(security[0])) != 1 || asMap(security[0])["BearerAuth"] == nil {
+		t.Fatalf("%s security = %v, want a sign-in's bearer token", path, security)
 	}
 
 	request, response := spec.operation("GET", path)

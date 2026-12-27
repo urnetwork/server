@@ -95,14 +95,14 @@ func newAloneComputers(internet *aloneServices) *aloneComputers {
 // Pins this seller's host and image, and its text as it stands since rooms are sold without evidence of their own.
 func (self *aloneComputers) policy(t testing.TB, document *sidecar.ComputePolicy, text *sidecar.ComputePolicyDisclosure) {
 	t.Helper()
-	image := sha256.Sum256([]byte(aloneComputersImages))
-	line, err := json.Marshal(map[string]*sidecar.EnclavePolicyProvider{sidecar.EnclaveProviderCathedral: {
-		Host: "journeys-host", AmdChipId: strings.Repeat("a1", 32),
-		Images: []*sidecar.EnclavePolicyImage{{Version: "journeys-1", Sha256: hex.EncodeToString(image[:]), ExpiresMs: time.Now().Add(365 * 24 * time.Hour).UnixMilli()}}}})
+	image, payload := sha256.Sum256([]byte(aloneComputersImages)), sha256.Sum256([]byte("what boots of "+aloneComputersImages))
+	line, err := json.Marshal(&sidecar.EnclavePolicyLine{Cathedral: &sidecar.EnclaveCathedralPins{DedicatedHost: "journeys-host", AmdChipId: strings.Repeat("a1", 32),
+		RoomImages: []*sidecar.EnclaveRoomImagePin{{Version: "journeys-1", Sha256: hex.EncodeToString(image[:]), PayloadRootSha256: hex.EncodeToString(payload[:]),
+			ExpiresMs: time.Now().Add(365 * 24 * time.Hour).UnixMilli()}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	document.Optional = sidecar.ComputePolicyOptionalLines{sidecar.EnclavePolicyLineName: line}
+	document.Enclaves = line
 	at := slices.IndexFunc(document.Disclosures, func(each *sidecar.ComputePolicyDisclosure) bool { return each.Id == text.Id })
 	if at < 0 {
 		t.Fatalf("the policy has no text for %s", text.Id)

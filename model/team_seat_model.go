@@ -71,9 +71,13 @@ type TeamSeat struct {
 	ProductId *string
 	// the seats of the first price in this subscription: 0 for Stripe's further seats alone
 	BaseSeatCount int64
-	// the seats paid for in this period, and those of the next
+	// the seats paid for in this period, and those that Stripe bills from the next one on: of a plan that
+	// ends with this period, those it would renew with
 	SeatCount     int64
 	NextSeatCount int64
+	// the seats of this period whose card payment went back (EndTeamCardPaymentInTx): no seats of the
+	// Team's, though Stripe goes on billing them with the next period
+	RefundedSeatCount int64
 	// bought by the year
 	YearTerm bool
 	// the subscription renews at the period's end, as far as its market said
@@ -86,7 +90,21 @@ type TeamSeat struct {
 	EndTime *time.Time
 }
 
-const teamSeatColumns = `market, subscription_ref, network_id, product_id, base_seat_count, seat_count, next_seat_count, year_term, renews, start_time, period_start_time, period_end_time, end_time`
+// The seats of the next period: none in a plan that ends with this one.
+func (self *TeamSeat) RenewedSeatCount() int64 {
+	if !self.Renews {
+		return 0
+	}
+	return self.NextSeatCount
+}
+
+// The seats that were charged for in this period, given back since or not: Stripe charges for more
+// than these alone.
+func (self *TeamSeat) ChargedSeatCount() int64 {
+	return self.SeatCount + self.RefundedSeatCount
+}
+
+const teamSeatColumns = `market, subscription_ref, network_id, product_id, base_seat_count, seat_count, next_seat_count, refunded_seat_count, year_term, renews, start_time, period_start_time, period_end_time, end_time`
 
 func teamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, sql string, args ...any) (seats []*TeamSeat) {
 	result, err := query.Query(ctx, sql, args...)
@@ -101,6 +119,7 @@ func teamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, sql string
 				&seat.BaseSeatCount,
 				&seat.SeatCount,
 				&seat.NextSeatCount,
+				&seat.RefundedSeatCount,
 				&seat.YearTerm,
 				&seat.Renews,
 				&seat.StartTime,
@@ -164,7 +183,7 @@ func PutTeamSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) error 
 	if !server.SidecarMg6Linked() {
 		return ErrTeamGrantUnavailable
 	}
-	if seat.SeatCount < 1 || seat.NextSeatCount < 0 || seat.BaseSeatCount < 0 || !seat.PeriodStartTime.Before(seat.PeriodEndTime) {
+	if seat.SeatCount < 1 || seat.NextSeatCount < 0 || seat.RefundedSeatCount < 0 || seat.BaseSeatCount < 0 || !seat.PeriodStartTime.Before(seat.PeriodEndTime) {
 		return fmt.Errorf("Team seats need a paid period and at least one seat.")
 	}
 	var endTime *time.Time
@@ -176,12 +195,13 @@ func PutTeamSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) error 
 		ctx,
 		`
 			INSERT INTO team_seat (`+teamSeatColumns+`)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 			ON CONFLICT (market, subscription_ref) DO UPDATE SET
 				product_id = EXCLUDED.product_id,
 				base_seat_count = EXCLUDED.base_seat_count,
 				seat_count = EXCLUDED.seat_count,
 				next_seat_count = EXCLUDED.next_seat_count,
+				refunded_seat_count = EXCLUDED.refunded_seat_count,
 				year_term = EXCLUDED.year_term,
 				renews = EXCLUDED.renews,
 				period_start_time = EXCLUDED.period_start_time,
@@ -196,6 +216,7 @@ func PutTeamSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) error 
 		seat.BaseSeatCount,
 		seat.SeatCount,
 		seat.NextSeatCount,
+		seat.RefundedSeatCount,
 		seat.YearTerm,
 		seat.Renews,
 		seat.StartTime.UTC(),
@@ -342,11 +363,12 @@ func (self *TeamSeats) open() int64 {
 	return self.Paid - self.Leaving - self.Used
 }
 
-// The seats of the Team's rows at now that stop with their period while the Team goes on. A plan that
-// ends whole takes its Team with it, so its seats are as good as any until then.
+// The seats of the Team's rows at now that stop with their period. A plan that ends whole takes its
+// Team with it, so its seats are as good as any until then, but for those removed before: were they
+// given away, a plan renewed at Stripe after all would have more people than seats.
 func leavingTeamSeatCountWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (seatCount int64) {
 	for _, seat := range LiveTeamSeatsWithQuery(ctx, query, networkId, now) {
-		if seat.Market == SubscriptionMarketStripe && (seat.Renews || seat.BaseSeatCount == 0) {
+		if seat.Market == SubscriptionMarketStripe {
 			seatCount += max(0, seat.SeatCount-seat.NextSeatCount)
 		}
 	}
@@ -804,7 +826,7 @@ func AdvanceTeamSeatPeriods(ctx context.Context, now time.Time) (grants []*TeamG
 					return
 				}
 				seat.PeriodStartTime, seat.PeriodEndTime = periodStart, periodEnd
-				seat.SeatCount = max(seat.NextSeatCount, 1)
+				seat.SeatCount, seat.RefundedSeatCount = max(seat.NextSeatCount, 1), 0
 				server.Raise(PutTeamSeatInTx(ctx, tx, seat))
 				grant, written, err := GrantTeamSeatMonthInTx(ctx, tx, seat, paid, now)
 				server.Raise(err)
@@ -878,19 +900,21 @@ func TeamSeatRenewalStartInTx(ctx context.Context, tx server.PgTx, networkId ser
 	}
 }
 
-// What the seat's paid period brought, less fees: its renewal's revenue.
+// What the seat's paid period brought, less fees: its renewal's revenue, and nothing once that payment
+// went back, which ends the renewal before its period (EndTeamCardPaymentInTx).
 func teamSeatPeriodRevenueInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) (netRevenue NanoCents) {
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
 			SELECT COALESCE(MAX(net_revenue_nano_cents), 0)
 			FROM subscription_renewal
-			WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4
+			WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4 AND $5 <= end_time
 		`,
 		seat.NetworkId,
 		SubscriptionTypeTeam,
 		seat.Market,
 		seat.PeriodStartTime,
+		seat.PeriodEndTime,
 	).Scan(&netRevenue))
 	return
 }

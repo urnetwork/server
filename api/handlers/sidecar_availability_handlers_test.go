@@ -33,14 +33,17 @@ func TestSidecarAvailabilityHandlerUsesOnlyTheAuthenticatedNetwork(t *testing.T)
 		{networkId: networkId, queryId: otherNetworkId, body: `{"v":1,"available":true,"reason":"","components":["evs"]}`},
 		{networkId: otherNetworkId, queryId: networkId, body: `{"v":1,"available":false,"reason":"not_preview","components":[]}`},
 	} {
-		byJwt := session.NewByJwt(test.networkId, server.NewId(), "test", false, false)
-		w := serveAvailabilityWithSession(path+test.queryId.String(), &session.ClientSession{ByJwt: byJwt})
 		want := test.body
 		if !enrollmentLinked {
 			want = `{"v":1,"available":false,"reason":"gate_closed","components":[]}`
 		}
-		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != want {
-			t.Errorf("status %d, headers %v, body %q, want %s", w.Code, w.Header(), w.Body.String(), want)
+		// the account's sign-in, and a device's own, which is all that some apps keep
+		account := session.NewByJwt(test.networkId, server.NewId(), "test", false, false)
+		for name, byJwt := range map[string]*session.ByJwt{"account": account, "device": account.Client(server.NewId(), server.NewId())} {
+			w := serveAvailabilityWithSession(path+test.queryId.String(), &session.ClientSession{ByJwt: byJwt})
+			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != want {
+				t.Errorf("%s: status %d, headers %v, body %q, want %s", name, w.Code, w.Header(), w.Body.String(), want)
+			}
 		}
 	}
 }
@@ -48,12 +51,16 @@ func TestSidecarAvailabilityHandlerUsesOnlyTheAuthenticatedNetwork(t *testing.T)
 func TestSidecarAvailabilityHandlerRefusesOtherCredentialClasses(t *testing.T) {
 	networkId, userId := server.NewId(), server.NewId()
 	network := session.NewByJwt(networkId, userId, "test", false, false)
-	client := network.Client(server.NewId(), server.NewId())
+	// a token that names a client and no device, and the other way round
+	clientAlone, deviceAlone := network.Client(server.NewId(), server.NewId()), network.Client(server.NewId(), server.NewId())
+	clientAlone.DeviceId, deviceAlone.ClientId = nil, nil
+	keyClient := network.Client(server.NewId(), server.NewId())
 	strict := network.Client(server.NewId(), server.NewId())
 	strict.SetStrictExp(true)
 	keyId := server.NewId()
 	keyDerived := *network
 	keyDerived.ApiKeyId = &keyId
+	keyClient.ApiKeyId = &keyId
 	lagGuest := *network
 	lagGuest.LagGuest = true
 
@@ -61,7 +68,9 @@ func TestSidecarAvailabilityHandlerRefusesOtherCredentialClasses(t *testing.T) {
 		name          string
 		clientSession *session.ClientSession
 	}{
-		{name: "client", clientSession: &session.ClientSession{ByJwt: client}},
+		{name: "client without a device", clientSession: &session.ClientSession{ByJwt: clientAlone}},
+		{name: "device without a client", clientSession: &session.ClientSession{ByJwt: deviceAlone}},
+		{name: "API key's client", clientSession: &session.ClientSession{ByJwt: keyClient}},
 		{name: "sidecar", clientSession: &session.ClientSession{ByJwt: strict}},
 		{name: "API key", clientSession: &session.ClientSession{ByJwt: network, ApiKeyAuthenticated: true, ApiKeyId: &keyId}},
 		{name: "API key-derived JWT", clientSession: &session.ClientSession{ByJwt: &keyDerived}},
