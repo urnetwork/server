@@ -14,8 +14,8 @@ top-level client per running installation** with `POST /network/auth-client`. Si
 server features support that:
 
 1. **The Embed plan client allowance**: a per-network override of both client
-   limits, the 100 active top-level client cap and the tier's concurrent
-   connection limit.
+   limits: a cap of its active top-level clients, which no other network has,
+   and the tier's concurrent connection limit.
 2. **Per-client data caps and usage**: per installation, monthly and/or
    running-total caps, plus monthly usage for every top-level client.
 3. **Services contact sales**: a public lead form that stores each lead and
@@ -34,8 +34,9 @@ server features support that:
 Two limits apply to a network's top-level clients, and both are enforced only
 while pro.yml `enforce_concurrent_clients` is on:
 
-- The **top-level client limit**: `LimitTopLevelClientIdsPerNetwork` (100) caps
-  **active top-level clients**, one per running installation. A client idle for
+- The **top-level client limit**: the allowance caps **active top-level
+  clients**, one per running installation. A network without an allowance has no
+  such limit (owner decision 1530). A client idle for
   30 days (`TopLevelClientIdleExpiration`) is deactivated and stops counting;
   provider installs (`provide_intent`) and child clients (`source_client_id`)
   never count. A refusal is `error.client_limit_exceeded`.
@@ -48,9 +49,10 @@ An Embed plan sets the network's client allowance — the top-level client limit
 and the concurrent connection limit:
 
 - Storage: `network_top_level_client_limit (network_id PK, top_level_client_limit,
-  update_time)`. No row means the defaults: 100 and the tier's limit.
+  update_time)`. No row means no top-level client limit, and the tier's
+  concurrent limit.
 - Enforcement: the `AuthNetworkClient` create cap reads the network's limit in the
-  provisioning transaction (`networkTopLevelClientLimitInTx`) and counts with
+  provisioning transaction (`readNetworkTopLevelClientLimit`) and counts with
   `LIMIT limit+1`. The concurrent gates and the provider intent's normal client
   limit read it through `networkConcurrentClientLimit`, which uses the row when
   there is one and the tier otherwise. Every gate stays behind the rollout switch.
@@ -58,7 +60,7 @@ and the concurrent connection limit:
   while enforcement is on, so each process caches it for 30 seconds (bounded at
   8,192 networks). Set and clear refresh the process that runs them at once;
   other processes pick a change up within the ttl.
-- The peer valve (`model/peer_model.go`) keeps the constant: a network past 100
+- The peer valve (`model/peer_model.go`) goes by its own constant: a network past 100
   recently active top-level clients has its peer list off, so a large embedded
   network's users stay invisible to each other.
 - Ops: `bringyourctl network client-limit --network_id=<id> [--set=<n> | --clear]`
@@ -324,8 +326,9 @@ network by network, and the flag gates the Embed APIs
   {"enabled": true, "client_limit": 5000, "active_client_count": 1234}
   ```
 
-  `client_limit` is the effective top-level client allowance: the
-  `network_top_level_client_limit` override, or the default 100.
+  `client_limit` is the network's top-level client allowance,
+  `network_top_level_client_limit`, or 0 for a network without one, which has
+  no such limit.
   `active_client_count` is exactly what the create cap counts (active top-level
   clients that are not provider installs). It comes from the same query,
   `countNetworkActiveTopLevelClients`, scanned up to the largest allowance + 1, so

@@ -16,8 +16,7 @@ import (
 )
 
 // §20.4's tier keys, Community / Pro / Team, typed from the design and not from pro.yml.
-// §14's smtp_burst_window is plan-SMTP-small-readings' item 6, and top_level_client_limit
-// is plan-QUOTA-sidecar-clients-store's 100 on every tier.
+// §14's smtp_burst_window is plan-SMTP-small-readings' item 6.
 var proSidecarDesignTierLimits = []struct {
 	limitKey string
 	free     int64
@@ -29,7 +28,8 @@ var proSidecarDesignTierLimits = []struct {
 	{limitKey: "storage", free: 0, pro: 10_000_000_000, team: 200 * Gib},
 	// no limit on any plan: a device counts once, in concurrent_clients (owner decision 1515)
 	{limitKey: "sidecar_clients", free: -1, pro: -1, team: -1},
-	{limitKey: "top_level_client_limit", free: 100, pro: 100, team: 100},
+	// nor of how many devices are signed in (owner decision 1530)
+	{limitKey: "top_level_client_limit", free: -1, pro: -1, team: -1},
 	{limitKey: "dns_entries", free: 5, pro: 200, team: 2000},
 	{limitKey: "tls_endpoints", free: 1, pro: 20, team: 200},
 	{limitKey: "config_admissions", free: 50, pro: 500, team: 5000},
@@ -791,6 +791,7 @@ func TestProSidecarErasureRates(t *testing.T) {
 func TestProSidecarOnlyErasureAndRetiredKeysAreFixed(t *testing.T) {
 	fixedLimitKeys := map[string]bool{
 		"sidecar_clients":             true,
+		"top_level_client_limit":      true,
 		"evs_closure_bytes_floor":     true,
 		"evs_closure_uploads_per_s":   true,
 		"evs_closure_uploads_per_min": true,
@@ -802,7 +803,7 @@ func TestProSidecarOnlyErasureAndRetiredKeysAreFixed(t *testing.T) {
 		if row.fixed != fixed {
 			t.Errorf("%s fixed is %t", row.key, row.fixed)
 		}
-		if row.retired != (row.key == "sidecar_clients") {
+		if row.retired != (row.key == "sidecar_clients" || row.key == "top_level_client_limit") {
 			t.Errorf("%s retired is %t", row.key, row.retired)
 		}
 		if (row.minValueKey != "") != (row.key == "evs_closure_bytes_per_day") {

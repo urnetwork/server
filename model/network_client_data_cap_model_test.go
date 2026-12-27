@@ -411,18 +411,16 @@ func TestNetworkTopLevelClientLimitOverride(t *testing.T) {
 			t.Fatal("the raised limit did not refuse")
 		}
 
-		// clearing returns to the default
+		// clearing leaves no limit
 		ClearNetworkTopLevelClientLimit(ctx, network.networkId)
 		limit = GetNetworkTopLevelClientLimit(ctx, network.networkId)
-		connect.AssertEqual(t, limit.Limit, LimitTopLevelClientIdsPerNetwork)
+		connect.AssertEqual(t, limit.Limit, 0)
 		connect.AssertEqual(t, limit.Override, false)
+		connect.AssertEqual(t, provision().Error, (*AuthNetworkClientError)(nil))
 		connect.AssertEqual(t, provision().Error, (*AuthNetworkClientError)(nil))
 
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, server.NewId(), 10), ErrNetworkNotFound)
 		connect.AssertNotEqual(t, SetNetworkTopLevelClientLimit(ctx, network.networkId, 0), nil)
 		connect.AssertNotEqual(t, SetNetworkTopLevelClientLimit(ctx, network.networkId, MaxNetworkTopLevelClientLimit+1), nil)
-
-		// the peer valve keeps the constant
-		connect.AssertEqual(t, LimitTopLevelClientIdsPerNetwork, 100)
 	})
 }

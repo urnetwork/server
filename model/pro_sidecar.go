@@ -99,8 +99,8 @@ type proSidecarLimitRow struct {
 	// The key limits nothing any more: it reads `none`, and pro.yml need not name it.
 	retired bool
 	// The live switch plan_limits lifts it when it is closed (planLimitsLifted): what a plan counts or includes.
-	// Not lifted are what guards every network and our servers (top_level_client_limit, the config log's rates, a
-	// published name's traffic) and what goes out as internet mail, where a guard gone for an hour is spam sent.
+	// Not lifted are what guards every network and our servers (the config log's rates, a published name's traffic)
+	// and what goes out as internet mail, where a guard gone for an hour is spam sent.
 	// `storage` says where a network stores as well as how much, so its reading stays and its refusal alone is
 	// lifted (GetQuotaOverLimit).
 	lifted bool
@@ -116,7 +116,9 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 	// no limit since owner decision 1515, whatever a file or an older row says: a device counts once, in
 	// concurrent_clients. The key stays, reading none, for programs that read an absent key as "not included"
 	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount, fixed: true, retired: true},
-	{key: "top_level_client_limit", block: proSidecarBlockTier, kind: proSidecarKindCount},
+	// nor this, since owner decision 1530: a network has as many devices as it likes, and concurrent_clients says how
+	// many are connected
+	{key: "top_level_client_limit", block: proSidecarBlockTier, kind: proSidecarKindCount, fixed: true, retired: true},
 	{key: "dns_entries", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
 	{key: "tls_endpoints", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
 	{key: "config_admissions", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
