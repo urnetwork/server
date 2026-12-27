@@ -46,6 +46,8 @@ type aloneWeb struct {
 
 	stateLock sync.Mutex
 	heard     []string
+	// the archive of each skill by its name (alone_world_skill_test.go)
+	skills map[string][]byte
 }
 
 // Called before the world stands: a search for a provider asks where its caller is, and the tests' environment has no data for that.
@@ -59,7 +61,7 @@ func aloneWebAddresses(t testing.TB) {
 // Called before anything reads which countries there are.
 func newAloneWeb(ctx context.Context, world *World) *aloneWeb {
 	self := &aloneWeb{ctx: ctx, world: world, city: &model.Location{LocationType: model.LocationTypeCity, City: "Journey City",
-		Region: "Journey Region", Country: "United States", CountryCode: "us"}}
+		Region: "Journey Region", Country: "United States", CountryCode: "us"}, skills: map[string][]byte{}}
 	model.CreateLocation(ctx, self.city)
 	return self
 }
@@ -77,7 +79,9 @@ func (self *aloneWeb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/order":
 		fmt.Fprint(w, alonePage("Your order", "Your cake is ordered. Its baker is Ida."))
 	default:
-		http.NotFound(w, r)
+		if !self.serveSkill(w, r) {
+			http.NotFound(w, r)
+		}
 	}
 }
 
@@ -99,6 +103,7 @@ func (self *aloneWeb) control(of func(path string, do func(ctx context.Context, 
 		})
 		return "", self.openErr
 	})
+	of("/web/skill", self.putSkill)
 	of("/web/heard", func(ctx context.Context, value func(name string) string) (string, error) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()

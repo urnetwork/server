@@ -645,6 +645,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 	// what lies above the plan's included storage is read-only whatever the switch says, while the compute account is
 	// suspended or its credit does not fund the retention reserve (§48.11; owner decision 1341)
 	addQuotaStorageUnpaid(overLimit, getQuotaStorageUnpaid(ctx))
+	// and all of it where neither a plan nor credit pays
+	addQuotaStorageUnpaid(overLimit, getQuotaStorageWithoutPlan(ctx))
 	for networkId, grace := range getQuotaOverLimitGraces(ctx) {
 		overLimit.GraceNetworks[connect.Id(networkId)] = grace
 	}

@@ -222,7 +222,7 @@ func TestNetworkPeerGateReleaseOfAFailedConnect(t *testing.T) {
 				values, err = networkPeerAdmitScript.Run(
 					ctx,
 					r,
-					providerIntentKeys(networkId),
+					networkPeerAdmitKeys(networkId),
 					string(clientIds[2].Bytes()),
 					now.UnixMilli(),
 					now.UnixMilli()+1,
@@ -231,6 +231,8 @@ func TestNetworkPeerGateReleaseOfAFailedConnect(t *testing.T) {
 					int64(3600),
 					providerIntentExemptBuildLimit,
 					int64(64),
+					0,
+					int64(3600),
 				).Int64Slice()
 				if err != nil {
 					panic(err)

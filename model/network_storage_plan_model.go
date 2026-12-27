@@ -65,6 +65,9 @@ type networkStorageHosting struct {
 	logOnCredits bool
 	// what the network stores with us without credit, the largest count for no end (network_storage_included.go)
 	includedByteCount int64
+	// neither a plan nor credit pays for what it stores with us, so its files and mail there are read, taken out and
+	// deleted alone (networkStorageUnpaidSql)
+	unpaid bool
 }
 
 // The compute tier states in which a network's compute plan keeps the hosted store current: every state but ended.
@@ -156,8 +159,10 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 				%s,
 				%s,
 				%s,
+				%s,
 				%s
-		`, team, networkLogStaysSql(`$1`), networkLogAtHomeSql(), networkLogOnCreditsSql(`$1`, `$3`), networkStorageIncludedSql(`$1`, `$3`, 0)),
+		`, team, networkLogStaysSql(`$1`), networkLogAtHomeSql(), networkLogOnCreditsSql(`$1`, `$3`), networkStorageIncludedSql(`$1`, `$3`, 0),
+			networkStorageUnpaidSql(`$1`, `$3`)),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
@@ -172,6 +177,7 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 				&hosting.logAtHome,
 				&hosting.logOnCredits,
 				&hosting.includedByteCount,
+				&hosting.unpaid,
 			))
 		}
 	})

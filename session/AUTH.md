@@ -245,6 +245,7 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
   - A password reset, sign-out-all and "sign out other sessions" retire every session except hosted-proxy sessions (owner decision 4, 2026-11-18).
   - That includes sign-in and auth-code sessions, API-key clients' and adopted devices' sessions, and per-client legacy lineages. An API-key client is minted again with the key.
   - A hosted proxy stops only when it is deleted or its own session is revoked.
+- **Removing a device by a signed statement**, on a network that keeps its own storage (`model/network_client_remove_signed.go`). Another device's removal ends the sign-in for good: the sidecar's client and the app's own client are deactivated, and the session is ended by an operation of the action `removal`, journaled in the same transaction (`JournalSessionRemovalInTx`) and finished by recovery where the process dies. A sidecar that removes itself leaves the app signed in, and the signer's own session is never ended by its own removal.
 - **Removing a client.** Its tokens stop working at once. For untagged tokens, so do its descendants'. Connections close at the next answered lease recheck (§3), within about 90 s.
   - When session creation is on, a removal also frees the sessions the client alone owns: a hosted proxy's, an API-key client's, an adopted device's, or a per-client legacy lineage.
   - This holds on every removal path, the 30-day idle reap included.

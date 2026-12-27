@@ -89,7 +89,7 @@ const aloneServicesAddress = "11.22.33.45"
 
 // Every outside name of the container's /etc/hosts.
 func aloneServiceNames() []string {
-	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneDirectHost, aloneSupportHost, aloneComputersHost, aloneCardHost, aloneAppStoreHost, aloneAppStoreSandboxHost},
+	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneDirectHost, aloneSupportHost, aloneComputersHost, aloneCardHost, aloneAppStoreHost, aloneAppStoreSandboxHost, aloneAuthorityHost},
 		aloneChipHosts...)
 }
 
@@ -121,7 +121,7 @@ func newAloneServices(t testing.TB, directory string) *aloneServices {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter, DNSNames: aloneServiceNames(),
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter, DNSNames: append(aloneServiceNames(), alonePlanHosts...),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDer, err := x509.CreateCertificate(rand.Reader, leaf, root, leafKey.Public(), key)
 	if err != nil {
@@ -184,6 +184,7 @@ type aloneCompute struct {
 	search    *aloneSearch
 	policy    *sidecar.ComputePolicy
 	ledger    *computemodel.ComputeLedgerSettings
+	plan      *alonePlan
 }
 
 func aloneComputeSettings(settings *WorldSettings) {
@@ -201,6 +202,7 @@ func newAloneCompute(t testing.TB, ctx context.Context, world *World, internet *
 	internet.services[aloneKeyHost], internet.services[aloneDirectHost] = self.keys, self.direct
 	self.servePolicy(t, chip, internet)
 	self.attach(t)
+	self.plan = newAlonePlan(t, self.model, self.policy, internet)
 	self.publish(t, ctx)
 	self.search.start(t, world, self.db(t), self.policy)
 	if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -337,7 +339,9 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	document.Support = aloneSupportPolicy()
 	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	alonePolicyRelease(t, document)
+	alonePlanPolicy(t, document)
 	self.search.policy(t, document)
+	aloneServicePolicy(t, document, signer.Disclosure("connect:"+aloneServiceId, 1, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	signed, err := signer.Sign(document, computetest.FakePolicySignerBuilder)
 	if err != nil {
 		t.Fatal(err)
@@ -543,4 +547,5 @@ func (self *aloneCompute) control(of func(path string, do func(ctx context.Conte
 		}
 		return "", self.credit(ctx, networkId, nanoUsd)
 	})
+	self.plan.control(of)
 }

@@ -247,6 +247,11 @@ func TestTeamTaggedEnrollmentMintsOnTheOwnerOfRecord(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, taggedOrEphemeral, true)
 		connect.AssertEqual(t, ClientRefusesAdmin(self.ctx, self.networkId, result.ClientId), true)
+		owner, err := GetClientOwner(self.ctx, self.networkId, result.ClientId)
+		connect.AssertEqual(t, err, nil)
+		if owner == nil || !owner.Tagged || owner.Ephemeral || owner.MemberId != nil || owner.SponsorUserId == nil || *owner.SponsorUserId != self.creatorUserId {
+			t.Fatalf("the tagged client's owner: %+v", owner)
+		}
 
 		// the sidecar's own token at api: its window client, which inherits its marks
 		enrolledSession := session.NewLocalClientSession(self.ctx, "192.0.2.9:1", byJwt)

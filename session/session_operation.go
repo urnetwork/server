@@ -188,7 +188,7 @@ func EnforceSessionOperation(ctx context.Context, networkId, operationId server.
 			return err
 		}
 		if receipt == nil {
-			if op.Action != "reset" && op.Action != "delete" {
+			if op.Action != "reset" && op.Action != "delete" && op.Action != sessionActionRemoval {
 				var epoch time.Time
 				err = tx.QueryRow(ctx, `SELECT u.credential_change_time FROM network_user u JOIN network n ON n.admin_user_id=u.user_id WHERE n.network_id=$1 AND u.user_id=$2`, networkId, op.Actor.UserId).Scan(&epoch)
 				if errors.Is(err, pgx.ErrNoRows) || err == nil && !epoch.Equal(op.Epoch) {
@@ -397,6 +397,25 @@ func JournalSessionRetirementInTx(ctx context.Context, tx server.PgTx, networkId
 		return sessionError("invalid_request")
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,status,quota_reserved,create_time,update_time,retain_until) VALUES($1,$2,$3,$3,'{}',$4,'prepared',false,$4,$4,$5) ON CONFLICT(network_id,operation_id) DO NOTHING`, networkId, operationId, action, cutoff, cutoff.Add(24*time.Hour))
+	return err
+}
+
+// The action of a session that ends with its device (JournalSessionRemovalInTx).
+const sessionActionRemoval = "removal"
+
+// Journals, in the transaction that removes a device, the end of the session
+// that its sign-in began: sessionId alone, as a "single" one ends its target,
+// but on the authority of that transaction and so with no actor to ask again
+// and none of a person's daily sign-outs spent. From its commit every check
+// that reads the journal holds the session unanswered, and
+// EnforceSessionOperation after the commit, or recovery where the process is
+// gone, ends it for as long as any credential of it could be accepted.
+func JournalSessionRemovalInTx(ctx context.Context, tx server.PgTx, networkId, operationId, sessionId server.Id) error {
+	if operationId == (server.Id{}) || sessionId == (server.Id{}) {
+		return sessionError("invalid_request")
+	}
+	now := server.NowUtc()
+	_, err := tx.Exec(ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,target_session_id,status,quota_reserved,create_time,update_time,retain_until) VALUES($1,$2,$3,$3,'{}',$4,$5,'prepared',false,$4,$4,$6) ON CONFLICT(network_id,operation_id) DO NOTHING`, networkId, operationId, sessionActionRemoval, now, sessionId, now.Add(24*time.Hour))
 	return err
 }
 

@@ -268,6 +268,11 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 		if err != nil || facts.TlsEndpoints != 1 || !slices.Equal(facts.TlsEndpointHostNames, []string{"tls/443/shop"}) {
 			t.Fatalf("listen facts under a cap of one with one own host: %+v, %v", facts, err)
 		}
+		// what another page reads: the first days' cap, its end, and no bigger plan. The service counts the own host's name
+		if named, endTime := facts.TlsEndpointsRefusal, NetworkFirstDaysEndTime(ctx, world.networkId); named == nil || endTime == nil ||
+			*named != (sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, UntilMs: endTime.UnixMilli()}) {
+			t.Fatalf("the refusal the facts name in the first days: %+v, %v", named, endTime)
+		}
 		_, err = world.add(ctx, second)
 		e := testDnsApiError(t, err)
 		if e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Limit != 1 || e.Refusal.Used != 1 || e.Refusal.Upgrade {
@@ -293,6 +298,10 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 		facts, err = GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
 		if err != nil || facts.TlsEndpoints != 3 || len(facts.TlsEndpointHostNames) != 0 {
 			t.Fatalf("listen facts past the first days with two own hosts: %+v, %v", facts, err)
+		}
+		// the plan's limit: the own hosts are none of it, and a bigger plan has more
+		if named := facts.TlsEndpointsRefusal; named == nil || *named != (sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 3, Upgrade: true}) {
+			t.Fatalf("the refusal the facts name past the first days: %+v", named)
 		}
 	})
 }
