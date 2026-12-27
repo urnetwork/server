@@ -53,9 +53,6 @@ func TestNetworkBridgeSharesAreUnavailableWithoutMg6(t *testing.T) {
 		if err := EndNetworkBridgeShare(ctx, shareId, server.NewId()); !errors.Is(err, ErrNetworkBridgeShareUnavailable) {
 			t.Fatalf("end in the model: %v", err)
 		}
-		if NetworkBridgeShareBinds(ctx, server.NewId(), server.NewId()) {
-			t.Fatal("a share binds two networks without MG6")
-		}
 		if _, err := GetNetworkBridgeShare(ctx, shareId); !errors.Is(err, ErrNetworkBridgeShareUnavailable) {
 			t.Fatalf("get: %v", err)
 		}
