@@ -723,8 +723,9 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			ApprovalId string `json:"approval_id"`
 			Version    uint64 `json:"version"`
 		}
-		// How often the deletion ended with nobody able to say whether it was done, before the one time it was.
-		unansweredDeletes := 0
+		// How often each deletion, by its number, ended with nobody able to say whether it was done, before the one time it
+		// was.
+		unansweredDeletes := map[int]int{}
 		toolCounts := map[string]int{}
 		apply := func(tool string, args map[string]string, expectedValue string, currentVersion uint64, runOffline func(sidecar.Id, func())) (uint64, sidecar.Id) {
 			t.Helper()
@@ -781,14 +782,14 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 						if !userWeb6DeleteUncertain(reply, err) {
 							t.Fatalf("the approved delete during the owned DNS API outage returned a result=%t, error=%v", reply != nil, err)
 						}
-						unansweredDeletes++
+						unansweredDeletes[toolCounts[tool]]++
 						checkReservation()
 						userWeb6RequireDeleteSpend(t, ctx, network.NetworkId, approvalId, effectKey, 0)
 						t.Log("WEB-6 approved delete returned typed uncertainty during the DNS API outage with one reservation and zero committed uses")
 					})
 				}
 				result, callErr, onlineUncertain = userWeb6ReplayDelete(ctx, mcpSession, call, dnsSettings, checkReservation)
-				unansweredDeletes += onlineUncertain
+				unansweredDeletes[toolCounts[tool]] += onlineUncertain
 			} else {
 				result, callErr = mcpSession.CallTool(ctx, call)
 			}
@@ -948,13 +949,17 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			},
 		}
 		approved := closing.Records().Add("Dana's vault", held.entries)
+		deletes := 0
 		for _, tool := range []string{"dns_set", "dns_delete", "dns_set", "dns_delete"} {
 			approved.Holds(sidecar.RecordKindApproval.String(), tool)
 			approved.Holds(sidecar.RecordKindApprovalDecision.String(), tool)
+			if tool == "dns_delete" {
+				deletes++
+				for range unansweredDeletes[deletes] {
+					approved.Holds(sidecar.RecordKindApprovalUse.String(), tool+web6Unanswered)
+				}
+			}
 			approved.Holds(sidecar.RecordKindApprovalUse.String(), tool)
-		}
-		for range unansweredDeletes {
-			approved.Holds(sidecar.RecordKindApprovalUse.String(), "dns_delete"+web6Unanswered)
 		}
 		closing.finish(ctx, t)
 	})
