@@ -389,11 +389,6 @@ func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId serv
 			networkId,
 			now,
 		))
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`INSERT INTO feedback_pause (network_id, agent, author, create_time) VALUES ($1, 'synthetic-agent', 'synthetic-author', $2)`,
-			networkId, now,
-		))
 		testMailDnsSourceRow(ctx, tx, networkId, domain, now)
 	})
 }

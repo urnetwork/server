@@ -201,9 +201,6 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// each enclave of a network whose compute account is closed, its room with it, within minutes of the deletion, and
 	// deletes an enclave's rows and events 90 days after its removal
 	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
-	// which of them is the network's MCP enclave (DESIGN-MCP.md §51.7): its broker removes the row with the enclave,
-	// so it waits for the same removal
-	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
 	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
@@ -332,7 +329,7 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 		keyColumn: "network_id",
 		columns: []string{
 			"network_id", "enclave_id", "incarnation", "sidecar_id", "agent_only", "idle_stopped", "successor_enclave_id",
-			"successor_sidecar_id", "birth_key", "last_session_time", "create_time",
+			"successor_sidecar_id", "birth_key", "last_session_time", "create_time", "predecessor_enclave_id", "predecessor_incarnation",
 		},
 		linked: server.SidecarMgC3Linked,
 	})
