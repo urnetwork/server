@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -371,6 +372,21 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		}
 		connect.AssertEqual(t, listed(), false)
 		newNetworkId := server.Id(sidecarcontroller.ComputeSalesNewNetworkId)
+		// web search alone sells an agent nothing: only a person accepts its terms
+		creditEnv := x402ComputeCreditDepsOf(nil).Env()
+		testBrokerSearchAnswer(t, ctx, creditEnv, newNetworkId)
+		connect.AssertEqual(t, sidecarcontroller.ComputeSalesOpen(creditEnv, ctx, newNetworkId), true)
+		connect.AssertEqual(t, listed(), false)
+		for _, presented := range []string{"", creditPayment} {
+			w := buy("/x402/agent/compute_credit_5", presented)
+			connect.AssertEqual(t, w.Code, http.StatusForbidden)
+			connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
+			refused := map[string]string{}
+			connect.AssertEqual(t, json.Unmarshal(w.Body.Bytes(), &refused), nil)
+			connect.AssertEqual(t, refused["reason"], "agent_sales_closed")
+			connect.AssertEqual(t, refused["error"], computeAgentSalesClosedMessage)
+		}
+		connect.AssertEqual(t, facilitator.calls.Load(), int64(0))
 		testComputeSpendableSale.open(newNetworkId)
 		tb.Cleanup(func() { testComputeSpendableSale.close(newNetworkId) })
 		connect.AssertEqual(t, listed(), true)
@@ -425,6 +441,25 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 			}
 		}
 		connect.AssertEqual(t, credits, 1)
+
+		// nor is the network's own key sold credit on web search alone, and it is again once anything else can spend it
+		keyRefusal := func() string {
+			_, err := x402PurchaseSku(ctx, networkId, &X402PurchaseArgs{SkuId: "compute_credit_5"})
+			refusal := &X402PaymentError{}
+			if err == nil {
+				return ""
+			} else if !errors.As(err, &refusal) {
+				t.Fatal(err)
+			}
+			return refusal.Reason
+		}
+		connect.AssertEqual(t, keyRefusal(), "sales_closed")
+		testBrokerSearchAnswer(t, ctx, creditEnv, networkId)
+		connect.AssertEqual(t, sidecarcontroller.ComputeSalesOpen(creditEnv, ctx, networkId), true)
+		connect.AssertEqual(t, keyRefusal(), "agent_sales_closed")
+		testComputeSpendableSale.open(networkId)
+		connect.AssertEqual(t, keyRefusal(), "")
+		testComputeSpendableSale.close(networkId)
 
 		// the same payment again: refused, no second network, and answered
 		// the network it made with no key

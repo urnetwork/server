@@ -132,11 +132,12 @@ func prepareAgentPaidSignup(networkCreate *model.NetworkCreateArgs, clientSessio
 	if sku.Kind == X402SkuKindTeamSeat {
 		return nil, errors.New("400 A further seat needs a Team month: buy team_1month at sign-up.")
 	}
-	if sku.Kind == X402SkuKindComputeCredit && !x402ComputeSalesOpenForNew(clientSession.Ctx) {
-		closed := x402ComputeSalesClosed()
-		return nil, &agentSignupRefusal{
-			status: closed.Status,
-			body:   &agentSignupPaymentBody{Error: closed.Message, Reason: closed.Reason, SkuId: sku.SkuId},
+	if sku.Kind == X402SkuKindComputeCredit {
+		if closed := x402ComputeSalesRefusalForNew(clientSession.Ctx); closed != nil {
+			return nil, &agentSignupRefusal{
+				status: closed.Status,
+				body:   &agentSignupPaymentBody{Error: closed.Message, Reason: closed.Reason, SkuId: sku.SkuId},
+			}
 		}
 	}
 	if agentPayment.Payment == "" {

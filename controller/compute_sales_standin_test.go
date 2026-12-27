@@ -6,9 +6,14 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"testing"
+	"time"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 
 	"github.com/urnetwork/server"
 )
@@ -42,3 +47,18 @@ var (
 	testComputeSpendableOnce sync.Once
 	testComputeSpendableSale = &testComputeSpendable{networkIds: map[operator.Id]bool{}}
 )
+
+// Has networkId able to spend credit on web search and on nothing else, by the answer a broker keeps in Redis for the
+// programs that sell (sidecar/computeservice's sales_answer.go).
+func testBrokerSearchAnswer(t testing.TB, ctx context.Context, env operator.Env, networkId server.Id) {
+	t.Helper()
+	redis, err := env.Redis()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := server.NowUtc()
+	answer := fmt.Sprintf(`{"at_ms":%d,"until_ms":{%q:%d}}`, now.UnixMilli(), computeservice.ComputeSalesWebSearch, now.Add(time.Hour).UnixMilli())
+	if err := redis.Set(ctx, computeservice.ComputeSalesRedisKey(sidecar.Id(networkId)), []byte(answer), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+}

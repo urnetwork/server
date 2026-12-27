@@ -66,6 +66,23 @@ func TestComputeX402CheckAndOffer(t *testing.T) {
 		clocked := newComputeT3Clocked(t3, time.Now().UTC())
 		networkId := server.NewId()
 
+		// refused with a code while nothing can spend credit, and offered none
+		computeT3SpendableOnce.Do(func() {
+			controller.RegisterComputeSpendableService("computet3_test_spendable", computeT3SpendableSale)
+		})
+		closed, err := controller.ComputeX402Check(clocked.env, t3.ctx, clocked.settings, networkId, computeT3Usd(5))
+		if err != nil || closed.Allowed || closed.Code() != string(controller.ComputeCheckoutRefusalSalesClosed) {
+			t.Fatalf("a check while sales are closed: %+v %v", closed, err)
+		}
+		closedOffer, err := controller.ComputeX402OfferFor(clocked.env, t3.ctx, clocked.settings, &controller.ComputeX402OfferRequest{
+			NetworkId: networkId, NeedNanoUsd: computeT3Usd(7),
+		})
+		if err != nil || closedOffer.Covered || closedOffer.Steps != 0 || closedOffer.ShortNanoUsd != computeT3Usd(7) ||
+			closedOffer.Reason != string(controller.ComputeCheckoutRefusalSalesClosed) {
+			t.Fatalf("an offer while sales are closed: %+v %v", closedOffer, err)
+		}
+		computeT3SpendableSale.open(networkId)
+
 		// past a new account's $100 a day, still allowed
 		for i := 0; i < 14; i += 1 {
 			if _, err := controller.ComputeX402Credit(clocked.env, t3.ctx, clocked.settings, &controller.ComputeX402CreditRequest{
