@@ -48,6 +48,27 @@ func TestComputeChainsArguments(t *testing.T) {
 	}
 }
 
+// Status says whether two people could start payments again, also while nothing is stopped, and fails for neither answer.
+func TestComputeChainsStatusSaysWhoCanStartPaymentsAgain(t *testing.T) {
+	one, two := newTestChainOperator(t), newTestChainOperator(t)
+	for _, c := range []struct {
+		config string
+		want   string
+	}{
+		{config: "operators:\n" + one.entry("operator-one") + two.entry("operator-two"), want: "Two people can start payments again after a stop."},
+		{config: "operators:\n" + one.entry("operator-one"), want: "NOBODY can start payments again after a stop: config/test/compute_chain_stop.yml"},
+		{config: "", want: "NOBODY can start payments again after a stop: config/test/compute_chain_stop.yml"},
+	} {
+		var out bytes.Buffer
+		err := writeComputeChainsRestarters(&out, "test", func() (*computeservice.ComputeChainOperators, error) {
+			return computeservice.ParseComputeChainOperators([]byte(c.config))
+		})
+		if err != nil || !strings.HasPrefix(out.String(), c.want) {
+			t.Errorf("%d bytes of configuration: %q, %v", len(c.config), out.String(), err)
+		}
+	}
+}
+
 // Temporary private keys live in memory. Only the two public keys enter the roster.
 type testChainOperator struct {
 	sshSigner ssh.Signer
