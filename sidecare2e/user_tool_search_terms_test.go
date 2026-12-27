@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect"
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecarhost"
@@ -98,7 +99,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			}
 			payload, err := proto.Marshal(&protocol.ComputeSearchAuthorizeRequest{
 				CatalogVersion: 1, RequestId: requestID.Bytes(), Attempt: 1,
-				Amount: 10_000, Asset: broker.line.Asset[:], Network: broker.line.Network,
+				Amount: 10_000, Asset: broker.line.Asset[:], Network: broker.line.Network, Engine: sidecar.WebSearchEngineParallel,
 				// An opaque fixture marker. The inert signer does not open it or
 				// make a usable authorization in any phase.
 				SealedPayee: []byte("private fixture only"),
@@ -367,9 +368,10 @@ func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedg
 	}
 	if line == nil {
 		line = &sidecar.WebSearchPolicyLine{
-			Host: "search-terms.example", Network: "eip155:84532", ChainId: 84532,
+			Network: "eip155:84532", ChainId: 84532,
 			Asset: sidecar.WebSearchAddress{1}, Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2",
-			CeilingAmount: 10_000, SignerKey: fixtureKey.PublicKey(),
+			SignerKey: fixtureKey.PublicKey(),
+			Engines:   []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: "search-terms.example", CeilingAmount: 10_000}},
 		}
 	}
 	broker := &tool1TermsBroker{line: line, sign: sign, privacy: sidecartest.NewPrivacyCapture()}
@@ -390,6 +392,16 @@ func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedg
 	settings := computeservice.DefaultComputeEngineSettings()
 	settings.Search.ReportPollInterval = 0
 	now := world.clock.Now()
+	// the engine's own gate passed, without which the broker answers search_off with the reason engine
+	if err := db.Db(ctx, func(conn operator.DbConn) error {
+		_, err := conn.Exec(ctx, `
+			INSERT INTO compute_provider (provider, slug, kind, status, status_time, history) VALUES ($1, 'parallel', $2, $3, $4, '[]')
+			ON CONFLICT (provider) DO UPDATE SET status = EXCLUDED.status, status_time = EXCLUDED.status_time
+		`, int16(computeservice.ComputeProviderCodeParallel), int16(computeservice.ComputeProviderKindSearch), int16(computeservice.ComputeProviderStatusGated), now.UTC())
+		return err
+	}, operator.DbReadWrite); err != nil {
+		t.Fatalf("open the fixture's search engine: %v", err)
+	}
 	err = computeservice.NewComputeCatalogStore(db, settings.Broker).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: []*protocol.InferCatalogSection{{

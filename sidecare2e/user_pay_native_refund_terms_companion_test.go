@@ -243,7 +243,7 @@ func checkPay2NativeFunding(ctx context.Context, world *computeLedgerStripeFixtu
 		t.Fatal(err)
 	}
 	hold := &computeservice.ComputeSearchHoldRequest{NetworkId: networkId, RequestId: requestId, Attempt: 1, OpKey: opKey,
-		Minute: minute, SidecarId: deviceId, MemberId: &memberId, CatalogVersion: 3, HoldNanoUsd: spend}
+		Minute: minute, SidecarId: deviceId, MemberId: &memberId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: spend}
 	before := readPay2NativeWallet(ctx, t, reader, promoValue, promoValue, 0)
 	answer, err := search.Hold(ctx, hold)
 	if err != nil || answer == nil || answer.Admitted || answer.Finished || answer.Refusal == nil ||
