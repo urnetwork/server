@@ -86,33 +86,15 @@ func DefaultWorldMailSettings() *WorldMailSettings {
 // The port mail reaches an MX on.
 const worldMailPort = 25
 
-// device's mail as ur daemon composes it once its follower stands: its socket component, which a receiver's listen and
-// a sender's dial of ur/smtpedge run on (StartSockets), the evs component on the device's EvsClient, which mail binds
-// on (cli's daemon_clients.go), then its MailClient on the world's mail settings and the mail component
-// (Sidecar.StartMail). A receiver's lookups, its reception-time checks and mail.strict's chain, ask the world's own
-// signed DNS under the world's anchor (MailReceiveSettings.ResolverFactory; world_mail_dns_test.go), never the public
-// resolvers a receiver asks by default, which a test binary refuses. receive false keeps the device from running a
-// receiver even where policy grants it the listen on smtp/25/mx. The sidecar removes the components at its close.
-func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, receive bool, settings *WorldMailSettings) (*sidecar.MailClient, error) {
+// A device's mail settings in this world, for StartMail and for a computer that composes its own mail: settings' times, and
+// a receiver that asks the world's DNS. settings nil takes the defaults.
+func (self *World) deviceMailSettings(receive bool, settings *WorldMailSettings) (*sidecar.MailSettings, error) {
 	if settings == nil {
 		settings = DefaultWorldMailSettings()
 	}
 	anchors, err := self.dnssec.Anchors()
 	if err != nil {
 		return nil, fmt.Errorf("the world's DNSSEC anchor: %w", err)
-	}
-	if err := self.StartSockets(ctx, device); err != nil {
-		return nil, err
-	}
-	running := device.Sidecar()
-	if running.EvsClient() == nil {
-		client, err := device.EvsClient()
-		if err != nil {
-			return nil, fmt.Errorf("%s's evs client: %w", device.Name, err)
-		}
-		if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
-			return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
-		}
 	}
 	mailSettings := sidecar.DefaultMailSettings()
 	mailSettings.CheckInterval = settings.CheckInterval
@@ -136,6 +118,34 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	receiver.ListenRetryInterval = settings.ReceiverRetryInterval
 	receiver.PublishRetryInterval = settings.ReceiverRetryInterval
 	receiver.ApprovalRetryInterval = settings.ReceiverRetryInterval
+	return mailSettings, nil
+}
+
+// device's mail as ur daemon composes it once its follower stands: its socket component, which a receiver's listen and
+// a sender's dial of ur/smtpedge run on (StartSockets), the evs component on the device's EvsClient, which mail binds
+// on (cli's daemon_clients.go), then its MailClient on the world's mail settings and the mail component
+// (Sidecar.StartMail). A receiver's lookups, its reception-time checks and mail.strict's chain, ask the world's own
+// signed DNS under the world's anchor (MailReceiveSettings.ResolverFactory; world_mail_dns_test.go), never the public
+// resolvers a receiver asks by default, which a test binary refuses. receive false keeps the device from running a
+// receiver even where policy grants it the listen on smtp/25/mx. The sidecar removes the components at its close.
+func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, receive bool, settings *WorldMailSettings) (*sidecar.MailClient, error) {
+	mailSettings, err := self.deviceMailSettings(receive, settings)
+	if err != nil {
+		return nil, err
+	}
+	if err := self.StartSockets(ctx, device); err != nil {
+		return nil, err
+	}
+	running := device.Sidecar()
+	if running.EvsClient() == nil {
+		client, err := device.EvsClient()
+		if err != nil {
+			return nil, fmt.Errorf("%s's evs client: %w", device.Name, err)
+		}
+		if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
+			return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
+		}
+	}
 	if _, err := running.MailWith(mailSettings); err != nil {
 		return nil, fmt.Errorf("%s's mail: %w", device.Name, err)
 	}
