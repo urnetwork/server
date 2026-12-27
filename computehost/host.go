@@ -294,6 +294,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		ServiceLog:          serviceLog,
 		Log:                 hostLogger{},
 		DirectUsd:           deps.DirectUsd,
+		DeviceRoom:          networkDeviceRoom,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
@@ -303,6 +304,16 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		glog.Errorf("[compute]not ready without %s\n", strings.Join(self.missing, "; "))
 	}
 	return self, nil
+}
+
+// The network's connected devices as the connection's own gate counts them, for the broker's check before it starts an
+// enclave. Nil where they aren't known, which refuses nobody.
+func networkDeviceRoom(ctx context.Context, networkId sidecar.Id, without []sidecar.Id) (*computeservice.ComputeDeviceRoom, error) {
+	room := model.NetworkDeviceRoom(ctx, networkId, without)
+	if !room.Known {
+		return nil, nil
+	}
+	return &computeservice.ComputeDeviceRoom{Limit: room.Limit, Connected: room.Connected, Upgrade: room.Upgrade}, nil
 }
 
 // Whether this binary links a compute group: server's markers.
