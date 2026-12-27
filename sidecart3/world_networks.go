@@ -1607,6 +1607,11 @@ func (self *T3Network) PostStatement(ctx context.Context, device *T3Device, sign
 		if json.Unmarshal(answer, &body) == nil {
 			refusal.Code = body.Code
 		}
+		// a refusal by a limit, such as a Team's seats, with the numbers that a device reads out of it
+		limit := &sidecar.QuotaRefusal{}
+		if json.Unmarshal(answer, limit) == nil && limit.LimitKey != "" {
+			refusal.QuotaRefusal = limit
+		}
 		return nil, fmt.Errorf("POST /network/config/delta: %d %s: %w", status, strings.TrimSpace(string(answer)), refusal)
 	}
 	result := &controller.NetworkConfigPinResult{}
