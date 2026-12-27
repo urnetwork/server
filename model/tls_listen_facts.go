@@ -143,6 +143,9 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 			return nil, fmt.Errorf("the network's standing: %w", err)
 		}
 		facts.TlsEndpoints = room.Remaining()
+		if 0 <= facts.TlsEndpoints {
+			facts.TlsEndpointsRefusal = tlsEndpointsRefusal(ctx, networkId, tier, room)
+		}
 	}
 	if downgradeTime, _, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		if endTime := downgradeTime.Add(settings.DowngradeGrace); now.Before(endTime) {

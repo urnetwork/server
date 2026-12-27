@@ -174,13 +174,26 @@ func CheckGrantActivationLimits(ctx context.Context, networkId server.Id, state 
 	if refusal == nil {
 		return nil
 	}
-	refusal.Limit, refusal.Used = room.Limit, refusal.Used+room.CustomHostCount
+	// refusal counts the pages and programs alone, and the room's own hosts come beside them
+	named := tlsEndpointsRefusal(ctx, networkId, tier, room)
+	named.Used += refusal.Used
+	if !room.StandingBinds {
+		named.Upgrade = quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, named.Used, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey))
+	}
+	return NewQuotaRefusalError(named)
+}
+
+// What a new page or program of a network on tier past room is refused with, whose Used is the network's own hosts where
+// they count: whoever refuses adds the pages and programs published. The first days' cap names the day it ends and no
+// bigger plan, a plan's limit the plan.
+func tlsEndpointsRefusal(ctx context.Context, networkId server.Id, tier NetworkTier, room *tlsEndpointsRoom) *sidecar.QuotaRefusal {
+	refusal := &sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: room.Limit, Used: room.CustomHostCount}
 	if room.StandingBinds {
 		refusal.UntilMs = quotaRefusalUntilMs(NetworkFirstDaysEndTime(ctx, networkId))
 	} else {
-		refusal.Upgrade = quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, refusal.Used, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey))
+		refusal.Upgrade = quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, room.Limit, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey))
 	}
-	return NewQuotaRefusalError(refusal)
+	return refusal
 }
 
 // The sequencer's AdmissionCap: config_admissions, then the grant activation limits.
