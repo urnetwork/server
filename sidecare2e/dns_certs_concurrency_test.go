@@ -248,6 +248,13 @@ type dnsCertsSettings struct {
 	AccountFileName        string
 	// The share of nonces Pebble refuses, in percent: §22.9's 5, as the local stack's Pebble refuses.
 	PebbleNonceRejectPercent int
+	// The port on this host at which Pebble reaches a custom host for its TLS-ALPN-01 challenge, 0 for none.
+	PebbleTlsAlpnPort int
+	// Who answers the resolver for a name outside the world's root, nil for nobody.
+	OutsideDns func(ctx context.Context, name string, qtype uint16) *dns.Msg
+	// What the CAA checks of custom hosts resolve with, and their windows. Without a resolver the worker runs none.
+	CaaResolver certsservice.CertsCaaResolver
+	Caa         *certsservice.CertsCaaSettings
 	// The canary monitor stand-in's cadence, inside plan-DNS-canary-route-state's 180 s freshness, and one round's
 	// bound.
 	CanaryInterval time.Duration
