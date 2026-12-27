@@ -475,7 +475,8 @@ func networkDomainStatesInTx(ctx context.Context, tx server.PgTx, networkId serv
 }
 
 // GET /network/domains (owner decision 1532): the caller's own network's
-// domains, for whom the domain routes take (domainOwnerInTx). It writes nothing.
+// domains, for whom the domain routes take (domainOwnerInTx). It changes nothing;
+// a one-command admin token spends its use, and a replay answers the first read.
 func GetNetworkDomains(clientSession *session.ClientSession) (*GetNetworkDomainsResult, error) {
 	return newNetworkDomains().list(clientSession)
 }
@@ -484,22 +485,42 @@ func (self *networkDomains) list(clientSession *session.ClientSession) (*GetNetw
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
+	if err := requireAdminCommandTeamScope(clientSession); err != nil {
+		return nil, err
+	}
+	ctx := clientSession.Ctx
+	adminCommand := clientSession.AdminCommand
+	now := self.now().UTC()
 	var result *GetNetworkDomainsResult
-	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
-		result = nil
-		// no one-command admin token names this route
-		if clientSession.AdminCommand != nil || !domainOwnerInTx(clientSession.Ctx, tx, clientSession) {
+	var replayErr error
+	server.Tx(ctx, func(tx server.PgTx) {
+		result, replayErr = nil, nil
+		if !domainOwnerInTx(ctx, tx, clientSession) {
 			return
 		}
-		result = &GetNetworkDomainsResult{}
-		result.Domains, result.MoreDomains = networkDomainStatesInTx(
-			clientSession.Ctx,
-			tx,
-			clientSession.ByJwt.NetworkId,
-			self.settings.DomainReadLimit,
-		)
+		read := &GetNetworkDomainsResult{}
+		if adminCommand != nil {
+			replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, now, read)
+			if errors.Is(err, ErrAdminTokenUseNoResult) {
+				replayErr = fmt.Errorf("%d %s", http.StatusConflict, adminTokenUseUnansweredMessage)
+				return
+			}
+			server.Raise(err)
+			if replay {
+				result = read
+				return
+			}
+		}
+		read.Domains, read.MoreDomains = networkDomainStatesInTx(ctx, tx, clientSession.ByJwt.NetworkId, self.settings.DomainReadLimit)
+		if adminCommand != nil {
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, read))
+		}
+		result = read
 	}, server.TxReadCommitted)
-	if result == nil {
+	switch {
+	case replayErr != nil:
+		return nil, replayErr
+	case result == nil:
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkDomainsReadRefusedMessage)
 	}
 	return result, nil
@@ -511,6 +532,12 @@ func init() {
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/domain-add")
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/domain-verify")
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/domain-remove")
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodGet, "/network/domains", func(body []byte) error {
+		if 0 < len(body) {
+			return errors.New("The domains' command has no body.")
+		}
+		return nil
+	})
 }
 
 // The checks every domain route makes before its own work: MG6, a network
