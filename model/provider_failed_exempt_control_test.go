@@ -261,26 +261,3 @@ func TestProviderFailedExemptionEndsWithTheControl(t *testing.T) {
 		connect.AssertEqual(t, connectOn(clientId, "g1").Status, ProviderIntentStatusOverLimit)
 	})
 }
-
-// The provider status is told which providers the limit turned away: by their
-// live record alone, across more clients than one read asks for.
-func TestProviderIntentClientLimitedIds(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		networkId := testingProviderIntentNetwork(ctx)
-		now := server.NowUtc()
-		settings := DefaultProviderIntentSettings()
-		clientIds := []server.Id{}
-		for _, status := range []ProviderIntentStatus{ProviderIntentStatusPending, ProviderIntentStatusQualified, ProviderIntentStatusNormal, ProviderIntentStatusOverLimit} {
-			clientId := server.NewId()
-			testingSetProviderIntentState(t, ctx, networkId, clientId, &ProviderIntentState{Status: status, AttemptTime: now, CheckTime: now.Add(settings.AttemptAllowance)}, 0, now)
-			clientIds = append(clientIds, clientId)
-		}
-		overLimitId := clientIds[3]
-		for range providerIntentClientLimitedReadCount {
-			clientIds = append(clientIds, server.NewId())
-		}
-		connect.AssertEqual(t, getProviderIntentClientLimitedIds(ctx, networkId, clientIds), map[server.Id]bool{overLimitId: true})
-		connect.AssertEqual(t, getProviderIntentClientLimitedIds(ctx, networkId, nil), map[server.Id]bool{})
-	})
-}

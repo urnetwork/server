@@ -1514,23 +1514,22 @@ func countProviderIntentSlotDecision(decision string) {
 }
 
 // The most clients one read of their records asks for.
-const providerIntentClientLimitedReadCount = 512
+const providerIntentStateReadCount = 512
 
 // How long one such read may take.
-const providerIntentClientLimitedReadTimeout = 5 * time.Second
+const providerIntentStateReadTimeout = 5 * time.Second
 
-// Which of the clients the client limit turned away, by their live records
-// (ProviderIntentStatusOverLimit). For the provider status, which tells a
-// provider why it isn't connected: a read that fails names none.
-func getProviderIntentClientLimitedIds(ctx context.Context, networkId server.Id, clientIds []server.Id) map[server.Id]bool {
-	clientLimitedIds := map[server.Id]bool{}
+// The clients' states by their live records, a client without one left out. For
+// the provider status, which stands without them: a read that fails names none.
+func getProviderIntentStates(ctx context.Context, networkId server.Id, clientIds []server.Id) map[server.Id]*ProviderIntentState {
+	states := map[server.Id]*ProviderIntentState{}
 	nowMs := server.NowUtc().UnixMilli()
-	for clientIdsPart := range slices.Chunk(clientIds, providerIntentClientLimitedReadCount) {
+	for clientIdsPart := range slices.Chunk(clientIds, providerIntentStateReadCount) {
 		members := make([]string, len(clientIdsPart))
 		for i, clientId := range clientIdsPart {
 			members[i] = string(clientId.Bytes())
 		}
-		readCtx, cancel := context.WithTimeout(ctx, providerIntentClientLimitedReadTimeout)
+		readCtx, cancel := context.WithTimeout(ctx, providerIntentStateReadTimeout)
 		err := server.RedisWithDeadline(readCtx, func(r server.RedisClient) error {
 			records, err := r.HMGet(readCtx, providerIntentKey(networkId), members...).Result()
 			if err != nil {
@@ -1547,18 +1546,18 @@ func getProviderIntentClientLimitedIds(ctx context.Context, networkId server.Id,
 				}
 				record, _ := records[i].(string)
 				state, err := parseProviderIntentRecord(record)
-				if err == nil && state != nil && state.Status == ProviderIntentStatusOverLimit {
-					clientLimitedIds[clientId] = true
+				if err == nil && state != nil {
+					states[clientId] = state
 				}
 			}
 			return nil
 		}, server.OptRedisNoPreflight())
 		cancel()
 		if err != nil {
-			return map[server.Id]bool{}
+			return map[server.Id]*ProviderIntentState{}
 		}
 	}
-	return clientLimitedIds
+	return states
 }
 
 // Whether the control allows the failed client an exemption in its address
