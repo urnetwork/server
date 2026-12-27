@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -859,6 +860,17 @@ func (self snHeadBound) claimed() bool {
 	return self.bound || self.fromEpoch != 0
 }
 
+// snBoundFromEpoch is the first epoch of a binding that hasn't started, as an
+// answer names it. The contract counts epochs in an unsigned 64-bit number, the
+// answer's integers are signed ones: past those it is 0, which leaves the field
+// out.
+func snBoundFromEpoch(fromEpoch uint64) uint64 {
+	if math.MaxInt64 < fromEpoch {
+		return 0
+	}
+	return fromEpoch
+}
+
 // snBoundFromTime is when the first epoch of a binding that hasn't started
 // begins, from the anchor the board's task shares, so an answer never waits for
 // the chain. Nil without such a binding, before the task first ran, and for an
@@ -978,7 +990,7 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 		result.Uid = bound.uid
 		result.Rank = result.RankEstimate
 	} else if bound.claimed() {
-		result.BoundFromEpoch = bound.fromEpoch
+		result.BoundFromEpoch = snBoundFromEpoch(bound.fromEpoch)
 		result.BoundFromTime = snBoundFromTime(ctx, bound.fromEpoch)
 		result.Eligible = false
 	}

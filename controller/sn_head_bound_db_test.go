@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -360,6 +361,7 @@ func TestSnBindingOnRecordSaysWhenItStartsDb(t *testing.T) {
 			{name: "from a far epoch", uid: 73, from: snTopDbEpoch + 9_001, start: nextStart.AddDate(0, 0, 7*9_000)},
 			{name: "from a farther epoch", uid: 74, from: snTopDbEpoch + 27_001, start: nextStart.AddDate(0, 0, 7*27_000)},
 			{name: "from an epoch no date names", uid: 75, from: 5_000_000},
+			{name: "from an epoch past the signed integers", uid: 76, from: math.MaxInt64 + 1},
 		}
 		rows := []*model.SnTopNetworkProjection{}
 		for i := range cases {
@@ -376,8 +378,9 @@ func TestSnBindingOnRecordSaysWhenItStartsDb(t *testing.T) {
 
 		// each answer's epoch and time, as a client reads them
 		type start struct {
-			Epoch uint64     `json:"bound_from_epoch"`
-			Time  *time.Time `json:"bound_from_time"`
+			Epoch  int64      `json:"bound_from_epoch"`
+			Time   *time.Time `json:"bound_from_time"`
+			Prompt bool       `json:"claim_prompt"`
 		}
 		startOf := func(value any, err error) (out start) {
 			t.Helper()
@@ -410,8 +413,15 @@ func TestSnBindingOnRecordSaysWhenItStartsDb(t *testing.T) {
 				}
 				answers["/sn/top/me"] = startOf(me.Me.Row, nil)
 				for name, answer := range answers {
-					if (answer.Epoch != 0) != (snTopDbEpoch < c.from) {
-						t.Errorf("%s: %s bound_from_epoch = %d", c.name, name, answer.Epoch)
+					want := int64(0)
+					if snTopDbEpoch < c.from && c.from <= math.MaxInt64 {
+						want = int64(c.from)
+					}
+					if answer.Epoch != want {
+						t.Errorf("%s: %s bound_from_epoch = %d, want %d", c.name, name, answer.Epoch, want)
+					}
+					if c.from != 0 && answer.Prompt {
+						t.Errorf("%s: %s prompts to claim beside a binding on record", c.name, name)
 					}
 					if !anchored || c.start.IsZero() {
 						if answer.Time != nil {
@@ -422,7 +432,7 @@ func TestSnBindingOnRecordSaysWhenItStartsDb(t *testing.T) {
 					}
 				}
 				for j, row := range board.Rows {
-					if answer := startOf(row, nil); j != i && answer != (start{}) {
+					if answer := startOf(row, nil); j != i && (answer.Epoch != 0 || answer.Time != nil) {
 						t.Errorf("%s: reads the start of another network's binding: %+v", c.name, answer)
 					}
 				}

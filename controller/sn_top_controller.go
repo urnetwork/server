@@ -480,7 +480,7 @@ func snTopRowFromModel(row *model.SnTopNetworkRow, fleets []*model.SnTopFleetRow
 func snTopRowWithBinding(ctx context.Context, networkId server.Id, row *SnTopRow) {
 	if bound := snHeadBoundState(ctx, networkId, snCurrentEpoch(ctx)); bound.claimed() {
 		row.ClaimPrompt = false
-		row.BoundFromEpoch = bound.fromEpoch
+		row.BoundFromEpoch = snBoundFromEpoch(bound.fromEpoch)
 		row.BoundFromTime = snBoundFromTime(ctx, bound.fromEpoch)
 	}
 }
