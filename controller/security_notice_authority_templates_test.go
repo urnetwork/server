@@ -107,6 +107,8 @@ func TestSecurityNetworkAuthorityNoticeSaysWhatBecameOfAProvider(t *testing.T) {
 	for _, action := range []string{
 		model.SecurityNetworkAuthorityIdpSecret,
 		model.SecurityNetworkAuthorityIdpRemoved,
+		model.SecurityNetworkAuthorityIdpKeyMade,
+		model.SecurityNetworkAuthorityIdpKeyUsed,
 		model.SecurityNetworkAuthoritySsoRequired,
 		model.SecurityNetworkAuthoritySsoNotRequired,
 		model.SecurityNetworkAuthorityMemberReadmit,

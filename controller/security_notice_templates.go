@@ -881,6 +881,10 @@ func securityNetworkAuthorityAction(action string) string {
 		return "A sign-in provider was added"
 	case model.SecurityNetworkAuthorityIdpSecret:
 		return "The sign-in provider got a new secret"
+	case model.SecurityNetworkAuthorityIdpKeyMade:
+		return "A new key that the network can sign in to its sign-in provider with was made"
+	case model.SecurityNetworkAuthorityIdpKeyUsed:
+		return "The network now signs in to its sign-in provider with its new key"
 	case model.SecurityNetworkAuthorityIdpRemoved:
 		return "A sign-in provider was removed"
 	case model.SecurityNetworkAuthoritySsoRequired:

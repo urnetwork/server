@@ -119,6 +119,8 @@ func registry() []specEndpoint {
 		{"POST", "/network/domain-add", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/network/domain-verify", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/network/idp-secret", rt(model.NetworkIdpSecretArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/idp-key", rt(model.NetworkIdpKeyArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/idp-key-use", rt(model.NetworkIdpKeyUseArgs{}), rt(model.NetworkIdpChangeResult{})},
 		{"POST", "/network/idp-remove", rt(model.NetworkIdpRemoveArgs{}), rt(model.NetworkIdpChangeResult{})},
 		{"POST", "/network/sso-required", rt(model.NetworkSsoRequiredArgs{}), rt(model.NetworkIdpChangeResult{})},
 		{"POST", "/network/member-readmit", rt(model.NetworkMemberReadmitArgs{}), rt(model.NetworkMemberReadmitResult{})},

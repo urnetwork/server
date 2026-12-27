@@ -705,7 +705,8 @@ func (self *networkTeams) nameTakenInTx(ctx context.Context, tx server.PgTx, nam
 }
 
 // A team network's Team rows go with it, in the caller's transaction: its
-// network_team row, members, invitations, IdPs with their identities, domains,
+// network_team row, members, invitations, IdPs with their identities and the
+// team's keys at them, domains,
 // OAuth clients, SCIM changes and webhooks. Each domain's custom hosts and ACME
 // account go before its row (QD-1621; removeDeletedNetworkDomainRowsInTx), so
 // the custom-host map's version moves in the deletion's commit. Its owner of
@@ -756,6 +757,7 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 	}
 	for _, table := range []string{
 		"network_idp",
+		"network_idp_key",
 		"network_invite",
 		"network_invite_join",
 		"network_domain",

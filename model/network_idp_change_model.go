@@ -457,6 +457,7 @@ func networkTeamIdpStateInTx(ctx context.Context, tx server.PgTx, networkId serv
 		}
 	})
 	idp.Connected = 0 < len(idp.Providers)
+	idp.readKeysInTx(ctx, tx, networkId, server.NowUtc())
 	return idp
 }
 
