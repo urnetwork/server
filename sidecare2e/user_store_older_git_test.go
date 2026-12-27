@@ -24,8 +24,15 @@ const userStoreOlderGitEnv = "UR_E2E_OLDER_GIT"
 // the other devices have. The log says which git each device has.
 func userStoreLaptopGit(t testing.TB, gitBinary string) string {
 	t.Helper()
+	// not t.TempDir: a case asks before its close is set up, and what the test itself removes would then still be there
+	// when the close looks for leftovers
+	dir, err := os.MkdirTemp("", "laptop-git-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	open := func(binary string) *sidecar.EvsGitRunner {
-		runner, err := sidecar.NewEvsGitRunner(t.Context(), binary, t.TempDir(), sidecar.DefaultEvsSettings(), nil)
+		runner, err := sidecar.NewEvsGitRunner(t.Context(), binary, dir, sidecar.DefaultEvsSettings(), nil)
 		if err != nil {
 			t.Fatalf("the local tier does not take the git at %s: %v", binary, err)
 		}
