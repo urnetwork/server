@@ -411,8 +411,31 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	if primaryReply.replies.Load() != 1 || alternateReply.replies.Load() != 0 {
 		t.Fatal("a closed member served the archive fallback request")
 	}
-	checkHit(fallback, expectedHit{state: sdk.SidecarSearchHitConfirmed})
+	// The app opened this version before it searched, so its own text verifies the hit and gives the snippet around the
+	// match, which is in the file's first line, its title beside its path (DESIGN 16.10's match row, 18.5's hit states).
+	checkHit(fallback, expectedHit{state: sdk.SidecarSearchHitVerified, snippet: content + " " + path})
 	t.Logf("SDK fallback fetched %d bytes and returned the archived revision after both designated members closed", p.FetchedByteCount)
+
+	// Dropping the search cache takes that text with it, so the archive's own fields alone confirm the hit again
+	// (DESIGN 11.14's confirm row), with no snippet and no fetch of the file.
+	s12SdkResult(ctx, t, "search cache drop", func(callback sdk.SidecarResultCallback) {
+		search.DropCache(sdkRepo, callback)
+	})
+	s12SdkResult(ctx, t, "index sync after the drop", func(callback sdk.SidecarResultCallback) {
+		search.RunBackgroundSync(8000, callback)
+	})
+	if cachedShard() != nil {
+		t.Fatal("the archive shard stayed in the app cache through its drop")
+	}
+	unopened := request
+	unopened.Remote = sdk.SidecarSearchRemoteOff
+	byFields := s12SdkReadPeerLossSearch(ctx, t, search, &unopened)
+	downloaded = cachedShard()
+	if byFields.progress.RemoteBy != nil || byFields.progress.FetchedByteCount <= 0 || downloaded == nil || downloaded.ContentSha256 != shardDigest {
+		t.Fatalf("the search after the drop did not download the expected archive shard: %+v", byFields.progress)
+	}
+	checkHit(byFields, expectedHit{state: sdk.SidecarSearchHitConfirmed})
+	t.Log("SDK search confirmed the archived revision by its fields once the app no longer held its text")
 }
 
 func awaitS12SdkFormat2(ctx context.Context, t testing.TB, client *sidecar.EvsClient) {
