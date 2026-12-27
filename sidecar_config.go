@@ -31,7 +31,6 @@ import (
 //	  acl_contract_gate: {enabled: false}
 //	  certs: {enabled: false}
 //	  dnsedge: {enabled: false}
-//	  own_storage: {enabled: false}
 //	  storage_move: {enabled: false}
 //	  reseed: false
 //	  place_new: meta-1
@@ -71,15 +70,11 @@ import (
 // UDP 53, only when it reads on as a block starts; a block reads it at start
 // alone, so a change reaches a block at its next start. It is the server's own,
 // never listed to a client.
-// own_storage is the rule that a new network whose plan keeps its own storage
-// (Community, and Pro without a compute plan) keeps its authorization log and
-// its storage on its own devices (owner decisions 816 and 1188). Unlike every
-// other key it goes one way: the first process that reads it on starts the rule
-// in the database, every process follows that row, and turning the key off
-// again changes nothing, since logs written since are on people's own devices
-// (model/network_log_rule_follow.go). So it is turned on only once the apps that
-// keep a network's storage are out. A network our servers hold storage of keeps
-// it there. It is the server's own, never listed to a client.
+// own_storage was the switch of the rule that a network whose plan keeps its own
+// storage (Community, and Pro without a compute plan) keeps its log and its
+// storage on its own devices. The rule has no switch any more (owner decision
+// 1493; model/network_log_hosted.go): a file that still names the key reads as
+// one without it, whatever its value, and the log says so.
 // storage_move lets a device move its network's log and storage to our servers
 // (owner decision 1322; model/network_log_arrival.go), and so lets such a
 // network buy a Team. Off, api reserves no log; one it reserved already is
@@ -141,15 +136,11 @@ func (self *SidecarConfig) Dnsedge() bool {
 	return self.Switch(SidecarSwitchDnsedge)
 }
 
-// The rule that a new network whose plan keeps its own storage keeps its log
-// itself, which model.FollowNetworkOwnStorageRule starts for good.
-const SidecarSwitchOwnStorage = "own_storage"
+// The key of a switch that is gone, which an old file may still hold.
+const sidecarConfigOwnStorageKey = "own_storage"
 
-// Whether the file asks for that rule: off, absent or unreadable on a first
-// read asking for nothing. Whether it holds is the database's to say.
-func (self *SidecarConfig) OwnStorage() bool {
-	return self.Switch(SidecarSwitchOwnStorage)
-}
+// Whether this process has said that it ignores that key.
+var sidecarConfigOwnStorageSaid atomic.Bool
 
 // The move of a network's log and storage from its own devices to our servers.
 const SidecarSwitchStorageMove = "storage_move"
@@ -229,7 +220,7 @@ type sidecarConfigYaml struct {
 		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
-		OwnStorage        *sidecarSwitchYaml `yaml:"own_storage"`
+		OwnStorage        yaml.Node          `yaml:"own_storage"` // ignored, whatever it holds
 		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
@@ -419,12 +410,14 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchAclContractGate: y.Sidecar.AclContractGate,
 		SidecarSwitchCerts:           y.Sidecar.Certs,
 		SidecarSwitchDnsedge:         y.Sidecar.Dnsedge,
-		SidecarSwitchOwnStorage:      y.Sidecar.OwnStorage,
 		SidecarSwitchStorageMove:     y.Sidecar.StorageMove,
 	} {
 		config.switches[name] = value != nil && value.Enabled
 	}
 	config.escrowDrawOrderNamed = y.Sidecar.EscrowDrawOrder != nil
+	if !y.Sidecar.OwnStorage.IsZero() && !sidecarConfigOwnStorageSaid.Swap(true) {
+		glog.Infof("[sidecar]%s still sets %s, which is ignored: a network whose plan keeps its own storage always does\n", sidecarConfigResourceName, sidecarConfigOwnStorageKey)
+	}
 	if grace := y.Sidecar.DowngradeGrace; grace != nil {
 		config.downgradeGraceMode = parseSidecarDowngradeGraceMode(grace.Mode)
 	}

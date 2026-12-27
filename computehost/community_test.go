@@ -1,7 +1,7 @@
 package computehost
 
 // The broker's Community callers at T3 (D-CACL-9; owner decision 816; storage-compute-broker), on the test stack's
-// Postgres and Redis: the block's local-store rule follows model's Community switch and where the network's storage is,
+// Postgres and Redis: the block's local-store rule follows where the network's storage is,
 // its own on Community and on Pro without a compute plan (DESIGN-COMPUTE.md §8.10), and its
 // owner read names a personal network's admin_user_id and no one for a team or a network with no row; and the block's
 // own auth state, built by newBlockEngine over the gate cache, rev/ and the owners, serves a Community network's svc-
@@ -68,9 +68,9 @@ func communityTestProBalance(networkId server.Id) *model.TransferBalance {
 	}
 }
 
-// Off, no network is local; on, a free network is and a Pro network is, until it takes a compute plan, whose log is
-// api's in every state but ended. A personal network's owner is its
-// admin_user_id; a network with no row names none, and so does a team where this binary links its table.
+// A free network is local and a Pro network is, until it takes a compute plan, whose log is api's in every state but
+// ended. A personal network's owner is its admin_user_id; a network with no row names none, and so does a team where
+// this binary links its table.
 func TestComputeHostCommunityLocalStoreAndOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
@@ -81,18 +81,11 @@ func TestComputeHostCommunityLocalStoreAndOwner(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, pro, "community-pro", server.NewId())
 		communityTestPro(ctx, pro)
 
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false}))
-		for _, networkId := range []server.Id{free, pro} {
-			if local, err := hostLocalStore(ctx, sidecar.Id(networkId)); local || err != nil {
-				tb.Fatalf("with the switch off %v is local %v, %v", networkId, local, err)
-			}
-		}
-		model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})
 		if local, err := hostLocalStore(ctx, sidecar.Id(free)); !local || err != nil {
-			tb.Fatalf("a free network with the switch on: %v, %v", local, err)
+			tb.Fatalf("a free network: %v, %v", local, err)
 		}
 		if local, err := hostLocalStore(ctx, sidecar.Id(pro)); local != server.SidecarMgC1Linked() || err != nil {
-			tb.Fatalf("a Pro network with the switch on: %v, %v", local, err)
+			tb.Fatalf("a Pro network: %v, %v", local, err)
 		}
 		if server.SidecarMgC1Linked() {
 			for state := sidecarmodel.ComputeTierStateActive; state.Valid(); state += 1 {
@@ -147,7 +140,6 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		ctx, cancel := context.WithCancel(tb.Context())
 		defer cancel()
 		verifier := installCommunityServiceTokenKeys(tb)
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		community := server.NewId()
 		ownerId := server.NewId()
 		model.Testing_CreateNetwork(ctx, community, "community-block", ownerId)
@@ -308,7 +300,6 @@ func TestComputeHostPlanBoughtWhileTheDevicesHoldTheLog(t *testing.T) {
 	}
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		for _, before := range []bool{true, false} {
 			networkId, ownerId := server.NewId(), server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, "plan-at-home-"+networkId.String(), ownerId)

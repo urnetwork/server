@@ -24,7 +24,7 @@ import (
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	networkId := test.networkId
 	model.Testing_CreateNetwork(ctx, networkId, "renewal-"+networkId.String(), server.NewId())
 	if _, err := model.AdvanceNetworkAclHead(ctx, networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {

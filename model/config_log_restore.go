@@ -12,7 +12,7 @@ package model
 //	         after the dumps holds (§8.17). A head the store's log does not pass
 //	         through is reported and left, never moved down or across. Every
 //	         head, a downgrade's grace's included, which the contract gate's
-//	         GetNetworkAclHeads leaves out while Community's rules hold at api
+//	         GetNetworkAclHeads leaves out
 //	effects  ReapplyRemovalEffects: §7.10's effects for every entry in the
 //	         retained log whose admin event the restored rows do not hold, in
 //	         position order, idempotent (config_log_effects.go): the entries

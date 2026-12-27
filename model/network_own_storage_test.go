@@ -2,8 +2,7 @@
 
 package model
 
-// Who holds the log of a new network on each plan, and what each gate answers, with Community's rules on at api
-// (NetworkLogLocalSettings.CommunityLocal): a network that keeps its own storage, Community's or Pro's without a
+// Who holds the log of a new network on each plan, and what each gate answers: a network that keeps its own storage, Community's or Pro's without a
 // compute plan, holds its log itself, and api, the gates and the compute caller say so; a compute plan's and a Team's
 // is api's (DESIGN.md §11.13.1; DESIGN-COMPUTE.md §8.10; owner decision 816). The plans are walked by the ledger's own
 // lists of tiers and states, so one added there is held to a compute plan's answer here until someone decides
@@ -112,7 +111,6 @@ func TestNewNetworkOfEveryPlanUnderLocalLogs(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		// a new network: api holds no entry 0
 		defer Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) {
 			return false, nil

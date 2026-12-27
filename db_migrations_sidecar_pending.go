@@ -373,9 +373,9 @@ func sidecarMg2Migrations() []any {
 					moved_time timestamp NULL
 				)
 			`),
-			// One row: since when a new network whose plan keeps its own storage keeps its log itself. NULL is not yet.
-			// A network's first base locks it to share and turning the rule on locks it to change, so a log is either
-			// held before the rule or refused after it.
+			// Nothing reads or writes this. It was the switch of the rule that a network whose plan keeps its own storage
+			// keeps its log itself, which holds from the first start since owner decision 1493
+			// (model/network_log_hosted.go).
 			newSqlMigration(`
 				CREATE TABLE network_log_rule (
 					rule_id smallint PRIMARY KEY CHECK (rule_id = 1),

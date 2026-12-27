@@ -29,7 +29,7 @@ type configLogHandback struct {
 }
 
 func configLogHandbackEnabled() bool {
-	return server.SidecarMg2Linked() && GetNetworkLogLocalSettings().CommunityLocal
+	return server.SidecarMg2Linked()
 }
 
 // Records the existing hosted head in the transaction that clears the financial grace. An unfinished hand-back

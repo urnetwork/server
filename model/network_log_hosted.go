@@ -6,12 +6,11 @@ package model
 // the person ran it.
 //
 //	held     a network_log_hosted row, written once: before api writes the network's first base (ClaimNetworkLogHosted,
-//	         ConfigLogSettings.ClaimHosted), beside its first network_acl_head row (AdvanceNetworkAclHeadInTx), and for
-//	         every head that stands as the rule goes on. No request works it out from anything else
-//	rule     network_log_rule's one row says since when a network whose plan keeps its own storage, and whose log
-//	         nobody holds, keeps it itself (StartNetworkOwnStorageRule). A first base locks that row to share in the
-//	         transaction that writes held, and the rule's start locks it to change, so a base in flight as the rule goes
-//	         on is either held before it, and stays, or refused after it with nothing written
+//	         ConfigLogSettings.ClaimHosted), and beside its first network_acl_head row (AdvanceNetworkAclHeadInTx). No
+//	         request works it out from anything else
+//	rule     a network whose plan keeps its own storage, and whose log nobody holds, keeps it itself, from the first
+//	         start of this build on: its first base is refused with nothing written. No file, row or setting turns that
+//	         off (owner decision 1493)
 //	moved    network_log_hosted.moved_time: when the person's own app finished bringing the log home
 //	         (SetNetworkLogMoved), kept once. Our clock and the plan never set it
 //	stays    held and not moved, or held while NetworkLogLocalSettings.MoveHome is off. Such a network does not keep its
@@ -32,6 +31,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -88,15 +88,6 @@ func networkLogAtHomeSql() string {
 	)`
 }
 
-// networkLogAtHomeSql while the rule that a network's own devices hold its log is on in this process
-// (NetworkLogLocalSettings.CommunityLocal), and false before: without it every gate asks for the log our servers hold.
-func networkOwnStorageLogAtHomeSql() string {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return `false`
-	}
-	return networkLogAtHomeSql()
-}
-
 // Marks in tx that our servers hold the network's log since now, once.
 func holdNetworkLogInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
 	server.RaisePgResult(tx.Exec(
@@ -113,8 +104,8 @@ func holdNetworkLogInTx(ctx context.Context, tx server.PgTx, networkId server.Id
 }
 
 // Marks that our servers hold the network's log, before its first base is written (the file header's held and rule
-// rows): nil where they do now or did already. 409 local_store where nobody holds it, the plan keeps its own storage and
-// the rule is on: the network's own devices hold its log, and api writes nothing of it. A failed read refuses with 503,
+// rows): nil where they do now or did already. 409 local_store where nobody holds it and the plan keeps its own
+// storage: the network's own devices hold its log, and api writes nothing of it. A failed read refuses with 503,
 // so no log is written unmarked. 409 local_store too while a move of the network's log stands: what it left here is
 // deleted under the keys that this log would have (NetworkLogArrivalMayClear).
 func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
@@ -133,31 +124,23 @@ func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
 		if held {
 			return
 		}
-		// each statement reads what committed while the one before it waited for the rule's row
 		server.Tx(ctx, func(tx server.PgTx) {
 			held = false
 			if networkLogArrivalStandsInTx(ctx, tx, networkId) {
 				return
 			}
-			var ruleTime *time.Time
+			already := false
 			server.Raise(tx.QueryRow(
 				ctx,
-				`SELECT own_storage_time FROM network_log_rule WHERE rule_id = 1 FOR SHARE`,
-			).Scan(&ruleTime))
-			if ruleTime != nil || GetNetworkLogLocalSettings().CommunityLocal {
-				already := false
-				server.Raise(tx.QueryRow(
-					ctx,
-					`
-						SELECT
-							EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1) OR
-							EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1)
-					`,
-					networkId,
-				).Scan(&already))
-				if !already && networkPlanKeepsOwnStorageWithQuery(ctx, tx, networkId) {
-					return
-				}
+				`
+					SELECT
+						EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1) OR
+						EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1)
+				`,
+				networkId,
+			).Scan(&already))
+			if !already && networkPlanKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+				return
 			}
 			holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
 			held = true
@@ -175,46 +158,21 @@ func ClaimNetworkLogHosted(ctx context.Context, networkId server.Id) error {
 	return nil
 }
 
-// Turns on, at now, the rule that a network whose plan keeps its own storage keeps its log itself, for every network
-// our servers hold no log of; each one they hold is marked in the same transaction, and stays (the file header). Then
-// this process follows it (NetworkLogLocalSettings.CommunityLocal). The first start stands, and every other process
-// follows the row (network_log_rule_follow.go, whose switch in sidecar.yml calls it). Answers whether this call started
-// it. There is no turning it off: the logs written since are on people's own devices.
-func StartNetworkOwnStorageRule(ctx context.Context, now time.Time) (started bool, returnErr error) {
+// Marks the network as one whose log our servers hold already, whatever its plan. For tests: ClaimNetworkLogHosted
+// refuses that to a network whose plan keeps its own storage, as api does.
+func Testing_HoldNetworkLog(ctx context.Context, networkId server.Id) error {
 	if !server.SidecarMg2Linked() {
-		return false, ErrNetworkAclHeadUnavailable
+		return ErrNetworkAclHeadUnavailable
 	}
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			// waits for the first bases that hold the row, whose networks the next statement then sees as held
-			tag := server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_log_rule
-					SET own_storage_time = $1
-					WHERE rule_id = 1 AND own_storage_time IS NULL
-				`,
-				now.UTC(),
-			))
-			if started = tag.RowsAffected() == 1; !started {
-				return
-			}
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					INSERT INTO network_log_hosted (network_id, hosted_time)
-					SELECT network_id, $1
-					FROM network_acl_head
-					ON CONFLICT (network_id) DO NOTHING
-				`,
-				now.UTC(),
-			))
-		}, server.TxReadCommitted)
+			holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+		})
 	}); r != nil {
-		return false, errors.New("network log hosted: the rule for new networks was not turned on")
+		return fmt.Errorf("mark the log as held: %v", r)
 	}
-	followNetworkOwnStorageRule()
-	return
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+	return nil
 }
 
 // Whether the person moved the hosted log of the network that the SQL expression networkId names home, as SQL: false for

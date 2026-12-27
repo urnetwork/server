@@ -34,7 +34,7 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 	if err != nil {
 		return nil, err
 	}
-	if head == nil && GetNetworkLogLocalSettings().CommunityLocal {
+	if head == nil {
 		// a network that keeps its own storage has nothing hosted to snapshot
 		if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 			held, err := readHeldHostedCopiesIn(ctx, tx, networkId, at)

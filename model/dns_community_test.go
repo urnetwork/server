@@ -37,11 +37,6 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Community's rules on at api, for the rest of the test.
-func testDnsCommunityOn() (restore func()) {
-	return Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})
-}
-
 // A network_acl_head row for the network, as api's append path leaves it: a network with a log.
 func testDnsCommunityHead(ctx context.Context, networkId server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -116,7 +111,6 @@ func testDnsCommunityRequireFlags(t testing.TB, ctx context.Context, root string
 func TestDnsCommunityEdgeRecordsFollowVerification(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
 
@@ -194,7 +188,6 @@ func TestDnsCommunityEdgeRecordsFollowVerification(t *testing.T) {
 func TestDnsCommunityEdgeRecordsAtTheZonesFirstWrite(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId := testVerifiedNetwork(t, ctx, server.NowUtc())
 		testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
@@ -230,18 +223,15 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		for _, c := range []struct {
-			name      string
-			community bool
-			head      bool
-			compute   bool
+			name    string
+			head    bool
+			compute bool
 		}{
-			{name: "Community's rules off", community: false},
-			{name: "a downgrade's grace", community: true, head: true},
-			{name: "a compute plan's network before its adoption", community: true, compute: true},
-			{name: "a compute plan's network with a log", community: true, head: true, compute: true},
+			{name: "a downgrade's grace", head: true},
+			{name: "a compute plan's network before its adoption", compute: true},
+			{name: "a compute plan's network with a log", head: true, compute: true},
 		} {
 			func() {
-				defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: c.community})()
 				networkId, adminUserId := testVerifiedNetwork(t, ctx, server.NowUtc())
 				if c.head {
 					testDnsCommunityHead(ctx, networkId)
@@ -280,7 +270,6 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		now := server.NowUtc()
@@ -415,18 +404,8 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 		}
 		requireDnsSerial(t, ctx, root, serial)
 
-		// with Community's rules off the pass reads the networks with a log alone, and a Community zone stands
+		// a verification that went takes a zone's records away at the next pass
 		testDnsSetPasswordAuthVerified(t, ctx, gainsAdmin, false)
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		result, err = ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
-		restore()
-		if err != nil || result.NetworkCount != 1 || result.WriteCount != 0 {
-			t.Fatalf("a pass with Community's rules off did %+v, %v", result, err)
-		}
-		requireDnsSerial(t, ctx, root, serial)
-		testDnsCommunityRequireFlags(t, ctx, root, gains, true, true)
-
-		// back on, the pass takes them away
 		result, err = ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
 		if err != nil || result.WriteCount != 1 {
 			t.Fatalf("the pass after the verification went did %+v, %v", result, err)
@@ -441,7 +420,6 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 func TestDnsCommunityEdgeRecordsWaitOutASuspension(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		defer SetDnsEdgePublishedSource(func(ctx context.Context, networkId server.Id, now time.Time) (*DnsEdgePublished, error) {
@@ -530,7 +508,6 @@ func TestDnsCommunityEdgeRecordsWaitOutASuspension(t *testing.T) {
 func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
 		userAddress := testDnsUserA(apex, "192.0.2.1")
@@ -606,7 +583,6 @@ func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
 func TestDnsCommunityEdgeRecordsExpiryKeepsLaterSuspensions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		dueRoot := testDnsRoot(t, ctx)
 		laterRoot := testDnsRoot(t, ctx)
 		networkId, adminUserId, dueApex := testDnsUnverifiedNetwork(t, ctx, dueRoot)
@@ -664,7 +640,6 @@ func TestDnsCommunityEdgeRecordsExpiryKeepsLaterSuspensions(t *testing.T) {
 func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		end := server.NowUtc().Truncate(time.Microsecond)
 		start := end.Add(-time.Hour)
 		networkId, _ := testVerifiedNetwork(t, ctx, end)
@@ -699,7 +674,6 @@ func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.
 func TestDnsCommunityEdgeRecordsLiftKeepsGraceGrants(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, _, apex := testDnsUnverifiedNetwork(t, ctx, root)
 		testDnsCommunityHead(ctx, networkId)
@@ -790,7 +764,6 @@ func testCommunityRegister(t testing.TB, ctx context.Context, store *SocketStore
 func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		rootName := strings.TrimSuffix(root, ".")
 		now := server.NowUtc()
@@ -944,16 +917,6 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 		if got := testCommunityPublishedNamesAll(t, ctx, now, DefaultTlsPublishedNamesSettings()); !slices.Equal(got, want) {
 			t.Fatalf("once the leases ended the list holds\n%v\nwant\n%v", got, want)
 		}
-
-		// with Community's rules off the list is the grants' alone, and sockets' listing is not read
-		testCommunityRegister(t, ctx, store, community, "tls/443/shop")
-		clear(liveAsked)
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		got := testCommunityPublishedNamesAll(t, ctx, now, DefaultTlsPublishedNamesSettings())
-		restore()
-		if !slices.Equal(got, want) || len(liveAsked) != 0 {
-			t.Fatalf("with Community's rules off the list holds\n%v\nwant\n%v\nreading %v", got, want, liveAsked)
-		}
 	})
 }
 
@@ -965,7 +928,6 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 	requireAbuseScanTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		now := server.NowUtc()
 		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 		store := NewSocketStore(clock, nil)
@@ -1034,14 +996,6 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 			t.Fatalf("a listing that does not read answered %v, %+v, %v", page, next, err)
 		}
 		SetTlsLiveNamesSource(liveNames)
-
-		// with Community's rules off the registrations are no published host
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		got := scanned()
-		restore()
-		if len(got) != 0 {
-			t.Fatalf("with Community's rules off the scan looks up %v", got)
-		}
 
 		// once the leases end the scan looks up none of them
 		clock.Advance(socketsservice.DefaultSocketStoreSettings().Lease)

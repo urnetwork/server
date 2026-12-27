@@ -58,7 +58,7 @@ func TestNetworkAclSharesNeedTheLogWithUs(t *testing.T) {
 			return side
 		}
 		x, y := side("share-held-x", true, true), side("share-held-y", false, true)
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		_, codeHash, _, targetTable := aclShareTestInvite(t, x, 1, 0)
 
 		for name, home := range map[string]*bridgeShareTestSide{

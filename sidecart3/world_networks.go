@@ -1018,13 +1018,12 @@ func (self *T3Network) AddSidecars(ctx context.Context, count int, settings func
 	return self.AddSidecarsWith(ctx, &T3EnrollArgs{Count: count, Settings: settings})
 }
 
-// Marks the network as one whose log our servers hold, as api marks it before its first base (ClaimNetworkLogHosted),
-// whatever its plan. A Community network's devices, and a Pro one's without a compute plan, otherwise read from their
+// Marks the network as one whose log our servers hold already, whatever its plan (model.Testing_HoldNetworkLog). A Community network's devices, and a Pro one's without a compute plan, otherwise read from their
 // limits that the log is on their own storage (DESIGN.md §20.7, §11.13.1), and a world's sidecars hold none: a Pro
 // balance alone doesn't change that. AddSidecarsWith calls it before the first device reads them; a test whose first
-// device is not the world's own calls it itself. Refused, 409 local_store, once the rule for new networks is on.
+// device is not the world's own calls it itself.
 func (self *T3Network) HoldLog(ctx context.Context) error {
-	if err := model.ClaimNetworkLogHosted(ctx, self.NetworkId); err != nil {
+	if err := model.Testing_HoldNetworkLog(ctx, self.NetworkId); err != nil {
 		return fmt.Errorf("%s's log at our servers: %w", self.Name, err)
 	}
 	return nil

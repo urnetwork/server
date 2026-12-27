@@ -3,8 +3,7 @@
 package model
 
 // The places that ask whether a network keeps its own storage beside the gates' (network_own_storage_test.go), each on
-// Community, on Pro without a compute plan and with one, and on a Team, Community's rules on at api
-// (NetworkLogLocalSettings.CommunityLocal): a renewal's hand-back, a reap, the DNS zone and the published names, the
+// Community, on Pro without a compute plan and with one, and on a Team: a renewal's hand-back, a reap, the DNS zone and the published names, the
 // TLS listen facts, a preservation hold and a legal request's production. Pro without a compute plan is answered as
 // Community is in each. The adoption and the overrun's hint are controller's.
 
@@ -55,7 +54,7 @@ func TestConfigLogHandbackOnlyWhereTheLogIsHosted(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
 			base, next := sha256.Sum256([]byte("hand-back base")), sha256.Sum256([]byte("hand-back next"))
 			if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, base[:], false); err != nil {
@@ -104,21 +103,17 @@ func TestReapReadsWhereTheLogIs(t *testing.T) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
-			local := func(communityLocal bool) (local bool) {
-				defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: communityLocal})()
+			local := func() (local bool) {
 				server.Tx(ctx, func(tx server.PgTx) {
 					local = reapedNetworkLogLocalInTx(ctx, tx, networkId)
 				})
 				return
 			}
-			if local(false) {
-				t.Errorf("%s: local with Community's rules off", plan.name)
-			}
-			if !local(true) {
+			if !local() {
 				t.Errorf("%s: hosted with no head", plan.name)
 			}
 			testDnsCommunityHead(ctx, networkId)
-			if read := local(true); read != plan.own {
+			if read := local(); read != plan.own {
 				t.Errorf("%s: with a head, local %t", plan.name, read)
 			}
 		})
@@ -132,23 +127,19 @@ func TestDnsCommunityRulesFollowWhereTheStorageIs(t *testing.T) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
-			read := func(communityLocal bool) (zone bool, names bool) {
-				defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: communityLocal})()
+			read := func() (zone bool, names bool) {
 				server.Db(ctx, func(conn server.PgConn) {
 					_, zone = dnsZoneVerificationWithQuery(ctx, conn, networkId, server.NowUtc())
-					names = isNetworkUnderCommunityRulesWithQuery(ctx, conn, networkId)
+					names = networkKeepsOwnStorageWithQuery(ctx, conn, networkId)
 				})
 				return
 			}
-			if zone, names := read(false); zone || names {
-				t.Errorf("%s: Community's rules reach its zone %t and its names %t while they are off", plan.name, zone, names)
-			}
-			if zone, names := read(true); zone != plan.own || names != plan.own {
+			if zone, names := read(); zone != plan.own || names != plan.own {
 				t.Errorf("%s: Community's rules reach its zone %t and its names %t", plan.name, zone, names)
 			}
 			// in a grace the hosted head's grants still say what the zone publishes, and the devices' names are beside them
 			testDnsCommunityHead(ctx, networkId)
-			if zone, names := read(true); zone || names != plan.own {
+			if zone, names := read(); zone || names != plan.own {
 				t.Errorf("%s: with a hosted head Community's rules reach its zone %t and its names %t", plan.name, zone, names)
 			}
 		})
@@ -162,7 +153,6 @@ func TestDnsCommunityRulesFollowWhereTheStorageIs(t *testing.T) {
 func TestDnsZoneOfANetworkThatBecomesLocal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		defer testDnsCommunityOn()()
 		for _, c := range []struct {
 			name     string
 			verified bool
@@ -288,25 +278,17 @@ func TestTlsListenFactsCountEndpointsWhereTheStorageIsOwn(t *testing.T) {
 		})()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
 			testDnsScopeSource(t, networkId)
-			for _, communityLocal := range []bool{false, true} {
-				counted := plan.tier == NetworkTierFree
-				if communityLocal {
-					counted = plan.own
-				}
-				standingRead = false
-				restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: communityLocal})
-				facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
-				restore()
-				if err != nil {
-					t.Fatalf("%s: %v", plan.name, err)
-				}
-				want := int64(-1)
-				if counted {
-					want = 3
-				}
-				if facts.TlsEndpoints != want || standingRead != counted {
-					t.Errorf("%s, Community's rules %t: %d endpoints, want %d, the standing read %t", plan.name, communityLocal, facts.TlsEndpoints, want, standingRead)
-				}
+			standingRead = false
+			facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
+			if err != nil {
+				t.Fatalf("%s: %v", plan.name, err)
+			}
+			want := int64(-1)
+			if plan.own {
+				want = 3
+			}
+			if facts.TlsEndpoints != want || standingRead != plan.own {
+				t.Errorf("%s: %d endpoints, want %d, the standing read %t", plan.name, facts.TlsEndpoints, want, standingRead)
 			}
 		})
 	})
@@ -314,8 +296,8 @@ func TestTlsListenFactsCountEndpointsWhereTheStorageIsOwn(t *testing.T) {
 
 // The listen facts read the scope labels from the process's own gate cache over its own store, which holds a log of none
 // of these networks. Of a network that keeps its own storage they say so, whatever its plan, and carry the rest; a
-// hosted network has no facts until its log is read, nor has any network while Community's rules are off. Where the
-// log is that does not read is an error, never either answer.
+// hosted network has no facts until its log is read. Where the log is that does not read is an error, never either
+// answer.
 func TestTlsListenFactsWhereTheLogIsAtHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -333,24 +315,20 @@ func TestTlsListenFactsWhereTheLogIsAtHome(t *testing.T) {
 			return genesisErr == nil, genesisErr
 		})()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
-			for _, communityLocal := range []bool{false, true} {
-				restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: communityLocal})
-				facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
-				if plan.own && communityLocal {
-					if err != nil || facts == nil || !facts.ScopeLabelsLocal || len(facts.ScopeLabels) != 0 || facts.Tier != string(plan.tier) || !facts.Verified {
-						t.Errorf("%s: the facts are %+v, %v", plan.name, facts, err)
-					}
-				} else if facts != nil || !errors.Is(err, ErrDnsScopeUnknown) {
-					t.Errorf("%s, Community's rules %t: a log not read answered %+v, %v", plan.name, communityLocal, facts, err)
+			facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
+			if plan.own {
+				if err != nil || facts == nil || !facts.ScopeLabelsLocal || len(facts.ScopeLabels) != 0 || facts.Tier != string(plan.tier) || !facts.Verified {
+					t.Errorf("%s: the facts are %+v, %v", plan.name, facts, err)
 				}
-				if !plan.own && communityLocal {
-					genesisErr = errors.New("the store did not read")
-					if facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc()); facts != nil || !errors.Is(err, genesisErr) {
-						t.Errorf("%s: a store that does not read answered %+v, %v", plan.name, facts, err)
-					}
-					genesisErr = nil
-				}
-				restore()
+				return
+			}
+			if facts != nil || !errors.Is(err, ErrDnsScopeUnknown) {
+				t.Errorf("%s: a log not read answered %+v, %v", plan.name, facts, err)
+			}
+			genesisErr = errors.New("the store did not read")
+			defer func() { genesisErr = nil }()
+			if facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc()); facts != nil || !errors.Is(err, genesisErr) {
+				t.Errorf("%s: a store that does not read answered %+v, %v", plan.name, facts, err)
 			}
 		})
 	})
@@ -364,7 +342,6 @@ func TestHoldAndProductionWhereTheStorageIsOwn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		defer testDnsCommunityOn()()
 		newTestLegalHoldStore(t)
 		SetAbuseHoldSoftStateSource(NewAbuseHoldSoftStateSource(nil, nil))
 		SetAbuseProductionPushHistorySource(nil)

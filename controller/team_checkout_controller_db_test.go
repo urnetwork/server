@@ -619,7 +619,6 @@ func TestTeamNotSoldWhileTheDevicesHoldTheLog(t *testing.T) {
 
 		// while a device can move the log here the plan is offered, and the page is told that the move comes first. Its
 		// checkout is still refused until the log is here
-		restoreLocal := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})
 		restoreMove := server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")
 		billing, err = GetNetworkTeamBilling(clientSession)
 		if err != nil || billing.Offer == nil || !billing.Move || billing.NotForSale != model.NetworkPlanSaleRefusalOwnStorage {
@@ -630,7 +629,6 @@ func TestTeamNotSoldWhileTheDevicesHoldTheLog(t *testing.T) {
 		}
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
 		restoreMove()
-		restoreLocal()
 		if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
 			t.Fatal(err)
 		}

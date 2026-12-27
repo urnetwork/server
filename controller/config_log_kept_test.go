@@ -2,14 +2,13 @@
 
 package controller
 
-// The log api already holds for a Pro network whose plan keeps no hosted storage, from the day the rule holds at api
-// (NetworkLogLocalSettings.CommunityLocal; QD-1933; owner decision 1188; DESIGN.md §7.9, §19.10, D-OPS-23), over a real
-// log on api's own sequencer:
+// The log api already holds for a Pro network whose plan keeps no hosted storage (QD-1933; owner decision 1188;
+// DESIGN.md §7.9, §19.10, D-OPS-23), over a real log on api's own sequencer:
 //
 //	stays     until the person moved it home api goes on with it: it takes appends and answers them, its devices read
 //	          hosted, and no day of any clock warns of a deletion or queues one
-//	in flight a first base that api has checked but not marked as the rule goes on is refused with nothing written; one
-//	          it has marked but not written lands, and its log stays
+//	in flight a first base that api has checked but not marked as its network's compute plan ends is refused with
+//	          nothing written; one it has marked but not written lands, and its log stays
 //	reads     once it is moved, api answers the whole log, byte for byte, and appends nothing to it, until it is deleted
 //	whole     what it answers verifies from its Genesis and is continued by a device's own sequencer, with every entry
 //	          once: the handover's two ends. The run between them, a whole move, is not wired in the core yet
@@ -31,6 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -69,6 +69,10 @@ func newTestKeptLog(t testing.TB, ctx context.Context, label string) *testKeptLo
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 	installTestConfigLogSequencer(t, world.Clock())
 
+	// its log came here before networks kept their own
+	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+		t.Fatal(err)
+	}
 	signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 	base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
 	if err != nil {
@@ -96,7 +100,7 @@ func newTestKeptLog(t testing.TB, ctx context.Context, label string) *testKeptLo
 	return &testKeptLog{clientSession: clientSession, networkId: networkId, world: world, read: read}
 }
 
-// Fails unless api answers the whole log as it did before the rule held.
+// Fails unless api answers the whole log as it did when the test began.
 func (self *testKeptLog) requireWhole(t testing.TB, when string) {
 	t.Helper()
 	read, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{}, self.clientSession)
@@ -118,19 +122,15 @@ func (self *testKeptLog) requireRefused(t testing.TB, when string, signed []byte
 	}
 }
 
-// The rule goes on over a Pro network's hosted log: api goes on with it, its devices read hosted by the rule that says it
-// stays, and with the clock run a year and more past the 90 days, in the mode that deletes, nobody is warned and nothing
-// is queued.
+// Api goes on with a Pro network's hosted log: its devices read hosted by the rule that says it stays, and with the
+// clock run a year and more past the 90 days, in the mode that deletes, nobody is warned and nothing is queued.
 func TestHostedLogOfALocalProNetworkGoesOnWithApi(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer model.Testing_SetNetworkLogLocalSettings(model.DefaultNetworkLogLocalSettings())()
 		kept := newTestKeptLog(t, ctx, "kept-log-stays")
 		now := server.NowUtc()
-		if started, err := model.StartNetworkOwnStorageRule(ctx, now); err != nil || !started {
-			t.Fatalf("the rule: %t, %v", started, err)
-		}
-		kept.requireWhole(t, "as the rule goes on")
+		kept.requireWhole(t, "at the start")
 		limits := model.NetworkQuotaLimits(ctx, kept.networkId)
 		if limits.StorageHosted == nil || !*limits.StorageHosted || limits.StorageRule != sidecar.QuotaStorageRuleStays {
 			t.Fatalf("its devices read %+v", limits)
@@ -167,9 +167,9 @@ func TestHostedLogOfALocalProNetworkGoesOnWithApi(t *testing.T) {
 	})
 }
 
-// A Pro network's first base, checked by the route while the rule is off, with the rule going on at one of the two steps
-// left before anything of the log is written.
-func TestFirstBaseInFlightAsTheRuleGoesOn(t *testing.T) {
+// The first base of a network on a compute plan, checked by the route, with the plan ending at one of the two steps left
+// before anything of the log is written.
+func TestFirstBaseInFlightAsTheComputePlanEnds(t *testing.T) {
 	for _, item := range []struct {
 		name string
 		// whether the base has marked its network by then
@@ -180,7 +180,6 @@ func TestFirstBaseInFlightAsTheRuleGoesOn(t *testing.T) {
 	} {
 		server.DefaultTestEnv().Run(t, func(t testing.TB) {
 			ctx := t.Context()
-			defer model.Testing_SetNetworkLogLocalSettings(model.DefaultNetworkLogLocalSettings())()
 			clientSession, userId := newSidecarBindTestClient(t, ctx, "base-in-flight")
 			networkId := clientSession.ByJwt.NetworkId
 			start := server.NowUtc().Add(-time.Hour)
@@ -188,6 +187,7 @@ func TestFirstBaseInFlightAsTheRuleGoesOn(t *testing.T) {
 				NetworkId: networkId, StartTime: start, EndTime: start.AddDate(0, 6, 0),
 				StartBalanceByteCount: 1024, BalanceByteCount: 1024, Pro: true,
 			})
+			model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, start)
 			keys := newSidecarBindTestKeys(t)
 			if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 				t.Fatal(err)
@@ -195,18 +195,16 @@ func TestFirstBaseInFlightAsTheRuleGoesOn(t *testing.T) {
 			world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 			settings := model.DefaultConfigLogSettings()
 			settings.Clock = world.Clock()
-			startRule := func() {
-				if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
-					t.Error(err)
-				}
+			endPlan := func() {
+				model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateEnded, start)
 			}
 			settings.ClaimHosted = func(ctx context.Context, networkId server.Id) error {
 				if !item.marked {
-					startRule()
+					endPlan()
 				}
 				err := model.ClaimNetworkLogHosted(ctx, networkId)
 				if item.marked {
-					startRule()
+					endPlan()
 				}
 				return err
 			}
@@ -253,7 +251,7 @@ func TestHostedLogOfALocalProNetworkIsWholeForItsNextHolder(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		kept := newTestKeptLog(t, ctx, "kept-log-whole")
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		if moved, err := model.SetNetworkLogMoved(ctx, kept.networkId, server.NowUtc()); err != nil || !moved {
 			t.Fatalf("the move home: %t, %v", moved, err)
 		}
@@ -368,7 +366,7 @@ func TestHostedLogOfALocalProNetworkStaysUntilItsPersonWasWarned(t *testing.T) {
 				model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now.Add(-time.Hour))
 			}
 		})
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 
 		queued := map[server.Id]int{}
 		deps := &model.DowngradeGraceDeps{

@@ -91,8 +91,6 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		networkId := server.NewId()
 		ownerId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "compute-community-payer", ownerId)
-		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})
-		defer restore()
 		mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 		login := session.NewByJwt(networkId, ownerId, "compute-community-payer", false, false)
 		personal := func() *handler.ComputeApiCaller {
