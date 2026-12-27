@@ -6086,11 +6086,7 @@ func (self *Resident) handleNetworkPeerEvent(event *model.NetworkPeerEvent) {
 // (model.FilterNetworkPeers). Runs on the listener's goroutine, never a
 // packet's; the facts it reads are kept per process (model.GetNetworkPeerAclEnds).
 func (self *Resident) networkPeersToSend(peers []*model.NetworkPeer) []*model.NetworkPeer {
-	gate := controller.ActiveAclContractGate()
-	if gate == nil || self.peerNetworkId == nil {
-		return peers
-	}
-	view := gate.PeerView(sidecar.Id(*self.peerNetworkId))
+	view := self.networkPeerAclView()
 	if view.Listing == sidecar.AclPeerListingUnfiltered {
 		return peers
 	}
@@ -6118,11 +6114,10 @@ func (self *Resident) networkPeersToSend(peers []*model.NetworkPeer) []*model.Ne
 // This resident's network's view as §8.19's filter reads it now: unfiltered
 // where no contract gate is on.
 func (self *Resident) networkPeerAclView() sidecar.AclPeerView {
-	gate := controller.ActiveAclContractGate()
-	if gate == nil || self.peerNetworkId == nil {
-		return sidecar.AclPeerView{Listing: sidecar.AclPeerListingUnfiltered}
+	if self.peerNetworkId == nil {
+		return sidecar.AclPeerViewWithoutPolicy()
 	}
-	return gate.PeerView(sidecar.Id(*self.peerNetworkId))
+	return controller.NetworkPeerAclView(self.ctx, *self.peerNetworkId)
 }
 
 // Reads the network's view every NetworkPeerAclRecheckInterval until ctx ends,

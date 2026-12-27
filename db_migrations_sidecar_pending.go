@@ -1690,6 +1690,7 @@ func sidecarMg6Migrations() []any {
 		sidecarMg6DnsMigrations(),
 		sidecarMg6BridgeMigrations(),
 		sidecarMg6QuotaMigrations(),
+		sidecarMg6ShareStatementMigrations(),
 		[]any{
 			// the group's marker (SidecarMg6Linked); it changes nothing
 			newCodeMigration(sidecarMg6MigrationId, func(ctx context.Context) {}),

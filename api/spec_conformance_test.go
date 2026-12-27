@@ -293,6 +293,7 @@ func registry() []specEndpoint {
 		}{})},
 		{"GET", "/network/bridge/shares", nil, rt(model.NetworkBridgeSharesResult{})},
 		{"DELETE", "/network/bridge/share/{shareId}", nil, rt(model.EndNetworkBridgeShareResult{})},
+		{"PUT", "/network/bridge/share/{shareId}/statement", rt(model.PutNetworkShareStatementArgs{}), rt(model.PutNetworkShareStatementResult{})},
 		{"POST", "/account/payout-wallet", rt(model.SetPayoutWalletArgs{}), rt(model.SetPayoutWalletResult{})},
 		{"GET", "/account/payout-wallet", nil, rt(controller.GetPayoutWalletResult{})},
 		{"GET", "/account/points", nil, rt(controller.AccountPointsResult{})},
