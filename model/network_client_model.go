@@ -5605,16 +5605,20 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 	// user out; the reap below hard deletes the row
 	// `NetworkClientReapAfterDeactivate` after deactivate_time. A paid guest's
 	// device is left, since nothing else opens its network (paid_guest_model.go).
-	// Its auth_time moves to now, so the band is not read with it on every run,
-	// and it is looked at again after the next idle time.
+	// Its auth_time stays its last use, which a restore of the plan reads
+	// (unreachable_guest_model.go), so every run finds these few devices again. The
+	// batches after the one that kept them pass over them.
 	markTopLevelBatchCount := 10000
+	paidGuestClientIds := []server.Id{}
 	for {
 		candidateCount := 0
 		var batchCount int64
+		keptClientIds := []server.Id{}
 		server.MaintenanceTx(ctx, func(tx server.PgTx) {
 			// an attempt that does not commit marked nothing
 			candidateCount = 0
 			batchCount = 0
+			keptClientIds = keptClientIds[:0]
 			clientIds := []server.Id{}
 			clientNetworkIds := map[server.Id]server.Id{}
 			result, err := tx.Query(
@@ -5630,7 +5634,8 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 							network_client.active = true AND
 							network_client.source_client_id IS NULL AND
 							network_client.auth_time < $1 AND
-							network_client_connection.client_id IS NULL
+							network_client_connection.client_id IS NULL AND
+							NOT (network_client.client_id = ANY($3))
 						ORDER BY network_client.auth_time ASC, network_client.client_id ASC
 						LIMIT $2
 					)
@@ -5650,6 +5655,7 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 				`,
 				minTopLevelAuthTime.UTC(),
 				markTopLevelBatchCount,
+				paidGuestClientIds,
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
@@ -5661,23 +5667,14 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 			})
 			candidateCount = len(clientIds)
 			paidGuests := paidGuestNetworkIdsInTx(ctx, tx, slices.Collect(maps.Values(clientNetworkIds)), server.NowUtc())
-			if 0 < len(paidGuests) {
-				keptClientIds := []server.Id{}
-				clientIds = slices.DeleteFunc(clientIds, func(clientId server.Id) bool {
-					if !paidGuests[clientNetworkIds[clientId]] {
-						return false
-					}
-					keptClientIds = append(keptClientIds, clientId)
-					delete(clientNetworkIds, clientId)
-					return true
-				})
-				server.RaisePgResult(tx.Exec(
-					ctx,
-					`UPDATE network_client SET auth_time = $2 WHERE client_id = ANY($1)`,
-					keptClientIds,
-					server.NowUtc(),
-				))
-			}
+			clientIds = slices.DeleteFunc(clientIds, func(clientId server.Id) bool {
+				if !paidGuests[clientNetworkIds[clientId]] {
+					return false
+				}
+				keptClientIds = append(keptClientIds, clientId)
+				delete(clientNetworkIds, clientId)
+				return true
+			})
 			if len(clientIds) == 0 {
 				return
 			}
@@ -5727,6 +5724,7 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 		if 0 < batchCount {
 			glog.Infof("[ncm]marked %d abandoned top level clients inactive\n", batchCount)
 		}
+		paidGuestClientIds = append(paidGuestClientIds, keptClientIds...)
 		if candidateCount < markTopLevelBatchCount {
 			break
 		}

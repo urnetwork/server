@@ -94,7 +94,10 @@ func TestIdleCleanupKeepsThePaidGuestsDevice(t *testing.T) {
 			{"a paid network with a sign-in", device(signInNetworkId), false},
 		}
 
-		RemoveDisconnectedNetworkClients(ctx, now.Add(-8*time.Hour), now.Add(-NetworkClientReapAfterDeactivate), now.Add(-TopLevelClientIdleExpiration))
+		// a paid guest's device stays signed in however many runs find it idle
+		for range 2 {
+			RemoveDisconnectedNetworkClients(ctx, now.Add(-8*time.Hour), now.Add(-NetworkClientReapAfterDeactivate), now.Add(-TopLevelClientIdleExpiration))
+		}
 
 		for _, device := range devices {
 			var active bool
@@ -105,8 +108,8 @@ func TestIdleCleanupKeepsThePaidGuestsDevice(t *testing.T) {
 			if active != device.kept {
 				t.Errorf("the idle device of %s: active=%t, want %t", device.name, active, device.kept)
 			}
-			// a kept device leaves the idle band, so no run reads it again soon
-			connect.AssertEqual(t, idleAuthTime.Add(time.Minute).Before(authTime), device.kept)
+			// the cleanup is no use of the device: a restore still reads its last one
+			connect.AssertEqual(t, authTime.Sub(idleAuthTime).Abs() < time.Millisecond, true)
 		}
 	})
 }
