@@ -2745,13 +2745,23 @@ func RemoveNetworkClients(
 		// same as always -- this path predates the reservation system and
 		// was never gated by the per-network run_once key or the
 		// concurrency cap below either.
+		removed := false
+		// a batch that fails raises: its slot is released all the same, so
+		// the caller's next try reserves it again
+		defer func() {
+			if !removed {
+				server.HandleError(func() {
+					CancelBulkClientRemovalReservation(clientSession.Ctx, reservationId)
+				})
+			}
+		}()
 		_, err := RemoveNetworkClientsBatch(&RemoveNetworkClientsBatchArgs{
 			ClientIds: clientIds,
 		}, clientSession)
 		if err != nil {
-			CancelBulkClientRemovalReservation(clientSession.Ctx, reservationId)
 			return nil, err
 		}
+		removed = true
 		return &RemoveNetworkClientsResult{}, nil
 	}
 

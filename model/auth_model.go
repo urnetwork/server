@@ -2230,6 +2230,10 @@ func AuthCodeCreate(
 	codeCreate *AuthCodeCreateArgs,
 	clientSession *session.ClientSession,
 ) (codeCreateResult *AuthCodeCreateResult, returnErr error) {
+	// the caller's session is registered again before a code derives from it:
+	// a refusal, or a session store that does not answer, is the route's
+	// answer, not a 500
+	defer recoverSessionRefusal(&codeCreateResult, &returnErr)
 
 	// // todo:  the device needs to be cleaned up. There is an issue where we should keep the admin jwt in the device  and create clients on demand, or when they expire.
 	// // when the device is fixed the client id check can come back in
