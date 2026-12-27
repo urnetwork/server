@@ -434,7 +434,7 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 			ChangeId:        server.NewId(),
 			NetworkId:       networkId,
 			SubscriptionRef: plan.stripe.SubscriptionRef,
-			FromSeatCount:   plan.stripe.NextSeatCount,
+			FromSeatCount:   teamSeatChangeFrom(plan.stripe),
 			ToSeatCount:     plan.stripeSeats,
 			UserId:          clientSession.ByJwt.UserId,
 			CreateTime:      now,
@@ -475,6 +475,11 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 	if !stripeTeamMarked(sub.Metadata) || sub.Metadata[stripeMetadataNetworkId] != networkId.String() || stripeSubscriptionTerminal(sub.Status) {
 		release()
 		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The seats have changed since you looked. Look again."))
+	}
+
+	if sub.CancelAtPeriodEnd && 0 < plan.stripe.BaseSeatCount {
+		// which seats were removed before the plan was ended, Stripe alone knows
+		change.FromSeatCount = stripeTeamSubscriptionSeats(sub, plan.stripe.BaseSeatCount)
 	}
 
 	if plan.seats < args.Seats {
@@ -625,7 +630,8 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 	return err
 }
 
-// Writes what Stripe holds after a change, and ends it. An error leaves the change open.
+// Writes what Stripe holds after a change, and ends it. An error leaves the change open. The admin log
+// has it first: only an open change is finished again, and its event is recorded once.
 func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChange, settings *TeamSeatsSettings, now time.Time) error {
 	readCtx, cancel := context.WithTimeout(ctx, settings.StripeTimeout)
 	defer cancel()
@@ -633,8 +639,39 @@ func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChang
 	if err != nil {
 		return err
 	}
+	if stripeTeamSeatChangeMade(ctx, sub, change) {
+		model.AddBillingSeatsEvent(ctx, change)
+	}
 	_, err = stripeSyncTeamSeatsInConn(nil, ctx, change.NetworkId, sub, change, now)
 	return err
+}
+
+// The seats a change starts from, as the Team's row has them: the next period's, or those paid for in a
+// plan that ends whole with this one and so has no next seats.
+func teamSeatChangeFrom(seat *model.TeamSeat) int64 {
+	if !seat.Renews && 0 < seat.BaseSeatCount {
+		return seat.SeatCount
+	}
+	return seat.NextSeatCount
+}
+
+// Whether Stripe holds the seats that the change asked for.
+func stripeTeamSeatChangeMade(ctx context.Context, sub *stripeDunningSubscription, change *model.TeamSeatChange) bool {
+	if stripeSubscriptionTerminal(sub.Status) {
+		return false
+	}
+	var seat *model.TeamSeat
+	server.Tx(ctx, func(tx server.PgTx) {
+		seat = model.GetTeamSeatInTx(ctx, tx, model.SubscriptionMarketStripe, sub.Id)
+	}, server.TxReadCommitted)
+	if seat == nil || seat.NetworkId != change.NetworkId {
+		return false
+	}
+	if seat.BaseSeatCount == 0 && sub.CancelAtPeriodEnd {
+		// seats alone that end keep their quantity: every one is removed, and none is kept
+		return change.ToSeatCount == 0
+	}
+	return stripeTeamSubscriptionSeats(sub, seat.BaseSeatCount) == change.ToSeatCount
 }
 
 // Brings the Team's seats to what the subscription bills at Stripe: more than were paid for are
@@ -684,9 +721,8 @@ func stripeSyncTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, net
 			seat.Renews = renews
 			server.Raise(model.PutTeamSeatInTx(ctx, tx, seat))
 			server.Raise(model.GrantAddedTeamSeatsInTx(ctx, tx, seat, server.NewId().String(), added, now))
-			if 0 < added {
-				model.AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
-			}
+			// also with nothing added: a removed seat that is kept takes a join again
+			model.AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
 			changed = true
 		}, server.TxReadCommitted, server.OptNoRetry())
 	}); r != nil {

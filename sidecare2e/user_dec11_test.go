@@ -259,7 +259,7 @@ func requireUserDec11Transition(t testing.TB, ctx context.Context, terminal *use
 	if err := json.Unmarshal([]byte(raw), view); err != nil {
 		t.Fatalf("ur compute spend: %v\n%s", err, raw)
 	}
-	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].SevenDays != want {
+	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].Recent != want {
 		t.Errorf("her plan's usage with an older entry in it, want one row of %+v:\n%s", want, raw)
 	}
 }

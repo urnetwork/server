@@ -95,9 +95,10 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	payer := sidecar.WebSearchAddressOfKey(payerKey.PubKey())
 	search.base.Fund(computetest.FakeEvmAddress(payer), big.NewInt(userGateSearchFloat))
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: search.base.Network(), ChainId: search.base.ChainId(),
+		Network: search.base.Network(), ChainId: search.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(search.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
-		CeilingAmount: userGateSearchCeiling, Payer: payer, SignerKey: signerKey.PublicKey(),
+		Payer: payer, SignerKey: signerKey.PublicKey(),
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: userGateSearchCeiling}},
 	})
 	if err != nil {
 		t.Fatal(err)

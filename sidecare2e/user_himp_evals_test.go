@@ -23,6 +23,8 @@ const (
 	himp7Rewording = "end every change with a run of `npm test`"
 	// The drafting model Dana picks, whose provider sees what it is sent.
 	himp7Drafter = "engy-frontier-high"
+	// The command that both drafts tell an agent to run.
+	himp7Command = "npm test"
 	// What the two drafting sessions are about, in their order.
 	himp7Agents = "how the agents work"
 	himp7Needs  = "what this repository needs"
@@ -33,6 +35,11 @@ const (
 	himp7RunNanoUsd, himp7SessionNanoUsd = 10_000_000, 50_000_000
 	himp7ReportShown                     = "the eval suite's report"
 )
+
+// The rule in its file, as its runs have it.
+func himp7AsWritten() sidecar.ProgramEvalRule {
+	return sidecar.ProgramEvalRule{Path: "AGENTS.md", Text: himp7Rule}
+}
 
 // Gives Dana's phone the signed policy that every device holds, whose disclosures its approvals show.
 func himp7Policy(t testing.TB, phone *sidecar.Sidecar) {
@@ -67,7 +74,7 @@ type himp7Dana struct {
 // The enclave's price for the drafts of one rule: the product's own count of their runs, at what a run costs.
 func (self *himp7Dana) quote(model string) (sidecar.ProgramTemplateDraftQuote, error) {
 	self.quoted.Add(1)
-	plan, err := sidecar.NewProgramEvalDraftPlan(self.tasks, himp7Rule, model, nil)
+	plan, err := sidecar.NewProgramEvalDraftPlan(self.tasks, himp7AsWritten(), model, nil)
 	if err != nil {
 		return sidecar.ProgramTemplateDraftQuote{}, err
 	}
@@ -225,12 +232,13 @@ type himp7Drafting struct {
 	// Dana's no to the cost. Nil is her yes.
 	refusal error
 	// The costs she was asked for, the tasks whose runs were opened, the runs that crossed to the model, what it was
-	// asked to write about, and what it read.
+	// asked to write about, what it read, and the tasks whose checkout a draft's command ran in.
 	costs    []sidecar.ProgramEvalDraftPreview
 	opened   []string
 	crossed  map[sidecar.Id]bool
 	scopes   []string
 	evidence []string
+	checked  []string
 }
 
 // A run's words in the evidence, which name its task.
@@ -262,12 +270,19 @@ func (self *himp7Drafting) sources() *sidecar.ProgramEvalDraftSources {
 			self.crossed[run] = true
 			return ctx.Err()
 		},
-		Draft: func(ctx context.Context, model, scope, rule, evidence string) (string, error) {
-			if model != himp7Drafter || rule != himp7Rule {
-				return "", fmt.Errorf("%s was to edit the rule %q", model, rule)
+		Draft: func(ctx context.Context, ask *sidecar.ProgramEvalDraftAsk) (*sidecar.ProgramEvalDraftAnswer, error) {
+			if ask.Model != himp7Drafter || ask.Rule != himp7Rule || !strings.Contains(ask.Instructions, "AGENTS.md") {
+				return nil, fmt.Errorf("%s was to edit the rule %q, asked %q", ask.Model, ask.Rule, ask.Instructions)
 			}
-			self.scopes, self.evidence = append(self.scopes, scope), append(self.evidence, evidence)
-			return self.answers[scope], ctx.Err()
+			self.scopes, self.evidence = append(self.scopes, ask.Scope), append(self.evidence, ask.Evidence)
+			return &sidecar.ProgramEvalDraftAnswer{Text: self.answers[ask.Scope], Commands: []string{himp7Command}}, ctx.Err()
+		},
+		Check: func(ctx context.Context, task sidecar.ProgramEvalTask, command string) (*sidecar.ProgramEvalCommand, error) {
+			if command != himp7Command {
+				return nil, fmt.Errorf("%q ran for a draft", command)
+			}
+			self.checked = append(self.checked, task.Name)
+			return &sidecar.ProgramEvalCommand{Snapshot: himp7Snapshot(task)}, ctx.Err()
 		},
 	}
 }
@@ -326,7 +341,7 @@ func TestE2eUserHimp7Report(t *testing.T) {
 			t.Errorf("a new eval suite drafts with %q, and asked %d times for a price", setting.DraftModel, dana.quoted.Load())
 		}
 		dana.checkThreeArms(ctx, t, "before drafts were on")
-		off, err := sidecar.NewProgramEvalDraftPlan(dana.tasks, himp7Rule, "", nil)
+		off, err := sidecar.NewProgramEvalDraftPlan(dana.tasks, himp7AsWritten(), "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -351,7 +366,7 @@ func TestE2eUserHimp7Report(t *testing.T) {
 
 		// a no to the cost opens no run and asks no model
 		plan := func() *sidecar.ProgramEvalDraftPlan {
-			plan, err := sidecar.NewProgramEvalDraftPlan(dana.tasks, himp7Rule, himp7Drafter, nil)
+			plan, err := sidecar.NewProgramEvalDraftPlan(dana.tasks, himp7AsWritten(), himp7Drafter, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -373,6 +388,10 @@ func TestE2eUserHimp7Report(t *testing.T) {
 		if len(split.DraftedFrom) != 9 || len(split.MeasuredOn) != 27 || split.DraftSessions != 2 || split.AdditionalRuns != 162 || len(drafting.costs) != 1 ||
 			!slices.Equal(drafting.scopes, []string{himp7Agents, himp7Needs}) || len(drafting.crossed) != 27 || len(drafting.opened) != 27 || len(drafts) != 2 {
 			t.Fatalf("%d drafts of %+v, with %d costs asked, %d runs opened, for %q", len(drafts), split, len(drafting.costs), len(drafting.opened), drafting.scopes)
+		}
+		// each draft's command ran once before the draft was measured, in a checkout of a task it was drafted from
+		if len(drafting.checked) != 2 || !slices.Contains(split.DraftedFrom, drafting.checked[0]) || drafting.checked[1] != drafting.checked[0] {
+			t.Errorf("the drafts' commands ran in the checkouts of %q", drafting.checked)
 		}
 		for _, evidence := range drafting.evidence {
 			for _, task := range dana.tasks {
@@ -462,7 +481,7 @@ func TestE2eUserHimp7Report(t *testing.T) {
 
 		// Also. a drafting model that would keep the rule adds no arm
 		keeping := &himp7Drafting{answers: map[string]string{himp7Agents: "Keep the rule as it is.", himp7Needs: "keep the rule as it is"}}
-		if kept, err := plan().Drafts(ctx, keeping.sources()); err != nil || len(kept) != 0 || len(keeping.scopes) != 2 {
+		if kept, err := plan().Drafts(ctx, keeping.sources()); err != nil || len(kept) != 0 || len(keeping.scopes) != 2 || len(keeping.checked) != 0 {
 			t.Errorf("a model that keeps the rule made %d drafts in %d sessions: %v", len(kept), len(keeping.scopes), err)
 		}
 		dana.checkThreeArms(ctx, t, "with the rule kept")

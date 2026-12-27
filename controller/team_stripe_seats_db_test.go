@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -144,6 +145,27 @@ func (self *testPaidSeats) change(t testing.TB, quote *TeamSeatsQuote) *TeamSeat
 	return result
 }
 
+// Requires the changes of the Team's seats in the network's admin log, oldest first, each once and as the act of the
+// team's person.
+func requireTeamSeatEvents(t testing.TB, ctx context.Context, team *testPaidSeats, actions ...string) {
+	t.Helper()
+	recorded := []string{}
+	changes := map[server.Id]bool{}
+	for _, event := range model.GetNetworkAdminEvents(ctx, team.networkId, 0, 1000) {
+		if event.TargetKind != model.AdminEventTargetSeatChange {
+			continue
+		}
+		if event.ActorKind != model.AdminEventActorUser || event.ActorId == nil || *event.ActorId != team.clientSession.ByJwt.UserId || event.TargetId == nil {
+			t.Fatalf("a seat change's admin event: %+v", event)
+		}
+		recorded = append(recorded, event.Action)
+		changes[*event.TargetId] = true
+	}
+	if !slices.Equal(recorded, actions) || len(changes) != len(actions) {
+		t.Fatalf("the admin log has %v of %d seat changes, want %v", recorded, len(changes), actions)
+	}
+}
+
 // PAY-6's story: three seats are taken, a fourth person joins and waits, an admin sees the price
 // and adds a seat, Stripe charges the share of the period that is left, and the person is in. The
 // seat adds its share of the month's data once, whatever Stripe redelivers.
@@ -208,6 +230,8 @@ func TestTeamSeatAddedAtOnceAdmitsWhoWaits(t *testing.T) {
 		connect.AssertEqual(t, again.Error.Code, TeamSeatsErrorCodeChanged)
 		_, charges, _ = env.seatUpdates(team.subscriptionId)
 		connect.AssertEqual(t, charges, []int64{500})
+		// one purchase, one event
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeats)
 	})
 }
 
@@ -324,6 +348,7 @@ func TestTeamSeatChangesFromTwoAdminsChargeOnce(t *testing.T) {
 		connect.AssertEqual(t, charges, []int64{500})
 		connect.AssertEqual(t, furtherSeats, int64(1))
 		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(4))
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeats)
 	})
 }
 
@@ -439,6 +464,7 @@ func TestTeamSeatChangeFailures(t *testing.T) {
 		connect.AssertEqual(t, len(charges), 0)
 		connect.AssertEqual(t, furtherSeats, int64(0))
 		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(3))
+		requireTeamSeatEvents(t, ctx, team)
 
 		// Stripe made the change and its answer was lost: what Stripe holds is what the team has
 		env.stateLock.Lock()
@@ -451,6 +477,7 @@ func TestTeamSeatChangeFailures(t *testing.T) {
 		connect.AssertEqual(t, made.Seats, int64(4))
 		_, charges, _ = env.seatUpdates(team.subscriptionId)
 		connect.AssertEqual(t, charges, []int64{500})
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeats)
 
 		// a change left open by a crash holds the seats for two minutes, and is then finished
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -467,6 +494,8 @@ func TestTeamSeatChangeFailures(t *testing.T) {
 		if later.Error != nil || later.Seats != 5 {
 			t.Fatalf("a change after an abandoned one: %+v", later)
 		}
+		// the abandoned one never reached Stripe
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeats, model.AdminEventActionBillingSeats)
 
 		// an open failed payment lets nobody add
 		env.setSubscriptionStatus(team.subscriptionId, "past_due")
@@ -532,6 +561,7 @@ func TestTeamSeatRemovedWithTheNextPeriod(t *testing.T) {
 		if final := team.change(t, team.quote(t, 4).Quote); final.Error != nil {
 			t.Fatalf("the last removal: %+v", final.Error)
 		}
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeatsRemove, model.AdminEventActionBillingSeats, model.AdminEventActionBillingSeats, model.AdminEventActionBillingSeatsRemove)
 		december := team.end.Add(time.Hour)
 		defer testSetTeamSeatsNow(december)()
 		grants := model.AdvanceTeamSeatPeriods(ctx, december)
@@ -545,6 +575,128 @@ func TestTeamSeatRemovedWithTheNextPeriod(t *testing.T) {
 		inDecember := team.end.Add(48 * time.Hour)
 		connect.AssertEqual(t, team.data(ctx, inDecember), 40*model.Tib)
 		connect.AssertEqual(t, team.seats(ctx, inDecember).Paid, int64(4))
+	})
+}
+
+// A removed seat takes nobody while it lasts. Kept again, which costs nothing, it lets in who waits.
+func TestTeamSeatKeptAdmitsWhoWaits(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "kept", false, 2)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		for i := range 4 {
+			testAddTeamMember(t, ctx, team.networkId, model.NetworkMemberRoleMember, i)
+		}
+		if removed := team.change(t, team.quote(t, 4).Quote); removed.Error != nil {
+			t.Fatalf("the removal: %+v", removed.Error)
+		}
+		waitingId, _ := testAddTeamMember(t, ctx, team.networkId, model.NetworkMemberRoleMember, 4)
+		testSetTeamMemberWaiting(ctx, team.networkId, waitingId, now.Add(-time.Hour))
+		server.Tx(ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, len(model.AdmitWaitingTeamMembersInTx(ctx, tx, team.networkId, now)), 0)
+		})
+		connect.AssertEqual(t, testTeamMemberPending(ctx, waitingId), true)
+
+		quoted := team.quote(t, 5)
+		connect.AssertEqual(t, quoted.Quote.AmountNow, int64(0))
+		kept := team.change(t, quoted.Quote)
+		if kept.Error != nil {
+			t.Fatalf("the seat that is kept: %+v", kept.Error)
+		}
+		connect.AssertEqual(t, []int64{kept.Seats, kept.NextSeats, int64(kept.AdmittedCount)}, []int64{5, 5, 1})
+		connect.AssertEqual(t, testTeamMemberPending(ctx, waitingId), false)
+		_, charges, _ := env.seatUpdates(team.subscriptionId)
+		connect.AssertEqual(t, charges, []int64{0, 0})
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeatsRemove, model.AdminEventActionBillingSeats)
+	})
+}
+
+// Seats that only Stripe's next invoice names are the next period's: their count, their data and their payment, once
+// however often the invoice comes. One of the period before, paid late, moves nothing back.
+func TestTeamSeatsRenewWithTheInvoice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "renews", false, 0)
+		december, january := team.end.Add(48*time.Hour), team.end.AddDate(0, 1, 0)
+		defer testSetTeamSeatsNow(december)()
+		requireDecember := func() {
+			t.Helper()
+			connect.AssertEqual(t, team.seats(ctx, december).Paid, int64(6))
+			connect.AssertEqual(t, team.data(ctx, december), 60*model.Tib)
+			kept := team.quote(t, 6).Quote
+			connect.AssertEqual(t, []int64{kept.FromSeats, kept.FromNextSeats}, []int64{6, 6})
+			connect.AssertEqual(t, kept.RenewTime, january)
+		}
+		env.setSubscriptionSeats(team.subscriptionId, false, true, 3, team.end, january)
+		setTestSeatsInvoice(env, "in_renews_december", team.subscriptionId, "paid", "subscription_cycle", false, true, 3, team.end, january)
+		for range 2 {
+			env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_renews_december")
+			requireDecember()
+			renewals := testTeamRenewals(t, ctx, team.networkId, model.SubscriptionTypeTeam)
+			connect.AssertEqual(t, len(renewals), 2)
+			connect.AssertEqual(t, renewals[1].transactionId, "in_renews_december")
+			// $40 less the fees' 30 %
+			connect.AssertEqual(t, renewals[1].netRevenue, model.UsdToNanoCents(28))
+		}
+
+		setTestSeatsInvoice(env, "in_renews_late", team.subscriptionId, "paid", "subscription_cycle", false, true, 1, team.start, team.end)
+		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_renews_late")
+		requireDecember()
+	})
+}
+
+// No seat is quoted or sold past the most a team can have, nor below the first ones; none to a network that is no team,
+// to a Team that ops granted by hand, or to one whose plan has ended.
+func TestTeamSeatsNotSold(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "unsold", false, 0)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		requireRefused := func(name string, buyer *testPaidSeats, seats int64, code string) {
+			t.Helper()
+			quoted := buyer.quote(t, seats)
+			if quoted.Error == nil || quoted.Error.Code != code || quoted.Quote != nil {
+				t.Fatalf("%s: the quote is %+v, want %s", name, quoted, code)
+			}
+			changed := buyer.change(t, &TeamSeatsQuote{Seats: seats, FromSeats: 3, FromNextSeats: 3, AmountNow: 500, Currency: "usd", ProrationTime: now.Unix()})
+			if changed.Error == nil || changed.Error.Code != code {
+				t.Fatalf("%s: the change is %+v, want %s", name, changed, code)
+			}
+		}
+		requireRefused("more than a team can have", team, model.TeamSeatMaxCount()+1, TeamCheckoutErrorCodeSeatsTooMany)
+		requireRefused("no seat at all", team, 0, TeamCheckoutErrorCodeSeatsTooFew)
+
+		personalId, personalUserId := server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, personalId, "personal-"+personalId.String(), personalUserId)
+		requireRefused("no team", &testPaidSeats{
+			networkId:     personalId,
+			clientSession: session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: personalId, UserId: personalUserId}),
+		}, 4, TeamCheckoutErrorCodeNotTeam)
+
+		granted := &testPaidSeats{}
+		granted.networkId, granted.clientSession = newTeamStripeTestNetwork(t, ctx)
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, err := model.AddTeamGrantInTx(ctx, tx, granted.networkId, team.start, team.end, 0)
+			server.Raise(err)
+		})
+		requireRefused("granted by hand", granted, 4, TeamSeatsErrorCodeFixed)
+
+		env.setSubscriptionStatus(team.subscriptionId, "canceled")
+		env.deliverSubscriptionDeleted(t, team.clientSession, team.subscriptionId)
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(3))
+		requireRefused("the plan has ended", team, 4, TeamSeatsErrorCodeCheckoutRequired)
+
+		_, charges, _ := env.seatUpdates(team.subscriptionId)
+		connect.AssertEqual(t, len(charges), 0)
+		requireTeamSeatEvents(t, ctx, team)
 	})
 }
 
@@ -638,6 +790,7 @@ func TestTeamSeatChangeThatStripeDidNotMake(t *testing.T) {
 		}
 		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
 		requireNext(4)
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeatsRemove)
 
 		env.stateLock.Lock()
 		env.subscriptions[team.subscriptionId]["cancel_at_period_end"] = true
@@ -650,6 +803,70 @@ func TestTeamSeatChangeThatStripeDidNotMake(t *testing.T) {
 		}
 		connect.AssertEqual(t, few.Error.Code, TeamCheckoutErrorCodeSeatsTooFew)
 		connect.AssertEqual(t, few.Error.MinSeats, int64(3))
+
+		// in such a plan the log goes by the seats Stripe has: the removed one is kept, asked for once more
+		// with nothing to do, and removed again
+		for _, step := range []struct {
+			seats   int64
+			actions []string
+		}{
+			{5, []string{model.AdminEventActionBillingSeatsRemove, model.AdminEventActionBillingSeats}},
+			{5, []string{model.AdminEventActionBillingSeatsRemove, model.AdminEventActionBillingSeats}},
+			{4, []string{model.AdminEventActionBillingSeatsRemove, model.AdminEventActionBillingSeats, model.AdminEventActionBillingSeatsRemove}},
+		} {
+			if changed := team.change(t, team.quote(t, step.seats).Quote); changed.Error != nil {
+				t.Fatalf("%d seats in a plan that ends: %+v", step.seats, changed.Error)
+			}
+			requireNext(0)
+			requireTeamSeatEvents(t, ctx, team, step.actions...)
+		}
+	})
+}
+
+// Further seats that Stripe bills alone, every one removed: its subscription ends with the period and keeps
+// their number. Kept again but refused by Stripe, they are neither answered nor logged as bought.
+func TestTeamSeatsAloneAreKeptOnlyByStripe(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := &testPaidSeats{
+			subscriptionId: "sub_synthetic_seats_alone",
+			start:          time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+			end:            time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		}
+		team.networkId, team.clientSession = newTeamStripeTestNetwork(t, ctx)
+		defer testSetTeamSeatsNow(time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC))()
+		env.setSubscription(team.subscriptionId, team.networkId, true, "active")
+		env.setSubscriptionSeats(team.subscriptionId, false, false, 2, team.start, team.end)
+		setTestSeatsInvoice(env, "in_first_alone", team.subscriptionId, "paid", "subscription_create", false, false, 2, team.start, team.end)
+		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_first_alone")
+
+		removed := team.change(t, team.quote(t, 0).Quote)
+		if removed.Error != nil {
+			t.Fatalf("the removal: %+v", removed.Error)
+		}
+		connect.AssertEqual(t, []int64{removed.Seats, removed.NextSeats}, []int64{2, 0})
+		_, _, furtherSeats := env.seatUpdates(team.subscriptionId)
+		connect.AssertEqual(t, furtherSeats, int64(2))
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeatsRemove)
+
+		env.stateLock.Lock()
+		env.refuseUpdateStep = "set"
+		env.stateLock.Unlock()
+		refused := team.change(t, team.quote(t, 2).Quote)
+		if refused.Error == nil {
+			t.Fatalf("seats that Stripe did not keep were answered as kept: %+v", refused)
+		}
+		connect.AssertEqual(t, refused.Error.Code, TeamSeatsErrorCodeChanged)
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeatsRemove)
+
+		kept := team.change(t, team.quote(t, 2).Quote)
+		if kept.Error != nil {
+			t.Fatalf("the seats that are kept: %+v", kept.Error)
+		}
+		connect.AssertEqual(t, []int64{kept.Seats, kept.NextSeats}, []int64{2, 2})
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeatsRemove, model.AdminEventActionBillingSeats)
 	})
 }
 

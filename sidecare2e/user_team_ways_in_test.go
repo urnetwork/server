@@ -58,16 +58,11 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 			world.FailProgress(t, "create the team", err, nil)
 		}
 		ana := team.Owner.Devices()[0]
-		ben, invite := userTeam3Admin(ctx, t, world, team, ana)
-		defer invite.invite.Erase()
-		desks, err := team.AddMemberDevices(ctx, ben, invite, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ben, desk := userTeam3Admin(ctx, t, world, team, ana)
 		phone, closePhone := openUserDecTeamPhone(ctx, t, world, strings.TrimPrefix(ben.Root, "Bearer "))
 		defer closePhone()
 		// Ben's own first device admits his phone, so the phone speaks for him from then on
-		userFindAdmitPhone(ctx, t, desks[0], phone.app)
+		userFindAdmitPhone(ctx, t, desk, phone.app)
 		phoneId := phone.app.Core().Identity().SidecarId
 
 		// 1. He makes the keys on his phone. Each is shown in that one answer.
@@ -211,14 +206,14 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: observer,
 			deviceNames: map[sidecar.Id]string{
-				ana.Sidecar().Identity().SidecarId: "Ana's laptop", desks[0].Sidecar().Identity().SidecarId: "Ben's desk", phoneId: "Ben's phone",
+				ana.Sidecar().Identity().SidecarId: "Ana's laptop", desk.Sidecar().Identity().SidecarId: "Ben's desk", phoneId: "Ben's phone",
 				admitted[0].Sidecar().Identity().SidecarId: "the new phone", admitted[1].Sidecar().Identity().SidecarId: "the first laptop",
 				admitted[2].Sidecar().Identity().SidecarId: "the second laptop", rack.Binding.SidecarId: "the server",
 			},
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
-				"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "admin_set by Ana's laptop",
-				"sidecar_admit by Ana's laptop", "sidecar_admit by Ben's desk",
+				"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"admin_set by Ana's laptop", "sidecar_admit by Ben's desk",
 				"sidecar_admit by Ben's phone", "sidecar_admit by Ben's phone", "sidecar_admit by Ben's phone", "sidecar_admit by Ben's phone",
 			},
 		})
@@ -355,13 +350,13 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 			t.Fatal(err)
 		}
 		ana := team.Owner.Devices()[0]
-		ben, invite := userTeam3Admin(ctx, t, world.World, team, ana)
-		defer invite.invite.Erase()
-		devices, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Root: ben.Root, MemberId: ben.MemberId, Count: 2, Name: "ben", Settings: world.configureEnclaveDevice})
+		// his first device, which lets the two in that sponsor the enclave
+		ben, _ := userTeam3Admin(ctx, t, world.World, team, ana)
+		devices, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Root: ben.Root, MemberId: ben.MemberId, Count: 2, Name: "ben-sponsor", Settings: world.configureEnclaveDevice})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := team.AdmitMemberDevices(ctx, ben, invite, devices); err != nil {
+		if err := team.AdmitMemberDevices(ctx, ben, nil, devices); err != nil {
 			t.Fatal(err)
 		}
 		laptop := newUserTeam3Sponsor(ctx, world, team, devices)
@@ -400,8 +395,8 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		userTeam3AssignAddresses(ctx, t, ana, laptopId)
 		requireUserTeam3DeviceAddress(ctx, t, ana, laptopId, target.SidecarId)
 		clients, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
-		if err != nil || len(clients) != 4 {
-			t.Errorf("the team has %d clients, want Ana's, Ben's two and the enclave's: %v", len(clients), err)
+		if err != nil || len(clients) != 5 {
+			t.Errorf("the team has %d clients, want Ana's, Ben's three and the enclave's: %v", len(clients), err)
 		}
 
 		// leaving ends it as any device of Ben's: Ana's signed removal of him takes the enclave with his devices

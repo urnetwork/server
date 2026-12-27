@@ -146,13 +146,27 @@ type userTool1Broker struct {
 	core  *sidecar.Sidecar
 }
 
+func (self *userTool1Broker) CheckAdmission(ctx context.Context) error {
+	_, err := self.call(ctx, http.MethodGet, "/v1/search/admission", nil)
+	return err
+}
+
 func (self *userTool1Broker) Authorize(ctx context.Context, request *protocol.ComputeSearchAuthorizeRequest) (*protocol.ComputeSearchAuthorizeResponse, error) {
-	const route = "/v1/search/authorize"
-	target := self.world.origin + route
 	payload, err := proto.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
+	body, err := self.call(ctx, http.MethodPost, "/v1/search/authorize", payload)
+	if err != nil {
+		return nil, err
+	}
+	answer := &protocol.ComputeSearchAuthorizeResponse{}
+	return answer, proto.Unmarshal(body, answer)
+}
+
+// Asks route with payload, nil for none, and reads the answer's body, or the broker's refusal.
+func (self *userTool1Broker) call(ctx context.Context, method string, route string, payload []byte) ([]byte, error) {
+	target := self.world.origin + route
 	token, err := self.core.ServiceToken(ctx, self.world.origin, nil)
 	if err != nil {
 		return nil, err
@@ -162,18 +176,20 @@ func (self *userTool1Broker) Authorize(ctx context.Context, request *protocol.Co
 		return nil, err
 	}
 	digest := sha256.Sum256([]byte(token))
-	proof, err := prove(http.MethodPost, target, base64.RawURLEncoding.EncodeToString(digest[:]))
+	proof, err := prove(method, target, base64.RawURLEncoding.EncodeToString(digest[:]))
 	if err != nil {
 		return nil, err
 	}
-	post, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
-	post.Header.Set("Content-Type", "application/x-protobuf")
-	post.Header.Set("Authorization", "Bearer "+token)
-	post.Header.Set("DPoP", proof)
-	response, err := self.world.apiClient().Do(post)
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/x-protobuf")
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("DPoP", proof)
+	response, err := self.world.apiClient().Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +199,7 @@ func (self *userTool1Broker) Authorize(ctx context.Context, request *protocol.Co
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		refusal := &sidecar.ComputeServiceError{Route: "POST " + route, Status: response.StatusCode}
+		refusal := &sidecar.ComputeServiceError{Route: method + " " + route, Status: response.StatusCode}
 		var said struct{ Code, Reason string }
 		if err := json.Unmarshal(body, &said); err != nil {
 			return nil, err
@@ -191,8 +207,7 @@ func (self *userTool1Broker) Authorize(ctx context.Context, request *protocol.Co
 		refusal.Code, refusal.Reason = said.Code, said.Reason
 		return nil, refusal
 	}
-	answer := &protocol.ComputeSearchAuthorizeResponse{}
-	return answer, proto.Unmarshal(body, answer)
+	return body, nil
 }
 
 func (self *userTool1Broker) ReportOutcomes(context.Context, *protocol.ComputeSearchOutcomesRequest) error {
@@ -229,6 +244,8 @@ func (self *userTool1Session) Close() error {
 // Budgets with room for everything: the network's balance is the broker's to check.
 type userTool1Budget struct{}
 
-func (userTool1Budget) Hold(context.Context, sidecar.Id, *sidecar.Id, int64) error { return nil }
-func (userTool1Budget) Settle(sidecar.Id, int64) error                             { return nil }
-func (userTool1Budget) Release(sidecar.Id) error                                   { return nil }
+func (userTool1Budget) Hold(context.Context, sidecar.Id, *sidecar.Id, []*sidecar.ComputeBudget, int64) error {
+	return nil
+}
+func (userTool1Budget) Settle(sidecar.Id, int64) error { return nil }
+func (userTool1Budget) Release(sidecar.Id) error       { return nil }
