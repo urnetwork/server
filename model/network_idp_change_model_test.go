@@ -5,6 +5,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -750,4 +751,266 @@ func TestAnOwnersCodeIsRefusedWithOneRepair(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Each of the three changes, and the read that shows the IdPs, runs once by a
+// command that its Owner agreed to: a replay answers the first and changes
+// nothing, whatever changed since. A command that is refused at the door spends
+// nothing: another scope's, an Admin's, one of an Owner past their deadline, and
+// one whose secret is not the one that was agreed to.
+func TestAnOwnersCommandChangesTheProvidersOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newIdpChangeFixture(t)
+		ctx, now := self.ctx, server.NowUtc()
+		command := func(caller *session.ClientSession, jti string) *session.ClientSession {
+			return testAdminCommandSession(t, ctx, caller, []string{"all"}, jti)
+		}
+		newJti := func() string { return server.NewId().String() }
+		newSecret := func(text string) *sidecar.AdminCommandSecret {
+			secret, err := sidecar.NewAdminCommandSecret(rand.Reader, []byte(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return secret
+		}
+		requireSecret := func(what string, want string) {
+			t.Helper()
+			if secret, err := GetNetworkIdp(ctx, self.first.IdpId).ClientSecret(); err != nil || secret != want {
+				t.Fatalf("%s: the IdP's secret is not %q: %v", what, want, err)
+			}
+		}
+		requireUnspent := func(what string, jti string) {
+			t.Helper()
+			if _, found := testAdminTokenUseResult(ctx, jti); found {
+				t.Fatalf("%s spent the command", what)
+			}
+		}
+
+		// who may not: nothing changes, and nothing is spent
+		_, _, admin := self.person(t, NetworkMemberRoleAdmin)
+		_, _, member := self.person(t, NetworkMemberRoleMember)
+		lateOwnerUserId, _, lateOwner := self.person(t, NetworkMemberRoleOwner)
+		self.signIn(self.second, lateOwnerUserId, now.Add(-10*24*time.Hour))
+		agreed, another := newSecret("second-secret"), newSecret("third-secret")
+		secretArgs := func() *NetworkIdpSecretArgs {
+			return &NetworkIdpSecretArgs{IdpId: self.first.IdpId, ClientSecretCommitment: agreed.Commitment(), HeaderSecret: agreed.Header()}
+		}
+		changes := map[string]func(caller *session.ClientSession) error{
+			"secret": func(caller *session.ClientSession) error {
+				_, err := SetNetworkIdpSecret(secretArgs(), caller)
+				return err
+			},
+			"remove": func(caller *session.ClientSession) error {
+				_, err := RemoveNetworkIdp(&NetworkIdpRemoveArgs{IdpId: self.first.IdpId}, caller)
+				return err
+			},
+			"required": func(caller *session.ClientSession) error {
+				_, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{}, caller)
+				return err
+			},
+		}
+		for what, change := range changes {
+			for who, caller := range map[string]func(jti string) *session.ClientSession{
+				"an Admin":                     func(jti string) *session.ClientSession { return command(admin, jti) },
+				"a Member":                     func(jti string) *session.ClientSession { return command(member, jti) },
+				"an Owner past their deadline": func(jti string) *session.ClientSession { return command(lateOwner, jti) },
+				"an Owner's other scope": func(jti string) *session.ClientSession {
+					return testAdminCommandSession(t, ctx, self.owner, []string{"auth_keys"}, jti)
+				},
+				"a token of another member": func(jti string) *session.ClientSession {
+					other := command(self.owner, jti)
+					other.AdminCommand.MemberId = server.NewId()
+					return other
+				},
+			} {
+				jti := newJti()
+				if err := change(caller(jti)); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+					t.Fatalf("%s's %s: %v", who, what, err)
+				}
+				requireUnspent(who+"'s "+what, jti)
+			}
+		}
+		// an agent, a program or a script holds the Owner's key or token, and no command that they agreed to
+		ofOwner := func(change func(program *session.ClientSession)) *session.ClientSession {
+			byJwt := *self.owner.ByJwt
+			program := session.Testing_CreateClientSession(ctx, &byJwt)
+			t.Cleanup(program.Cancel)
+			change(program)
+			return program
+		}
+		clientId := server.NewId()
+		for who, program := range map[string]*session.ClientSession{
+			"an API key":            ofOwner(func(program *session.ClientSession) { program.ApiKeyAuthenticated = true }),
+			"a device or a sidecar": ofOwner(func(program *session.ClientSession) { program.ByJwt.ClientId = &clientId }),
+			"an unsigned identity":  ofOwner(func(program *session.ClientSession) { program.UnsignedIdentity = true }),
+			"an OAuth client's token": ofOwner(func(program *session.ClientSession) {
+				program.UnsignedIdentity = true
+				program.OauthClient = &session.OauthClientUse{NetworkId: self.networkId, Scopes: []string{"all"}}
+			}),
+		} {
+			for what, change := range changes {
+				if err := change(program); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+					t.Fatalf("%s: %s: %v", who, what, err)
+				}
+			}
+			if _, err := GetNetworkTeamSettings(program); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+				t.Fatalf("%s reads the team's settings: %v", who, err)
+			}
+		}
+		requireSecret("after the refusals", "first-secret")
+
+		// the secret: the one that was agreed to, from its header alone
+		jti := newJti()
+		for what, args := range map[string]*NetworkIdpSecretArgs{
+			"another secret":       {IdpId: self.first.IdpId, ClientSecretCommitment: agreed.Commitment(), HeaderSecret: another.Header()},
+			"no secret":            {IdpId: self.first.IdpId, ClientSecretCommitment: agreed.Commitment()},
+			"no commitment":        {IdpId: self.first.IdpId, HeaderSecret: agreed.Header()},
+			"a secret in the body": {IdpId: self.first.IdpId, ClientSecret: "second-secret", ClientSecretCommitment: agreed.Commitment(), HeaderSecret: agreed.Header()},
+		} {
+			result, err := SetNetworkIdpSecret(args, command(self.owner, jti))
+			if err != nil || result.Error == nil || result.Error.Message != networkIdpSecretNotAgreedMessage || result.Idp != nil {
+				t.Fatalf("%s: %v %+v", what, err, result)
+			}
+		}
+		requireUnspent("a secret that was not agreed to", jti)
+		requireSecret("after secrets that were not agreed to", "first-secret")
+		renewed, err := SetNetworkIdpSecret(secretArgs(), command(self.owner, jti))
+		requireIdpChange(t, "the agreed secret", renewed, err, "")
+		requireSecret("the agreed one", "second-secret")
+		if stored, _ := testAdminTokenUseResult(ctx, jti); bytes.Contains(stored, []byte("second-secret")) || bytes.Contains(stored, []byte(agreed.Header())) {
+			t.Fatal("the use's kept answer holds the secret")
+		}
+		later, err := SetNetworkIdpSecret(&NetworkIdpSecretArgs{IdpId: self.first.IdpId, ClientSecret: "later-secret"}, self.owner)
+		requireIdpChange(t, "a later secret", later, err, "")
+		replayed, err := SetNetworkIdpSecret(secretArgs(), command(self.owner, jti))
+		requireIdpChange(t, "the command again", replayed, err, "")
+		requireSecret("the command again", "later-secret")
+
+		// required: a refusal is the command's answer too, which a sign-in after it does not change
+		refusedJti, onJti, offJti := newJti(), newJti(), newJti()
+		require := func(jti string, required bool, refusal string, holds bool) {
+			t.Helper()
+			result, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: required}, command(self.owner, jti))
+			requireIdpChange(t, "required", result, err, refusal)
+			if team := GetNetworkTeam(ctx, self.networkId); team.SsoRequired != holds {
+				t.Fatalf("required = %t, want %t", team.SsoRequired, holds)
+			}
+		}
+		require(refusedJti, true, networkIdpOwnSignInMessage, false)
+		self.signIn(self.first, self.owner.ByJwt.UserId, now)
+		require(refusedJti, true, networkIdpOwnSignInMessage, false)
+		require(onJti, true, "", true)
+		require(offJti, false, "", false)
+		require(onJti, true, "", false)
+
+		// the read: an Owner's and an Admin's, as the first one found it
+		readJti := newJti()
+		read := func(caller *session.ClientSession, jti string) int {
+			t.Helper()
+			settings, err := GetNetworkTeamSettings(command(caller, jti))
+			if err != nil {
+				t.Fatalf("the read: %v", err)
+			}
+			return len(settings.Idp.Providers)
+		}
+		connect.AssertEqual(t, read(admin, newJti()), 2)
+		connect.AssertEqual(t, read(self.owner, readJti), 2)
+		memberJti := newJti()
+		if _, err := GetNetworkTeamSettings(command(member, memberJti)); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Fatalf("a Member's read: %v", err)
+		}
+		requireUnspent("a Member's read", memberJti)
+		if _, err := GetNetworkTeamSettings(testAdminCommandSession(t, ctx, self.owner, []string{"policy:read"}, newJti())); err == nil {
+			t.Fatal("a command of another scope read the team's settings")
+		}
+
+		// removed once: the same command leaves the other IdP alone
+		removeJti := newJti()
+		for range 2 {
+			removed, err := RemoveNetworkIdp(&NetworkIdpRemoveArgs{IdpId: self.first.IdpId}, command(self.owner, removeJti))
+			requireIdpChange(t, "remove the IdP", removed, err, "")
+			if len(removed.Idp.Providers) != 1 || removed.Idp.Providers[0].IdpId != self.second.IdpId || len(removed.LateMembers) != 0 {
+				t.Fatalf("after the removal: %+v", removed.Idp)
+			}
+		}
+		connect.AssertEqual(t, read(self.owner, readJti), 2)
+		connect.AssertEqual(t, read(self.owner, newJti()), 1)
+
+		for action, count := range map[string]int{
+			AdminEventActionIdpSecret: 2, AdminEventActionIdpRemove: 1, AdminEventActionSsoRequiredOn: 1, AdminEventActionSsoRequiredOff: 1,
+		} {
+			connect.AssertEqual(t, testAdminEventCount(ctx, self.networkId, action), count)
+		}
+
+		// and the team's other Owners and Admins are told of each
+		told := map[string]bool{}
+		for _, notice := range unsentTestNotices(t, ctx, self.networkId, SecurityNetworkAuthorityTemplateName) {
+			for _, change := range notice.changes(t) {
+				action, _ := change["action"].(string)
+				told[action] = true
+			}
+		}
+		for _, action := range []string{SecurityNetworkAuthorityIdpSecret, SecurityNetworkAuthorityIdpRemoved, SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoNotRequired} {
+			if !told[action] {
+				t.Errorf("nobody was told of %s: %v", action, told)
+			}
+		}
+
+		// letting people in again and the account's reads are still the person's alone
+		if _, err := ReadmitNetworkMembers(&NetworkMemberReadmitArgs{MemberIds: []server.Id{server.NewId()}}, command(self.owner, newJti())); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Fatalf("a command lets people in again: %v", err)
+		}
+		if _, err := GetAccountNetworks(command(self.owner, newJti())); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Fatalf("a command reads the account's networks: %v", err)
+		}
+	})
+}
+
+// A consent shows a command's body as it is, so each of these routes takes a body
+// that says what runs and nothing beside it, and never a secret.
+func TestTheProvidersCommandsSayWhatTheyDo(t *testing.T) {
+	idpId, commitment, secret := server.NewId().String(), strings.Repeat("0a", 32), "synthetic-idp-secret-4f1e"
+	for _, test := range []struct {
+		path string
+		body string
+		ok   bool
+	}{
+		{"/network/idp-secret", `{"client_secret_commitment":"` + commitment + `","idp_id":"` + idpId + `"}`, true},
+		{"/network/idp-secret", `{"client_secret":"` + secret + `","idp_id":"` + idpId + `"}`, false},
+		{"/network/idp-secret", `{"client_secret_commitment":"` + secret + `","idp_id":"` + idpId + `"}`, false},
+		{"/network/idp-secret", `{"client_secret":"` + secret + `","client_secret_commitment":"` + commitment + `","idp_id":"` + idpId + `"}`, false},
+		{"/network/idp-secret", `{"client_secret_commitment":"` + commitment + `"}`, false},
+		{"/network/idp-secret", `{"Client_Secret":"` + secret + `","idp_id":"` + idpId + `"}`, false},
+		{"/network/idp-remove", `{"idp_id":"` + idpId + `"}`, true},
+		{"/network/idp-remove", `{"IDP_ID":"` + idpId + `"}`, false},
+		{"/network/idp-remove", `{"idp_id":"` + server.Id{}.String() + `"}`, false},
+		{"/network/idp-remove", `{"idp_id":null}`, false},
+		{"/network/idp-remove", `{"idp_id":"` + idpId + `","note":"x"}`, false},
+		{"/network/idp-remove", ``, false},
+		{"/network/sso-required", `{"required":true}`, true},
+		{"/network/sso-required", `{"required":false}`, true},
+		{"/network/sso-required", `{"Required":false,"required":true}`, false},
+		{"/network/sso-required", `{"required":null}`, false},
+		{"/network/sso-required", `{"required":"false"}`, false},
+		{"/network/sso-required", `{}`, false},
+		{"/network/sso-required", ``, false},
+		{"/network/sso-required", `[]`, false},
+	} {
+		if !session.AdminCommandRouteRegistered("POST", test.path) {
+			t.Fatalf("%s takes no command", test.path)
+		}
+		err := session.CheckAdminCommandBody("POST", test.path, []byte(test.body))
+		if (err == nil) != test.ok {
+			t.Errorf("%s with %s: %v", test.path, test.body, err)
+		}
+		if err != nil && strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: the refusal names the secret: %v", test.path, err)
+		}
+	}
+	if err := session.CheckAdminCommandBody("GET", "/network/team-settings", []byte(`{"after":"x"}`)); err == nil {
+		t.Error("the read takes a body that it doesn't use")
+	}
+	if session.AdminCommandRouteRegistered("POST", "/network/member-readmit") || session.AdminCommandRouteRegistered("GET", "/account/networks") {
+		t.Error("a command reaches a route that is the person's own")
+	}
 }

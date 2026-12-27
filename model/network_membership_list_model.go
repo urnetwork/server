@@ -63,8 +63,8 @@ const (
 // Nil for a person's own network sign-in, else its refusal: 401 for a request
 // with no credential, 403 for a client's, a device's or a sidecar's token, a
 // guest's, an API key or an auth code made from one, an unsigned identity, an
-// admin token or a network OAuth client's token. The account and team reads
-// answer only the person (GET /account/networks, GET /network/team-settings).
+// admin token or a network OAuth client's token. The account reads answer only
+// the person (GET /account/networks).
 func requirePersonNetworkSignIn(clientSession *session.ClientSession) error {
 	if clientSession == nil || clientSession.Ctx == nil || clientSession.ByJwt == nil {
 		return fmt.Errorf("%d %s", http.StatusUnauthorized, personNetworkSignInMissingMessage)
@@ -80,6 +80,23 @@ func requirePersonNetworkSignIn(clientSession *session.ClientSession) error {
 		return fmt.Errorf("%d %s", http.StatusUnauthorized, personNetworkSignInMissingMessage)
 	}
 	return nil
+}
+
+// requirePersonNetworkSignIn for a route that a one-command admin token reaches
+// too: the command that a member of the team read and agreed to on ur.io, with
+// the all scope (`ur admin`). Nobody else gets in by it, and the route spends
+// its use in the command's transaction.
+func requirePersonOrAdminCommand(clientSession *session.ClientSession) error {
+	if clientSession == nil || clientSession.Ctx == nil || clientSession.ByJwt == nil || clientSession.AdminCommand == nil {
+		return requirePersonNetworkSignIn(clientSession)
+	}
+	byJwt := clientSession.ByJwt
+	if byJwt.MemberId == nil || byJwt.ClientId != nil || byJwt.DeviceId != nil || byJwt.ApiKeyId != nil ||
+		clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil ||
+		clientSession.AdminCommand.NetworkId != byJwt.NetworkId || clientSession.AdminCommand.MemberId != *byJwt.MemberId {
+		return fmt.Errorf("%d %s", http.StatusForbidden, personNetworkSignInRequiredMessage)
+	}
+	return requireAdminCommandTeamScope(clientSession)
 }
 
 // The fields the network switcher receives for one of the person's networks.

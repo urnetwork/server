@@ -138,8 +138,9 @@ type SmtpApiGate interface {
 	// Whether §8 grants the sidecar mail_send (AclGateView.MaySendMail).
 	MaySendMail(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (bool, error)
 	// Whether §8 grants the sidecar read on the repo that holds the network mail key, the audience the sealed
-	// copies are sealed to (plan-SMTP-small-readings#16).
-	MayReadReports(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (bool, error)
+	// copies are sealed to (plan-SMTP-small-readings#16), and so their sealed copies; allowed with no sealed copies
+	// for any sidecar of a network that keeps its own log (§14.14; owner decision 816).
+	MayReadReports(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (allowed bool, sealed bool, returnErr error)
 }
 
 var smtpApiGateState = struct {
