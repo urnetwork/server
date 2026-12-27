@@ -271,6 +271,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/label",
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names (QD-829)
 	"GET /sidecar/scim-changes",
+	// §7.6's groups at the sign-in provider, for the devices that act on them
+	"GET /sidecar/directory-groups",
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)

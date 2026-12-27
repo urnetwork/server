@@ -377,6 +377,13 @@ func stripeCreditTeamInvoicePaidInTx(
 				Action: model.PaymentReconcileActionCreditUnfulfillable, Evidence: invoice.Id,
 				Details: map[string]any{"reason": model.PaymentReconcileActionDuplicateTeamSubscription, "subscription": credit.subscriptionId, "amount_total": invoice.Total, "currency": invoice.Currency},
 			})
+			if 0 < invoice.Total {
+				paidTwice := &model.PaidTwice{NetworkId: networkId, Plan: model.PaidTwicePlanTeam, SubscriptionId: credit.subscriptionId, InvoiceId: invoice.Id}
+				if first := model.GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId); first != nil {
+					paidTwice.FirstSubscriptionId = first.SubscriptionId
+				}
+				model.AddPaidTwiceInTx(ctx, tx, paidTwice)
+			}
 		}
 		return false, err
 	}

@@ -946,15 +946,21 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 		}
 		searched.paths = append(searched.paths, path)
 	}
-	covered := false
+	covered, counted := false, false
 	for _, row := range answer.Data.Coverage {
 		if row.RepoId == self.id.String() && row.State == "searched" {
 			covered = true
-			searched.uncovered += row.Uncovered
+			if row.Uncovered != nil {
+				counted = true
+				searched.uncovered += *row.Uncovered
+			}
 		}
 	}
 	if !covered {
 		t.Fatalf("search left the repo out: %s", call.text)
+	}
+	if !counted {
+		t.Fatalf("search does not say how many changes of the repo are to come: %s", call.text)
 	}
 	return searched
 }

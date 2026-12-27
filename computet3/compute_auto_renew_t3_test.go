@@ -517,12 +517,15 @@ func TestTierSetToEndRenewsOnceChosenAgain(t *testing.T) {
 		if answer := choose(sidecar.ComputeTierPro, &controller.ComputeStripeTierAnswer{Held: true}); answer.Refusal != controller.ComputeCheckoutRefusalMonthlyOn || answer.Changed {
 			t.Fatalf("a plan another member pays for: %+v", answer)
 		}
+		if answer := choose(sidecar.ComputeTierPro, &controller.ComputeStripeTierAnswer{JustPaid: true}); answer.Refusal != controller.ComputeCheckoutRefusalPlanPaid || answer.Changed || answer.Session != nil {
+			t.Fatalf("a plan just paid for on another page: %+v", answer)
+		}
 		if answer := choose(sidecar.ComputeTierUltra, &controller.ComputeStripeTierAnswer{Declined: true}); answer.Refusal != controller.ComputeCheckoutRefusalCardDeclined || answer.Changed {
 			t.Fatalf("a larger plan on a declined card: %+v", answer)
 		}
 		require("neither changed it", false, model.ComputeTierStateEnding, sidecar.ComputeTierPro)
-		if answer := choose(sidecar.ComputeTierPro, changed); !answer.Changed || answer.Refusal != "" || asked != 3 {
-			t.Fatalf("the same plan chosen again: %+v after %d asks of Stripe, want 3", answer, asked)
+		if answer := choose(sidecar.ComputeTierPro, changed); !answer.Changed || answer.Refusal != "" || asked != 4 {
+			t.Fatalf("the same plan chosen again: %+v after %d asks of Stripe, want 4", answer, asked)
 		}
 		require("the same plan", true, model.ComputeTierStateActive, sidecar.ComputeTierPro)
 		cancel(sidecar.ComputeTierPro)

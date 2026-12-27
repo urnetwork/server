@@ -41,7 +41,7 @@
 //     through its own retention (st_client_key_history_retention.go), which
 //     the client's delete starts;
 //   - once no client is left, the network's devices with their audit state
-//     and events.
+//     and events, and before them its registry of connected devices in Redis.
 //
 // What stays: the financial records (payments, balances, payouts, store and
 // crypto purchases), the settlement and SN25 evidence (contracts, close
@@ -1000,6 +1000,7 @@ func RemoveDeletedNetworkData(
 		return
 	}
 
+	removeDeletedNetworkPeerState(ctx, networkId)
 	for {
 		if !budgetLeft() {
 			cleanupResult.More = true
@@ -1380,6 +1381,7 @@ func removeDeletedNetworkClients(
 	// Redis first: every delete there is idempotent, so a run that stops
 	// after it repeats it for the same clients, which are still present
 	removeReapedClientRedisState(ctx, clientIds)
+	removeDeletedNetworkClientPeerState(ctx, networkId, clientIds)
 	forEachReapedClientRedisChunk(clientIds, func(chunk []server.Id) {
 		server.Redis(ctx, func(r server.RedisClient) {
 			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {

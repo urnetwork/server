@@ -130,3 +130,27 @@ func TestNetworkPeerGateLetsOneDeviceAtMostPastTheLimit(t *testing.T) {
 		}
 	})
 }
+
+// A removed device is forgotten as the one that was let in past the limit, and another device's removal changes nothing.
+func TestNetworkPeerStorePlaceGoesWithItsDevice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		networkId, clientIds := testingPeerAdmissionClients(t, ctx, 2)
+		placed := func() (count int64) {
+			server.Redis(ctx, func(r server.RedisClient) {
+				var err error
+				count, err = r.Exists(ctx, networkPeerStorePlaceKey(networkId)).Result()
+				server.Raise(err)
+			})
+			return
+		}
+		connect.AssertEqual(t, runNetworkPeerAdmission(ctx, networkId, clientIds[0], 1, time.Hour, false).Admitted, true)
+		connect.AssertEqual(t, runNetworkPeerAdmission(ctx, networkId, clientIds[1], 1, time.Hour, true).Admitted, true)
+		connect.AssertEqual(t, placed(), int64(1))
+		releaseRemovedClientSlot(ctx, networkId, clientIds[0])
+		connect.AssertEqual(t, placed(), int64(1))
+		releaseRemovedClientSlot(ctx, networkId, clientIds[1])
+		connect.AssertEqual(t, placed(), int64(0))
+	})
+}

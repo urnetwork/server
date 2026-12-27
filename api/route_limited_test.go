@@ -56,6 +56,8 @@ var limitedSignInRefusedAdminRoutes = []string{
 	"POST /network/idp",
 	"POST /network/idp-remove",
 	"POST /network/idp-secret",
+	"POST /network/idp-key",
+	"POST /network/idp-key-use",
 	"POST /network/member-invite",
 	"POST /network/member-restore", // gives somebody's access back
 	"POST /network/member-leave",   // ends the person's own place, which only an invite brings back
@@ -68,6 +70,7 @@ var limitedSignInRefusedAdminRoutes = []string{
 	"POST /network/team-charges",
 	"POST /network/team-delete",
 	"POST /network/team-seats",
+	"POST /auth/terminal-sign-in", // a limited sign-in can't allow it either: every command of ur asks for a recent one
 	"POST /oauth/device_approve",
 	"POST /pay/gamma/intent",
 	"POST /pay/gamma/settings",

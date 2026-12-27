@@ -65,14 +65,16 @@ func RemoveExpiredAuthCodes(
 	// §7.8's credentials end at their expiry (§2.8 api-11); each is a no-op in a
 	// binary that does not link its group
 	authKeyCount := model.RemoveExpiredNetworkAuthKeys(ctx, now)
+	// §7.6's past sign-in keys, a day after the next one took over
+	idpKeyCount := model.RemoveExpiredNetworkIdpKeys(ctx, now)
 	apiKeyCount := model.RemoveExpiredApiKeys(ctx, now)
 	// admin tokens' uses, an hour past their tokens' exp (§2.8 api-11)
 	adminTokenUseCount := model.RemoveOldAdminTokenUses(ctx, now.Add(-model.DefaultAdminTokenUseSettings().Retention))
 	// server-gated approvals' uses, a day past their decisions' not_after (§2.8 api-10)
 	approvalUseCount := removeExpiredApprovalUses(ctx, now)
-	if 0 < attemptCount+createAttemptCount+resetCount+resetAddressCount+deviceAddCount+nameReclaimCount+authKeyCount+apiKeyCount+adminTokenUseCount+approvalUseCount {
+	if 0 < attemptCount+createAttemptCount+resetCount+resetAddressCount+deviceAddCount+nameReclaimCount+authKeyCount+idpKeyCount+apiKeyCount+adminTokenUseCount+approvalUseCount {
 		glog.Infof(
-			"[authw]removed %d account action attempts, %d network create attempts, %d reset codes, %d reset code addresses, %d device adds, %d name cool-downs, %d auth keys, %d api keys, %d admin token uses, %d approval uses\n",
+			"[authw]removed %d account action attempts, %d network create attempts, %d reset codes, %d reset code addresses, %d device adds, %d name cool-downs, %d auth keys, %d IdP keys, %d api keys, %d admin token uses, %d approval uses\n",
 			attemptCount,
 			createAttemptCount,
 			resetCount,
@@ -80,6 +82,7 @@ func RemoveExpiredAuthCodes(
 			deviceAddCount,
 			nameReclaimCount,
 			authKeyCount,
+			idpKeyCount,
 			apiKeyCount,
 			adminTokenUseCount,
 			approvalUseCount,

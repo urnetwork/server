@@ -133,8 +133,9 @@ func openSafeNoticeDesk(ctx context.Context, t testing.TB, world *directComputeW
 		t.Fatal(err)
 	}
 	if desk.search, err = sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Host: "search-first-use.example", Network: "eip155:84532", ChainId: 84532, Asset: sidecar.WebSearchAddress{1},
-		Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2", CeilingAmount: 10_000, SignerKey: key.PublicKey(),
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: "search-first-use.example", CeilingAmount: 10_000}},
+		Network: "eip155:84532", ChainId: 84532, Asset: sidecar.WebSearchAddress{1},
+		Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2", SignerKey: key.PublicKey(),
 	}); err != nil {
 		t.Fatal(err)
 	}

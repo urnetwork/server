@@ -97,9 +97,7 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 		if _, err := ana.EvsClient(); err != nil {
 			t.Fatal(err)
 		}
-		ben, invite := userTeam3Admin(ctx, t, world, team, ana)
-		defer invite.invite.Erase()
-		desk := userTeamIdpAdmitDevice(t, ctx, team, ben, invite)
+		_, desk := userTeam3Admin(ctx, t, world, team, ana)
 		if _, err := desk.EvsClient(); err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +126,7 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 			// the team record is stated by the directory's line, and a second one would be one too many
 			statements: []string{
 				"repo_create(directory) by Ana's laptop", "repo_delete by Ana's laptop", "member_admit by Ana's laptop",
-				"admin_set by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ben's desk",
+				"sidecar_admit by Ana's laptop", "admin_set by Ana's laptop", "repo_create by Ben's desk",
 			},
 		})
 		closing.finish(ctx, t)

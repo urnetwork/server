@@ -178,9 +178,10 @@ func newComputeSearchWorld(t testing.TB, ctx context.Context, ledger *computeLed
 	self.files[searchsigner.SearchSignerKeysFileName] = fmt.Appendf(nil, "payer_key: %s\nsigner_key: %s\n",
 		hex.EncodeToString(payerKey.Serialize()), hex.EncodeToString(signerKeyBytes))
 	self.line = &sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: self.base.Network(), ChainId: self.base.ChainId(),
+		Network: self.base.Network(), ChainId: self.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(self.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
-		CeilingAmount: searchFixtureCeiling, Payer: payer, SignerKey: signerKey.PublicKey(),
+		Payer: payer, SignerKey: signerKey.PublicKey(),
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: searchFixtureCeiling}},
 	}
 	self.signPolicy()
 	self.publishCatalog(ctx)

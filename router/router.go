@@ -53,6 +53,8 @@ type Route struct {
 	lagGuestRefused bool
 	// refuses the sign-ins of a team's IdP (team_sign_in_credential.go)
 	teamSignInRefused bool
+	// refuses a terminal's sign-ins (terminal_sign_in_credential.go)
+	terminalSignInRefused bool
 	// set by RefuseIntendedNetworkMismatch: the route refuses a request whose
 	// X-UR-Intended-Network-Id names another network than its credential's,
 	// before its handler runs

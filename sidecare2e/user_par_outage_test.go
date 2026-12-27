@@ -105,8 +105,9 @@ func newPar15Outside(t testing.TB, clock sidecar.Clock) *par15Outside {
 		t.Fatal(err)
 	}
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
-		AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion, CeilingAmount: 15000,
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: 15000}},
+		Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
+		AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
 		Payer: sidecar.WebSearchAddress(parallel.Facilitator()), SignerKey: signer.PublicKey(),
 	})
 	if err != nil {

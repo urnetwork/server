@@ -572,6 +572,11 @@ func TestTeamRowsGoWithTheirNetworkAndUser(t *testing.T) {
 			))
 			server.RaisePgResult(tx.Exec(
 				ctx,
+				`INSERT INTO network_idp_key (key_id, network_id, private_key_ciphertext, public_key, create_time, use_time) VALUES ($1, $2, $3, $3, $4, $4)`,
+				server.NewId(), removedTeamNetworkId, []byte("team-rows-key"), server.NowUtc(),
+			))
+			server.RaisePgResult(tx.Exec(
+				ctx,
 				`INSERT INTO network_invite (invite_id, network_id, token_sha256, email, role, expire_time) VALUES ($1, $2, $3, $4, $5, $6)`,
 				server.NewId(), removedTeamNetworkId, []byte("team-rows-token-sha256-000000000"), "invitee@example.com", "member", server.NowUtc().Add(time.Hour),
 			))
@@ -580,7 +585,7 @@ func TestTeamRowsGoWithTheirNetworkAndUser(t *testing.T) {
 		if removed, _ := RemoveNetwork(ctx, removedTeamNetworkId, nil); !removed {
 			t.Fatal("the team network was not removed")
 		}
-		for _, table := range []string{"network_team", "network_member", "network_invite", "network_idp"} {
+		for _, table := range []string{"network_team", "network_member", "network_invite", "network_idp", "network_idp_key"} {
 			if count := testTeamCount(ctx, `SELECT count(*) FROM `+table+` WHERE network_id = $1`, removedTeamNetworkId); count != 0 {
 				t.Fatalf("%s holds %d rows of the removed team", table, count)
 			}

@@ -546,22 +546,31 @@ func TestScimProvisioningQueuesAnInviteAndWithdraws(t *testing.T) {
 	})
 }
 
-// Groups queue for an admin device and read back from the queue: create with a member, add and remove by PATCH in
+// Groups are kept as the IdP tells them, each change with an entry in the queue: create with a member, add and remove by PATCH in
 // Okta's and Entra's forms, replace the name, delete; roles never sync, so a group grants nothing here.
-func TestScimGroupsQueueAndReadBack(t *testing.T) {
+func TestScimGroupsReadBack(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-groups")
 		alice := self.addMember(t, "alice@example.com", model.NetworkMemberRoleMember)
 		bob := self.addMember(t, "bob@example.com", model.NetworkMemberRoleMember)
 
-		status, answer, _ := self.do(t, "POST", self.path("/Groups"), map[string]any{
+		engineering := map[string]any{
 			"schemas":     []string{schemaGroup},
+			"externalId":  "idp-group-1",
 			"displayName": "engineering",
 			"members":     []map[string]any{{"value": alice.MemberId.String()}},
-		})
+		}
+		status, answer, _ := self.do(t, "POST", self.path("/Groups"), engineering)
 		connect.AssertEqual(t, status, http.StatusCreated)
 		groupId, _ := answer["id"].(string)
 		connect.AssertEqual(t, answer["displayName"], "engineering")
+		connect.AssertEqual(t, answer["externalId"], "idp-group-1")
+		status, _, _ = self.do(t, "POST", self.path("/Groups"), engineering)
+		connect.AssertEqual(t, status, http.StatusConflict)
+		// it outlasts the queue's 7 days
+		self.advance(8 * 24 * time.Hour)
+		status, _, _ = self.do(t, "GET", self.path("/Groups/"+groupId), nil)
+		connect.AssertEqual(t, status, http.StatusOK)
 
 		status, _, _ = self.do(t, "PATCH", self.path("/Groups/"+groupId), map[string]any{
 			"schemas": []string{schemaPatchOp},
@@ -588,6 +597,11 @@ func TestScimGroupsQueueAndReadBack(t *testing.T) {
 		connect.AssertEqual(t, status, http.StatusNoContent)
 		status, _, _ = self.do(t, "GET", self.path("/Groups/"+groupId), nil)
 		connect.AssertEqual(t, status, http.StatusNotFound)
+		// and so is every change of one that the IdP deleted, or never told of
+		for _, method := range []string{"DELETE", "PUT"} {
+			status, _, _ = self.do(t, method, self.path("/Groups/"+groupId), map[string]any{"displayName": "again"})
+			connect.AssertEqual(t, status, http.StatusNotFound)
+		}
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 4)
 
 		// a member that is no user id is refused, and nothing is queued for it
@@ -645,8 +659,9 @@ func TestScimOnALapsedTeamEndsAndNeverAdds(t *testing.T) {
 	})
 }
 
-// Every SCIM read folds the queue, so past its bound a provisioning and a group change are told to try again later, and
-// nothing of them is kept; a member's removal is denied and queued whatever the queue holds; and once a change left, the
+// Every read of the people folds the queue, so past its bound a provisioning and a group change are told to try again
+// later, and nothing of them is kept; a member's removal is denied and queued whatever the queue holds, and somebody is
+// taken out of a group; and once a change left, the
 // next is taken.
 func TestScimQueueIsBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -658,7 +673,7 @@ func TestScimQueueIsBounded(t *testing.T) {
 		}
 		code, first, _ := provision("ana@team.example")
 		connect.AssertEqual(t, code, http.StatusCreated)
-		code, group, _ := self.do(t, http.MethodPost, self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design"})
+		code, group, _ := self.do(t, http.MethodPost, self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design", "members": []map[string]any{{"value": member.MemberId.String()}}})
 		connect.AssertEqual(t, code, http.StatusCreated)
 		events := len(self.eventActions())
 
@@ -686,6 +701,21 @@ func TestScimQueueIsBounded(t *testing.T) {
 		// a read is answered, and the IdP still ends a member
 		code, _, _ = self.do(t, http.MethodGet, groupPath, nil)
 		connect.AssertEqual(t, code, http.StatusOK)
+		// a group's change that takes somebody out may end a role, so the bound doesn't stop it; one that adds is stopped
+		patch := func(op string) int {
+			code, _, _ := self.do(t, http.MethodPatch, groupPath, map[string]any{"schemas": []string{schemaPatchOp}, "Operations": []map[string]any{{
+				"op": op, "path": "members", "value": []map[string]any{{"value": member.MemberId.String()}},
+			}}})
+			return code
+		}
+		connect.AssertEqual(t, patch("remove"), http.StatusNoContent)
+		_, taken, _ := self.do(t, http.MethodGet, groupPath, nil)
+		if members, _ := taken["members"].([]any); len(members) != 0 {
+			t.Errorf("the group past the bound still has %v", members)
+		}
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)
+		connect.AssertEqual(t, len(self.eventActions()), events+1)
+		connect.AssertEqual(t, patch("add"), http.StatusTooManyRequests)
 		code, _, _ = self.do(t, http.MethodDelete, self.path("/Users/"+member.MemberId.String()), nil)
 		connect.AssertEqual(t, code, http.StatusNoContent)
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, member.MemberId) == nil, true)

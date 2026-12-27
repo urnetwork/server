@@ -29,6 +29,8 @@ type NetworkSsoSignIn struct {
 	Sub           string `json:"sub"`
 	Email         string `json:"email,omitempty"`
 	EmailVerified bool   `json:"email_verified,omitempty"`
+	// null where it didn't tell the groups, which isn't none
+	Groups []string `json:"groups"`
 	// the S256 challenge of the verifier the app holds
 	AppChallenge string `json:"app_challenge"`
 	// the sign-in's end. A new code for it keeps the same one
@@ -36,7 +38,7 @@ type NetworkSsoSignIn struct {
 }
 
 func (self *NetworkSsoSignIn) Identity() *NetworkOidcIdentity {
-	return &NetworkOidcIdentity{Sub: self.Sub, Email: self.Email, EmailVerified: self.EmailVerified}
+	return &NetworkOidcIdentity{Sub: self.Sub, Email: self.Email, EmailVerified: self.EmailVerified, Groups: self.Groups}
 }
 
 func networkSsoSignInKey(code string) string {

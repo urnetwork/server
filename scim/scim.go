@@ -31,11 +31,14 @@
 //	          and the answer is a deactivation's: active=false, or 204 of a DELETE, and the same again of a repeat.
 //	          The Owners and Admins are told why it waits, and the end goes on by itself once it strands the team no
 //	          longer. active=true before that brings the person back, unless somebody of the team suspended them too
-//	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
-//	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
-//	roles     never sync (§7.6): no attribute here sets one
+//	groups    kept as the IdP tells them (model/network_directory_group_model.go), each change with an entry in the
+//	          queue and the admin log. A role that follows a group in the team's signed policy ends for who leaves the
+//	          group, by a signed statement of an admin device or the scim_signer
+//	roles     never sync (§7.6): no attribute here sets one, and nobody gets one by a group before a person of the team
+//	          said so by name
 //	queue     every change lasts at most 7 days (model.NetworkScimSettings.ChangeRetention), and past the queue's
-//	          bound a provisioning or a group change answers 429 with Retry-After
+//	          bound a provisioning or a group change answers 429 with Retry-After. What takes people out of a group is
+//	          written all the same, without an entry in the queue: a role may end by it
 //
 // A response never carries the bearer, and errors carry fixed text. The network must be a team. What gives access, a
 // person provisioned or a group changed, needs the team tier; a team whose plan lapsed keeps its members and their
@@ -1204,6 +1207,7 @@ type scimGroupMember struct {
 type scimGroup struct {
 	Schemas     []string          `json:"schemas"`
 	Id          string            `json:"id"`
+	ExternalId  string            `json:"externalId,omitempty"`
 	DisplayName string            `json:"displayName"`
 	Members     []scimGroupMember `json:"members"`
 	Meta        scimMeta          `json:"meta"`
@@ -1211,6 +1215,7 @@ type scimGroup struct {
 
 // A Group as an IdP sends it.
 type scimGroupInput struct {
+	ExternalId  string            `json:"externalId"`
 	DisplayName string            `json:"displayName"`
 	Members     []scimGroupMember `json:"members"`
 }
@@ -1233,65 +1238,75 @@ func (self *scimRequest) groupMemberIds(members []scimGroupMember) ([]server.Id,
 	return memberIds, nil
 }
 
-// The groups the queue holds, folded from their changes in order, deleted ones left out, by group id.
-func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx) (map[server.Id]*scimGroup, []server.Id) {
-	groups := map[server.Id]*scimGroup{}
-	order := []server.Id{}
-	for _, change := range model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindGroup) {
-		detail := &model.NetworkScimGroupDetail{}
-		if json.Unmarshal(change.Detail, detail) != nil {
-			continue
+// The groups that the team's IdP told of, by group id (model/network_directory_group_model.go).
+func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx, groupId *server.Id) []*scimGroup {
+	groups := []*scimGroup{}
+	for _, kept := range model.GetSyncedNetworkDirectoryGroupsInTx(ctx, tx, self.networkId, groupId) {
+		group := &scimGroup{
+			Schemas:     []string{schemaGroup},
+			Id:          kept.GroupId.String(),
+			ExternalId:  kept.ExternalId,
+			DisplayName: kept.Name,
+			Members:     []scimGroupMember{},
+			Meta:        scimMeta{ResourceType: "Group", Location: self.location("Groups", kept.GroupId.String())},
 		}
-		group := groups[detail.GroupId]
-		if group == nil && detail.Op != model.NetworkScimGroupOpDelete {
-			group = &scimGroup{
-				Schemas: []string{schemaGroup},
-				Id:      detail.GroupId.String(),
-				Members: []scimGroupMember{},
-				Meta:    scimMeta{ResourceType: "Group", Location: self.location("Groups", detail.GroupId.String())},
-			}
-			groups[detail.GroupId] = group
-			order = append(order, detail.GroupId)
+		for _, userId := range kept.UserIds {
+			group.Members = append(group.Members, scimGroupMember{Value: userId.String()})
 		}
-		if detail.DisplayName != nil && group != nil {
-			group.DisplayName = *detail.DisplayName
-		}
-		switch detail.Op {
-		case model.NetworkScimGroupOpCreate, model.NetworkScimGroupOpReplace:
-			group.Members = []scimGroupMember{}
-			for _, memberId := range detail.MemberIds {
-				group.Members = append(group.Members, scimGroupMember{Value: memberId.String()})
-			}
-		case model.NetworkScimGroupOpPatch:
-			for _, memberId := range detail.RemoveMemberIds {
-				group.Members = slices.DeleteFunc(group.Members, func(member scimGroupMember) bool { return member.Value == memberId.String() })
-			}
-			for _, memberId := range detail.AddMemberIds {
-				if !slices.ContainsFunc(group.Members, func(member scimGroupMember) bool { return member.Value == memberId.String() }) {
-					group.Members = append(group.Members, scimGroupMember{Value: memberId.String()})
-				}
-			}
-		case model.NetworkScimGroupOpDelete:
-			delete(groups, detail.GroupId)
-			order = slices.DeleteFunc(order, func(groupId server.Id) bool { return groupId == detail.GroupId })
-		}
+		groups = append(groups, group)
 	}
-	return groups, order
+	return groups
+}
+
+// The group, nil for none.
+func (self *scimRequest) groupInTx(ctx context.Context, tx server.PgTx, groupId server.Id) *scimGroup {
+	if groups := self.groupsInTx(ctx, tx, &groupId); len(groups) == 1 {
+		return groups[0]
+	}
+	return nil
 }
 
 // Refuses a change past the queue's bound: an IdP tries a 429 again once Retry-After passed (RFC 6585 §4).
 func (self *scimRequest) writeQueueFull(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(int(self.service.settings.QueueFullRetryAfter/time.Second), 1)))
-	// a group's change stays its days whether or not an admin applied it, as the queue's reads answer the groups
+	// a group's change stays its days, as nobody has to apply it
 	days := max(int(self.service.settings.Queue.ChangeRetention/(24*time.Hour)), 1)
 	writeScimError(w, http.StatusTooManyRequests, "", fmt.Sprintf("Too many changes wait for an admin of the team. "+
 		"A person's leaves as they join, and each one after %d days. Have the people who wait invited, then try again.", days))
 }
 
-// Queues a group change in tx, with its admin event; false where the queue has no room for it.
-func (self *scimRequest) queueGroupInTx(ctx context.Context, tx server.PgTx, detail *model.NetworkScimGroupDetail) bool {
-	if !model.NetworkScimQueueHasRoomInTx(ctx, tx, self.networkId, self.minCreateTime(), self.service.settings.Queue) {
+func (self *scimRequest) queueHasRoomInTx(ctx context.Context, tx server.PgTx) bool {
+	return model.NetworkScimQueueHasRoomInTx(ctx, tx, self.networkId, self.minCreateTime(), self.service.settings.Queue)
+}
+
+// Whether the change may take people out of the group.
+func scimGroupChangeTakes(detail *model.NetworkScimGroupDetail) bool {
+	return detail.Op == model.NetworkScimGroupOpReplace || len(detail.RemoveMemberIds) != 0
+}
+
+// Writes a group change in tx, and queues it with its admin event; false where the queue has no room for it and it
+// takes nobody out, which writes nothing.
+func (self *scimRequest) changeGroupInTx(ctx context.Context, tx server.PgTx, detail *model.NetworkScimGroupDetail) bool {
+	hasRoom := self.queueHasRoomInTx(ctx, tx)
+	if !hasRoom && !scimGroupChangeTakes(detail) {
 		return false
+	}
+	now := self.service.now()
+	if detail.Op == model.NetworkScimGroupOpDelete {
+		model.RemoveSyncedNetworkDirectoryGroupInTx(ctx, tx, self.networkId, detail.GroupId)
+	} else {
+		if !model.SetSyncedNetworkDirectoryGroupInTx(ctx, tx, self.networkId, detail.GroupId, detail.ExternalId, detail.DisplayName, now) {
+			return true
+		}
+		whole, add := detail.Op != model.NetworkScimGroupOpPatch, detail.AddMemberIds
+		if whole {
+			add = detail.MemberIds
+		}
+		model.ChangeNetworkDirectoryGroupPeopleInTx(ctx, tx, self.networkId, detail.GroupId, append([]server.Id{}, add...), append([]server.Id{}, detail.RemoveMemberIds...), whole, now)
+	}
+	if !hasRoom {
+		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimGroup, model.AdminEventTargetScimChange, nil))
+		return true
 	}
 	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, nil, model.NetworkScimChangeKindGroup, detail, self.service.now())
 	server.Raise(err)
@@ -1319,9 +1334,7 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 		matches := []*scimGroup{}
 		server.Tx(ctx, func(tx server.PgTx) {
 			matches = []*scimGroup{}
-			groups, order := request.groupsInTx(ctx, tx)
-			for _, groupId := range order {
-				group := groups[groupId]
+			for _, group := range request.groupsInTx(ctx, tx, nil) {
 				if filter != nil && (filter.attribute == "displayname" && group.DisplayName != filter.value || filter.attribute == "id" && group.Id != filter.value) {
 					continue
 				}
@@ -1350,20 +1363,36 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 			writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "A member is not a user of this team.")
 			return
 		}
-		groupId := server.NewId()
 		displayName := strings.TrimSpace(input.DisplayName)
-		var group *scimGroup
-		queued := false
-		server.Tx(ctx, func(tx server.PgTx) {
-			queued = request.queueGroupInTx(ctx, tx, &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpCreate, GroupId: groupId, DisplayName: &displayName, MemberIds: memberIds})
-			groups, _ := request.groupsInTx(ctx, tx)
-			group = groups[groupId]
-		})
-		if !queued {
-			request.writeQueueFull(w)
+		if !validScimGroupNames(&displayName, &input.ExternalId) {
+			writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The group's name is too long.")
 			return
 		}
-		writeScim(w, http.StatusCreated, group)
+		var group *scimGroup
+		var refusal error
+		queued := false
+		server.Tx(ctx, func(tx server.PgTx) {
+			var groupId server.Id
+			group, refusal = nil, nil
+			if queued = request.queueHasRoomInTx(ctx, tx); !queued {
+				return
+			}
+			if groupId, refusal = model.AddSyncedNetworkDirectoryGroupInTx(ctx, tx, request.networkId, input.ExternalId, displayName, request.service.now()); refusal != nil {
+				return
+			}
+			request.changeGroupInTx(ctx, tx, &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpCreate, GroupId: groupId, ExternalId: &input.ExternalId, DisplayName: &displayName, MemberIds: memberIds})
+			group = request.groupInTx(ctx, tx, groupId)
+		})
+		switch {
+		case !queued:
+			request.writeQueueFull(w)
+		case errors.Is(refusal, model.ErrNetworkDirectoryGroupExists):
+			writeScimError(w, http.StatusConflict, scimTypeUniqueness, "The group exists.")
+		case refusal != nil:
+			writeScimError(w, http.StatusBadRequest, scimTypeTooMany, "The team has too many groups.")
+		default:
+			writeScim(w, http.StatusCreated, group)
+		}
 	default:
 		writeScimError(w, http.StatusMethodNotAllowed, "", "Not allowed.")
 	}
@@ -1471,6 +1500,12 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 				return nil, errors.New("displayName is not a name")
 			}
 			detail.DisplayName = displayName
+		case (op == "add" || op == "replace") && strings.EqualFold(path, "externalId"):
+			var externalId string
+			if err := json.Unmarshal(operation.Value, &externalId); err != nil {
+				return nil, err
+			}
+			detail.ExternalId = &externalId
 		case (op == "add" || op == "replace") && path == "":
 			// the value holds the attributes themselves, its members among them where it names any, each under its name
 			// or its name behind the schema's URN. Members written null are no members, as an empty list is: a replace
@@ -1492,6 +1527,17 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 					}
 					if *displayName != "" {
 						detail.DisplayName = displayName
+					}
+				case "externalid":
+					var externalId string
+					if noValue(raw) {
+						continue
+					}
+					if err := json.Unmarshal(raw, &externalId); err != nil {
+						return nil, err
+					}
+					if externalId != "" {
+						detail.ExternalId = &externalId
 					}
 				case "members":
 					memberIds, err := readMembers(raw)
@@ -1517,8 +1563,16 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 	return detail, nil
 }
 
-// /Groups/<id>: GET reads the queue's group; PUT, PATCH and DELETE queue a change for an admin device. A group the
-// queue no longer holds may still be the config's, so a change of an unknown group id is queued all the same.
+// Whether a group's name and its IdP's id of it are within what is kept.
+func validScimGroupNames(names ...*string) bool {
+	bound := model.DefaultNetworkDirectoryGroupSettings().NameMaxLength
+	return !slices.ContainsFunc(names, func(name *string) bool {
+		return name != nil && (bound < len(*name) || strings.ContainsRune(*name, 0))
+	})
+}
+
+// /Groups/<id>: GET reads the group; PUT, PATCH and DELETE change it, and tell the admins. A group that the IdP never
+// told of, or deleted, isn't found.
 func GroupHandler(w http.ResponseWriter, r *http.Request) {
 	request, ok := authorize(w, r)
 	if !ok {
@@ -1548,7 +1602,7 @@ func GroupHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		displayName := strings.TrimSpace(input.DisplayName)
-		detail = &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpReplace, GroupId: groupId, DisplayName: &displayName, MemberIds: memberIds}
+		detail = &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpReplace, GroupId: groupId, ExternalId: &input.ExternalId, DisplayName: &displayName, MemberIds: memberIds}
 	case http.MethodPatch:
 		patch := &scimPatchRequest{}
 		if !request.decode(w, patch) {
@@ -1565,20 +1619,27 @@ func GroupHandler(w http.ResponseWriter, r *http.Request) {
 		writeScimError(w, http.StatusMethodNotAllowed, "", "Not allowed.")
 		return
 	}
+	if detail != nil && !validScimGroupNames(detail.DisplayName, detail.ExternalId) {
+		writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The group's name is too long.")
+		return
+	}
 	var group *scimGroup
 	queued := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		queued = detail == nil || request.queueGroupInTx(ctx, tx, detail)
-		groups, _ := request.groupsInTx(ctx, tx)
-		group = groups[groupId]
+		queued = true
+		if group = request.groupInTx(ctx, tx, groupId); group != nil && detail != nil {
+			if queued = request.changeGroupInTx(ctx, tx, detail); queued && r.Method != http.MethodDelete {
+				group = request.groupInTx(ctx, tx, groupId)
+			}
+		}
 	})
 	switch {
 	case !queued:
 		request.writeQueueFull(w)
-	case r.Method == http.MethodDelete, r.Method == http.MethodPatch:
-		writeScim(w, http.StatusNoContent, nil)
 	case group == nil:
 		writeScimError(w, http.StatusNotFound, "", "Not found.")
+	case r.Method == http.MethodDelete, r.Method == http.MethodPatch:
+		writeScim(w, http.StatusNoContent, nil)
 	default:
 		writeScim(w, http.StatusOK, group)
 	}

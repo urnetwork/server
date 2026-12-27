@@ -156,6 +156,12 @@ func TestTeamDuplicatePaidSubscriptionAndLegitimateReplacement(t *testing.T) {
 		store := model.SubscriptionMarketStripe
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, store, model.PaymentReconcileActionCreditUnfulfillable, invoice), 1)
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, store, model.PaymentReconcileActionDuplicateTeamSubscription, duplicate), 1)
+		// support decides on its money
+		waiting := model.ListPaidTwice(ctx, 10)
+		if len(waiting) != 1 || waiting[0].NetworkId != networkId || waiting[0].Plan != model.PaidTwicePlanTeam ||
+			waiting[0].SubscriptionId != duplicate || waiting[0].FirstSubscriptionId != retained || waiting[0].InvoiceId != invoice {
+			t.Fatalf("support's list after two Teams were paid: %+v", waiting)
+		}
 
 		// Stripe ended the incumbent; its deletion webhook has not arrived yet.
 		env.setSubscriptionStatus(retained, "canceled")

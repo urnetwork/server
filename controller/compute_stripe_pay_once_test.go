@@ -312,9 +312,10 @@ func TestComputeTierCheckoutIsOnePayment(t *testing.T) {
 			tb.Fatal(err)
 		}
 		// paid, and nobody heard of it
-		self.change(sidecar.ComputeTierPro, "")
-		if answer := self.ask(self.otherId, sidecar.ComputeTierPro, ""); !answer.Held {
-			tb.Fatalf("another member asking for the plan just paid: %+v", answer)
+		for _, memberId := range []server.Id{self.payerId, self.otherId} {
+			if answer := self.ask(memberId, sidecar.ComputeTierPro, ""); !answer.JustPaid || answer.Session != nil || answer.Changed {
+				tb.Fatalf("asked again for the plan just paid: %+v", answer)
+			}
 		}
 		sessions := self.rail.RequestCount("POST /v1/checkout/sessions")
 		self.deliver(true, "invoice.paid", "checkout.session.completed")

@@ -1690,6 +1690,9 @@ func sidecarMg6Migrations() []any {
 		sidecarMg6DnsMigrations(),
 		sidecarMg6BridgeMigrations(),
 		sidecarMg6QuotaMigrations(),
+		sidecarMg6DirectoryGroupMigrations(),
+		sidecarMg6IdpKeyMigrations(),
+		sidecarMg6ClientListMigrations(),
 		[]any{
 			// the group's marker (SidecarMg6Linked); it changes nothing
 			newCodeMigration(sidecarMg6MigrationId, func(ctx context.Context) {}),
@@ -2042,6 +2045,100 @@ func sidecarMg6BridgeMigrations() []any {
 		newSqlMigration(`
 			CREATE INDEX network_bridge_share_invited_network_id ON network_bridge_share (invited_network_id, share_id) WHERE invited_network_id IS NOT NULL
 		`),
+	}
+}
+
+// MG6's part for the groups at a team's sign-in provider (§7.6,
+// model/network_directory_group_model.go): each group that SCIM or a member's
+// sign-in told of, and who is in it or left it. Metadata alone, which gives nobody
+// anything: a role follows a group by the team's signed policy and log.
+func sidecarMg6DirectoryGroupMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE network_directory_group (
+				group_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				source varchar(16) NOT NULL,
+				idp_id uuid NULL,
+				external_id varchar(256) NOT NULL,
+				name varchar(256) NOT NULL,
+				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (group_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_directory_group_network_id ON network_directory_group (network_id, group_id)
+		`),
+		// one row of a group that an IdP's sign-ins tell of
+		newSqlMigration(`
+			CREATE UNIQUE INDEX network_directory_group_idp_id ON network_directory_group (idp_id, external_id) WHERE idp_id IS NOT NULL
+		`),
+		// user_ref is a member's id, or a queued user_create's change_id with the
+		// address that it was created with
+		newSqlMigration(`
+			CREATE TABLE network_directory_group_member (
+				group_id uuid NOT NULL,
+				user_ref uuid NOT NULL,
+				network_id uuid NOT NULL,
+				email varchar(256) NULL,
+				is_in bool NOT NULL,
+				change_time timestamp NOT NULL,
+
+				PRIMARY KEY (group_id, user_ref)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_directory_group_member_network_id ON network_directory_group_member (network_id, group_id)
+		`),
+	}
+}
+
+// MG6's part for a team's own keys at its IdP (§7.6's private_key_jwt): the pairs
+// api signs a team's client assertions with. A key is next until use_time, used
+// until end_time is set, and published until then, a day on.
+func sidecarMg6IdpKeyMigrations() []any {
+	return []any{
+		// private_key_ciphertext is the PKCS #8 key sealed under the vault key
+		// that seals client secrets, bound to its row; public_key is the DER
+		// SubjectPublicKeyInfo
+		newSqlMigration(`
+			CREATE TABLE network_idp_key (
+				key_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				private_key_ciphertext bytea NOT NULL,
+				public_key bytea NOT NULL,
+				create_time timestamp NOT NULL,
+				use_time timestamp NULL,
+				end_time timestamp NULL,
+
+				PRIMARY KEY (network_id, key_id)
+			)
+		`),
+		// a team signs with one key, and one more waits
+		newSqlMigration(`
+			CREATE UNIQUE INDEX network_idp_key_used ON network_idp_key (network_id) WHERE use_time IS NOT NULL AND end_time IS NULL
+		`),
+		newSqlMigration(`
+			CREATE UNIQUE INDEX network_idp_key_next ON network_idp_key (network_id) WHERE use_time IS NULL
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_idp_key_end_time ON network_idp_key (end_time, key_id) WHERE end_time IS NOT NULL
+		`),
+	}
+}
+
+// MG6's part for a network with many devices: the order that people read its
+// devices in, the last signed in first, a page at a time
+// (model/network_client_list_recent.go). Without it each page sorts all of the
+// network's devices.
+func sidecarMg6ClientListMigrations() []any {
+	return []any{
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS network_client_top_level_auth_time`,
+			`CREATE INDEX CONCURRENTLY network_client_top_level_auth_time ON network_client (network_id, auth_time, client_id) WHERE active = true AND source_client_id IS NULL`,
+			`CREATE INDEX network_client_top_level_auth_time ON network_client (network_id, auth_time, client_id) WHERE active = true AND source_client_id IS NULL`,
+		),
 	}
 }
 
