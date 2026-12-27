@@ -1005,8 +1005,9 @@ func (self *Resolver) SimpleResource(relPath string) (*SimpleResource, error) {
 		path = resolution.paths[0]
 	}
 	return &SimpleResource{
-		path:     path,
-		override: override.value,
+		path:        path,
+		override:    override.value,
+		quoteErrors: self.mountType == MOUNT_TYPE_CONFIG,
 		version: ResourceVersion{
 			resolution: resolution.generation,
 			override:   override.serial,
@@ -1023,10 +1024,13 @@ func (self *Resolver) RequireSimpleResource(relPath string) *SimpleResource {
 }
 
 type SimpleResource struct {
-	path      string
-	override  []byte
-	version   ResourceVersion
-	parsedObj map[string]any
+	path     string
+	override []byte
+	// a decode error quotes the content: a config file's, never a vault file's
+	// (ResourceDecodeError)
+	quoteErrors bool
+	version     ResourceVersion
+	parsedObj   map[string]any
 }
 
 // The resolution and override this resource was selected by (see
@@ -1060,7 +1064,7 @@ func (self *SimpleResource) ParseE() (map[string]any, error) {
 	}
 	obj := map[string]any{}
 	if err := yaml.Unmarshal(bytes, &obj); err != nil {
-		return nil, fmt.Errorf("%s: %w", self.path, err)
+		return nil, self.decodeError(bytes, &obj, err)
 	}
 	self.parsedObj = obj
 	return obj, nil
@@ -1098,9 +1102,17 @@ func (self *SimpleResource) UnmarshalYamlE(value any) error {
 		return err
 	}
 	if err := yaml.Unmarshal(bytes, value); err != nil {
-		return fmt.Errorf("%s: %w", self.path, err)
+		return self.decodeError(bytes, value, err)
 	}
 	return nil
+}
+
+// The error for content that did not decode into value.
+func (self *SimpleResource) decodeError(raw []byte, value any, err error) error {
+	if self.quoteErrors {
+		return fmt.Errorf("%s: %w", self.path, err)
+	}
+	return ResourceDecodeError(self.path, raw, value, err)
 }
 
 func (self *SimpleResource) UnmarshalYaml(value any) {
