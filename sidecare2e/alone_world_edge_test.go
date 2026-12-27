@@ -66,8 +66,8 @@ func startAloneEdge(t testing.TB, world *World) *aloneEdge {
 				err = errors.Join(err, kickErr)
 			}
 			if err != nil && ctx.Err() == nil {
+				// the next round goes on, as our server's does
 				t.Errorf("the certificates' orders and the persons' own hosts: %v", err)
-				return
 			}
 			select {
 			case <-ctx.Done():
