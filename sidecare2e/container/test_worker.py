@@ -272,17 +272,22 @@ class MakeInputsTest(unittest.TestCase):
             (host.output / part).mkdir()
             return {"UR_OTHER": f"{host.output / part}/./."}
 
-        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE"}, "testHelper": {"UR_ONE"}}
+        def given(host, part):
+            (host.output / part).write_bytes(host.git_package.read_bytes())
+            return {"UR_GIT": host.output / part}
+
+        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE", "UR_GIT"}, "testHelper": {"UR_ONE"}}
         suite = SimpleNamespace(declarations=asks, asks=asks.get)
         for target, name, value in ((make_inputs, "SuiteSource", lambda: suite), (worker, "SERVER", self.root / "server"),
                                     (worker, "revision", lambda path: ("c0ffee", "clean")), (make_inputs, "say", lambda words: None),
-                                    (make_inputs, "PARTS", {"one": (one, "go", ("UR_ONE", "UR_DIGEST")), "other": (other, "node", ("UR_OTHER",))})):
+                                    (make_inputs, "PARTS", {"one": (one, "go", ("UR_ONE", "UR_DIGEST")), "other": (other, "node", ("UR_OTHER",)),
+                                                            make_inputs.OLDER_GIT: (given, "node", ("UR_GIT",))})):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def make(self, *parts):
-        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None))
+    def make(self, *parts, older_git=None):
+        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None, older_git=older_git, debian=None))
 
     def test_each_test_gets_a_row_for_what_its_source_asks_for(self):
         (self.root / "server/.git").mkdir()
@@ -301,6 +306,34 @@ class MakeInputsTest(unittest.TestCase):
         rows = worker.read_inputs(self.output / "inputs.tsv")
         self.assertEqual({"TestE2eA", "TestE2eB"}, set(rows))
         self.assertEqual((["one"], "abc1"), (self.built, rows["TestE2eA"]["UR_DIGEST"]))
+
+    def test_tmux_is_the_packages_that_debian_published(self):
+        """A package of another version or a cut-off copy would let the case speak of a tmux that nobody runs."""
+        debian, pins = self.root / "debian", self.root / "packages.sha256"
+        debian.mkdir()
+        (debian / "tmux.deb").write_bytes(b"tmux")
+        pins.write_text(f"{worker.sha256(debian / 'tmux.deb')}  tmux.deb\n", encoding="utf-8")
+        self.output.mkdir()
+        with mock.patch.object(make_inputs, "TMUX_PACKAGES", pins):
+            given = make_inputs.tmux(make_inputs.Host("go", self.output, debian=debian), "tmux")
+            self.assertEqual({"UR_E2E_TMUX": self.output / "tmux"}, given)
+            self.assertEqual(b"tmux", (self.output / "tmux/tmux.deb").read_bytes())
+            with self.assertRaisesRegex(make_inputs.LeftOut, "tmux.deb is not at hand"):
+                make_inputs.tmux(make_inputs.Host("go", self.output), "without")
+            (debian / "tmux.deb").write_bytes(b"tmu")
+            with self.assertRaisesRegex(make_inputs.LeftOut, "is not the package"):
+                make_inputs.tmux(make_inputs.Host("go", self.output, debian=debian), "cut")
+
+    def test_an_older_git_is_made_only_of_the_package_it_is_given_and_stays(self):
+        (self.root / "server/.git").mkdir()
+        self.assertEqual(0, self.make())
+        self.assertNotIn("UR_GIT", worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"])
+        package = self.root / "git.deb"
+        package.write_text("an older git", encoding="utf-8")
+        self.assertEqual(0, self.make(make_inputs.OLDER_GIT, older_git=package))
+        self.assertEqual(0, self.make())
+        given = worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"]["UR_GIT"]
+        self.assertEqual("an older git", Path(given).read_text(encoding="utf-8"))
 
     def test_a_folder_that_holds_something_else_is_not_touched(self):
         self.output.mkdir()

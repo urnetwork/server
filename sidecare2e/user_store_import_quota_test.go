@@ -57,6 +57,7 @@ func TestE2eUserStore3(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("requires Git LFS")
 	}
+	laptopGit := userStoreLaptopGit(t, gitBinary)
 	binDir := t.TempDir()
 	for _, name := range []string{"ur", "git-remote-ur"} {
 		if err := os.Symlink(binary, filepath.Join(binDir, name)); err != nil {
@@ -72,6 +73,8 @@ func TestE2eUserStore3(t *testing.T) {
 		world, space, ingressProfile, _ := userStore5World(ctx, t, binary, closing.join)
 		defer world.Close()
 		defer space.Close()
+		// the importer is Dana's laptop, whose daemon runs the git that its PATH finds
+		ingressProfile.env = append(ingressProfile.env, "PATH="+userStoreGitPath(laptopGit))
 		native, state := startUserStore3DiskDaemon(ctx, t, ingressProfile)
 		defer native.close()
 		network := userStoreNetwork(ctx, t, world, 2)
