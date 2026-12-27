@@ -613,6 +613,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/label", handlers.GetSidecarLabel),
 		// §7.6's SCIM removals outside the AdminSet, for the indexer ServiceSettings.scim_signer names alone (QD-829)
 		router.NewRoute("GET", "/sidecar/scim-changes", handlers.GetSidecarScimChanges),
+		// §7.6's groups at the team's sign-in provider, for its Owners' and Admins' devices and the scim_signer
+		router.NewRoute("GET", "/sidecar/directory-groups", handlers.GetSidecarDirectoryGroups),
 		// §18.7's wake token of the bearer's own client, dark until MG8 and the wake switch (SDK-M8-09)
 		router.NewRoute("POST", "/sidecar/push-token", handlers.SidecarPushToken),
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch

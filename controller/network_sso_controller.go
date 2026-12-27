@@ -353,6 +353,7 @@ func networkSsoCallbackLocationOf(ctx context.Context, state string, code string
 		Sub:           identity.Sub,
 		Email:         identity.Email,
 		EmailVerified: identity.EmailVerified,
+		Groups:        identity.Groups,
 		AppChallenge:  flow.AppChallenge,
 		ExpireTime:    networkSsoNow().Add(settings.SignInTtl),
 	}); err != nil {
@@ -425,6 +426,8 @@ type networkOidcDiscovery struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	JwksUri               string `json:"jwks_uri"`
+	// the scopes that the IdP names, where it does
+	ScopesSupported []string `json:"scopes_supported"`
 }
 
 // GETs or POSTs one IdP endpoint and decodes its JSON answer into out.
@@ -481,7 +484,13 @@ func (self *httpNetworkOidcClient) AuthorizationUrl(ctx context.Context, idp *mo
 	query.Set("response_type", "code")
 	query.Set("client_id", idp.ClientId)
 	query.Set("redirect_uri", flow.RedirectUri)
-	query.Set("scope", "openid email")
+	scope := "openid email"
+	if slices.Contains(discovery.ScopesSupported, "groups") {
+		// some IdPs tell the groups for this scope alone, and others refuse a
+		// scope that they don't name
+		scope += " groups"
+	}
+	query.Set("scope", scope)
 	query.Set("state", flow.State)
 	query.Set("nonce", flow.Nonce)
 	query.Set("code_challenge", NetworkSsoCodeChallenge(flow.CodeVerifier))
@@ -495,7 +504,41 @@ type networkOidcIdTokenClaims struct {
 	Nonce         string                 `json:"nonce"`
 	Email         string                 `json:"email"`
 	EmailVerified networkOidcClaimedBool `json:"email_verified"`
+	// the groups that the person is in, and the two ways of an IdP to say that
+	// they are more than a token holds
+	Groups       networkOidcClaimedGroups   `json:"groups"`
+	ClaimSources map[string]json.RawMessage `json:"_claim_names"`
+	HasGroups    networkOidcClaimedBool     `json:"hasgroups"`
 	gojwt.RegisteredClaims
+}
+
+// The groups that the token says the person is in. An IdP leaves the claim out
+// for somebody who is in none, so a token without it says none; nil where it says
+// that they are too many for it, or in another form than names.
+func (self *networkOidcIdTokenClaims) groups() []string {
+	if _, elsewhere := self.ClaimSources["groups"]; elsewhere || self.HasGroups.value || self.Groups.unread {
+		return nil
+	}
+	return model.NetworkOidcGroupsOfClaim(self.Groups.names)
+}
+
+// A claim of names: a list of them, or one alone. Any other form is unread, and
+// never refuses the sign-in.
+type networkOidcClaimedGroups struct {
+	names  []string
+	unread bool
+}
+
+func (self *networkOidcClaimedGroups) UnmarshalJSON(b []byte) error {
+	name := ""
+	switch {
+	case json.Unmarshal(b, &self.names) == nil:
+	case json.Unmarshal(b, &name) == nil:
+		self.names = []string{name}
+	default:
+		self.names, self.unread = nil, true
+	}
+	return nil
 }
 
 // A claim that is true, false or absent. Some IdPs write it as a string; any
@@ -587,7 +630,7 @@ func VerifyNetworkOidcIdToken(idToken string, keySet *jose.JSONWebKeySet, idp *m
 	if claims.Subject == "" || model.DefaultNetworkIdpSettings().SubMaxLength < len(claims.Subject) {
 		return nil, errors.New("the ID token names no sub")
 	}
-	identity := &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified.value}
+	identity := &model.NetworkOidcIdentity{Sub: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified.value, Groups: claims.groups()}
 	if claims.EmailVerified.claimed && !claims.EmailVerified.value {
 		// an address the IdP itself says is not proven is none
 		identity.Email = ""

@@ -1690,6 +1690,7 @@ func sidecarMg6Migrations() []any {
 		sidecarMg6DnsMigrations(),
 		sidecarMg6BridgeMigrations(),
 		sidecarMg6QuotaMigrations(),
+		sidecarMg6DirectoryGroupMigrations(),
 		[]any{
 			// the group's marker (SidecarMg6Linked); it changes nothing
 			newCodeMigration(sidecarMg6MigrationId, func(ctx context.Context) {}),
@@ -2041,6 +2042,52 @@ func sidecarMg6BridgeMigrations() []any {
 		`),
 		newSqlMigration(`
 			CREATE INDEX network_bridge_share_invited_network_id ON network_bridge_share (invited_network_id, share_id) WHERE invited_network_id IS NOT NULL
+		`),
+	}
+}
+
+// MG6's part for the groups at a team's sign-in provider (§7.6,
+// model/network_directory_group_model.go): each group that SCIM or a member's
+// sign-in told of, and who is in it or left it. Metadata alone, which gives nobody
+// anything: a role follows a group by the team's signed policy and log.
+func sidecarMg6DirectoryGroupMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE network_directory_group (
+				group_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				source varchar(16) NOT NULL,
+				idp_id uuid NULL,
+				external_id varchar(256) NOT NULL,
+				name varchar(256) NOT NULL,
+				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (group_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_directory_group_network_id ON network_directory_group (network_id, group_id)
+		`),
+		// one row of a group that an IdP's sign-ins tell of
+		newSqlMigration(`
+			CREATE UNIQUE INDEX network_directory_group_idp_id ON network_directory_group (idp_id, external_id) WHERE idp_id IS NOT NULL
+		`),
+		// user_ref is a member's id, or a queued user_create's change_id with the
+		// address that it was created with
+		newSqlMigration(`
+			CREATE TABLE network_directory_group_member (
+				group_id uuid NOT NULL,
+				user_ref uuid NOT NULL,
+				network_id uuid NOT NULL,
+				email varchar(256) NULL,
+				is_in bool NOT NULL,
+				change_time timestamp NOT NULL,
+
+				PRIMARY KEY (group_id, user_ref)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_directory_group_member_network_id ON network_directory_group_member (network_id, group_id)
 		`),
 	}
 }

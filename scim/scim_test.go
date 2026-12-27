@@ -645,8 +645,9 @@ func TestScimOnALapsedTeamEndsAndNeverAdds(t *testing.T) {
 	})
 }
 
-// Every SCIM read folds the queue, so past its bound a provisioning and a group change are told to try again later, and
-// nothing of them is kept; a member's removal is denied and queued whatever the queue holds; and once a change left, the
+// Every read of the people folds the queue, so past its bound a provisioning and a group change are told to try again
+// later, and nothing of them is kept; a member's removal is denied and queued whatever the queue holds, and somebody is
+// taken out of a group; and once a change left, the
 // next is taken.
 func TestScimQueueIsBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -658,7 +659,7 @@ func TestScimQueueIsBounded(t *testing.T) {
 		}
 		code, first, _ := provision("ana@team.example")
 		connect.AssertEqual(t, code, http.StatusCreated)
-		code, group, _ := self.do(t, http.MethodPost, self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design"})
+		code, group, _ := self.do(t, http.MethodPost, self.path("/Groups"), map[string]any{"schemas": []string{schemaGroup}, "displayName": "Design", "members": []map[string]any{{"value": member.MemberId.String()}}})
 		connect.AssertEqual(t, code, http.StatusCreated)
 		events := len(self.eventActions())
 
@@ -686,6 +687,21 @@ func TestScimQueueIsBounded(t *testing.T) {
 		// a read is answered, and the IdP still ends a member
 		code, _, _ = self.do(t, http.MethodGet, groupPath, nil)
 		connect.AssertEqual(t, code, http.StatusOK)
+		// a group's change that takes somebody out may end a role, so the bound doesn't stop it; one that adds is stopped
+		patch := func(op string) int {
+			code, _, _ := self.do(t, http.MethodPatch, groupPath, map[string]any{"schemas": []string{schemaPatchOp}, "Operations": []map[string]any{{
+				"op": op, "path": "members", "value": []map[string]any{{"value": member.MemberId.String()}},
+			}}})
+			return code
+		}
+		connect.AssertEqual(t, patch("remove"), http.StatusNoContent)
+		_, taken, _ := self.do(t, http.MethodGet, groupPath, nil)
+		if members, _ := taken["members"].([]any); len(members) != 0 {
+			t.Errorf("the group past the bound still has %v", members)
+		}
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)
+		connect.AssertEqual(t, len(self.eventActions()), events+1)
+		connect.AssertEqual(t, patch("add"), http.StatusTooManyRequests)
 		code, _, _ = self.do(t, http.MethodDelete, self.path("/Users/"+member.MemberId.String()), nil)
 		connect.AssertEqual(t, code, http.StatusNoContent)
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, member.MemberId) == nil, true)

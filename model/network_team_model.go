@@ -750,6 +750,7 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 		networkId,
 	))
 	removeDeletedNetworkDomainRowsInTx(ctx, tx, networkId)
+	removeNetworkDirectoryGroupsInTx(ctx, tx, networkId)
 	type removedMember struct {
 		memberId server.Id
 		userId   server.Id

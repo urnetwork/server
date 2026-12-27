@@ -569,6 +569,9 @@ type NetworkOidcIdentity struct {
 	Sub           string
 	Email         string
 	EmailVerified bool
+	// the groups that the IdP says the person is in (NetworkOidcGroupsOfClaim),
+	// nil where the token doesn't tell
+	Groups []string
 }
 
 // Refused: the IdP identity is linked to no user, and the flow carried no
@@ -710,6 +713,7 @@ func ResolveNetworkSsoLoginInTx(
 		member.MemberId,
 		now.Add(settings.ReauthWindow),
 	))
+	setSignInNetworkDirectoryGroupsInTx(ctx, tx, idp, member.MemberId, identity.Groups, now)
 	return login, nil
 }
 
