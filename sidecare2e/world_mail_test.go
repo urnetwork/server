@@ -131,8 +131,12 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	return client, nil
 }
 
-// The mail settings of the world's device called name, its receiver's lookups asking the world's own DNS (StartMail).
+// The mail settings of the world's device called name, for StartMail and for a computer that composes its own mail:
+// settings' times, and a receiver whose lookups ask the world's own DNS. settings nil takes the defaults.
 func (self *World) deviceMailSettings(name string, receive bool, settings *WorldMailSettings) (*sidecar.MailSettings, error) {
+	if settings == nil {
+		settings = DefaultWorldMailSettings()
+	}
 	anchors, err := self.dnssec.Anchors()
 	if err != nil {
 		return nil, fmt.Errorf("the world's DNSSEC anchor: %w", err)

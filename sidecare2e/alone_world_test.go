@@ -34,6 +34,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
@@ -60,12 +61,18 @@ func TestAloneWorld(t *testing.T) {
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
 			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
 			// one, as at the release (session/AUTH.md, section 4). The services read the features that the apps' first record
-			// turns on, without which no network whose storage is with us starts
+			// turns on, without which no network whose storage is with us starts. The storage format is the release's only one
+			// (owner decision 1583): with the earlier one no secret, calendar or provider key can be saved on our storage. What was
+			// replaced is deleted for real from the first day (owner decision 1585)
 			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
+				"  format2: {enabled: true, percent: 100, purge: on, drop: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on
 		t.Cleanup(model.Testing_SetEscrowDrawOrder(true))
+		// Every sign-in begins a session, as at the release: by it the server tells the person's own devices, to which it shows
+		// what a network that keeps its own storage spent, from those that a key added. The test's vault says nothing of it
+		t.Cleanup(session.Testing_SetSessionCreationEnabled(true))
 		// A network that signs up gets the day's free data, as pro.yml's free.data gives it. The test's stack has no pro.yml,
 		// and without data no two devices of a network can reach each other
 		freeData := model.Pro().Free.Data

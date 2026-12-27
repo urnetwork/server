@@ -30,6 +30,8 @@ import (
 func runServerComputeProviderCommand(now time.Time, args ...string) (int, string, string) {
 	settings := defaultComputeProviderCommandSettings()
 	settings.now = func() time.Time { return now }
+	// the stack's configuration names nobody; that nothing opens then is cmd_compute_provider_test.go's
+	settings.restarters = func() (*computeservice.ComputeChainOperators, error) { return nil, nil }
 	commands := newSidecarctlCommandSet()
 	for _, words := range []string{"compute provider ls", "compute provider gate", "compute provider suspend", "compute provider resume"} {
 		registered, _ := sidecarctlCommands.find(strings.Fields(words))

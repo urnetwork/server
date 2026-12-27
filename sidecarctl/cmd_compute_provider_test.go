@@ -24,6 +24,9 @@ type fakeComputeProviderCommandStore struct {
 	calls   []string
 	results []*computeservice.ComputeProviderGateResult
 	changes []*computeservice.ComputeProviderStatusChange
+	// who may start payments again after a stop, as the env's configuration reads
+	restarters    *computeservice.ComputeChainOperators
+	restartersErr error
 }
 
 // The rows set.
@@ -57,6 +60,7 @@ func (self *fakeComputeProviderCommandStore) Resume(ctx context.Context, id comp
 func computeProviderTestCommands(store *fakeComputeProviderCommandStore, now time.Time, opened *int) *sidecarctlCommandSet {
 	settings := defaultComputeProviderCommandSettings()
 	settings.now = func() time.Time { return now }
+	settings.restarters = func() (*computeservice.ComputeChainOperators, error) { return store.restarters, store.restartersErr }
 	settings.openStore = func(ctx context.Context, env string, providers *computeservice.ComputeProviderSettings) (computeProviderCommandStore, error) {
 		*opened += 1
 		if env != "local" {
@@ -188,6 +192,54 @@ func TestComputeProviderGateRecordsWhatItWasGiven(t *testing.T) {
 	code, _, stderr = runComputeProviderTestCommand(store, now, &opened, "compute", "provider", "resume", "main", "engy", "--by=rota-a")
 	if code != 1 || len(store.calls) != 0 || !strings.Contains(stderr, "nothing was read or written in main") {
 		t.Fatalf("another env: %d %v %q", code, store.calls, stderr)
+	}
+}
+
+// No provider opens before two people can start payments again after a stop (owner decision 1565): a pass and a resumption
+// are refused with the file to write and nothing recorded, by the real reading of a roster with one person or none. A
+// failed gate and a suspension, which only close, go through.
+func TestComputeProviderOpensOnlyWithTwoWhoCanStartPaymentsAgain(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	row := &computeservice.ComputeProviderRow{Id: computeservice.ComputeProviderIdBrave, Status: computeservice.ComputeProviderStatusGated}
+	_, nobody := computeservice.ParseComputeChainOperators([]byte("operators: {}\n"))
+	one := newTestChainOperator(t)
+	_, alone := computeservice.ParseComputeChainOperators([]byte("operators:\n" + one.entry("operator-one")))
+	opens := [][]string{
+		{"compute", "provider", "gate", "local", "brave", "--gate=G-SRCH-brave", "--result=pass", "--by=rota-a"},
+		{"compute", "provider", "resume", "local", "brave", "--by=rota-a"},
+	}
+	closes := [][]string{
+		{"compute", "provider", "gate", "local", "brave", "--gate=G-SRCH-brave", "--result=fail", "--by=rota-a"},
+		{"compute", "provider", "suspend", "local", "brave", "--by=rota-a", "--reason=its account was suspended"},
+	}
+	for name, err := range map[string]error{"no file": errors.New("no such file"), "nobody": nobody, "one person": alone} {
+		if err == nil {
+			t.Fatalf("%s reads as two people", name)
+		}
+		for _, args := range opens {
+			opened, store := 0, &fakeComputeProviderCommandStore{answer: row, restartersErr: err}
+			code, stdout, stderr := runComputeProviderTestCommand(store, now, &opened, args...)
+			if code != 1 || stdout != "" || len(store.calls) != 0 || !strings.Contains(stderr, "config/local/compute_chain_stop.yml") {
+				t.Errorf("%s, %q: exited %d with %q %q after %v", name, args, code, stdout, stderr, store.calls)
+			}
+		}
+		for _, args := range closes {
+			opened, store := 0, &fakeComputeProviderCommandStore{answer: row, restartersErr: err}
+			if code, _, stderr := runComputeProviderTestCommand(store, now, &opened, args...); code != 0 || len(store.calls) != 1 {
+				t.Errorf("%s, %q doesn't close: exited %d with %q after %v", name, args, code, stderr, store.calls)
+			}
+		}
+	}
+	two := newTestChainOperator(t)
+	both, err := computeservice.ParseComputeChainOperators([]byte("operators:\n" + one.entry("operator-one") + two.entry("operator-two")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range opens {
+		opened, store := 0, &fakeComputeProviderCommandStore{answer: row, restarters: both}
+		if code, _, stderr := runComputeProviderTestCommand(store, now, &opened, args...); code != 0 || len(store.calls) != 1 {
+			t.Errorf("two people, %q: exited %d with %q after %v", args, code, stderr, store.calls)
+		}
 	}
 }
 
