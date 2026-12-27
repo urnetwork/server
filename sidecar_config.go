@@ -433,6 +433,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	if !y.Sidecar.OwnStorage.IsZero() && !sidecarConfigOwnStorageSaid.Swap(true) {
 		glog.Infof("[sidecar]%s still sets %s, which is ignored: a network whose plan keeps its own storage always does\n", sidecarConfigResourceName, sidecarConfigOwnStorageKey)
 	}
+	config.downgradeGraceMode = SidecarDowngradeGraceOn
 	if grace := y.Sidecar.DowngradeGrace; grace != nil {
 		config.downgradeGraceMode = parseSidecarDowngradeGraceMode(grace.Mode)
 	}

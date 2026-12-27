@@ -661,6 +661,7 @@ func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
 	}
 }
 
+// A file that reads and names no mode deletes; an unknown word, a file that does not read and none at all do not.
 func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 	for yaml, want := range map[string]SidecarDowngradeGraceMode{
 		"sidecar:\n  downgrade_grace: {mode: observe}\n": SidecarDowngradeGraceObserve,
@@ -668,8 +669,8 @@ func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 		"sidecar:\n  downgrade_grace: {mode: on}\n":      SidecarDowngradeGraceOn,
 		"sidecar:\n  downgrade_grace: {mode: ON}\n":      SidecarDowngradeGraceObserve,
 		"sidecar:\n  downgrade_grace: {mode: delete}\n":  SidecarDowngradeGraceObserve,
-		"sidecar:\n  downgrade_grace: {}\n":              SidecarDowngradeGraceObserve,
-		"sidecar:\n  push: {enabled: true}\n":            SidecarDowngradeGraceObserve,
+		"sidecar:\n  downgrade_grace: {}\n":              SidecarDowngradeGraceOn,
+		"sidecar:\n  push: {enabled: true}\n":            SidecarDowngradeGraceOn,
 		"sidecar: [\n":                                   SidecarDowngradeGraceObserve,
 	} {
 		func() {
@@ -686,5 +687,8 @@ func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 	var config *SidecarConfig
 	if config.DowngradeGraceMode() != SidecarDowngradeGraceObserve {
 		t.Errorf("a nil config reads %s", config.DowngradeGraceMode())
+	}
+	if mode := (&SidecarConfig{}).DowngradeGraceMode(); mode != SidecarDowngradeGraceObserve {
+		t.Errorf("no file reads %s", mode)
 	}
 }
