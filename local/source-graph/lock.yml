@@ -17,7 +17,7 @@ siblings:
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: 0e7049b0e0dac4c7094d7d0d28c9da0d5ffd67e2
+    ref: 9cf01edebd2ca86462cd7e3fd03a1acb65340670
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
@@ -28,7 +28,7 @@ siblings:
     ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
   - repository: urnetwork/sdk
     path: sdk
-    ref: 16f9ad78b019d2ce125f93f06f9ae9710d318482
+    ref: 74211edfc3f1f58c7f0e82d71de4e53c767ddc59
   - repository: urnetwork/proxy
     path: proxy
     ref: 4ce10f487855f7ab3eca07b67b9aee575426e51e
@@ -40,10 +40,10 @@ siblings:
     ref: 342f0aa665469b97e4e3373ff80b167920c015ce
   - repository: urnetwork/warp
     path: warp
-    ref: 54bc3eb67ad316cee3827ff70cb943a4147665b7
+    ref: 4e36f501a8f105a8dfe98c84ef50e7f457f5ba0f
   - repository: urfoundation/sn
     path: sn
-    ref: 5cf31f12feebddbbdaacb4ceac0022a253bb28a3
+    ref: cc825971b1f644ef904df0b1c27fbd34af6c24d2
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor
