@@ -6,15 +6,21 @@ package controller
 // verified state, untagged and not ephemeral. It reads alone, and answers nobody else's device, none that is in and
 // none that was taken out.
 //
+// Where the network keeps its log in a storage of its own, the server has no state to ask, and answers with all of the
+// member's own devices to one of them, as the core topic does there (sidecar_member_devices_controller.go). The device
+// that asks reads the log itself and leaves out those that are in or were taken out.
+//
 // The answer authorizes nothing. The device that approves reads the waiting device's binding itself, and its person
 // compares the safety number both devices show before it signs (OpenDeviceAdmission in sidecar).
 
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -62,18 +68,29 @@ func SidecarWaiting(clientSession *session.ClientSession) (*SidecarWaitingResult
 	if caller == nil || caller.NetworkId != byJwt.NetworkId {
 		return nil, refused
 	}
+	unavailable := fmt.Errorf("%d The network's state is not available.", http.StatusServiceUnavailable)
+	local, inGrace, err := sidecarWaitingLogLocal(ctx, byJwt.NetworkId)
+	if err != nil {
+		return nil, unavailable
+	}
+	stateless := local && !inGrace
+	if stateless && (caller.Tagged == nil || *caller.Tagged || strings.EqualFold(caller.Status, model.SidecarIdentityStatusRevoked)) {
+		return nil, refused
+	}
 	devices := model.GetMemberSidecars(ctx, member, *byJwt.ClientId)
 	sidecarIds := []sidecar.Id{sidecar.Id(caller.SidecarId)}
 	for _, device := range devices {
 		sidecarIds = append(sidecarIds, sidecar.Id(device.SidecarId))
 	}
-	rows, err := sidecarWakeRows(ctx, byJwt.NetworkId, sidecarIds)
-	if err != nil {
-		return nil, fmt.Errorf("%d The network's state is not available.", http.StatusServiceUnavailable)
-	}
-	callerRow := rows[sidecar.Id(caller.SidecarId)]
-	if !sidecarWakeMemberDevice(callerRow) || string(callerRow.GetMemberId()) != string(memberId.Bytes()) {
-		return nil, refused
+	rows := map[sidecar.Id]*bridge.SidecarRow{}
+	if !stateless {
+		if rows, err = sidecarWakeRows(ctx, byJwt.NetworkId, sidecarIds); err != nil {
+			return nil, unavailable
+		}
+		callerRow := rows[sidecar.Id(caller.SidecarId)]
+		if !sidecarWakeMemberDevice(callerRow) || string(callerRow.GetMemberId()) != string(memberId.Bytes()) {
+			return nil, refused
+		}
 	}
 	result := &SidecarWaitingResult{Devices: []*SidecarWaitingDevice{}}
 	for _, device := range devices {

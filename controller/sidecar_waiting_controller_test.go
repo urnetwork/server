@@ -83,8 +83,9 @@ func TestSidecarWaitingListsTheMembersOwnWaitingDevices(t *testing.T) {
 		team.pay(t)
 		ctx, networkId := team.ctx, team.teamNetworkId
 		rows, stateErr := sidecarWaitingTestRows{}, error(nil)
-		previous := sidecarWakeRows
-		defer func() { sidecarWakeRows = previous }()
+		previous, previousLocal, local := sidecarWakeRows, sidecarWaitingLogLocal, false
+		defer func() { sidecarWakeRows, sidecarWaitingLogLocal = previous, previousLocal }()
+		sidecarWaitingLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return local, false, nil }
 		sidecarWakeRows = func(ctx context.Context, networkId server.Id, sidecarIds []sidecar.Id) (map[sidecar.Id]*bridge.SidecarRow, error) {
 			held := map[sidecar.Id]*bridge.SidecarRow{}
 			for _, sidecarId := range sidecarIds {
@@ -119,7 +120,7 @@ func TestSidecarWaitingListsTheMembersOwnWaitingDevices(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE sidecar_identity SET status = $2 WHERE sidecar_id = $1`, endedId, model.SidecarIdentityStatusRevoked))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active = false WHERE client_id = $1`, removed.ByJwt.ClientId))
 		})
-		rows.device(t, ctx, networkId, owner.UserId, &owner.MemberId, "Tagged server", true, false)
+		tagged, _ := rows.device(t, ctx, networkId, owner.UserId, &owner.MemberId, "Tagged server", true, false)
 		rows.device(t, ctx, networkId, owner.UserId, &owner.MemberId, "Burner page", false, true)
 
 		// another network of the same person, whose clients name no member. The person exists, so only the network is made
@@ -185,6 +186,17 @@ func TestSidecarWaitingListsTheMembersOwnWaitingDevices(t *testing.T) {
 			t.Errorf("no state: %v %+v", err, result)
 		}
 		stateErr = nil
+
+		// a network that keeps its own log: the devices are the member's own, and the device that asks knows which are in
+		local, stateErr = true, errors.New("the server has no log of it")
+		if names := sidecarWaitingNames(t, "a log of the network's own", ownerComputer); !slices.Equal(names, []string{"Revoked laptop", "Admitted laptop", "Second phone", "Pocket phone"}) {
+			t.Errorf("a log of the network's own: %q", names)
+		}
+		if names := sidecarWaitingNames(t, "a log of the network's own, a member", memberComputer); !slices.Equal(names, []string{"Member phone"}) {
+			t.Errorf("a log of the network's own, a member: %q", names)
+		}
+		refused("a tagged device, a log of the network's own", tagged)
+		local, stateErr = false, nil
 
 		// one that is let in is off the list at once
 		rows.admit(networkId, phoneId, owner.MemberId)
