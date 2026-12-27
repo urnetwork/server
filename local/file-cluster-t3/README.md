@@ -11,7 +11,7 @@
 
 ```sh
 local/file-cluster-t3/t3.sh build    # the fork's hooked build and t3tool, into sidecar-test-fc-minio:local
-local/file-cluster-t3/t3.sh up       # starts them and makes the buckets
+local/file-cluster-t3/t3.sh up       # starts them, waits until every host reaches every drive, and makes the buckets
 local/file-cluster-t3/t3.sh suite    # server/cli/filecluster-suite on every cluster
 go test -tags sidecar_filecluster_t3 -count=1 -timeout 30m -run TestFileClusterSuite .
 local/file-cluster-t3/t3.sh down     # removes the containers and their drives

@@ -5,14 +5,17 @@ package server
 // not passing, its FS-114 and host cases not run; a cluster of one host refused before any request (QD-756); a
 // lifecycle rule and an unstamped build each failing; and a report naming settle_passed_build only for a run where
 // every case ran and passed; and a case's last watch failing a write or DELETE that its client gave up and that lands
-// behind the case's last request. The cases themselves run on T3's real clusters in file_cluster_suite_t3_test.go.
+// behind the case's last request; and a case that stopped hosts ending on a whole cluster. The cases themselves run
+// on T3's real clusters in file_cluster_suite_t3_test.go.
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -398,5 +401,66 @@ func TestFileClusterSuiteWatchEndsWhereNothingLands(t *testing.T) {
 	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
 	if err := run.expectStays(t.Context(), "late/_", []byte("kept")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A host's process that a test stops and starts, and its control port: its cluster's other drives are out of its reach
+// for the first shortLooks times the port is asked since the start.
+type fileClusterSuiteRestartedHost struct {
+	driveCount int
+	shortLooks int64
+	startCount atomic.Int64
+	lookCount  atomic.Int64
+	// the drives the port last said the host reaches
+	online atomic.Int64
+}
+
+func (self *fileClusterSuiteRestartedHost) Stop(ctx context.Context) error {
+	self.online.Store(0)
+	return nil
+}
+
+func (self *fileClusterSuiteRestartedHost) Start(ctx context.Context) error {
+	self.startCount.Add(1)
+	self.lookCount.Store(0)
+	return nil
+}
+
+func (self *fileClusterSuiteRestartedHost) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	online := self.driveCount
+	if self.lookCount.Add(1) <= self.shortLooks {
+		online = self.driveCount / 2
+	}
+	self.online.Store(int64(online))
+	json.NewEncoder(w).Encode(map[string]any{"online": online})
+}
+
+// A case that stopped hosts hands the next one a whole cluster: its restart ends once each host reaches every drive of
+// the cluster again, and not when all of them answer a LIST, which hosts still short of each other's drives do.
+func TestFileClusterSuiteRestartWaitsUntilEveryHostReachesEveryDrive(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	run := newFileClusterSuiteLateRun(t, store, 0, nil)
+	run.settings.WaitLimit = 30 * time.Second
+	run.target = &FileClusterSuiteTarget{DrivesPerHost: 2}
+	hosts := []*fileClusterSuiteRestartedHost{}
+	for _, shortLooks := range []int64{0, 3} {
+		host := &fileClusterSuiteRestartedHost{driveCount: 4, shortLooks: shortLooks}
+		control := httptest.NewServer(host)
+		t.Cleanup(control.Close)
+		hosts = append(hosts, host)
+		run.target.Hosts = append(run.target.Hosts, &FileClusterSuiteHost{Control: host})
+		run.hooks = append(run.hooks, &fileClusterSuiteHook{address: control.Listener.Addr().String(), client: control.Client(), settings: run.settings})
+	}
+	restart, err := run.stopHosts(t.Context(), 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restart(); err != nil {
+		t.Fatal(err)
+	}
+	for index, host := range hosts {
+		if host.startCount.Load() != 1 || host.online.Load() != 4 {
+			t.Errorf("host %d, started %d times, reaches %d of the cluster's 4 drives as the case ends", index, host.startCount.Load(), host.online.Load())
+		}
 	}
 }
