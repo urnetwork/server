@@ -99,7 +99,8 @@ import (
 //
 // A gate that loosens when the file breaks would open a service, or preview a
 // network, on a bad push. So once a read succeeded, a failed or absent read
-// keeps it, and on a process's first read a file that is there but cannot be
+// keeps it, but for downgrade_grace's mode, which then reads observe, since it
+// deletes people's files (withoutDeletion). On a process's first read a file that is there but cannot be
 // read or parsed answers the zero value, as an absent file does: it previews
 // nothing and opens no gate, and nothing the file partly parsed is kept. A failed
 // read is logged at every reread; only a file the resolver finds absent from
@@ -433,7 +434,6 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	if !y.Sidecar.OwnStorage.IsZero() && !sidecarConfigOwnStorageSaid.Swap(true) {
 		glog.Infof("[sidecar]%s still sets %s, which is ignored: a network whose plan keeps its own storage always does\n", sidecarConfigResourceName, sidecarConfigOwnStorageKey)
 	}
-	config.downgradeGraceMode = SidecarDowngradeGraceOn
 	if grace := y.Sidecar.DowngradeGrace; grace != nil {
 		config.downgradeGraceMode = parseSidecarDowngradeGraceMode(grace.Mode)
 	}
@@ -486,6 +486,17 @@ func parseSidecarConfig(data []byte) (*SidecarConfig, error) {
 	return newSidecarConfig(y), nil
 }
 
+// The read as it is kept while the file can't be read: nobody's files are deleted, and nobody is told that they are, by
+// a line that no file says any more. The same read where its mode is observe already.
+func (self *SidecarConfig) withoutDeletion() *SidecarConfig {
+	if !self.DowngradeGraceMode().Sends() {
+		return self
+	}
+	kept := *self
+	kept.downgradeGraceMode = SidecarDowngradeGraceObserve
+	return &kept
+}
+
 // Reads the file, keeping previous when the read fails and previous is a good
 // read. See the file's header for what a failure answers.
 func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
@@ -494,7 +505,7 @@ func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
 		if previous != nil && (previous.parsed || previous.failedFirstRead) {
 			// the latest good read, or the failed first read itself, so a second
 			// failure answers the same read
-			return previous
+			return previous.withoutDeletion()
 		}
 		// the zero value, never what the file partly parsed, and the process
 		// knows nothing of what the file says
@@ -511,7 +522,7 @@ func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
 			// absent: a good read holds, as an earlier absent read does, and a
 			// failed one gives way to the zero value, which is no failed read
 			if previous != nil && !previous.failedFirstRead {
-				config = previous
+				config = previous.withoutDeletion()
 			} else {
 				config = &SidecarConfig{}
 			}

@@ -661,7 +661,8 @@ func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
 	}
 }
 
-// A file that reads and names no mode deletes; an unknown word, a file that does not read and none at all do not.
+// Only a file that reads and says warn or on sends or deletes: no line, an unknown word, a file that does not read and
+// none at all mean observe.
 func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 	for yaml, want := range map[string]SidecarDowngradeGraceMode{
 		"sidecar:\n  downgrade_grace: {mode: observe}\n": SidecarDowngradeGraceObserve,
@@ -669,8 +670,8 @@ func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 		"sidecar:\n  downgrade_grace: {mode: on}\n":      SidecarDowngradeGraceOn,
 		"sidecar:\n  downgrade_grace: {mode: ON}\n":      SidecarDowngradeGraceObserve,
 		"sidecar:\n  downgrade_grace: {mode: delete}\n":  SidecarDowngradeGraceObserve,
-		"sidecar:\n  downgrade_grace: {}\n":              SidecarDowngradeGraceOn,
-		"sidecar:\n  push: {enabled: true}\n":            SidecarDowngradeGraceOn,
+		"sidecar:\n  downgrade_grace: {}\n":              SidecarDowngradeGraceObserve,
+		"sidecar:\n  push: {enabled: true}\n":            SidecarDowngradeGraceObserve,
 		"sidecar: [\n":                                   SidecarDowngradeGraceObserve,
 	} {
 		func() {
@@ -690,5 +691,59 @@ func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 	}
 	if mode := (&SidecarConfig{}).DowngradeGraceMode(); mode != SidecarDowngradeGraceObserve {
 		t.Errorf("no file reads %s", mode)
+	}
+}
+
+// A running process whose file says on stops sending and deleting as soon as a reread finds the line gone, a word that
+// nobody knows, or a file that does not read. All else of the good read is kept.
+func TestSidecarConfigRereadWithoutADowngradeGraceModeObserves(t *testing.T) {
+	newTestSidecarConfigHome(t)
+	edgeNetworkId := NewId()
+	good := fmt.Sprintf("sidecar:\n  urnetwork_edge: %q\n  downgrade_grace: {mode: on}\n", edgeNetworkId)
+	defer Testing_PushSidecarConfig(good)()
+	previous := loadSidecarConfig(nil)
+	if mode := previous.DowngradeGraceMode(); mode != SidecarDowngradeGraceOn {
+		t.Fatalf("the good read's mode is %s", mode)
+	}
+	for name, reread := range map[string]string{
+		"no line":               fmt.Sprintf("sidecar:\n  urnetwork_edge: %q\n", edgeNetworkId),
+		"an unknown word":       fmt.Sprintf("sidecar:\n  urnetwork_edge: %q\n  downgrade_grace: {mode: delete}\n", edgeNetworkId),
+		"a file that is broken": "sidecar: [unterminated\n",
+	} {
+		func() {
+			defer Config.PushSimpleResource(sidecarConfigResourceName, []byte(reread))()
+			config := loadSidecarConfig(previous)
+			if mode := config.DowngradeGraceMode(); mode != SidecarDowngradeGraceObserve {
+				t.Errorf("%s: mode %s", name, mode)
+			}
+			if networkId, ok := config.UrnetworkEdge(); !ok || networkId != edgeNetworkId || config.FailedFirstRead() {
+				t.Errorf("%s: the rest of the good read is gone", name)
+			}
+			if again := loadSidecarConfig(config); again.DowngradeGraceMode() != SidecarDowngradeGraceObserve {
+				t.Errorf("%s: a second reread's mode is %s", name, again.DowngradeGraceMode())
+			}
+		}()
+	}
+	if mode := previous.DowngradeGraceMode(); mode != SidecarDowngradeGraceOn {
+		t.Errorf("a reread changed the read before it to %s", mode)
+	}
+	if mode := loadSidecarConfig(previous.withoutDeletion()).DowngradeGraceMode(); mode != SidecarDowngradeGraceOn {
+		t.Errorf("the line that came back reads %s", mode)
+	}
+}
+
+// A file gone from under a running process, not only broken, stops it too.
+func TestSidecarConfigGoneUnderADowngradeGraceModeObserves(t *testing.T) {
+	newTestSidecarConfigHome(t)
+	var good *SidecarConfig
+	func() {
+		defer Testing_PushSidecarConfig("sidecar:\n  downgrade_grace: {mode: on}\n")()
+		good = loadSidecarConfig(nil)
+	}()
+	if mode := good.DowngradeGraceMode(); mode != SidecarDowngradeGraceOn {
+		t.Fatalf("the good read's mode is %s", mode)
+	}
+	if mode := loadSidecarConfig(good).DowngradeGraceMode(); mode != SidecarDowngradeGraceObserve {
+		t.Errorf("without a file the mode stays %s", mode)
 	}
 }

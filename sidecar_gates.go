@@ -200,9 +200,9 @@ func (self *SidecarFormat2Gate) Drop() SidecarFormat2Mode {
 
 // §19.4's downgrade grace pass's mode (storage-grace-pass; D-OPS-23): observe logs each warning and deletion it
 // would make and still writes the grace's kind and end; warn sends the warnings and queues no deletion; on does both.
-// The same mode rules the deletion of a network's files after its plan's end (owner decision 1504). A file that reads and
-// names no mode means on. A word that is none of the three, no file, and one that does not read mean observe, so every
-// failure sends nothing and deletes nothing.
+// The same mode rules the deletion of a network's files after its plan's end (owner decision 1504). Anything but exactly
+// warn or on, an absent key and an unreadable file among them, reads observe, so every failure sends nothing and deletes
+// nothing. The release's config/main and config/local name on themselves.
 type SidecarDowngradeGraceMode string
 
 const (
@@ -213,9 +213,6 @@ const (
 
 func parseSidecarDowngradeGraceMode(mode string) SidecarDowngradeGraceMode {
 	switch SidecarDowngradeGraceMode(mode) {
-	case "":
-		// the key or its mode left out: newSidecarConfig alone asks, of a file that reads
-		return SidecarDowngradeGraceOn
 	case SidecarDowngradeGraceWarn:
 		return SidecarDowngradeGraceWarn
 	case SidecarDowngradeGraceOn:
@@ -246,9 +243,9 @@ type SidecarFileCluster struct {
 	HddCapacityOps int64
 }
 
-// §19.4's downgrade grace pass's mode: on where the file reads and names none, observe with no good read of a file.
+// §19.4's downgrade grace pass's mode, observe unless the file says warn or on.
 func (self *SidecarConfig) DowngradeGraceMode() SidecarDowngradeGraceMode {
-	if self == nil || !self.parsed || self.downgradeGraceMode == "" {
+	if self == nil {
 		return SidecarDowngradeGraceObserve
 	}
 	return parseSidecarDowngradeGraceMode(string(self.downgradeGraceMode))
