@@ -9,7 +9,7 @@ import (
 	"os"
 	"reflect"
 
-	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/v2026/model"
 )
 
 func main() {
