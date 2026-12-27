@@ -44,7 +44,7 @@ func TestSubscriptionMetricsRevenueLeavesOutRefundedCryptoWindows(t *testing.T) 
 		f.term(monero, SubscriptionMarketMonero, server.NewId().String(), now.Add(-6*day), year, UsdToNanoCents(40))
 
 		server.Tx(ctx, func(tx server.PgTx) {
-			AddCryptoRefundMarkersInTx(tx, ctx, server.NewId(), SubscriptionMarketMonero, []string{refundedTransactionId}, nil)
+			AddCryptoRefundMarkersInTx(tx, ctx, server.NewId(), SubscriptionMarketMonero, []string{refundedTransactionId}, nil, server.NowUtc())
 		})
 
 		settings := subscriptionMetricsRevenueTestSettings()
@@ -108,7 +108,7 @@ func TestSubscriptionMetricsDataPacksLeaveOutRefundedPacks(t *testing.T) {
 			code(8*Tib, "synthetic-return-code-kept", "crypto/"+server.NewId().String(), nil, nil)
 			code(16*Tib, "synthetic-return-code-voided", "crypto/"+server.NewId().String(), nil, &cancelTime)
 			code(4*Tib, "synthetic-return-code-redeemed", "crypto/"+server.NewId().String(), &redeemed.BalanceId, nil)
-			AddCryptoRefundMarkersInTx(tx, ctx, server.NewId(), SubscriptionMarketMonero, nil, []server.Id{refunded.BalanceId, redeemed.BalanceId})
+			AddCryptoRefundMarkersInTx(tx, ctx, server.NewId(), SubscriptionMarketMonero, nil, []server.Id{refunded.BalanceId, redeemed.BalanceId}, server.NowUtc())
 		})
 
 		snapshot := LoadSubscriptionMetricsSnapshot(ctx, now)

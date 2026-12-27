@@ -881,7 +881,7 @@ func stripeTeamProCredit(ctx context.Context, clientSession *session.ClientSessi
 // otherwise, is left as it is, so the credit lands once whatever redelivers the Team's invoices.
 // A subscription the metadata names that is a Team's, or names another network, is refused and
 // nothing is canceled. An error leaves the Team's invoice to Stripe's redelivery.
-func stripeCreditTeamProSubscription(ctx context.Context, networkId server.Id, teamSub *stripeDunningSubscription) error {
+func stripeCreditTeamProSubscription(connOwner server.PgConn, ctx context.Context, networkId server.Id, teamSub *stripeDunningSubscription, now time.Time) error {
 	proId := teamSub.Metadata[stripeMetadataTeamProCredit]
 	if proId == "" {
 		return nil
@@ -896,6 +896,10 @@ func stripeCreditTeamProSubscription(ctx context.Context, networkId server.Id, t
 	}
 	if stripeSubscriptionTerminal(pro.Status) {
 		return nil
+	}
+	// first, since a redelivery after the cancel finds the subscription ended
+	if err := model.AddTeamProSubscriptionCreditInConn(connOwner, ctx, networkId, now); err != nil {
+		return err
 	}
 	cancelCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
 	defer cancel()

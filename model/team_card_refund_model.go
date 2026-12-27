@@ -121,6 +121,10 @@ func (self *TeamCardPayment) moveEndInTx(ctx context.Context, tx server.PgTx, en
 		self.StartTime,
 		self.EndTime,
 	))
+	if !self.Added {
+		// the Pro days that the period covers are others now
+		settleTeamProDaysInTx(tx, ctx, self.NetworkId, server.NowUtc())
+	}
 }
 
 // What a reversed payment took, as its event's details keep it.

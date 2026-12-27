@@ -301,6 +301,9 @@ func EndVoidedPlayPurchaseInConn(connOwner server.PgConn,
 			}
 			server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
 		}
+		if !paymentGoodwillKeepsPurchaseInTx(tx, ctx, SubscriptionMarketGoogle, &networkId, purchaseToken, now) {
+			setProPaymentReturnedInTx(tx, ctx, networkId, SubscriptionMarketGoogle, purchaseToken, true)
+		}
 		ended = 0 < len(endReconciledEntitlementInTx(
 			tx,
 			ctx,
@@ -310,6 +313,8 @@ func EndVoidedPlayPurchaseInConn(connOwner server.PgConn,
 			purchaseToken,
 			now,
 		))
+		// a poll can have ended the window before the order was listed
+		ended = settleTeamProDaysInTx(tx, ctx, networkId, now) || ended
 	}, server.TxReadCommitted, server.OptNoRetry())
 
 	if err == nil && ended {

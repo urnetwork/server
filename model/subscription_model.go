@@ -6576,6 +6576,9 @@ func AddSubscriptionRenewalInTx(tx server.PgTx, ctx context.Context, renewal *Su
 	// a failed insert aborts the caller's transaction, so it raises rather
 	// than leave the credit path to commit a rollback
 	server.Raise(err)
+	if renewal.SubscriptionType != SubscriptionTypeTeamSeat && !isTeamProDays(renewal.TransactionId) {
+		settleTeamProDaysInTx(tx, ctx, renewal.NetworkId, server.NowUtc())
+	}
 	return
 }
 

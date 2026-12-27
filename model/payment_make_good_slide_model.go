@@ -211,6 +211,11 @@ func slideStackedMakeGoodsInTx(
 	now time.Time,
 ) (slid int) {
 	stackedRows, coverRows := stackedMakeGoods(readProRenewalRowsInTx(tx, ctx, networkId, now), stackedAfter, now)
+	if len(stackedRows) == 0 {
+		return
+	}
+	// nor does one slide under a Team, which would use its days up (team_pro_days_model.go)
+	coverRows = append(coverRows, teamProCoverRowsInTx(tx, ctx, networkId)...)
 	for _, makeGood := range stackedRows {
 		slidRow, slides := slidMakeGood(makeGood, coverRows, now)
 		if !slides {

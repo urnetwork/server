@@ -1785,6 +1785,7 @@ func endReconciledEntitlementInTx(
 	}
 	for _, endedNetworkId := range endedNetworkIds {
 		slideMakeGoodsAfterEndInTx(tx, ctx, endedNetworkId, makeGoodStackedAfter, now)
+		settleTeamProDaysInTx(tx, ctx, endedNetworkId, now)
 	}
 	return endedNetworkIds
 }

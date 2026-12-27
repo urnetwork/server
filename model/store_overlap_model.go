@@ -312,19 +312,37 @@ func storePeriodStands(rows []proRenewalRow, market SubscriptionMarket, paidEndT
 // How much of [startTime, endTime) the rows of every other market pay for, each
 // moment once. The store's own rows are left out, and the days given back for
 // this period (transactionId). Of x402's rows only the month itself is left out:
-// another one is a payment of its own, no renewal.
+// another one is a payment of its own, no renewal. The Pro days added after a Team are
+// left out too: what covers them puts them after itself (settleTeamProDaysInTx).
 func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId string, startTime time.Time, endTime time.Time) (overlap time.Duration) {
+	_, _, periodPaidEndTime, _ := parseStoreOverlapTransactionId(transactionId)
+	paidWindows := paidProWindows(rows, func(row proRenewalRow, paidEndTime time.Time) bool {
+		own := row.market == market && (market != SubscriptionMarketX402 || paidEndTime.Unix() == periodPaidEndTime.Unix())
+		return !own && row.transactionId != transactionId && !isTeamProDays(row.transactionId)
+	})
+	coveredTo := startTime
+	for _, w := range paidWindows {
+		from := server.MaxTime(coveredTo, w.startTime)
+		to := server.MinTime(w.endTime, endTime)
+		if from.Before(to) {
+			overlap += to.Sub(from)
+			coveredTo = to
+		}
+	}
+	return
+}
+
+// The windows that the rows pay for, by start; only those of rows that counts wants, nil
+// for all.
+func paidProWindows(rows []proRenewalRow, counts func(row proRenewalRow, paidEndTime time.Time) bool) (paidWindows []proSpan) {
 	type window struct {
 		row         proRenewalRow
 		startTime   time.Time
 		paidEndTime time.Time
 	}
-	_, _, periodPaidEndTime, _ := parseStoreOverlapTransactionId(transactionId)
 	windows := []window{}
 	for _, row := range rows {
-		paidEndTime, paid := row.paidEnd()
-		own := row.market == market && (market != SubscriptionMarketX402 || paidEndTime.Unix() == periodPaidEndTime.Unix())
-		if paid && !own && row.transactionId != transactionId {
+		if paidEndTime, paid := row.paidEnd(); paid && (counts == nil || counts(row, paidEndTime)) {
 			windows = append(windows, window{row: row, startTime: row.startTime, paidEndTime: paidEndTime})
 		}
 	}
@@ -335,7 +353,6 @@ func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId 
 	// starts where the period before it ended (proPaidPeriods), a trial's
 	// too
 	playEndTimes := map[string]time.Time{}
-	paidWindows := []window{}
 	for _, w := range windows {
 		if w.row.market == SubscriptionMarketGoogle && w.row.purchaseToken != "" {
 			if previousEndTime, ok := playEndTimes[w.row.purchaseToken]; ok && w.startTime.Before(previousEndTime) {
@@ -347,21 +364,12 @@ func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId 
 			}
 		}
 		if w.row.paidFor() {
-			paidWindows = append(paidWindows, w)
+			paidWindows = append(paidWindows, proSpan{startTime: w.startTime, endTime: w.paidEndTime})
 		}
 	}
-	slices.SortStableFunc(paidWindows, func(a window, b window) int {
+	slices.SortStableFunc(paidWindows, func(a proSpan, b proSpan) int {
 		return a.startTime.Compare(b.startTime)
 	})
-	coveredTo := startTime
-	for _, w := range paidWindows {
-		from := server.MaxTime(coveredTo, w.startTime)
-		to := server.MinTime(w.paidEndTime, endTime)
-		if from.Before(to) {
-			overlap += to.Sub(from)
-			coveredTo = to
-		}
-	}
 	return
 }
 
@@ -390,6 +398,10 @@ func RevokeStoreOverlapInTx(tx server.PgTx, ctx context.Context, market Subscrip
 		lockProGrantCycleInTx(tx, ctx, networkId)
 		if changedFrom := trimStoreOverlapsInTx(tx, ctx, networkId, now, periods...); changedFrom != nil {
 			slideStackedMakeGoodsInTx(tx, ctx, networkId, *changedFrom, now)
+		}
+		setProPaymentReturnedInTx(tx, ctx, networkId, market, transactionId, true)
+		if settleTeamProDaysInTx(tx, ctx, networkId, now) {
+			endedNetworkIds = append(endedNetworkIds, networkId)
 		}
 		for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, now) {
 			givenMarket, _, paidEndTime, _ := parseStoreOverlapTransactionId(row.transactionId)
@@ -463,11 +475,13 @@ func GiveBackStoreOverlapAgainInTx(tx server.PgTx, ctx context.Context, networkI
 		// the network was removed
 		return 0
 	}
+	setProPaymentReturnedInTx(tx, ctx, networkId, market, transactionId, false)
 	for _, period := range storePeriodsInTx(tx, ctx, market, transactionId) {
 		if period.networkId == networkId && storePeriodStands(readProRenewalRowsInTx(tx, ctx, networkId, period.startTime), market, period.paidEndTime) {
 			added += GiveBackStoreOverlapInTx(tx, ctx, networkId, market, period.startTime, period.paidEndTime, now)
 		}
 	}
+	settleTeamProDaysInTx(tx, ctx, networkId, now)
 	return
 }
 
@@ -517,8 +531,11 @@ func GiveBackEndedStorePeriodInTx(
 	if shut == nil || backTime.Before(paidEndTime) {
 		return 0
 	}
+	setProPaymentReturnedInTx(tx, ctx, networkId, market, transactionId, false)
 	setStorePeriodPaidEndInTx(tx, ctx, networkId, market, transactionId, period.startTime, paidEndTime)
-	return giveBackStorePeriodInTx(tx, ctx, networkId, market, period.startTime, paidEndTime, shut, 0, now)
+	added = giveBackStorePeriodInTx(tx, ctx, networkId, market, period.startTime, paidEndTime, shut, 0, now)
+	settleTeamProDaysInTx(tx, ctx, networkId, now)
+	return
 }
 
 // Whether another payment to the period's store, for a plan bought after the period's
@@ -597,12 +614,14 @@ func settleRestoredStorePeriodInTx(
 			}
 		}
 	}
+	setProPaymentReturnedInTx(tx, ctx, networkId, market, transactionId, false)
 	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
 	if shut == nil {
 		GiveBackStoreOverlapAgainInTx(tx, ctx, networkId, market, transactionId, now)
 	} else {
 		setStorePeriodPaidEndInTx(tx, ctx, networkId, market, transactionId, startTime, paidEndTime)
 		giveBackStorePeriodInTx(tx, ctx, networkId, market, startTime, paidEndTime, shut, returned, now)
+		settleTeamProDaysInTx(tx, ctx, networkId, now)
 	}
 }
 

@@ -839,6 +839,7 @@ func applyGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, year *giftYea
 	}
 	// a make-good the refund slid up to the cut overlaps the year again
 	restackMakeGoodsAfterRestoreInTx(tx, ctx, year.networkId, year.cutTime)
+	settleTeamProDaysInTx(tx, ctx, year.networkId, server.NowUtc())
 	// the year restored: a downgrade's grace ends in this transaction
 	endPaidNetworkDowngradeGraceInTx(ctx, tx, year.networkId)
 }

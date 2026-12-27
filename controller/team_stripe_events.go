@@ -239,7 +239,7 @@ func stripeHandleTeamInvoicePaidInConn(
 	// cancel finds it ended and credits nothing again. An invoice whose payment went back is credited
 	// nothing (stripeCreditTeamInvoicePaidInTx), so the Pro stays
 	if !subscriptionEnded && model.GetStripeInvoiceReversalInConn(connOwner, ctx, invoice.Id) == nil {
-		if err := stripeCreditTeamProSubscription(ctx, credit.networkId, sub); err != nil {
+		if err := stripeCreditTeamProSubscription(connOwner, ctx, credit.networkId, sub, now); err != nil {
 			return nil, err
 		}
 		if subscription != nil && credit.team.seats != nil {
