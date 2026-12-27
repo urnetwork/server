@@ -27,6 +27,8 @@ const (
 	userStore3RefuseClockAhead = 6 * time.Minute
 	// the latest a held or refused prune may take to say so, each try at most 5 seconds after the last
 	userStore3RefuseMost = 60 * time.Second
+	// the most times the app's device is suspended for its status to be read in time
+	userStore3SuspendMost = 3
 )
 
 // STORE-3's prune where something changes after it has read everything and before it removes the first file: Dana locks
@@ -49,7 +51,7 @@ func TestE2eUserStore3LfsPruneRefuses(t *testing.T) {
 // The four files the laptop recorded, three of which nothing needs, and the prune that each reason stops.
 func (self *userStore3Prune) refuseEachReason(ctx context.Context, t testing.TB) {
 	t.Helper()
-	world, core := self.world, self.world.Phone.app.Core()
+	world := self.world
 	self.mountOnPhone(ctx, t)
 	before := slices.Sorted(maps.Keys(self.stored(ctx, t)))
 	barriers := world.World.T3().Net().Barriers()
@@ -89,18 +91,28 @@ func (self *userStore3Prune) refuseEachReason(ctx context.Context, t testing.TB)
 			}
 		}
 	}
-	// lets the held prune go on to its removal, which reason stops
-	refused := func(what string, reason error) {
+	says := func(line string, reason error) bool {
+		return strings.Contains(line, "refused") && strings.Contains(line, "nothing removed: "+reason.Error())
+	}
+	keepsAll := func(what string) {
+		t.Helper()
+		if after := slices.Sorted(maps.Keys(self.stored(ctx, t))); !slices.Equal(after, before) {
+			t.Fatalf("%s: the store holds %d objects, and held %d", what, len(after), len(before))
+		}
+	}
+	// lets the held prune go on to its removal
+	release := func() {
 		t.Helper()
 		if err := barriers.Release(site); err != nil {
 			t.Fatal(err)
 		}
-		awaitLine(what, func(line string) bool {
-			return strings.Contains(line, "refused") && strings.Contains(line, "nothing removed: "+reason.Error())
-		})
-		if after := slices.Sorted(maps.Keys(self.stored(ctx, t))); !slices.Equal(after, before) {
-			t.Fatalf("%s: the store holds %d objects, and held %d", what, len(after), len(before))
-		}
+	}
+	// lets it go on, and reason stops it
+	refused := func(what string, reason error) {
+		t.Helper()
+		release()
+		awaitLine(what, func(line string) bool { return says(line, reason) })
+		keepsAll(what)
 	}
 	hold()
 	end := self.bind(ctx, t)
@@ -115,28 +127,22 @@ func (self *userStore3Prune) refuseEachReason(ctx context.Context, t testing.TB)
 	hold()
 	lock(protocol.RepoVersioningLock_REPO_VERSIONING_LOCK_UNLOCKED)
 	awaitHeld("the repo unlocked")
-	phoneId, suspendId := core.Identity().SidecarId, make([]byte, 16)
-	if _, err := rand.Read(suspendId); err != nil {
-		t.Fatal(err)
+	// The refusal's line stands until the device's next round, a few seconds later, which names no repo the device may not
+	// write. The reason is kept with the repo's prunes and is told again with the suspension lifted, until another prune
+	// ends. On a host that stands still for seconds a look can miss both, and the device is suspended once more.
+	for told, tries := false, 0; !told; tries++ {
+		if tries == userStore3SuspendMost {
+			t.Fatalf("the device was suspended %d times, and its status never said why it pruned nothing: %q", tries, self.line(ctx, t))
+		}
+		lift := self.suspendPhone(ctx, t)
+		release()
+		line := awaitLine("the device suspended", func(line string) bool { return line == "" || says(line, sidecar.ErrEvsLfsPruneNoWriter) })
+		keepsAll("the device suspended")
+		hold()
+		lift()
+		awaitHeld("the suspension lifted")
+		told = line != "" || says(self.line(ctx, t), sidecar.ErrEvsLfsPruneNoWriter)
 	}
-	suspended, err := world.Network.FileStatement(ctx, world.Owner, bridge.SignedType_SIGNED_SUSPEND, &bridge.Suspend{Subject: phoneId.Bytes(), SuspendId: suspendId})
-	if err != nil {
-		t.Fatalf("suspend the device that prunes: %v", err)
-	}
-	config, err := core.ConfigFollower().WaitStanding(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := config.WaitFor(ctx, suspended.GetVersion()); err != nil {
-		t.Fatalf("the suspended device hears of it: %v", err)
-	}
-	refused("the device suspended", sidecar.ErrEvsLfsPruneNoWriter)
-
-	hold()
-	if _, err := world.Network.FileStatement(ctx, world.Owner, bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{Subject: phoneId.Bytes(), SuspendId: suspendId}); err != nil {
-		t.Fatalf("lift the suspension: %v", err)
-	}
-	awaitHeld("the suspension lifted")
 	self.clock.offset.Store(int64(userStore3RefuseClockAhead))
 	// a statement the platform answers, which tells the app the platform's time
 	world.Grant(ctx, t, self.repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
@@ -152,6 +158,33 @@ func (self *userStore3Prune) refuseEachReason(ctx context.Context, t testing.TB)
 	})
 	if counts := userStore3PruneLine.FindStringSubmatch(self.said); counts[1] != "3" || counts[2] != "4" || counts[4] != "1" {
 		t.Errorf("the prune of three files in four says %q", self.said)
+	}
+}
+
+// Dana's first device suspends the app's, which has heard of it by then. The answer lifts the suspension.
+func (self *userStore3Prune) suspendPhone(ctx context.Context, t testing.TB) func() {
+	t.Helper()
+	world, core := self.world, self.world.Phone.app.Core()
+	phoneId, suspendId := core.Identity().SidecarId, make([]byte, 16)
+	if _, err := rand.Read(suspendId); err != nil {
+		t.Fatal(err)
+	}
+	suspended, err := world.Network.FileStatement(ctx, world.Owner, bridge.SignedType_SIGNED_SUSPEND, &bridge.Suspend{Subject: phoneId.Bytes(), SuspendId: suspendId})
+	if err != nil {
+		t.Fatalf("suspend the device that prunes: %v", err)
+	}
+	config, err := core.ConfigFollower().WaitStanding(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.WaitFor(ctx, suspended.GetVersion()); err != nil {
+		t.Fatalf("the suspended device hears of it: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := world.Network.FileStatement(ctx, world.Owner, bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{Subject: phoneId.Bytes(), SuspendId: suspendId}); err != nil {
+			t.Fatalf("lift the suspension: %v", err)
+		}
 	}
 }
 
