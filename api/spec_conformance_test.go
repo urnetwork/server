@@ -1,7 +1,7 @@
 package api
 
 // spec_conformance_test.go guards parity between the published OpenAPI spec
-// (connect/api/bringyour.yml) and the Go implementation that serves it.
+// (connect/api/bringyour.yml and sidecar/api/sidecar.yml) and the Go implementation that serves it.
 //
 // It is pure reflection + yaml parsing: no database, redis, or env is needed.
 // Run with:
@@ -30,6 +30,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -457,8 +458,79 @@ type specDoc struct {
 	schemas map[string]any
 }
 
+// The published spec: connect's api/bringyour.yml and, for the routes only Sidecar has, sidecar's api/sidecar.yml, read
+// as one document. Each file is valid by itself, so what both use stands in both.
 func loadSpec(t *testing.T) *specDoc {
-	return loadSpecAt(t, "URNETWORK_CONNECT_OPENAPI_SPEC", "..", "..", "connect", "api", "bringyour.yml")
+	t.Helper()
+	connectSpec := loadSpecAt(t, "URNETWORK_CONNECT_OPENAPI_SPEC", "..", "..", "connect", "api", "bringyour.yml")
+	sidecarSpec := loadSpecAt(t, "URNETWORK_SIDECAR_OPENAPI_SPEC", "..", "..", "sidecar", "api", "sidecar.yml")
+	joined, err := joinSpecs(connectSpec, sidecarSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return joined
+}
+
+// The two specs as one, the first's own keys kept. An error names a path that stands in both, a shared component that
+// is not the same in both, or a spec with no path.
+func joinSpecs(connectSpec *specDoc, sidecarSpec *specDoc) (*specDoc, error) {
+	if len(connectSpec.paths) == 0 || len(sidecarSpec.paths) == 0 {
+		return nil, fmt.Errorf("the specs hold %d and %d paths", len(connectSpec.paths), len(sidecarSpec.paths))
+	}
+	paths := maps.Clone(connectSpec.paths)
+	for path, item := range sidecarSpec.paths {
+		if _, ok := paths[path]; ok {
+			return nil, fmt.Errorf("%s is in both specs", path)
+		}
+		paths[path] = item
+	}
+	components := map[string]any{}
+	for section, named := range asMap(connectSpec.root["components"]) {
+		components[section] = maps.Clone(asMap(named))
+	}
+	for section, named := range asMap(sidecarSpec.root["components"]) {
+		if components[section] == nil {
+			components[section] = map[string]any{}
+		}
+		all := asMap(components[section])
+		for name, component := range asMap(named) {
+			if other, ok := all[name]; ok && !reflect.DeepEqual(other, component) {
+				return nil, fmt.Errorf("components/%s/%s differs between the two specs", section, name)
+			}
+			all[name] = component
+		}
+	}
+	root := maps.Clone(connectSpec.root)
+	root["paths"] = paths
+	root["components"] = components
+	return &specDoc{root: root, paths: paths, schemas: asMap(components["schemas"])}, nil
+}
+
+func TestJoinSpecs(t *testing.T) {
+	document := func(path string, schemas map[string]any) *specDoc {
+		paths := map[string]any{}
+		if path != "" {
+			paths[path] = map[string]any{"get": map[string]any{}}
+		}
+		return &specDoc{root: map[string]any{"components": map[string]any{"schemas": schemas}}, paths: paths, schemas: schemas}
+	}
+	shared := map[string]any{"type": "object"}
+	joined, err := joinSpecs(document("/a", map[string]any{"Shared": shared, "A": shared}), document("/b", map[string]any{"Shared": shared, "B": shared}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(joined.paths) != 2 || len(joined.schemas) != 3 || len(asMap(joined.root["paths"])) != 2 {
+		t.Errorf("joined %d paths and %d schemas", len(joined.paths), len(joined.schemas))
+	}
+	for name, pair := range map[string][2]*specDoc{
+		"a path in both":           {document("/a", nil), document("/a", nil)},
+		"a shared schema's change": {document("/a", map[string]any{"Shared": shared}), document("/b", map[string]any{"Shared": map[string]any{"type": "string"}})},
+		"a spec with no path":      {document("/a", nil), document("", nil)},
+	} {
+		if _, err := joinSpecs(pair[0], pair[1]); err == nil {
+			t.Errorf("%s: joined", name)
+		}
+	}
 }
 
 func loadCompetitionSpec(t *testing.T) *specDoc {
@@ -966,17 +1038,17 @@ func TestSpecRoutesImplemented(t *testing.T) {
 	}
 	sort.Strings(plannedRouted)
 	for _, k := range plannedRouted {
-		t.Errorf("spec endpoint %q is marked x-status: planned but Routes() serves it: remove its x-status: planned marker from connect api/bringyour.yml", k)
+		t.Errorf("spec endpoint %q is marked x-status: planned but Routes() serves it: remove its x-status: planned marker from its spec", k)
 	}
 
 	undocumented := undocumentedRoutes(implKeys, specKeys, specOperationKeys(loadCompetitionSpec(t)), specOperationKeys(loadOperatorSpec(t)))
 	for _, k := range undocumented {
 		t.Errorf("route %q is served but not documented", k)
 	}
-	// bringyour.yml must not list the routes sn/api/operator.yml owns
+	// neither spec may list the routes sn/api/operator.yml owns
 	for key := range specKeys {
 		if _, path, _ := strings.Cut(key, " "); operatorOwned(path) {
-			t.Errorf("spec endpoint %q belongs in sn/api/operator.yml, not bringyour.yml", key)
+			t.Errorf("spec endpoint %q belongs in sn/api/operator.yml alone", key)
 		}
 	}
 
@@ -991,7 +1063,7 @@ func TestSpecRoutesImplemented(t *testing.T) {
 		len(specKeys), len(implKeys), len(missing), len(undocumented))
 }
 
-// Whether a "METHOD path" key is gkm's. bringyour.yml documents gkm's routes,
+// Whether a "METHOD path" key is gkm's. sidecar.yml documents gkm's routes,
 // but server/cli/gkm serves them on gkm's own host from sidecar's gkmservice,
 // never api, so connect/api/check-routes.sh holds them to gkmservice's route
 // table, as this file holds the rest to Routes().
@@ -1203,7 +1275,7 @@ func TestSpecOperationKeysReadHead(t *testing.T) {
 // undocumentedRoutes returns, sorted, the served route keys no spec documents.
 // A /competition/ route is documented by sn/api/competition.yml
 // (competitionKeys), a route operatorOwned names by sn/api/operator.yml
-// (operatorKeys), and every other route by bringyour.yml (specKeys); a route
+// (operatorKeys), and every other route by bringyour.yml or sidecar.yml (specKeys); a route
 // listed only in another document is undocumented.
 func undocumentedRoutes(implKeys, specKeys, competitionKeys, operatorKeys map[string]bool) []string {
 	var undocumented []string
