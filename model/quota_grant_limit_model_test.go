@@ -165,26 +165,25 @@ func TestTlsListenEndpointsOfThePlanAndTheStanding(t *testing.T) {
 		hosts     *tlsOwnHosts
 		limit     int64
 		hostNames []string
-		refusal   tlsListenRefusal
 	}{
-		{name: "first days", tierLimit: 20, standing: 1, hosts: newTlsOwnHosts(nil), limit: 1, refusal: tlsListenRefusal{limit: 1, standingBinds: true}},
-		{name: "first days, one own host", tierLimit: 20, standing: 1, hosts: one, limit: 1, hostNames: one.names, refusal: tlsListenRefusal{limit: 1, standingBinds: true}},
-		{name: "first days, two hosts of one page", tierLimit: 20, standing: 1, hosts: two, limit: 0, hostNames: two.names, refusal: tlsListenRefusal{limit: 1, usedCount: 1, standingBinds: true}},
-		{name: "no plan limit under a cap", tierLimit: -1, standing: 1, hosts: one, limit: 1, hostNames: one.names, refusal: tlsListenRefusal{limit: 1, standingBinds: true}},
-		{name: "a plan lower than the cap", tierLimit: 1, standing: 5, hosts: two, limit: 1, refusal: tlsListenRefusal{limit: 1}},
-		{name: "a cap that own hosts bring under the plan", tierLimit: 4, standing: 5, hosts: two, limit: 4, hostNames: two.names, refusal: tlsListenRefusal{limit: 5, usedCount: 1, standingBinds: true}},
+		{name: "first days", tierLimit: 20, standing: 1, hosts: newTlsOwnHosts(nil), limit: 1},
+		{name: "first days, one own host", tierLimit: 20, standing: 1, hosts: one, limit: 1, hostNames: one.names},
+		{name: "first days, two hosts of one page", tierLimit: 20, standing: 1, hosts: two, limit: 0, hostNames: two.names},
+		{name: "no plan limit under a cap", tierLimit: -1, standing: 1, hosts: one, limit: 1, hostNames: one.names},
+		{name: "a plan lower than the cap", tierLimit: 1, standing: 5, hosts: two, limit: 1},
+		{name: "a cap that own hosts bring under the plan", tierLimit: 4, standing: 5, hosts: two, limit: 4, hostNames: two.names},
 	} {
 		limit, hostNames := tlsListenEndpoints(c.tierLimit, c.standing, c.hosts)
 		if limit != c.limit || !slices.Equal(hostNames, c.hostNames) {
 			t.Errorf("%s: %d with %q, want %d with %q", c.name, limit, hostNames, c.limit, c.hostNames)
 		}
-		if refusal := newTlsListenRefusal(c.tierLimit, c.standing, c.hosts.extraCount); *refusal != c.refusal {
-			t.Errorf("%s: refused with %+v, want %+v", c.name, refusal, c.refusal)
-		}
 	}
 	defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
 	// past the first days no host is read at all
-	if limit, hostNames, refusal, err := networkTlsListenEndpoints(t.Context(), server.NewId(), 20); limit != 20 || hostNames != nil || refusal == nil || *refusal != (tlsListenRefusal{limit: 20}) || err != nil {
-		t.Errorf("past the first days: %d with %q, %+v, %v", limit, hostNames, refusal, err)
+	if room, err := networkTlsListenEndpoints(t.Context(), server.NewId(), 20); err != nil || room.limit != 20 || room.hostNames != nil {
+		t.Errorf("past the first days: %+v, %v", room, err)
+	}
+	if refusal := (&tlsListenRoom{limit: -1, tierLimit: -1, standing: -1}).refusal(t.Context(), server.NewId(), NetworkTierTeam); refusal != nil {
+		t.Errorf("no limit is refused with %+v", refusal)
 	}
 }

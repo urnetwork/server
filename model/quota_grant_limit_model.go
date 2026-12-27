@@ -152,52 +152,49 @@ func (self *tlsOwnHosts) checkStanding(acl *sidecar.AclState, ask *sidecar.AclGr
 	return refusal
 }
 
-// What a network that keeps its own log may have live, tierLimit its tier's and rows' (-1 for none): the count of names,
-// -1 for no limit, the names among them that its own hosts hold, and what a new name past the count is refused with, nil
-// for no limit (socketsservice.TlsListenFacts). A standing that does not read is an error.
-func networkTlsListenEndpoints(ctx context.Context, networkId server.Id, tierLimit int64) (limit int64, hostNames []string, refusal *tlsListenRefusal, returnErr error) {
+// What a network that keeps its own log may have live (socketsservice.TlsListenFacts).
+type tlsListenRoom struct {
+	// the count of names, -1 for no limit, and the names among them that the network's own hosts hold
+	limit     int64
+	hostNames []string
+	// the limits behind it: the tier's and rows', and the standing's cap with the own hosts past one a name, each -1 for none
+	tierLimit  int64
+	standing   int64
+	extraCount int64
+}
+
+// tierLimit is its tier's and rows', -1 for none. A standing that does not read is an error.
+func networkTlsListenEndpoints(ctx context.Context, networkId server.Id, tierLimit int64) (*tlsListenRoom, error) {
 	standing, _, err := networkTlsEndpointsLimit(ctx, networkId, proSidecarLimitNone)
 	if err != nil {
-		return 0, nil, nil, err
+		return nil, err
 	}
 	if standing < 0 {
-		return tierLimit, nil, newTlsListenRefusal(tierLimit, standing, 0), nil
+		return &tlsListenRoom{limit: tierLimit, tierLimit: tierLimit, standing: -1}, nil
 	}
 	hosts := networkTlsOwnHosts(ctx, networkId)
-	limit, hostNames = tlsListenEndpoints(tierLimit, standing, hosts)
-	return limit, hostNames, newTlsListenRefusal(tierLimit, standing, hosts.extraCount), nil
+	room := &tlsListenRoom{tierLimit: tierLimit, standing: standing, extraCount: hosts.extraCount}
+	room.limit, room.hostNames = tlsListenEndpoints(tierLimit, standing, hosts)
+	return room, nil
 }
 
-// The limit that a network's live names reach first, as its person reads it.
-type tlsListenRefusal struct {
-	limit int64
-	// What counts toward it beside the live names and the own hosts' names: the hosts after each name's first, under
-	// the standing's cap alone.
-	usedCount int64
-	// Whether it is the standing's cap, which no plan lifts. It is where the two are equal.
-	standingBinds bool
-}
-
-func newTlsListenRefusal(tierLimit int64, standing int64, extraCount int64) *tlsListenRefusal {
-	if 0 <= standing && (tierLimit < 0 || standing-extraCount <= tierLimit) {
-		return &tlsListenRefusal{limit: standing, usedCount: extraCount, standingBinds: true}
-	}
-	if tierLimit < 0 {
+// What one name more than the room is refused with, nil where it has no limit. Used is what counts beside the live names and
+// hostNames, which the sockets service counts. The first days' cap names the day it ends and no bigger plan, and is the one
+// named where the plan has as many; a plan's limit names the plan.
+func (self *tlsListenRoom) refusal(ctx context.Context, networkId server.Id, tier NetworkTier) *sidecar.QuotaRefusal {
+	if self.limit < 0 {
 		return nil
 	}
-	return &tlsListenRefusal{limit: tierLimit}
-}
-
-// What a network on tier is told, whose Used the socket service completes with the names it counts. The first days' cap
-// names the day it ends and no bigger plan, a plan's limit the plan.
-func (self *tlsListenRefusal) quotaRefusal(ctx context.Context, networkId server.Id, tier NetworkTier) *sidecar.QuotaRefusal {
-	refusal := &sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: self.limit, Used: self.usedCount}
-	if self.standingBinds {
-		refusal.UntilMs = quotaRefusalUntilMs(NetworkFirstDaysEndTime(ctx, networkId))
-	} else {
-		refusal.Upgrade = quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, self.limit, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey))
+	if 0 <= self.standing && (self.tierLimit < 0 || self.standing-self.extraCount <= self.tierLimit) {
+		return &sidecar.QuotaRefusal{
+			LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: self.standing, Used: self.extraCount,
+			UntilMs: quotaRefusalUntilMs(NetworkFirstDaysEndTime(ctx, networkId)),
+		}
 	}
-	return refusal
+	return &sidecar.QuotaRefusal{
+		LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: self.tierLimit,
+		Upgrade: quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, self.tierLimit, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey)),
+	}
 }
 
 // One number holds both limits: the plan's alone where the cap can't be reached first, else the lower of the two.

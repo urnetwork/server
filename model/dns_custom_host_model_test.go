@@ -268,8 +268,7 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 		if err != nil || facts.TlsEndpoints != 1 || !slices.Equal(facts.TlsEndpointHostNames, []string{"tls/443/shop"}) {
 			t.Fatalf("listen facts under a cap of one with one own host: %+v, %v", facts, err)
 		}
-		// what a page past them reads: the first days' cap, its end, and no bigger plan. The own host is among the names
-		// that the socket service counts
+		// what another page reads: the first days' cap, its end, and no bigger plan. The service counts the own host's name
 		if named, endTime := facts.TlsEndpointsRefusal, NetworkFirstDaysEndTime(ctx, world.networkId); named == nil || endTime == nil ||
 			*named != (sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, UntilMs: endTime.UnixMilli()}) {
 			t.Fatalf("the refusal the facts name in the first days: %+v, %v", named, endTime)
