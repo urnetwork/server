@@ -34,6 +34,28 @@ func s5WaitEvery(ctx context.Context, every time.Duration, check func() error) e
 	return nil
 }
 
+// Asks check once in every interval until it holds, for as long as the count it answers goes on growing: timeout is the
+// longest that may pass with nothing new. How long the whole takes is then the machine's affair, and a stop is found as
+// soon after hundreds as after one. ctx bounds it all, as the case's own bound does.
+func s5WaitGrowing(ctx context.Context, every time.Duration, timeout time.Duration, check func(ctx context.Context) (count int, err error)) error {
+	wait, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stopped := time.AfterFunc(timeout, func() { cancel(fmt.Errorf("nothing new came for %s", timeout)) })
+	defer stopped.Stop()
+	most := 0
+	return s5WaitEvery(wait, every, func() error {
+		count, err := check(wait)
+		if most < count {
+			most = count
+			stopped.Reset(timeout)
+		}
+		if err != nil {
+			return fmt.Errorf("%w (%d had come)", err, most)
+		}
+		return nil
+	})
+}
+
 // Uploads record whole. The store answers a push past its write budget 429 with nothing refused, and the device sends
 // it again on its own time, which SidecarRecord.Flush does not wait for; any other refusal is the upload's.
 func flushCaseRecord(ctx context.Context, record *sidecar.SidecarRecord) error {
