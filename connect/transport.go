@@ -2260,6 +2260,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					// continues to the resident, so the test runs in parallel.
 					if speedTest != nil && isSpeedTestProbe(message, speedTest.TestId) {
 						speedTest.TotalByteCount += model.ByteCount(len(message))
+						connectionSpeedTestReceivedBytesCounter.Add(float64(len(message)))
 					}
 
 					pingTracker.Receive()
@@ -2399,6 +2400,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					if write(chunkCopy, true) != nil {
 						return
 					}
+					connectionSpeedTestSentBytesCounter.Add(float64(len(chunk)))
 					speedTestChunksRemaining -= 1
 					if speedTestChunksRemaining == 0 {
 						stopMessage := connect.MessagePoolGet(5)

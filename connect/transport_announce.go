@@ -6,7 +6,6 @@ import (
 	"context"
 	// "fmt"
 	"math"
-	mathrand "math/rand/v2"
 	"net/netip"
 	"runtime"
 	"sync"
@@ -130,11 +129,17 @@ func DefaultConnectionAnnounceSettings() *ConnectionAnnounceSettings {
 		PeerRegisterResidentWait:           30 * time.Second,
 		// overridden in NewConnectHandler from ExchangeSettings.EnableNetworkPeers
 		// (the single source of truth); this default is only the pre-wiring value.
-		EnableNetworkPeers:       false,
-		EnableDrainExcuse:        false,
-		MaxLatencyCount:          16,
-		MinTestTimeout:           12 * time.Hour,
-		MaxTestTimeout:           24 * time.Hour,
+		EnableNetworkPeers:     false,
+		EnableDrainExcuse:      false,
+		MaxLatencyCount:        16,
+		MinTestTimeout:         12 * time.Hour,
+		MaxTestTimeout:         24 * time.Hour,
+		TestRetryTimeout:       5 * time.Minute,
+		MaxUnfinishedTestCount: 4,
+
+		MaxClientUnfinishedSpeedCount: 8,
+		ClientUnfinishedSpeedTimeout:  24 * time.Hour,
+
 		LatencySampleWindowCount: 4,
 		SpeedSampleWindowCount:   4,
 
@@ -174,6 +179,16 @@ type ConnectionAnnounceSettings struct {
 	MaxLatencyCount   int
 	MinTestTimeout    time.Duration
 	MaxTestTimeout    time.Duration
+	// how long a connection waits for the result of a test before it starts
+	// another, doubling with each further test in a row without one. From
+	// `MaxUnfinishedTestCount` in a row the wait is the ordinary one between
+	// two finished tests (transport_announce_measurement_pace.go).
+	TestRetryTimeout       time.Duration
+	MaxUnfinishedTestCount int
+	// the speed tests without a result that a client is sent at most in
+	// `ClientUnfinishedSpeedTimeout`, over all of its connections
+	MaxClientUnfinishedSpeedCount int
+	ClientUnfinishedSpeedTimeout  time.Duration
 
 	LatencySampleWindowCount int
 	SpeedSampleWindowCount   int
@@ -347,12 +362,16 @@ type ConnectionAnnounce struct {
 	latencyCount        int
 	latencyTest         *LatencyTest
 	latencyTestSendTime time.Time
+	latencyPace         connectionTestPace
 	minLatencyMillis    uint64
 	speedCount          int
 	speedTestId         uint32
 	speedTest           *SpeedTest
 	speedTestSendTime   time.Time
-	maxBytesPerSecond   model.ByteCount
+	speedPace           connectionTestPace
+	// whether the client's unfinished speed tests hold one of this connection
+	clientSpeedTestCounted bool
+	maxBytesPerSecond      model.ByteCount
 
 	passiveWindowStartTime        time.Time
 	passiveWindowSendByteCount    ByteCount
@@ -489,6 +508,7 @@ func (self *ConnectionAnnounce) closeWorkersAndWait() {
 		defer self.stateLock.Unlock()
 		self.measurementsClosed = true
 		self.measurementPending = false
+		self.endTestsWithLock()
 	}()
 	self.workerStateLock.Lock()
 	self.workerClosing = true
@@ -765,30 +785,12 @@ func (self *ConnectionAnnounce) run() {
 		if 0 < timeout {
 			return timeout
 		}
-		nextLatency := false
-		nextSpeed := false
-		func() {
+		self.startTest(func() (nextLatency bool, nextSpeed bool) {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
-			// a connection is tested only while its client provides
-			if self.providing && self.latencyTest == nil && self.speedTest == nil {
-				self.latencyCount = 0
-				self.speedCount = 0
-				if self.testConfig.AllowLatency() {
-					nextLatency = true
-				} else if self.allowSyntheticSpeedWithLock() {
-					nextSpeed = true
-				}
-			}
-		}()
-		if nextLatency {
-			self.nextLatency()
-		} else if nextSpeed {
-			self.nextSpeed()
-		}
-		timeout = self.settings.MinTestTimeout + time.Duration(
-			mathrand.Int64N(int64(self.settings.MaxTestTimeout-self.settings.MinTestTimeout)),
-		)
+			return self.scheduledTestWithLock()
+		}())
+		timeout = self.settings.nextTestTimeout()
 		nextTestTime = server.NowUtc().Add(timeout)
 		return timeout
 	}
@@ -943,24 +945,12 @@ func (self *ConnectionAnnounce) run() {
 			statsProvideEnabled = provideEnabled
 			if recordStats {
 				if established {
-					nextLatency := false
-					nextSpeed := false
-					func() {
-						self.stateLock.Lock()
-						defer self.stateLock.Unlock()
-						if self.testConfig.AllowLatency() {
-							nextLatency = (self.latencyCount == 0)
-						}
-						if !nextLatency && self.allowSyntheticSpeedWithLock() {
-							nextSpeed = (self.speedCount == 0)
-						}
-					}()
 					if provideEnabled {
-						if nextLatency {
-							self.nextLatency()
-						} else if nextSpeed {
-							self.nextSpeed()
-						}
+						self.startTest(func() (nextLatency bool, nextSpeed bool) {
+							self.stateLock.Lock()
+							defer self.stateLock.Unlock()
+							return self.dueTestWithLock(time.Now())
+						}())
 					}
 
 					// add reliability stats if all of:
@@ -1368,13 +1358,10 @@ func (self *ConnectionAnnounce) CloseAndWait() {
 }
 
 func (self *ConnectionAnnounce) nextLatency() {
-	latencyTest := &LatencyTest{
-		TestId: server.NewId(),
-	}
-	func() {
+	latencyTest := func() *LatencyTest {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.latencyTest = latencyTest
+		return self.beginLatencyWithLock(time.Now())
 	}()
 	self.startWorker(func() {
 		select {
@@ -1390,6 +1377,7 @@ func (self *ConnectionAnnounce) SendLatency(latencyTest *LatencyTest) bool {
 
 	if self.latencyTest != nil && self.latencyTest.TestId == latencyTest.TestId {
 		self.latencyTestSendTime = time.Now()
+		self.latencyPace.send(connectionTestLatency)
 		return true
 	}
 	return false
@@ -1416,6 +1404,7 @@ func (self *ConnectionAnnounce) ReceiveLatency(latencyTest *LatencyTest) (succes
 			}
 
 			self.latencyTest = nil
+			self.latencyPace.finish(connectionTestLatency)
 
 			nextLatency = self.latencyCount < self.settings.MaxLatencyCount
 			if !nextLatency {
@@ -1439,19 +1428,15 @@ func (self *ConnectionAnnounce) ReceiveLatency(latencyTest *LatencyTest) (succes
 }
 
 func (self *ConnectionAnnounce) nextSpeed() {
-	var speedTest *SpeedTest
-	func() {
+	speedTest := func() *SpeedTest {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-
-		speedTest = &SpeedTest{
-			TestId:         self.speedTestId,
-			TotalByteCount: self.testConfig.SpeedTotalByteCount,
-		}
-		self.speedTestId += 1
-		self.speedTest = speedTest
+		return self.beginSpeedWithLock(time.Now())
 	}()
 	self.startWorker(func() {
+		if !self.admitClientSpeedTest() {
+			return
+		}
 		select {
 		case <-self.ctx.Done():
 		case self.PendingSpeedTest <- speedTest:
@@ -1465,6 +1450,7 @@ func (self *ConnectionAnnounce) SendSpeed(speedTest *SpeedTest) bool {
 
 	if self.speedTest != nil && self.speedTest.TestId == speedTest.TestId {
 		self.speedTestSendTime = time.Now()
+		self.speedPace.send(connectionTestSpeed)
 		return true
 	}
 	return false
@@ -1475,6 +1461,7 @@ func (self *ConnectionAnnounce) SendSpeed(speedTest *SpeedTest) bool {
 func (self *ConnectionAnnounce) ReceiveSpeed(speedTest *SpeedTest) (success bool) {
 	receiveTime := time.Now()
 	nextSpeed := false
+	clientSpeedTestCounted := false
 	self.updateMeasurements(func() connectionMeasurements {
 		measurements := connectionMeasurements{}
 		if speedTest != nil && self.speedTest != nil && self.speedTest.TestId == speedTest.TestId && self.speedTest.TotalByteCount == speedTest.TotalByteCount {
@@ -1491,6 +1478,9 @@ func (self *ConnectionAnnounce) ReceiveSpeed(speedTest *SpeedTest) (success bool
 			}
 
 			self.speedTest = nil
+			self.speedPace.finish(connectionTestSpeed)
+			clientSpeedTestCounted = self.clientSpeedTestCounted
+			self.clientSpeedTestCounted = false
 
 			nextSpeed = self.speedCount < self.testConfig.MaxSpeedCount
 			if !nextSpeed {
@@ -1502,6 +1492,14 @@ func (self *ConnectionAnnounce) ReceiveSpeed(speedTest *SpeedTest) (success bool
 		}
 		return measurements
 	})
+	if clientSpeedTestCounted {
+		// off the transport's reader, and also when the connection ends now
+		self.startWorker(func() {
+			clearCtx, clearCancel := connectionCleanupContext(self.ctx)
+			defer clearCancel()
+			model.ClearClientUnfinishedSpeedTests(clearCtx, self.clientId)
+		})
+	}
 	if nextSpeed {
 		self.nextSpeed()
 	}
