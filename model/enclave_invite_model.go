@@ -14,7 +14,8 @@
 // Admins are told of each such start (compute_indexer_notice_model.go).
 //
 // Every refusal but a malformed body is the same 403, so a caller learns nothing about which enclaves there are.
-// POST /sidecar/cloud-invite makes only untagged keys, and the network's key administration is not widened by this.
+// An enclave in a person's own cloud account has no row here and gets its key from POST /sidecar/cloud-invite, which refuses
+// every enclave that has one. The network's key administration is not widened by either.
 
 package model
 
@@ -117,13 +118,7 @@ func CreateEnclaveInvite(args *EnclaveInviteArgs, clientSession *session.ClientS
 	// before the log is read, so that nobody else learns whether it can be
 	ctx := clientSession.Ctx
 	caller := clientSession.ByJwt
-	if memberId := caller.MemberId; memberId != nil {
-		access, ok := MemberRole(ctx, caller.NetworkId, *memberId)
-		if !ok || !enclaveInviteAccess(clientSession)(access) {
-			return nil, refused
-		}
-	}
-	if authKeyReachOf(clientSession) != authKeyReachAny {
+	if !mayInviteEnclave(clientSession) {
 		return nil, refused
 	}
 	now := authKeyNow()
@@ -163,12 +158,7 @@ func CreateEnclaveInvite(args *EnclaveInviteArgs, clientSession *session.ClientS
 		}
 		return true
 	}
-	enclaveTagId, enclaveIdTagId := sidecar.EnclaveTagAtom(), sidecar.EnclaveIdTagAtom(enclaveId)
-	create := &CreateAuthKeyArgs{
-		DurationSeconds: args.DurationSeconds,
-		MaxUses:         1,
-		Tags:            []string{fmt.Sprintf("%x", enclaveTagId.Bytes()), fmt.Sprintf("%x", enclaveIdTagId.Bytes())},
-	}
+	create := &CreateAuthKeyArgs{DurationSeconds: args.DurationSeconds, MaxUses: 1, Tags: enclaveInviteTags(args.EnclaveId)}
 	key, err := createAuthKeyCheckedAt(create, clientSession, settings, now, allow)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -181,6 +171,24 @@ func CreateEnclaveInvite(args *EnclaveInviteArgs, clientSession *session.ClientS
 		return nil, refused
 	}
 	return &EnclaveInviteResult{AuthKey: key.AuthKey}, nil
+}
+
+// The two tags that an indexer enclave's key carries, and no other key of these two routes: every enclave's, and its own.
+func enclaveInviteTags(enclaveId server.Id) []string {
+	enclaveTagId, enclaveIdTagId := sidecar.EnclaveTagAtom(), sidecar.EnclaveIdTagAtom(sidecar.Id(enclaveId))
+	return []string{fmt.Sprintf("%x", enclaveTagId.Bytes()), fmt.Sprintf("%x", enclaveIdTagId.Bytes())}
+}
+
+// Whether the session's credential is an Owner's or Admin's that makes any key. The key's transaction judges the member again.
+func mayInviteEnclave(clientSession *session.ClientSession) bool {
+	caller := clientSession.ByJwt
+	if memberId := caller.MemberId; memberId != nil {
+		access, ok := MemberRole(clientSession.Ctx, caller.NetworkId, *memberId)
+		if !ok || !enclaveInviteAccess(clientSession)(access) {
+			return false
+		}
+	}
+	return authKeyReachOf(clientSession) == authKeyReachAny
 }
 
 // Whether an access is an Owner's or Admin's, with no less than their roles reach. Rights given to another role never
