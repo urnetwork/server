@@ -109,6 +109,8 @@ type userModel4SelectionFixture struct {
 	policy    *computetest.FakePolicyDevice
 	router    sidecar.EnrolledDirectInferTestArgs
 	expected  *protocol.AttestationResult
+	// the scripted path in use, which knows the request ids it served
+	path *userModelTeePath
 }
 
 // Signs a private policy and publishes only its corresponding catalog name.
@@ -266,7 +268,8 @@ func (self *userModel4SelectionFixture) newPath(t testing.TB, ctx context.Contex
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return &userModelTeePath{provider: provider, clock: self.clock}
+	self.path = &userModelTeePath{provider: provider, clock: self.clock}
+	return self.path
 }
 
 // The ordered trace distinguishes a reached evidence refusal from a case
@@ -334,6 +337,9 @@ func (self *userModel4SelectionFixture) checkRecord(t testing.TB, record *sideca
 	checkUserModelTeeAttestation(t, "the independently opened selection record", body.GetAttestation(), self.expected)
 	if body.GetRequestId() == "" {
 		t.Fatal("the signed receipt names no request, so nothing ties it to its charge")
+	}
+	if served := self.path.served.Load(); served == nil || body.GetRequestId() != served.String() {
+		t.Fatalf("the signed receipt names the request %s, the path served %v", body.GetRequestId(), served)
 	}
 	if runId != nil {
 		// The Harness binds its receipt to signed context nodes too.
