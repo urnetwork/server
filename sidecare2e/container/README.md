@@ -77,6 +77,7 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 | `fl10` | `UR_FL10_SITE` | ur.io's Bot and security pages (`testdata/fl10/stage.sh`) | `mmm`, `sdk`, `sidecar` |
 | `frontend` | `UR_SITE1_FRONTEND_ROOT` | the site checkout with every built page and text, and the `localizations` checkout beside it (`testdata/frontend/stage.sh`) | `mmm`, `sdk`, `sidecar`, `localizations` |
 | `notice` | `UR_NOTICE_SURFACES` | a tar of the published files that name the MCP server's tools, of the reviewed source line and of the test plan | `skill`, `mmm`, `localizations`, `sidecar` |
+| `powershell` | `UR_E2E_PWSH` | PowerShell for the worker's platform, with which INST-19 runs `uninstall.ps1` | the archive that `--powershell` names |
 | `native-host` | `UR_SITE4_UR` | an `ur` with a test's extension ids (`testdata/native_host/build.sh`) | `sidecar` |
 | `go-release` | `UR_E2E_GO_ROOT` | this host's Go release for the worker's platform (`testdata/due27/build.sh`) | the toolchain |
 | `tmux` | `UR_E2E_TMUX` | Debian's packages of tmux and of the one library it needs that the image lacks, by the checksums in `testdata/tmux/packages.sha256`. SCRUB-12 unpacks them in the worker | the folder that `--debian` names |
@@ -89,6 +90,7 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 The rows come from the suite's source: a test gets a row for each of these variables that its code can read, so a new test needs no list. `test_worker.py` fails when a scheduled test asks for a variable that no part gives, no row of `needs.tsv` builds and the worker does not set. `UR_SITE3_UR`, the desktop whose local model a case scripts, is not among them because the driver builds it from its `model-ur` row.
 
 - The site parts need Node and the installed packages of `ur.io/astro` and `ur.io/react` (`npm ci` in each). `--packages` names another `mmm` checkout that has them.
+- `powershell` needs `--powershell powershell-VERSION-linux-ARCH.tar.gz`, PowerShell's own release archive for the worker's platform, which this command does not fetch. Without it INST-19 reports `not run`.
 - `tmux` needs `--debian FOLDER` with the two packages, from `pool/main` of Debian 13's archive for arm64. Like the rest of this command, it downloads nothing.
 - `promtool` and `ripgrep` each need a file of the release for linux/arm64: its archive as the publisher gives it, `prometheus-3.5.0.linux-arm64.tar.gz` and `ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz`, or the program from it. `testdata/promtool/release.sha256` and `testdata/ripgrep/release.sha256` hold the checksums of both, so another version, another platform's or a cut-off copy is refused. Nothing is started here or downloaded.
 - Without `--promtool` that part is left out and OVR-7 reports `not run`, which fails the campaign. `TestE2eUserOvr7Counters` holds the rest of the case and needs no input. Without `--ripgrep` the cases hold `ur rg` to the image's older ripgrep, no case fails for it, and the logs of FIND-3 and FIND-4 name the release and the searches that were not compared.

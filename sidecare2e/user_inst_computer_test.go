@@ -17,7 +17,6 @@ import (
 	"net"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -93,14 +92,27 @@ func (self *userOffComputer) instance() string {
 
 // A command of ur's for the instance.
 func (self *userOffComputer) urCommand(args ...string) []string {
-	if self.Instance == "" {
-		return append([]string{"ur"}, args...)
+	name := "ur"
+	if self.windows() {
+		// which a Windows shell finds by ur alone
+		name = "ur.exe"
 	}
-	return append([]string{"ur", "--instance=" + self.Instance}, args...)
+	if self.Instance == "" {
+		return append([]string{name}, args...)
+	}
+	return append([]string{name, "--instance=" + self.Instance}, args...)
 }
 
-// The instance's state folder, on a Linux computer or one laid out as a Mac.
+// Whether the computer is laid out as a Windows account (INST-19).
+func (self *userOffComputer) windows() bool {
+	return self.Exists("/Windows")
+}
+
+// The instance's state folder, on a Linux computer or one laid out as a Mac or a Windows account.
 func (self *userOffComputer) State() string {
+	if self.windows() {
+		return self.Home() + "/AppData/Local/URnetwork/ur/" + self.instance()
+	}
 	if self.Exists("/Users") {
 		return self.Home() + "/Library/Application Support/ur/" + self.instance()
 	}
@@ -127,13 +139,16 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 	if err != nil {
 		t.Fatal(err)
 	}
-	args.RootPem, args.Units = append(args.RootPem, rootPem...), args.Family != computer.Macos
+	args.RootPem, args.Units = append(args.RootPem, rootPem...), args.Family != computer.Macos && args.Family != computer.Windows
 	on := &userOffComputer{Name: name, World: self, FakeReleaseComputer: self.kit.computer(self.t, method, args), Own: map[string]string{}}
-	layout := computetest.FakeHomeLinux
-	if args.Family == computer.Macos {
+	layout, folders := computetest.FakeHomeLinux, []string{"/usr/local/bin", "/usr/bin", "/bin"}
+	switch args.Family {
+	case computer.Macos:
 		layout = computetest.FakeHomeMacos
+	case computer.Windows:
+		layout, folders = computetest.FakeHomeWindows, inst19Folders(on, args)
 	}
-	homes := &computetest.FakeHomeArgs{Layout: layout, Root: on.Host("/"), Inside: true, Path: []string{"/usr/local/bin", "/usr/bin", "/bin"}}
+	homes := &computetest.FakeHomeArgs{Layout: layout, Root: on.Host("/"), Inside: true, Path: folders}
 	for _, harness := range computetest.FakeHomeHarnesses() {
 		if slices.Contains(harnesses, harness.Name) {
 			homes.Harnesses = append(homes.Harnesses, harness)
@@ -271,8 +286,8 @@ func userOffStep(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeoutCause(ctx, 2*time.Minute, errors.New("nothing more came in two minutes"))
 }
 
-// The codes a program moves a terminal's cursor and sets its colours with, pacman and dnf among them.
-var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B)")
+// The codes a program moves a terminal's cursor and sets its colours and title with, pacman, dnf and PowerShell among them.
+var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B|\\][^\x07]*\x07|[=>])")
 
 // Waits for the terminal's command to end and answers its screen as the person reads it.
 func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal *computer.Terminal, exit int) string {
@@ -289,7 +304,7 @@ func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal 
 // A session with the computer's daemon, as its own ur has one.
 func (self *userOffComputer) dial(ctx context.Context) (*sidecar.DaemonClient, error) {
 	folder := "/run/user/1000/ur"
-	if self.Exists("/Users") {
+	if self.Exists("/Users") && !self.windows() {
 		folder = "/tmp/ur"
 	}
 	return sidecar.DialDaemon(ctx, self.Host(folder+"/"+self.instance()+".sock"), &sidecar.DaemonHello{
@@ -478,8 +493,10 @@ func (self *userOffComputer) RequireNoDaemon(ctx context.Context, t testing.TB) 
 	}); err != nil {
 		t.Fatalf("%s: %v after the uninstall", self.Name, err)
 	}
-	if _, err := os.Stat(filepath.Join(self.Host("/run/user/1000/units"), "ur@default.service.pid")); err == nil {
-		t.Fatalf("%s: the unit's service still runs", self.Name)
+	for _, unit := range []string{"/run/user/1000/units/ur@default.service.pid", inst19TaskProcess} {
+		if _, err := os.Stat(self.Host(unit)); err == nil {
+			t.Fatalf("%s: the unit's service still runs", self.Name)
+		}
 	}
 }
 
