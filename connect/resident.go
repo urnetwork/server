@@ -522,6 +522,12 @@ const defaultExchangeBufferSize = 4096
 // finds at most this many messages ready.
 const defaultToClientBufferSize = 8
 
+// The socket buffers of an exchange connection toward the client's end, at each
+// end. Like the queues above, they hold what is bound to one connection of a
+// client. They bound that connection to one buffer a round trip between the two
+// hosts, which leaves 262 Mbit/s at 1 ms.
+const defaultToClientSocketByteCount = ByteCount(32 * 1024)
+
 // the resident forward `send` queue to a peer resident. This must stay large
 // enough in production for congestion control to work freely across the hop.
 // use 0 for deadlock testing (see `ForwardBufferSize`).
@@ -844,6 +850,8 @@ type ExchangeChaosSettings struct {
 func DefaultExchangeSettings() *ExchangeSettings {
 	settings := DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
 	settings.ToClientBufferSize = defaultToClientBufferSize
+	settings.AcceptSendSocketByteCount = defaultToClientSocketByteCount
+	settings.DialReceiveSocketByteCount = defaultToClientSocketByteCount
 	return settings
 }
 

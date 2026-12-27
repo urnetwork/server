@@ -172,11 +172,12 @@ func TestExchangeConnectionToAStandingEdgeHoldsLittle(t *testing.T) {
 	})
 }
 
-// The buffers are left to the system by default.
-func TestDefaultExchangeSettingsLeaveTheSocketBuffersToTheSystem(t *testing.T) {
+// By default both ends of a connection toward the edge are bounded, so neither
+// collects what another connection of the client could carry.
+func TestDefaultExchangeSettingsBoundTheSocketsTowardTheEdge(t *testing.T) {
 	settings := DefaultExchangeSettings()
-	if settings.AcceptSendSocketByteCount != 0 || settings.DialReceiveSocketByteCount != 0 {
-		t.Errorf("an exchange connection asks for socket buffers of %d and %d bytes by default",
+	if settings.AcceptSendSocketByteCount <= 0 || settings.DialReceiveSocketByteCount <= 0 {
+		t.Errorf("the sockets toward the edge hold %d and %d bytes, want a size of their own at both ends",
 			settings.AcceptSendSocketByteCount, settings.DialReceiveSocketByteCount)
 	}
 }

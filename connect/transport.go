@@ -510,8 +510,9 @@ func init() {
 func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 	// platformTransportSettings := connect.DefaultPlatformTransportSettings()
 	return &ConnectHandlerSettings{
-		EnableH1Plus: true,
-		H1PlusStats:  defaultConnectH1PlusStats,
+		EnableH1Plus:      true,
+		H1PlusStats:       defaultConnectH1PlusStats,
+		H1UnsentByteCount: 32 * 1024,
 		// a connection that offers the delay header gets it
 		EnableTransportDelay: true,
 		// the mover's tick: an operator's switch reaches new connections
@@ -607,8 +608,8 @@ type ConnectHandlerSettings struct {
 	// it doesn't take yet stays in the queues ahead of it, from where a message
 	// can still take another of the client's connections. It doesn't bound the
 	// speed of a long path, whose unacknowledged bytes don't count. A connection
-	// without room for clientStallTimeout ends. Zero, the default, doesn't wait:
-	// a write then blocks for up to WriteTimeout.
+	// without room for clientStallTimeout ends. Zero doesn't wait: a write then
+	// blocks for up to WriteTimeout.
 	H1UnsentByteCount ByteCount
 	// Accepts the per-message delay header (connect DELAY.md §6) on a
 	// connection that offers it and declares no provide intent. On by
