@@ -55212,8 +55212,11 @@ The metrics:
   `urnetwork_compute_dispute_networks{provider}`, how many networks disputed a
   provider's calls today, a count and never which.
 - `urnetwork_compute_search_authorizations_total{outcome}` (authorized,
-  settled, lapsed) and `urnetwork_compute_search_outcomes_total{class}` (`ok`,
-  `provider_error`, `timeout`, `refused`), across all networks.
+  settled, lapsed), `urnetwork_compute_search_outcomes_total{class}` (`ok`,
+  `provider_error`, `timeout`, `refused`) and
+  `urnetwork_compute_search_engine_outcomes_total{engine,class}`, the same by
+  search engine (`brave`, `parallel`) with `passed_` and a reason where a device
+  went to the other engine before a payment left, across all networks.
 - `urnetwork_compute_ops{state}` and `urnetwork_compute_op_oldest_seconds{state}`
   (open, settled, applied).
 - `urnetwork_compute_projection_rebuilds_total{cause}` and
@@ -55230,7 +55233,8 @@ The metrics:
   day before does not balance.
 - `urnetwork_compute_signer_unsettled_nano_usd` and
   `urnetwork_compute_signer_max_unsettled_nano_usd`;
-  `urnetwork_compute_search_float_days`;
+  `urnetwork_compute_search_float_days`,
+  `urnetwork_compute_search_float_nano_usd`, what the search payer holds;
   `urnetwork_compute_search_screen_age_seconds`.
 - `urnetwork_compute_reconcile_gap_ratio{provider}`,
   `urnetwork_compute_canary_gap_ratio{provider}`,
@@ -55329,12 +55333,23 @@ finding names a network.
 
 Classes:
 
-- `compute-search-lapses` **PAGE**: lapsed authorizations above 5% for 10
-  minutes.
+- `compute-search-lapses` **PAGE**: lapsed authorizations above 5% of at
+  least 20 for 10 minutes. Brave takes its payment only once a search ran, so
+  its own failures lapse.
 - `compute-search-float-low` **PAGE**: the payer float under one day of
-  searches.
-- `compute-search-failure-rate` **PAGE**: the search provider's failure rate
-  above 5% in an hour of at least 100 searches.
+  searches (`urnetwork_compute_search_float_days`), or under $25
+  (`urnetwork_compute_search_float_nano_usd`), with no search and no refill
+  too.
+- `compute-search-failure-rate` **PAGE**: one search engine's failure rate
+  above 5% in an hour of at least 100 searches, by engine
+  (`urnetwork_compute_search_engine_outcomes_total`; its `passed_` classes,
+  searches that went to the other engine before a payment left, don't count).
+- `compute-search-payee-changed` **WARN**: a device's word that an engine asks
+  to be paid at an address the signed policy doesn't name. A changed client
+  can make it up: read the engine's own 402 by hand first.
+- `compute-search-engine-closed` **WARN**: the signer closed one engine, at
+  its own daily cap or because a sanctions list names its address; the other
+  goes on.
 - `compute-search-payer-transfer`, `compute-search-nonce-unknown`,
   `compute-search-sanctions-record`, `compute-search-base-disagree`,
   `compute-search-row-retained` **PAGE**: each its alarm within the window.

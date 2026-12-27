@@ -79,12 +79,16 @@ type ComputeMonitorSettings struct {
 	PolicyServingUrl string
 	// A reconciliation gap over 1% (§10.7).
 	ReconcileGapShare float64
-	// Lapsed search authorizations above 5% of authorizations for 10 minutes.
-	SearchLapseShare  float64
-	SearchLapseWindow time.Duration
-	// The payer float under one day of searches (§21.5).
-	SearchFloatMinDays float64
-	// Parallel's failure rate above 5% in an hour of at least 100 searches (§21.8).
+	// Lapsed search authorizations above 5% of at least 20 authorizations for 10 minutes: Brave takes its payment only
+	// once a search ran, so one failed search in a quiet hour lapses and is no page.
+	SearchLapseShare    float64
+	SearchLapseWindow   time.Duration
+	SearchLapseMinCount float64
+	// The payer float under one day of searches (§21.5), or under $25 whatever the day needs, since a float filled by
+	// hand takes a person's time to fill again.
+	SearchFloatMinDays    float64
+	SearchFloatMinNanoUsd float64
+	// One search engine's failure rate above 5% in an hour of at least 100 searches (§21.8).
 	SearchFailureShare    float64
 	SearchFailureWindow   time.Duration
 	SearchFailureMinCount float64
@@ -129,7 +133,9 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		ReconcileGapShare:            0.01,
 		SearchLapseShare:             0.05,
 		SearchLapseWindow:            10 * time.Minute,
+		SearchLapseMinCount:          20,
 		SearchFloatMinDays:           1,
+		SearchFloatMinNanoUsd:        25 * 1000 * 1000 * 1000,
 		SearchFailureShare:           0.05,
 		SearchFailureWindow:          1 * time.Hour,
 		SearchFailureMinCount:        100,
@@ -198,6 +204,8 @@ type computeRule struct {
 	// judges one target's values: whether the rule fires, the values seen, and false where a value it needs is
 	// absent, which reads unobservable
 	judge func(settings *ComputeMonitorSettings, values map[string]float64) (fires bool, observed string, measured bool)
+	// a warning, never a page: one that a person reads in the day
+	warns bool
 	// the finding's words: what fired, the action §14.7's runbook gives
 	symptom string
 	action  string
@@ -363,6 +371,10 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 	}
 	findings := []finding{}
 	for _, rule := range family.rules {
+		tier := tierPage
+		if rule.warns {
+			tier = tierWarn
+		}
 		targetValues := ruleTargetValues[rule.class]
 		targets := []string{}
 		for target := range targetValues {
@@ -382,7 +394,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 			switch {
 			case !measured:
 				findings = append(findings, finding{
-					probeId: family.probeId, tier: tierPage, class: rule.class, target: target,
+					probeId: family.probeId, tier: tier, class: rule.class, target: target,
 					sustain: 1, unobservable: true,
 					symptom:  "the rule's series is absent: " + rule.symptom,
 					observed: observed,
@@ -390,7 +402,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 				})
 			case fires:
 				findings = append(findings, finding{
-					probeId: family.probeId, tier: tierPage, class: rule.class, target: target,
+					probeId: family.probeId, tier: tier, class: rule.class, target: target,
 					sustain:  settings.PageSustain,
 					symptom:  rule.symptom,
 					baseline: "DESIGN-COMPUTE §14.7's page line is not crossed.",
@@ -400,7 +412,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 					playbook: "SIGNALS.md §" + family.number + "; xops' COMPUTE-OPERATIONS.md, the pages",
 				})
 			default:
-				findings = append(findings, healthyFinding(family.probeId, tierPage, rule.class, target))
+				findings = append(findings, healthyFinding(family.probeId, tier, rule.class, target))
 			}
 		}
 	}
@@ -477,6 +489,13 @@ func computeAlarmRule(class string, kinds []string, symptom string, action strin
 	}
 }
 
+// computeAlarmRule's, as a warning.
+func computeAlarmWarnRule(class string, kinds []string, symptom string, action string) *computeRule {
+	rule := computeAlarmRule(class, kinds, symptom, action)
+	rule.warns = true
+	return rule
+}
+
 // A share's observed text.
 func computeShareText(name string, part float64, whole float64) string {
 	share := 0.0
@@ -526,6 +545,8 @@ const (
 	// timeout, refused) across all networks
 	computeMetricSearchAuthorizations = "urnetwork_compute_search_authorizations_total"
 	computeMetricSearchOutcomes       = "urnetwork_compute_search_outcomes_total"
+	// by engine as well, with why devices passed one over before paying (class passed_...)
+	computeMetricSearchEngineOutcomes = "urnetwork_compute_search_engine_outcomes_total"
 	// operation rows by state (open, settled, applied), and the oldest's age by state, in seconds
 	computeMetricOps             = "urnetwork_compute_ops"
 	computeMetricOpOldestSeconds = "urnetwork_compute_op_oldest_seconds"
@@ -541,6 +562,7 @@ const (
 	computeMetricSignerMaxUnsettled = "urnetwork_compute_signer_max_unsettled_nano_usd"
 	// the payer float in days of searches, and the screen's lists' age, in seconds
 	computeMetricSearchFloatDays = "urnetwork_compute_search_float_days"
+	computeMetricSearchFloat     = "urnetwork_compute_search_float_nano_usd"
 	computeMetricSearchScreenAge = "urnetwork_compute_search_screen_age_seconds"
 	// compute_reconcile's gap, the canary's gap and the week's realized margin, by provider, as ratios
 	computeMetricReconcileGap = "urnetwork_compute_reconcile_gap_ratio"
@@ -557,10 +579,10 @@ var computeMetricNames = []string{
 	computeMetricAutoRenew, computeMetricPromoRedemptions, computeMetricProviderBalanceDays, computeMetricProviderBalancePage,
 	computeMetricGammaOps,
 	computeMetricEnclaves, computeMetricDisputes, computeMetricDisputeNetworks, computeMetricSearchAuthorizations,
-	computeMetricSearchOutcomes, computeMetricOps, computeMetricOpOldestSeconds, computeMetricProjectionRebuilds,
+	computeMetricSearchOutcomes, computeMetricSearchEngineOutcomes, computeMetricOps, computeMetricOpOldestSeconds, computeMetricProjectionRebuilds,
 	computeMetricProjectionRebuildSeconds, computeMetricSearchUnattributed,
 	computeMetricSearchSettled, computeMetricSearchDayUnbalanced, computeMetricSignerUnsettled,
-	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchScreenAge,
+	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchFloat, computeMetricSearchScreenAge,
 	computeMetricReconcileGap, computeMetricCanaryGap,
 	computeMetricMargin, computeMetricDirectWorstCase,
 }
