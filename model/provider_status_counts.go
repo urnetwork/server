@@ -17,6 +17,8 @@ package model
 //   - It reads the facts first and the evidence only of the providers the
 //     facts do not decide (decidedCause): a provider that is offline costs one
 //     row, not its evidence.
+//   - It reads the clients' own records from Redis a batch at a time, between
+//     two transactions, so no database connection waits for that read.
 //   - It reads providers in batches, one after another, each in a short
 //     read-only transaction of its own whose statements the server ends after
 //     providerStatusCountStatementTimeout. No snapshot spans two batches, so a
@@ -153,6 +155,14 @@ func countNetworkProviderStatusBatches(ctx context.Context, networkId server.Id,
 			return nil, err
 		}
 		batch.countFilter.onlineSuccessBaseline = onlineSuccessBaseline
+		// A record can take a provider out of the connected ones and never put
+		// one there, so the batch has the evidence of every provider that is
+		// still undecided with it.
+		addProviderIntentStates(ctx, networkId, batch.allFacts)
+		if err := ctx.Err(); err != nil {
+			// the read of the records names none when the context ends
+			return nil, err
+		}
 		for _, facts := range batch.allFacts {
 			var code string
 			if cause, ok := facts.decidedCause(); ok {

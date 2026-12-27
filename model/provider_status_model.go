@@ -1215,12 +1215,7 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	for _, facts := range allFacts {
 		factClientIds = append(factClientIds, facts.clientId)
 	}
-	intentStates := getProviderIntentStates(ctx, networkId, factClientIds)
-	intentSettings := DefaultProviderIntentSettings()
-	intentTime := server.NowUtc()
-	for _, facts := range allFacts {
-		facts.setIntentState(intentStates[facts.clientId], intentTime, intentSettings)
-	}
+	addProviderIntentStates(ctx, networkId, allFacts)
 
 	egressSettings := egressIndexSettings()
 	egressTestEnabled := providerEgressTestEnabled()

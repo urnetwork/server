@@ -118,6 +118,55 @@ func TestProviderStatusCountsAreTheTallyOfTheStatuses(t *testing.T) {
 	})
 }
 
+// A provider the client limit just closed is not connected in the counts as in
+// its own status, while the rollup still says connected, and the others keep
+// their codes.
+func TestProviderStatusCountTellsAClientLimitClose(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetEnforceConcurrentClients(true)()
+		ctx := t.Context()
+		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
+		closed := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+		other := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+		egressTestPasses(ctx, t)
+		networkId := server.NewId()
+		clientIds := []server.Id{closed.clientId, other.clientId}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET network_id = $1 WHERE client_id = ANY($2)`, networkId, clientIds))
+		})
+		// counted as the statuses tell it, in one batch and in two
+		check := func(name string, notConnected int) {
+			t.Helper()
+			codeCounts := map[string]int{}
+			for _, status := range GetProviderStatuses(ctx, networkId, clientIds) {
+				codeCounts[status.ReasonCode] += 1
+			}
+			if codeCounts[ProviderStatusCodeNotConnected] != notConnected {
+				t.Fatalf("%s: the statuses give %v, want %d not connected", name, codeCounts, notConnected)
+			}
+			for _, batchSize := range []int{1, 500} {
+				counts, err := countNetworkProviderStatuses(ctx, networkId, testingProviderStatusCountSettings(batchSize))
+				if err != nil {
+					t.Fatal(err)
+				}
+				testingAssertProviderStatusCounts(t, name, counts, codeCounts, false)
+			}
+		}
+		check("before the close", 0)
+
+		now := server.NowUtc()
+		testingSetProviderIntentState(t, ctx, networkId, closed.clientId, &ProviderIntentState{
+			Status:      ProviderIntentStatusOverLimit,
+			AttemptTime: now,
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
+			LimitHolds:  providerIntentLimitHoldsTurnedAway(nil, now),
+		}, 0, now)
+		check("after the close", 1)
+	})
+}
+
 // A count whose statement runs out its bound ends with an error and no
 // counts, though its first batch was read: the evidence of the second batch
 // waits for a table another transaction holds. Free again, the same count

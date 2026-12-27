@@ -9,8 +9,11 @@
 package model
 
 import (
+	"context"
 	"slices"
 	"time"
+
+	"github.com/urnetwork/server"
 )
 
 // The states of a trial.
@@ -53,6 +56,22 @@ func newProviderCheckTrial(state *ProviderIntentState, settings *ProviderIntentS
 // nobody away.
 func providerIntentTurnedAway(state *ProviderIntentState) bool {
 	return Pro().EnforceConcurrentClients && state != nil && state.Status == ProviderIntentStatusOverLimit
+}
+
+// Adds what the live records of the network's clients tell to their facts. Every
+// status and every count adds them here, before the facts decide anything. The
+// records are in Redis: no caller holds a database connection for the read.
+func addProviderIntentStates(ctx context.Context, networkId server.Id, allFacts []*providerStatusFacts) {
+	clientIds := make([]server.Id, 0, len(allFacts))
+	for _, facts := range allFacts {
+		clientIds = append(clientIds, facts.clientId)
+	}
+	states := getProviderIntentStates(ctx, networkId, clientIds)
+	settings := DefaultProviderIntentSettings()
+	now := server.NowUtc()
+	for _, facts := range allFacts {
+		facts.setIntentState(states[facts.clientId], now, settings)
+	}
 }
 
 // Adds what the client's record tells at `now`. The connected fact is refreshed
