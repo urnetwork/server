@@ -42,7 +42,7 @@ func TestMemberRemoveEndsTheMembersAuthKeys(t *testing.T) {
 
 		admin := self.members[model.NetworkMemberRoleAdmin]
 		owner := self.members[model.NetworkMemberRoleOwner]
-		result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: admin.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err := self.removals.remove(signedRemoval(t, admin.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the removal: %+v", result.Error)
@@ -75,7 +75,7 @@ func TestMemberRemoveEndsTheMembersAuthKeys(t *testing.T) {
 		connect.AssertEqual(t, *events[2].TargetId, admin.MemberId)
 
 		member := self.members[model.NetworkMemberRoleMember]
-		result, err = self.removals.remove(&RemoveNetworkMemberArgs{MemberId: member.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err = self.removals.remove(signedRemoval(t, member.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the Member's removal: %+v", result.Error)
