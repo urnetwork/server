@@ -57,6 +57,7 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, gitBinary)
 	binDir := t.TempDir()
 	for _, name := range []string{"ur", "git-remote-ur"} {
 		if err := os.Symlink(urBinary, filepath.Join(binDir, name)); err != nil {
@@ -96,14 +97,14 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 			}
 		}
 		writers := []*userStoreGitDevice{
-			newUserStoreGitDevice(ctx, t, network.Clients[0], gitBinary, binDir),
+			newUserStoreGitDevice(ctx, t, network.Clients[0], laptopGit, binDir),
 			newUserStoreGitDevice(ctx, t, network.Clients[1], gitBinary, binDir),
 		}
 		if writers[0].label != writers[1].label {
 			t.Fatal("the devices received different network labels")
 		}
 		seed := writers[0]
-		t.Log(seed.run("--version"))
+		t.Logf("the writers run %s and %s", writers[0].run("--version"), writers[1].run("--version"))
 		remote := "ur://" + seed.label + "/id:" + sdkRepoId.String()
 		seed.run("clone", "--quiet", remote, seed.cloneDir)
 		seed.mount(repoId, "Dana")
