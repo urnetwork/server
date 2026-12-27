@@ -48,13 +48,23 @@ import (
 //
 // Every exemption the gate had stays, in its order, and writes nothing: enforcement dark
 // (pro.yml enforce_concurrent_clients false, with no I/O at all), a client that is not top
-// level, a declared no-egress sidecar (AdmitSidecarClient counts it), a connection that declared
+// level, which belongs to a device that counts already (its Sidecar connection, a session's own
+// client, its window and forwarding clients), a connection that declared
 // provide intent (judged by its provider intent state, ConnectProviderIntent), a client of
 // sidecar.yml's urnetwork_edge (edgeNetworkExempt), and an unknown client, for which it fails
 // open. A network without a limit is admitted with nothing counted
-// or written. A network whose peers are off (NetworkPeersEnabled, or the exchange's
-// EnableNetworkPeers) registers none of its clients, so nothing would take a hold over or keep
-// it: the gate only checks there, as it did, and writes nothing.
+// or written. A device whose top-level client is a sidecar's own, egress or not (a computer with
+// `ur` alone, a computer in the cloud, a browser on ur.io), counts as any other device (owner
+// decision 1515): its hold is the start of its registration in connected_proxy, as an isolated
+// client's is. A network whose peers are off (NetworkPeersEnabled) is held to its plan's limit like
+// any other (owner decision 1539): its ordinary clients register unlisted, in the provider registry,
+// which takes the hold over (AddNetworkUnlistedPeer). Where nothing registers a network's clients,
+// on an Embed plan with peers off (networkClientsUncounted) and where the exchange's own peers are
+// off (EnableNetworkPeers), nothing would take a hold over or keep it: the gate only checks there,
+// and writes nothing.
+//
+// What the gate costs does not grow with the network: the counts are three ZCOUNTs and the exempt
+// index (provider_intent_exempt_index.go), O(log n) each, and an admission writes one entry.
 //
 // What stays soft: when Redis loses the hosted proxy registry, the clients between their gate
 // and their registration go uncounted until they register. While a binary without this code
@@ -207,7 +217,7 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 		ConnectedCount: -1,
 	}
 	// dark, or no pro.yml at all: admitted, and no i/o to find that out
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return admission
 	}
 	// an unknown or inactive client reads as not top level, and passes
@@ -215,11 +225,9 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 	if !topLevel {
 		return admission
 	}
-	// a declared no-egress sidecar is exempt: AdmitSidecarClient counts it
-	if category == NetworkPeerCategorySidecar {
-		return admission
-	}
-	if provideIntent {
+	// a sidecar's client declared no egress and never qualifies as a provider, so an intent it
+	// declares all the same takes a device's place like any other connection of it
+	if provideIntent && category != NetworkPeerCategorySidecar {
 		state := GetProviderIntentState(ctx, networkId, clientId)
 		admission.Admitted = state == nil || state.Status != ProviderIntentStatusOverLimit
 		return admission
@@ -228,10 +236,10 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 	if edgeNetworkExempt(networkId) {
 		return admission
 	}
-	if !peersEnabled {
-		// a network whose peers are off registers only its provider installs and intent
-		// connections (CountProviderIntentConnection), so its count holds providers alone: an
-		// ordinary connection there is neither counted nor checked against it
+	if networkClientsUncounted(ctx, networkId, peersEnabled) {
+		// such a network registers only its provider installs and intent connections
+		// (CountProviderIntentConnection), so its count holds providers alone: an ordinary
+		// connection there is neither counted nor checked against it
 		if category != NetworkPeerCategoryProvider {
 			return admission
 		}

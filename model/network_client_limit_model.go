@@ -9,24 +9,27 @@ import (
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
 
 // The Embed plan's per-network client allowance (EMBED1.md).
 //
-// A network without a `network_top_level_client_limit` row uses the defaults:
-// its tier's pro.yml `top_level_client_limit` for the AuthNetworkClient create
-// cap (DESIGN.md 20.8), `LimitTopLevelClientIdsPerNetwork` when pro.yml gives
-// none, and its tier's pro.yml `concurrent_clients` for the concurrent
-// connection limit.
+// A network without a `network_top_level_client_limit` row may have as many
+// top-level clients as it likes (owner decision 1530: "remove the older limit
+// and just keep the concurrent device limit"), and its tier's pro.yml
+// `concurrent_clients` says how many are connected at once.
 // Ops sets a row for a network on an Embed plan (`bringyourctl network
 // client-limit`), and the row's limit is then the network's client allowance
-// for both: the top-level client limit and the concurrent connection limit
-// (NetworkConcurrentClientsExceeded, CanConnectNetworkPeer and the provider
-// intent's normal client limit). Both stay gated by enforce_concurrent_clients.
-// The peer valve (peer_model.go) keeps the constant, so a large embedded
-// network keeps its peer list off and its users stay invisible to each other.
+// for both: the AuthNetworkClient create cap and the concurrent connection
+// limit (NetworkConcurrentClientsExceeded, CanConnectNetworkPeer and the
+// provider intent's normal client limit). Both stay gated by
+// enforce_concurrent_clients. The peer valve (peer_model.go) goes by its own
+// constant, so a large embedded network keeps its peer list off and its users
+// stay invisible to each other; past it the create cap alone holds such a
+// network (networkClientsUncounted).
 
 // The largest limit ops may set. The create cap counts with `LIMIT limit+1`,
 // so the bound also bounds that scan.
@@ -36,17 +39,16 @@ var ErrNetworkNotFound = errors.New("Network does not exist.")
 
 type NetworkTopLevelClientLimit struct {
 	NetworkId server.Id
-	Limit     int
-	// false when the network uses the default
+	// 0 without Override: no limit on how many top-level clients the network has
+	Limit int
+	// whether the network has an Embed plan row
 	Override bool
 }
 
-// readNetworkTopLevelClientLimit returns the network's top-level client limit
-// and whether it is an Embed plan override rather than the default. The default
-// is the tier's top_level_client_limit (DESIGN.md 20.8), read through query where
-// the tier's caches miss.
+// readNetworkTopLevelClientLimit returns the network's Embed plan allowance and
+// whether it has one. A network without one has no limit of its top-level
+// clients, and reads 0 and false.
 func readNetworkTopLevelClientLimit(ctx context.Context, query server.PgCanQuery, networkId server.Id) (limit int, override bool) {
-	limit = networkTopLevelClientDefaultLimit(ctx, query, networkId)
 	result, err := query.Query(
 		ctx,
 		`
@@ -65,61 +67,31 @@ func readNetworkTopLevelClientLimit(ctx context.Context, query server.PgCanQuery
 	return
 }
 
-// The create cap a tier gives: pro.yml's top_level_client_limit, `none` as the
-// largest limit ops may set, and LimitTopLevelClientIdsPerNetwork for a value of
-// zero, which is what an absent or unusable pro.yml reads, so an absent pro.yml
-// changes nothing and no value locks a network's clients out (R-QUOTA-5).
-func tierTopLevelClientLimit(tier NetworkTier) int {
-	limit := Pro().TierFor(tier).Sidecar.Limit("top_level_client_limit")
-	switch {
-	case limit == proSidecarLimitNone:
-		return MaxNetworkTopLevelClientLimit
-	case 0 < limit && limit <= MaxNetworkTopLevelClientLimit:
-		return int(limit)
-	case MaxNetworkTopLevelClientLimit < limit:
-		return MaxNetworkTopLevelClientLimit
-	default:
-		return LimitTopLevelClientIdsPerNetwork
-	}
-}
-
-// The network's create cap without an Embed row: its tier's. While every tier
-// gives the same cap, as pro.yml's 100 on each does and an absent pro.yml's
-// default does, the tier is not looked up at all.
-func networkTopLevelClientDefaultLimit(ctx context.Context, query server.PgCanQuery, networkId server.Id) int {
-	freeLimit := tierTopLevelClientLimit(NetworkTierFree)
-	if freeLimit == tierTopLevelClientLimit(NetworkTierPro) && freeLimit == tierTopLevelClientLimit(NetworkTierTeam) {
-		return freeLimit
-	}
-	return tierTopLevelClientLimit(networkTierOfWithQuery(ctx, query, networkId))
-}
-
-// networkTopLevelClientLimitInTx reads the limit inside the provisioning
-// transaction that enforces it.
-func networkTopLevelClientLimitInTx(ctx context.Context, tx server.PgTx, networkId server.Id) int {
-	limit, _ := readNetworkTopLevelClientLimit(ctx, tx, networkId)
-	return limit
-}
-
 // The create cap's refusal of a device, the check AuthNetworkClient makes in
 // its transaction, read before it on a pooled connection: nil when there is
 // room, while enforcement is dark (no i/o), and for a create the cap exempts (a
 // provider install, a hosted proxy, an ancillary client). A registration over
 // the cap is refused with it before the network's allocation lock
 // (authNetworkClientWithParentState); the transaction decides every other
-// create as before.
+// create as before. Only a network with an Embed plan row has a cap.
 func topLevelClientCapRefusalBeforeTx(ctx context.Context, networkId server.Id, authClient *AuthNetworkClientArgs) *AuthNetworkClientError {
 	if !Pro().EnforceConcurrentClients || authClient.ProvideIntent || authClient.ProxyConfig != nil || authClient.SourceClientId != nil {
 		return nil
 	}
 	exceeded := false
 	server.Db(ctx, func(conn server.PgConn) {
-		limit, _ := readNetworkTopLevelClientLimit(ctx, conn, networkId)
-		exceeded = limit <= countNetworkActiveTopLevelClients(ctx, conn, networkId, limit+1, topLevelClientCountExamineBudget)
+		limit, capped := readNetworkTopLevelClientLimit(ctx, conn, networkId)
+		exceeded = capped && limit <= countNetworkActiveTopLevelClients(ctx, conn, networkId, limit+1, topLevelClientCountExamineBudget)
 	})
 	if !exceeded {
 		return nil
 	}
+	return topLevelClientCapRefusal()
+}
+
+// The create cap's refusal. It names no limit of a plan, since no plan has one
+// (owner decision 1530): the caller is a business's app under its Embed plan.
+func topLevelClientCapRefusal() *AuthNetworkClientError {
 	return &AuthNetworkClientError{
 		ClientLimitExceeded: true,
 		Message:             "Client limit exceeded.",
@@ -417,24 +389,46 @@ func networkConcurrentClientLimitTier(ctx context.Context, networkId server.Id) 
 // network that already has its plan's full complement of connected top-level
 // clients, or nil when there is room. While enforcement is dark it is nil at
 // once, with no redis and no db lookup. See concurrentClientLimitRefusal for
-// what the refusal offers. A network whose peers are off counts only its
-// providers (CountProviderIntentConnection), so the ordinary clients this gate
+// what the refusal offers. A network on an Embed plan whose peers are off counts
+// only its providers (networkClientsUncounted), so the ordinary clients this gate
 // creates are not held against them, as CanConnectNetworkPeer does not hold
 // their connections.
-func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.Id) *AuthNetworkClientError {
+//
+// A count that does not read refuses nobody (owner decision 1496): the
+// connection's gate decides.
+func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.Id) (refusal *AuthNetworkClientError) {
 	// dark, or no pro.yml at all -> no limit, and no i/o to find that out
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return nil
 	}
-	if !NetworkPeersEnabled(ctx, networkId) {
+	if err := server.HandleError(func() {
+		if networkClientsUncounted(ctx, networkId, NetworkPeersEnabled(ctx, networkId)) {
+			return
+		}
+		limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
+		connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
+		if concurrentClientLimitExceeded(limit, connectedCount) {
+			refusal = concurrentClientLimitRefusal(override, isPro, limit, Pro().MaxConcurrentClients(true), connectedCount)
+		}
+	}); err != nil {
+		glog.Warningf("[nc][%s]the connected clients did not read, so nothing is refused for them: %v\n", networkId, err)
 		return nil
 	}
-	limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
-	connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
-	if !concurrentClientLimitExceeded(limit, connectedCount) {
+	return refusal
+}
+
+// The refusal of a client limit as a sidecar.QuotaRefusal, or nil for a refusal
+// that names no limit.
+func (self *AuthNetworkClientError) quotaRefusal() *sidecar.QuotaRefusal {
+	if self == nil || self.LimitKey == "" {
 		return nil
 	}
-	return concurrentClientLimitRefusal(override, isPro, Pro().MaxConcurrentClients(true), connectedCount)
+	return &sidecar.QuotaRefusal{
+		LimitKey: self.LimitKey,
+		Limit:    self.Limit,
+		Used:     self.Used,
+		Upgrade:  self.UpgradeRequired,
+	}
 }
 
 // addProxyClientLimitToClientList marks each listed hosted proxy that the
@@ -512,10 +506,9 @@ func clientLimitUpgradeClaim(override bool, isPro bool) *bool {
 // ur.io and the extension prompt on), with a network token: never an API key,
 // whose caller is an agent. The client info is the caller's own claim. A caller
 // that claims an app only gets clients that the connection gate still holds off
-// past the limit, so it uses no more than the limit, and the top-level client
-// cap still bounds how many it creates. Devices have no create rate (only
-// hosted proxies do): such a caller can create devices up to the cap, remove
-// them and create again, as any network under its limit already could.
+// past the limit, so it uses no more than the limit however many it creates,
+// and a client that stays away goes with the idle reaper
+// (TopLevelClientIdleExpiration).
 func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) bool {
 	if authClient.ProxyConfig != nil || clientSession.ApiKeyAuthenticated {
 		return false
@@ -538,19 +531,32 @@ func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSess
 // auth-client handler quotes an agent an x402 Team month, whose clients are
 // Pro's, only for it, so neither sells a plan that would not let the client
 // connect.
-func concurrentClientLimitRefusal(override bool, isPro bool, proLimit int, connectedCount int) *AuthNetworkClientError {
-	if !override && !isPro && (proLimit <= 0 || connectedCount < proLimit) {
-		return &AuthNetworkClientError{
-			ClientLimitExceeded: true,
-			UpgradeRequired:     true,
-			Message:             "Your plan's concurrent client limit is reached. Upgrade to UR Pro to connect more clients.",
-			agentMessage:        "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one. For more, a person can add a plan at " + agentPlanUrl + ".",
-		}
+func concurrentClientLimitRefusal(override bool, isPro bool, limit int, proLimit int, connectedCount int) *AuthNetworkClientError {
+	reached := fmt.Sprintf("Your plan allows %d devices at once, and %d are connected.", limit, connectedCount)
+	if limit == 1 && connectedCount == 1 {
+		reached = "Your plan allows one device at once, and one is connected."
 	}
-	return &AuthNetworkClientError{
+	refusal := &AuthNetworkClientError{
 		ClientLimitExceeded: true,
-		Message:             "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one.",
+		Message:             reached + " Disconnect or remove another device to connect this one.",
+		LimitKey:            sidecar.QuotaLimitKeyConcurrentClients,
+		Limit:               int64(limit),
+		Used:                int64(connectedCount),
 	}
+	if !override && !isPro && (proLimit <= 0 || connectedCount < proLimit) {
+		refusal.UpgradeRequired = true
+		refusal.agentMessage = refusal.Message + " For more, a person can add a plan at " + agentPlanUrl + "."
+		refusal.Message = reached + " Disconnect another device, or upgrade to UR Pro to connect more."
+	}
+	return refusal
+}
+
+// ConcurrentClientsEnforced reports whether the plan's limit of devices refuses
+// anybody now: pro.yml's enforce_concurrent_clients, unless the live switch
+// plan_limits is closed. An Embed plan's create cap goes by
+// enforce_concurrent_clients alone.
+func ConcurrentClientsEnforced() bool {
+	return Pro().EnforceConcurrentClients && !planLimitsLifted()
 }
 
 // concurrentClientLimitExceeded reports whether a network with `connectedCount`
@@ -558,7 +564,7 @@ func concurrentClientLimitRefusal(override bool, isPro bool, proLimit int, conne
 // ProConfig.ConcurrentClientsExceeded it folds in the enforce_concurrent_clients
 // rollout switch, so while enforcement is dark it is always false.
 func concurrentClientLimitExceeded(limit int, connectedCount int) bool {
-	if !Pro().EnforceConcurrentClients {
+	if !ConcurrentClientsEnforced() {
 		return false
 	}
 	if limit <= 0 {

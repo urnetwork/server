@@ -2,8 +2,9 @@
 
 package model
 
-// Counting sidecar clients (DESIGN.md 20.8): §20.8's table, the sidecar_clients gates at
-// enrollment and connect, and the create cap per tier. MG0 holds the owner row, so these
+// Counting sidecar clients (DESIGN.md 20.8): §20.8's table, the plan's limit of devices at
+// enrollment and connect for a computer with `ur` alone (owner decision 1515; sidecar_clients
+// counts and refuses nobody), and the create cap per tier. MG0 holds the owner row, so these
 // run under -tags sidecar_pending, through .stack/server-test.sh.
 // sidecar_client_count_release_test.go holds the release leg.
 
@@ -101,7 +102,7 @@ func TestSidecarClientCountTable(t *testing.T) {
 			name     string
 			clientId server.Id
 			// whether it takes a concurrent slot, counts toward the create cap and
-			// the peer valve, and counts toward sidecar_clients
+			// the peer valve, and counts in the connected sidecar set
 			concurrent bool
 			createCap  bool
 			sidecar    bool
@@ -110,15 +111,15 @@ func TestSidecarClientCountTable(t *testing.T) {
 		}{
 			{name: "app device", clientId: kinds.appDevice, concurrent: true, createCap: true, sidecar: false, category: NetworkPeerCategoryClient, topLevel: true},
 			{name: "sidecar child", clientId: kinds.sidecarChild, concurrent: false, createCap: false, sidecar: true, category: NetworkPeerCategoryClient, topLevel: false},
-			{name: "declared no-egress", clientId: kinds.declaredSidecar, concurrent: false, createCap: false, sidecar: true, category: NetworkPeerCategorySidecar, topLevel: true},
+			{name: "declared no-egress", clientId: kinds.declaredSidecar, concurrent: true, createCap: false, sidecar: true, category: NetworkPeerCategorySidecar, topLevel: true},
 			{name: "with egress", clientId: kinds.egressSidecar, concurrent: true, createCap: true, sidecar: true, category: NetworkPeerCategoryClient, topLevel: true},
 		} {
 			_, topLevel, category, peer, _ := GetNetworkPeerProfile(ctx, c.clientId)
 			if peer == nil || topLevel != c.topLevel || category != c.category {
 				t.Errorf("%s: top-level %t, category %d", c.name, topLevel, category)
 			}
-			// the concurrent gate refuses a counted client with the slot taken,
-			// and passes an exempt one
+			// the concurrent gate refuses a device with the slot taken, and passes a
+			// child, whose device counts already
 			if canConnect := CanConnectNetworkPeer(ctx, c.clientId, false); canConnect == c.concurrent {
 				t.Errorf("%s: concurrent gate passes %t, want counted %t", c.name, canConnect, c.concurrent)
 			}
@@ -134,14 +135,16 @@ func TestSidecarClientCountTable(t *testing.T) {
 		})
 		connect.AssertEqual(t, count, 3)
 
-		// sidecar_clients counts every marked client its residents register, child
-		// and declared included, and never the app device
+		// the connected sidecar set counts every marked client its residents register,
+		// child and declared included, and never the app device, and refuses none of
+		// them: a number for sidecar_clients is no limit
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 20})()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
 		connect.AssertEqual(t, SidecarClientCountingOn(), true)
 		for _, clientId := range []server.Id{kinds.sidecarChild, kinds.declaredSidecar, kinds.egressSidecar} {
 			admission := AdmitSidecarClient(ctx, clientId, time.Hour)
 			connect.AssertEqual(t, admission.Admitted && admission.Added, true)
+			connect.AssertEqual(t, admission.Limit, int64(-1))
 		}
 		connect.AssertEqual(t, AdmitSidecarClient(ctx, kinds.appDevice, time.Hour).NetworkId == nil, true)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(3))
@@ -156,7 +159,6 @@ func TestSidecarClientCountTable(t *testing.T) {
 			admission := AdmitSidecarClient(ctx, clientId, time.Hour)
 			connect.AssertEqual(t, admission.Admitted && admission.NetworkId == nil, true)
 		}
-		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) == nil, true)
 		stop()
 		connect.AssertEqual(t, attempts(), uint64(0))
 	})
@@ -169,7 +171,7 @@ func TestDeclaredClientUnlisted(t *testing.T) {
 		ctx := context.Background()
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("declared%s", networkId), server.NewId())
-		for i := 0; i < LimitTopLevelClientIdsPerNetwork+1; i += 1 {
+		for i := 0; i < NetworkPeersMaxRecentClients+1; i += 1 {
 			testingSidecarCountClient(t, ctx, networkId, nil, true, true, true)
 		}
 		Testing_ClearNetworkPeersEnabledCache()
@@ -178,7 +180,7 @@ func TestDeclaredClientUnlisted(t *testing.T) {
 		// the same count of ordinary clients turns the peer list off
 		other := server.NewId()
 		Testing_CreateNetwork(ctx, other, fmt.Sprintf("ordinary%s", other), server.NewId())
-		for i := 0; i < LimitTopLevelClientIdsPerNetwork+1; i += 1 {
+		for i := 0; i < NetworkPeersMaxRecentClients+1; i += 1 {
 			testingSidecarCountClient(t, ctx, other, nil, false, false, false)
 		}
 		Testing_ClearNetworkPeersEnabledCache()
@@ -192,105 +194,128 @@ func TestDeclaredClientUnlisted(t *testing.T) {
 	})
 }
 
-// The 21st connected Community sidecar: enrollment's check answers sidecar_clients'
-// refusal, an upgrade since Pro lifts it, and the connect gate refuses a new one, adding
-// nothing, while a re-nomination of a connected one and a client with no mark pass.
-func TestSidecarClientsLimitAtEnrollmentAndConnect(t *testing.T) {
+// The 21st computer with `ur` alone on a plan of twenty devices: the room enrollment asks for is
+// none, an upgrade since Pro allows more, and the connect gate refuses a new one, adding nothing,
+// while a re-nomination of a connected one and a device's child pass. sidecar_clients refuses
+// nobody meanwhile, whatever number a file gives it.
+func TestSidecarDevicesLimitAtEnrollmentAndConnect(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(20, 200)()
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 20})()
-		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"sidecar_clients": 200})()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
 		kinds := testingSidecarCountKinds(t, ctx)
 
-		connected := []*SidecarClientAdmission{}
+		connected := []*NetworkPeerAdmission{}
 		for i := 0; i < 20; i += 1 {
 			clientId := testingSidecarCountClient(t, ctx, kinds.networkId, nil, true, true, true)
-			admission := AdmitSidecarClient(ctx, clientId, time.Hour)
+			connect.AssertEqual(t, NetworkDeviceRoom(ctx, kinds.networkId, nil).Fits(1), true)
+			admission := AdmitNetworkPeer(ctx, clientId, false, time.Hour)
 			connect.AssertEqual(t, admission.Admitted, true)
 			connect.AssertEqual(t, admission.Added, true)
+			connect.AssertEqual(t, admission.ConnectedCount, i)
 			connect.AssertEqual(t, *admission.NetworkId, kinds.networkId)
 			connected = append(connected, admission)
+			// as its nomination does next: counted, and refused by no number
+			sidecarAdmission := AdmitSidecarClient(ctx, clientId, time.Hour)
+			connect.AssertEqual(t, sidecarAdmission.Admitted && sidecarAdmission.Added, true)
+			connect.AssertEqual(t, sidecarAdmission.Limit, int64(-1))
+			connect.AssertEqual(t, *sidecarAdmission.NetworkId, kinds.networkId)
 		}
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, kinds.networkId), 20)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(20))
 
-		refusal := SidecarClientsExceeded(ctx, kinds.networkId)
-		if refusal == nil {
-			t.Fatal("the 21st sidecar was admitted at enrollment")
+		room := NetworkDeviceRoom(ctx, kinds.networkId, nil)
+		if room.Fits(1) {
+			t.Fatalf("the 21st sidecar was admitted at enrollment: %+v", room)
 		}
-		connect.AssertEqual(t, refusal.LimitKey, "sidecar_clients")
+		refusal := room.Refusal()
+		connect.AssertEqual(t, refusal.LimitKey, "concurrent_clients")
 		connect.AssertEqual(t, refusal.Limit, int64(20))
 		connect.AssertEqual(t, refusal.Used, int64(20))
 		connect.AssertEqual(t, refusal.Upgrade, true)
 
-		// the same answer inside an enrollment's transaction
-		server.Tx(ctx, func(tx server.PgTx) {
-			inTx := SidecarClientsExceededInTx(ctx, tx, kinds.networkId)
-			if inTx == nil || *inTx != *refusal {
-				t.Fatalf("in a transaction: %+v, want %+v", inTx, refusal)
-			}
-		})
-
-		twentyFirst := testingSidecarCountClient(t, ctx, kinds.networkId, nil, true, true, false)
-		refused := AdmitSidecarClient(ctx, twentyFirst, time.Hour)
+		twentyFirst := testingSidecarCountClient(t, ctx, kinds.networkId, nil, true, true, true)
+		refused := AdmitNetworkPeer(ctx, twentyFirst, false, time.Hour)
 		connect.AssertEqual(t, refused.Admitted, false)
-		connect.AssertEqual(t, refused.Limit, int64(20))
-		connect.AssertEqual(t, refused.UsedCount, int64(20))
-		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(20))
-		// connected clients stay: a re-nomination is no new connection, keeps the entry
-		// it finds, and its mark, kept from the first ask, costs it no query
-		attempts, stop := server.DenyPostgresForTest(t)
-		again := AdmitSidecarClient(ctx, connected[0].ClientId, time.Hour)
-		stop()
-		connect.AssertEqual(t, attempts(), uint64(0))
+		connect.AssertEqual(t, refused.NetworkId == nil && !refused.Added, true)
+		connect.AssertEqual(t, refused.Limit, 20)
+		connect.AssertEqual(t, refused.ConnectedCount, 20)
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, kinds.networkId), 20)
+		// connected clients stay: a re-nomination is no new connection and keeps the
+		// entry it finds
+		again := AdmitNetworkPeer(ctx, connected[0].ClientId, false, 2*time.Hour)
 		connect.AssertEqual(t, again.Admitted, true)
 		connect.AssertEqual(t, again.Added, false)
-		// the app device carries no mark
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, kinds.appDevice, time.Hour).Admitted, true)
+		// and its sidecar mark, kept from the first ask, costs it no query
+		attempts, stop := server.DenyPostgresForTest(t)
+		sidecarAgain := AdmitSidecarClient(ctx, connected[0].ClientId, time.Hour)
+		stop()
+		connect.AssertEqual(t, attempts(), uint64(0))
+		connect.AssertEqual(t, sidecarAgain.Admitted, true)
+		connect.AssertEqual(t, sidecarAgain.Added, false)
+		// a device's own sidecar takes no place, and the device itself would
+		child := AdmitNetworkPeer(ctx, kinds.sidecarChild, false, time.Hour)
+		connect.AssertEqual(t, child.Admitted && child.NetworkId == nil, true)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, kinds.appDevice, false, time.Hour).Admitted, false)
 
 		// one leaves, and the next is admitted
-		RemoveNetworkSidecarClient(ctx, kinds.networkId, again.ClientId, again.ExpiryMs)
-		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) == nil, true)
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, twentyFirst, time.Hour).Admitted, true)
+		RemoveNetworkPeerHold(ctx, kinds.networkId, again.ClientId, again.HoldExpiryMs)
+		connect.AssertEqual(t, NetworkDeviceRoom(ctx, kinds.networkId, nil).Fits(1), true)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, twentyFirst, false, time.Hour).Admitted, true)
+		connect.AssertEqual(t, NetworkDeviceRoom(ctx, kinds.networkId, nil).Fits(1), false)
 
-		// none: no limit
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": -1})()
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, connected[0].ClientId, time.Hour).Added, true)
-		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(21))
-		connect.AssertEqual(t, SidecarClientsExceeded(ctx, kinds.networkId) == nil, true)
+		// none: no limit, and nothing held for one
+		defer Testing_SetConcurrentClientsLimit(0, 0)()
+		unlimited := AdmitNetworkPeer(ctx, connected[0].ClientId, false, time.Hour)
+		connect.AssertEqual(t, unlimited.Admitted && unlimited.NetworkId == nil, true)
+		connect.AssertEqual(t, NetworkDeviceRoom(ctx, kinds.networkId, nil).Fits(1), true)
 	})
 }
 
 // An entry counts only until its expiry: a resident that stopped refreshing it drops out
-// of sidecar_clients, the gate judges its client as a new connection, and the next write
-// ages it out.
+// of the connected sidecar set, whose next write ages it out, and of the network's devices,
+// whose gate judges its client as a new connection.
 func TestSidecarClientEntryExpires(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer Testing_SetEnforceSidecarLimits(true)()
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
 		kinds := testingSidecarCountKinds(t, ctx)
 		live := kinds.declaredSidecar
 		lapsed := kinds.egressSidecar
 		Testing_AddNetworkSidecarClient(ctx, kinds.networkId, live, time.Hour)
 		Testing_AddNetworkSidecarClient(ctx, kinds.networkId, lapsed, -time.Second)
+		Testing_AddNetworkSidecarClient(ctx, kinds.networkId, kinds.sidecarChild, -time.Second)
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(1))
 
-		// the lapsed client is no connected one: with the one slot taken, it is refused,
-		// and its expired entry aged out
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, lapsed, time.Hour).Admitted, false)
+		// the lapsed client is no connected one: its gate adds it anew, and the other
+		// expired entry is aged out
+		readmitted := AdmitSidecarClient(ctx, lapsed, time.Hour)
+		connect.AssertEqual(t, readmitted.Admitted && readmitted.Added, true)
 		var remaining int64
 		server.Redis(ctx, func(r server.RedisClient) {
 			remaining = r.ZCard(ctx, networkSidecarConnectedKey(kinds.networkId)).Val()
 		})
-		connect.AssertEqual(t, remaining, int64(1))
-		connect.AssertEqual(t, AdmitSidecarClient(ctx, live, time.Hour).Admitted, true)
+		connect.AssertEqual(t, remaining, int64(2))
+		connect.AssertEqual(t, AdmitSidecarClient(ctx, live, time.Hour).Added, false)
+
+		// the plan's one device: the one whose entry lapsed has lost its place to the
+		// one that connected since
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(1, 1)()
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, lapsed, false, time.Millisecond).Added, true)
+		time.Sleep(20 * time.Millisecond)
+		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, kinds.networkId), 0)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, live, false, time.Hour).Added, true)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, lapsed, false, time.Hour).Admitted, false)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, live, false, time.Hour).Admitted, true)
 	})
 }
 
-// §20.8's create cap per tier: pro.yml's top_level_client_limit, an Embed row over it,
-// `none` as the largest allowance, and the constant 100 for an absent value.
-func TestTopLevelClientCreateCapPerTier(t *testing.T) {
+// No plan has a create cap (owner decision 1530), whatever number a file or an older one gives the retired key, and an
+// absent pro.yml brings none back. An Embed row is a network's own, on any plan.
+func TestTopLevelClientCreateCapIsAnEmbedRowsAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		free := server.NewId()
@@ -301,33 +326,36 @@ func TestTopLevelClientCreateCapPerTier(t *testing.T) {
 		testingAddTierBalance(t, ctx, pro, true, now.Add(-time.Hour), now.Add(time.Hour))
 		UpdateProNetwork(ctx, pro)
 
-		limitOf := func(networkId server.Id) (limit int) {
+		capOf := func(networkId server.Id) (limit int, capped bool) {
 			server.Tx(ctx, func(tx server.PgTx) {
-				limit = networkTopLevelClientLimitInTx(ctx, tx, networkId)
+				limit, capped = readNetworkTopLevelClientLimit(ctx, tx, networkId)
 			})
 			return
 		}
+		requireNone := func() {
+			t.Helper()
+			for _, networkId := range []server.Id{free, pro} {
+				if limit, capped := capOf(networkId); limit != 0 || capped {
+					t.Fatalf("a network without an Embed row has a create cap of %d", limit)
+				}
+			}
+		}
+		requireNone()
+		for _, limit := range []int64{0, 3, 100} {
+			restore := []func(){}
+			for _, tier := range []NetworkTier{NetworkTierFree, NetworkTierPro, NetworkTierTeam} {
+				restore = append(restore, Testing_SetSidecarLimits(tier, map[string]int64{"top_level_client_limit": limit}))
+			}
+			requireNone()
+			for _, undo := range restore {
+				undo()
+			}
+		}
 
-		// absent: every tier reads zero, and the cap is the constant
-		restore := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"top_level_client_limit": 0})
-		restorePro := Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"top_level_client_limit": 0})
-		restoreTeam := Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"top_level_client_limit": 0})
-		connect.AssertEqual(t, limitOf(free), LimitTopLevelClientIdsPerNetwork)
-		connect.AssertEqual(t, limitOf(pro), LimitTopLevelClientIdsPerNetwork)
-		restoreTeam()
-		restorePro()
-		restore()
-
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"top_level_client_limit": 3})()
-		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"top_level_client_limit": 50})()
-		defer Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"top_level_client_limit": -1})()
-		connect.AssertEqual(t, limitOf(free), 3)
-		connect.AssertEqual(t, limitOf(pro), 50)
-		connect.AssertEqual(t, tierTopLevelClientLimit(NetworkTierTeam), MaxNetworkTopLevelClientLimit)
-
-		// an Embed row still wins
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, free, 250), nil)
-		connect.AssertEqual(t, limitOf(free), 250)
+		limit, capped := capOf(free)
+		connect.AssertEqual(t, limit, 250)
+		connect.AssertEqual(t, capped, true)
 	})
 }
 
@@ -347,7 +375,6 @@ func TestSidecarClientCountsFromItsGate(t *testing.T) {
 		connect.AssertEqual(t, GetNetworkSidecarConnectedCount(ctx, kinds.networkId), int64(0))
 
 		Testing_SetEnforceSidecarLimits(true)
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"sidecar_clients": 20})()
 		for _, c := range []struct {
 			clientId server.Id
 			counted  bool

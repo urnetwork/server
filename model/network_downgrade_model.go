@@ -27,8 +27,8 @@ package model
 //   - dns_entries: the newest user RRsets past the limit are withheld through the journal with their rows kept
 //     (DnsWithholdOverQuotaInTx). The limit counts a network's RRsets in every root, so each root is given the
 //     share of the limit its oldest RRsets take, and the newest go whichever root holds them.
-//   - Custom web hosts use the remaining DNS and TLS units on every plan. Keep the oldest first, preserving
-//     the mail routes, MX and TLSA. The SMTP gate checks verified domains independently.
+//   - Custom web hosts use the remaining dns_entries units on every plan, and no tls_endpoints (owner decision
+//     1509). Keep the oldest first, preserving the mail routes, MX and TLSA. The SMTP gate checks verified domains independently.
 //   - tls_endpoints: the network's published (host, port) names are counted as its projection lists them
 //     (TlsPublishedNamesSource), and while they pass the limit, hosts that hold a standing name, one with no
 //     expiry, are killed with reason quota:downgrade, last in host order first, until the rest fit. A grant with
@@ -302,6 +302,9 @@ func networkSidecarLimitsOfTier(ctx context.Context, networkId server.Id, tier N
 		})
 	}
 	limits := Pro().tierForSeats(tier, seatCount).Sidecar
+	if planLimitsLifted() {
+		limits = limits.lifted()
+	}
 	for limitKey, limitValue := range networkSidecarLimitSnapshotLocal.keyValues(ctx, nil, networkId) {
 		limits = limits.withLimit(limitKey, limitValue)
 	}
@@ -495,8 +498,8 @@ func applyNetworkDowngradeDns(ctx context.Context, networkId server.Id, mode net
 	return errors.Join(errs...)
 }
 
-// A custom host uses one unit of both quotas (D-TIER-26). Keep existing RRsets and published names first,
-// then the oldest mappings that still fit. Leave strict MX routes intact and allow pending checks to finish.
+// A custom host uses one unit of dns_entries, and no endpoint (owner decision 1509). Keep existing RRsets first, then
+// the oldest mappings that still fit. Leave strict MX routes intact and allow pending checks to finish.
 func applyNetworkDowngradeCustomHosts(ctx context.Context, networkId server.Id, mode networkDowngradeMode, limits *ProSidecarLimits, now time.Time, result *ApplyNetworkDowngradesResult) error {
 	var rows []*DnsCustomHostRow
 	server.Db(ctx, func(conn server.PgConn) {
@@ -509,13 +512,6 @@ func applyNetworkDowngradeCustomHosts(ctx context.Context, networkId server.Id, 
 	if limit := networkDowngradeLimit(limits, DnsEntriesLimitKey); limit >= 0 {
 		records := max(0, DnsEntryCount(ctx, networkId)-int64(len(rows)))
 		room = min(room, max(0, limit-records))
-	}
-	if limit := networkDowngradeLimit(limits, sidecar.AclTlsEndpointsLimitKey); limit >= 0 && room > 0 {
-		publishedCount, err := dnsPublishedEndpointCount(ctx, networkId, now)
-		if err != nil {
-			return err
-		}
-		room = min(room, max(0, limit-publishedCount))
 	}
 	for _, row := range rows {
 		if row.StrictMx() || row.State == sidecar.DnsCustomHostStatePending {

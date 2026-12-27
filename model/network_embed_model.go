@@ -137,8 +137,8 @@ type NetworkEmbed struct {
 	Enabled bool `json:"enabled"`
 	// enabled now, or until a disable. Not served: the ctl shows it
 	EverEnabled bool `json:"-"`
-	// the effective top-level client allowance: the Embed plan override, or the
-	// default
+	// the Embed plan's top-level client allowance, 0 for a network without one,
+	// which has no limit of them
 	ClientLimit int `json:"client_limit"`
 	// exactly what the create cap counts (countNetworkActiveTopLevelClients)
 	ActiveClientCount int `json:"active_client_count"`

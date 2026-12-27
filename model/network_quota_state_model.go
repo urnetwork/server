@@ -569,7 +569,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 		return nil, ErrNetworkQuotaStateUnavailable
 	}
 	settings := networkQuotaStateSettings
-	enforced := Pro().EnforceSidecarLimits
+	// a closed plan_limits lifts the storage refusals, and never a spent network's, which is money
+	enforced := Pro().EnforceSidecarLimits && !planLimitsLifted()
 	type overRow struct {
 		networkId       server.Id
 		storedByteCount int64

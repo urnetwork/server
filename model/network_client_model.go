@@ -48,11 +48,6 @@ const NetworkClientHandlerHeartbeatTimeout = 60 * time.Second
 // 2025-08-29 increase this for now to allow larger providers to come online
 const LimitClientIdsPerNetwork = 100000
 
-// top-level clients (no `source_client_id`) are the network peers
-// (see peer_model.go). Only top-level clients get peer subscriptions,
-// so the active count per network is limited.
-const LimitTopLevelClientIdsPerNetwork = 100
-
 const MaxClientRoleCount = 32
 const MaxClientRoleLength = 128
 const MaxClientPrincipalLength = 256
@@ -387,6 +382,13 @@ type AuthNetworkClientError struct {
 	// 326), the code POST /network/enroll answers it with. Empty, and so absent
 	// from the body, for every other refusal, so their bodies are what they were
 	Code string `json:"code,omitempty"`
+	// with ClientLimitExceeded, which limit of the plan refused, as a
+	// sidecar.QuotaRefusal names it: the devices connected at once
+	// (concurrent_clients), the limit, and how many count now. Absent from every
+	// other refusal, an Embed plan's create cap among them.
+	LimitKey string `json:"limit_key,omitempty"`
+	Limit    int64  `json:"limit,omitempty"`
+	Used     int64  `json:"used,omitempty"`
 }
 
 type ProxyConfigResult struct {
@@ -854,9 +856,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// (concurrentClientLimitRefusal). A URnetwork app's sign-in skips this
 		// gate and is held off at connection instead, where the app shows what
 		// to do (concurrentLimitCreationExempt). A client declared no-egress is
-		// exempt too (§20.8): a top-level mint's marks are its request's.
+		// a device like any other (owner decision 1515).
 		var concurrentLimitRefusal *AuthNetworkClientError
-		if authClient.SourceClientId == nil && !authClient.ProvideIntent && !requestedMarks.declaresNoEgress && !concurrentLimitCreationExempt(authClient, clientSession) {
+		if authClient.SourceClientId == nil && !authClient.ProvideIntent && !concurrentLimitCreationExempt(authClient, clientSession) {
 			concurrentLimitRefusal = networkConcurrentClientLimitRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 		}
 		// A hosted proxy is limited on its own, and always
@@ -1207,35 +1209,28 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			var deviceId server.Id
 
 			if authClient.SourceClientId == nil {
-				// only top-level clients get peer subscriptions, so the active
-				// count is hard limited (see peer_model.go). Gated by
-				// enforce_concurrent_clients: while the concurrent-client rollout
-				// is dark, this cap is not enforced and no count runs at all (see
-				// pro.yml). Provisioning must never be refused while dark. A
-				// provider install (provide intent) is exempt and is not counted:
-				// it never becomes a peer (NetworkPeerCategoryProvider). A hosted
-				// proxy is neither counted nor capped here: its own cap and create
-				// rate govern it (owner decision 2026-11-08). The limit is per
-				// network: an Embed plan raises it (see
-				// network_client_limit_model.go); the peer valve keeps the constant.
-				// a declared no-egress client is exempt like a provider (§20.8)
+				// a network on an Embed plan has at most its allowance of
+				// active top-level clients (network_client_limit_model.go). No
+				// other network has a limit of them (owner decision 1530): what
+				// counts there is how many are connected (AdmitNetworkPeer).
+				// Gated by enforce_concurrent_clients: while that is dark no
+				// count runs at all. A provider install (provide intent) is
+				// exempt and not counted, being no peer
+				// (NetworkPeerCategoryProvider), and so is a declared no-egress
+				// client (§20.8). A hosted proxy is neither counted nor capped
+				// here: its own cap and create rate govern it (owner decision
+				// 2026-11-08).
 				if Pro().EnforceConcurrentClients && !authClient.ProvideIntent && authClient.ProxyConfig == nil && !marks.declaresNoEgress {
-					topLevelClientLimit := networkTopLevelClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
+					topLevelClientLimit, capped := readNetworkTopLevelClientLimit(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
 					// the count stops at the limit since only the threshold matters
-					topLevelClientCount := countNetworkActiveTopLevelClients(
+					if capped && topLevelClientLimit <= countNetworkActiveTopLevelClients(
 						clientSession.Ctx,
 						tx,
 						clientSession.ByJwt.NetworkId,
 						topLevelClientLimit+1,
 						topLevelClientCountExamineBudget,
-					)
-					if topLevelClientLimit <= topLevelClientCount {
-						authClientResult = &AuthNetworkClientResult{
-							Error: &AuthNetworkClientError{
-								ClientLimitExceeded: true,
-								Message:             "Client limit exceeded.",
-							},
-						}
+					) {
+						authClientResult = &AuthNetworkClientResult{Error: topLevelClientCapRefusal()}
 						return
 					}
 				}

@@ -40,6 +40,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 )
 
@@ -123,6 +126,81 @@ func deriveNetworkAbuseStanding(
 	}
 	standing.Standing = AbuseStandingStandard
 	return standing
+}
+
+// When the network's first days end, during which its publishes and DNS entries have a lower limit on every plan
+// (§21.7's probation): what a refusal of those limits says (QuotaRefusal.UntilMs), so that a person knows until when.
+// nil for a network past them, and for one that a restriction holds to the same limits beyond them: its end is a
+// review's to give, so it is never said. One row by its key.
+func networkFirstDaysEndTimeWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) *time.Time {
+	stateColumns, stateJoin := `NULL::varchar, NULL::timestamp`, ``
+	if server.SidecarMg5Linked() {
+		stateColumns = `network_abuse_state.state, network_abuse_state.until_time`
+		stateJoin = `LEFT JOIN network_abuse_state ON network_abuse_state.network_id = network.network_id`
+	}
+	var endTime *time.Time
+	result, err := query.Query(
+		ctx,
+		`SELECT network.create_time, `+stateColumns+` FROM network `+stateJoin+` WHERE network.network_id = $1`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var createTime time.Time
+			var state *string
+			var stateUntilTime *time.Time
+			server.Raise(result.Scan(&createTime, &state, &stateUntilTime))
+			endTime = firstDaysEndTime(createTime, state != nil, stateUntilTime, now)
+		}
+	})
+	return endTime
+}
+
+// The end of the first days of a network created at createTime, nil once they are over, and where a state of its abuse
+// review outlasts them, one with no end included.
+func firstDaysEndTime(createTime time.Time, hasState bool, stateUntilTime *time.Time, now time.Time) *time.Time {
+	endTime := createTime.Add(DefaultAbuseSettings().ProbationAge)
+	if !now.Before(endTime) {
+		return nil
+	}
+	if hasState && (stateUntilTime == nil || endTime.Before(*stateUntilTime)) {
+		return nil
+	}
+	return &endTime
+}
+
+// networkFirstDaysEndTimeWithConn on a connection of its own.
+func NetworkFirstDaysEndTime(ctx context.Context, networkId server.Id) (endTime *time.Time) {
+	server.Db(ctx, func(conn server.PgConn) {
+		endTime = networkFirstDaysEndTimeWithConn(ctx, conn, networkId, server.NowUtc())
+	})
+	return
+}
+
+// The limits with the end of the network's first days, as GET /sidecar/limits answers them. A read that fails leaves
+// it out: it explains a refusal, and refuses nothing.
+func NetworkFirstDaysLimits(ctx context.Context, networkId server.Id, limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
+	var endTime *time.Time
+	if failure := server.HandleError(func() {
+		endTime = NetworkFirstDaysEndTime(ctx, networkId)
+	}); failure != nil {
+		glog.Warningf("[quota]%s: the end of its first days did not read: %v\n", networkId, failure)
+		return limits
+	}
+	if limits == nil || endTime == nil {
+		return limits
+	}
+	withFirstDays := *limits
+	withFirstDays.FirstDaysEndTime = endTime
+	return &withFirstDays
+}
+
+// endTime as QuotaRefusal.UntilMs has it, 0 for none.
+func quotaRefusalUntilMs(endTime *time.Time) int64 {
+	if endTime == nil {
+		return 0
+	}
+	return endTime.UnixMilli()
 }
 
 // Each network's facts at now in one statement, its network_verified as well when withVerified, keyed by network. A

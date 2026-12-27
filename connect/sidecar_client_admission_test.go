@@ -2,10 +2,11 @@
 
 package connect
 
-// sidecar_clients' admission at the exchange (DESIGN.md 20.7, 20.8): nominations of a
-// network's sidecar clients that run together never admit more than its limit, however
-// they interleave. The owner row is MG0's, so these run under -tags sidecar_pending,
-// through .stack/server-test.sh.
+// The admission of computers with `ur` alone at the exchange (DESIGN.md 20.7, 20.8; owner
+// decision 1515): nominations of a network's sidecar clients that run together never admit
+// more than its plan's devices, however they interleave, and the connected sidecar set
+// counts those admitted and refuses nobody. The owner row is MG0's, so these run under -tags
+// sidecar_pending, through .stack/server-test.sh.
 
 import (
 	"context"
@@ -63,55 +64,61 @@ func testingSidecarAdmissionClients(t testing.TB, ctx context.Context, count int
 	return networkId, clientIds
 }
 
-// The e2e case's shape at the exchange: twelve sidecars of one network nominate at once
-// against a limit of three. Exactly three are nominated and counted, and each other one
-// is refused as over the limit. Before the gate counted and added in one step, every
-// nomination here passed: each read the set before any of them was in it, since a
-// connection joined the set only at its announce or its resident's poll.
+// The e2e case's shape at the exchange: twelve computers with `ur` alone of one network
+// nominate at once against a limit of three. Exactly three are nominated and counted, and
+// each other one is refused as over the limit, and is in neither count. The gate counts and
+// adds in one step: a connection registers only at its announce or its resident's poll, long
+// after all twelve have asked. A smaller number for sidecar_clients refuses none of the three.
 func TestExchangeSidecarClientNominationsNeverPastLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		limit := 3
 		count := 12
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(limit, limit)()
 		defer model.Testing_SetEnforceSidecarLimits(true)()
-		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"sidecar_clients": int64(limit)})()
+		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
 		model.Testing_ForgetSidecarClientMarks()
 		exchange := testingSidecarAdmissionExchange(t, ctx)
 		networkId, clientIds := testingSidecarAdmissionClients(t, ctx, count)
 
 		nominated := make([]bool, count)
+		limited := make([]bool, count)
 		start := make(chan struct{})
 		var group sync.WaitGroup
 		for index, clientId := range clientIds {
 			group.Go(func() {
 				<-start
-				nominated[index] = exchange.NominateLocalResident(clientId, server.NewId(), nil)
+				nominated[index], limited[index], _ = exchange.nominateLocalResident(ctx, clientId, server.NewId(), nil, residentNominationArgs{})
 			})
 		}
 		close(start)
 		group.Wait()
 
 		nominatedCount := 0
-		for _, ok := range nominated {
+		for index, ok := range nominated {
 			if ok {
 				nominatedCount += 1
 			}
+			connect.AssertEqual(t, limited[index], !ok)
 		}
 		connect.AssertEqual(t, nominatedCount, limit)
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), limit)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(limit))
 	})
 }
 
-// A nomination that fails after its gate added the client's entry releases it: here the
+// A nomination that fails after its gates added the client releases what each added: here the
 // client's resident record already names the same instance, so NominateResident refuses,
-// and the network's one slot is free again for the next sidecar.
+// and the network's one place is free again for the next computer.
 func TestExchangeSidecarClientFailedNominationReleasesItsEntry(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		defer model.Testing_SetEnforceSidecarLimits(true)()
-		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
 		model.Testing_ForgetSidecarClientMarks()
 		exchange := testingSidecarAdmissionExchange(t, ctx)
 		networkId, clientIds := testingSidecarAdmissionClients(t, ctx, 2)
@@ -130,16 +137,18 @@ func TestExchangeSidecarClientFailedNominationReleasesItsEntry(t *testing.T) {
 		}
 		connect.AssertEqual(t, exchange.NominateLocalResident(clientIds[0], instanceId, nil), false)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(0))
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 0)
 
 		connect.AssertEqual(t, exchange.NominateLocalResident(clientIds[1], server.NewId(), nil), true)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
 	})
 }
 
 // A resident's poll, while it holds a transport: an entry lost while its last write was
-// live is put back with the network full, and one that lapsed is refused with the network
-// full, the poll answering false so the resident closes, and admitted again with room.
-func TestResidentPollKeepsLostAndRefusesLapsedSidecarEntry(t *testing.T) {
+// live and one that lapsed are each put back, however many are connected and whatever number
+// a file gives sidecar_clients, and the poll answers true, so the resident stays.
+func TestResidentPollPutsBackALostAndALapsedSidecarEntry(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -183,20 +192,22 @@ func TestResidentPollKeepsLostAndRefusesLapsedSidecarEntry(t *testing.T) {
 			return held, resident.sidecarCountExpiryMs.Load()
 		}
 
-		// lost while live, the network full of another: put back, past the limit
+		// lost while live, another in the set: put back
 		model.Testing_AddNetworkSidecarClient(ctx, networkId, occupant, time.Hour)
 		held, expiryMs := poll(server.NowUtc().Add(time.Hour).UnixMilli())
 		connect.AssertEqual(t, held, true)
 		connect.AssertEqual(t, server.NowUtc().UnixMilli() < expiryMs, true)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(2))
 
-		// lapsed, the network full: refused, and nothing written
+		// lapsed, another in the set: put back
 		model.RemoveNetworkSidecarClient(ctx, networkId, clientIds[0], expiryMs)
-		held, _ = poll(server.NowUtc().Add(-time.Second).UnixMilli())
-		connect.AssertEqual(t, held, false)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
+		held, expiryMs = poll(server.NowUtc().Add(-time.Second).UnixMilli())
+		connect.AssertEqual(t, held, true)
+		connect.AssertEqual(t, server.NowUtc().UnixMilli() < expiryMs, true)
+		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(2))
 
-		// lapsed, with room: admitted again
+		// lapsed, the set gone: put back
 		server.Redis(ctx, func(r server.RedisClient) {
 			r.Del(ctx, fmt.Sprintf("{sq_%s}connected_sidecar", networkId))
 		})
@@ -210,14 +221,15 @@ func TestResidentPollKeepsLostAndRefusesLapsedSidecarEntry(t *testing.T) {
 // A resident replaced by a newer nomination of its client, as a reconnect replaces one,
 // keeps the client's entry through its cleanup: the newer gate kept the entry at a later
 // expiry, and the replaced resident's close removes only the entry its own last write
-// left. The network's one slot stays the client's, and a further sidecar is still refused,
-// where the close's removal of the entry by client id let it in.
+// left. The network's one place stays the client's the same way, and a further computer is
+// still refused, where a close's removal by client id would let it in.
 func TestExchangeReplacedSidecarResidentKeepsItsSuccessorsEntry(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		defer model.Testing_SetEnforceSidecarLimits(true)()
-		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"sidecar_clients": 1})()
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
 		model.Testing_ForgetSidecarClientMarks()
 		exchange := testingSidecarAdmissionExchange(t, ctx)
 		networkId, clientIds := testingSidecarAdmissionClients(t, ctx, 2)
@@ -244,6 +256,9 @@ func TestExchangeReplacedSidecarResidentKeepsItsSuccessorsEntry(t *testing.T) {
 			t.Fatal("the replaced resident was never cleaned up")
 		}
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
-		connect.AssertEqual(t, exchange.NominateLocalResident(clientIds[1], server.NewId(), nil), false)
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
+		nominated, limited, _ := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
+		connect.AssertEqual(t, nominated, false)
+		connect.AssertEqual(t, limited, true)
 	})
 }

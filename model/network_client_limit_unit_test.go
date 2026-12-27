@@ -8,6 +8,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar"
 )
 
 // Pure tests: no database or redis.
@@ -125,28 +126,31 @@ func TestConcurrentClientLimitExceeded(t *testing.T) {
 // The concurrent limit's refusal asks for an upgrade only when an upgrade lifts
 // the limit: a free network with no Embed plan row whose Pro tier allows more
 // than are connected. Every refusal says the client limit is exceeded, so the
-// apps can tell it from any other refusal and say how to free a slot.
+// apps can tell it from any other refusal and say how to free a slot, and it
+// names the limit, its number and how many are connected, which are the quota
+// refusal's an enrollment answers.
 func TestConcurrentClientLimitRefusalOffersUpgradeOnlyWhenItLiftsTheLimit(t *testing.T) {
 	cases := []struct {
 		override        bool
 		isPro           bool
+		limit           int
 		proLimit        int
 		connectedCount  int
 		upgradeRequired bool
 	}{
 		// free at the free limit, the Pro tier has room
-		{override: false, isPro: false, proLimit: 1000, connectedCount: 2, upgradeRequired: true},
+		{override: false, isPro: false, limit: 2, proLimit: 1000, connectedCount: 2, upgradeRequired: true},
 		// free, the Pro tier is unlimited
-		{override: false, isPro: false, proLimit: 0, connectedCount: 2, upgradeRequired: true},
+		{override: false, isPro: false, limit: 2, proLimit: 0, connectedCount: 2, upgradeRequired: true},
 		// free, but as many are connected as the Pro tier allows
-		{override: false, isPro: false, proLimit: 2, connectedCount: 2, upgradeRequired: false},
+		{override: false, isPro: false, limit: 2, proLimit: 2, connectedCount: 2, upgradeRequired: false},
 		// Pro at the Pro limit
-		{override: false, isPro: true, proLimit: 1000, connectedCount: 1000, upgradeRequired: false},
+		{override: false, isPro: true, limit: 1000, proLimit: 1000, connectedCount: 1000, upgradeRequired: false},
 		// an Embed plan row, whatever the tier would allow
-		{override: true, isPro: false, proLimit: 1000, connectedCount: 5, upgradeRequired: false},
+		{override: true, isPro: false, limit: 5, proLimit: 1000, connectedCount: 5, upgradeRequired: false},
 	}
 	for _, c := range cases {
-		refusal := concurrentClientLimitRefusal(c.override, c.isPro, c.proLimit, c.connectedCount)
+		refusal := concurrentClientLimitRefusal(c.override, c.isPro, c.limit, c.proLimit, c.connectedCount)
 		if !refusal.ClientLimitExceeded {
 			t.Errorf("%+v: the refusal does not say the client limit is exceeded", c)
 		}
@@ -156,6 +160,20 @@ func TestConcurrentClientLimitRefusalOffersUpgradeOnlyWhenItLiftsTheLimit(t *tes
 		if refusal.Message == "" {
 			t.Errorf("%+v: the refusal has no message", c)
 		}
+		if refusal.LimitKey != "concurrent_clients" || refusal.Limit != int64(c.limit) || refusal.Used != int64(c.connectedCount) {
+			t.Errorf("%+v: the refusal names %s, %d of %d", c, refusal.LimitKey, refusal.Used, refusal.Limit)
+		}
+		want := sidecar.QuotaRefusal{LimitKey: "concurrent_clients", Limit: int64(c.limit), Used: int64(c.connectedCount), Upgrade: c.upgradeRequired}
+		if quotaRefusal := refusal.quotaRefusal(); quotaRefusal == nil || *quotaRefusal != want {
+			t.Errorf("%+v: the quota refusal is %+v, want %+v", c, quotaRefusal, want)
+		}
+	}
+	// a refusal that names no limit, and none at all, are no quota refusal
+	if quotaRefusal := (&AuthNetworkClientError{Message: "Not a network."}).quotaRefusal(); quotaRefusal != nil {
+		t.Errorf("a refusal with no limit gives %+v", quotaRefusal)
+	}
+	if quotaRefusal := (*AuthNetworkClientError)(nil).quotaRefusal(); quotaRefusal != nil {
+		t.Errorf("no refusal gives %+v", quotaRefusal)
 	}
 }
 

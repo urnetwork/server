@@ -169,22 +169,65 @@ func TestCheckCapacityDarkZeroAndNone(t *testing.T) {
 	})
 }
 
+// A closed plan_limits lifts the plans' counts at once and leaves the guards against abuse (owner decision 1496): the
+// limits, the count's check, what GET /sidecar/limits says and the limit of devices. Opened again, all hold as before.
+func TestPlanLimitsSwitchLiftsThePlansCounts(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(1, 1)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 1, "acl_network_shares": 0, "dns_changes_per_hour": 7})()
+
+		check := func(held bool) {
+			t.Helper()
+			var err error
+			server.Tx(ctx, func(tx server.PgTx) {
+				err = CheckCapacityInTx(ctx, tx, networkId, "dns_entries", 1)
+			})
+			refusal := &QuotaRefusalError{}
+			if errors.As(err, &refusal) != held {
+				t.Fatalf("limits held %t: one more DNS entry = %v", held, err)
+			}
+			if share := checkNetworkAclShareIncluded(ctx, networkId); (share != nil) != held {
+				t.Fatalf("limits held %t: a share = %v", held, share)
+			}
+			if concurrentClientLimitExceeded(1, 1) != held || ConcurrentClientsEnforced() != held {
+				t.Fatalf("limits held %t: the limit of devices does not follow", held)
+			}
+			quotaLimits := NetworkQuotaLimits(ctx, networkId)
+			if (quotaLimits.Limits["dns_entries"] == 1) != held || !quotaLimits.Enforced || quotaLimits.Limits["dns_changes_per_hour"] != 7 {
+				t.Fatalf("limits held %t: the answer says %+v", held, quotaLimits)
+			}
+		}
+		check(true)
+		pop := server.Testing_PushSidecarConfig("sidecar: {plan_limits: {enabled: false}}")
+		check(false)
+		pop()
+		check(true)
+	})
+}
+
 // GET /sidecar/limits's body: the tier first, then every key's limit, the sidecar_abuse:
-// keys, directory_* among them, included.
+// keys, directory_* among them, included. sidecar_clients reads no limit whatever number a
+// tier is given for it (owner decision 1515), and is still there for older programs.
 func TestNetworkQuotaLimitsBody(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{
+			"config_admissions":          50,
 			"sidecar_clients":            20,
 			"directory_requests_per_day": 50,
 			"directory_card_bytes":       16 * 1024,
 		})()
-		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"sidecar_clients": 200})()
+		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"config_admissions": 500})()
 
 		free := server.NewId()
 		limits := NetworkQuotaLimits(ctx, free)
 		connect.AssertEqual(t, limits.Tier, "free")
-		connect.AssertEqual(t, limits.Limits["sidecar_clients"], int64(20))
+		connect.AssertEqual(t, limits.Limits["config_admissions"], int64(50))
+		connect.AssertEqual(t, limits.Limits["sidecar_clients"], int64(-1))
 		connect.AssertEqual(t, limits.Limits["directory_requests_per_day"], int64(50))
 		connect.AssertEqual(t, limits.Limits["directory_card_bytes"], int64(16*1024))
 		connect.AssertEqual(t, len(limits.Limits), len(proSidecarLimitRows))
@@ -195,7 +238,8 @@ func TestNetworkQuotaLimitsBody(t *testing.T) {
 		UpdateProNetwork(ctx, pro)
 		limits = NetworkQuotaLimits(ctx, pro)
 		connect.AssertEqual(t, limits.Tier, "pro")
-		connect.AssertEqual(t, limits.Limits["sidecar_clients"], int64(200))
+		connect.AssertEqual(t, limits.Limits["config_admissions"], int64(500))
+		connect.AssertEqual(t, limits.Limits["sidecar_clients"], int64(-1))
 		connect.AssertEqual(t, limits.Limits["directory_requests_per_day"], int64(50))
 	})
 }

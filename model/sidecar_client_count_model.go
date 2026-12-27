@@ -7,19 +7,19 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/urnetwork/sidecar"
-
 	"github.com/urnetwork/server"
 )
 
-// Counting sidecar clients (DESIGN.md 20.8, X10): §20.8's table, row by row.
+// Counting sidecar clients (DESIGN.md 20.8, X10). The plans have one limit on connections, the devices of
+// concurrent_clients (owner decision 1515), and a device counts once there, by its top-level client, with all that
+// runs on it. This count is for our own numbers alone: it refuses nobody.
 //
-//	client                                   concurrent_clients   100 create cap, peer valve   sidecar_clients
+//	client                                   concurrent_clients   100 create cap, peer valve   counted here
 //	app device client                        counts               counts                       -
-//	sidecar child of a device client         exempt               -                            counts
-//	a sidecar's forwarding client and its    exempt               exempt                       - (its sidecar
+//	sidecar child of a device client         its device's         -                            counts
+//	a sidecar's forwarding client and its    its device's         exempt                       - (its sidecar
 //	  window clients (§18.6)                                                                     counts once)
-//	standalone, declared no-egress           exempt               exempt                       counts
+//	standalone, declared no-egress           counts               exempt                       counts
 //	standalone, with ur proxy or public exits counts              counts                       counts
 //
 // The sidecar mark is a sidecar's own client: network_client_owner.strict_exp (§7.4), on a
@@ -42,47 +42,38 @@ import (
 // the rdb bundles). An entry is live while its expiry is past now, and sidecar_clients
 // counts the live entries.
 //
-// The limit is a hard cap at connect (sidecar-clients-quota-race-connect-admission): the
-// nomination's gate (AdmitSidecarClient) counts the live entries and adds the client's in
-// one script under the network's hash tag, so nominations racing for a network's last
-// slots cannot each pass, as they did while the gate only read the count and the entry was
-// written later, at the announce or the resident's first poll. A client whose live entry a
-// connection already holds is no new connection: the gate keeps its entry and passes it.
+// The nomination's gate (AdmitSidecarClient) adds the client's entry, and keeps one a
+// connection already holds, so that a replaced connection never counts twice.
 // From the gate on, the entry is its connection's:
 //
 //   - a nomination that fails after its gate added the entry releases it
 //     (ReleaseSidecarClientAdmission);
 //   - the resident's poll refreshes it; puts it back when it was lost while the resident's
 //     last write was still live (Redis lost it, or a removal raced), whatever the count, so
-//     connected clients stay; and admits the client again when the entry lapsed, the
-//     resident having had no transport for a whole ttl, a refusal closing the resident
+//     a count that lost its set fills again; and adds the client again when the entry
+//     lapsed, the resident having had no transport for a whole ttl
 //     (RefreshNetworkSidecarClient);
 //   - the resident's close removes it (RemoveNetworkSidecarClient).
 //
 // A release and a removal each remove the entry only while it still holds the expiry their
 // own connection last wrote, so a newer connection of the client, a replacing resident's or
 // a concurrent nomination's, keeps the entry it wrote; the gate keeps two connections'
-// expiries apart even within one millisecond. What stays soft: once Redis loses
-// the set, until every connected resident's next poll puts its entry back
-// (ExchangeResidentTtl / 4), connects are judged against the entries put back so far.
-//
-// Enrollment asks SidecarClientsExceeded, one ZCOUNT, as an early refusal before a client
-// is minted. It reserves nothing, so enrollments racing below the limit may each mint a
-// client, and the gate admits the limit's worth of them.
+// expiries apart even within one millisecond. What stays soft: once Redis loses the set,
+// until every connected resident's next poll puts its entry back
+// (ExchangeResidentTtl / 4), the count is low.
 //
 // A declared no-egress top-level client takes NetworkPeerCategorySidecar: unlisted, no
-// peer subscription, in no {np_} zset, so GetNetworkEnforceableConnectedCount leaves it
-// out, and the create cap's and the peer valve's counts skip it (the NOT EXISTS on
-// declares_no_egress, run only where MG0 is linked). A standalone sidecar with egress
-// stays an ordinary client and joins the zset too, so it counts in all three columns.
+// peer subscription, registered among the network's connected clients as a hosted proxy
+// client is (AddNetworkSidecarPeer), so GetNetworkEnforceableConnectedCount counts it,
+// while the create cap's and the peer valve's counts skip it (the NOT EXISTS on
+// declares_no_egress, run only where MG0 is linked): it is no peer that anybody is told of.
 //
 // The gate and the resident's construction (CountsAsSidecarClient) each read the mark from
 // getSidecarClientMark, so they cannot disagree.
 //
-// The limit is dark behind enforce_sidecar_limits, with no I/O while off: no mark is read
-// at a gate or a resident, no zset is written, and both checks pass. Turned on, a client
-// counts from its resident's next construction, and clients already connected stay
-// connected (§20.7's "connected clients stay").
+// Nothing is counted while enforce_sidecar_limits is off, with no I/O: no mark is read
+// at a gate or a resident, and no zset is written. Turned on, a client counts from its
+// resident's next construction.
 
 // zset: every admitted marked client of the network, scored by its expiry in unix ms.
 func networkSidecarConnectedKey(networkId server.Id) string {
@@ -205,10 +196,11 @@ end
 return 0
 `)
 
-// One connection's admission against its network's sidecar_clients, at its nomination.
+// One connection's entry in its network's connected sidecar set, at its nomination. The set only
+// counts: no plan limits it (owner decision 1515), and the devices are held to concurrent_clients.
 type SidecarClientAdmission struct {
 	ClientId server.Id
-	// Whether the connection may proceed.
+	// Always true: no plan has a limit here.
 	Admitted bool
 	// The network whose set holds the client's entry; nil for a client the gate did not
 	// count, since sidecar clients are not counted now or it is no sidecar's own client.
@@ -218,19 +210,17 @@ type SidecarClientAdmission struct {
 	// Whether this admission added the entry, rather than finding it held by a connection
 	// of the client already: a nomination failing after it releases what it added.
 	Added bool
-	// The network's limit, -1 for none, and the live entries the gate found: a refusal's
-	// numbers.
+	// -1, no limit, and the live entries found.
 	Limit     int64
 	UsedCount int64
 }
 
-// The gate at a resident's nomination, beside CanConnectNetworkPeer: whether the client may
-// connect, its entry in its network's connected sidecar set counted and added in one step
-// when it is a sidecar's own client. A refusal closes the connection with 4001 as the
-// concurrent limit's does. A client with a live entry, a re-nomination, passes and keeps
-// it, so connected clients stay. Admitted, with no I/O, while the limit is dark; admitted,
-// with no entry, for a client with no sidecar mark, a sidecar's window and forwarding
-// clients among them. ttl is the resident's, ExchangeResidentTtl, which its poll writes.
+// The count at a resident's nomination, beside CanConnectNetworkPeer, which is the one that
+// refuses: the client's entry in its network's connected sidecar set, added in one step
+// when it is a sidecar's own client. A client with a live entry, a re-nomination, keeps
+// it. No I/O while the count is dark, and no entry for a client with no sidecar mark, a
+// sidecar's window and forwarding clients among them. ttl is the resident's,
+// ExchangeResidentTtl, which its poll writes.
 func AdmitSidecarClient(ctx context.Context, clientId server.Id, ttl time.Duration) *SidecarClientAdmission {
 	if !SidecarClientCountingOn() {
 		return &SidecarClientAdmission{ClientId: clientId, Admitted: true}
@@ -242,15 +232,9 @@ func AdmitSidecarClient(ctx context.Context, clientId server.Id, ttl time.Durati
 	return admitNetworkSidecarClient(ctx, networkId, clientId, ttl)
 }
 
-// The gate's script for a marked client of networkId, against the network's limit while
-// sidecar clients are counted, and against none while they are not, so a resident built
-// while they were keeps its entry as before.
+// The gate's script for a marked client of networkId, against no limit: it only counts.
 func admitNetworkSidecarClient(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration) *SidecarClientAdmission {
 	limit := proSidecarLimitNone
-	if SidecarClientCountingOn() {
-		_, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-		limit = limits.Limit("sidecar_clients")
-	}
 	now := server.NowUtc()
 	expiryMs := now.Add(ttl).UnixMilli()
 	settings := sidecarClientCountSettings
@@ -301,22 +285,20 @@ func ReleaseSidecarClientAdmission(ctx context.Context, admission *SidecarClient
 
 // What a resident's poll left of its client's entry.
 type SidecarClientRefresh struct {
-	// Whether the resident still holds an entry. False only for one whose entry lapsed and
-	// whose network's limit then refused it as a new connection: the resident closes.
+	// Whether the resident holds an entry.
 	Held bool
 	// The entry's expiry after the poll, in unix ms, while held.
 	ExpiryMs int64
 	// The entry had been lost while the resident's last write was live, and was put back.
 	Restored bool
-	// The entry had lapsed, and the client was admitted again, or refused.
+	// The entry had lapsed, and the client was added again.
 	Lapsed bool
 }
 
 // The resident's poll of a marked client's entry, as it heartbeats the peer registry: a
 // live entry is kept until ttl from now; one lost while heldExpiryMs, the expiry the
 // resident's last write left, is still live is put back, whatever the count; and one that
-// lapsed is admitted again through the gate's script, which refuses it when the network is
-// full.
+// lapsed is added again through the gate's script.
 func RefreshNetworkSidecarClient(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration, heldExpiryMs int64) *SidecarClientRefresh {
 	now := server.NowUtc()
 	expiryMs := now.Add(ttl).UnixMilli()
@@ -402,41 +384,6 @@ func GetNetworkSidecarConnectedCount(ctx context.Context, networkId server.Id) (
 		}
 	})
 	return
-}
-
-// The refusal for one more connected sidecar client of the network, or nil when it has
-// room: what TEAM-M1-04 calls at enrollment, an early refusal before a client is minted,
-// which reserves nothing (the header). Nil, with no I/O, while the limit is dark. A limit of
-// -1 passes, and the refusal's Upgrade says whether a higher tier lifts it.
-func SidecarClientsExceeded(ctx context.Context, networkId server.Id) *sidecar.QuotaRefusal {
-	return sidecarClientsExceeded(ctx, nil, networkId)
-}
-
-// SidecarClientsExceeded for a caller holding a transaction, such as an enrollment that
-// mints the client in it: the limits read through tx where their caches miss.
-func SidecarClientsExceededInTx(ctx context.Context, tx server.PgTx, networkId server.Id) *sidecar.QuotaRefusal {
-	return sidecarClientsExceeded(ctx, tx, networkId)
-}
-
-func sidecarClientsExceeded(ctx context.Context, tx server.PgTx, networkId server.Id) *sidecar.QuotaRefusal {
-	if !SidecarClientCountingOn() {
-		return nil
-	}
-	tier, limits := networkSidecarLimitsWithTier(ctx, tx, networkId)
-	limit := limits.Limit("sidecar_clients")
-	if limit == proSidecarLimitNone {
-		return nil
-	}
-	usedCount := GetNetworkSidecarConnectedCount(ctx, networkId)
-	if usedCount < limit {
-		return nil
-	}
-	return &sidecar.QuotaRefusal{
-		LimitKey: "sidecar_clients",
-		Limit:    limit,
-		Used:     usedCount,
-		Upgrade:  quotaRefusalUpgrade(tier, "sidecar_clients", usedCount, networkSidecarLimitHasRow(ctx, tx, networkId, "sidecar_clients")),
-	}
 }
 
 // A client's network and sidecar mark. Each fact the mark reads, the client's network,

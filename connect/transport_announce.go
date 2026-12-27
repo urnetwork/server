@@ -732,17 +732,33 @@ func (self *ConnectionAnnounce) run() {
 	// EnableNetworkPeers: see ExchangeSettings — network peers are disabled
 	// 2026-07-15 pending a pubsub throughput redesign.
 	if self.settings.EnableNetworkPeers {
-		peerNetworkId, topLevel, peerCategory, peerProfile, peersEnabled := model.GetNetworkPeerProfile(self.ctx, self.clientId)
-		if topLevel && peerCategory == model.NetworkPeerCategoryProvider && peerProfile != nil {
+		peerNetworkId, topLevel, profileCategory, peerProfile, peersEnabled := model.GetNetworkPeerProfile(self.ctx, self.clientId)
+		// every client is counted whether or not the network's peers are on,
+		// as the resident registers it; on an Embed plan with peers off only a
+		// provider install is
+		peerCategory, registered := profileCategory, false
+		if topLevel && peerProfile != nil {
+			peerCategory, registered = model.NetworkPeerRegistryCategory(self.ctx, peerNetworkId, profileCategory, peersEnabled)
+		}
+		if !registered {
+			// not a device of its own, or one that nothing counts
+		} else if peerCategory == model.NetworkPeerCategoryProvider {
 			// a provider install is counted at once but is never a peer: no
-			// metadata, events or subscriptions. So it is counted whether or not
-			// the network's peers are on, as the resident registers it.
+			// metadata, events or subscriptions
 			model.AddNetworkProviderPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
-		} else if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategoryIsolated && peerProfile != nil {
+		} else if peerCategory == model.NetworkPeerCategoryIsolated {
 			// an isolated client (ACL group "isolated") is counted at once but
 			// is never a peer: no metadata, events or subscriptions
 			model.AddNetworkIsolatedPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
-		} else if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategoryClient && peerProfile != nil {
+		} else if peerCategory == model.NetworkPeerCategorySidecar {
+			// a device whose client is a declared no-egress sidecar's is
+			// counted at once and never a peer either
+			model.AddNetworkSidecarPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
+		} else if peerCategory == model.NetworkPeerCategoryUnlisted {
+			// a client of a network whose peers are off is counted at once and
+			// never a peer either
+			model.AddNetworkUnlistedPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
+		} else if peerCategory == model.NetworkPeerCategoryClient {
 			// ttl 0: read-only lookup — extending the resident record's expiry
 			// is the resident keepalive's job, not the announce's
 			resident := model.GetResidentForClient(self.ctx, self.clientId, 0)
@@ -762,10 +778,9 @@ func (self *ConnectionAnnounce) run() {
 			}
 		}
 	}
-	// nothing is written toward sidecar_clients here: the resident's nomination
-	// counted and added a sidecar's client in one step, and its poll keeps the
-	// entry (model.AdmitSidecarClient). A write here could add a client the gate
-	// never admitted, one returning to a resident whose entry lapsed
+	// nothing is written to the connected sidecar set here: the resident's
+	// nomination added a sidecar's client, and its poll keeps the entry
+	// (model.AdmitSidecarClient)
 
 	nextTestTime := server.NowUtc().Add(self.settings.MaxTestTimeout)
 	nextTest := func() time.Duration {

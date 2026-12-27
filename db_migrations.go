@@ -9754,8 +9754,8 @@ var migrations = append([]any{
 	// 796: retain run-once requests that commit after an execution was claimed.
 	newSqlMigration(taskRunOnceGenerationSchemaSql),
 	// 797: the Embed plan's per-network top-level client limit
-	// (model/network_client_limit_model.go, EMBED1.md). An absent row is the
-	// default LimitTopLevelClientIdsPerNetwork; ops sets a row for a network on
+	// (model/network_client_limit_model.go, EMBED1.md). An absent row is no
+	// limit (owner decision 1530; the default was 100 before it); ops sets a row for a network on
 	// an Embed plan with `bringyourctl network client-limit`. Only the
 	// AuthNetworkClient create cap reads it; the peer valve keeps the constant.
 	// A new table: nothing is rewritten. It must exist before a binary that

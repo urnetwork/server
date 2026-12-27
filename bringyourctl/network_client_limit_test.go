@@ -65,8 +65,8 @@ func TestNetworkClientLimitHelpText(t *testing.T) {
 	for _, line := range []string{
 		"bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]",
 		"--set=<limit>  Set the network's Embed plan client allowance: the top-level",
-		"client limit and the concurrent connection limit (the defaults",
-		"are 100 and the tier's concurrent_clients).",
+		"client limit and the concurrent connection limit (without one:",
+		"none, and the tier's concurrent_clients).",
 		"--clear        Return the network to the default limits.",
 	} {
 		if !strings.Contains(bringyourctlUsage, line) {
@@ -110,7 +110,7 @@ func TestNetworkClientLimitCommand(t *testing.T) {
 		out := captureStdout(t, func() {
 			networkClientLimit(parseNetworkClientLimitArgs(t, "--network_id="+networkId.String()))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), "network "+networkId.String()+" top-level client limit 100 (default; concurrent connections follow the tier)")
+		connect.AssertEqual(t, strings.TrimSpace(out), "network "+networkId.String()+" has no Embed allowance: any number of top-level clients, and concurrent connections follow the tier")
 
 		// set: an Embed plan allowance for both limits
 		out = captureStdout(t, func() {
@@ -125,7 +125,7 @@ func TestNetworkClientLimitCommand(t *testing.T) {
 		out = captureStdout(t, func() {
 			networkClientLimit(parseNetworkClientLimitArgs(t, "--network_id="+networkId.String(), "--clear"))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), "network "+networkId.String()+" top-level client limit 100 (default; concurrent connections follow the tier)")
+		connect.AssertEqual(t, strings.TrimSpace(out), "network "+networkId.String()+" has no Embed allowance: any number of top-level clients, and concurrent connections follow the tier")
 		connect.AssertEqual(t, model.GetNetworkTopLevelClientLimit(ctx, networkId).Override, false)
 	})
 }
