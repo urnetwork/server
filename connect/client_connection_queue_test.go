@@ -177,6 +177,24 @@ func TestExchangeSettingsWithBufferSizeReachClientConnectionQueues(t *testing.T)
 	}
 }
 
+// By default only the queues on the way to the client are shallow. The way back
+// and the forward queues, whose writers can't all wait, stay as deep as the
+// exchange's other queues.
+func TestDefaultExchangeSettingsAreShallowOnlyTowardTheClient(t *testing.T) {
+	settings := DefaultExchangeSettings()
+	if settings.ToClientBufferSize <= 0 || settings.ExchangeBufferSize <= settings.ToClientBufferSize {
+		t.Errorf("the queues to the client hold %d messages, want fewer than the %d of the exchange's others", settings.ToClientBufferSize, settings.ExchangeBufferSize)
+	}
+	if settings.FromClientBufferSize != settings.ExchangeBufferSize || settings.ForwardBufferSize != settings.ExchangeBufferSize {
+		t.Errorf(
+			"the queues from the client hold %d messages and the forward queues %d, want %d",
+			settings.FromClientBufferSize,
+			settings.ForwardBufferSize,
+			settings.ExchangeBufferSize,
+		)
+	}
+}
+
 // The resident's writer finds both connections of the client full and waits
 // without having chosen one. The connection that makes room first takes the
 // waiting message and those after it, while the other stays full. Every message

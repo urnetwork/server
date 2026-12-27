@@ -514,6 +514,13 @@ func init() {
 // delayed acks trigger mass spurious retransmission under load.
 const defaultExchangeBufferSize = 4096
 
+// the queues on the way to one connection of a client. What they hold is bound
+// to that connection, so they are only deep enough to keep its writers supplied
+// between two wakeups; the rest waits ahead of the choice of a connection (see
+// `ToClientBufferSize`). A writer that gathers a batch from one of these queues
+// finds at most this many messages ready.
+const defaultToClientBufferSize = 8
+
 // the resident forward `send` queue to a peer resident. This must stay large
 // enough in production for congestion control to work freely across the hop.
 // use 0 for deadlock testing (see `ForwardBufferSize`).
@@ -823,7 +830,9 @@ type ExchangeChaosSettings struct {
 }
 
 func DefaultExchangeSettings() *ExchangeSettings {
-	return DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
+	settings := DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
+	settings.ToClientBufferSize = defaultToClientBufferSize
+	return settings
 }
 
 // Every exchange queue but the `ForwardBufferSize` one has the buffer size,
