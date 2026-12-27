@@ -2,25 +2,15 @@
 
 package sidecare2e
 
-// alone_world_ingress_test.go -- compute at the server's door: its block's own origin, and who asked it for what.
+// alone_world_ingress_test.go -- compute at the server's door: who asked it for what.
 
 import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"net/http/httputil"
 	"strings"
 	"sync"
 )
-
-// The block's origin on the server's own ingress, with answers that stream and connections that change their protocol.
-func aloneComputeIngress(transport http.RoundTripper) http.Handler {
-	return &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
-		r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "https", r.In.Host, r.In.Host
-	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-		http.Error(w, "local platform error", http.StatusBadGateway)
-	}}
-}
 
 // The requests to compute, by the network that the request's credential names.
 type aloneComputeRequests struct {
