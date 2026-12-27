@@ -93,7 +93,7 @@ func stripeEndTeamPaymentInTx(ctx context.Context, tx server.PgTx, invoiceId str
 	}
 	details["team"] = end
 	if end.PlanEnded {
-		scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, payment.NetworkId, invoiceId)
+		scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, payment.NetworkId, invoiceId, nil)
 	}
 	return true, []server.Id{payment.NetworkId}
 }

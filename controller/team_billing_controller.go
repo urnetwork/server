@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -64,6 +65,8 @@ type NetworkTeamSubscription struct {
 	NextSeats int64     `json:"next_seats"`
 	Renews    bool      `json:"renews"`
 	EndTime   time.Time `json:"period_end_time"`
+	// Stripe ended it, and only its paid time runs on: a plan can be bought again already (TeamCheckout)
+	Ended bool `json:"ended,omitempty"`
 	// transfer past the pool is billed, rather than stopped
 	Metered bool `json:"metered,omitempty"`
 }
@@ -214,6 +217,11 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 				EndTime:   seat.PeriodEndTime,
 				Metered:   seat.Market == model.SubscriptionMarketStripe && !seat.YearTerm && 0 < seat.BaseSeatCount,
 			}
+			if seat.Market == model.SubscriptionMarketStripe && seat.EndTime != nil {
+				// a chargeback that was won can come back before Stripe has ended the subscription
+				paid := model.GetTeamSubscriptionInTx(ctx, tx, networkId, seat.SubscriptionRef)
+				subscription.Ended = paid == nil || paid.EndTime != nil
+			}
 			seats.Next += subscription.NextSeats
 			seats.Least += seat.BaseSeatCount
 			result.Subscriptions = append(result.Subscriptions, subscription)
@@ -237,7 +245,8 @@ func readNetworkTeamBilling(clientSession *session.ClientSession) (*NetworkTeamB
 
 // Whether something bills the Team's first seats already, so that no Pro is taken over any more.
 func (self *NetworkTeamBillingResult) hasFirstSeats() bool {
-	return 0 < len(self.Subscriptions) || self.Seats != nil && self.Seats.Fixed && 0 < self.Seats.Paid
+	return slices.ContainsFunc(self.Subscriptions, func(subscription *NetworkTeamSubscription) bool { return !subscription.Ended }) ||
+		self.Seats != nil && self.Seats.Fixed && 0 < self.Seats.Paid
 }
 
 func networkTeamProOf(ctx context.Context, networkId server.Id, now time.Time) (pros []*NetworkTeamPro) {
