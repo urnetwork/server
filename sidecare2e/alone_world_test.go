@@ -110,7 +110,7 @@ func TestAloneWorld(t *testing.T) {
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
-			parts = append(parts, money, &aloneAppStore{stores: money.stores})
+			parts = append(parts, money, &aloneAppStore{stores: money.stores, play: money.play})
 		} else {
 			parts = append(parts, newAloneAppStore(t))
 		}
