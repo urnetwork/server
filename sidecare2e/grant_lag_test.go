@@ -28,11 +28,12 @@
 //     hears every commit past the version it last read, the ones made while it was revoked among them, once each, in
 //     order, with no gap
 //   - the first write after a shrink: one subscriber's read is revoked, and at once another is granted writer and
-//     writes, api's gate Lag behind both, so its write must rotate the generation before it seals (§10.5). It is held
-//     to landing as the first phase's writes are, and its key client to riding the lag out at gkm (QD-1230): the
-//     rotation's claim asks for the repo's rw scope alone, each such exchange refused invalid_scope only while api's
-//     gate lacked the grant and granted only once it held it, at least one refused, and the write done within the
-//     key client's window of the first refusal
+//     writes, api's gate Lag behind both, so its write must rotate the generation before it seals (§10.5): every
+//     other device's claim of a generation is put off until it is done. It is held to landing as the first phase's
+//     writes are, and its key client to riding the lag out at gkm (QD-1230): the rotation's claim asks for the repo's
+//     rw scope alone, each such exchange refused invalid_scope only while api's gate lacked the grant and granted
+//     only once it held it, at least one refused, and the write done within the key client's window of the first
+//     refusal
 //   - a grant that never reaches api's gate: one subscriber's read is revoked again, its read token dropped, and the
 //     writer commits, rotating past the shrink. Then api's gate is held while another subscriber is granted writer
 //     and writes, and the first is granted reader and subscribes. Each must end with the exchange's invalid_scope
@@ -103,6 +104,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -853,6 +855,18 @@ func (self *grantLagCase) rotateFirstPhase() {
 		self.failProgress("the rotation phase's key", err, nil)
 	}
 	shrunk.closeSubscriptions()
+	// every writer's key client may rotate past the shrink, the owner's too where its work on the last grants still runs;
+	// the phase is about the new writer's rotation, so gkm takes no other device's claim of a generation until it wrote
+	others, err := self.world.T3().Api().AddFault(sidecart3.T3ApiFault{
+		Service: WorldBlockGkm, Method: http.MethodPost, PathPrefix: "/gkm/groups/", Status: http.StatusServiceUnavailable,
+		Match: func(request *http.Request) bool {
+			claims := evsConcurrencyBearerClaims(request)
+			return strings.Contains(request.URL.Path, "/gen/") && (claims == nil || claims.SidecarId != writer.sidecarId().String())
+		},
+	})
+	if err != nil {
+		self.failProgress("the rotation phase's fault", err, nil)
+	}
 	act := &grantLagAct{device: writer, kind: "write", scope: self.scope("rw")}
 	shrink := &WorldBurst{
 		Name:      shrunk.name + "'s revocation and " + writer.name + "'s write",
@@ -866,7 +880,9 @@ func (self *grantLagCase) rotateFirstPhase() {
 		},
 	}
 	bursts := []*WorldBurst{shrink}
-	if err := RunBursts(ctx, t, "the first write after a shrink", bursts, settings.Bursts); err != nil {
+	err = RunBursts(ctx, t, "the first write after a shrink", bursts, settings.Bursts)
+	t.Logf("%d claims of other devices were put off while %s wrote", others.Stop(), writer.name)
+	if err != nil {
 		self.failProgress("the first write after a shrink", err, bursts)
 	}
 	FailBurstErrors(t, bursts)
