@@ -83,7 +83,7 @@ func TestAloneWorld(t *testing.T) {
 		web := newAloneWeb(ctx, world)
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
-		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
+		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), alonePlanEnd{}}
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
