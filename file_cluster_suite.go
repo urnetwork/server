@@ -1400,9 +1400,21 @@ func (self *fileClusterSuiteRun) stopHosts(ctx context.Context, indexes ...int) 
 		if first != nil {
 			return first
 		}
-		return self.waitFor(ctx, "every host to serve again", func() bool {
+		// hosts back up serve, and answer a LIST whole, before they all reach each other's drives again: one that came
+		// up before another has its drives only at its next look, up to 16 s later, and until then answers 503 to a
+		// request its own drives cannot decide. The next case, and whatever follows the run, starts on a whole cluster
+		driveCount := len(self.target.Hosts) * self.target.DrivesPerHost
+		return self.waitFor(ctx, "every host to serve again and to reach every drive", func() bool {
 			for _, cluster := range self.hostClusters {
 				if _, _, err := cluster.List(ctx, "filecluster-suite/", "", 1); err != nil {
+					return false
+				}
+			}
+			for _, hook := range self.hooks {
+				if hook == nil {
+					continue
+				}
+				if state, err := hook.state(ctx); err != nil || state.Online != driveCount {
 					return false
 				}
 			}
