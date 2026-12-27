@@ -745,6 +745,13 @@ var byRoute = map[string]Entry{
 	"POST /pay/gift/gamma-cancel": {OptionalCredential: true},
 	// the caller's own row
 	"POST /stats/points-leaderboard": {OptionalCredential: true},
+	// the network's name: a claim by right, a report and a case know their
+	// caller's network where a credential is sent. An act_id in each body
+	// makes a repeat count once.
+	"POST /names/claim":    {OptionalCredential: true},
+	"POST /names/report":   {OptionalCredential: true},
+	"POST /names/case":     {OptionalCredential: true},
+	"POST /names/case-act": {OptionalCredential: true},
 	// a request with exit_class is answered for its caller, and the Quality
 	// pool follows the plan of the network the credential names
 	"POST /network/find-providers2": {OptionalCredential: true},

@@ -60,6 +60,9 @@ var reservedNetworkNameFillerWords = []string{"the", "real"}
 // support (see the file header). The name is a validated network name
 // (ValidateNetworkName): lowercase letters, digits and dashes.
 func reservedNetworkName(networkName string) bool {
+	if slurNetworkName(networkName) {
+		return true
+	}
 	words := strings.FieldsFunc(networkName, func(c rune) bool {
 		return c == '-'
 	})

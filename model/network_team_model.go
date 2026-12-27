@@ -720,10 +720,12 @@ func (self *networkTeams) createBeside(args *CreateNetworkTeamArgs, clientSessio
 }
 
 // Whether a network create may not take the name at now: a network holds it, a
-// reclaim tombstone holds it, or dns_label holds it.
+// reclaim tombstone holds it, a claim or a decision keeps it, or dns_label holds
+// it.
 func (self *networkTeams) nameTakenInTx(ctx context.Context, tx server.PgTx, name string, now time.Time) bool {
 	return networkNameHeldInTx(ctx, tx, name) ||
 		networkNameReclaimHeldInTx(ctx, tx, name, now) ||
+		networkNameKeptInTx(ctx, tx, nil, name, now) ||
 		self.labelHolder.HoldsNameInTx(ctx, tx, name)
 }
 

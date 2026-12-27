@@ -235,6 +235,10 @@ func ensureNetworkLabelInTx(ctx context.Context, tx server.PgTx, networkId serve
 		if !screen(label) {
 			continue
 		}
+		// so that every name can become its network's address
+		if networkNameHeldInTx(ctx, tx, label) {
+			continue
+		}
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`

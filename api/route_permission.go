@@ -190,6 +190,14 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/dns/alias-release":      model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-add":    model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-remove": model.RolePermissionPolicy,
+	// the network's name: its claims, objections and cases
+	"POST /network/name/x-start":      model.RolePermissionPolicy,
+	"POST /network/name/x-finish":     model.RolePermissionPolicy,
+	"POST /network/name/claim":        model.RolePermissionPolicy,
+	"POST /network/name/claim-cancel": model.RolePermissionPolicy,
+	"POST /network/name/hand-over":    model.RolePermissionPolicy,
+	"POST /network/name/object":       model.RolePermissionPolicy,
+	"POST /network/name/show-handle":  model.RolePermissionPolicy,
 
 	// a key for the caller's own devices, which every role makes (§7.5's
 	// Member: own devices), and the keys the caller created, which every role

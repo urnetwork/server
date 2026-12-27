@@ -27,6 +27,9 @@ package session
 //	  redirect_uri: "https://api.bringyour.com/auth/x/callback"
 //	  # optional; default https://ur.io/auth/x/callback
 //	  web_return_url: "https://ur.io/auth/x/callback"
+//	  # optional; the app's own token at X, with which a claimed account is read again before a name moves. Without it
+//	  # nobody can claim a network name with X
+//	  lookup_token: "<the app-only bearer token>"
 //
 // The file is read on every request, so an x.yml delivered after the api
 // started is used at once.
@@ -58,6 +61,10 @@ type XSignInClient struct {
 	ClientSecret string
 	RedirectUri  string
 	WebReturnUrl string
+	// the app's own token for reading an account by its id: a claim on a network
+	// name is read again with it, day by day, with nobody signed in
+	// (controller/network_name_x_controller.go). "" claims no name
+	LookupToken string
 }
 
 var xSignInClientOverride atomic.Pointer[XSignInClient]
@@ -89,6 +96,7 @@ func XSignInClientFromVault() (*XSignInClient, bool) {
 		ClientSecret: str("client_secret"),
 		RedirectUri:  str("redirect_uri"),
 		WebReturnUrl: str("web_return_url"),
+		LookupToken:  str("lookup_token"),
 	}
 	if client.ClientId == "" || client.ClientSecret == "" {
 		return nil, false

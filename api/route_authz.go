@@ -638,6 +638,21 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /compute/reserve":        routeAccessClient,
 	"GET /compute/overruns":        routeAccessClient,
 	"POST /compute/overruns":       routeAccessClient,
+
+	// the network's name (DESIGN-NAMES.md): the acts are an Owner's or Admin's by the role gate
+	"GET /network/name":               routeAccessNetwork, // the name, its claims and its cases; who may act is in the answer
+	"POST /network/name/x-start":      routeAccessNetwork, // proves an X account for this network's name
+	"POST /network/name/x-finish":     routeAccessNetwork, // the same flow's end, for the person who began it
+	"POST /network/name/claim":        routeAccessNetwork, // claims or takes the name that was offered
+	"POST /network/name/claim-cancel": routeAccessNetwork, // ends the network's own claim
+	"POST /network/name/hand-over":    routeAccessNetwork, // lets the claimed name go now, for another one
+	"POST /network/name/object":       routeAccessNetwork, // objects to a claim, which a person then decides
+	"POST /network/name/show-handle":  routeAccessNetwork, // shows or hides the X account beside the name
+	"GET /names/addresses-moved":      routeAccessPublic,
+	"POST /names/claim":               routeAccessPublic,
+	"POST /names/report":              routeAccessPublic,
+	"POST /names/case":                routeAccessPublic,
+	"POST /names/case-act":            routeAccessPublic,
 }
 
 // The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of

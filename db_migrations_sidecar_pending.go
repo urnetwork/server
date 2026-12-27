@@ -63,6 +63,8 @@ func sidecarPendingMigrations() []any {
 		servicesInquiryMigrations(),
 		sidecarMemberSuspensionMigrations(),
 		sidecarPlanEndMigrations(),
+		// the network names' group (db_migrations_network_names_pending.go)
+		networkNamesMigrations(),
 	)
 }
 

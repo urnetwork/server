@@ -116,7 +116,7 @@ func TestAloneWorld(t *testing.T) {
 			search = compute.search
 			// what a person connects once (alone_world_service_test.go)
 			service = newAloneService(t, compute.model)
-			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service, newAloneX(t, internet))
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
 			parts = append(parts, money, &aloneAppStore{stores: money.stores, play: money.play, money: money})
