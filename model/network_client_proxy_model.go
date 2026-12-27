@@ -667,16 +667,17 @@ func init() {
 }
 
 // Keeps the value of the first read that succeeds. sync.OnceValue keeps a read
-// that panicked too, and panics again at every later call.
-func onceRead[T any](read func() T) func() T {
+// that panicked too, and panics again at every later call. A read runs under
+// its caller's context, so it ends when that caller's time does.
+func onceRead[T any](read func(context.Context) T) func(context.Context) T {
 	var stateLock sync.Mutex
 	var value T
 	done := false
-	return func() T {
+	return func(ctx context.Context) T {
 		stateLock.Lock()
 		defer stateLock.Unlock()
 		if !done {
-			value = read()
+			value = read(ctx)
 			done = true
 		}
 		return value
@@ -687,9 +688,7 @@ func onceRead[T any](read func() T) func() T {
 var countryCodeConnectCountries = onceRead(loadCountryCodeConnectCountries)
 
 // Reads every country location, keyed by its lowercase country code.
-func loadCountryCodeConnectCountries() map[string]*connectCountry {
-	ctx := context.Background()
-
+func loadCountryCodeConnectCountries(ctx context.Context) map[string]*connectCountry {
 	m := map[string]*connectCountry{}
 
 	server.Db(ctx, func(conn server.PgConn) {
@@ -723,7 +722,7 @@ func loadCountryCodeConnectCountries() map[string]*connectCountry {
 
 func GetConnectLocationForCountryCode(ctx context.Context, countryCode string) *sdk.ConnectLocation {
 	normalCountryCode := strings.ToLower(countryCode)
-	c, ok := countryCodeConnectCountries()[normalCountryCode]
+	c, ok := countryCodeConnectCountries(ctx)[normalCountryCode]
 	if !ok {
 		return nil
 	}

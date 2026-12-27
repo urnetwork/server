@@ -18,7 +18,7 @@ func TestProxyLocationWithACountryCodeIsThatCountry(t *testing.T) {
 	ctx := context.Background()
 	germany := &connectCountry{LocationId: server.NewId(), Country: "Germany", CountryCode: "de"}
 	previous := countryCodeConnectCountries
-	countryCodeConnectCountries = func() map[string]*connectCountry {
+	countryCodeConnectCountries = func(context.Context) map[string]*connectCountry {
 		return map[string]*connectCountry{"de": germany}
 	}
 	defer func() { countryCodeConnectCountries = previous }()
@@ -76,8 +76,9 @@ func TestProxyLocationWithACountryCodeIsThatCountry(t *testing.T) {
 
 // A read that panics is not kept: the next call reads again.
 func TestOnceReadKeepsTheFirstReadThatSucceeds(t *testing.T) {
+	ctx := context.Background()
 	reads := 0
-	read := onceRead(func() int {
+	read := onceRead(func(context.Context) int {
 		reads += 1
 		if reads == 1 {
 			panic("no database")
@@ -86,10 +87,35 @@ func TestOnceReadKeepsTheFirstReadThatSucceeds(t *testing.T) {
 	})
 	func() {
 		defer func() { connect.AssertEqual(t, recover(), any("no database")) }()
-		read()
+		read(ctx)
 	}()
-	connect.AssertEqual(t, read(), 2)
-	connect.AssertEqual(t, read(), 2)
+	connect.AssertEqual(t, read(ctx), 2)
+	connect.AssertEqual(t, read(ctx), 2)
+}
+
+// A stored location whose place can't be read right now fails the read of the
+// config, and the next read has the place. The config is never read back with
+// a location its device can't connect to.
+func TestStoredProxyLocationIsReadAgainAfterAFailedRead(t *testing.T) {
+	ctx := context.Background()
+	germany := &connectCountry{LocationId: server.NewId(), Country: "Germany", CountryCode: "de"}
+	reads := 0
+	previous := countryCodeConnectCountries
+	countryCodeConnectCountries = onceRead(func(context.Context) map[string]*connectCountry {
+		reads += 1
+		if reads == 1 {
+			panic("no database")
+		}
+		return map[string]*connectCountry{"de": germany}
+	})
+	defer func() { countryCodeConnectCountries = previous }()
+	stored := &ProxyDeviceConfig{InitialDeviceState: &ProxyDeviceState{Location: &sdk.ConnectLocation{CountryCode: "de"}}}
+	func() {
+		defer func() { connect.AssertEqual(t, recover(), any("no database")) }()
+		stored.normalizeStoredLocation(ctx)
+	}()
+	stored.normalizeStoredLocation(ctx)
+	connect.AssertEqual(t, *stored.InitialDeviceState.Location.ConnectLocationId, sdk.ConnectLocationId{LocationId: server.ToSdkId(germany.LocationId)})
 }
 
 // On the database: a proxy is created at the place its location names, and one
