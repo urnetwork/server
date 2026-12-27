@@ -39,7 +39,12 @@ func testSidecarLimitsDevice(ctx context.Context, networkId server.Id, userId se
 			VALUES ($1, 1, $2, $3, $4, $5)
 		`, sidecarId, clientId, make([]byte, 32), []byte{1}, server.NowUtc()))
 	})
-	return "Bearer " + session.NewByJwt(networkId, userId, "limits", false, false).Client(deviceId, clientId).Testing_Sign()
+	byJwt := session.NewByJwt(networkId, userId, "limits", false, false).Client(deviceId, clientId)
+	// a member's credential names the membership, but where that is the user's own id
+	if memberId != userId {
+		byJwt.MemberId = &memberId
+	}
+	return "Bearer " + byJwt.Testing_Sign()
 }
 
 // Why a network is about to lose its plan is its Owner's to know: the limits name a failed payment to the Owner's own
