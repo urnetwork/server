@@ -359,16 +359,19 @@ type ConnectionAnnounce struct {
 	measurementPending  bool
 	measurementsClosed  bool
 
-	latencyCount        int
-	latencyTest         *LatencyTest
+	latencyCount int
+	latencyTest  *LatencyTest
+	// zero until the writer takes the current test, whose result counts only
+	// from then on
 	latencyTestSendTime time.Time
 	latencyPace         connectionTestPace
 	minLatencyMillis    uint64
 	speedCount          int
 	speedTestId         uint32
 	speedTest           *SpeedTest
-	speedTestSendTime   time.Time
-	speedPace           connectionTestPace
+	// as latencyTestSendTime
+	speedTestSendTime time.Time
+	speedPace         connectionTestPace
 	// whether the client's unfinished speed tests hold one of this connection
 	clientSpeedTestCounted bool
 	maxBytesPerSecond      model.ByteCount
@@ -1391,8 +1394,8 @@ func (self *ConnectionAnnounce) ReceiveLatency(latencyTest *LatencyTest) (succes
 	nextSpeed := false
 	self.updateMeasurements(func() connectionMeasurements {
 		measurements := connectionMeasurements{}
-		if self.latencyTest != nil && self.latencyTest.TestId == latencyTest.TestId {
-			latencyMillis := uint64((receiveTime.Sub(self.latencyTestSendTime) + time.Millisecond/2) / time.Millisecond)
+		if self.latencyTest != nil && self.latencyTest.TestId == latencyTest.TestId && !self.latencyTestSendTime.IsZero() {
+			latencyMillis := uint64(max(0, (receiveTime.Sub(self.latencyTestSendTime)+time.Millisecond/2)/time.Millisecond))
 
 			if glog.V(1) {
 				glog.Infof("[ta][%s]latency %dms\n", self.clientId, latencyMillis)
@@ -1464,8 +1467,8 @@ func (self *ConnectionAnnounce) ReceiveSpeed(speedTest *SpeedTest) (success bool
 	clientSpeedTestCounted := false
 	self.updateMeasurements(func() connectionMeasurements {
 		measurements := connectionMeasurements{}
-		if speedTest != nil && self.speedTest != nil && self.speedTest.TestId == speedTest.TestId && self.speedTest.TotalByteCount == speedTest.TotalByteCount {
-			testMillis := model.ByteCount((receiveTime.Sub(self.speedTestSendTime) + time.Millisecond/2) / time.Millisecond)
+		if speedTest != nil && self.speedTest != nil && self.speedTest.TestId == speedTest.TestId && self.speedTest.TotalByteCount == speedTest.TotalByteCount && !self.speedTestSendTime.IsZero() {
+			testMillis := max(1, model.ByteCount((receiveTime.Sub(self.speedTestSendTime)+time.Millisecond/2)/time.Millisecond))
 			bytesPerSecond := (1000*speedTest.TotalByteCount + testMillis/2) / testMillis
 
 			if glog.V(1) {

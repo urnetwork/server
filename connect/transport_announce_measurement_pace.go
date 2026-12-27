@@ -191,6 +191,7 @@ func (self *ConnectionAnnounce) beginLatencyWithLock(now time.Time) *LatencyTest
 		TestId: server.NewId(),
 	}
 	self.latencyTest = latencyTest
+	self.latencyTestSendTime = time.Time{}
 	self.latencyPace.start(connectionTestLatency, now, self.settings)
 	return latencyTest
 }
@@ -202,6 +203,7 @@ func (self *ConnectionAnnounce) beginSpeedWithLock(now time.Time) *SpeedTest {
 	}
 	self.speedTestId += 1
 	self.speedTest = speedTest
+	self.speedTestSendTime = time.Time{}
 	self.speedPace.start(connectionTestSpeed, now, self.settings)
 	return speedTest
 }
