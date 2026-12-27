@@ -9,7 +9,7 @@ package feedback
 //	                     support:urnetwork version, its status derived from its events, and seq, its last event's
 //	feedback_event       the item's events in order (submitted, status, fixed_in, note, followup, linked, merged,
 //	                     attachment, deleted), each with the status it left and thread_seq, its place in the member's
-//	                     whole conversation, which /v1/events reads by cursor
+//	                     whole conversation, which /v1/events reads by cursor, and who on duty read it (duty.go)
 //	feedback_thread      each member's conversation's last thread_seq: its row lock orders the conversation's events,
 //	                     so a reader past a cursor never misses one committed later at a lower place
 //	feedback_attachment  a message's bundle and files: their sizes, SHA-256 and where the bytes are, in the bucket ops
@@ -311,9 +311,10 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 				note,
 				triage_author,
 				triage_write_id,
-				create_time
+				create_time,
+				duty_time
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		`,
 		row.EntryId,
 		row.Seq,
@@ -336,6 +337,7 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 		row.TriageAuthor,
 		row.TriageWriteId,
 		row.Time.UTC(),
+		feedbackDutyTime(row),
 	))
 }
 
@@ -1107,7 +1109,8 @@ func (self *FeedbackStore) Delete(ctx context.Context, caller *FeedbackCaller, e
 	return
 }
 
-// Clear the item's messages and support replies. When requested, revoke access to its attachments and return their keys.
+// Clear the item's messages and support replies, with who on duty read them, and take what still waited off the duty's
+// list. When requested, revoke access to its attachments and return their keys.
 func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by string, files bool, now time.Time) []string {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -1122,9 +1125,11 @@ func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by
 	))
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		`UPDATE feedback_event SET body = NULL, note = NULL, triage_author = NULL, triage_write_id = NULL
-		 WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL OR triage_author IS NOT NULL OR triage_write_id IS NOT NULL)`,
+		`UPDATE feedback_event SET body = NULL, note = NULL, triage_author = NULL, triage_write_id = NULL,
+			duty_author = NULL, duty_time = coalesce(duty_time, $2)
+		 WHERE entry_id = $1`,
 		entryId,
+		now.UTC(),
 	))
 	blobKeys := []string{}
 	if !files {

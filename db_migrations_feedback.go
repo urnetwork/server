@@ -17,7 +17,7 @@ func SidecarMgF1Linked() bool {
 	return sidecarMgF1Linked()
 }
 
-// The triage follow-up adds attribution and sender pauses to MG-F1. The host
+// The triage follow-up adds attribution, the duty's list and sender pauses to MG-F1. The host
 // must link both before it accepts submissions or starts a retention sweep.
 const sidecarFeedbackTriageMigrationId = "sidecar_feedback_triage"
 

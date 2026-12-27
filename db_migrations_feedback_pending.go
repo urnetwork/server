@@ -199,15 +199,18 @@ func sidecarMgF1FeedbackMigrations() []any {
 	}
 }
 
-// QD-1996. Keep the existing marker and every earlier migration at its recorded version.
-// The new columns are nullable so older hosts continue to insert their events.
+// QD-1996. The new columns are nullable so older hosts continue to insert their events, which then wait in the list of
+// the person on duty at support (feedback/duty.go; decision 1540): duty_time is when an event left it, NULL while it
+// waits, and duty_author who read it.
 func sidecarFeedbackTriageMigrations() []any {
 	return []any{
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE feedback_event
 				ADD COLUMN triage_author varchar(128) NULL,
-				ADD COLUMN triage_write_id varchar(32) NULL
+				ADD COLUMN triage_write_id varchar(32) NULL,
+				ADD COLUMN duty_author varchar(128) NULL,
+				ADD COLUMN duty_time timestamp NULL
 		`),
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
@@ -219,6 +222,11 @@ func sidecarFeedbackTriageMigrations() []any {
 				PRIMARY KEY (network_id, agent)
 			)
 		`),
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS feedback_event_duty`,
+			`CREATE INDEX CONCURRENTLY feedback_event_duty ON feedback_event (create_time, entry_id, seq) WHERE duty_time IS NULL`,
+			`CREATE INDEX feedback_event_duty ON feedback_event (create_time, entry_id, seq) WHERE duty_time IS NULL`,
+		),
 		newCodeMigration(sidecarFeedbackTriageMigrationId, func(ctx context.Context) {}),
 	}
 }

@@ -202,6 +202,8 @@ func NewFeedbackService(ctx context.Context, settings *FeedbackSettings, deps *F
 	mux.HandleFunc("POST /v1/triage/entries/{id}/notes", self.triageRoute(self.serveTriageWrite))
 	mux.HandleFunc("POST /v1/triage/entries/{id}/draft", self.triageRouteWithin(self.settings.DraftTimeout, self.serveTriageDraft))
 	mux.HandleFunc("POST /v1/triage/pause", self.triageRoute(self.serveTriagePause))
+	mux.HandleFunc("GET /v1/triage/duty", self.triageRoute(self.serveDutyList))
+	mux.HandleFunc("POST /v1/triage/duty/read", self.triageRoute(self.serveDutyRead))
 	// /status belongs to sidecarhost. Everything mounted here, including an
 	// entry's status and triage, is protected data. Check before credentials,
 	// counters or routing. Requests already admitted can finish (QD-2005).
@@ -418,7 +420,11 @@ func feedbackPlainField(value string, maxLength int) bool {
 
 // The entry an {id} path names, false for one FB's ids do not take.
 func feedbackEntryOfPath(request *http.Request) (int64, bool) {
-	text := request.PathValue("id")
+	return feedbackEntryIdOf(request.PathValue("id"))
+}
+
+// The entry id that text writes, false for one FB's ids do not take.
+func feedbackEntryIdOf(text string) (int64, bool) {
 	if !feedbackEntryPattern.MatchString(text) {
 		return 0, false
 	}

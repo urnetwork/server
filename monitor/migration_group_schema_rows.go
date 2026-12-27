@@ -2560,11 +2560,13 @@ END))`},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_f1", 1}, name: "index feedback_blob_cleanup_due of feedback_blob_cleanup", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "feedback_blob_cleanup", part: "feedback_blob_cleanup_due", definition: "CREATE INDEX feedback_blob_cleanup_due ON public.feedback_blob_cleanup USING btree (due_time, blob_key)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_feedback_triage", 2}, name: "2 columns of feedback_event", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_feedback_triage", 3}, name: "4 columns of feedback_event", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "feedback_event", part: "triage_author", definition: "character varying(128) NULL"},
 		{kind: migrationSchemaColumn, object: "feedback_event", part: "triage_write_id", definition: "character varying(32) NULL"},
+		{kind: migrationSchemaColumn, object: "feedback_event", part: "duty_author", definition: "character varying(128) NULL"},
+		{kind: migrationSchemaColumn, object: "feedback_event", part: "duty_time", definition: "timestamp without time zone NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_feedback_triage", 1}, name: "table feedback_pause", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_feedback_triage", 2}, name: "table feedback_pause", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "feedback_pause", definition: "r"},
 		{kind: migrationSchemaColumn, object: "feedback_pause", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "feedback_pause", part: "agent", definition: "character varying(128) NOT NULL"},
@@ -2572,6 +2574,9 @@ END))`},
 		{kind: migrationSchemaColumn, object: "feedback_pause", part: "create_time", definition: "timestamp without time zone NOT NULL"},
 		{kind: migrationSchemaConstraint, object: "feedback_pause", part: "feedback_pause_pkey", definition: "PRIMARY KEY (network_id, agent)"},
 		{kind: migrationSchemaConstraint, object: "feedback_pause", part: "feedback_pause_network_id_fkey", definition: "FOREIGN KEY (network_id) REFERENCES network(network_id) ON DELETE CASCADE"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_feedback_triage", 1}, name: "index feedback_event_duty of feedback_event", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "feedback_event", part: "feedback_event_duty", definition: "CREATE INDEX feedback_event_duty ON public.feedback_event USING btree (create_time, entry_id, seq) WHERE (duty_time IS NULL)"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mail_dns_policy", 1}, name: "2 columns of network_dns_custom_host", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_dns_custom_host", part: "mail_policy_mx", definition: "text[] NULL"},
