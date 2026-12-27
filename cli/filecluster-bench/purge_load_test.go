@@ -31,15 +31,12 @@ func TestPurgeLoadDeletesEachObjectItsAllowanceAfterItsPut(t *testing.T) {
 	segment, _ := blobs.Cluster("seg-1")
 	settings := testPurgeLoadSettings()
 	prefix := "filecluster-bench/0123456789abcdef/"
-	done := make(chan struct{})
 	var counts *PurgeLoadCounts
-	go func() {
-		defer close(done)
+	runOnClock(t, clock, 50*time.Millisecond, func() {
 		counts = runPurgeLoad(context.Background(), queuedClock{FakeClock: clock}, segment, true, settings, 10*time.Second, func(n int64) string {
 			return fmt.Sprintf("%su%012d", prefix, n)
 		}, nil, &benchNotes{})
-	}()
-	advanceUntil(t, clock, 50*time.Millisecond, done)
+	})
 	if counts.Puts != 100 || counts.Failed != 0 || counts.OfferedPutsPerSecond != 10 {
 		t.Fatalf("counts %+v", counts)
 	}
@@ -98,14 +95,11 @@ func TestHddM10RunsTheMixWithPurgesBesideIt(t *testing.T) {
 	settings.Purges = testPurgeLoadSettings()
 	admission := &fakeHddAdmission{}
 	measurement := &HddMeasurement{RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}, Bucket: "sidecar-m10-scratch"}
-	done := make(chan struct{})
 	var runErr error
-	go func() {
-		defer close(done)
+	runOnClock(t, clock, 50*time.Millisecond, func() {
 		runErr = RunHddM10(context.Background(), target, settings, "filecluster-bench/0123456789abcdef/", 1000000,
 			func(ctx context.Context, capacityOps int64) (hddAdmitter, error) { return admission, nil }, measurement)
-	}()
-	advanceUntil(t, clock, 50*time.Millisecond, done)
+	})
 	if runErr != nil {
 		t.Fatal(runErr, measurement.Notes)
 	}
@@ -180,13 +174,10 @@ func TestTrashM10RunsSlotPurgesBesideTheOverwrites(t *testing.T) {
 	settings.Purges.Rates[0].PerSecond = 4
 	settings.Purges.Allowance = time.Second
 	measurement := &TrashMeasurement{SweepInterval: 30 * time.Second, RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
-	done := make(chan struct{})
 	var runErr error
-	go func() {
-		defer close(done)
+	runOnClock(t, clock, 100*time.Millisecond, func() {
 		runErr = RunTrash(context.Background(), target, trash, settings, "filecluster-bench/0123456789abcdef/", measurement)
-	}()
-	advanceUntil(t, clock, 100*time.Millisecond, done)
+	})
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
