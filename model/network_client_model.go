@@ -2042,6 +2042,10 @@ type RemoveNetworkClientArgs struct {
 	// carrying one, as its bytes were signed, in place of client_id
 	// (network_client_remove_signed.go)
 	Signed []byte `json:"signed,omitempty"`
+	// Beside signed, the devices that the signer's verified log admits with the
+	// removal in it: a sign-in that one of them lives on stays
+	// (network_client_remove_sign_in.go). None of them, and it ends
+	Admitted []server.Id `json:"admitted,omitempty"`
 	// In a team, the removal of a client that isn't the caller's own, signed by
 	// a device of the caller's (network_member_act_model.go)
 	Statement []byte `json:"statement,omitempty"`

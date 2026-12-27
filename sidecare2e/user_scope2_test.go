@@ -133,9 +133,6 @@ func openUserScope2(ctx context.Context, t testing.TB, world *userToolWorld) *us
 	// an app binds both itself, as its replica opens
 	for _, computer := range world.network.Clients {
 		writer := computer.Sidecar().EvsClient()
-		awaitPassiveVaultT3(t, ctx, computer.Name+"'s signed index format", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		if err := computer.Sidecar().BindSearchWrites(writer); err != nil {
 			t.Fatal(err)
 		}

@@ -188,6 +188,12 @@ type SidecarStorageSettings struct {
 	// over SweepShareWindow, a day, warns.
 	SweepDeletedShareWarn float64
 	SweepShareWindow      time.Duration
+	// Deleted against replaced (owner decision 1586): the purge's and evacuation's sweep's DELETEs over SweepShareWindow
+	// page past OverDeletedShare times the content ids that the versions replaced over ReplacedLookback name, and
+	// OverDeletedCount more: 1.1, 1,000 and 3 d, past the 26 h between a replacement and its sweep.
+	OverDeletedShare float64
+	OverDeletedCount float64
+	ReplacedLookback time.Duration
 	// The span drop jobs' moves between states are counted over, which a refused job's page stays open for and a
 	// stalled job's entries and exits are compared across: 7 d, past a `--now` drop's 26 h and a 7-day drop's start.
 	DropJobLookback time.Duration
@@ -253,6 +259,9 @@ func DefaultSidecarStorageSettings() *SidecarStorageSettings {
 		HddTriggerLeadTime:          182 * 24 * time.Hour,
 		SweepDeletedShareWarn:       0.01,
 		SweepShareWindow:            24 * time.Hour,
+		OverDeletedShare:            1.1,
+		OverDeletedCount:            1000,
+		ReplacedLookback:            3 * 24 * time.Hour,
 		DropJobLookback:             7 * 24 * time.Hour,
 		DropIndexCorruptLookback:    24 * time.Hour,
 		DropProgressWindow:          1 * time.Hour,

@@ -55,7 +55,6 @@ func newUserBot4CliWorld(t testing.TB) (*World, *sidecar.SidecarSettings) {
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	settings.ProSidecarLimits["config_bases_per_min"] = 6000
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	return NewWorld(t, settings), client
 }
 

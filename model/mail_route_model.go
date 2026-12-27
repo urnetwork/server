@@ -211,6 +211,8 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 			label string
 			kind  string
 			state string
+			// another network received mail at the alias first (network_name_alias_model.go)
+			noMail bool
 		}
 		labels := []*labelRow{}
 		result, err := tx.Query(
@@ -226,6 +228,10 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 				labels = append(labels, row)
 			}
 		})
+
+		for _, row := range labels {
+			row.noMail = row.kind == DnsLabelKindAlias && networkNameNoMailInTx(ctx, tx, root, row.label, networkId)
+		}
 
 		// each scope host's published receivers, newest first, and every scope a key names in any state, so a
 		// scope that stops routing has its names deleted
@@ -352,7 +358,7 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 		}
 		// whether a name's mail host routes: its label live, the network's label known, and nothing withholding it
 		hostRoutes := func(row *labelRow, mailHost string) bool {
-			return row.state == DnsLabelStateLive && networkLabel != "" &&
+			return row.state == DnsLabelStateLive && !row.noMail && networkLabel != "" &&
 				!slices.ContainsFunc(withheld, func(owner string) bool { return dnsOwnerAtOrBelow(mailHost, owner) })
 		}
 

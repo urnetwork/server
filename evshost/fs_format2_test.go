@@ -1,6 +1,6 @@
 //go:build sidecar_localstack && sidecar_testhooks
 
-// Format 2's commit-side schedules on T3 (EVS2-M10-31; §22.8's FS-68, FS-91, FS-94 and FS-95): the versioning turns,
+// Format 2's schedules on T3 (EVS2-M10-31; §22.8's FS-64 to FS-66, FS-68, FS-91, FS-94 and FS-95): the versioning turns,
 // rules, kinds and lock, the reuse copy racing a DROP, the shared inline record and the refused drops that
 // sidecartest/fault registers and builds, on T3's Nets, where sidecart3 names this package's block as each world's
 // instances, so every push, dry run, DROP and read goes through server/cli/evs's handler on the private Redis and the
@@ -10,8 +10,11 @@
 // What T3 proves is the commit side. A drop job's start and a purge sweep's deletes wait on each cluster's settle flag
 // (FileCluster.SettlePassed, FS-114), and the local stack's sidecar.yml names no settle_passed_build for its
 // clusters, so here every schedule holds the job to that wait, with no drop moved and no segment deleted
-// (fault's fsDropSettled), and the deletes, the job's refusals and what readers see after them run on T2 alone until
-// T3's tier declares its clusters settled.
+// (fault's fsDropSettled), and the deletes, the job's refusals and what readers see after them run on T2 alone.
+//
+// The purge's cases, FS-64 to FS-66, are the exception (owner decision 1586): their Nets record the build the stack's
+// MinIO reports, as an operator does once the settle suite passed (Settings.SettleRecorded), so the replaced content is
+// deleted from a real store here, and what readers see after it is read from that store.
 //
 // The schedules hold instances at barriers, so this needs sidecar_testhooks; the stack must be up
 // (sidecar/local/stack.sh), and these fail rather than skip without it.
@@ -25,6 +28,30 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 )
+
+// The registered case of a row with real deletion on the stack's store.
+func runRowDeletingOnT3(t *testing.T, rowId string) {
+	fsCommitTestEnv().Run(t, func(tb testing.TB) {
+		settings := sidecart3.DefaultSettings()
+		settings.SettleRecorded = true
+		if fault.DefaultCatalog().Case(rowId, "").StoreClock {
+			settings.StoreClock = sidecart3.DefaultStoreClockSettings()
+		}
+		sidecart3.RunRow(tb, rowId, "", sidecart3.RuleSettings(tb, settings))
+	})
+}
+
+func TestFs64OnT3(t *testing.T) {
+	runRowDeletingOnT3(t, "FS-64")
+}
+
+func TestFs65OnT3(t *testing.T) {
+	runRowDeletingOnT3(t, "FS-65")
+}
+
+func TestFs66OnT3(t *testing.T) {
+	runRowDeletingOnT3(t, "FS-66")
+}
 
 func TestFs68OnT3(t *testing.T) {
 	fsCommitTestEnv().Run(t, func(tb testing.TB) {

@@ -33,7 +33,7 @@ func TestEvsJobsBindTheSweepPasses(t *testing.T) {
 	if requests := fake.Tasks.AllRequests(); len(requests) != 0 {
 		t.Fatalf("a turn-on start under observe queued %d", len(requests))
 	}
-	if err := fake.Gates.Set("sidecar:\n  format2: {enabled: true, purge: on}\n"); err != nil {
+	if err := fake.Gates.Set("sidecar:\n  format2: {purge: on}\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := sweep.run(t.Context(), host, evsservice.EvsSweepTurnOnTaskRequest().Args); err != nil {

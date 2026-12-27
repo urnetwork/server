@@ -197,7 +197,10 @@ func AssociateSessionClientInTx(ctx context.Context, tx server.PgTx, credential 
 		return nil
 	}
 	_, err = tx.Exec(ctx, `UPDATE network_client SET session_id=$3,session_create_time=$4 WHERE client_id=$1 AND network_id=$2`, *credential.ClientId, credential.NetworkId, credential.SessionId, credential.CreateTime)
-	return err
+	if err != nil {
+		return err
+	}
+	return followSidecarBindingSessionInTx(ctx, tx, credential.NetworkId, *credential.ClientId, *credential.SessionId)
 }
 
 // Whether a client row's session columns already hold the session and lineage

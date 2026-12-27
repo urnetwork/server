@@ -44,7 +44,7 @@ var proSidecarDesignTierLimits = []struct {
 	{limitKey: "acl_groups", free: 0, pro: 1, team: 1},
 	{limitKey: "acl_requests", free: 1, pro: 1, team: 1},
 	{limitKey: "acl_approvers_two", free: 0, pro: 0, team: 1},
-	{limitKey: "acl_network_shares", free: 0, pro: 1, team: 1},
+	{limitKey: "acl_network_shares", free: 1, pro: 1, team: 1},
 	{limitKey: "smtp_connections_per_day", free: 5, pro: 200, team: 20000},
 	{limitKey: "smtp_bytes_per_day", free: 5 * Mib, pro: 1 * Gib, team: 20 * Gib},
 	{limitKey: "smtp_recipients_per_message", free: 5, pro: 50, team: 100},

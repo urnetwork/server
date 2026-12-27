@@ -78,8 +78,6 @@ func newAclGateWarmStep(tb testing.TB, headed bool) *aclGateWarmStep {
 	}
 	tb.Cleanup(SetAclContractGate(gate))
 	tb.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  acl_contract_gate: {enabled: true}\n"))
-	// the first ask after a new file reads the beta's members in the background, whose allocations are no step's
-	server.CurrentSidecarRollout()
 
 	source, destination := server.NewId(), server.NewId()
 	end := func(clientId server.Id, sidecarId sidecar.Id) *model.ProvideRelationshipAclEnd {

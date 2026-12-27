@@ -407,9 +407,6 @@ func (self *userSite3) openCalendar(ctx context.Context, t testing.TB, public *u
 	services.install(ctx, core)
 	calendar := &userTool3{t: t, services: services, days: newUserTool3Days(t), world: &userToolWorld{phone: self.Phone, public: public},
 		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path}}
-	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
 	if err := errors.Join(
 		services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarCaldav, Name: userTool3Account, Password: userCalendarPassword}),
 		services.microsoft.AddUser(&computetest.FakeOauthUserArgs{Name: userSite3Account}),

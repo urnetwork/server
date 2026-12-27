@@ -36,8 +36,7 @@ type userMailStoreCase struct {
 	// The services a chaos run may restart, at one of so many points.
 	points int
 	blocks []string
-	// Sam searches his mail. A search index is of storage format 2, which a store on a device of its owner's takes once
-	// the owner turns it on (DESIGN 19.11).
+	// Sam searches his mail.
 	searches bool
 }
 
@@ -94,7 +93,6 @@ func (self *userMailStore) openKeeper(t testing.TB, device *userSdkPhone) *sdk.S
 			if self.setting.home.Sends {
 				proveUserMail(settings)
 			}
-			settings.Storage.Format2 = self.setting.searches
 			self.core = settings
 		},
 		func() (*sidecar.MailSettings, error) { return self.home.deviceMail(userVariantNas, self.setting.home) })

@@ -230,7 +230,6 @@ func (self *userTeam6Agents) host(ctx context.Context, t testing.TB, device *sid
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitPassiveVaultT3(t, ctx, device.Name+"'s format-2 admission", func(context.Context) (bool, error) { return evs.Format2Admitted(), nil })
 	record, err := core.Record()
 	if err != nil {
 		t.Fatal(err)

@@ -434,7 +434,7 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 			ChangeId:        server.NewId(),
 			NetworkId:       networkId,
 			SubscriptionRef: plan.stripe.SubscriptionRef,
-			FromSeatCount:   plan.stripe.NextSeatCount,
+			FromSeatCount:   teamSeatChangeFrom(plan.stripe),
 			ToSeatCount:     plan.stripeSeats,
 			UserId:          clientSession.ByJwt.UserId,
 			CreateTime:      now,
@@ -475,6 +475,11 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 	if !stripeTeamMarked(sub.Metadata) || sub.Metadata[stripeMetadataNetworkId] != networkId.String() || stripeSubscriptionTerminal(sub.Status) {
 		release()
 		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The seats have changed since you looked. Look again."))
+	}
+
+	if sub.CancelAtPeriodEnd && 0 < plan.stripe.BaseSeatCount {
+		// which seats were removed before the plan was ended, Stripe alone knows
+		change.FromSeatCount = stripeTeamSubscriptionSeats(sub, plan.stripe.BaseSeatCount)
 	}
 
 	if plan.seats < args.Seats {
@@ -641,8 +646,16 @@ func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChang
 	return err
 }
 
-// Whether Stripe holds the seats that the change asked for. Seats alone whose last one is removed keep
-// their quantity, and end with the period.
+// The seats a change starts from, as the Team's row has them: the next period's, or those paid for in a
+// plan that ends whole with this one and so has no next seats.
+func teamSeatChangeFrom(seat *model.TeamSeat) int64 {
+	if !seat.Renews && 0 < seat.BaseSeatCount {
+		return seat.SeatCount
+	}
+	return seat.NextSeatCount
+}
+
+// Whether Stripe holds the seats that the change asked for.
 func stripeTeamSeatChangeMade(ctx context.Context, sub *stripeDunningSubscription, change *model.TeamSeatChange) bool {
 	if stripeSubscriptionTerminal(sub.Status) {
 		return false
@@ -654,8 +667,9 @@ func stripeTeamSeatChangeMade(ctx context.Context, sub *stripeDunningSubscriptio
 	if seat == nil || seat.NetworkId != change.NetworkId {
 		return false
 	}
-	if change.ToSeatCount == 0 {
-		return sub.CancelAtPeriodEnd
+	if seat.BaseSeatCount == 0 && sub.CancelAtPeriodEnd {
+		// seats alone that end keep their quantity: every one is removed, and none is kept
+		return change.ToSeatCount == 0
 	}
 	return stripeTeamSubscriptionSeats(sub, seat.BaseSeatCount) == change.ToSeatCount
 }

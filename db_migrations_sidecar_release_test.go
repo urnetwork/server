@@ -50,6 +50,7 @@ func TestReleaseBuildRegistersNoPendingGroup(t *testing.T) {
 		{id: sidecarMemberSuspensionMigrationId, linked: SidecarMemberSuspensionLinked},
 		{id: sidecarPlanEndMigrationId, linked: SidecarPlanEndLinked},
 		{id: sidecarPlanEndNoticeMigrationId, linked: SidecarPlanEndNoticeLinked},
+		{id: networkNamesMigrationId, linked: NetworkNamesLinked},
 	} {
 		registered := 0 < sidecarRegisteredVersions[group.id]
 		if group.linked() != registered {

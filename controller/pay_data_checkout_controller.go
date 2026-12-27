@@ -94,6 +94,8 @@ type PayDataNetworkLookupResult struct {
 	Exists bool `json:"exists"`
 	// the name as stored, when it exists
 	NetworkName string `json:"network_name,omitempty"`
+	// when the name went to another network, for 90 days after
+	NameChangedMs int64 `json:"name_changed_ms,omitempty"`
 }
 
 // payDataTarget is a validated checkout request: what is bought and who gets it.
@@ -180,8 +182,9 @@ func PayDataNetworkLookup(
 		return &PayDataNetworkLookupResult{Exists: false}, nil
 	}
 	return &PayDataNetworkLookupResult{
-		Exists:      true,
-		NetworkName: storedName,
+		Exists:        true,
+		NetworkName:   storedName,
+		NameChangedMs: model.NetworkNameChangedMs(clientSession.Ctx, storedName),
 	}, nil
 }
 

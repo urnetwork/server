@@ -118,9 +118,6 @@ func TestE2eUserTeam6(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "Ana's format-2 admission", func(context.Context) (bool, error) {
-			return anaEvs.Format2Admitted(), nil
-		})
 		if err := ana.Sidecar().BindSearchWrites(anaEvs); err != nil {
 			t.Fatalf("install Ana's signed EVS index writer: %v", err)
 		}

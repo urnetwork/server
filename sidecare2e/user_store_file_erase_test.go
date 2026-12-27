@@ -38,8 +38,6 @@ func TestE2eFileEraseAndItsHolders(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool { return strings.HasPrefix(line, "  format2:") })
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, userStoreRetentionFormat)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -69,10 +67,6 @@ func TestE2eFileEraseAndItsHolders(t *testing.T) {
 		if _, err := worldKeysAwaitGeneration(ctx, first, repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatal(err)
 		}
-		readerClient := reader.app.Core().EvsClient()
-		awaitPassiveVaultT3(t, ctx, "the devices' Format 2 admission", func(context.Context) (bool, error) {
-			return firstClient.Format2Admitted() && author.app.Core().EvsClient().Format2Admitted() && readerClient.Format2Admitted(), nil
-		})
 		worker, err := newEvsConcurrencyWorker(world)
 		if err != nil {
 			t.Fatal(err)

@@ -261,8 +261,8 @@ func TestE2eUserTier30(t *testing.T) {
 		t.Cleanup(server.Config.PushSimpleResource("crypto_pay.yml", []byte("crypto_pay:\n  assets:\n    usdc_solana:\n      enabled: true\n      network: mainnet\n")))
 		storage = newTierReserveWorld(t, &tierReserveArgs{
 			closing: closing, qualification: qualification, hours: 3,
-			format2: "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}", gbByteCount: tierReserveGb,
-			yaml: []string{"  compute_credit_terms: 2026-01-01"},
+			gbByteCount: tierReserveGb,
+			yaml:        []string{"  compute_credit_terms: 2026-01-01"},
 		})
 		return storage.computeLedgerWorld
 	}, marketClock, func(ctx context.Context, market *computeLedgerStripeFixture) {

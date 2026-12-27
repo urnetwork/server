@@ -481,6 +481,71 @@ func TestAbuseClockPassCountsOverdueReviewsAndLiftsNothing(t *testing.T) {
 	})
 }
 
+// A legal request past its due time is counted and pages both people under its own key, though the case's first notice
+// is still open at the pager; the staff route lists it for the legal role; and once it is closed nothing says it is late.
+func TestAbuseClockPassTellsOfOverdueLegalRequests(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		filed := time.Date(2026, 11, 13, 17, 0, 0, 0, time.UTC)
+		notices := newTestAbuseNotices(t, filed)
+		networkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "legal-clock-network", server.NewId())
+		order, _, err := model.FileLegalRequest(ctx, &model.LegalRequestArgs{
+			RequestId: server.NewId(), Instrument: model.LegalInstrumentEuProductionOrder, Country: "NL", NetworkIds: []server.Id{networkId}, Emergency: true,
+		}, filed, model.DefaultLegalSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := pager.NoticeDedupKey(order.CaseId) + "-overdue"
+		paged := func() (count int) {
+			for _, notification := range notices.sink.Notifications() {
+				if notification.Page.DedupKey == key {
+					count += 1
+				}
+			}
+			return
+		}
+
+		pass := RunAbuseClockPass(ctx, filed.Add(7*time.Hour), notices.settings)
+		if pass.LegalOverdueCount != 0 || pass.LegalPagedCount != 0 || testutil.ToFloat64(abuseLegalOverdueGauge) != 0 || paged() != 0 {
+			t.Errorf("before its 8 h: %+v", pass)
+		}
+		late := filed.Add(9 * time.Hour)
+		notices.now = late
+		for range 2 {
+			pass = RunAbuseClockPass(ctx, late, notices.settings)
+		}
+		if pass.LegalOverdueCount != 1 || pass.LegalPagedCount != 1 || testutil.ToFloat64(abuseLegalOverdueGauge) != 1 || paged() != 2 {
+			t.Errorf("past its 8 h: %+v, %d people paged, want both once", pass, paged())
+		}
+
+		previousNow := abuseStaffDeps.now
+		defer func() { abuseStaffDeps.now = previousNow }()
+		abuseStaffDeps.now = func() time.Time { return late }
+		listed := func() []*AbuseStaffLegalRequestView {
+			answer, err := AbuseStaffAction(ctx, &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleLegal}}, []byte(`{"kind":"legal_requests_overdue"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return answer.Result.(*AbuseStaffLegalRequestsResult).Requests
+		}
+		if requests := listed(); len(requests) != 1 || requests[0].RequestId != order.RequestId {
+			t.Errorf("listed %+v", requests)
+		}
+		if _, err := AbuseStaffAction(ctx, &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}, []byte(`{"kind":"legal_requests_overdue"}`)); !errors.Is(err, ErrAbuseStaffRoleRefused) {
+			t.Errorf("a reviewer listed them: %v", err)
+		}
+
+		if _, err := model.CloseLegalRequest(ctx, order.RequestId, late); err != nil {
+			t.Fatal(err)
+		}
+		pass = RunAbuseClockPass(ctx, late.Add(time.Minute), notices.settings)
+		if pass.LegalOverdueCount != 0 || pass.LegalPagedCount != 0 || testutil.ToFloat64(abuseLegalOverdueGauge) != 0 || len(listed()) != 0 {
+			t.Errorf("a closed one: %+v", pass)
+		}
+	})
+}
+
 // A role mail pages only when its DKIM verified under a listed sender: an
 // unlisted sender, a listed domain whose signature failed and mail to another
 // address open no case and reach no pager, and no body is an argument.

@@ -122,13 +122,12 @@ func newFs73T3World(tb testing.TB, settings *fs73T3Settings, run *sidecartest.Gi
 	worldSettings.ClientGit = run.GitPath
 	worldSettings.ClientSettings = evsgit.Fs73ClientSettings()
 	worldSettings.Clock = clock
-	worldSettings.Format2 = true
 	worldSettings.Lfs = &evsgit.WorldLfs{AgentCommand: []string{binary, "-test.run=^TestEvsGitLfsAgentHelperProcess$"}, GitLfs: run.GitLfsPath}
 	worldSettings.RemoteHelperCommand = []string{binary, "-test.run=^TestEvsGitRemoteHelperProcess$", "--"}
 	worldSettings.Evs = &evsgit.WorldEvs{
 		NewHost: func(ctx context.Context, deps *evsgit.WorldEvsDeps) (*evsgit.WorldEvsHost, error) {
 			fakes := net.Fakes()
-			if err := fakes.Gates.Set(evsgit.WorldGates(deps.NetworkId, true)); err != nil {
+			if err := fakes.Gates.Set(evsgit.WorldGates(deps.NetworkId)); err != nil {
 				return nil, err
 			}
 			fakes.Quota.SetBalance(connect.Id(deps.NetworkId), 1024*1024*1024*1024)

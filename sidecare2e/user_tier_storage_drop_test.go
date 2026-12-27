@@ -50,7 +50,6 @@ func newUserTierStorageRetention(ctx context.Context, t testing.TB, world *userT
 	self := &userTierStorageRetention{t: t, world: world, worker: worker, host: *worker.host, settings: evsservice.DefaultEvsSettings(),
 		locks: evsservice.NewAclDropLocks(gate), closeGate: closeGate, stop: stop}
 	self.host.Budget = budget
-	self.host.Blobs = userStoreRetentionBlobs{self.host.Blobs}
 	self.format2 = evsservice.NewFormat2Gate(&self.host)
 	if self.format2.DropMode() != sidecar.Format2On {
 		t.Fatal("the retention worker does not see the drop gate on")

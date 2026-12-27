@@ -18,3 +18,9 @@ func GetSidecarWaiting(w http.ResponseWriter, r *http.Request) {
 func SidecarWaitingRefuse(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(router.PrivateErrorsWithInput(controller.SidecarWaitingRefuse), w, r)
 }
+
+// POST /sidecar/removal-preview {sidecar_id, admitted} (decision 1592): whether a device's removal signs its app out too,
+// Client class on the strict_exp allowlist (api/route_authz.go).
+func SidecarRemovalPreview(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(router.PrivateErrorsWithInput(controller.SidecarRemovalPreview), w, r)
+}

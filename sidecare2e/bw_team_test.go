@@ -141,7 +141,6 @@ func runBwOffice(t *testing.T, caseId string, settings *bwOfficeSettings, steps 
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount, worldSettings.Blocks = 0, userMailWorldBlocks()
 		// a block set is written in evs's second format
-		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		bwZones(settings.Domains...)(worldSettings)
 		bw.closing.join(worldSettings)
 		office.World = NewWorld(t, worldSettings)
@@ -553,12 +552,6 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 			}
 		}
 		return errors.New("it is not there")
-	})
-	awaitBw(ctx, t, self.mail.Timeout, inbox.Name+"'s laptop to hear that evs takes the second format", func() error {
-		if !inbox.Evs.Format2Admitted() {
-			return errors.New("it has not")
-		}
-		return nil
 	})
 	batch, err := inbox.Mail.BlockSender(ctx, messageId)
 	if err != nil || len(batch.Cards) != 1 {
