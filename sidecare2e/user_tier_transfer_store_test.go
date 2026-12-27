@@ -117,10 +117,10 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 	run.report(t)
 }
 
-// TIER-21's move: the wizard takes a hosted store home once its plan has ended (§11.13.1), so Dana's Compute Mini ends and
-// she runs `ur storage migrate` on her laptop. Every segment of her repo crosses evs once on its way there. Her transfer
-// balance pays for those bytes on the hosted store's meter and on no other, and the next hour's storage charge falls by
-// the bytes that left.
+// TIER-21's move: a hosted store goes home once its plan has ended and its person says so (§11.13.1), so Dana's Compute
+// Mini ends and she runs `ur storage home` on her laptop. Every segment of her repo crosses evs once on its way there.
+// Her transfer balance pays for those bytes on the hosted store's meter and on no other, and the next hour's storage
+// charge falls by the bytes that left.
 func TestE2eUserTier21Migration(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
@@ -132,7 +132,7 @@ func TestE2eUserTier21Migration(t *testing.T) {
 	run := newUserVariantRun(t, "TIER-21", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		// a network without a plan keeps its log at home, a switch that is off by default
+		// a network without a plan may bring its log home
 		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 		meter := newUserTierTransferMeter()
 		base := newUserVariantBase(t, featTierSettings(meter.EvsUsageRecorder))
