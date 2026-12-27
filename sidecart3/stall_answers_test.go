@@ -66,7 +66,9 @@ func TestAnActorWaitingOnAStoresAnswerKeepsTheBaton(t *testing.T) {
 			return err
 		}},
 		{name: "Redis", ask: func(ctx context.Context, address string) error {
-			client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, ReadTimeout: -1, DialTimeout: time.Hour})
+			// its own dialer, to this test's listener alone: every Redis client names one, so that none dials past the guard
+			client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, ReadTimeout: -1,
+				Dialer: (&net.Dialer{Timeout: time.Hour}).DialContext})
 			defer client.Close()
 			return client.Get(ctx, "stall").Err()
 		}},
