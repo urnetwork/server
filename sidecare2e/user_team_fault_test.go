@@ -105,9 +105,12 @@ func (self *userTeamQualification) removeMember(ctx context.Context, t testing.T
 	if model.GetNetworkMemberOfUser(ctx, team.NetworkId, member.UserId) != nil {
 		t.Errorf("the removal whose answer was lost left %s a member", member.Name)
 	}
+	args, err := team.RemovalArgs(ctx, remover, member)
+	if err != nil {
+		t.Fatal(err)
+	}
 	again := &controller.RemoveNetworkMemberResult{}
-	userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/member-remove", remover.Root,
-		&controller.RemoveNetworkMemberArgs{MemberId: server.Id(member.MemberId)}, http.StatusOK, again)
+	userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/member-remove", remover.Root, args, http.StatusOK, again)
 	if again.Error == nil || again.Error.Message != model.ErrNetworkMemberNotFound.Error() {
 		t.Errorf("%s's removal asked again answered %+v", member.Name, again.Error)
 	}
