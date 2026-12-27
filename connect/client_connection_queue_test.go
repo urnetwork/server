@@ -314,8 +314,8 @@ func requireClientConnectionMessages(t testing.TB, seen map[int]int, messageCoun
 // Two connections of a client whose edges are in the resident's process, one
 // of which stops writing to the client. It keeps only what its own queues and
 // the batch in between hold; the rest of the messages reach the client over
-// the other one. Nothing is dropped, and when the first resumes inside the
-// write timeout, its messages follow in order.
+// the other one. Nothing is dropped, and when the first resumes in time, its
+// messages follow in order.
 func TestStalledClientConnectionKeepsOnlyItsQueues(t *testing.T) {
 	warmLocalTransportPool()
 	synctest.Test(t, func(t *testing.T) {
@@ -372,8 +372,8 @@ func TestStalledClientConnectionKeepsOnlyItsQueues(t *testing.T) {
 			t.Errorf("the open connection carried %d of %d messages, want at least %d", len(openIndexes), messageCount, want)
 		}
 
-		// the stalled connection resumes just inside the write timeout
-		time.Sleep(settings.WriteTimeout - time.Nanosecond)
+		// the stalled connection resumes just before it would end
+		time.Sleep(settings.clientStallTimeout() - time.Nanosecond)
 		stalledIndexes := drain(stalled)
 		requireClientConnectionMessages(t, seen, messageCount, stalledIndexes, openIndexes)
 		if drops, _ := snapshotLocalTransportDrops(receiveQueueBoundaryLocalTransportReceive); drops != dropsBefore {

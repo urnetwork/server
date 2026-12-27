@@ -537,6 +537,8 @@ const (
 
 // message writes on all layers have a single `WriteTimeout`
 // this is because all layers have the same back pressure
+// the layers toward a client have `clientStallTimeout` instead, as the client's
+// writer lets its connection stand still that long
 // layers may have different read timeouts because of different keep alive/ping settings
 type ExchangeSettings struct {
 	ConnectHandlerSettings
@@ -878,7 +880,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		// An exchange ping only keeps the peer's read deadline and the
 		// resident's activity TTL from lapsing on an idle connection, so it
 		// is as rare as they allow: a ping that takes its whole 15 s write
-		// timeout still arrives a second before the 30 s read deadline. A
+		// timeout still arrives a second before the 30 s read deadline. One
+		// toward a client's edge may take longer, and the edge's read deadline
+		// then ends the connection, unless the edge was not reading. A
 		// peer host that dies on an idle connection is found by the
 		// keepalive, 5 s after a ping is due. Every version reads with the
 		// same deadline, so mixed versions interoperate.
@@ -2173,6 +2177,9 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 
 			sendBuffer := NewDefaultExchangeBuffer(self.settings)
 			sendBuffer.setIOOp(header.Op)
+			// a client that stands still holds the edge's reader back, and
+			// must not cost it this connection before its own
+			sendBuffer.writeTimeout = self.settings.clientStallTimeout()
 			pinger := newExchangePinger(self.settings)
 			defer pinger.stop()
 			// grown by append to the largest batch the link writes: the
@@ -3444,6 +3451,9 @@ type ExchangeBuffer struct {
 	// Receive-only, idle, and oversized-only senders retain no payload scratch.
 	writeStorage []byte
 
+	// the limit of a message write, `WriteTimeout` unless its owner set another
+	writeTimeout time.Duration
+
 	// the message deadlines this buffer installed
 	readDeadline  exchangeDeadline
 	writeDeadline exchangeDeadline
@@ -3470,8 +3480,9 @@ func NewDefaultExchangeBuffer(settings *ExchangeSettings) *ExchangeBuffer {
 	// framerSettings := connect.DefaultFramerSettings()
 	// framerSettings.MaxMessageLen = int(settings.MaxMessageLen)
 	return &ExchangeBuffer{
-		settings: settings,
-		framer:   connect.NewFramer(settings.FramerSettings),
+		settings:     settings,
+		framer:       connect.NewFramer(settings.FramerSettings),
+		writeTimeout: settings.WriteTimeout,
 	}
 }
 
@@ -3568,7 +3579,7 @@ func (self *ExchangeBuffer) WriteMessage(conn net.Conn, transferFrameBytes []byt
 		}
 		self.writeStorage = make([]byte, storageByteCount)
 	}
-	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
+	if err := self.writeDeadline.refresh(conn, self.writeTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
 		connect.MessagePoolReturn(transferFrameBytes)
 		return err
 	}
@@ -3596,7 +3607,7 @@ func (self *ExchangeBuffer) WriteMessage(conn net.Conn, transferFrameBytes []byt
 // WriteMessages writes a batch of framed messages with a single writev
 // (one length-header iovec plus one body iovec per message), amortizing the
 // per-message syscall cost of `WriteMessage`. The whole batch shares one
-// `WriteTimeout` like every other layer. The input messages are always
+// write timeout like every other layer. The input messages are always
 // returned to the message pool (success or error paths).
 func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch [][]byte) error {
 	if len(transferFrameBytesBatch) == 0 {
@@ -3622,7 +3633,7 @@ func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch
 		}
 	}
 
-	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
+	if err := self.writeDeadline.refresh(conn, self.writeTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
 		for _, message := range transferFrameBytesBatch {
 			connect.MessagePoolReturn(message)
 		}

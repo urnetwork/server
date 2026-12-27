@@ -532,8 +532,9 @@ func TestLocalTransportBatchDeadlineStallsDetach(t *testing.T) {
 	})
 }
 
-// The resident pump has the same bound into the transport's receive queue,
-// whose consumer is the client's writer. A stalled writer is modeled as a
+// The resident pump is bounded the same way into the transport's receive queue,
+// whose consumer is the client's writer, but by the time a client's connection
+// may stand still (clientStallTimeout). A stalled writer is modeled as a
 // consumer that stops reading a full queue. At bound 1 the queue is a channel;
 // at bound 3 it keeps its messages after the first in its ring, and the pump
 // waits as one of its senders.
@@ -557,7 +558,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 			testLink.routeSend <- newLocalTransportTestMessage(bound, 64)
 			f.run(testLink)
 			synctest.Wait()
-			time.Sleep(f.settings.WriteTimeout - time.Nanosecond)
+			time.Sleep(f.settings.clientStallTimeout() - time.Nanosecond)
 			for messageIndex := range bound + 1 {
 				message := testLink.receive(t, f.transport.receive, "a resident batch 1 ns inside its budget")
 				if localTransportTestMessageIndex(message) != messageIndex {
@@ -571,7 +572,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 			}
 		})
 
-		// stalled: detaches at exactly WriteTimeout
+		// stalled: detaches at exactly clientStallTimeout
 		synctest.Test(t, func(t *testing.T) {
 			f := newLocalTransportPumpFixture(t, context.Background(), settings(), 16)
 			defer f.close()
@@ -585,7 +586,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 			dropsBefore, _ := snapshotLocalTransportDrops(receiveQueueBoundaryLocalTransportReceive)
 			f.run(testLink)
 			synctest.Wait()
-			time.Sleep(f.settings.WriteTimeout - time.Nanosecond)
+			time.Sleep(f.settings.clientStallTimeout() - time.Nanosecond)
 			synctest.Wait()
 			if !testLink.attached() {
 				t.Fatalf("bound %d: the link detached before the resident batch's budget ended", bound)

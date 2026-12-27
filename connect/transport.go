@@ -579,6 +579,12 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 	}
 }
 
+// How long a client's connection may stand still before it ends, and with it
+// every write on the way to it: as long as a client may stay silent.
+func (self *ConnectHandlerSettings) clientStallTimeout() time.Duration {
+	return self.ReadTimeout
+}
+
 type ConnectHandlerSettings struct {
 	// Nil outside package tests. The before hook receives the context the
 	// lease runs under, so a test can order a cancellation before the lease.
@@ -596,6 +602,14 @@ type ConnectHandlerSettings struct {
 	MaxPingTimeout   time.Duration
 	PingTrackerCount int
 	WriteTimeout     time.Duration
+	// How much of what the platform wrote to a client's h1 connection the
+	// socket may hold unsent before the writer waits for room, in bytes. What
+	// it doesn't take yet stays in the queues ahead of it, from where a message
+	// can still take another of the client's connections. It doesn't bound the
+	// speed of a long path, whose unacknowledged bytes don't count. A connection
+	// without room for clientStallTimeout ends. Zero, the default, doesn't wait:
+	// a write then blocks for up to WriteTimeout.
+	H1UnsentByteCount ByteCount
 	// Accepts the per-message delay header (connect DELAY.md §6) on a
 	// connection that offers it and declares no provide intent. On by
 	// default; false keeps every connection on the legacy wire. The Redis
@@ -2103,13 +2117,17 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		} else {
 			testConfig = DefaultTestConfig()
 		}
-		// the writer sends the client limit exceeded close for the first request
+		// the writer sends the client limit exceeded close for the first
+		// request, which also ends its wait for room
 		kickRequest := make(chan string, 1)
+		roomCtx, endRoomWait := context.WithCancel(handleCtx)
+		defer endRoomWait()
 		kickClientLimit := func(cause string) {
 			select {
 			case kickRequest <- cause:
 			default:
 			}
+			endRoomWait()
 		}
 
 		var providerIntentCheck *providerIntentCheck
@@ -2321,10 +2339,13 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
+			unsentLimit := connect.TcpSocketBufferSettings{UnsentByteCount: self.settings.H1UnsentByteCount}
 			(&connectH1Writer{
 				settings:         self.settings,
 				ws:               ws,
 				clientId:         clientId,
+				room:             unsentLimit.Room(ws.UnderlyingConn()),
+				roomCtx:          roomCtx,
 				source:           residentTransport.receive,
 				sourceDone:       residentTransport.Done(),
 				announce:         announce,

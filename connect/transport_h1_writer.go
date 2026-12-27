@@ -4,6 +4,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
+	"errors"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -14,6 +15,16 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// Ends a client's connection that stood still for clientStallTimeout.
+var errConnectH1StoodStill = errors.New("the client's connection stood still")
+
+// Whether the client's socket takes more (connect.TcpSocketRoom).
+type connectH1Room interface {
+	// True at once while the socket has room, or as soon as it has. False when
+	// ctx ends first, or when there was no room for maxWait.
+	Wait(ctx context.Context, maxWait time.Duration) bool
+}
+
 // Writes everything a client receives on its h1 connection once the platform
 // serves it: the messages of its resident, pings, latency tests and speed
 // tests, and the close of a client over its limit. Runs on one goroutine, the
@@ -22,6 +33,10 @@ type connectH1Writer struct {
 	settings *ConnectHandlerSettings
 	ws       connect.H1MessageConn
 	clientId server.Id
+	// asked before every step, until roomCtx ends: with the connection, or once
+	// a kick is requested
+	room    connectH1Room
+	roomCtx context.Context
 	// the resident's messages to the client, and the end of their transport
 	source     *messageQueue
 	sourceDone <-chan struct{}
@@ -37,8 +52,8 @@ type connectH1Writer struct {
 	recordWriteError func(err error)
 }
 
-// Returns when ctx or the resident's transport ends, a write fails, or the
-// client limit close is written.
+// Returns when ctx or the resident's transport ends, a write fails, the
+// connection stood still for too long, or the client limit close is written.
 func (self *connectH1Writer) run(ctx context.Context) {
 	write := func(message []byte, returnToPool bool) error {
 		if returnToPool {
@@ -96,6 +111,20 @@ func (self *connectH1Writer) run(ctx context.Context) {
 	defer pingTimer.Stop()
 
 	for {
+		// While the socket has no room, everything stays where it is. The
+		// messages behind a full queue can still take another of the client's
+		// connections, and no write deadline runs.
+		if !self.room.Wait(self.roomCtx, self.settings.clientStallTimeout()) {
+			select {
+			case cause := <-self.kickRequest:
+				self.writeKick(cause)
+			case <-ctx.Done():
+			default:
+				self.recordWriteError(errConnectH1StoodStill)
+			}
+			return
+		}
+
 		if 0 < speedTestChunksRemaining {
 			// drive the speed test in parallel with user traffic.
 			// each iteration writes exactly one chunk (guaranteed
