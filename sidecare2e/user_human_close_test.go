@@ -97,7 +97,7 @@ func showUserHumanDialog(closing *caseClose, shown *sdk.SidecarHumanInputSnapsho
 		fields = append(fields, field.Kind+" "+field.Label)
 	}
 	closing.Screens().Showed("phone", "a private dialog", strings.Join(append(fields,
-		shown.AgentName, shown.Task, shown.Tool, shown.Call, shown.Destination, shown.Warning, shown.Provider, shown.Label, shown.Egress), "\n"))
+		shown.Agent, shown.Task, shown.Tool, shown.Call, shown.Destination, shown.DestinationFlag, shown.Resembles, shown.Provider, shown.Label, shown.Egress), "\n"))
 }
 
 // Holds the case's close to end: the phone has closed, and the laptop reads the log.

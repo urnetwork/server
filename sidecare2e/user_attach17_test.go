@@ -694,7 +694,7 @@ func attach17Modules(t testing.TB) {
 func attach17Sizes(t testing.TB) {
 	t.Helper()
 	const stripped, gate = 1000003, 1100004 // 10% more is 1100003.3
-	rule := &pagesize.Rule{MaxByteCount: gate, MarginPercent: 10, StartRunCount: 5}
+	rule := &pagesize.Rule{MaxByteCount: gate, StartRunCount: 5}
 	path := filepath.Join(userCache2Module(t), "check/testdata/page_leg_spike.json")
 	recorded, err := os.ReadFile(path)
 	if err != nil {
@@ -714,7 +714,7 @@ func attach17Sizes(t testing.TB) {
 		}
 		full := builds[index].(map[string]any)
 		record["reason"] = "a synthetic part was added"
-		full["stripped_byte_count"], full["unstripped_byte_count"], record["gate_byte_count"] = stripped, stripped+1, gate
+		full["stripped_byte_count"], full["unstripped_byte_count"] = stripped, stripped+1
 		change(record, full)
 		text, err := json.Marshal(record)
 		if err != nil {
@@ -731,7 +731,7 @@ func attach17Sizes(t testing.TB) {
 		return read, read.BaselineFindings(rule)
 	}
 	if read, findings := hold(func(map[string]any, map[string]any) {}); read == nil || len(findings) != 0 || pagesize.GateByteCount(stripped, 10) != gate {
-		t.Errorf("a whole synthetic measurement sets no gate: %q", findings)
+		t.Errorf("a whole synthetic measurement is no baseline: %q", findings)
 	}
 	for size, passes := range map[int64]bool{stripped: true, gate: true, gate + 1: false} {
 		if findings := rule.SizeFindings(size); (len(findings) == 0) != passes {
@@ -743,13 +743,10 @@ func attach17Sizes(t testing.TB) {
 		change func(record map[string]any, full map[string]any)
 		want   string
 	}{
-		{name: "a gate under its margin", want: "rounded up, is 1100004 B", change: func(record map[string]any, _ map[string]any) { record["gate_byte_count"] = gate - 1 }},
-		{name: "a gate over its margin", want: "rounded up, is 1100004 B", change: func(record map[string]any, _ map[string]any) { record["gate_byte_count"] = gate + 1 }},
-		{name: "a wider margin", want: "margin is 12%", change: func(record map[string]any, _ map[string]any) { record["gate_margin_percent"] = 12 }},
 		{name: "no reason", want: "gives no reason for its measurement", change: func(record map[string]any, _ map[string]any) { delete(record, "reason") }},
 		{name: "a size in words", want: "cannot unmarshal string", change: func(_ map[string]any, full map[string]any) { full["stripped_byte_count"] = "about 110.9 MB" }},
-		{name: "an estimated size", want: "is no measurement", change: func(record map[string]any, full map[string]any) {
-			full["stripped_byte_count"], record["gate_byte_count"] = 110900000, 121990000
+		{name: "an estimated size", want: "is no measurement", change: func(_ map[string]any, full map[string]any) {
+			full["stripped_byte_count"] = 110900000
 			delete(full, "unstripped_byte_count")
 			delete(full, "start_milliseconds")
 		}},
@@ -764,6 +761,6 @@ func attach17Sizes(t testing.TB) {
 		t.Fatal(err)
 	}
 	if findings := own.BaselineFindings(rule); len(findings) != 0 {
-		t.Errorf("the page's own record sets no gate: %q", findings)
+		t.Errorf("the page's own record is no baseline: %q", findings)
 	}
 }
