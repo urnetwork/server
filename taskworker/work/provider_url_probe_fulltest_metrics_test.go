@@ -2,10 +2,15 @@ package work
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/push"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/urnetwork/server"
 
 	"github.com/urnetwork/server/qualityprobe/download"
 	"github.com/urnetwork/server/qualityprobe/egresshealth"
@@ -71,5 +76,30 @@ func TestUrlProbeFullTestMetrics(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: counted %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestUrlProbeDownloadMetricsCanBePushed(t *testing.T) {
+	const site = "push-test.example"
+	urlProbeDownloadsBySiteTotal.WithLabelValues(site, "measured").Inc()
+	urlProbeDownloadBytesPerSecond.WithLabelValues(site).Observe(125_000)
+	t.Cleanup(func() {
+		urlProbeDownloadsBySiteTotal.DeleteLabelValues(site, "measured")
+		urlProbeDownloadBytesPerSecond.DeleteLabelValues(site)
+	})
+	registry := prometheus.NewPedanticRegistry()
+	registry.MustRegister(urlProbeDownloadsBySiteTotal, urlProbeDownloadBytesPerSecond)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+	pusher := push.New(receiver.URL, "taskworker").Gatherer(registry)
+	for _, label := range server.StatsPushReservedLabelNames() {
+		if label != "job" {
+			pusher.Grouping(label, "test")
+		}
+	}
+	if err := pusher.Push(); err != nil {
+		t.Fatal(err)
 	}
 }
