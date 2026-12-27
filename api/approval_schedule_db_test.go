@@ -541,6 +541,8 @@ func newApprovalRouteWorld(t testing.TB, ctx context.Context, existing *server.I
 	}
 	if existing == nil {
 		model.Testing_CreateNetwork(ctx, networkId, "fs25-"+tail[len(tail)-12:], server.NewId())
+		// a decision is judged here for a network whose log our servers hold
+		testNetworkLogHosted(ctx, networkId)
 	}
 	label, err := model.EnsureNetworkLabel(ctx, networkId, root)
 	if err != nil {

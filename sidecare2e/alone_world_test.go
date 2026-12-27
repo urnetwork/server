@@ -31,7 +31,6 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )

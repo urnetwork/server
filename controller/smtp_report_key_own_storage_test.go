@@ -30,9 +30,9 @@ func TestSmtpReportKeySourceOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 		if key, err := CurrentSmtpReportKeySource().ReportSealKey(ctx, sidecar.Id(networkId)); err != nil || key != nil {
 			t.Fatalf("a network that keeps its own log: %+v, %v", key, err)
 		}
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_log_hosted (network_id, hosted_time) VALUES ($1, $2)`, networkId, server.NowUtc()))
-		})
+		if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
 		if key, err := CurrentSmtpReportKeySource().ReportSealKey(ctx, sidecar.Id(networkId)); !errors.Is(err, smtpedgeservice.ErrSmtpReportKeyUnavailable) || key != nil {
 			t.Errorf("the same network before its hosted log is read: %+v, %v", key, err)
 		}
