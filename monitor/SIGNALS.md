@@ -20289,7 +20289,11 @@ turn of the ordinary schedule loads one beside its own general load instead, wit
 the same share as the chance (`urnetwork_url_probe_country_checks_total`); that
 load is no outcome, no history row and no part of the rolling quota, and is paired
 with the turn's general outcome in `provider_egress_country_trial_tally`, in a
-transaction of its own after the outcome's. Only while `settings.country_checks`
+transaction of its own after the outcome's. The daily judgement counts a
+network's providers on its busiest day, never more than the week's distinct ones,
+so a site near the twenty it needs can graduate later, and a scored one can be
+demoted as worse later; a collapse and a TLS fault do not wait for that number.
+Only while `settings.country_checks`
 of the catalog is true are sites on probation loaded; while it is false or absent,
 nobody loads them and no turn is marked, so a country whose sites are all on
 probation counts its normal draws as `general_country_unavailable`. A check that

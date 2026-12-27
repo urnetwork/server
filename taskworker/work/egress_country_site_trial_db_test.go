@@ -93,3 +93,54 @@ func TestEgressCountrySiteTrialBeginsAgainUnderANewComparison(t *testing.T) {
 		}
 	})
 }
+
+// A tally that cannot be read ends the judgement of every site: no state changes,
+// not even of the sites kept in the tally that can be read.
+func TestEgressCountrySitesKeepTheirStatesWhenATallyCannotBeRead(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, egressCountrySiteRefreshTestCatalog))
+		sites, err := controller.LoadProviderEgressSites()
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := server.NowUtc().Truncate(time.Microsecond)
+		listed, urls := model.ProviderEgressCountrySitesListed(sites.Countries)
+		states := []*model.ProviderEgressCountrySite{}
+		for i, key := range listed {
+			states = append(states, &model.ProviderEgressCountrySite{ProviderEgressCountrySiteKey: key, Url: urls[key],
+				ProbationSince: now.Add(-9 * 24 * time.Hour), Scored: i == 0, TrialVersion: model.ProviderEgressCountryTrialVersion})
+		}
+		model.SetProviderEgressCountrySites(ctx, states, listed)
+		refreshEgressCountrySites(ctx, now.Add(-time.Hour), sites, false)
+		describe := func() string {
+			lines := []string{}
+			for _, key := range listed {
+				state := model.GetProviderEgressCountrySites(ctx)[key]
+				lines = append(lines, describeEgressCountrySiteTestState(state)+" "+state.JudgedTime.String()+" "+state.ProbationSince.String())
+			}
+			return strings.Join(lines, "\n")
+		}
+		before := describe()
+		rename := func(from string, to string) {
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE `+from+` RENAME TO `+to)) })
+		}
+		rename("provider_egress_country_trial_tally", "country_trial_tally_test_gone")
+		raised := func() (raised any) {
+			defer func() { raised = recover() }()
+			refreshEgressCountrySites(ctx, now, sites, false)
+			return nil
+		}()
+		rename("country_trial_tally_test_gone", "provider_egress_country_trial_tally")
+		if raised == nil {
+			t.Error("the refresh went on without the tally")
+		}
+		if after := describe(); after != before {
+			t.Errorf("the states changed:\n%s\nwere\n%s", after, before)
+		}
+		// with the tally back they are judged again
+		if result := refreshEgressCountrySites(ctx, now, sites, false); result.judged != len(listed) || describe() == before {
+			t.Errorf("not judged again: %+v", result)
+		}
+	})
+}

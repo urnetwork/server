@@ -3,7 +3,9 @@ package model
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -352,7 +354,11 @@ type ProviderEgressCountrySiteNetworkEvidence struct {
 	PairedLoads int
 	PairedOk    int
 	ExpectedOk  float64
-	// distinct providers with a paired load
+	// the most providers with a paired load on any one day of the window. The
+	// window's distinct ones are at least as many, and no sum of days gives them;
+	// so a site never meets ProviderEgressCountrySiteMinProviders too early, and
+	// one near it can graduate later, or be demoted as worse later. A collapse and
+	// a TLS fault do not ask for it
 	Providers         int
 	RecentPairedLoads int
 	RecentPairedOk    int
@@ -376,90 +382,212 @@ func GetProviderEgressCountrySiteEvidence(
 	establishedBy time.Time,
 	excluded []server.Id,
 ) map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence {
-	evidence := map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence{}
-	for key, start := range windowStarts {
-		tallyTable := providerEgressCountryTrialTallyTable
-		if scored[key] {
-			tallyTable = providerEgressCountryScoredTallyTable
-		}
-		if networks := getProviderEgressCountrySiteTallyEvidence(ctx, tallyTable, key, start, recentStart, establishedBy, excluded); 0 < len(networks) {
+	evidence := sumProviderEgressCountryTallyDays(windowStarts, scored, recentStart, func(tallyTable string, day time.Time, keys []ProviderEgressCountrySiteKey) []providerEgressCountryTallyDayEvidence {
+		return getProviderEgressCountryTallyDay(ctx, tallyTable, day, keys, excluded)
+	})
+	established := getProviderEgressCountryTallyNetworks(ctx, evidence, establishedBy)
+	for key, networks := range evidence {
+		networks = slices.DeleteFunc(networks, func(network ProviderEgressCountrySiteNetworkEvidence) bool {
+			return !established[network.NetworkId]
+		})
+		if len(networks) == 0 {
+			delete(evidence, key)
+		} else {
 			evidence[key] = networks
 		}
 	}
 	return evidence
 }
 
-// One site's evidence of GetProviderEgressCountrySiteEvidence. A site is read by
-// itself, day by day through either tally's key, so no statement reads more than
-// one site's week however many sites and providers the lists reach.
-func getProviderEgressCountrySiteTallyEvidence(
+// One network's pairs on one country site on one day.
+type providerEgressCountryTallyDayEvidence struct {
+	// the site, by its place in the keys the day was read for
+	site        int
+	networkId   server.Id
+	pairedLoads int
+	pairedOk    int
+	expectedOk  float64
+	// distinct ones with a pair, as a provider has one row a site and day
+	providers int
+}
+
+// Sums the days of each site's window, and its recent days, from one read a day
+// of each tally the sites are kept in. read returns a day of a tally for the sites
+// that need it; one that fails raises through here, so no site is judged on part
+// of its days.
+//
+// The rows of a tally lie in the order the loads were made, so those of one site
+// are on most pages of each day: a read of one site touches nearly as many pages
+// as a read of all of them, and the lists hold many sites.
+func sumProviderEgressCountryTallyDays(
+	windowStarts map[ProviderEgressCountrySiteKey]time.Time,
+	scored map[ProviderEgressCountrySiteKey]bool,
+	recentStart time.Time,
+	read func(tallyTable string, day time.Time, keys []ProviderEgressCountrySiteKey) []providerEgressCountryTallyDayEvidence,
+) map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence {
+	const oneDay = 24 * time.Hour
+	recentStart = recentStart.UTC().Truncate(oneDay)
+	recentEnd := recentStart.AddDate(0, 0, ProviderEgressCountrySiteRecentDays)
+	tableKeys := map[string][]ProviderEgressCountrySiteKey{}
+	starts := map[ProviderEgressCountrySiteKey]time.Time{}
+	for key, start := range windowStarts {
+		tallyTable := providerEgressCountryTrialTallyTable
+		if scored[key] {
+			tallyTable = providerEgressCountryScoredTallyTable
+		}
+		tableKeys[tallyTable] = append(tableKeys[tallyTable], key)
+		starts[key] = start.UTC().Truncate(oneDay)
+	}
+
+	siteNetworks := map[ProviderEgressCountrySiteKey]map[server.Id]*ProviderEgressCountrySiteNetworkEvidence{}
+	for tallyTable, keys := range tableKeys {
+		first := recentStart
+		for _, key := range keys {
+			if starts[key].Before(first) {
+				first = starts[key]
+			}
+		}
+		for day := first; day.Before(recentEnd); day = day.AddDate(0, 0, 1) {
+			recent := !day.Before(recentStart)
+			dayKeys := []ProviderEgressCountrySiteKey{}
+			for _, key := range keys {
+				if recent || !day.Before(starts[key]) {
+					dayKeys = append(dayKeys, key)
+				}
+			}
+			for _, dayEvidence := range read(tallyTable, day, dayKeys) {
+				key := dayKeys[dayEvidence.site]
+				networks := siteNetworks[key]
+				if networks == nil {
+					networks = map[server.Id]*ProviderEgressCountrySiteNetworkEvidence{}
+					siteNetworks[key] = networks
+				}
+				network := networks[dayEvidence.networkId]
+				if network == nil {
+					network = &ProviderEgressCountrySiteNetworkEvidence{NetworkId: dayEvidence.networkId}
+					networks[dayEvidence.networkId] = network
+				}
+				if !day.Before(starts[key]) {
+					network.PairedLoads += dayEvidence.pairedLoads
+					network.PairedOk += dayEvidence.pairedOk
+					network.ExpectedOk += dayEvidence.expectedOk
+					network.Providers = max(network.Providers, dayEvidence.providers)
+				}
+				if recent {
+					network.RecentPairedLoads += dayEvidence.pairedLoads
+					network.RecentPairedOk += dayEvidence.pairedOk
+					network.RecentExpectedOk += dayEvidence.expectedOk
+				}
+			}
+		}
+	}
+
+	evidence := map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence{}
+	for key, networks := range siteNetworks {
+		for _, network := range networks {
+			evidence[key] = append(evidence[key], *network)
+		}
+	}
+	return evidence
+}
+
+// A day of a tally ($1) for the listed sites ($2, $3), summed by site and by the
+// network each row carries, without the excluded providers ($4). The day is a
+// partition of the trial's tally, and the beginning of the scored tally's key.
+func providerEgressCountryTallyDaySql(tallyTable string) string {
+	return `
+		SELECT listed.position, tally.network_id,
+			SUM(tally.paired_load_count)::bigint, SUM(tally.paired_ok_count)::bigint, SUM(tally.expected_ok_sum),
+			COUNT(*) FILTER (WHERE 0 < tally.paired_load_count)
+		FROM ` + tallyTable + ` AS tally
+		JOIN unnest($2::varchar[], $3::varchar[]) WITH ORDINALITY AS listed(name, country_code, position)
+			ON listed.name = tally.name AND listed.country_code = tally.country_code
+		WHERE tally.tally_day = $1::date
+		AND NOT EXISTS (SELECT 1 FROM unnest($4::uuid[]) AS excluded(client_id) WHERE excluded.client_id = tally.client_id)
+		GROUP BY listed.position, tally.network_id`
+}
+
+// A day of a tally is read in seconds. One that takes this long ends the
+// judgement, and no state changes.
+const providerEgressCountryTallyDayTimeout = 20 * time.Second
+
+// Reads a tally with both lists hashed. How long they are is unknown to a plan
+// that is kept for later days, and the rows of a new day are unknown to the
+// planner until the day is analyzed; either way a nested loop can look cheap, and
+// compares every row with every excluded provider.
+func providerEgressCountryTallyTx(ctx context.Context, callback func(server.PgTx)) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `SET LOCAL enable_nestloop = off`))
+		server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, providerEgressCountryTallyDayTimeout.Milliseconds())))
+		callback(tx)
+	}, server.TxReadCommitted)
+}
+
+func getProviderEgressCountryTallyDay(
 	ctx context.Context,
 	tallyTable string,
-	key ProviderEgressCountrySiteKey,
-	windowStart time.Time,
-	recentStart time.Time,
-	establishedBy time.Time,
+	day time.Time,
+	keys []ProviderEgressCountrySiteKey,
 	excluded []server.Id,
-) []ProviderEgressCountrySiteNetworkEvidence {
-	windowStart, recentStart = windowStart.UTC().Truncate(24*time.Hour), recentStart.UTC().Truncate(24*time.Hour)
-	first := windowStart
-	if recentStart.Before(first) {
-		first = recentStart
-	}
-	days := []time.Time{}
-	for day := first; day.Before(recentStart.AddDate(0, 0, ProviderEgressCountrySiteRecentDays)); day = day.AddDate(0, 0, 1) {
-		days = append(days, day)
+) []providerEgressCountryTallyDayEvidence {
+	names := make([]string, 0, len(keys))
+	countryCodes := make([]string, 0, len(keys))
+	for _, key := range keys {
+		names = append(names, key.Name)
+		countryCodes = append(countryCodes, key.CountryCode)
 	}
 	if excluded == nil {
 		excluded = []server.Id{}
 	}
-	networks := []ProviderEgressCountrySiteNetworkEvidence{}
-	server.Db(ctx, func(conn server.PgConn) {
-		// the tally is summed by the network each row carries, and the
-		// network's age is read once per network after that, so the read looks
-		// up no provider and only as many networks as measured the site. The
-		// excluded providers are joined, so each row looks them up once however
-		// many they are
-		result, err := conn.Query(ctx, `
-			WITH evidence AS (
-				SELECT tally.network_id,
-					COALESCE(SUM(tally.paired_load_count) FILTER (WHERE $4::date <= tally.tally_day), 0)::bigint AS paired_loads,
-					COALESCE(SUM(tally.paired_ok_count) FILTER (WHERE $4::date <= tally.tally_day), 0)::bigint AS paired_ok,
-					COALESCE(SUM(tally.expected_ok_sum) FILTER (WHERE $4::date <= tally.tally_day), 0) AS expected_ok,
-					COUNT(DISTINCT tally.client_id) FILTER (WHERE $4::date <= tally.tally_day AND 0 < tally.paired_load_count) AS providers,
-					COALESCE(SUM(tally.paired_load_count) FILTER (WHERE $5::date <= tally.tally_day), 0)::bigint AS recent_paired_loads,
-					COALESCE(SUM(tally.paired_ok_count) FILTER (WHERE $5::date <= tally.tally_day), 0)::bigint AS recent_paired_ok,
-					COALESCE(SUM(tally.expected_ok_sum) FILTER (WHERE $5::date <= tally.tally_day), 0) AS recent_expected_ok
-				FROM `+tallyTable+` AS tally
-				WHERE tally.name = $1 AND tally.country_code = $2 AND tally.tally_day = ANY($3::date[])
-				AND NOT EXISTS (SELECT 1 FROM unnest($6::uuid[]) AS excluded(client_id) WHERE excluded.client_id = tally.client_id)
-				GROUP BY tally.network_id
-			)
-			SELECT evidence.network_id,
-				evidence.paired_loads, evidence.paired_ok, evidence.expected_ok, evidence.providers,
-				evidence.recent_paired_loads, evidence.recent_paired_ok, evidence.recent_expected_ok
-			FROM evidence
-			JOIN network ON network.network_id = evidence.network_id
-			WHERE network.create_time <= $7`,
-			key.Name, key.CountryCode, days, windowStart, recentStart, excluded, establishedBy.UTC(),
-		)
+	evidence := []providerEgressCountryTallyDayEvidence{}
+	providerEgressCountryTallyTx(ctx, func(tx server.PgTx) {
+		result, err := tx.Query(ctx, providerEgressCountryTallyDaySql(tallyTable), day, names, countryCodes, excluded)
 		server.WithPgResult(result, err, func() {
-			networks = networks[:0]
+			evidence = evidence[:0]
 			for result.Next() {
-				var network ProviderEgressCountrySiteNetworkEvidence
-				var pairedLoads, pairedOk, providers, recentLoads, recentOk int64
-				server.Raise(result.Scan(
-					&network.NetworkId,
-					&pairedLoads, &pairedOk, &network.ExpectedOk, &providers,
-					&recentLoads, &recentOk, &network.RecentExpectedOk,
-				))
-				network.PairedLoads, network.PairedOk, network.Providers = int(pairedLoads), int(pairedOk), int(providers)
-				network.RecentPairedLoads, network.RecentPairedOk = int(recentLoads), int(recentOk)
-				networks = append(networks, network)
+				var network providerEgressCountryTallyDayEvidence
+				var position, pairedLoads, pairedOk, providers int64
+				server.Raise(result.Scan(&position, &network.networkId, &pairedLoads, &pairedOk, &network.expectedOk, &providers))
+				network.site = int(position) - 1
+				network.pairedLoads, network.pairedOk, network.providers = int(pairedLoads), int(pairedOk), int(providers)
+				evidence = append(evidence, network)
 			}
 		})
 	})
-	return networks
+	return evidence
+}
+
+// The networks of the evidence that were created by establishedBy. One without a
+// row is not among them, and a read that fails raises, so no site is judged on a
+// network of unknown age.
+func getProviderEgressCountryTallyNetworks(
+	ctx context.Context,
+	evidence map[ProviderEgressCountrySiteKey][]ProviderEgressCountrySiteNetworkEvidence,
+	establishedBy time.Time,
+) map[server.Id]bool {
+	networkIds := map[server.Id]bool{}
+	for _, networks := range evidence {
+		for _, network := range networks {
+			networkIds[network.NetworkId] = true
+		}
+	}
+	established := map[server.Id]bool{}
+	if len(networkIds) == 0 {
+		return established
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT network_id FROM network WHERE network_id = ANY($1::uuid[]) AND create_time <= $2`,
+			slices.Collect(maps.Keys(networkIds)), establishedBy.UTC())
+		server.WithPgResult(result, err, func() {
+			clear(established)
+			for result.Next() {
+				var networkId server.Id
+				server.Raise(result.Scan(&networkId))
+				established[networkId] = true
+			}
+		})
+	})
+	return established
 }
 
 // One unresolved TLS finding on a country site.
@@ -559,7 +687,7 @@ func removeExpiredProviderEgressCountrySiteTallies(ctx context.Context, before t
 // A site's paired evidence, summarized as the judgement reads it.
 type ProviderEgressCountrySiteSummary struct {
 	// the networks with at least ProviderEgressCountrySiteMinNetworkLoads
-	// paired loads, their distinct providers and paired loads
+	// paired loads, the sum of their Providers, and their paired loads
 	Networks  int
 	Providers int
 	Loads     int
