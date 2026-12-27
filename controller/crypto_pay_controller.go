@@ -941,6 +941,9 @@ func cryptoStartComputeIntent(
 		return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage)
 	}
 	networkId := clientSession.ByJwt.NetworkId
+	if cryptoComputeNeedsPersonsSignIn(clientSession) {
+		return cryptoIntentError(PurchaseErrorCodeMayNotBuy, "Sign in to your account to buy compute credits for this network.")
+	}
 	if !allowNetworkIntent(networkId) {
 		return cryptoIntentError(PurchaseErrorCodeRateLimited, "Too many payment attempts. Try again in a minute.")
 	}
