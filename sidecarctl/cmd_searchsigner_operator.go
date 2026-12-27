@@ -3,11 +3,13 @@
 //
 //   - status says what the payer held at the last read, what is signed and not yet final, today's payments by search
 //     engine, whether something stops signing and what, and the lists and addresses it depends on. It changes nothing.
-//   - resume clears the stop the signer's own watcher raised, for a transfer or a nonce it could not explain. Read
-//     "Signing has stopped" in xops' COMPUTE-OPERATIONS.md first: the stop means that the payer key may have leaked. It
-//     refuses until the signer has read Base's final blocks past the one that raised the stop, about half an hour, since
-//     the signer would stop at it again. A running signer also holds the stop in its memory, so the block is restarted on
-//     each host after it.
+//   - resume clears the stop the signer's own watcher raised, for a transfer or a nonce it could not explain: the one its
+//     reader names as status showed it, and no other. Read "A stopped signer" in xops' COMPUTE-OPERATIONS.md first: the
+//     stop means that the payer key may have leaked. It refuses until the signer has read Base's final blocks to the one
+//     that raised the stop, about half an hour, since the signer would stop at it again. It also refuses unless the
+//     platform's own stop stands, which the compute service raises with the signer's and which only two operators can
+//     clear, each with their own keys (`compute chains clear`): so no one person starts payments again. A running signer
+//     also holds the stop in its memory, so the block is restarted on each host between the two.
 //   - facilitator keeps the addresses that settle searches for an engine that makes an address for each search. Such an
 //     engine stays closed until one is recorded.
 //
@@ -22,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,8 +47,8 @@ func init() {
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "searchsigner resume",
-		usage:   "<env>",
-		summary: "Clear the stop the search signer's own watcher raised, once its cause is known; then restart the signer on each host.",
+		usage:   "<env> --stop=<name>@<block>",
+		summary: "Clear the stop the search signer's own watcher raised, as status names it, once its cause is known; then restart the signer on each host, and let two operators clear the platform's stop.",
 		run: func(args []string, out io.Writer) error {
 			return runSearchSignerResumeWithSettings(args, defaultSearchSignerOperatorCommandSettings(), out)
 		},
@@ -63,7 +66,7 @@ func init() {
 // What the commands read and change: searchsigner.SearchSignerOperator over the signer's database, or a test's.
 type searchSignerOperatorCommandStore interface {
 	State(ctx context.Context) (*searchsigner.SearchSignerOperatorState, error)
-	ClearWatcherStop(ctx context.Context) (string, error)
+	ClearWatcherStop(ctx context.Context, stop string, block uint64) (bool, error)
 	AddFacilitator(ctx context.Context, address sidecar.WebSearchAddress) error
 	RemoveFacilitator(ctx context.Context, address sidecar.WebSearchAddress) (bool, error)
 }
@@ -190,14 +193,19 @@ func runSearchSignerStatusWithSettings(args []string, settings *searchSignerOper
 	})
 }
 
+// The watcher's stop as status prints it and resume takes it.
+func searchSignerStopText(state *searchsigner.SearchSignerOperatorState) string {
+	return state.WatcherStop + "@" + strconv.FormatUint(state.StopBlock, 10)
+}
+
 // What stops every payment, each with what lifts it.
 func searchSignerStops(state *searchsigner.SearchSignerOperatorState, config *searchsigner.SearchSignerSettings) []string {
 	stops := []string{}
 	if state.WatcherStop != "" {
-		stops = append(stops, fmt.Sprintf("its watcher stopped it at block %d: %s. Treat the payer key as leaked until the cause is known, then sidecarctl searchsigner resume", state.StopBlock, state.WatcherStop))
+		stops = append(stops, fmt.Sprintf("its watcher stopped it: %s, the latest by block %d. Treat the payer key as leaked until every payment out of the payer up to there is explained, then sidecarctl searchsigner resume <env> --stop=%s", state.WatcherStop, state.StopBlock, searchSignerStopText(state)))
 	}
 	if state.ChainsStopped {
-		stops = append(stops, "the platform's payments on its chains are stopped: sidecarctl compute chains")
+		stops = append(stops, "the platform's payments are stopped, which two operators clear: sidecarctl compute chains status")
 	}
 	if !config.Enabled {
 		stops = append(stops, "signing_enabled is off in this checkout's "+searchsignerhost.HostConfigFileName)
@@ -210,28 +218,48 @@ func searchSignerStops(state *searchsigner.SearchSignerOperatorState, config *se
 
 // `sidecarctl searchsigner resume`.
 func runSearchSignerResumeWithSettings(args []string, settings *searchSignerOperatorCommandSettings, out io.Writer) error {
-	env, err := searchSignerCommandEnv("searchsigner resume", args)
+	flags := flag.NewFlagSet("searchsigner resume", flag.ContinueOnError)
+	named := flags.String("stop", "", "")
+	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
 		return err
 	}
+	if len(positionals) != 1 {
+		return sidecarctlUsageErrorf("searchsigner resume takes one env")
+	}
+	if *named == "" {
+		return sidecarctlUsageErrorf("--stop names no stop: take it from sidecarctl searchsigner status")
+	}
+	env := positionals[0]
 	return settings.run(env, func(ctx context.Context, store searchSignerOperatorCommandStore) error {
 		state, err := store.State(ctx)
 		if err != nil {
 			return err
 		}
-		if state.WatcherStop != "" && state.FinalizedBlock < state.StopBlock {
-			return fmt.Errorf("the signer has read Base's final blocks to %d and would stop again at block %d: run this again once status shows a later block, about half an hour after the stop; nothing was changed", state.FinalizedBlock, state.StopBlock)
-		}
-		stop, err := store.ClearWatcherStop(ctx)
-		if err != nil {
-			return err
-		}
-		if stop == "" {
+		if state.WatcherStop == "" {
 			fmt.Fprintf(out, "%s: no stop of the signer's watcher stands: nothing was changed\n", env)
 			return nil
 		}
+		stop := searchSignerStopText(state)
+		if stop != *named {
+			return fmt.Errorf("another stop stands, %s: explain it too, then name it; nothing was changed", stop)
+		}
+		if state.FinalizedBlock < state.StopBlock {
+			return fmt.Errorf("the signer has read Base's final blocks to %d and would stop again at block %d: run this again once status shows that block or a later one, about half an hour after the stop; nothing was changed", state.FinalizedBlock, state.StopBlock)
+		}
+		if !state.ChainsStopped {
+			return fmt.Errorf("the platform's own stop doesn't stand in the signer's database, so this alone would start payments again: run sidecarctl compute chains stop first, which two operators clear; nothing was changed")
+		}
+		cleared, err := store.ClearWatcherStop(ctx, state.WatcherStop, state.StopBlock)
+		if err != nil {
+			return err
+		}
+		if !cleared {
+			return fmt.Errorf("the signer's state changed while this ran: read status again; nothing was changed")
+		}
 		fmt.Fprintf(out, "%s: cleared the watcher's stop, %s\n", env, stop)
-		fmt.Fprintf(out, "restart searchsigner on each of its hosts: a running one keeps the stop until then\n")
+		fmt.Fprintf(out, "now restart searchsigner on each of its hosts, since a running one keeps the stop\n")
+		fmt.Fprintf(out, "then two operators clear the platform's stop: sidecarctl compute chains status %s --challenge-for=<operator>\n", env)
 		return nil
 	})
 }

@@ -20,19 +20,21 @@ import (
 type searchSignerOperatorTestStore struct {
 	state   *searchsigner.SearchSignerOperatorState
 	changes int
+	// another stop is raised between a command's reading and its change
+	moved bool
 }
 
 func (self *searchSignerOperatorTestStore) State(ctx context.Context) (*searchsigner.SearchSignerOperatorState, error) {
 	return self.state, nil
 }
 
-func (self *searchSignerOperatorTestStore) ClearWatcherStop(ctx context.Context) (string, error) {
-	stop := self.state.WatcherStop
-	if stop != "" {
-		self.state.WatcherStop = ""
-		self.changes += 1
+func (self *searchSignerOperatorTestStore) ClearWatcherStop(ctx context.Context, stop string, block uint64) (bool, error) {
+	if self.moved || self.state.WatcherStop != stop || self.state.StopBlock != block {
+		return false, nil
 	}
-	return stop, nil
+	self.state.WatcherStop = ""
+	self.changes += 1
+	return true, nil
 }
 
 func (self *searchSignerOperatorTestStore) AddFacilitator(ctx context.Context, address sidecar.WebSearchAddress) error {
@@ -110,7 +112,7 @@ func TestSearchSignerStatusSaysWhatStopsIt(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, %q", code, errOut)
 	}
-	for _, says := range []string{"signs nothing", "at block 77: search_payer_transfer", "sidecarctl compute chains", "signing_enabled is off", "sanctions list",
+	for _, says := range []string{"signs nothing", "--stop=search_payer_transfer@77", "sidecarctl compute chains status", "signing_enabled is off", "sanctions list",
 		"balance has not been read yet", "of at most $100.000000", "parallel: closed in this checkout's searchsigner.yml", "facilitators: none recorded"} {
 		if !strings.Contains(out, says) {
 			t.Errorf("status doesn't say %q:\n%s", says, out)
@@ -121,18 +123,51 @@ func TestSearchSignerStatusSaysWhatStopsIt(t *testing.T) {
 	}
 }
 
-// Resume clears the watcher's stop only once the signer has read past the block that raised it, and once.
-func TestSearchSignerResumeWaitsForTheStopsBlock(t *testing.T) {
-	store := &searchSignerOperatorTestStore{state: &searchsigner.SearchSignerOperatorState{WatcherStop: searchsigner.SearchSignerAlarmNonceUnknown, StopBlock: 77, FinalizedBlock: 76}}
-	config := searchSignerOperatorTestConfig()
-	if code, _, errOut := runSearchSignerOperatorTestLine(store, 10, config, "resume", "canary"); code != 1 || store.changes != 0 || !strings.Contains(errOut, "would stop again at block 77") {
-		t.Fatalf("before the block: exit %d, %d changes, %q", code, store.changes, errOut)
+// Resume clears the watcher's stop that its reader names and no other, once the signer has read to the block that raised
+// it, and only while the platform's stop stands, which takes two operators to clear.
+func TestSearchSignerResumeRefusals(t *testing.T) {
+	const stop = searchsigner.SearchSignerAlarmNonceUnknown + "@77"
+	for _, c := range []struct {
+		title     string
+		named     string
+		finalized uint64
+		chains    bool
+		moved     bool
+		code      int
+		says      string
+	}{
+		{title: "no stop named", finalized: 77, chains: true, code: 2, says: "--stop"},
+		{title: "an earlier stop named", named: searchsigner.SearchSignerAlarmNonceUnknown + "@50", finalized: 77, chains: true, code: 1, says: "another stop stands, " + stop},
+		{title: "another reason named", named: searchsigner.SearchSignerAlarmPayerTransfer + "@77", finalized: 77, chains: true, code: 1, says: "another stop stands, " + stop},
+		{title: "its block not read yet", named: stop, finalized: 76, chains: true, code: 1, says: "would stop again at block 77"},
+		{title: "the platform runs", named: stop, finalized: 77, code: 1, says: "compute chains stop first"},
+		{title: "a stop raised meanwhile", named: stop, finalized: 77, chains: true, moved: true, code: 1, says: "read status again"},
+	} {
+		store := &searchSignerOperatorTestStore{moved: c.moved, state: &searchsigner.SearchSignerOperatorState{
+			WatcherStop: searchsigner.SearchSignerAlarmNonceUnknown, StopBlock: 77, FinalizedBlock: c.finalized, ChainsStopped: c.chains,
+		}}
+		args := []string{"resume", "canary"}
+		if c.named != "" {
+			args = append(args, "--stop="+c.named)
+		}
+		code, _, errOut := runSearchSignerOperatorTestLine(store, 10, searchSignerOperatorTestConfig(), args...)
+		if code != c.code || store.changes != 0 || !strings.Contains(errOut, c.says) {
+			t.Errorf("%s: exit %d, %d changes, %q", c.title, code, store.changes, errOut)
+		}
 	}
-	store.state.FinalizedBlock = 77
-	if code, out, errOut := runSearchSignerOperatorTestLine(store, 10, config, "resume", "canary"); code != 0 || store.changes != 1 || !strings.Contains(out, "cleared the watcher's stop, search_nonce_unknown") || !strings.Contains(out, "restart searchsigner") {
-		t.Fatalf("past the block: exit %d, %d changes, %q %q", code, store.changes, out, errOut)
+}
+
+// The named stop, final and with the platform stopped, is cleared once, and the output says what comes after.
+func TestSearchSignerResumeClearsOnce(t *testing.T) {
+	store := &searchSignerOperatorTestStore{state: &searchsigner.SearchSignerOperatorState{
+		WatcherStop: searchsigner.SearchSignerAlarmNonceUnknown, StopBlock: 77, FinalizedBlock: 77, ChainsStopped: true,
+	}}
+	line := []string{"resume", "canary", "--stop=" + searchsigner.SearchSignerAlarmNonceUnknown + "@77"}
+	code, out, errOut := runSearchSignerOperatorTestLine(store, 10, searchSignerOperatorTestConfig(), line...)
+	if code != 0 || store.changes != 1 || !strings.Contains(out, "restart searchsigner") || !strings.Contains(out, "two operators") {
+		t.Fatalf("exit %d, %d changes, %q %q", code, store.changes, out, errOut)
 	}
-	if code, out, _ := runSearchSignerOperatorTestLine(store, 10, config, "resume", "canary"); code != 0 || store.changes != 1 || !strings.Contains(out, "nothing was changed") {
+	if code, out, _ := runSearchSignerOperatorTestLine(store, 10, searchSignerOperatorTestConfig(), line...); code != 0 || store.changes != 1 || !strings.Contains(out, "nothing was changed") {
 		t.Fatalf("with no stop: exit %d, %d changes, %q", code, store.changes, out)
 	}
 }
@@ -184,8 +219,8 @@ func TestSearchSignerOperatorRefusals(t *testing.T) {
 		{title: "another env", env: "main", version: 10, says: "WARP_ENV"},
 		{title: "older tables", env: "canary", version: 9, says: "searchsigner migrate canary"},
 	} {
-		for _, args := range [][]string{{"status", c.env}, {"resume", c.env}, {"facilitator", c.env, "ls"}} {
-			store := &searchSignerOperatorTestStore{state: &searchsigner.SearchSignerOperatorState{WatcherStop: searchsigner.SearchSignerAlarmPayerTransfer}}
+		for _, args := range [][]string{{"status", c.env}, {"resume", c.env, "--stop=" + searchsigner.SearchSignerAlarmPayerTransfer + "@0"}, {"facilitator", c.env, "ls"}} {
+			store := &searchSignerOperatorTestStore{state: &searchsigner.SearchSignerOperatorState{WatcherStop: searchsigner.SearchSignerAlarmPayerTransfer, ChainsStopped: true}}
 			code, _, errOut := runSearchSignerOperatorTestLine(store, c.version, searchSignerOperatorTestConfig(), args...)
 			if code != 1 || store.changes != 0 || !strings.Contains(errOut, c.says) {
 				t.Errorf("%s, %v: exit %d, %d changes, %q", c.title, args, code, store.changes, errOut)
