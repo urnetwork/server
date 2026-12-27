@@ -10,9 +10,10 @@ package sidecare2e
 // sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
 // (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
 // (alone_world_mail_test.go); and, with the internet's names
-// in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
-// (alone_world_git_test.go). It approves nothing and lets no device in, but for the Owner of another person's Team, who lets the
-// invited person's in and sets the Team's mail up (alone_world_indexer_test.go).
+// in its container, what a scripted model says (alone_world_compute_test.go), what a person does at a git host
+// (alone_world_git_test.go) and what a service that they connect has heard (alone_world_service_test.go). It approves nothing and
+// lets no device in, but for the Owner of another person's Team, who lets the invited person's in and sets the Team's mail up
+// (alone_world_indexer_test.go).
 
 import (
 	"context"
@@ -96,7 +97,7 @@ func TestAloneWorld(t *testing.T) {
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
-		search := (*aloneSearch)(nil)
+		search, service := (*aloneSearch)(nil), (*aloneService)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
@@ -104,8 +105,8 @@ func TestAloneWorld(t *testing.T) {
 			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			search = compute.search
-			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search)
+			search, service = compute.search, newAloneService(t, compute.model)
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
 			parts = append(parts, money, &aloneAppStore{stores: money.stores})
@@ -113,7 +114,7 @@ func TestAloneWorld(t *testing.T) {
 			parts = append(parts, newAloneAppStore(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
-		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web, search), web)
+		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web, search, service), web)
 		trustPath := ""
 		if internet != nil {
 			internet.trust(t, caPath)
