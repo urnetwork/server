@@ -2003,16 +2003,15 @@ func TestNetworkClientReauthIdentity(t *testing.T) {
 	})
 }
 
-func TestNetworkPeerTopLevelClientLimit(t *testing.T) {
+// A network signs in as many devices as it likes, on Free too (owner decision
+// 1530): only how many are connected is limited. Past the peer list's size it
+// loses the list alone.
+func TestNetworkPeerListEndsPastItsSizeAndNoCreateDoes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		// the top-level hard cap lives behind the concurrent-clients rollout
-		// gate (see AuthNetworkClient: "Provisioning must never be refused
-		// while dark"), so the cap under test only exists with enforcement on.
-		// The gate this enables counts CONNECTED clients and this test only
-		// provisions, so no other limit engages.
+		// the limit counts CONNECTED clients and this test only provisions
 		defer Testing_SetEnforceConcurrentClients(true)()
 
 		networkId := server.NewId()
@@ -2025,7 +2024,7 @@ func TestNetworkPeerTopLevelClientLimit(t *testing.T) {
 		})
 
 		var firstClientId server.Id
-		for i := range LimitTopLevelClientIdsPerNetwork {
+		for i := range NetworkPeersMaxRecentClients {
 			authClientResult, err := AuthNetworkClient(
 				&AuthNetworkClientArgs{
 					Description: "test device",
@@ -2039,19 +2038,8 @@ func TestNetworkPeerTopLevelClientLimit(t *testing.T) {
 			}
 		}
 
-		// the next top-level create exceeds the limit
+		// a derivative client is no device of its own
 		authClientResult, err := AuthNetworkClient(
-			&AuthNetworkClientArgs{
-				Description: "one too many",
-			},
-			userSession,
-		)
-		assert.Equal(t, err, nil)
-		assert.NotEqual(t, authClientResult.Error, nil)
-		assert.Equal(t, authClientResult.Error.ClientLimitExceeded, true)
-
-		// derivative clients are not limited by the top-level limit
-		authClientResult, err = AuthNetworkClient(
 			&AuthNetworkClientArgs{
 				Description:    "derived device",
 				SourceClientId: &firstClientId,
@@ -2061,13 +2049,20 @@ func TestNetworkPeerTopLevelClientLimit(t *testing.T) {
 		assert.Equal(t, err, nil)
 		assert.Equal(t, authClientResult.Error, nil)
 
-		// a network at the limit still gets peer subscriptions
+		// a network at the list's size still gets peer subscriptions
 		assert.Equal(t, NetworkPeersEnabled(ctx, networkId), true)
 
-		// a network over the limit (created before the limit) does not.
-		// The decision is cached per network, so the cached value holds until
-		// the ttl (cleared here)
-		Testing_CreateDevice(ctx, networkId, server.NewId(), server.NewId(), "grandfathered", "grandfathered")
+		// the next device is created like any other, and the network gets none
+		// from then on. The decision is cached per network, so the cached value
+		// holds until the ttl (cleared here)
+		authClientResult, err = AuthNetworkClient(
+			&AuthNetworkClientArgs{
+				Description: "one more",
+			},
+			userSession,
+		)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, authClientResult.Error, nil)
 		assert.Equal(t, NetworkPeersEnabled(ctx, networkId), true)
 		Testing_ClearNetworkPeersEnabledCache()
 		assert.Equal(t, NetworkPeersEnabled(ctx, networkId), false)
@@ -2082,7 +2077,7 @@ func TestNetworkPeerTopLevelClientLimit(t *testing.T) {
 
 // TestNetworkTopLevelClientLimitDisabled is the counterpart to the test above:
 // while the concurrent-client limit is DISABLED (dark by default in prod), a
-// network must be able to connect MORE than LimitTopLevelClientIdsPerNetwork
+// network must be able to connect MORE than NetworkPeersMaxRecentClients
 // top-level clients — a network with a large provider fleet must never have a
 // provider refused. The connection/creation gates are all dark in this state:
 // AuthNetworkClient (creation), NetworkConcurrentClientsExceeded (plan), and
@@ -2111,8 +2106,8 @@ func TestNetworkTopLevelClientLimitDisabled(t *testing.T) {
 		defer Testing_SetConcurrentClientsLimit(1, 1)()
 		Testing_ClearNetworkPeersEnabledCache()
 
-		// create well beyond the top-level limit — every provider connects
-		const overLimit = LimitTopLevelClientIdsPerNetwork + 25
+		// create well beyond the peer list's size — every provider connects
+		const overLimit = NetworkPeersMaxRecentClients + 25
 		clientIds := make([]server.Id, 0, overLimit)
 		for i := range overLimit {
 			authClientResult, err := AuthNetworkClient(

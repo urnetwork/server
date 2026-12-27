@@ -217,6 +217,16 @@ func TestDutyListAndRetentionWaitForAHold(t *testing.T) {
 		if err != nil || sweep.BodyCount != 0 || sweep.BundleCount != 1 || world.blobs.count() != 1 {
 			t.Fatalf("the pass over the logs under the hold: %+v, %v", sweep, err)
 		}
+		// the log that went left the list, and the held one still waits there
+		logs := []string{}
+		for _, message := range testDuty(t, world).Messages {
+			if message.Type == FeedbackEventAttachment {
+				logs = append(logs, message.Entry)
+			}
+		}
+		if len(logs) != 1 || logs[0] != held {
+			t.Fatalf("the logs of %v wait", logs)
+		}
 		world.clock.Advance(world.settings.BodyRetentionAfterFinal - world.settings.BundleRetention)
 		sweep, err = world.service.Sweep(world.ctx)
 		if err != nil || sweep.BodyCount != 1 || sweep.BundleCount != 0 || world.blobs.count() != 1 {

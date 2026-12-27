@@ -170,7 +170,7 @@ func TestGetNetworkEmbedStatus(t *testing.T) {
 			connect.AssertEqual(t, result.Error, (*NetworkEmbedError)(nil))
 			connect.AssertEqual(t, result.NetworkEmbed, &NetworkEmbed{
 				Enabled:           false,
-				ClientLimit:       LimitTopLevelClientIdsPerNetwork,
+				ClientLimit:       0,
 				ActiveClientCount: 0,
 				Status:            NetworkEmbedStatusNone,
 			})
@@ -238,13 +238,13 @@ func TestGetNetworkEmbedStatus(t *testing.T) {
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, network.networkId, 250), nil)
 		connect.AssertEqual(t, status(network.rootSession).ClientLimit, 250)
 
-		// disabled: enabled=false and the default allowance again, while the
+		// disabled: enabled=false and no allowance again, while the
 		// network stays known as one that was enabled (not served)
 		connect.AssertEqual(t, DisableNetworkEmbed(ctx, network.networkId), nil)
 		connect.AssertEqual(t, status(network.rootSession).NetworkEmbed, &NetworkEmbed{
 			Enabled:           false,
 			EverEnabled:       true,
-			ClientLimit:       LimitTopLevelClientIdsPerNetwork,
+			ClientLimit:       0,
 			ActiveClientCount: 4,
 			Status:            NetworkEmbedStatusEnded,
 		})
@@ -273,11 +273,11 @@ func TestNetworkEmbedEnableDisable(t *testing.T) {
 		// a refused enable changes nothing
 		connect.AssertEqual(t, GetNetworkEmbed(ctx, network.networkId), &NetworkEmbed{
 			Enabled:     false,
-			ClientLimit: LimitTopLevelClientIdsPerNetwork,
+			ClientLimit: 0,
 			Status:      NetworkEmbedStatusNone,
 		})
 
-		// enable without a limit keeps the default allowance
+		// enable without a limit gives no allowance
 		connect.AssertEqual(t, EnableNetworkEmbed(ctx, network.networkId, nil), nil)
 		connect.AssertEqual(t, NetworkEmbedEnabled(ctx, network.networkId), true)
 		connect.AssertEqual(t, GetNetworkTopLevelClientLimit(ctx, network.networkId).Override, false)
@@ -318,7 +318,7 @@ func TestNetworkEmbedEnableDisable(t *testing.T) {
 		connect.AssertEqual(t, GetNetworkEmbed(ctx, network.networkId), &NetworkEmbed{
 			Enabled:     false,
 			EverEnabled: true,
-			ClientLimit: LimitTopLevelClientIdsPerNetwork,
+			ClientLimit: 0,
 			Status:      NetworkEmbedStatusEnded,
 		})
 
@@ -339,7 +339,7 @@ func TestNetworkEmbedEnableDisable(t *testing.T) {
 		connect.AssertEqual(t, GetNetworkEmbed(ctx, network.networkId), &NetworkEmbed{
 			Enabled:     true,
 			EverEnabled: true,
-			ClientLimit: LimitTopLevelClientIdsPerNetwork,
+			ClientLimit: 0,
 			Status:      NetworkEmbedStatusActive,
 		})
 

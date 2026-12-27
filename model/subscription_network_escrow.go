@@ -43,7 +43,10 @@ type contractUsageOriginContextKey struct{}
 
 // The usage origin, the endpoint whose service the contract carries and which
 // is never its provider, is derived at insert from the companion link: a
-// plain contract's origin is its source, a companion's its destination. A
+// plain contract's origin is its source, and a companion's the origin of the
+// contract it answers. So a companion of a plain contract serves its
+// destination, and a reply carrier, a companion that answers a companion,
+// serves its source, the endpoint that opened the plain contract. A
 // same-network companion that the controller normalizes to a plain network
 // contract is funded like the forward direction, by its source, but serves its
 // destination. This keeps that destination as its usage origin for the
@@ -54,17 +57,28 @@ func WithContractUsageOrigin(ctx context.Context, usageOriginIsSource bool) cont
 }
 
 // The usage origin an insert writes in place of the one its companion link
-// implies, or nil to keep that. Only a plain contract between two clients of
-// one network takes the request's explicit origin: a companion, and every
-// cross-network contract, keep the derived one whatever the context says.
+// alone implies, or nil to keep that. A companion runs in the reverse
+// direction of the contract it answers, whose usage origin is
+// companionOriginIsSource, so the same endpoint is its other side; nil there
+// keeps the destination. Of the plain contracts, only one between two clients
+// of one network takes the request's explicit origin: every other keeps its
+// source whatever the context says.
 func contractUsageOriginInsertArg(
 	ctx context.Context,
 	sourceNetworkId server.Id,
 	destinationNetworkId server.Id,
 	companionContractId *server.Id,
+	companionOriginIsSource *bool,
 ) *bool {
+	if companionContractId != nil {
+		if companionOriginIsSource == nil {
+			return nil
+		}
+		usageOriginIsSource := !*companionOriginIsSource
+		return &usageOriginIsSource
+	}
 	usageOriginIsSource, ok := ctx.Value(contractUsageOriginContextKey{}).(bool)
-	if !ok || companionContractId != nil || sourceNetworkId != destinationNetworkId {
+	if !ok || sourceNetworkId != destinationNetworkId {
 		return nil
 	}
 	return &usageOriginIsSource

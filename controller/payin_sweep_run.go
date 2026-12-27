@@ -133,10 +133,13 @@ type PayinSweepStateSummary struct {
 	ReviewSlices   []string                          `json:"review_slices,omitempty"`
 	OpenSlices     int                               `json:"open_slices"`
 	// why a slice that is due sells nothing now, by its id
-	PriceWaits    map[string]string `json:"price_waits,omitempty"`
-	HeldMicro     map[string]int64  `json:"held_micro"`
-	ReleasedBase8 map[string]uint64 `json:"released_base8,omitempty"`
-	Stopped       map[string]string `json:"stopped,omitempty"`
+	PriceWaits map[string]string `json:"price_waits,omitempty"`
+	// slices whose last order may have been taken, but is not listed at the
+	// exchange: the next slices of their coin wait for them
+	UnlistedOrders []string          `json:"unlisted_orders,omitempty"`
+	HeldMicro      map[string]int64  `json:"held_micro"`
+	ReleasedBase8  map[string]uint64 `json:"released_base8,omitempty"`
+	Stopped        map[string]string `json:"stopped,omitempty"`
 	// payins pause: nothing starts
 	Paused bool `json:"paused,omitempty"`
 	// orders and USDC sends that are out, or may be, and not over yet: paused,
@@ -239,6 +242,9 @@ func (self *payinSweepState) summary() *PayinSweepStateSummary {
 			summary.OpenSlices++
 			if slice.PriceWait != "" {
 				summary.PriceWaits[slice.Id] = slice.PriceWait
+			}
+			if slice.Unlisted {
+				summary.UnlistedOrders = append(summary.UnlistedOrders, slice.Id)
 			}
 		}
 	}

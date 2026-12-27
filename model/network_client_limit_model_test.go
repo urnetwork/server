@@ -375,11 +375,11 @@ func TestNetworkClientLimitOverrideCache(t *testing.T) {
 
 		network := newDataCapTestNetwork(ctx, "embed")
 		limit, override := networkClientLimitOverride(ctx, network.networkId)
-		connect.AssertEqual(t, limit, LimitTopLevelClientIdsPerNetwork)
+		connect.AssertEqual(t, limit, 0)
 		connect.AssertEqual(t, override, false)
 
 		// another host sets the row directly: this process still has the
-		// cached default
+		// cached read
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(
 				ctx,
@@ -418,11 +418,15 @@ func TestNetworkTopLevelClientLimitInTx(t *testing.T) {
 
 		network := newDataCapTestNetwork(ctx, "embed")
 		server.Tx(ctx, func(tx server.PgTx) {
-			connect.AssertEqual(t, networkTopLevelClientLimitInTx(ctx, tx, network.networkId), LimitTopLevelClientIdsPerNetwork)
+			limit, capped := readNetworkTopLevelClientLimit(ctx, tx, network.networkId)
+			connect.AssertEqual(t, limit, 0)
+			connect.AssertEqual(t, capped, false)
 		})
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, network.networkId, 250), nil)
 		server.Tx(ctx, func(tx server.PgTx) {
-			connect.AssertEqual(t, networkTopLevelClientLimitInTx(ctx, tx, network.networkId), 250)
+			limit, capped := readNetworkTopLevelClientLimit(ctx, tx, network.networkId)
+			connect.AssertEqual(t, limit, 250)
+			connect.AssertEqual(t, capped, true)
 		})
 	})
 }

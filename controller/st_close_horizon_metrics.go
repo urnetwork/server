@@ -63,7 +63,8 @@ const (
 )
 
 // The horizons move by days, so a report every ten minutes is plenty, and it
-// costs a few small journal sums, a few chain reads and the funder's status.
+// costs a few small journal reads, a few chain reads, the receipts of the
+// transactions since the last one and the funder's status.
 const stCloseHorizonReportInterval = 10 * time.Minute
 
 // How long one report may read. Each chain read is bounded on its own as well.
@@ -92,7 +93,13 @@ var (
 	)
 	stCloseRunwayEpochsDesc = prometheus.NewDesc(
 		"urnetwork_st_close_runway_epochs",
-		"How many more epochs a wallet the settlement close spends from can pay for at the current burn, by wallet: funder_usdc, the funder's USDC (at the newest swap's TAO price and the pool's alpha price now) with the alpha its wallet holds, in deposits at the coordinator's epoch deposit cap; funder_sol, the funder's SOL in conversions, none of which starts below conversion.min_sol; root_signer_tao and deposit_signer_tao, each signer's TAO against the gas its transactions charged over the trailing 4 epochs (+Inf when they charged none). When one runs dry the deposit is refused or the signer signs nothing until the owner refills it.",
+		"How many more epochs a wallet the settlement close spends from can pay for at the current burn, by wallet: funder_usdc, the funder's USDC (at the newest swap's TAO price and the pool's alpha price now) with the alpha its wallet holds, in deposits at the coordinator's epoch deposit cap; funder_sol, the funder's SOL in conversions, none of which starts below conversion.min_sol; root_signer_tao and deposit_signer_tao, each signer's TAO against the gas its transactions cost over the trailing 4 epochs, by their receipts (+Inf when they cost none). When one runs dry the deposit is refused or the signer signs nothing until the owner refills it.",
+		[]string{"wallet"},
+		nil,
+	)
+	stCloseHighestFeeRunwayEpochsDesc = prometheus.NewDesc(
+		"urnetwork_st_close_runway_highest_fee_epochs",
+		"How many epochs a signer's TAO covers at the highest fees its transactions could charge, by wallet: root_signer_tao and deposit_signer_tao, over the trailing 4 epochs (+Inf when there were none). A transaction costs far less, but it is sent only while the balance covers its highest fee: below 1 the signer may be unable to send an epoch's transactions, whatever urnetwork_st_close_runway_epochs says.",
 		[]string{"wallet"},
 		nil,
 	)
@@ -123,6 +130,8 @@ type stCloseHorizonReport struct {
 	epochs     map[string]float64
 	// epochs of runway, by wallet
 	runway map[string]float64
+	// epochs a signer's balance covers at the highest fees, by wallet
+	highestFeeRunway map[string]float64
 }
 
 // Runs one part of a report with a panic in it as its error, so that a reader
@@ -139,7 +148,7 @@ func stCloseHorizonContain(read func() error) (err error) {
 // Reads a report at now. Each authority and wallet is read on its own: one that
 // fails or panics is left out and its error returned with the rest of the report.
 func stCloseHorizonReadFrom(now time.Time, sources *stCloseHorizonSources) (*stCloseHorizonReport, error) {
-	report := &stCloseHorizonReport{sampleTime: now, until: map[string]time.Time{}, remaining: map[string]float64{}, epochs: map[string]float64{}, runway: map[string]float64{}}
+	report := &stCloseHorizonReport{sampleTime: now, until: map[string]time.Time{}, remaining: map[string]float64{}, epochs: map[string]float64{}, runway: map[string]float64{}, highestFeeRunway: map[string]float64{}}
 	var errs []error
 	if sources.gasPolicy != nil {
 		if err := stCloseHorizonContain(func() error {
@@ -268,9 +277,10 @@ func stCloseRunwaySourcesFor(ctx context.Context, client *CoreStClient, cfg *StC
 			})
 			return balance, err
 		},
-		chargedSinceWei: func(address common.Address, since time.Time) (*big.Int, error) {
-			return model.StSignerGasChargedSince(ctx, cfg.ChainId, address.Hex(), since)
+		transactionsSince: func(address common.Address, since time.Time) ([]model.StSignerTransactionGas, error) {
+			return model.StSignerTransactionGasSince(ctx, cfg.ChainId, address.Hex(), since)
 		},
+		paidFeeWei: stCloseRunwayPaid.reader(ctx, client.readTransactionPaidFeeWei),
 	}
 	if cfg.RootKey != nil {
 		sources.signers = append(sources.signers, stCloseRunwaySigner{wallet: StCloseRunwayRootSignerTao, address: crypto.PubkeyToAddress(cfg.RootKey.PublicKey)})
@@ -426,6 +436,7 @@ func (self *stCloseHorizonCollector) Describe(descs chan<- *prometheus.Desc) {
 	descs <- stCloseHorizonRemainingDesc
 	descs <- stCloseHorizonEpochsDesc
 	descs <- stCloseRunwayEpochsDesc
+	descs <- stCloseHighestFeeRunwayEpochsDesc
 	descs <- stCloseHorizonSampleDesc
 }
 
@@ -447,6 +458,9 @@ func (self *stCloseHorizonCollector) Collect(metrics chan<- prometheus.Metric) {
 	}
 	for wallet, epochs := range report.runway {
 		metrics <- prometheus.MustNewConstMetric(stCloseRunwayEpochsDesc, prometheus.GaugeValue, epochs, wallet)
+	}
+	for wallet, epochs := range report.highestFeeRunway {
+		metrics <- prometheus.MustNewConstMetric(stCloseHighestFeeRunwayEpochsDesc, prometheus.GaugeValue, epochs, wallet)
 	}
 	metrics <- prometheus.MustNewConstMetric(stCloseHorizonSampleDesc, prometheus.GaugeValue, stLedgerV2Timestamp(report.sampleTime))
 }

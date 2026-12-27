@@ -256,11 +256,11 @@ func networkEmbedStarterText(ctx context.Context, plan *model.NetworkEmbedStarte
 	} else if plan.EmbedEverEnabled {
 		embedState = "disabled (was enabled)"
 	}
-	clientLimitSource := "default"
+	clientLimit := "no client limit"
 	if plan.ClientLimitOverride {
-		clientLimitSource = "Embed plan"
+		clientLimit = fmt.Sprintf("client limit %d (Embed plan)", plan.ClientLimit)
 	}
-	fmt.Fprintf(b, "  embed %s, client limit %d (%s)\n", embedState, plan.ClientLimit, clientLimitSource)
+	fmt.Fprintf(b, "  embed %s, %s\n", embedState, clientLimit)
 	fmt.Fprintf(b, "  monthly allowance: %s\n", networkEmbedStarterGrantText(plan.Grant, plan.Time))
 	if plan.Grant != nil && plan.Grant.BalanceId != nil {
 		// what the last month's grant has left, for the operator only

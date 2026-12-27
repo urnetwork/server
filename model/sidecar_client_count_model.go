@@ -196,10 +196,11 @@ end
 return 0
 `)
 
-// One connection's admission against its network's sidecar_clients, at its nomination.
+// One connection's entry in its network's connected sidecar set, at its nomination. The set only
+// counts: no plan limits it (owner decision 1515), and the devices are held to concurrent_clients.
 type SidecarClientAdmission struct {
 	ClientId server.Id
-	// Whether the connection may proceed.
+	// Always true: no plan has a limit here.
 	Admitted bool
 	// The network whose set holds the client's entry; nil for a client the gate did not
 	// count, since sidecar clients are not counted now or it is no sidecar's own client.
@@ -209,19 +210,17 @@ type SidecarClientAdmission struct {
 	// Whether this admission added the entry, rather than finding it held by a connection
 	// of the client already: a nomination failing after it releases what it added.
 	Added bool
-	// The network's limit, -1 for none, and the live entries the gate found: a refusal's
-	// numbers.
+	// -1, no limit, and the live entries found.
 	Limit     int64
 	UsedCount int64
 }
 
-// The gate at a resident's nomination, beside CanConnectNetworkPeer: whether the client may
-// connect, its entry in its network's connected sidecar set counted and added in one step
-// when it is a sidecar's own client. A refusal closes the connection with 4001 as the
-// concurrent limit's does. A client with a live entry, a re-nomination, passes and keeps
-// it, so connected clients stay. Admitted, with no I/O, while the limit is dark; admitted,
-// with no entry, for a client with no sidecar mark, a sidecar's window and forwarding
-// clients among them. ttl is the resident's, ExchangeResidentTtl, which its poll writes.
+// The count at a resident's nomination, beside CanConnectNetworkPeer, which is the one that
+// refuses: the client's entry in its network's connected sidecar set, added in one step
+// when it is a sidecar's own client. A client with a live entry, a re-nomination, keeps
+// it. No I/O while the count is dark, and no entry for a client with no sidecar mark, a
+// sidecar's window and forwarding clients among them. ttl is the resident's,
+// ExchangeResidentTtl, which its poll writes.
 func AdmitSidecarClient(ctx context.Context, clientId server.Id, ttl time.Duration) *SidecarClientAdmission {
 	if !SidecarClientCountingOn() {
 		return &SidecarClientAdmission{ClientId: clientId, Admitted: true}
@@ -286,22 +285,20 @@ func ReleaseSidecarClientAdmission(ctx context.Context, admission *SidecarClient
 
 // What a resident's poll left of its client's entry.
 type SidecarClientRefresh struct {
-	// Whether the resident still holds an entry. False only for one whose entry lapsed and
-	// whose network's limit then refused it as a new connection: the resident closes.
+	// Whether the resident holds an entry.
 	Held bool
 	// The entry's expiry after the poll, in unix ms, while held.
 	ExpiryMs int64
 	// The entry had been lost while the resident's last write was live, and was put back.
 	Restored bool
-	// The entry had lapsed, and the client was admitted again, or refused.
+	// The entry had lapsed, and the client was added again.
 	Lapsed bool
 }
 
 // The resident's poll of a marked client's entry, as it heartbeats the peer registry: a
 // live entry is kept until ttl from now; one lost while heldExpiryMs, the expiry the
 // resident's last write left, is still live is put back, whatever the count; and one that
-// lapsed is admitted again through the gate's script, which refuses it when the network is
-// full.
+// lapsed is added again through the gate's script.
 func RefreshNetworkSidecarClient(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration, heldExpiryMs int64) *SidecarClientRefresh {
 	now := server.NowUtc()
 	expiryMs := now.Add(ttl).UnixMilli()

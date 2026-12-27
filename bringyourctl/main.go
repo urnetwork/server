@@ -253,8 +253,8 @@ Options:
     --user_id=<user_id>
     --secret=<secret>
     --set=<limit>  Set the network's Embed plan client allowance: the top-level
-                   client limit and the concurrent connection limit (the defaults
-                   are 100 and the tier's concurrent_clients).
+                   client limit and the concurrent connection limit (without one:
+                   none, and the tier's concurrent_clients).
     --clear        Return the network to the default limits. With network
                    drift-test, remove the network's drift test origins.
     --cutover-week=<date>  The Monday (YYYY-MM-DD, UTC) from which new close
@@ -2261,7 +2261,7 @@ func networkClientLimit(opts docopt.Opts) {
 	if limit.Override {
 		fmt.Printf("network %s client allowance %d (Embed plan: top-level client limit and concurrent connection limit)\n", networkId, limit.Limit)
 	} else {
-		fmt.Printf("network %s top-level client limit %d (default; concurrent connections follow the tier)\n", networkId, limit.Limit)
+		fmt.Printf("network %s has no Embed allowance: any number of top-level clients, and concurrent connections follow the tier\n", networkId)
 	}
 }
 
@@ -2334,7 +2334,11 @@ func networkEmbedStatusLine(networkId server.Id, embed *model.NetworkEmbed) stri
 	} else if embed.EverEnabled {
 		state = "disabled (was enabled)"
 	}
-	return fmt.Sprintf("network %s embed %s, client limit %d, %d active clients", networkId, state, embed.ClientLimit, embed.ActiveClientCount)
+	clientLimit := "no client limit"
+	if 0 < embed.ClientLimit {
+		clientLimit = fmt.Sprintf("client limit %d", embed.ClientLimit)
+	}
+	return fmt.Sprintf("network %s embed %s, %s, %d active clients", networkId, state, clientLimit, embed.ActiveClientCount)
 }
 
 func balanceCodeCreate(opts docopt.Opts) {
