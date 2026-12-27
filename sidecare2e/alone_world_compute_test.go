@@ -244,34 +244,44 @@ func TestAloneWorldPolicyIsTheAppsPolicy(t *testing.T) {
 	}
 }
 
-// The page of the privacy tiers as the first release has it, and the tier of each company that document names.
-func alonePolicyTiers(t testing.TB, document *sidecar.ComputePolicy) {
+// What the first release's policy says of the companies a person can choose: its texts, its plans, the page of the privacy
+// tiers, and the tier of each company that document names.
+func alonePolicyRelease(t testing.TB, document *sidecar.ComputePolicy) {
 	t.Helper()
-	encoded, err := os.ReadFile("../../factury/release/compute-policy-tiers.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := &struct {
-		Disclosures []struct {
-			Disclosure *sidecar.ComputePolicyDisclosure `json:"disclosure"`
-		} `json:"disclosures"`
-		Tiers []*sidecar.ComputePolicyTier `json:"tiers"`
-	}{}
-	if err := json.Unmarshal(encoded, release); err != nil {
-		t.Fatal(err)
-	}
 	named, since := map[string]bool{"key:custom": true}, document.Disclosures[0].SinceMs
 	for _, disclosure := range document.Disclosures {
 		named[disclosure.Id] = true
 	}
-	for _, each := range release.Disclosures {
-		each.Disclosure.SinceMs = since
-		document.Disclosures = append(document.Disclosures, each.Disclosure)
-	}
-	for _, tier := range release.Tiers {
-		if named[tier.Id] {
-			tier.SinceMs = since
-			document.Tiers = append(document.Tiers, tier)
+	for _, name := range []string{"compute-policy-first.json", "compute-policy-tiers.json"} {
+		encoded, err := os.ReadFile("../../factury/release/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := &struct {
+			Disclosures []struct {
+				Disclosure *sidecar.ComputePolicyDisclosure `json:"disclosure"`
+			} `json:"disclosures"`
+			Plans json.RawMessage              `json:"plans"`
+			Tiers []*sidecar.ComputePolicyTier `json:"tiers"`
+		}{}
+		if err := json.Unmarshal(encoded, release); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, each := range release.Disclosures {
+			if !named[each.Disclosure.Id] {
+				named[each.Disclosure.Id] = true
+				each.Disclosure.SinceMs = since
+				document.Disclosures = append(document.Disclosures, each.Disclosure)
+			}
+		}
+		if 0 < len(release.Plans) {
+			document.Plans = release.Plans
+		}
+		for _, tier := range release.Tiers {
+			if named[tier.Id] {
+				tier.SinceMs = since
+				document.Tiers = append(document.Tiers, tier)
+			}
 		}
 	}
 }
@@ -316,7 +326,7 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	document.Direct.Providers = []*sidecar.ComputePolicyDirect{}
 	document.Support = aloneSupportPolicy()
 	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
-	alonePolicyTiers(t, document)
+	alonePolicyRelease(t, document)
 	signed, err := signer.Sign(document, computetest.FakePolicySignerBuilder)
 	if err != nil {
 		t.Fatal(err)
