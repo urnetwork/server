@@ -2620,4 +2620,12 @@ END))`},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_member_suspension", 1}, name: "index network_member_removal_wait_time of network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_member", part: "network_member_removal_wait_time", definition: "CREATE INDEX network_member_removal_wait_time ON public.network_member USING btree (network_id, member_id) WHERE (removal_wait_time IS NOT NULL)"},
 	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_plan_end", 1}, name: "table network_plan_end", items: []migrationSchemaItem{
+		{kind: migrationSchemaTable, object: "network_plan_end", definition: "r"},
+		{kind: migrationSchemaColumn, object: "network_plan_end", part: "network_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_plan_end", part: "plan_end_time", definition: "timestamp without time zone NULL"},
+		{kind: migrationSchemaColumn, object: "network_plan_end", part: "chosen", definition: "boolean NULL"},
+		{kind: migrationSchemaColumn, object: "network_plan_end", part: "unpaid_time", definition: "timestamp without time zone NULL"},
+		{kind: migrationSchemaConstraint, object: "network_plan_end", part: "network_plan_end_pkey", definition: "PRIMARY KEY (network_id)"},
+	}},
 }

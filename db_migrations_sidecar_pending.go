@@ -60,6 +60,7 @@ func sidecarPendingMigrations() []any {
 		sidecarTeamChargesMigrations(),
 		servicesInquiryMigrations(),
 		sidecarMemberSuspensionMigrations(),
+		sidecarPlanEndMigrations(),
 	)
 }
 
@@ -2821,6 +2822,22 @@ func sidecarMemberSuspensionMigrations() []any {
 			`CREATE INDEX network_member_removal_wait_time ON network_member (network_id, member_id) WHERE removal_wait_time IS NOT NULL`,
 		),
 		newCodeMigration(sidecarMemberSuspensionMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// Owner decision 1504. The day a network's plan ended, whether the person chose it, and since when nothing pays for what
+// the network stores with us (model/network_plan_end_model.go). It goes with the network.
+func sidecarPlanEndMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE network_plan_end (
+				network_id uuid PRIMARY KEY,
+				plan_end_time timestamp NULL,
+				chosen boolean NULL,
+				unpaid_time timestamp NULL
+			)
+		`),
+		newCodeMigration(sidecarPlanEndMigrationId, func(ctx context.Context) {}),
 	}
 }
 

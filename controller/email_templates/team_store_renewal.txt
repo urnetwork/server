@@ -10,5 +10,7 @@ The person who bought the plan can update their payment method in
 
 When the plan ends, the Team goes to Community, with less data a month
 and Community's lower limits. What the Team stores on URnetwork's servers
-can still be read, and is then paid from its credits.
+can still be read, and is then paid from its credits. Without enough
+credit, it is deleted after 90 days, or after 30 if the Team ended the
+plan itself. We email you first.
 {{end}}
