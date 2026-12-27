@@ -267,6 +267,9 @@ func dnsCustomHostOwnerLabel(owner string, apex string) (string, error) {
 	if sidecar.ProgramShareLabelReserved(rest) {
 		return "", fmt.Errorf("the program share namespace is reserved")
 	}
+	if sidecar.AssistantLabelReserved(rest) {
+		return "", fmt.Errorf("the namespace of the computers that serve assistants is reserved")
+	}
 	if !isDnsCtLabel(rest) || sidecar.IsWordNumberDnsLabel(rest) {
 		return "", fmt.Errorf("the owner %s is no host a custom host maps to", owner)
 	}
