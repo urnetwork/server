@@ -33,6 +33,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
 // The folder in which the server says where it is, absolute.
@@ -214,11 +215,18 @@ func aloneControl(mailbox *aloneMailbox, stop func(), parts ...aloneControlled) 
 		if err != nil {
 			return "", err
 		}
-		if value("plan") != "pro" {
-			return "", fmt.Errorf("no payment for %q here yet", value("plan"))
+		if plan := value("plan"); plan != "pro" && plan != "compute" {
+			return "", fmt.Errorf("no payment for %q here yet", plan)
 		}
 		if err := worldVerifyNetwork(ctx, networkId, true, 1024*1024*1024, 100_000_000, 30*24*time.Hour); err != nil {
 			return "", err
+		}
+		if value("plan") == "compute" {
+			if failure := server.HandleError(func() {
+				model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, server.NowUtc())
+			}); failure != nil {
+				return "", fmt.Errorf("the compute plan isn't kept: %v", failure)
+			}
 		}
 		return "", alonePaidFromHome(ctx, networkId)
 	})
