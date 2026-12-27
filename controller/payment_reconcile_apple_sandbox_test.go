@@ -364,6 +364,12 @@ func TestPaymentReconcileAppleSandboxMissRemainsStatusError(t *testing.T) {
 			if len(messages) != 1 || !strings.HasPrefix(messages[0], "App Store sandbox: ") || !strings.Contains(messages[0], test.want) {
 				t.Fatalf("%s: status errors %q do not name the sandbox answer %q", test.name, messages, test.want)
 			}
+			// the stored error names the kind, and holds no message of the store
+			for _, message := range []string{"errorMessage", "Transaction id not found", "An unknown error occurred"} {
+				if strings.Contains(messages[0], message) {
+					t.Errorf("%s: the stored error quotes the sandbox answer: %s", test.name, messages[0])
+				}
+			}
 			// a transient answer (a 5xx) is asked once more before it counts
 			// (payment_reconcile_retry.go); every other answer once
 			wantRequests := 1

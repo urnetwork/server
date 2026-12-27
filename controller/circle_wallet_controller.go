@@ -219,7 +219,9 @@ func createCircleUser(clientSession *session.ClientSession) (
 				}
 			}
 
-			return nil, fmt.Errorf("Bad status: %s %s", response.Status, string(responseBodyBytes))
+			return nil, &server.HttpStatusError{
+				StatusCode: response.StatusCode, Status: response.Status, ResponseBody: string(responseBodyBytes), RequestId: server.PaymentRequestId(response.Header),
+			}
 		},
 	)
 	return
