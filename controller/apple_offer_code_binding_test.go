@@ -38,7 +38,9 @@ type offerCodeFakeState struct {
 	bindingOffers map[string]string
 	// ledger: transaction id -> network
 	ledger map[string]server.Id
-	moves  map[string]model.StorePurchaseMove
+	// the transactions a refund on record stands for
+	refunded map[string]bool
+	moves    map[string]model.StorePurchaseMove
 }
 
 func (self *offerCodeFakeState) clone() *offerCodeFakeState {
@@ -48,7 +50,11 @@ func (self *offerCodeFakeState) clone() *offerCodeFakeState {
 		bindings:      map[string]server.Id{},
 		bindingOffers: map[string]string{},
 		ledger:        map[string]server.Id{},
+		refunded:      map[string]bool{},
 		moves:         map[string]model.StorePurchaseMove{},
+	}
+	for k, v := range self.refunded {
+		c.refunded[k] = v
 	}
 	for k, v := range self.networks {
 		c.networks[k] = v
@@ -117,6 +123,10 @@ func (self *offerCodeFakeStore) RedeemOffer(networkId server.Id, at time.Time) b
 }
 
 func (self *offerCodeFakeStore) Credit(transaction *validatedAppleTransaction) bool {
+	if self.state.refunded[transaction.transactionId] {
+		transaction.revoked = true
+		return false
+	}
 	if _, ok := self.state.ledger[transaction.transactionId]; ok {
 		return false
 	}
@@ -729,6 +739,24 @@ func TestVerifyAppleTokenlessFamilyCopyOrRevokedPurchaseIsNotBound(t *testing.T)
 	connect.AssertEqual(t, len(env.state.ledger), 0)
 	connect.AssertEqual(t, len(env.refreshed), 0)
 	connect.AssertEqual(t, len(env.recorded), 0)
+}
+
+// Claims from before a refund name none, and the refund is on record: the purchase
+// is invalid and binds nothing. The renewal of a bound subscription is invalid the
+// same way, and the subscription stays bound.
+func TestVerifyAppleTokenlessPurchaseRefundedSinceIsNotBound(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	clientSession, networkId := env.addNetwork(false, 0)
+	env.state.refunded["tx-1"] = true
+	env.state.refunded["tx-3"] = true
+
+	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-1", "tx-1", time.Hour), clientSession), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, len(env.state.bindings), 0)
+
+	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-2", "tx-2", 2*time.Hour), clientSession), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-2", "tx-3", time.Hour), clientSession), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, env.state.bindings, map[string]server.Id{"orig-2": networkId})
+	connect.AssertEqual(t, env.state.ledger, map[string]server.Id{"tx-2": networkId})
 }
 
 // A transaction the ledger credited to another network stays that network's,

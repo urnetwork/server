@@ -109,6 +109,17 @@ func (self *reversalFakeTx) Restore(transaction *validatedAppleTransaction, now 
 	return nil, nil
 }
 
+// GiveBackEndedPeriod matches model.GiveBackEndedStorePeriodInTx for a network with
+// nothing else: the days from the end of the transaction's window to its paid end
+func (self *reversalFakeTx) GiveBackEndedPeriod(transaction *validatedAppleTransaction, now time.Time) (added time.Duration) {
+	for _, window := range self.windows {
+		if window.networkId == transaction.networkId && window.transactionId == transaction.transactionId && !now.Before(transaction.expiresTime) {
+			added = max(added, transaction.expiresTime.Sub(window.endTime))
+		}
+	}
+	return
+}
+
 func (self *reversalFakeTx) RecordEvent(transaction *validatedAppleTransaction, details map[string]any) {
 	self.events = append(self.events, details)
 }
@@ -249,10 +260,10 @@ func TestAppleRefundReversalOfAnUnrefundedTransactionChangesNothing(t *testing.T
 	}
 }
 
-// A reversal that comes after the refunded period is over gives nothing back,
-// and a renewal since then keeps its own window: the reversal never reaches
-// past the refunded transaction.
-func TestAppleRefundReversalAfterTheRenewalChangesNothing(t *testing.T) {
+// A reversal that comes after the refunded period is over gives its rest back as days,
+// and no window: a renewal since then keeps its own. A refund that ended the window
+// after the paid end, in its grace, left no rest.
+func TestAppleRefundReversalAfterTheRenewalKeepsTheRenewal(t *testing.T) {
 	store := newReversalFakeTx()
 	networkId := server.NewId()
 	// bought 40 days ago for 30 days, refunded 20 days ago
@@ -270,7 +281,16 @@ func TestAppleRefundReversalAfterTheRenewalChangesNothing(t *testing.T) {
 	connect.AssertEqual(t, store.restores, 0)
 	connect.AssertEqual(t, renewal.endTime, renewalEnd)
 	connect.AssertEqual(t, store.pro(networkId, reversalTestNow), true)
+	connect.AssertEqual(t, store.events[0]["reason"], nil)
+	connect.AssertEqual(t, store.events[0]["restored"], true)
+	connect.AssertEqual(t, store.events[0]["added_days"], float64(10))
+
+	store = newReversalFakeTx()
+	store.credit(networkId, refunded)
+	store.refund("tx-1", refunded.expiresTime.Add(time.Hour))
+	connect.AssertEqual(t, appleReverseRefund(store, refunded, reversalTestNotification(), reversalTestNow) == nil, true)
 	connect.AssertEqual(t, store.events[0]["reason"], "paid_period_over")
+	connect.AssertEqual(t, store.events[0]["restored"], false)
 
 	// a reversal inside the paid period, with the renewal to come, restores
 	// only the refunded window; the renewal credits its own window after it

@@ -6540,6 +6540,18 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		if err := publishProviderCapabilitySets(ctx, clientIdCapabilities, clientIdIpFamilies, ttl); err != nil {
 			glog.Errorf("[nclm]publish provider capability sets: %s\n", err)
 		}
+		// The providers on offer, which the full test's first stages cover
+		// (provider_url_probe_full_test_turns.go). It serves no request, so a
+		// failure here leaves the export standing.
+		offerClientIds := []server.Id{}
+		for clientId, decision := range clientIdEgressDecisions {
+			if decision.quality || decision.speed || decision.online {
+				offerClientIds = append(offerClientIds, clientId)
+			}
+		}
+		if err := publishProviderFullTestOffer(ctx, offerClientIds, ttl, DefaultProviderFullTestSettings()); err != nil {
+			glog.Errorf("[nclm]publish full test offer: %s\n", err)
+		}
 		// after a complete export: the marker turns strict post-quantum
 		// readers to the measured signal once the URL probe has measured a
 		// whole evidence window, and back to today's sources when it stops

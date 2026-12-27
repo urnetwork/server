@@ -527,7 +527,8 @@ func GrantTeamX402MonthInTx(
 }
 
 // A Team month where the binary links no Team (the file header): the month's own
-// row, the Pro renewal and Pro's data for the same window.
+// row, the Pro renewal and Pro's data for the same window. The paid Pro days that the
+// month covers are added after everything the network has paid for.
 func grantTeamX402MonthBeforeTeamsInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -568,6 +569,7 @@ func grantTeamX402MonthBeforeTeamsInTx(
 			return time.Time{}, time.Time{}, err
 		}
 	}
+	GiveBackStoreOverlapInTx(tx, ctx, networkId, SubscriptionMarketX402, startTime, endTime, now)
 	return startTime, endTime, nil
 }
 

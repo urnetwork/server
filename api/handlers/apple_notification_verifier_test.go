@@ -291,6 +291,33 @@ func TestAppleNotificationVerifierTrustAndIdentity(t *testing.T) {
 	connect.AssertEqual(t, err != nil, true)
 }
 
+// Apple repeats a notification up to 157 hours after it signed it, and every
+// repeat is accepted. An older one, and one signed in the future, is refused.
+func TestAppleNotificationVerifierAcceptsEveryRepeat(t *testing.T) {
+	signed := time.Now().UTC().Truncate(time.Millisecond)
+	chain := newAppleTestCertificateChain(t, signed, signed.Add(24*time.Hour))
+	payload := appleTestSignedNotification(t, chain, signed, appleTestNotificationOptions{
+		bundleId:    "network.ur",
+		environment: "Production",
+	})
+	verifyAt := func(age time.Duration) error {
+		_, err := appleTestVerifier(chain, signed.Add(age)).verifyNotification(payload)
+		return err
+	}
+
+	age := time.Duration(0)
+	for repeat, wait := range []time.Duration{0, 1, 12, 24, 48, 72} {
+		age += wait * time.Hour
+		if err := verifyAt(age); err != nil {
+			t.Errorf("repeat %d, %s after it was signed: %v", repeat, age, err)
+		}
+	}
+	connect.AssertEqual(t, age, 157*time.Hour)
+
+	connect.AssertEqual(t, verifyAt(9*24*time.Hour) != nil, true)
+	connect.AssertEqual(t, verifyAt(-10*time.Minute) != nil, true)
+}
+
 func TestAppleNotificationVerifierRejectsExpiredCertificate(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	expiredChain := newAppleTestCertificateChain(t, now, now.Add(-time.Hour))

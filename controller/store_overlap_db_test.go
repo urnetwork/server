@@ -24,7 +24,7 @@ func requirePaidUntil(t testing.TB, ctx context.Context, name string, networkId 
 // An App Store plan bought beside a coin year: each charged period adds its 30
 // days to the end of the paid time, once however often Apple reports it; a free
 // trial adds none; a refund takes its days back, and a reversed refund gives them
-// again. Before, those days were paid twice and lost.
+// again, for a period that is over too. Before, those days were paid twice and lost.
 func TestAppStorePlanBesidePaidDaysAddsThem(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -56,6 +56,10 @@ func TestAppStorePlanBesidePaidDaysAddsThem(t *testing.T) {
 		requirePaidUntil(t, ctx, "the refund reversed", networkId, coinEnd.Add(40*runningPlanTestDay))
 		appleReversalDbNotify(t, ctx, "REFUND", server.NewId().String(), first)
 		requirePaidUntil(t, ctx, "the past period refunded", networkId, coinEnd.Add(30*runningPlanTestDay))
+		for range 2 {
+			appleReversalDbNotify(t, ctx, "REFUND_REVERSED", server.NewId().String(), first)
+			requirePaidUntil(t, ctx, "the past period's refund reversed", networkId, coinEnd.Add(40*runningPlanTestDay))
+		}
 
 		trialNetworkId := newNetwork("store-overlap-apple-trial")
 		trial := appleReversalDbClaims(trialNetworkId, "overlap-trial-"+trialNetworkId.String(), now, 14*runningPlanTestDay)

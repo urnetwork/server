@@ -53928,14 +53928,16 @@ Each resolver is asked the way a client asks it (connect
 `net_extender_network.go` `resolveDnsTxt`, `net_http_doh.go`):
 
 - DoH first: an RFC 8484 GET of a question with id 0, recursion desired and
-  an EDNS(0) OPT record of 1232 bytes. A client reads 16 KiB of the body
+  an EDNS(0) OPT record of 1232 bytes. A client takes only a body that is a
+  response to its question, whole or marked truncated
+  (`net_http_doh_answer.go`). It reads 16 KiB of the body
   (`maxDohResponseBytes`, a `LimitReader`), keeps the TXT records it parsed
   before a record the cut broke (`parseDohWire`), and keeps nothing of an
   answer that carries a policy extended DNS error (every DoH server the sdk
   names is a built-in endpoint, so that guard applies). The probe reads the
   body on to 64 KiB to count what the cut cost. A test runs connect's own
   `DohQueryTxt` against the same server and requires the same records, under
-  16 KiB and over it.
+  16 KiB and over it, and of a body that is no answer.
 - Plain DNS only when the client would fall back: when no DoH server of the
   region yields a TXT value. UDP, then TCP when truncated.
 - A region's resolvers are asked with the resolver's own /24 as the EDNS
@@ -53991,7 +53993,8 @@ Each (country, resolver) is judged on its own:
   it, or one with a value that does not decode, is judged as any other;
 - unreachable from here: no answer (to the TXT question nor, from a plain
   resolver, to the A question asked after it), a refusal, a server failure,
-  an HTTP or TLS failure. Some regional resolvers refuse foreign questions
+  an HTTP or TLS failure, or a DoH body that is no answer to the question
+  (`malformed`). Some regional resolvers refuse foreign questions
   (Electro on 11-12), so this is visibility only, never a fault. The resolver's
   identities hold their state (a clear hold), it is listed as
   `path_unreachable` in its region's alerts, and a region none of whose

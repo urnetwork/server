@@ -140,8 +140,9 @@ func DefaultDomains() []*Domain {
 	for _, label := range []string{"app", "auth", "cosmic", "crisp", "fireside", "fuji", "gala", "honey", "jazz", "snow", "manager", "whodis"} {
 		bringyourNames = append(bringyourNames, label+".bringyour.com")
 	}
-	// the edges' own names (their lb certificate of 2026-11-30)
-	for edge := range 8 {
+	// the edges' own names, on the lb certificate or on an edge's own
+	// certificate: edge-0 to edge-8
+	for edge := range 9 {
 		host := "by-us-fmt-5-edge-" + strconv.Itoa(edge) + ".bringyour.com"
 		bringyourNames = append(bringyourNames, host, "*."+host)
 	}
