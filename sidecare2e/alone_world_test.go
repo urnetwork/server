@@ -11,7 +11,8 @@ package sidecare2e
 // (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
 // (alone_world_mail_test.go); and, with the internet's names
 // in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
-// (alone_world_git_test.go). It approves nothing and lets no device in.
+// (alone_world_git_test.go). It approves nothing and lets no device in, but for the Owner of another person's Team, who lets the
+// invited person's in and sets the Team's mail up (alone_world_indexer_test.go).
 
 import (
 	"context"
@@ -76,6 +77,8 @@ func TestAloneWorld(t *testing.T) {
 			}
 			// connect admits our one browser page, by the origin that a release's connect.yml names
 			settings.T3.Exchange.Handler.SessionAdmissionOrigin.BrowserOrigins = []string{"https://sidecar.ur.io"}
+			// the plans' own numbers of devices connected at once (owner decision 1511), enforced as at the release
+			settings.T3.SidecarLimits.FreeDevices, settings.T3.SidecarLimits.ProDevices = 4, 2000
 			if internet != nil {
 				aloneComputeSettings(settings)
 				settings.Blocks = withoutDnsBlocks(settings.Blocks)
@@ -92,12 +95,13 @@ func TestAloneWorld(t *testing.T) {
 		web := newAloneWeb(ctx, world)
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
-		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
+		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
 		search := (*aloneSearch)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
 			parts = append(parts, edge)
+			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
 			search = compute.search

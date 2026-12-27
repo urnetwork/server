@@ -67,12 +67,16 @@ type TlsCertChainsInstallSettings struct {
 	// The DNS client's timeouts and bounds. Its origin and root are certs.yml's
 	// dns_url and root, set at the build.
 	DnsClient *server.CertsDnsClientSettings
+	// The CAA checks' windows and bounds. Their operator zones are certs.yml's,
+	// set at the build.
+	Caa *certsservice.CertsCaaSettings
 }
 
 func DefaultTlsCertChainsInstallSettings() *TlsCertChainsInstallSettings {
 	return &TlsCertChainsInstallSettings{
 		Switch:    server.DefaultSidecarSwitchInstallSettings(),
 		DnsClient: server.DefaultCertsDnsClientSettings(),
+		Caa:       certsservice.DefaultCertsCaaSettings(),
 	}
 }
 
@@ -297,6 +301,7 @@ func buildTlsCertChains(ctx context.Context, deps *TlsCertChainsInstallDeps, set
 			resolver:      deps.CaaResolver,
 			store:         caaStore,
 			operatorZones: config.CaaOperatorZones,
+			settings:      settings.Caa,
 		})
 	}
 	return func() {
