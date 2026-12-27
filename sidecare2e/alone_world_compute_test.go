@@ -334,6 +334,7 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	alonePolicyRelease(t, document)
 	self.search.policy(t, document)
+	aloneServicePolicy(t, document, signer.Disclosure("connect:"+aloneServiceId, 1, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	signed, err := signer.Sign(document, computetest.FakePolicySignerBuilder)
 	if err != nil {
 		t.Fatal(err)
