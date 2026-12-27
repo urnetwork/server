@@ -69,6 +69,8 @@ type WorldMailSettings struct {
 	Ingest func(*sidecar.MailIngestSettings)
 	// What else a case sets of a device's receiver, by the device's name. Nil leaves it.
 	Receive func(name string, settings *sidecar.MailReceiveSettings)
+	// What else a case sets of a device's mail as a whole, by the device's name. Nil leaves it.
+	Mail func(name string, settings *sidecar.MailSettings)
 }
 
 func DefaultWorldMailSettings() *WorldMailSettings {
@@ -164,6 +166,9 @@ func (self *World) deviceMailSettings(name string, receive bool, settings *World
 	receiver.ApprovalRetryInterval = settings.ReceiverRetryInterval
 	if settings.Receive != nil {
 		settings.Receive(name, mailSettings.Receive)
+	}
+	if settings.Mail != nil {
+		settings.Mail(name, mailSettings)
 	}
 	return mailSettings, nil
 }

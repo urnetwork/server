@@ -282,7 +282,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		changeUserTeam1RoleInTheApp(ctx, t, closing, team, benApp, cleoApp, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
+		changeUserTeam1RoleInTheApp(ctx, t, closing, team, benApp, cleoApp, "auditor", "member", 2, model.NetworkMemberRoleAuditor)
 		cleoState := cleoConfig.State()
 		requireUserTeam1Roles(ctx, t, world, team, ben, cleo, cleoState, model.NetworkMemberRoleAuditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR)
 		if seats := model.CountTeamSeats(ctx, team.NetworkId, server.NowUtc()); seats != 2 {
@@ -806,8 +806,8 @@ func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.
 		}
 		return item != nil, nil
 	})
-	if item.SafetyNumber != number || item.JoinsAs != "member" {
-		t.Fatalf("the laptop asks about the number %q joining as %q, and the phone shows %q", item.SafetyNumber, item.JoinsAs, number)
+	if item.SafetyNumber != number || item.Invite == nil || item.Invite.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+		t.Fatalf("the laptop asks about the number %q joining as %+v, and the phone shows %q", item.SafetyNumber, item.Invite, number)
 	}
 	if err := laptop.DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
 		t.Fatalf("Ana lets the invited phone in: %v, want %v", err, told)
