@@ -402,7 +402,7 @@ func testComputePaygoSubscription(t *testing.T, team bool, first string, termina
 			}
 		}
 		deliver(first, !team)
-		if first == "invoice.payment_failed" {
+		if first == "invoice.payment_failed" || first == "invoice.payment_action_required" {
 			if read().State != sidecarmodel.ComputePaygoStateSuspended {
 				tb.Fatal("failed invoice did not suspend the meter")
 			}
@@ -421,7 +421,7 @@ func testComputePaygoSubscription(t *testing.T, team bool, first string, termina
 		}
 		checkMail(0)
 		// Paid, voided and finally failed invoices cannot resume collection.
-		for _, kind := range []string{terminal, "invoice.payment_failed"} {
+		for _, kind := range []string{terminal, "invoice.payment_failed", "invoice.payment_action_required"} {
 			if err := rail.InvoicePaygo(invoiceId, kind, 1); err != nil {
 				tb.Fatal(err)
 			}
@@ -468,6 +468,11 @@ func TestComputePaygoInvoiceRetryPaid(t *testing.T) {
 // No retry notice after the meter has already been paid.
 func TestComputePaygoPaidBeforeFailure(t *testing.T) {
 	testComputePaygoSubscription(t, false, "invoice.paid", "invoice.paid")
+}
+
+// An invoice that waits for the payer to confirm it with their bank is unpaid, though no attempt of it failed.
+func TestComputePaygoInvoiceWaitingOnTheBank(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.payment_action_required", "invoice.paid")
 }
 
 // A final loss first reverses its block without promising a retry.
