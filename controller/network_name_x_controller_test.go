@@ -249,11 +249,16 @@ func TestNetworkNameNoticesRender(t *testing.T) {
 		model.NetworkNameNoticeCaseOpened, model.NetworkNameNoticeCasePerson, model.NetworkNameNoticeAsk, model.NetworkNameNoticeIncomplete,
 		model.NetworkNameNoticeTake, model.NetworkNameNoticeMessage, model.NetworkNameNoticeUpheld, model.NetworkNameNoticeRefused,
 		model.NetworkNameNoticeAppealed, model.NetworkNameNoticeReversed, model.NetworkNameNoticeKept, model.NetworkNameNoticeReportDecided,
+		model.NetworkNameNoticeCaseAgain, model.NetworkNameNoticeActed,
 	}
 	for _, kind := range kinds {
 		grounds := []string{""}
 		if kind == model.NetworkNameNoticeCaseNotice {
 			grounds = []string{model.NetworkNameGroundRegistered, model.NetworkNameGroundUnregistered, model.NetworkNameGroundLikeness}
+		}
+		if kind == model.NetworkNameNoticeActed {
+			// what a side does with the key of its mail, in place of a ground
+			grounds = []string{"answer", "appeal", "withdraw", "take"}
 		}
 		for _, role := range []string{model.NetworkNameCaseRoleHolder, model.NetworkNameCaseRoleClaimant} {
 			for _, ground := range grounds {
@@ -261,6 +266,9 @@ func TestNetworkNameNoticesRender(t *testing.T) {
 					Kind: kind, Role: role, Keyed: role == model.NetworkNameCaseRoleClaimant, Name: "ravenwood", NextName: "quietharbor", DateMs: date,
 					CaseId: caseId, Text: "Synthetic words & <b>more</b>.", Ground: ground, Mark: "Synthetic Mark", MarkOffice: "Synthetic Office",
 					MarkNumber: "SYN-1", AppealMs: date, Reason: model.NetworkNameReasonXRenamed,
+				}
+				if kind == model.NetworkNameNoticeActed {
+					notice.Ground, notice.Reason = "", ground
 				}
 				noticeJson, err := json.Marshal(notice)
 				if err != nil {
@@ -294,6 +302,8 @@ func TestNetworkNameNoticesRender(t *testing.T) {
 				}
 				if link := template.CaseUrl(); (link != "") != strings.Contains(text, networkNameCaseUrl) || strings.Contains(link, "?") {
 					t.Errorf("%s for the %s: the case's link is %q", kind, role, link)
+				} else if strings.Contains(link, "take=") != (kind == model.NetworkNameNoticeTake && notice.Keyed) {
+					t.Errorf("%s for the %s: only the mail about a name that waits has its key: %q", kind, role, link)
 				}
 			}
 		}
