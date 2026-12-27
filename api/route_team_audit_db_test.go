@@ -76,6 +76,7 @@ func TestAuditAndDomainRoutesAtTheRoleGate(t *testing.T) {
 				t.Errorf("the %s reaches the admin events: %t, want %t", role, got, want)
 			}
 			for _, routeKey := range []string{
+				"GET /network/domains",
 				"POST /network/domain-add",
 				"POST /network/domain-verify",
 				"POST /network/domain-remove",

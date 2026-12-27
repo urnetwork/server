@@ -63,6 +63,7 @@ var limitedSignInRoutes = map[string]bool{
 	"GET /network/client-data-caps":           true,
 	"GET /network/clients":                    true,
 	"GET /network/dns":                        true,
+	"GET /network/domains":                    true,
 	"GET /network/embed":                      true,
 	"GET /network/member-invites":             true,
 	"GET /network/members":                    true,
