@@ -361,7 +361,7 @@ func TestANewDelegationOwesItsNoticeOnce(t *testing.T) {
 		}
 		for i := range 2 {
 			server.Tx(self.ctx, func(tx server.PgTx) {
-				applied, err := applyConfigLogEntryEffectInTx(self.ctx, tx, self.networkId, effect)
+				applied, _, err := applyConfigLogEntryEffectInTx(self.ctx, tx, self.networkId, effect)
 				server.Raise(err)
 				connect.AssertEqual(t, applied, i == 0)
 			})

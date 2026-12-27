@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // An identity's status, as api holds it.
@@ -265,6 +266,9 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 		}
 	}
 
+	// whose sign-in ends with this device, kept here since the client's row may be gone by then
+	deviceClientId, sessionId, err := session.SidecarBindingSignInInTx(ctx, tx, record.NetworkId, record.ClientId)
+	server.Raise(err)
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -274,9 +278,11 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 				client_id,
 				client_public_key,
 				signatures,
-				create_time
+				create_time,
+				device_client_id,
+				session_id
 			)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT DO NOTHING
 		`,
 		record.SidecarId,
@@ -285,6 +291,8 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 		record.ClientPublicKey,
 		record.SignedBinding,
 		now,
+		deviceClientId,
+		sessionId,
 	))
 	if tag.RowsAffected() == 0 {
 		// the client bound under another sidecar_id meanwhile, or this

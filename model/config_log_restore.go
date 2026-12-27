@@ -17,7 +17,9 @@ package model
 //	         retained log whose admin event the restored rows do not hold, in
 //	         position order, idempotent (config_log_effects.go): the entries
 //	         after the older dump's snapshot, which owe their deactivations,
-//	         identity revocations, member removals and rev/ objects again
+//	         identity revocations, member removals and rev/ objects again. No
+//	         sign-in ends with one: an entry from before the restore isn't new
+//	         (network_log_removal.go)
 //	rev      RecreateRecentRevocations: rev/ objects for every client and sidecar
 //	         the restored rows record as removed less than rev/'s 20 minutes
 //	         ago, since a site loss took the objects and a service token issued
@@ -148,6 +150,11 @@ func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		defer side.stateLock.Unlock()
 		side.effectsThrough = 0
 	}()
+	// the backup may name removals that were owed when it was made: old ones now, like every entry walked here, which
+	// end no sign-in (network_log_removal.go)
+	if r := server.HandleError(func() { forgetNetworkLogRemovals(ctx, networkId) }); r != nil {
+		return 0, fmt.Errorf("the owed removals: %v", r)
+	}
 	appliedCount := 0
 	for {
 		result, err := ApplyConfigLogEffects(ctx, sequencer, networkId, settings)
