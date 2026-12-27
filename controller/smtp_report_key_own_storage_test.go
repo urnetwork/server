@@ -20,7 +20,6 @@ import (
 func TestSmtpReportKeySourceOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		closeViews, err := installApiProjection(ctx, sidecartest.NewFakeHost(ctx, nil, nil, nil, nil).ServiceHost())
 		if err != nil {
 			t.Fatal(err)

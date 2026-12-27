@@ -249,7 +249,7 @@ func TestDnsRecordsWaitForTheScopeLabels(t *testing.T) {
 		}
 		// in a downgrade's grace the head stands and the network keeps its own log
 		testingLogMoved(t, ctx, world.networkId)
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})
+		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})
 		if _, err := world.write(ctx, testDnsUpsert("home."+world.apex, "A", "11.22.33.44")); err != nil {
 			t.Errorf("a host of a network that keeps its own log: %v", err)
 		}
