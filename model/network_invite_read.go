@@ -91,6 +91,8 @@ type ReadNetworkMemberInviteResult struct {
 	// the address of the member who made it, "" where the server knows none or they are gone
 	InviterEmail string     `json:"inviter_email,omitempty"`
 	ExpireTime   *time.Time `json:"expire_time,omitempty"`
+	// when the name went to this network from another, 0 where it did not lately
+	NameChangedMs int64 `json:"name_changed_ms,omitempty"`
 	// its person joined with it already, and may go on with the same invite
 	Accepted bool                          `json:"accepted,omitempty"`
 	Error    *ReadNetworkMemberInviteError `json:"error,omitempty"`
