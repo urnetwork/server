@@ -769,7 +769,8 @@ func TestClientOfOwnSignIn(t *testing.T) {
 }
 
 // Each way to end a device or its sign-in ends what ClientOfOwnSignIn gives the app's sidecar at once, by the rule itself
-// and by the state check that every request passes first, and leaves the owner's other device reading (decision 1584).
+// and by the state check that every request passes first, and leaves the owner's other device reading (decision 1584). A
+// removal that another device signed ends the sign-in for good, also once the clients' rows are reaped (decision 1588).
 func TestClientOfOwnSignInEnds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newClientOwnerFixture(t)
@@ -777,24 +778,44 @@ func TestClientOfOwnSignInEnds(t *testing.T) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
 
 		type app struct {
-			signIn   *session.ClientSession
-			device   *session.ClientSession
-			sidecar  *testRemoveSignedDevice
-			deviceId server.Id
+			signIn  *session.ClientSession
+			device  *session.ClientSession
+			sidecar *testRemoveSignedDevice
 		}
 		newApp := func() *app {
 			_, signIn := self.login(t, self.authCode(t, self.root))
-			device := self.mint(t, signIn, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"})
-			deviceSession := self.sessionOf(t, device)
-			return &app{signIn: signIn, device: deviceSession, sidecar: newTestRemoveSignedDevice(t, self.ctx, deviceSession, false), deviceId: *device.ClientId}
+			device, sidecar := newTestRemoveSignedApp(t, self.ctx, signIn)
+			return &app{signIn: signIn, device: device, sidecar: sidecar}
 		}
-		require := func(name string, sidecar *testRemoveSignedDevice, reads bool, admitted bool) {
+		require := func(name string, sidecar *testRemoveSignedDevice, reads bool) {
 			t.Helper()
 			if own, err := ClientOfOwnSignIn(self.ctx, sidecar.byJwt, self.userId); err != nil || own != reads {
 				t.Errorf("%s: reads %v, %v", name, own, err)
 			}
-			if err := session.ValidateByJwtState(self.ctx, sidecar.byJwt, true); (err == nil) != admitted {
+			if err := session.ValidateByJwtState(self.ctx, sidecar.byJwt, true); (err == nil) != reads {
 				t.Errorf("%s: the state check answers %v", name, err)
+			}
+		}
+		requireSignedOut := func(name string, ended *app) {
+			t.Helper()
+			require(name, ended.sidecar, false)
+			if session.ValidateByJwtState(self.ctx, ended.device.ByJwt, true) == nil {
+				t.Errorf("%s: the app's client token passes the state check", name)
+			}
+			if session.ValidateByJwtState(self.ctx, ended.signIn.ByJwt, false) == nil {
+				t.Errorf("%s: the sign-in's token passes the state check", name)
+			}
+			for what, by := range map[string]*session.ClientSession{"client": ended.device, "sign-in": ended.signIn} {
+				minted := false
+				server.HandleError(func() {
+					result, err := AuthNetworkClient(&AuthNetworkClientArgs{
+						SourceClientId: by.ByJwt.ClientId, Description: "sidecar", DeviceSpec: "test", AdminRefused: true, StrictExp: true,
+					}, by)
+					minted = err == nil && result.Error == nil
+				})
+				if minted {
+					t.Errorf("%s: the app's %s mints another sidecar", name, what)
+				}
 			}
 		}
 		removeClient := func(clientId server.Id, by *session.ClientSession) {
@@ -806,37 +827,96 @@ func TestClientOfOwnSignInEnds(t *testing.T) {
 		keeper := newApp()
 
 		removed := newApp()
-		require("before its removal", removed.sidecar, true, true)
+		require("before its removal", removed.sidecar, true)
 		removeClient(removed.sidecar.clientId, removed.device)
-		require("the sidecar's client removed", removed.sidecar, false, false)
+		require("the sidecar's client removed", removed.sidecar, false)
 
 		removed = newApp()
-		removeClient(removed.deviceId, keeper.signIn)
-		require("the app's own client removed", removed.sidecar, false, false)
+		removeClient(*removed.device.ByJwt.ClientId, keeper.signIn)
+		require("the app's own client removed", removed.sidecar, false)
 
-		// a revocation that another app's sidecar signs: the app's own client stands, and its next sidecar reads nothing
-		// until the person signed in again
-		removed = newApp()
-		keeper.sidecar.remove(t, keeper.sidecar.sidecarRevoke(t, self.networkId, removed.sidecar.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
-		require("removed by another device", removed.sidecar, false, false)
-		require("the next sidecar of a removed one's app", newTestRemoveSignedDevice(t, self.ctx, removed.device, false), false, true)
-		device := self.sessionOf(t, self.mint(t, removed.signIn, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"}))
-		require("a sidecar of the app's new client", newTestRemoveSignedDevice(t, self.ctx, device, false), true, true)
+		// an app that turns its sidecar off is still signed in, and its next one reads
+		leaving := newApp()
+		leaving.sidecar.remove(t, leaving.sidecar.sidecarRevoke(t, self.networkId, leaving.sidecar.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
+		require("a sidecar that removed itself", leaving.sidecar, false)
+		require("the next sidecar of its app", newTestRemoveSignedDevice(t, self.ctx, leaving.device, false), true)
+
+		// two apps of one sign-in: the removed one's client ends, and the sign-in that the signer lives on doesn't
+		_, sibling := newTestRemoveSignedApp(t, self.ctx, keeper.signIn)
+		keeper.sidecar.remove(t, keeper.sidecar.sidecarRevoke(t, self.networkId, sibling.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		require("another app of the signer's sign-in", sibling, false)
+		require("the signer after that", keeper.sidecar, true)
+
+		// the removal of an ephemeral client that shares a device's sign-in leaves that device
+		sharing := newApp()
+		passing := newTestRemoveSignedDevice(t, self.ctx, sharing.signIn, true)
+		keeper.sidecar.remove(t, keeper.sidecar.sidecarRevoke(t, self.networkId, passing.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
+		require("a removed ephemeral client", passing, false)
+		require("the device whose sign-in it shared", sharing.sidecar, true)
+
+		lost := newApp()
+		keeper.sidecar.remove(t, keeper.sidecar.sidecarRevoke(t, self.networkId, lost.sidecar.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		requireSignedOut("removed by another device", lost)
+		require("the device that removed it", keeper.sidecar, true)
 
 		ended := newApp()
 		result, err := session.RevokeNetworkSession(&session.RevokeSessionArgs{SessionId: *ended.signIn.ByJwt.SessionId, OperationId: server.NewId()}, keeper.signIn)
 		if err != nil || result.State != "enforced" {
 			t.Fatalf("revoke-session: %+v, %v", result, err)
 		}
-		require("its sign-in ended", ended.sidecar, false, false)
+		requireSignedOut("its sign-in ended", ended)
 
 		first, second := newApp(), newApp()
 		result, err = session.RevokeOtherNetworkSessions(&session.RevokeOtherSessionsArgs{OperationId: server.NewId()}, keeper.signIn)
 		if err != nil || result.State != "enforced" {
 			t.Fatalf("revoke-other-sessions: %+v, %v", result, err)
 		}
-		require("signed out everywhere else", first.sidecar, false, false)
-		require("signed out everywhere else, the second", second.sidecar, false, false)
-		require("the device that signed the others out", keeper.sidecar, true, true)
+		requireSignedOut("signed out everywhere else", first)
+		requireSignedOut("signed out everywhere else, the second", second)
+		require("the device that signed the others out", keeper.sidecar, true)
+
+		// 31 days on: the reap has deleted the removed clients' rows, and the end of the sign-in outlasts them
+		later := server.NowUtc().Add(31 * 24 * time.Hour)
+		RemoveDisconnectedNetworkClients(self.ctx, later.Add(-time.Hour), later.Add(-NetworkClientReapAfterDeactivate), later.Add(-TopLevelClientIdleExpiration))
+		for _, clientId := range []server.Id{*lost.device.ByJwt.ClientId, lost.sidecar.clientId} {
+			if countRows(self.ctx, `SELECT COUNT(*) FROM network_client WHERE client_id = $1`, clientId) != 0 {
+				t.Errorf("the reap left the removed client %s", clientId)
+			}
+		}
+		requireSignedOut("31 days after its removal", lost)
+		server.Raise(server.RedisAuth(self.ctx, func(ctx context.Context, r server.RedisClient) error {
+			left, err := r.PTTL(ctx, session.SessionMarkerKey(self.networkId, *lost.signIn.ByJwt.SessionId)).Result()
+			if err == nil && server.NowUtc().Add(left).Before(lost.signIn.ByJwt.AcceptUntil()) {
+				t.Errorf("the end of the sign-in lasts %s, and its token is accepted until %s", left, lost.signIn.ByJwt.AcceptUntil())
+			}
+			return err
+		}))
+	})
+}
+
+// The end of a removed device's sign-in, journaled with the removal by a process that dies before it applies it: a sign-in
+// that isn't its target stands, and recovery ends the target.
+func TestSessionRemovalEndsByRecovery(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newClientOwnerFixture(t)
+		self.pushPreview(t)
+		defer session.Testing_SetSessionCreationEnabled(true)()
+		_, target := self.login(t, self.authCode(t, self.root))
+		_, other := self.login(t, self.authCode(t, self.root))
+		device, _ := newTestRemoveSignedApp(t, self.ctx, target)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.Raise(session.JournalSessionRemovalInTx(self.ctx, tx, self.networkId, server.NewId(), *target.ByJwt.SessionId))
+		})
+		if err := RecoverSessionOperations(self.ctx, 32); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.CheckSession(self.ctx, self.networkId, *target.ByJwt.SessionId); !errors.Is(err, session.ErrSessionRevoked) {
+			t.Errorf("the removed device's session answers %v", err)
+		}
+		if testEffectsClientActive(t, self.ctx, *device.ByJwt.ClientId) {
+			t.Error("the app's own client is still active")
+		}
+		self.requireTokenLive(t, target.ByJwt, false)
+		self.requireTokenLive(t, other.ByJwt, true)
 	})
 }
