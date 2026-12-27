@@ -10,8 +10,8 @@ package sidecare2e
 // sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
 // (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
 // (alone_world_mail_test.go); and, with the internet's names
-// in its container, what a scripted model says (alone_world_compute_test.go), what a person does at a git host
-// (alone_world_git_test.go) and what a service that they connect has heard (alone_world_service_test.go). It approves nothing and lets no device in.
+// in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
+// (alone_world_git_test.go). It approves nothing and lets no device in.
 
 import (
 	"context"
@@ -93,14 +93,17 @@ func TestAloneWorld(t *testing.T) {
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
-		search, service := (*aloneSearch)(nil), (*aloneService)(nil)
+		search := (*aloneSearch)(nil)
+		service := (*aloneService)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
 			parts = append(parts, edge)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			search, service = compute.search, newAloneService(t, compute.model)
+			search = compute.search
+			// what a person connects once (alone_world_service_test.go)
+			service = newAloneService(t, compute.model)
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
