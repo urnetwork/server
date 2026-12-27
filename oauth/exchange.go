@@ -24,7 +24,8 @@ package oauth
 // (model.NetworkLogLocal), so the exchange asks no source for it: it refuses
 // evs and gkm outside a downgrade's grace, and issues sockets, dns, certs, mail
 // and compute tokens to any active sidecar client of the network with proj_v 0
-// (exchange_scopes.go's exchangeCommunityGrant). In a grace evs and gkm come
+// (exchange_scopes.go's exchangeCommunityGrant), and support's with the scopes
+// and the member that api's record of the client gives it. In a grace evs and gkm come
 // from the source as before, over api's last state, the hosted copies' tip.
 // Pro and Team, and every network while the rule is off, take the source alone.
 //
