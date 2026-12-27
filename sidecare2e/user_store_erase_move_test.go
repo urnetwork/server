@@ -330,23 +330,25 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 			checkEraseMoveFiles(ctx, t, "in the hosted store", core.EvsClient(), repoId, erased, kept)
 		})
 
-		// her Pro ends, and the phone takes everything home
+		// her Pro ends, her files have their 30 days with our servers, and the phone takes everything home
 		store := openUserHome8Store(t, world)
 		store.subscribe(ctx, kim)
 		store.cancel(ctx, kim, server.NowUtc().Add(-time.Hour))
 		journey.count(ctx, kim)
 		journey.pass(ctx)
-		journey.requireGrace(ctx, kim, model.NetworkDowngradeGraceKindChosen, kim.fell.AddDate(0, 0, 30))
+		journey.requirePlanEnd(ctx, kim, true, journey.looked)
+		journey.requireNoGrace(ctx, kim)
+		journey.requireMails(ctx)
 		status := journey.awaitPhone(ctx, phone.app, kim)
-		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%s until %s", status.GraceKind, time.UnixMilli(status.GraceEndMillis).UTC().Format("January 2, 2006")))
-		closing.Screens().Says("phone", "storage", sidecar.StorageGraceKindChosen, kim.end.UTC().Format("January 2, 2006"))
+		closing.Screens().Showed("phone", "storage", userHome8PlanEndWords(status))
+		closing.Screens().Says("phone", "storage", "ended by the owner, kept until "+kim.planEnd.day.Format("January 2, 2006"))
 		if run.Chaos {
 			if err := world.Restart(WorldBlockEvs); err != nil {
 				t.Fatal(err)
 			}
 			run.AddFaults(1)
 		}
-		files := journey.moveHome(ctx, kim, phone, sidecar.SidecarMigrationDowngrade)
+		files := journey.moveHome(ctx, kim, phone)
 		checkEraseMoveFiles(ctx, t, "at home", core.EvsClient(), repoId, erased, kept)
 		dir := filepath.Join(t.TempDir(), "kim's store")
 		if words, ok := exportUserHome6InApp(ctx, t, phone.app, dir); !ok {
@@ -358,7 +360,9 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 		}
 		closing.Screens().Showed("phone", userHome8FilePath, kim.text)
 
-		// the hosted copy goes, what the erasures left of their drops with it, and nothing at home does
+		// the hosted copy goes, what the erasures left of their drops with it, and nothing at home does. What api kept has 30
+		// days of its own from the move on
+		journey.requireMovedWindow(ctx, kim, model.NetworkDowngradeGraceKindChosen, 30)
 		journey.requireFreed(ctx, kim)
 		journey.pass(ctx)
 		journey.requireGrace(ctx, kim, model.NetworkDowngradeGraceKindChosen, kim.end)
@@ -379,7 +383,7 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 				kim.Owner().Sidecar().Identity().SidecarId: "laptop", core.Identity().SidecarId: "phone",
 			},
 			files:      files,
-			statements: []string{"repo_create by laptop", "repo_grant by laptop", "sidecar_admit by laptop", "repo_create by phone"},
+			statements: userHome8MovedStatements,
 		})
 		closing.finish(ctx, t)
 		run.Complete()

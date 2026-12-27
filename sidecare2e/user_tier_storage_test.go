@@ -98,6 +98,8 @@ type userTierStorageWorld struct {
 	nightly *worldNightlyCount
 	// What evs's block reported of each network's bytes.
 	usage *sidecart3.EvsUsageRecorder
+	// Has every plan include its storage again.
+	restoreIncluded func()
 }
 
 // Opens the world and gives the compute jobs what taskworker gives them: the ledger's settings and the store's sample.
@@ -121,7 +123,12 @@ func newUserTierStorageWorld(t testing.TB, settings *userTierStorageSettings) *u
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &userTierStorageWorld{computeLedgerWorld: ledger, space: space, storage: settings, nightly: nightly, usage: usage}
+	return &userTierStorageWorld{
+		computeLedgerWorld: ledger, space: space, storage: settings, nightly: nightly, usage: usage,
+		// a plan's own storage comes before the credit, and these cases store far less than any plan includes: with
+		// nothing included the credit pays for every byte, by the formula it pays with past a plan's own
+		restoreIncluded: model.Testing_SetNetworkStorageIncluded(0, 0),
+	}
 }
 
 // Gives the compute jobs what taskworker gives them: ledger and the hosted store's sample.
@@ -133,6 +140,7 @@ func installUserTierStorageJobs(t testing.TB, ledger *computemodel.ComputeLedger
 
 // Ends the count before the world it reads.
 func (self *userTierStorageWorld) close() {
+	self.restoreIncluded()
 	self.nightly.close()
 	self.space.Close()
 	self.Close()

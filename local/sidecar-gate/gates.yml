@@ -334,11 +334,11 @@ gates:
       tests:
         - {repo: sidecar, package: ./protocol, names: [TestEvsReservesOnlyTheListedNumbers, TestEvsDeclaresTheListedFields, TestEvsDeclaresTheListedValues, TestEvsListHoldsTheDecidedReservations, TestPhaseReservations]}
         - {repo: sidecar, package: ./sidecartest, names: [TestEvsFormat2ConstructsRefusedAtAFormat1Evs, TestEvsFormat2ConstructsAtAFormat1Reader, TestEvsFormat1EvsServesAFormat2RepoAndTakesNoPush, TestEvsFormat2WritesRefusedAtAFormat1Writer, TestEvsFormat2BatchLeftByAFormat1Evacuator, TestEvsSlotRuleRefusedAtAFormat1Evs, TestEvsFormat2RefusalVectorsCoverTheReservations]}
-    - item: 'acl.proto''s RepoPrefixRules (SignedType 0x1111) and AclRepo.prefix_rules reserved, their numbers kept while the client-checked prefix rules wait for Later (QD-1032): at launch every log refuses a RepoPrefixRules at its position and folds no set, a base''s tail included (DESIGN-DETAILS 16.8''s line for D-PHASE-9; QD-212; ACL-M2-18)'
+    - item: 'acl.proto''s RepoPrefixRules (SignedType 0x1111) and AclRepo.prefix_rules: every log takes a repo admin''s set at its position and folds it, a base''s tail included (DESIGN-DETAILS 16.8''s line for D-PHASE-9; QD-212; ACL-M2-18; owner decision 1593)'
       tests:
         - {repo: sidecar, package: ./protocol, names: [TestPhaseReservations]}
         - {repo: sidecar, package: ./protocol/bridge, names: [TestSignedTypeNumbersStable]}
-        - {repo: sidecar, package: ., names: [TestAclPrefixRulesAreDarkInTheLaunchSettings, TestConfigLogRefusesRepoPrefixRulesAtLaunch, TestConfigLogFoldsNoSetFromABasesTailAtLaunch]}
+        - {repo: sidecar, package: ., names: [TestConfigLogTakesRepoPrefixRules, TestAclRepoPrefixRulesStopsAtSetMaxCount]}
     - item: '§23.6''s M2 design closure: the head object and its pins; generation serialization; the delta-prefix commitment; the recovery veto; ref witnesses; path epochs; the git model with git-mode tip CAS; placement; the config leaf rule; IndexerSet; the ephemeral ceiling; deposit-only principals and the depositor rule; shred and restore; staged versions; orphans; the path-directory bound; format 2''s reserved numbers and format 1''s refusal of them; the directory kind, autogroup:dst-owner and EvsShare.expires; refusal records; the write budget''s accounts, wallet and P0 reports; the store''s deadline and settle rules; Delegation key drops and ends; key deliveries'' identity and authority, ReaderKey validity and gkm''s route scopes; the presence countersignature; usage batches, relayed reservations, quota maintenance; Q-CTX-4, Q-KEYS-11, Q-EVS-6, Q-OPS-2, Q-EVS-24'
       external: 'people: the Gn-in review reads and signs the closure (§23.8)'
     - item: the changes since G0 and §22's exit-test plan for M2 reviewed (§23.8's Gn-in)
@@ -1540,6 +1540,10 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs46TeamLeaseTakesTheGrantThePackAndThenTheLine, TestFs46TeamBytesAtApplyDrawTheLineLast, TestFs46TeamKilledEdgeOnTheLineLeavesTheLivingLease, TestFs46TeamRenewalAndDowngradeKeepTheLinesLast]}
         - {repo: server, package: ./quotahost, tags: sidecar_pending, stores: true, names: [TestTeamBillingFs46T3]}
+    - item: 'rules for folders of one repo (DESIGN-DETAILS 16; owner decisions 1593 and 1595): every reader comes to one verdict on a push, a file against the rules is passed over and written back, a git branch stops and is set back from a computer and from a phone, a role follows its people, and the page says who may change files where'
+      tests:
+        - {repo: sidecar, package: ., names: [TestPrefixVerdictLineByLine, TestPrefixVerdictTakesTheSetInForceAtThePin, TestPrefixVerdictForARoleAndForOthers, TestAclPrefixRolesFollowTheState, TestAclPrefixRulesFilerFilesTheNextSetWithTheAdmins, TestEvsPrefixWriteRefusedBeforeAnyRequest, TestPrefixSeenWithoutAMirror, TestEvsLocalSyncPrefixRefusesFileChangesOutside, TestEvsLocalSyncPrefixRefusesATaintedPathOutside, TestResetStoppedBranch, TestResetStoppedBranchThatHadNothing, TestResetStoppedBranchGoesOn, TestPinPushWithoutAMount, TestRepoFoldersSayWhatEachPersonMayDo]}
+        - {repo: sidecar, package: ./cli, names: [TestEvsRulesRequest, TestEvsRulesLines]}
     - item: §20.9's escrow benchmark again at M6's exit (§23.8)
       tests:
         - {repo: server, package: ./model, tags: sidecar_pending, stores: true, names: [TestEscrowBenchmarkMeasurements, TestEscrowBenchmarkCountsAnAddedRoundTrip]}
@@ -2267,15 +2271,18 @@ gates:
     - row: FS-64
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs64]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs64OnT3]}
+        - {repo: server, package: ./evshost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs64OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs64CachedHead, TestFs64CitedElsewhere]}
     - row: FS-65
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs65]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs65OnT3]}
+        - {repo: server, package: ./evshost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs65OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs65AClockAhead, TestFs65ADeleteSAnswerLost, TestFs65KilledAfterHalfItsDeletes, TestFs65KilledAtTheCertainty, TestFs65KilledBeforeTheFirstDelete, TestFs65TwoSweepsAtOnce]}
     - row: FS-66
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs66]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs66OnT3]}
+        - {repo: server, package: ./evshost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs66OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs66TheReplacementPending]}
     - row: FS-66
       case: hold
       tests:
@@ -2285,6 +2292,7 @@ gates:
     - row: FS-67
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs67]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs67ARemovalRacingAWrite]}
     - row: FS-68
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs68]}
@@ -2606,16 +2614,16 @@ gates:
     - item: D-TEST-13's projection of format 2's drive writes, computed from M2's price table and T3's index counts and never measured on new drives, the index on in every eligible repo, purges and staging on, each companion push charged to the content pushes it indexes, the directory's pushes and drops among the increments, held to D-TEST-11's gate on the block size M2 chose; with no price table or with inferred counts it reads open and holds format 2's freeze (§22.10's format 2 row, §23.4's M10 exit; R-TEST-11, R-PHASE-11, D-TEST-17; owner decision 174; EVSB-M10-08)
       tests:
         - {repo: server, package: ./cli/filecluster-bench, names: [TestProjectionOnT3CountsThatFitPasses, TestProjectionMissFailsTheGate, TestProjectionReadsOpenOnInferredRows, TestProjectionReadsOpenOnAnIndexRowThatIsNoEvidence, TestProjectionReadsOpenWithoutM2sChoice, TestProjectionJudgesTheBlockSizeM2Chose, TestProjectionModeExitsByItsVerdict]}
-      external: 'hardware and production: M2''s nvme run on the production hosts'' PM9A3 set (D-TEST-11), whose measured price table the projection multiplies, and the index row''s run on T3''s clusters, which this report does not start; after the freeze, production''s measured over priced bytes within 10% while §19.11''s format2 gate holds format 2 to internal networks and design partners'
+      external: 'hardware and production: M2''s nvme run on the production hosts'' PM9A3 set (D-TEST-11), whose measured price table the projection multiplies, and the index row''s run on T3''s clusters, which this report does not start; after the freeze, production''s measured over priced bytes within 10%, read in the release''s first days, since every network writes format 2 from the start (owner decision 1583)'
     - item: 'D-TEST-12''s observe check: under purge: observe every candidate is kept and checked against every retained version that could name it, a candidate a later version names caught and paged, and taskworker''s soak counts and sidecarctl''s evs observe report saying when a threshold is unmet (EVS2-M10-33)'
       tests:
         - {repo: sidecar, package: ./evsservice, names: [TestPurgeObserveCleanOnAnHonestHistory, TestPurgeObserveCatchesACandidateALaterVersionNames, TestPurgeObserveCountsAMarkedListUnchecked, TestSweepUnderObserveRunsTheCheckAndKeepsEverything]}
         - {repo: server, package: ./taskworker/work, names: [TestEvsObserveSoaksMet, TestEvsObserveSoaksStateEachUnmetThreshold, TestEvsObserveSoaksFailOnAFinding, TestEvsObserveSoakReadsARestartAsANewStart, TestEvsObserveSoakReadsEachSeriesAlone]}
         - {repo: server, package: ./sidecarctl, names: [TestEvsObserveReportPrintsBothSoaksMet, TestEvsObserveReportStatesEachUnmetThresholdAndExitsZero]}
     - item: 'D-TEST-12''s observe evidence on T3 (§22.10''s format 2 row): the observe check run at evacuation''s sweep on T3''s stores under purge: observe, finding no retained version naming a candidate; no T3 run of it is written (EVS2-M10-33''s report), so no test shows it yet'
-    - item: 'purge and drops stay in observe by default, deletes on being a production soak''s and then the owner''s (§19.11''s format2 gate; D-TEST-12, D-TEST-18; TEST-M10-05''s trap): the engine''s gate and the host''s read an absent file, an absent block, a file that does not parse and any mode but exactly on as observe, a host with no gates is closed, and every checked-in config/<env>/sidecar.yml keeps format2 closed with purge and drop in observe'
+    - item: 'purge and drops delete only where sidecar.yml says exactly on (§19.11''s format2 line): the engine and the host read an absent file, an absent line, a file that does not parse and any other mode as observe, and a host with no gates observes'
       tests:
-        - {repo: sidecar, package: ./evsservice, names: [TestFormat2GateTable, TestFormat2GateFollowsTheHostAndFailsClosed]}
+        - {repo: sidecar, package: ./evsservice, names: [TestFormat2ModesTable, TestFormat2ModesFollowTheHostAndFailClosed]}
         - {repo: server, package: ./evshost, names: [TestHostFormat2GateReadsServersSidecarYml, TestHostFormat2GateWithoutGatesIsClosed]}
         - {repo: server, package: ., names: [TestSidecarConfigFilesAreDark]}
     - item: 'D-TEST-18''s check before any drop deletes: taskworker''s verify, written apart from mark and sharing none of its scan code, agreeing with an honest mark in observe, a seeded mark bug refused as {verify}, and the soak counting jobs on repos with both a rename and a cross-ref copy (EVSB-M10-05, EVS2-M10-33)'
@@ -2733,8 +2741,8 @@ gates:
       external: 'devices: T4''s physical runs on the ios32 and Android surrogates and Safari''s wasm engine (owner decision 100), which no figure here stands for'
     - item: 'FS-125 held with PROTO-M10-05 (owner decision 609; QD-1038): C19''s window accounting is withdrawn, the remote-search pair''s contracts being accounted like any peer''s, as FS-83 checks; the row keeps its number and its sweep runs only if the windows return, so its cases above read missing with no test'
       external: 'people: the owner, should C19''s windows return'
-    - item: 'D-TEST-12''s and D-TEST-18''s production soaks before deletes turn on: at least 14 days and 10,000 candidates with none a retained version names before purge: on, and at least 30 days and 200 jobs, half on repos with renames and cross-ref copies, with no delete-set member a retained version names before drop: on'
-      external: 'production: internal networks and design partners after format 2''s final freeze, then the owner'
+    - item: 'in the place of D-TEST-12''s and D-TEST-18''s production soaks, which owner decision 1585 leaves out, since the purge and drops delete from the first start: FS-64 to FS-71 and FS-89 to FS-96 above, FI-16 and FI-27 judging every delete after every step, the sweep''s own check of a sample, the switch back to observe and the alarm on more deleted than was replaced'
+      external: 'production: our own test networks run with real deletion, and what they show is read, before the first person''s storage (RELEASE-ORDER.md)'
     - item: 'format 2''s bytes freeze at M10''s Gn-out (§23.8, §22.10''s format 2 row; D-PHASE-7, D-PHASE-10, owner decision 169): the owner''s approval of this report and the merge of sidecar into main in §23.9''s order, production only after, dark first, where D-TEST-13 confirms the projection (owner decision 174)'
       external: 'people: the owner''s sign-off at M10''s Gn-out, which owner decision 194 lets the build move past'
   held:

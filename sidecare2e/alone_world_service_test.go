@@ -46,6 +46,8 @@ const (
 	aloneServiceAppHost = "app.parcels.example"
 	// the path of each app's callback, as a policy's check wants it
 	aloneServiceBackPath = "/cb/" + aloneServiceId
+	// where ur.io is called back: the key origin of its page
+	aloneServicePageHost = "sidecar.ur.io"
 )
 
 // The service's names on the internet.
@@ -57,6 +59,7 @@ var aloneServiceClients = []*computetest.FakeOauthClientArgs{
 	{Id: "parcels-ios", Platform: computetest.FakeOauthPlatformIos, RedirectUris: []string{aloneServiceScheme + ":" + aloneServiceBackPath}},
 	{Id: "parcels-android", Platform: computetest.FakeOauthPlatformAndroid,
 		RedirectUris: []string{aloneServiceScheme + ":" + aloneServiceBackPath, "https://" + aloneServiceAppHost + aloneServiceBackPath}},
+	{Id: "parcels-page", Platform: computetest.FakeOauthPlatformAny, RedirectUris: []string{"https://" + aloneServicePageHost + aloneServiceBackPath}},
 }
 
 func aloneServiceDefinition() *sidecar.ServiceDefinition {
@@ -71,8 +74,11 @@ func aloneServiceDefinition() *sidecar.ServiceDefinition {
 				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectIosCallback, Path: aloneServiceBackPath, Scheme: aloneServiceScheme}},
 			{Platform: sidecar.ServicePlatformAndroid, ClientId: "parcels-android",
 				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectAndroidAppLink, Path: aloneServiceBackPath, Scheme: aloneServiceScheme, Host: aloneServiceAppHost}},
+			{Platform: sidecar.ServicePlatformPage, ClientId: "parcels-page",
+				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectPageReturn, Path: aloneServiceBackPath, Host: aloneServicePageHost}},
 		},
-		Binding:  sidecar.ServiceBindingPerPlatform,
+		// a page signs in only where a token counts for every device
+		Binding:  sidecar.ServiceBindingPerClient,
 		Offline:  &sidecar.ServiceOffline{Kind: sidecar.ServiceOfflineImplicit},
 		Identity: &sidecar.ServiceIdentity{Scopes: []string{"openid", "email"}, Claim: "email"},
 		Features: []*sidecar.ServiceFeature{{Name: aloneServiceFeature, Scopes: []string{"orders"}, Tools: []string{},
