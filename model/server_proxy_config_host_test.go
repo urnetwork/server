@@ -132,7 +132,7 @@ func TestServerProxyConfigThatDoesNotDecodeIsNotQuoted(t *testing.T) {
 	_, readErr := readServerProxyConfig()
 	_, startErr := decodeServerProxyConfig([]byte(broken))
 	for _, err := range []error{readErr, startErr} {
-		if err == nil || strings.Contains(err.Error(), "synthetic") {
+		if err == nil || strings.Contains(err.Error(), "synthetic") || !strings.HasPrefix(err.Error(), "proxy.yml: line") {
 			t.Errorf("a proxy.yml that does not decode: %v", err)
 		}
 	}

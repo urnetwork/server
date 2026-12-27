@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 func base32Encoder() *base32.Encoding {
@@ -84,12 +85,12 @@ var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
 	return proxyConfig
 })
 
-// The error says only that the file does not decode: the decoder's own can quote
-// a value of proxy.yml, which holds secrets.
+// The error names the file and the line, and nothing of the file, which holds
+// secrets.
 func decodeServerProxyConfig(proxyConfigBytes []byte) (ServerProxyConfig, error) {
 	var proxyConfig ServerProxyConfig
 	if err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig); err != nil {
-		return ServerProxyConfig{}, errors.New("proxy.yml does not decode")
+		return ServerProxyConfig{}, yamlerror.Decode("proxy.yml", proxyConfigBytes, &proxyConfig, err)
 	}
 	return proxyConfig, nil
 }
