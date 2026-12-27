@@ -272,17 +272,22 @@ class MakeInputsTest(unittest.TestCase):
             (host.output / part).mkdir()
             return {"UR_OTHER": f"{host.output / part}/./."}
 
-        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE"}, "testHelper": {"UR_ONE"}}
+        def given(host, part):
+            (host.output / part).write_bytes(host.git_package.read_bytes())
+            return {"UR_GIT": host.output / part}
+
+        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE", "UR_GIT"}, "testHelper": {"UR_ONE"}}
         suite = SimpleNamespace(declarations=asks, asks=asks.get)
         for target, name, value in ((make_inputs, "SuiteSource", lambda: suite), (worker, "SERVER", self.root / "server"),
                                     (worker, "revision", lambda path: ("c0ffee", "clean")), (make_inputs, "say", lambda words: None),
-                                    (make_inputs, "PARTS", {"one": (one, "go", ("UR_ONE", "UR_DIGEST")), "other": (other, "node", ("UR_OTHER",))})):
+                                    (make_inputs, "PARTS", {"one": (one, "go", ("UR_ONE", "UR_DIGEST")), "other": (other, "node", ("UR_OTHER",)),
+                                                            make_inputs.OLDER_GIT: (given, "node", ("UR_GIT",))})):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def make(self, *parts):
-        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None))
+    def make(self, *parts, older_git=None):
+        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None, older_git=older_git))
 
     def test_each_test_gets_a_row_for_what_its_source_asks_for(self):
         (self.root / "server/.git").mkdir()
@@ -301,6 +306,17 @@ class MakeInputsTest(unittest.TestCase):
         rows = worker.read_inputs(self.output / "inputs.tsv")
         self.assertEqual({"TestE2eA", "TestE2eB"}, set(rows))
         self.assertEqual((["one"], "abc1"), (self.built, rows["TestE2eA"]["UR_DIGEST"]))
+
+    def test_an_older_git_is_made_only_of_the_package_it_is_given_and_stays(self):
+        (self.root / "server/.git").mkdir()
+        self.assertEqual(0, self.make())
+        self.assertNotIn("UR_GIT", worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"])
+        package = self.root / "git.deb"
+        package.write_text("an older git", encoding="utf-8")
+        self.assertEqual(0, self.make(make_inputs.OLDER_GIT, older_git=package))
+        self.assertEqual(0, self.make())
+        given = worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"]["UR_GIT"]
+        self.assertEqual("an older git", Path(given).read_text(encoding="utf-8"))
 
     def test_a_folder_that_holds_something_else_is_not_touched(self):
         self.output.mkdir()

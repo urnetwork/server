@@ -55,11 +55,13 @@ func TestE2eUserStore3Drops(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("requires Git LFS")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	closing := newCaseClose(t, "STORE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.CollectorTraced = []string{userVariantLaptop, userStore1Desktop}
 		settings.Phone, settings.Laptop = true, true
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.TerminalTimeout = 5 * time.Minute
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
