@@ -84,8 +84,12 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_billed_region", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_plan_end", linked: server.SidecarPlanEndLinked, end: deletedNetworkSidecarGone},
+	{table: "network_name_binding", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	// what each network signed of a share, and the devices it named, cascade with the share's row
+	{table: "network_bridge_share_statement", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_bridge_share_device", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_team", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_invite", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
@@ -136,6 +140,12 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_service_usage", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarRetained},
 	// tombstoned by the deletion, never freed (api-2, I-14)
 	{table: "dns_label", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarRetained},
+	// 13 months after it ends, and the mail's for good (api-2; network_names_model.go)
+	{table: "network_name_history", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	{table: "network_name_mail", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	// 13 months after the case closes, or the claim ends (api-14)
+	{table: "network_name_claim", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	{table: "network_name_case", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
 	// 7 days (dns-1)
 	{table: "dns_zone_journal", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
 	// 24 hours, and 13 months (tls-3)

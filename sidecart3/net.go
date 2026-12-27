@@ -89,6 +89,11 @@ type Settings struct {
 	// clock: on for a case catalog.yml flags store_clock, which RunRow holds. nil: off, and the stores' times are
 	// their own.
 	StoreClock *StoreClockSettings
+	// sidecar.yml records the build each of the Net's clusters runs as the one that passed the settle suite, and a
+	// capacity for the segment cluster (T3WorldFileClustersYaml), as an operator does before the first person's storage:
+	// the purge, evacuation's sweep and the drop jobs then delete from the stack's real store (owner decision 1586).
+	// It is the process's file while the Net is open. false: nothing is recorded, and nothing is deleted.
+	SettleRecorded bool
 	// The stores' own clock, which their LastModified, ttls and deadlines run on: real time.
 	Store sidecar.Clock
 	// The AclExchangeTier each Net names (acl_exchange_tier.go): FS-21's sidecars on an exchange of its own under
@@ -289,6 +294,7 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 		blobs = &storeClockBlobs{blobs: clusters, clock: clocks.storeClock}
 	}
 	netClockNets.Store(net, clocks)
+	netFileClusters.Store(net, clusters)
 	if layoutFaults != nil {
 		clusterFaultNets.Store(net, layoutFaults)
 	}
@@ -337,6 +343,7 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 			clusterFaultNets.Delete(net)
 		}
 		netClockNets.Delete(net)
+		netFileClusters.Delete(net)
 		netFaultRedis.Delete(net)
 		clusters.Close()
 		buckets.remove()
@@ -344,7 +351,19 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 	if settings.ObserveFileClusters != nil {
 		settings.ObserveFileClusters(buckets.configs())
 	}
-	return host, closeHost, nil
+	if !settings.SettleRecorded {
+		return host, closeHost, nil
+	}
+	text := T3WorldFileClustersYaml(net)
+	if text == "" {
+		closeHost()
+		return nil, nil, errors.New("a cluster's hosts report no build to record, or two")
+	}
+	popConfig := server.Testing_PushSidecarConfig("sidecar:\n" + text)
+	return host, func() {
+		closeHost()
+		popConfig()
+	}, nil
 }
 
 const (

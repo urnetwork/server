@@ -59,12 +59,15 @@ const (
 	AbuseStaffRoleLegal AbuseStaffRole = "legal"
 	// a production's engineering sign-off
 	AbuseStaffRoleEngineering AbuseStaffRole = "engineering"
+	// the names agent: checks, asks and notifies in the cases about network names, and decides nothing
+	// (network_name_staff_controller.go)
+	AbuseStaffRoleNamesAgent AbuseStaffRole = "names_agent"
 )
 
 // Whether this build knows the role.
 func (self AbuseStaffRole) known() bool {
 	switch self {
-	case AbuseStaffRoleReviewer, AbuseStaffRoleLegal, AbuseStaffRoleEngineering:
+	case AbuseStaffRoleReviewer, AbuseStaffRoleLegal, AbuseStaffRoleEngineering, AbuseStaffRoleNamesAgent:
 		return true
 	}
 	return false
@@ -111,7 +114,7 @@ var ErrAbuseStaffFileRefused = errors.New("abuse staff file refused")
 //	staff:
 //	  - reviewer_id: <uuid>
 //	    sha256: <hex of the bearer's SHA-256>
-//	    roles: [reviewer, legal, engineering]
+//	    roles: [reviewer, legal, engineering, names_agent]
 //	    expires: 2026-12-31T00:00:00Z
 type abuseStaffEntryYaml struct {
 	ReviewerId string   `yaml:"reviewer_id"`

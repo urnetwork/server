@@ -88,7 +88,6 @@ func runS12SdkPeerLoss(t *testing.T, withArchive bool) {
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		features := strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ")
 		settings.SidecarYamlLines = []string{
-			"  format2: {enabled: true, percent: 100, purge: observe, drop: observe}",
 			"  auth_features:",
 			"    api: [" + features + "]",
 			"    evs: [" + features + "]",
@@ -186,9 +185,6 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	if err != nil {
 		t.Fatal(err)
 	}
-	if withArchive {
-		awaitS12SdkFormat2(ctx, t, writer)
-	}
 	repo := writer.Repo(repoId)
 	write, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
 	if err != nil || write == nil {
@@ -213,7 +209,6 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	var latestVersion uint64
 	indexedTime := file.Time.Truncate(time.Second)
 	if withArchive {
-		awaitS12SdkFormat2(ctx, t, read)
 		isAdmin := func(signer sidecar.Id) bool { return signer == primaryId }
 		uninstall, err := sidecar.InstallSearchTestIndexWriter(writer, &sidecar.SearchTestIndexWriterArgs{IsAdmin: isAdmin})
 		if err != nil {
@@ -413,25 +408,6 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	}
 	checkHit(fallback, expectedHit{state: sdk.SidecarSearchHitConfirmed})
 	t.Logf("SDK fallback fetched %d bytes and returned the archived revision after both designated members closed", p.FetchedByteCount)
-}
-
-func awaitS12SdkFormat2(ctx context.Context, t testing.TB, client *sidecar.EvsClient) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tick := time.NewTicker(25 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		admitted, known := client.Format2Gate()
-		if admitted && known {
-			return
-		}
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			t.Fatalf("EVS client did not confirm format 2: gate known %t, admitted %t: %v", known, admitted, ctx.Err())
-		}
-	}
 }
 
 func designateS12SdkPeerLossIndexer(ctx context.Context, t testing.TB, network *WorldNetwork, app *sdk.Sidecar, device *sidecart3.T3Device) {

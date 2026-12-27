@@ -39,12 +39,12 @@ func runServerEvsPurgeTurnOn(env string, now time.Time) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// With format2 enabled and purge on in the env's sidecar.yml, a run queues evsservice's turn-on request once, due
+// With purge on in the env's sidecar.yml, a run queues evsservice's turn-on request once, due
 // startDelay after the run, and a second run folds into it.
 func TestEvsPurgeTurnOnSchedulesOnTheEnvsTaskQueue(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
-		defer server.Testing_PushSidecarConfig("sidecar:\n  format2: {enabled: true, purge: on}\n")()
+		defer server.Testing_PushSidecarConfig("sidecar:\n  format2: {purge: on}\n")()
 		env := server.RequireEnv()
 		// whole seconds, as the queue's table holds a time
 		now := server.NowUtc().Add(time.Hour).Truncate(time.Second)
@@ -72,7 +72,7 @@ func TestEvsPurgeTurnOnSchedulesOnTheEnvsTaskQueue(t *testing.T) {
 	})
 }
 
-// Under observe, with the gate off, and with no sidecar.yml at all, the env's queue takes nothing and the run
+// Under observe, with no mode named, and with no line at all, the env's queue takes nothing and the run
 // exits 1.
 func TestEvsPurgeTurnOnQueuesNothingUnlessTheEnvsGateReadsOn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
@@ -82,10 +82,9 @@ func TestEvsPurgeTurnOnQueuesNothingUnlessTheEnvsGateReadsOn(t *testing.T) {
 			file string
 			want string
 		}{
-			{file: "sidecar:\n  format2: {enabled: true, purge: observe}\n", want: `format2.purge reads "observe"`},
-			{file: "sidecar:\n  format2: {enabled: true}\n", want: `format2.purge reads "observe"`},
-			{file: "sidecar:\n  format2: {enabled: false, purge: on}\n", want: "format2 is not enabled"},
-			{file: "sidecar: {}\n", want: "format2 is not enabled"},
+			{file: "sidecar:\n  format2: {purge: observe}\n", want: `format2.purge reads "observe"`},
+			{file: "sidecar:\n  format2: {drop: on}\n", want: `format2.purge reads "observe"`},
+			{file: "sidecar: {}\n", want: `format2.purge reads "observe"`},
 		}
 		for _, c := range cases {
 			func() {

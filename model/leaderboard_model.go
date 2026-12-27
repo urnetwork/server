@@ -108,7 +108,7 @@ func GetLeaderboard(ctx context.Context) (earners []Earner, queryErr error) {
 						t.network_id,
 						t.net_mib_count,
 						network.network_name,
-						network.leaderboard_public,
+						(network.leaderboard_public`+networkNameShownSql()+`),
 						network.contains_profanity
 
 				FROM (SELECT account_payment.network_id,

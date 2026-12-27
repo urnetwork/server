@@ -253,7 +253,6 @@ func runUserPlanComputeUnder(t *testing.T, closing *caseClose, run func(context.
 		settings := DefaultWorldSettings()
 		closing.join(settings)
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()

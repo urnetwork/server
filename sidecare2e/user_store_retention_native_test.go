@@ -47,11 +47,6 @@ func TestE2eUserStore4Laptops(t *testing.T) {
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = true
 		settings.Configure = append(settings.Configure, closing.join, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
-				return strings.HasPrefix(line, "  format2: ")
-			})
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, userStoreRetentionFormat,
-				"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		})
 		home := newUserVariantBase(t, settings)
 		ctx, cancel := home.World.StepContext(t.Context(), 7*time.Minute)
@@ -160,13 +155,9 @@ func newUserStore4Laptops(ctx context.Context, t testing.TB, home *userVariantWo
 	return self
 }
 
-// Writes the versions the case drops, once the repo takes format 2.
+// Writes the versions the case drops.
 func (self *userStore4Laptops) write(ctx context.Context, t testing.TB) {
 	t.Helper()
-	userRecoveryWait(ctx, t, "the repo's format 2 on Ana's device", func() (bool, error) {
-		client, err := self.ana.EvsClient()
-		return err == nil && client.Format2Admitted(), err
-	})
 	seed := byte(1)
 	for _, file := range []struct {
 		path  string
@@ -540,8 +531,8 @@ func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 	})
 }
 
-// STORE-4 over a NAS, whose store takes no format 2 until Dana turns it on there: until then a preview of a drop is
-// refused on every screen and nothing goes. Then her laptop drops a folder's history and cancels in time the drop her
+// STORE-4 over a NAS, whose store deletes for real from its first day (owner decision 1585). A preview of a drop deletes
+// nothing. Her laptop drops a folder's history and cancels in time the drop her
 // phone signed, and her phone erases the file that held a secret, which opens nowhere again.
 func TestE2eUserStore4Erasure(t *testing.T) {
 	run := newUserVariantRun(t, "STORE-4", userVariantStore)
@@ -587,7 +578,7 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			}
 		}
 
-		// with format 2 off a preview answers and deletes nothing, and the store refuses the drop
+		// a preview answers and deletes nothing
 		var preview *sdk.SidecarDropPreview
 		if err := world.Nas.AskPastClockStep(ctx, t, func() { world.awaitStoreAgain(ctx, t, repoId, laptop) }, func() error {
 			callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
@@ -599,18 +590,11 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the app's preview of a drop on the NAS: %v\n%s", err, world.Nas.recentLog())
 		}
-		dropCallback, dropReply := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-		evs.DropHistory(repoId, preview.PreviewId, secretPath, true, dropCallback)
-		if refused := userStoreAwait(ctx, t, "drop on a NAS with format 2 off", dropReply); refused == nil || refused.Ok || refused.Code != "EVS_VERSIONING" {
-			t.Errorf("a NAS took a drop with its format 2 off: %+v", refused)
-		} else {
-			t.Logf("what the app says of a drop on a NAS with format 2 off: %s %s", refused.Code, refused.Message)
-		}
 		if drops, err := laptop.run(ctx, "history", "drops", repoId.String()); err != nil || strings.TrimSpace(drops) != "no drops" {
-			t.Errorf("a refused drop is listed: %v\n%s", err, drops)
+			t.Errorf("a preview is listed as a drop: %v\n%s", err, drops)
 		}
 		if content, refusal := readOnLaptop(secret[0]); !bytes.Equal(content, secret[0].body) {
-			t.Errorf("a refused drop changed the history: %s", refusal)
+			t.Errorf("a preview changed the history: %s", refusal)
 		}
 		if run.Chaos {
 			world.Nas.Stop()
@@ -620,8 +604,6 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			run.AddFaults(1)
 		}
 
-		world.Nas.TurnOnFormat2(ctx, t, userFormat2Drop)
-		awaitUserFormat2(ctx, t, "the phone", core)
 		dropUserStore4OnNas(ctx, t, world, closing, privacy)
 
 		eraseUserStore4File(ctx, t, closing, phone, repoId, secretPath, len(secret), laptop, sidecar.StorageModeNetwork)

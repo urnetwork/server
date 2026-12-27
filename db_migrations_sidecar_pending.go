@@ -63,6 +63,8 @@ func sidecarPendingMigrations() []any {
 		servicesInquiryMigrations(),
 		sidecarMemberSuspensionMigrations(),
 		sidecarPlanEndMigrations(),
+		// the network names' group (db_migrations_network_names_pending.go)
+		networkNamesMigrations(),
 	)
 }
 
@@ -179,6 +181,13 @@ func sidecarMg1CoreMigrations() []any {
 		// §5.15's append-only bindings: one row per client generation, the
 		// wrapper's bytes kept verbatim in signatures, since the other columns
 		// cannot rebuild them (plan-CORE-binding-wire #1). Never reaped.
+		// device_client_id and session_id name whose sign-in the client lives
+		// on, its app's own client and the sign-in's session, so that a removal
+		// ends that sign-in also once the client's own row is reaped (owner
+		// decision 1592). Both are NULL for a client of no person's sign-in: a
+		// tagged or ephemeral one, one that came by an auth key, a sidecar's
+		// child. session_id follows its client to a later sign-in, the one
+		// column here that changes.
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity_binding (
 				sidecar_id uuid NOT NULL,
@@ -187,6 +196,8 @@ func sidecarMg1CoreMigrations() []any {
 				client_public_key bytea NOT NULL,
 				signatures bytea NOT NULL,
 				create_time timestamp NOT NULL,
+				device_client_id uuid NULL,
+				session_id uuid NULL,
 
 				PRIMARY KEY (sidecar_id, generation)
 			)
@@ -369,11 +380,15 @@ func sidecarMg2Migrations() []any {
 			// Owner decision 1188: the networks whose log api holds, whatever their plan, and when the person moved it
 			// home (model/network_log_hosted.go). NULL is not yet: the log stays, and no grace starts. The row can come
 			// before the network's head, so it references none; it goes with the head, in the same transaction.
+			// owed_removals names the statements and ticks that were appended here, may remove a device, and whose
+			// effects are owed: only an entry named here ends a sign-in, so none does that is read again or came from
+			// elsewhere (model/network_log_removal.go; owner decision 1592).
 			newSqlMigration(`
 				CREATE TABLE network_log_hosted (
 					network_id uuid PRIMARY KEY,
 					hosted_time timestamp NOT NULL,
-					moved_time timestamp NULL
+					moved_time timestamp NULL,
+					owed_removals bytea[] NOT NULL DEFAULT '{}'
 				)
 			`),
 			// Nothing reads or writes this. It was the switch of the rule that a network whose plan keeps its own storage
@@ -1693,6 +1708,7 @@ func sidecarMg6Migrations() []any {
 		sidecarMg6DirectoryGroupMigrations(),
 		sidecarMg6IdpKeyMigrations(),
 		sidecarMg6ClientListMigrations(),
+		sidecarMg6ShareStatementMigrations(),
 		[]any{
 			// the group's marker (SidecarMg6Linked); it changes nothing
 			newCodeMigration(sidecarMg6MigrationId, func(ctx context.Context) {}),

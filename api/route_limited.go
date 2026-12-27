@@ -62,6 +62,7 @@ var limitedSignInRoutes = map[string]bool{
 	"POST /device/share-status":               true, // reads how a code stands
 	"GET /lag/drift-test":                     true,
 	"GET /network/admin-events":               true,
+	"GET /network/name":                       true,
 	"GET /network/auth-keys":                  true,
 	"GET /network/client-data-caps":           true,
 	"GET /network/clients":                    true,
@@ -196,6 +197,8 @@ var limitedSignInRefusedRoutes = map[string]bool{
 	"POST /sidecar/cloud-invite":           true,
 	"POST /sidecar/enclave-invite":         true,
 	"POST /sidecar/waiting-refuse":         true,
+
+	"PUT /network/bridge/share/([^/]+)/statement": true,
 }
 
 // Whether a limited sign-in is refused on the route.

@@ -247,12 +247,6 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.NetworkCount = 0
 			settings.Blocks = blocks
-			for i, line := range settings.SidecarYamlLines {
-				if strings.HasPrefix(line, "  format2: ") {
-					settings.SidecarYamlLines[i] = userStoreRetentionFormat
-				}
-			}
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 			closing.join(settings)
 		})
 		defer world.Close()
@@ -304,9 +298,6 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 			t.Fatal(err)
 		}
 		phoneEvs := phone.app.Core().EvsClient()
-		awaitPassiveVaultT3(t, ctx, "the devices' Format 2 admission", func(context.Context) (bool, error) {
-			return laptop.evs.Format2Admitted() && desktop.evs.Format2Admitted() && phoneEvs.Format2Admitted(), nil
-		})
 		// every device holds the repos' keys of generation, a phone's by its own client
 		awaitKeys := func(ctx context.Context, generation uint64) {
 			t.Helper()

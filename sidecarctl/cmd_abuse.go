@@ -140,7 +140,7 @@ func abuseStaffKindSpecs() []*abuseStaffKindSpec {
 	} {
 		noticeClasses = append(noticeClasses, string(class))
 	}
-	return []*abuseStaffKindSpec{
+	return append(networkNameStaffKindSpecs(), []*abuseStaffKindSpec{
 		{
 			kind:    "lookup_case",
 			usage:   "-case-id=<case_id>",
@@ -303,7 +303,7 @@ func abuseStaffKindSpecs() []*abuseStaffKindSpec {
 				return func(body *abuseStaffKindBody) {}
 			},
 		},
-	}
+	}...)
 }
 
 // The commands' registrations, one per kind. They are the only change to the binary these commands need.

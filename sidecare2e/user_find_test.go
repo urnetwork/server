@@ -97,9 +97,6 @@ func TestE2eUserFind1Corpus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		if err := owner.Sidecar().BindSearchWrites(writer); err != nil {
 			t.Fatal(err)
 		}
@@ -248,9 +245,6 @@ func TestE2eUserFind1PassiveVault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		note := privacy.CanaryText("passive vault note")
 		closing.Plant(world.T3().Net().Capture(), "passive vault note", note)
 		vault := exerciseUserFindVault(ctx, t, world, network, phone, writer, note, false)

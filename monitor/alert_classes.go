@@ -37,6 +37,8 @@ var alertClassKinds = map[string]alertClassKind{
 	"evs-drop-refused":       pageAlertClass,
 	"evs-drop-late-mark":     pageAlertClass,
 	"evs-drop-index-corrupt": pageAlertClass,
+	// owner decision 1586
+	"evs-deleted-more-than-replaced": pageAlertClass,
 	// §19.8's M5 dns rows (SIGNALS.md §34.1)
 	"dns-canary-signature": pageAlertClass,
 	"dns-ns-down":          pageAlertClass,
@@ -163,6 +165,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"evs-sweep-deleted-share":         incidentAlertClass,
 	"evs-drop-stalled":                incidentAlertClass,
 	"evs-purge-turn-on-missing":       incidentAlertClass,
+	"evs-delete-not-allowed":          incidentAlertClass,
 	"evs-format2-unobservable":        visibilityAlertClass,
 	"sidecar-dump-run-failed":         incidentAlertClass,
 	"sidecar-dump-offsite-stale":      incidentAlertClass,

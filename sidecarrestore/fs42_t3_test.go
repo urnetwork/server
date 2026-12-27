@@ -142,7 +142,7 @@ func fs42Frame(blobs *sidecartest.FakeBlobs, world *testLogWorld) *Frame {
 		}, run)
 	})
 	frame.Register(StepApi, func(ctx context.Context, run *StepRun) error {
-		return RunApiStep(ctx, testApiStepDeps(first, world.world.Clock(), true, server.NowUtc()), run)
+		return RunApiStep(ctx, testApiStepDepsOf(run.Incident, first, world.world.Clock(), true, server.NowUtc()), run)
 	})
 	return frame
 }

@@ -438,7 +438,13 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 	if !ok {
 		return nil, fmt.Errorf("compute stripe: %s names no tier", subscription.ID)
 	}
-	if from == product.Tier && subscription.Metadata[computeStripeMetadataTierStep] == "" {
+	waits := false
+	if fromProduct, ok := self.tierProduct(from); ok {
+		// from the next renewal alone (compute_stripe_tier_renewal.go): the month under way was paid at a smaller one, so
+		// the same tier asked for today is an upgrade
+		waits = self.tierPaid(subscription, fromProduct).GroupLevel < product.GroupLevel
+	}
+	if from == product.Tier && !waits && subscription.Metadata[computeStripeMetadataTierStep] == "" {
 		params := &stripe.SubscriptionUpdateParams{}
 		if computeStripeTierRenews(params, subscription) {
 			if stripeSubscriptionTerminal(string(subscription.Status)) {
@@ -495,8 +501,8 @@ func computeStripeTierRenews(params *stripe.SubscriptionUpdateParams, subscripti
 	return true
 }
 
-// The tier subscription's running period was paid at: from, the tier it renews as, or the higher one it left within
-// this period (computeStripeMetadataTierPaid).
+// The tier subscription's running period was paid at: from, the tier it renews as, or the one that the metadata names of
+// this period (computeStripeMetadataTierPaid), higher where the person left it, lower where from waits for the renewal.
 func (self *ComputeServerStripe) tierPaid(subscription *stripe.Subscription, from *sidecar.ComputeStoreProduct) *sidecar.ComputeStoreProduct {
 	end := subscription.Items.Data[0].CurrentPeriodEnd
 	if end == 0 || subscription.Metadata[computeStripeMetadataTierPaidEnd] != strconv.FormatInt(end, 10) {
@@ -506,7 +512,7 @@ func (self *ComputeServerStripe) tierPaid(subscription *stripe.Subscription, fro
 	if !ok {
 		return from
 	}
-	if paid, ok := self.tierProduct(tier); ok && from.GroupLevel < paid.GroupLevel {
+	if paid, ok := self.tierProduct(tier); ok {
 		return paid
 	}
 	return from
@@ -1181,6 +1187,12 @@ func (self *ComputeServerStripe) tierUpdated(ctx context.Context, subscriptionId
 		}
 		if err := sidecarcontroller.ComputeMonthlyStateChanged(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, state, tier); err != nil {
 			return err
+		}
+		if state == sidecarmodel.ComputeTierStateActive {
+			// a change from the next renewal whose own record was lost
+			if err := self.tierWaitsRecord(ctx, subscription); err != nil {
+				return err
+			}
 		}
 		recorded, recordedTier = state, tier
 	}

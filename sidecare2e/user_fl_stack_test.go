@@ -210,7 +210,6 @@ func runUserFlWorldWith(t *testing.T, closing *caseClose, texts []*sidecar.Compu
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		// a device offers its sessions in a versionless file, which only the second format holds (§7.12)
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		if configure != nil {
 			configure(settings)
 		}
@@ -407,11 +406,6 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 	}
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
-		if device.t3 != nil {
-			// a device offers its open sessions in a versionless file. A device's own store admits none by default
-			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
-			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
-		}
 		// the record writes only to a vault its device's configuration names
 		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, first.configVersion()); err != nil {
 			t.Fatalf("%s follows the member's vault: %v", device.Name, err)

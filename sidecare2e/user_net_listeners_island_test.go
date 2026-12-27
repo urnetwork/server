@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
@@ -91,7 +90,6 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
 				func(settings *sidecar.SidecarSettings) {
 					release(settings)
-					settings.Storage.Format2 = true
 				})
 			if err != nil {
 				t.Fatalf("open the app: %v", err)
@@ -104,13 +102,6 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 		defer cancel()
 		phone := &net6Island{userSdkPhone: world.Phone, name: "phone"}
 		desktop := &net6Island{userSdkPhone: world.AddPhone(ctx, t), name: "desktop"}
-		for _, island := range []*net6Island{phone, desktop} {
-			client := island.app.Core().EvsClient()
-			userRecoveryWait(ctx, t, "the "+island.name+" to stand on its own store", func() (bool, error) {
-				admitted, known := client.Format2Gate()
-				return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
-			})
-		}
 		// what Dana acknowledges on the desktop is a file of her vault there, which the app makes by itself
 		awaitWorldMemberVault(ctx, t, desktop.app.Core().ConfigFollower(), world.Network.MemberId())
 		for _, island := range []*net6Island{phone, desktop} {

@@ -57,11 +57,9 @@ func runE2ePassiveVaultErase(t testing.TB) {
 
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-	settings.EvsInstanceFormat = sidecar.EvsRepoFormat1
 	features := "[" + strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ") + "]"
 	settings.SidecarYamlLines = []string{
 		fmt.Sprintf("  auth_features: {api: %s, evs: %s, gkm: %s, mxedge: %s, compute: %s}", features, features, features, features, features),
-		"  format2: {enabled: false}",
 	}
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.T3.Sidecar.DeviceClock = clock
@@ -117,10 +115,6 @@ func runE2ePassiveVaultErase(t testing.TB) {
 		t.Fatal(err)
 	}
 	vault := writerRepo.RepoId()
-	awaitPassiveVaultT3(t, setup, "format 1 writer admission", func(context.Context) (bool, error) {
-		admitted, known := writerEvs.Format2Gate()
-		return known && !admitted, nil
-	})
 	state := reader.Follower().VerifiedState()
 	if state == nil {
 		t.Fatal("the reader has no verified config")
@@ -182,8 +176,8 @@ func runE2ePassiveVaultErase(t testing.TB) {
 	const targetText, controlText = "Redshank survey by the marsh", "Redshank survey by the inlet"
 	target := file(setup, targetText)
 	listing, err := writerRepo.ListRefs(setup, nil)
-	if err != nil || listing == nil || listing.Format != sidecar.EvsRepoFormat1 {
-		t.Fatalf("the writer did not land a format-1 vault: %v", err)
+	if err != nil || listing == nil || listing.Format != sidecar.EvsRepoFormat2 {
+		t.Fatalf("the writer did not land a format-2 vault: %v", err)
 	}
 	writerRefName := sidecar.RecordStreamRefName(writerId)
 	writerRef, err := writerRepo.RefIdOf(setup, writerRefName)
@@ -487,7 +481,7 @@ func runE2ePassiveVaultErase(t testing.TB) {
 	}
 	if eraseErr != nil || eraseResult == nil || eraseResult.LogId != vault || eraseResult.ErasureId != erase.ErasureId ||
 		!slices.Equal(eraseResult.Erased, []sidecar.Id{target.EntryId}) || len(eraseResult.Missing) != 0 || eraseResult.Index != nil {
-		t.Fatalf("the writer did not finish the same format-1 erasure: %v", eraseErr)
+		t.Fatalf("the writer did not finish the same erasure: %v", eraseErr)
 	}
 	t.Log("verified the passive signed ERASE on real services, cursor expiry, and the surviving signed note")
 }

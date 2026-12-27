@@ -113,7 +113,6 @@ func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	for _, adjust := range configure {
 		adjust(settings)
 	}

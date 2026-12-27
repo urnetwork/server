@@ -21,7 +21,7 @@ import (
 //	sidecar:
 //	  availability: {enabled: false}
 //	  evs: {enabled: false, writes: true, networks: [], percent: 0, blocks: <n>}
-//	  format2: {enabled: false, networks: [], percent: 0, purge: observe, drop: observe}
+//	  format2: {purge: on, drop: on}  # every repo is format 2: these two modes alone, and no other key here says anything
 //	  gkm: {enabled: false, networks: [], percent: 0}  # sockets, tlsedge, mxedge, smtpedge alike
 //	  dns: {enabled: false, writes: true}
 //	  push: {enabled: false}
@@ -33,6 +33,7 @@ import (
 //	  dnsedge: {enabled: false}
 //	  storage_move: {enabled: false}
 //	  reseed: false
+//	  restored_since: 2027-03-01T04:00:00Z  # after a restore alone: the older dump's snapshot (sidecarrestore/api_step.go)
 //	  place_new: meta-1
 //	  drained: []
 //	  preview_networks: []          # §7.4, D-PHASE-3: networks that hold strict_exp clients before stage 2
@@ -91,6 +92,11 @@ import (
 // no default: unset, or below 1, reads as unset, and server/evshost refuses to
 // start a block whose gate is enabled without it. The count is the env's, never
 // what one host sees of its peers.
+// restored_since is the time from which a restored database lacks what was
+// written, set with the restore and absent otherwise: GET /sidecar/limits tells it
+// to every device, which sends its signed removals from after it once more, so
+// that a removed device's sign-in ends again on a network whose log api doesn't
+// hold (model.DatabaseRestoredSinceMs). It stays until the next restore changes it.
 // full_sign_ins_since is the time from which a sign-in without the limited claim
 // is a full one: every sign-in first made before it is limited, as if it carried
 // the claim (session/limited_sign_in.go). It is set once every api host mints and
@@ -199,9 +205,6 @@ type sidecarGateYaml struct {
 	Writes   *bool    `yaml:"writes"`
 	Networks []string `yaml:"networks"`
 	Percent  int      `yaml:"percent"`
-	// format2's alone
-	Purge string `yaml:"purge"`
-	Drop  string `yaml:"drop"`
 	// evs's alone: a node, since it has no default and only a whole number counts
 	Blocks yaml.Node `yaml:"blocks"`
 }
@@ -209,6 +212,13 @@ type sidecarGateYaml struct {
 // A key that is only `enabled`.
 type sidecarSwitchYaml struct {
 	Enabled bool `yaml:"enabled"`
+}
+
+// format2's two modes. A file an old test deployment still carries with enabled, networks or percent reads as one
+// without them.
+type sidecarFormat2Yaml struct {
+	Purge string `yaml:"purge"`
+	Drop  string `yaml:"drop"`
 }
 
 // A key that is only `mode`.
@@ -219,34 +229,35 @@ type sidecarModeYaml struct {
 // The keys this reader reads.
 type sidecarConfigYaml struct {
 	Sidecar struct {
-		PreviewNetworks   []string           `yaml:"preview_networks"`
-		FullSignInsSince  string             `yaml:"full_sign_ins_since"`
-		Availability      *sidecarSwitchYaml `yaml:"availability"`
-		Evs               *sidecarGateYaml   `yaml:"evs"`
-		Format2           *sidecarGateYaml   `yaml:"format2"`
-		Gkm               *sidecarGateYaml   `yaml:"gkm"`
-		Sockets           *sidecarGateYaml   `yaml:"sockets"`
-		Tlsedge           *sidecarGateYaml   `yaml:"tlsedge"`
-		Mxedge            *sidecarGateYaml   `yaml:"mxedge"`
-		Smtpedge          *sidecarGateYaml   `yaml:"smtpedge"`
-		Dns               *sidecarGateYaml   `yaml:"dns"`
-		Compute           *sidecarGateYaml   `yaml:"compute"`
-		Push              *sidecarSwitchYaml `yaml:"push"`
-		Wake              *sidecarSwitchYaml `yaml:"wake"`
-		Bridge            *sidecarSwitchYaml `yaml:"bridge"`
-		EscrowDrawOrder   *sidecarSwitchYaml `yaml:"escrow_draw_order"`
-		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
-		Certs             *sidecarSwitchYaml `yaml:"certs"`
-		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
-		OwnStorage        yaml.Node          `yaml:"own_storage"`     // ignored, whatever it holds
-		CommunityLocal    yaml.Node          `yaml:"community_local"` // ignored as well
-		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
-		PlanLimits        *sidecarSwitchYaml `yaml:"plan_limits"`
-		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
-		Reseed            bool               `yaml:"reseed"`
-		RestoreHold       bool               `yaml:"restore_hold"`
-		PlaceNew          string             `yaml:"place_new"`
-		Drained           []string           `yaml:"drained"`
+		PreviewNetworks   []string            `yaml:"preview_networks"`
+		FullSignInsSince  string              `yaml:"full_sign_ins_since"`
+		Availability      *sidecarSwitchYaml  `yaml:"availability"`
+		Evs               *sidecarGateYaml    `yaml:"evs"`
+		Format2           *sidecarFormat2Yaml `yaml:"format2"`
+		Gkm               *sidecarGateYaml    `yaml:"gkm"`
+		Sockets           *sidecarGateYaml    `yaml:"sockets"`
+		Tlsedge           *sidecarGateYaml    `yaml:"tlsedge"`
+		Mxedge            *sidecarGateYaml    `yaml:"mxedge"`
+		Smtpedge          *sidecarGateYaml    `yaml:"smtpedge"`
+		Dns               *sidecarGateYaml    `yaml:"dns"`
+		Compute           *sidecarGateYaml    `yaml:"compute"`
+		Push              *sidecarSwitchYaml  `yaml:"push"`
+		Wake              *sidecarSwitchYaml  `yaml:"wake"`
+		Bridge            *sidecarSwitchYaml  `yaml:"bridge"`
+		EscrowDrawOrder   *sidecarSwitchYaml  `yaml:"escrow_draw_order"`
+		AclContractGate   *sidecarSwitchYaml  `yaml:"acl_contract_gate"`
+		Certs             *sidecarSwitchYaml  `yaml:"certs"`
+		Dnsedge           *sidecarSwitchYaml  `yaml:"dnsedge"`
+		OwnStorage        yaml.Node           `yaml:"own_storage"`     // ignored, whatever it holds
+		CommunityLocal    yaml.Node           `yaml:"community_local"` // ignored as well
+		StorageMove       *sidecarSwitchYaml  `yaml:"storage_move"`
+		PlanLimits        *sidecarSwitchYaml  `yaml:"plan_limits"`
+		DowngradeGrace    *sidecarModeYaml    `yaml:"downgrade_grace"`
+		Reseed            bool                `yaml:"reseed"`
+		RestoreHold       bool                `yaml:"restore_hold"`
+		RestoredSince     string              `yaml:"restored_since"`
+		PlaceNew          string              `yaml:"place_new"`
+		Drained           []string            `yaml:"drained"`
 		SocketsControlQps *struct {
 			Rate  float64 `yaml:"rate"`
 			Burst int     `yaml:"burst"`
@@ -284,6 +295,7 @@ type SidecarConfig struct {
 	switches      map[string]bool
 	reseed        bool
 	restoreHold   bool
+	restoredSince time.Time
 	placeNew      string
 	drained       []string
 	socketsRate   float64
@@ -368,18 +380,18 @@ func parseSidecarConfigEvsBlocks(node *yaml.Node) int {
 	return blocks
 }
 
-// The time of full_sign_ins_since, zero for none and for one that is not an
-// RFC 3339 time, which is logged once a read.
-func parseSidecarConfigFullSignInsSince(value string) time.Time {
+// The time that the key sets, zero for none and for one that is not an RFC 3339
+// time, which is logged once a read.
+func parseSidecarConfigTime(key string, value string) time.Time {
 	if value == "" {
 		return time.Time{}
 	}
-	since, err := time.Parse(time.RFC3339, value)
+	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		glog.Errorf("[sidecar]%s sets a full_sign_ins_since that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName)
+		glog.Errorf("[sidecar]%s sets a %s that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName, key)
 		return time.Time{}
 	}
-	return since.UTC()
+	return parsed.UTC()
 }
 
 // The credit-expiry terms' effective time: a timestamp, or a day, which begins at
@@ -411,10 +423,11 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		switches:          map[string]bool{},
 		reseed:            y.Sidecar.Reseed,
 		restoreHold:       y.Sidecar.RestoreHold,
+		restoredSince:     parseSidecarConfigTime("restored_since", y.Sidecar.RestoredSince),
 		placeNew:          y.Sidecar.PlaceNew,
 		fileClusters:      map[string]SidecarFileCluster{},
 		authFeatures:      parseSidecarAuthFeatures(y.Sidecar.AuthFeatures),
-		fullSignInsSince:  parseSidecarConfigFullSignInsSince(y.Sidecar.FullSignInsSince),
+		fullSignInsSince:  parseSidecarConfigTime("full_sign_ins_since", y.Sidecar.FullSignInsSince),
 
 		computeCreditTerms: parseSidecarConfigCreditTerms(&y.Sidecar.ComputeCreditTerms),
 	}
@@ -440,7 +453,6 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	}
 	if gate := y.Sidecar.Format2; gate != nil {
 		config.format2 = &SidecarFormat2Gate{
-			gate:  newSidecarServiceGate(SidecarGateFormat2, gate),
 			purge: parseSidecarFormat2Mode(gate.Purge),
 			drop:  parseSidecarFormat2Mode(gate.Drop),
 		}

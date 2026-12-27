@@ -109,7 +109,6 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 			settings.Blocks = userMailWorldBlocks()
 			timeout = 8 * time.Minute
 		}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
@@ -830,14 +829,6 @@ func createUserStartSelectionRepo(ctx context.Context, t testing.TB, network *Wo
 		t.Fatalf("save %s's repo label in the signed head: %v", network.Name, err)
 	}
 	if err := network.Sync(ctx, pin.GetVersion()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s5Wait(ctx, func() error {
-		if !evs.Format2Admitted() {
-			return errors.New("the repo owner has not reached the admitted index format")
-		}
-		return nil
-	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := owner.Sidecar().BindSearchWrites(evs); err != nil {

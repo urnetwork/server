@@ -243,16 +243,7 @@ func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, component
 	face := newUserHumanAuthenticator(t)
 	phone := openUserSdkPhoneWithApp(ctx, t, self.space, self.root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = face
-		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
-			func(settings *sidecar.SidecarSettings) {
-				// the phone indexes what it writes to a store that takes storage format 2
-				settings.Storage.Format2 = self.searches
-			})
-		if err != nil {
-			t.Fatalf("open the SDK app: %v", err)
-		}
-		hearCaseApp(t, app)
-		return app
+		return openUserSdkApp(t, phone)
 	}, slices.Concat(components, self.components)...)
 	opened := false
 	defer func() {

@@ -419,8 +419,6 @@ func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMail
 	self.home, self.mail, self.mailbox = nas.home.laptop, nas.home.mail, mailbox
 	// mail is indexed in storage format 2 alone, which a held store takes once its holder says so, and a page that only
 	// reads the mailbox finds nothing without an index (DESIGN 11.14, 18.8)
-	turnOnUserIslandFormat2(ctx, t, nas.keeper.app, false, false)
-	awaitUserFormat2(ctx, t, "Sam's NAS", nas.keeper.app.Core())
 
 	world.Settings.OpenApp = nil
 	phone := world.NewPhone(ctx, t)

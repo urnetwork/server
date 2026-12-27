@@ -472,6 +472,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
 	"GET /sidecar/waiting":                          routeAccessClient,   // the bearer's own member's devices that wait to be let in, by the controller
 	"POST /sidecar/waiting-refuse":                  routeAccessClient,   // takes a device the network never let in off its list: the bearer's member's, one they invited, or an admin's any, by the controller (D-UI-69)
+	"POST /sidecar/removal-preview":                 routeAccessClient,   // whether the removal of a device that the bearer's sidecar may remove signs its app out too, by the model (decision 1592)
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
@@ -498,6 +499,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
 	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // the invited network's sealed table (§17.16)
 	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a device of an Owner or Admin of either network ends the share (§17.16)
+	"PUT /network/bridge/share/([^/]+)/statement":   routeAccessClient,   // what a device of an Owner or Admin of either network signed of the share (§17.16)
 	"GET /network/bridge/shares":                    routeAccessClient,   // a sidecar's own network's shares (§17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
@@ -634,6 +636,21 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /compute/reserve":        routeAccessClient,
 	"GET /compute/overruns":        routeAccessClient,
 	"POST /compute/overruns":       routeAccessClient,
+
+	// the network's name (DESIGN-NAMES.md): the acts are an Owner's or Admin's by the role gate
+	"GET /network/name":               routeAccessNetwork, // the name, its claims and its cases; who may act is in the answer
+	"POST /network/name/x-start":      routeAccessNetwork, // proves an X account for this network's name
+	"POST /network/name/x-finish":     routeAccessNetwork, // the same flow's end, for the person who began it
+	"POST /network/name/claim":        routeAccessNetwork, // claims or takes the name that was offered
+	"POST /network/name/claim-cancel": routeAccessNetwork, // ends the network's own claim
+	"POST /network/name/hand-over":    routeAccessNetwork, // lets the claimed name go now, for another one
+	"POST /network/name/object":       routeAccessNetwork, // objects to a claim, which a person then decides
+	"POST /network/name/show-handle":  routeAccessNetwork, // shows or hides the X account beside the name
+	"GET /names/addresses-moved":      routeAccessPublic,
+	"POST /names/claim":               routeAccessPublic,
+	"POST /names/report":              routeAccessPublic,
+	"POST /names/case":                routeAccessPublic,
+	"POST /names/case-act":            routeAccessPublic,
 }
 
 // The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
@@ -715,6 +732,8 @@ var strictExpRoutes = map[string]bool{
 	"GET /sidecar/waiting": true,
 	// and refusing one that waits (D-UI-69)
 	"POST /sidecar/waiting-refuse": true,
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview": true,
 	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
 	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there
@@ -799,6 +818,9 @@ var strictExpRoutes = map[string]bool{
 	"POST /compute/reserve":        true,
 	"GET /compute/overruns":        true,
 	"POST /compute/overruns":       true,
+
+	// what a network signed of a share (§17.16)
+	"PUT /network/bridge/share/([^/]+)/statement": true,
 }
 
 // The only routes a forward_only bearer reaches (§7.4's mark row, owner

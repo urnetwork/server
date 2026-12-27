@@ -316,17 +316,15 @@ func TestNetworkPeerRegistrationTakesOverTheHold(t *testing.T) {
 // Every exemption the gate had still holds, and writes nothing: enforcement dark, with no
 // I/O; a client that is not top level; an unknown client; a connection with provide intent,
 // judged by its intent state; a network without a limit. An exchange whose peers are off
-// registers no client: there the gate holds nothing and only checks, refusing a full
-// network's clients. A network whose peers are off registers only its providers (owner,
-// 2026-12-06): there an ordinary connection is neither counted nor checked against them, and
-// a provider install without intent is only checked.
+// registers no client: there the gate holds nothing and only checks, refusing a full network's
+// clients. A network whose peers are off is held to its limit as any other, but on an Embed
+// plan, whose provider installs alone are checked (owner decision 1539).
 func TestNetworkPeerGateKeepsItsExemptions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer Testing_SetConcurrentClientsLimit(1, 1)()
-		networkId, clientIds := testingPeerAdmissionClients(t, ctx, 5)
-		occupant, ordinary, intent, overLimit, install := clientIds[0], clientIds[1], clientIds[2], clientIds[3], clientIds[4]
-		testingMarkProviderInstall(ctx, install)
+		networkId, clientIds := testingPeerAdmissionClients(t, ctx, 4)
+		occupant, ordinary, intent, overLimit := clientIds[0], clientIds[1], clientIds[2], clientIds[3]
 		child := server.NewId()
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(
@@ -398,29 +396,32 @@ func TestNetworkPeerGateKeepsItsExemptions(t *testing.T) {
 		connect.AssertEqual(t, checked.Admitted && checked.NetworkId == nil, true)
 		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), int64(0))
 
-		// a network with peers off, whatever the exchange: a provider install is only
-		// checked, and with room it is admitted holding nothing
+		// a network with peers off is counted and held as any other
 		networkPeersEnabledCache.Put(networkId, false)
 		defer Testing_ClearNetworkPeersEnabledCache()
-		installed := AdmitNetworkPeer(ctx, install, false, time.Hour)
-		connect.AssertEqual(t, installed.Admitted && installed.NetworkId == nil, true)
-		connect.AssertEqual(t, installed.ConnectedCount, 0)
-		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, install), int64(0))
-		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 0)
+		counted := AdmitNetworkPeer(ctx, ordinary, false, time.Hour)
+		connect.AssertEqual(t, counted.Admitted && counted.Added, true)
+		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), counted.HoldExpiryMs)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, occupant, false, time.Hour).Admitted, false)
+		RemoveNetworkPeerHold(ctx, networkId, ordinary, counted.HoldExpiryMs)
 
-		// a counted provider fills it: the install is refused, and an ordinary connection
-		// passes with nothing counted or held
-		AddNetworkProviderPeer(ctx, networkId, occupant, time.Hour)
-		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
-		refused := AdmitNetworkPeer(ctx, install, false, time.Hour)
-		connect.AssertEqual(t, refused.Admitted, false)
-		connect.AssertEqual(t, refused.ConnectedCount, 1)
+		// on an Embed plan: admitted with nothing held, whatever the exchange
+		defer Testing_ClearNetworkClientLimitCache()
+		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, networkId, 1), nil)
 		off := AdmitNetworkPeer(ctx, ordinary, false, time.Hour)
 		connect.AssertEqual(t, off.Admitted && off.NetworkId == nil, true)
-		connect.AssertEqual(t, off.ConnectedCount, -1)
-		for _, clientId := range []server.Id{install, ordinary} {
-			connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, clientId), int64(0))
-		}
+		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), int64(0))
+		// its count holds providers alone, so with the one slot taken an ordinary client still
+		// passes and holds nothing, while a provider install is refused
+		AddNetworkProxyPeer(ctx, networkId, occupant, time.Hour)
+		full := AdmitNetworkPeer(ctx, ordinary, false, time.Hour)
+		connect.AssertEqual(t, full.Admitted && full.NetworkId == nil, true)
+		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, ordinary), int64(0))
+		install := server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), install, "synthetic", "synthetic")
+		testingMarkProviderInstall(ctx, install)
+		connect.AssertEqual(t, AdmitNetworkPeer(ctx, install, false, time.Hour).Admitted, false)
+		connect.AssertEqual(t, testingPeerHoldScore(t, ctx, networkId, install), int64(0))
 		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
 	})
 }

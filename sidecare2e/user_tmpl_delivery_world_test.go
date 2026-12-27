@@ -286,9 +286,6 @@ func withTmplDeliveryClose(t *testing.T, closing *caseClose, name string, reposi
 func (self *tmplDeliveryWorld) connect(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.laptop.core
-	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
 	acks, err := core.ComputeDisclosureAcks()
 	if err != nil {
 		t.Fatal(err)
