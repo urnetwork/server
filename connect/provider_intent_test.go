@@ -227,6 +227,10 @@ type testingProviderIntentStore struct {
 	connectAddressGroups []string
 	// the connect group of each connect, in order
 	connectConnectGroups []string
+	// the address group and connect group of each kept slot, in order
+	keepGroups [][2]string
+	// the error of each kept slot's context when it was kept, in order
+	keepContextErrs []error
 }
 
 // Returns the scripted result, or panics with the scripted error.
@@ -258,6 +262,14 @@ func (self *testingProviderIntentStore) count(ctx context.Context, networkId ser
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.countCount += 1
+}
+
+// Records the kept slot.
+func (self *testingProviderIntentStore) keepSlot(ctx context.Context, networkId server.Id, clientId server.Id, addressGroup string, connectGroup string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.keepGroups = append(self.keepGroups, [2]string{addressGroup, connectGroup})
+	self.keepContextErrs = append(self.keepContextErrs, ctx.Err())
 }
 
 // Records the schedule.

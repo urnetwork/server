@@ -2061,7 +2061,7 @@
             "id": 55,
             "type": "timeseries",
             "title": "provider intent qualification / s",
-            "description": "Qualification events by class, and slot decisions for intent clients that failed qualification (group_exempt: one of the first failed clients of its network in its address group; normal_slot; over_limit), enforced or computed in shadow mode.",
+            "description": "Qualification events by class, and slot decisions for intent clients that failed qualification (group_exempt: one of the first failed clients of its network in its address group; normal_slot; over_limit), enforced or computed in shadow mode. Kept slots: kept as a failed provider's connection ended, and what it found when it returned in time (returned, or lost to an ordinary client).",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -2100,6 +2100,11 @@
                     "refId": "B",
                     "expr": "sum by (service, decision, mode) (rate(urnetwork_provider_intent_slot_decisions_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "slot {{service}} {{decision}} {{mode}}"
+                },
+                {
+                    "refId": "C",
+                    "expr": "sum by (event) (rate(urnetwork_provider_intent_slot_keeps_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "kept slot {{event}}"
                 }
             ]
         },

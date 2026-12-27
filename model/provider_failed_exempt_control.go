@@ -40,9 +40,10 @@ const (
 // How long one read or write of the fields may take.
 const providerFailedExemptControlTimeout = 5 * time.Second
 
-// The connect groups and address groups in which failed providers may be
-// exempt. The zero value allows none.
-type ProviderFailedExemptControl struct {
+// The connect groups and address groups in which one rule for failed providers
+// applies: their exemption here, or their kept slots
+// (provider_intent_slot_keep.go). The zero value allows none.
+type ProviderIntentControl struct {
 	// every connect group
 	AllConnectGroups bool
 	// the connect groups, when not all
@@ -51,18 +52,24 @@ type ProviderFailedExemptControl struct {
 	SharePercent int
 }
 
+// The two fields of the control hash that set one control.
+type providerIntentControlFields struct {
+	connectGroups string
+	share         string
+}
+
 // The control the two fields set. Either one missing or not parsing allows
 // none.
-func parseProviderFailedExemptControl(connectGroups string, share string) ProviderFailedExemptControl {
+func parseProviderIntentControl(connectGroups string, share string) ProviderIntentControl {
 	sharePercent, err := strconv.Atoi(strings.TrimSpace(share))
 	if err != nil || sharePercent < 1 || 100 < sharePercent {
-		return ProviderFailedExemptControl{}
+		return ProviderIntentControl{}
 	}
 	all, groups := parseConnectControlBlocks(connectGroups)
 	if !all && len(groups) == 0 {
-		return ProviderFailedExemptControl{}
+		return ProviderIntentControl{}
 	}
-	return ProviderFailedExemptControl{
+	return ProviderIntentControl{
 		AllConnectGroups: all,
 		ConnectGroups:    groups,
 		SharePercent:     sharePercent,
@@ -72,7 +79,7 @@ func parseProviderFailedExemptControl(connectGroups string, share string) Provid
 // Whether a failed provider connected to `connectGroup` from `addressGroup`
 // (ProviderIntentAddressGroup) may be exempt in its address group. An unknown
 // connect group or address group never is.
-func (self ProviderFailedExemptControl) Allows(connectGroup string, addressGroup string) bool {
+func (self ProviderIntentControl) Allows(connectGroup string, addressGroup string) bool {
 	if connectGroup == "" || !(self.AllConnectGroups || self.ConnectGroups[connectGroup]) {
 		return false
 	}
@@ -95,16 +102,37 @@ func providerFailedExemptLot(addressGroup string) (lot int, ok bool) {
 	return int(addressHash[30])<<8 | int(addressHash[31]), true
 }
 
-// Reads the two fields.
-func GetProviderFailedExemptControl(ctx context.Context) (control ProviderFailedExemptControl, returnErr error) {
+var providerFailedExemptControlFields = providerIntentControlFields{
+	connectGroups: ConnectMoveControlFieldProviderFailedExempt,
+	share:         ConnectMoveControlFieldProviderFailedExemptShare,
+}
+
+// Reads where failed providers may be exempt.
+func GetProviderFailedExemptControl(ctx context.Context) (ProviderIntentControl, error) {
+	return getProviderIntentControl(ctx, providerFailedExemptControlFields)
+}
+
+// Sets where failed providers may be exempt and reads it back
+// (setProviderIntentControl).
+func SetProviderFailedExemptControl(ctx context.Context, connectGroups string, sharePercent int) (ProviderIntentControl, error) {
+	return setProviderIntentControl(ctx, providerFailedExemptControlFields, connectGroups, sharePercent)
+}
+
+// Turns the exemption off and reads it back (removeProviderIntentControl).
+func RemoveProviderFailedExemptControl(ctx context.Context) (ProviderIntentControl, error) {
+	return removeProviderIntentControl(ctx, providerFailedExemptControlFields)
+}
+
+// Reads a control's two fields.
+func getProviderIntentControl(ctx context.Context, fields providerIntentControlFields) (control ProviderIntentControl, returnErr error) {
 	readCtx, cancel := context.WithTimeout(ctx, providerFailedExemptControlTimeout)
 	defer cancel()
 	returnErr = server.RedisWithDeadline(readCtx, func(r server.RedisClient) error {
 		values, err := r.HMGet(
 			readCtx,
 			connectMoveControlKey,
-			ConnectMoveControlFieldProviderFailedExempt,
-			ConnectMoveControlFieldProviderFailedExemptShare,
+			fields.connectGroups,
+			fields.share,
 		).Result()
 		if err != nil {
 			return err
@@ -112,57 +140,56 @@ func GetProviderFailedExemptControl(ctx context.Context) (control ProviderFailed
 		// a missing field is nil, and reads as empty
 		connectGroups, _ := values[0].(string)
 		share, _ := values[1].(string)
-		control = parseProviderFailedExemptControl(connectGroups, share)
+		control = parseProviderIntentControl(connectGroups, share)
 		return nil
 	}, server.OptRedisNoPreflight())
 	if returnErr != nil {
-		return ProviderFailedExemptControl{}, returnErr
+		return ProviderIntentControl{}, returnErr
 	}
 	return
 }
 
-// Sets the two fields and reads them back; every other field of the hash is
+// Sets a control's two fields and reads them back; every other field of the hash is
 // left as it is. Refuses values that would read as off, so a mistyped change
-// never ends the exemption by accident: RemoveProviderFailedExemptControl ends
-// it.
-func SetProviderFailedExemptControl(ctx context.Context, connectGroups string, sharePercent int) (control ProviderFailedExemptControl, returnErr error) {
+// never turns a control off by accident: removeProviderIntentControl does.
+func setProviderIntentControl(ctx context.Context, fields providerIntentControlFields, connectGroups string, sharePercent int) (control ProviderIntentControl, returnErr error) {
 	share := strconv.Itoa(sharePercent)
-	if parseProviderFailedExemptControl(connectGroups, share).SharePercent == 0 {
-		return ProviderFailedExemptControl{}, fmt.Errorf("connect groups %q with a share of %s%% allow none", connectGroups, share)
+	if parseProviderIntentControl(connectGroups, share).SharePercent == 0 {
+		return ProviderIntentControl{}, fmt.Errorf("connect groups %q with a share of %s%% allow none", connectGroups, share)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, providerFailedExemptControlTimeout)
 	defer cancel()
 	returnErr = SetConnectMoveControl(writeCtx, map[string]string{
-		ConnectMoveControlFieldProviderFailedExempt:      connectGroups,
-		ConnectMoveControlFieldProviderFailedExemptShare: share,
+		fields.connectGroups: connectGroups,
+		fields.share:         share,
 	})
 	if returnErr != nil {
-		return ProviderFailedExemptControl{}, returnErr
+		return ProviderIntentControl{}, returnErr
 	}
-	return GetProviderFailedExemptControl(ctx)
+	return getProviderIntentControl(ctx, fields)
 }
 
-// Removes the two fields, which turns the exemption off, and reads them back;
+// Removes a control's two fields, which turns it off, and reads them back;
 // every other field of the hash is left as it is.
-func RemoveProviderFailedExemptControl(ctx context.Context) (control ProviderFailedExemptControl, returnErr error) {
+func removeProviderIntentControl(ctx context.Context, fields providerIntentControlFields) (control ProviderIntentControl, returnErr error) {
 	writeCtx, cancel := context.WithTimeout(ctx, providerFailedExemptControlTimeout)
 	defer cancel()
 	returnErr = server.RedisWithDeadline(writeCtx, func(r server.RedisClient) error {
 		return r.HDel(
 			writeCtx,
 			connectMoveControlKey,
-			ConnectMoveControlFieldProviderFailedExempt,
-			ConnectMoveControlFieldProviderFailedExemptShare,
+			fields.connectGroups,
+			fields.share,
 		).Err()
 	}, server.OptRedisNoPreflight())
 	if returnErr != nil {
-		return ProviderFailedExemptControl{}, returnErr
+		return ProviderIntentControl{}, returnErr
 	}
-	return GetProviderFailedExemptControl(ctx)
+	return getProviderIntentControl(ctx, fields)
 }
 
 // The control as ops read it.
-func (self ProviderFailedExemptControl) String() string {
+func (self ProviderIntentControl) String() string {
 	if self.SharePercent == 0 {
 		return "off"
 	}

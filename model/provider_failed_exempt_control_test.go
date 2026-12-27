@@ -46,13 +46,13 @@ func TestProviderFailedExemptControlIsOffUnlessBothFieldsParse(t *testing.T) {
 		{connectGroups: "g1", share: "all"},
 		{connectGroups: "all", share: ""},
 	} {
-		control := parseProviderFailedExemptControl(c.connectGroups, c.share)
+		control := parseProviderIntentControl(c.connectGroups, c.share)
 		if control.Allows("g1", addressGroup) || control.SharePercent != 0 || control.String() != "off" {
 			t.Errorf("groups %q share %q: %s", c.connectGroups, c.share, control)
 		}
 	}
 
-	control := parseProviderFailedExemptControl("g3, g1", " 100 ")
+	control := parseProviderIntentControl("g3, g1", " 100 ")
 	connect.AssertEqual(t, control.Allows("g1", addressGroup), true)
 	connect.AssertEqual(t, control.Allows("g3", addressGroup), true)
 	connect.AssertEqual(t, control.Allows("g2", addressGroup), false)
@@ -61,7 +61,7 @@ func TestProviderFailedExemptControlIsOffUnlessBothFieldsParse(t *testing.T) {
 	connect.AssertEqual(t, control.Allows("g1", "a1b2"), false)
 	connect.AssertEqual(t, control.String(), "connect groups g1, g3, 100% of the address groups")
 
-	control = parseProviderFailedExemptControl("all", "100")
+	control = parseProviderIntentControl("all", "100")
 	connect.AssertEqual(t, control.Allows("beta", addressGroup), true)
 	// a process without a connect group is in none
 	connect.AssertEqual(t, control.Allows("", addressGroup), false)
@@ -80,7 +80,7 @@ func TestProviderFailedExemptShareIsNested(t *testing.T) {
 		}
 		allowed := false
 		for _, sharePercent := range []int{1, 20, 50, 100} {
-			control := ProviderFailedExemptControl{AllConnectGroups: true, SharePercent: sharePercent}
+			control := ProviderIntentControl{AllConnectGroups: true, SharePercent: sharePercent}
 			allows := control.Allows("g1", addressGroup)
 			if allowed && !allows {
 				t.Fatalf("lot %d left at %d%%", lot, sharePercent)

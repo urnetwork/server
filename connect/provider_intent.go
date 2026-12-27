@@ -266,6 +266,9 @@ type providerIntentStore interface {
 	// counts the admitted connection toward the client limit of a network whose
 	// peers are off, for a ttl
 	count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration)
+	// keeps the normal slot of a failed client whose connection from
+	// `addressGroup` on `connectGroup` ended, where the control allows it
+	keepSlot(ctx context.Context, networkId server.Id, clientId server.Id, addressGroup string, connectGroup string)
 	// starts the client's check chain, or pulls a pending check forward
 	scheduleCheck(ctx context.Context, networkId server.Id, clientId server.Id, runAt time.Time)
 	// enforce_concurrent_clients
@@ -289,6 +292,11 @@ func (self modelProviderIntentStore) observe(ctx context.Context, networkId serv
 // See CountProviderIntentConnection.
 func (self modelProviderIntentStore) count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration) {
 	model.CountProviderIntentConnection(ctx, networkId, clientId, ttl)
+}
+
+// See KeepProviderIntentSlot.
+func (self modelProviderIntentStore) keepSlot(ctx context.Context, networkId server.Id, clientId server.Id, addressGroup string, connectGroup string) {
+	model.KeepProviderIntentSlot(ctx, networkId, clientId, addressGroup, connectGroup)
 }
 
 // See ScheduleProviderIntentCheck.
@@ -459,10 +467,26 @@ func (self *providerIntentCheck) trackFailedSlot(state *model.ProviderIntentStat
 	self.failedSlot = slot
 }
 
-// Leaves the failed connections gauge as the connection ends. The handler calls
-// it after its workers ended, so never beside Run.
+// How long the end of a connection may take to keep its client's slot.
+const providerIntentKeepSlotTimeout = 5 * time.Second
+
+// Leaves the failed connections gauge as the connection ends, and keeps the
+// client's slot when the connection held a normal one, so a provider that
+// restarts finds it (model.KeepProviderIntentSlot, which reads the client's
+// live state: a connection closed over the limit keeps none). The connection's
+// context has usually ended by now. The handler calls it after its workers
+// ended, so never beside Run.
 func (self *providerIntentCheck) Close() {
+	heldNormalSlot := self.failedSlot == providerIntentFailedSlotNormal
 	self.trackFailedSlot(nil)
+	if !heldNormalSlot {
+		return
+	}
+	self.guard(func() {
+		keepCtx, cancel := context.WithTimeout(context.WithoutCancel(self.ctx), providerIntentKeepSlotTimeout)
+		defer cancel()
+		self.store.keepSlot(keepCtx, self.networkId, self.clientId, self.addressGroup, self.settings.ConnectGroup)
+	})
 }
 
 // Acts on an observed state: false when the connection must close. An over

@@ -213,7 +213,7 @@ func TestClientLimitExceededCloseTextSaysWhy(t *testing.T) {
 // The failed connections gauge follows a connection through its slots and
 // drops it when it ends.
 func TestProviderIntentFailedConnectionsGaugeFollowsTheSlot(t *testing.T) {
-	check := &providerIntentCheck{transport: connectTransportH1}
+	check := newTestingProviderIntentCheck(t.Context(), &testingProviderIntentStore{})
 	groupExempt := providerIntentFailedConnectionsGauge.WithLabelValues(connectTransportH1, providerIntentFailedSlotGroupExempt)
 	normal := providerIntentFailedConnectionsGauge.WithLabelValues(connectTransportH1, providerIntentFailedSlotNormal)
 	groupExemptBefore, normalBefore := testutil.ToFloat64(groupExempt), testutil.ToFloat64(normal)

@@ -896,11 +896,15 @@ func providerIntentKeys(networkId server.Id) []string {
 	}
 }
 
-// The keys of providerIntentApplyLua, in its KEYS order: the scripts' keys and
-// the address group's key (providerIntentGroupKey), which a record without a
-// group names too.
+// The keys of providerIntentApplyLua, in its KEYS order: the scripts' keys, the
+// address group's key (providerIntentGroupKey), which a record without a group
+// names too, and the network's kept slots.
 func providerIntentApplyKeys(networkId server.Id, addressGroup string) []string {
-	return append(providerIntentKeys(networkId), providerIntentGroupKey(networkId, addressGroup))
+	return append(
+		providerIntentKeys(networkId),
+		providerIntentGroupKey(networkId, addressGroup),
+		providerIntentKeptSlotKey(networkId),
+	)
 }
 
 // Counts the live connected top-level clients of a network, except
@@ -973,17 +977,23 @@ end
 // address group atomically with the group's count: the group exempt record
 // when fewer than `group_limit` other failed clients of the group are exempt.
 // Otherwise, with an over limit record, it decides a normal slot atomically
-// with the network's count: the next record when the normal count (without
-// this client) is under the limit, else the over limit record. Presence is
+// with the network's count: the next record when the normal count and the slots
+// kept for other failed clients (count_kept_slots), both without this client,
+// are under the limit, else the over limit record. A write of a connection
+// (with a presence) ends the slot kept for this client; when the client takes a
+// normal slot again, it ends at the latest with the connection's presence, so
+// it counts until the connection is registered. Presence is
 // refreshed when asked. Expired records and presences are pruned first, a
 // bounded batch per call. The client's exempt index entries and its address
 // group entry follow every write: the entry is kept while the written record
 // is group exempt, and removed otherwise.
-// Returns {chosen, record, count_path}: chosen 0 when the comparison failed
-// (record is the current one, and there is no count_path), 1 for the next
-// record, 2 for the over limit record and 3 for the group exempt record;
-// count_path is 0 without a count of the network, else count_clients' path.
+// Returns {chosen, record, count_path, kept}: chosen 0 when the comparison
+// failed (record is the current one, and there is nothing after it), 1 for the
+// next record, 2 for the over limit record and 3 for the group exempt record;
+// count_path is 0 without a count of the network, else count_clients' path;
+// kept is 1 when a connection found a slot kept for its client.
 var providerIntentApplyLua = fmt.Sprintf(`%s
+%s
 %s
 local pi_key = KEYS[1]
 local present_key = KEYS[2]
@@ -993,6 +1003,7 @@ local proxy_key = KEYS[5]
 local provider_key = KEYS[6]
 local index_key = KEYS[7]
 local group_key = KEYS[8]
+local kept_key = KEYS[9]
 
 local member = ARGV[1]
 local expected_record = ARGV[2]
@@ -1048,7 +1059,7 @@ if group_exempt_record ~= '' and count_group_exempt(group_key, pi_key, present_k
 elseif over_limit_record ~= '' and 0 < limit then
 	local normal_count, exempt_count
 	normal_count, exempt_count, count_path = count_clients(pi_key, present_key, expire_key, connected_key, proxy_key, provider_key, index_key, live_min, member, build_limit, key_ttl_seconds)
-	if limit <= normal_count then
+	if limit <= normal_count or limit <= normal_count + count_kept_slots(kept_key, connected_key, provider_key, live_min, member) then
 		chosen = 2
 		record = over_limit_record
 	end
@@ -1056,8 +1067,23 @@ end
 
 redis.call('HSET', pi_key, member, record)
 redis.call('ZADD', expire_key, record_expiry_ms, member)
+local kept = 0
 if presence_expiry_ms ~= '0' then
 	redis.call('ZADD', present_key, presence_expiry_ms, member)
+	local kept_until = redis.call('ZSCORE', kept_key, member)
+	if kept_until ~= false then
+		if tonumber(live_min) <= tonumber(kept_until) then
+			kept = 1
+		end
+		if kept == 1 and chosen == 1 and over_limit_record ~= '' then
+			-- the slot counts on until the connection is registered
+			if tonumber(presence_expiry_ms) < tonumber(kept_until) then
+				redis.call('ZADD', kept_key, presence_expiry_ms, member)
+			end
+		else
+			redis.call('ZREM', kept_key, member)
+		end
+	end
 end
 redis.call('EXPIRE', pi_key, key_ttl_seconds)
 redis.call('EXPIRE', present_key, key_ttl_seconds)
@@ -1070,8 +1096,8 @@ else
 end
 sync_exempt_index(index_key, 'c', connected_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 sync_exempt_index(index_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
-return {chosen, record, count_path}
-`, providerIntentCountLua, providerIntentGroupExemptCountLua, providerIntentGroupExemptToken)
+return {chosen, record, count_path, kept}
+`, providerIntentCountLua, providerIntentGroupExemptCountLua, providerIntentKeptSlotCountLua, providerIntentGroupExemptToken)
 
 // The provider intent scripts run by sha: their bodies carry the exempt index
 // library (several KB), which EVAL would send and hash on every call.
@@ -1122,6 +1148,9 @@ type providerIntentApplyResult struct {
 	record      string
 	overLimit   bool
 	groupExempt bool
+	// the connection found a slot kept for its client; false when a replay
+	// reports the write
+	keptSlotFound bool
 }
 
 // The slot decision label of an applied write that decided a slot.
@@ -1210,6 +1239,10 @@ func applyProviderIntentState(
 			result = providerIntentApplyResult{applied: true, record: record, groupExempt: true}
 		default:
 			result = providerIntentApplyResult{applied: false, record: record}
+		}
+		if 3 < len(values) {
+			kept, _ := values[3].(int64)
+			result.keptSlotFound = kept == 1
 		}
 	})
 	if result.applied {
@@ -1460,6 +1493,13 @@ func connectProviderIntent(
 		}
 		if decideSlot {
 			countProviderIntentSlotDecision(applyResult.slotDecision())
+			if applyResult.keptSlotFound {
+				event := providerIntentSlotKeepEventReturned
+				if applyResult.overLimit {
+					event = providerIntentSlotKeepEventLost
+				}
+				providerIntentSlotKeepsCounter.WithLabelValues(event).Inc()
+			}
 		}
 		return
 	}

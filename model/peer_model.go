@@ -1270,7 +1270,8 @@ func RemoveNetworkPeer(
 // be on its way, and one that landed after the removals took the slot back until
 // its ttl. Each registration checks the release in its script, so one that
 // lands after it adds nothing, and one that landed before goes with the
-// removals below.
+// removals below. So does a slot kept for the client past its connection
+// (provider_intent_slot_keep.go).
 func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId server.Id) {
 	server.Redis(ctx, func(r server.RedisClient) {
 		server.Raise(r.Set(ctx, networkPeerReleasedKey(networkId, clientId), 1, networkPeerReleasedHold).Err())
@@ -1287,6 +1288,7 @@ func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId
 	})
 	RemoveNetworkProxyPeer(ctx, networkId, clientId)
 	RemoveNetworkProviderPeer(ctx, networkId, clientId)
+	releaseProviderIntentKeptSlot(ctx, networkId, clientId)
 }
 
 // Registers or refreshes one hosted proxy or isolated client unless its slot
