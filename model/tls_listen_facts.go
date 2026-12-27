@@ -15,7 +15,10 @@ package model
 //   - the sidecars bound to a client with a proxy_device_config row, or to that client's child: §18's hosted
 //     devices, which D-TLS-1 bars from tls/;
 //   - ScreenHost's facts: the verified domains, the scope labels in the network's verified projection and the
-//     hosts a reviewer allowed, its screen_allow actions not lifted (ABUSE-M5-08).
+//     hosts a reviewer allowed, its screen_allow actions not lifted (ABUSE-M5-08). A network that keeps its own log
+//     (NetworkLogLocal; owner decision 816) has no projection here: its facts say that its labels are not known
+//     (TlsListenFacts.ScopeLabelsLocal), its own devices judge its scopes, and no server point serves one of them
+//     (ErrDnsScopeUnknown, and the gates' Community view). Any other network with no verified labels has no facts yet.
 //
 // A network that does not exist is an error, never empty facts, so the hooks keep it undecided. A table the binary
 // does not link holds no row here: no certificate, no mail_network row, no binding. Nothing here is on a
@@ -68,7 +71,7 @@ func DefaultTlsListenFactsSettings() *TlsListenFactsSettings {
 }
 
 // The network's listen facts at now. ErrDnsScopeUnknown keeps the API unavailable until it has
-// verified the network's scope labels. The database reads run off the registration path.
+// verified the scope labels of a network whose log it holds. The database reads run off the registration path.
 func GetTlsListenFacts(ctx context.Context, networkId server.Id, now time.Time) (*socketsservice.TlsListenFacts, error) {
 	return GetTlsListenFactsWithSettings(ctx, networkId, now, DefaultTlsListenFactsSettings())
 }
@@ -115,7 +118,15 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 	}
 	scopeLabels, known := dnsNetworkScopeLabels(ctx, networkId)
 	if !known {
-		return nil, ErrDnsScopeUnknown
+		// no log here to read them from, or one not read yet: a read that fails is neither
+		local, _, err := NetworkLogLocal(ctx, networkId)
+		if err != nil {
+			return nil, fmt.Errorf("where the network's log is: %w", err)
+		}
+		if !local {
+			return nil, ErrDnsScopeUnknown
+		}
+		facts.ScopeLabelsLocal = true
 	}
 	facts.ScopeLabels = scopeLabels
 	tier := NetworkTierOf(ctx, networkId)
@@ -123,22 +134,15 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 	// §20.7's tls_endpoints, which the live tls/ names of a network that keeps its own storage are counted against
 	// at ValidateListen (D-TLS-16): the grant activation check's own limit after the network's standing, none while
 	// the limits ship dark. A hosted network, a compute plan's or a Team's, counts its at grant activation, which api
-	// sees, so its facts never wait on the standing read. While Community's rules do not hold at api, every network
-	// but Community's activates its grants there
+	// sees, so its facts never wait on the standing read
 	facts.TlsEndpoints = -1
-	uncounted := tier == NetworkTierFree
-	if GetNetworkLogLocalSettings().CommunityLocal {
-		uncounted = NetworkKeepsOwnStorage(ctx, networkId)
-	}
-	if uncounted && Pro().EnforceSidecarLimits {
+	if Pro().EnforceSidecarLimits && NetworkKeepsOwnStorage(ctx, networkId) {
 		_, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-		limit, _, err := networkTlsEndpointsLimit(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
+		room, err := networkTlsEndpointsRoom(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
 		if err != nil {
 			return nil, fmt.Errorf("the network's standing: %w", err)
 		}
-		if limit >= 0 {
-			facts.TlsEndpoints = max(0, limit-dnsCustomHostCount(ctx, networkId))
-		}
+		facts.TlsEndpoints = room.Remaining()
 	}
 	if downgradeTime, _, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		if endTime := downgradeTime.Add(settings.DowngradeGrace); now.Before(endTime) {

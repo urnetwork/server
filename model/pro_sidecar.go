@@ -9,6 +9,8 @@ import (
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/server"
 )
 
 // Tiers and sidecar limits (DESIGN.md 20.4, 20.5): pro.yml's free.sidecar, pro.sidecar,
@@ -94,6 +96,14 @@ type proSidecarLimitRow struct {
 	minValue int64
 	// When set, the key reads at least that key's reading, unless it reads `none`.
 	minValueKey string
+	// The key limits nothing any more: it reads `none`, and pro.yml need not name it.
+	retired bool
+	// The live switch plan_limits lifts it when it is closed (planLimitsLifted): what a plan counts or includes.
+	// Not lifted are what guards every network and our servers (top_level_client_limit, the config log's rates, a
+	// published name's traffic) and what goes out as internet mail, where a guard gone for an hour is spam sent.
+	// `storage` says where a network stores as well as how much, so its reading stays and its refusal alone is
+	// lifted (GetQuotaOverLimit).
+	lifted bool
 }
 
 // Every limit key, in pro.yml's order. DESIGN.md 20.4 is canonical for the tier keys, and
@@ -103,23 +113,25 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 	{key: "evs_unpaid_read_rate", block: proSidecarBlockTop, kind: proSidecarKindBytes},
 
 	{key: "storage", block: proSidecarBlockTier, kind: proSidecarKindBytes},
-	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount},
+	// no limit since owner decision 1515, whatever a file or an older row says: a device counts once, in
+	// concurrent_clients. The key stays, reading none, for programs that read an absent key as "not included"
+	{key: "sidecar_clients", block: proSidecarBlockTier, kind: proSidecarKindCount, fixed: true, retired: true},
 	{key: "top_level_client_limit", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "dns_entries", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "tls_endpoints", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "config_admissions", block: proSidecarBlockTier, kind: proSidecarKindCount},
+	{key: "dns_entries", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "tls_endpoints", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "config_admissions", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
 	{key: "config_statements_per_min", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "config_statements_burst", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "config_statements_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "config_bases_per_min", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "config_bases_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "store_weight", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "evs_drops_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
-	{key: "acl_rules", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "acl_groups", block: proSidecarBlockTier, kind: proSidecarKindBool},
-	{key: "acl_requests", block: proSidecarBlockTier, kind: proSidecarKindBool},
-	{key: "acl_approvers_two", block: proSidecarBlockTier, kind: proSidecarKindBool},
-	{key: "acl_network_shares", block: proSidecarBlockTier, kind: proSidecarKindBool},
+	{key: "evs_drops_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate, lifted: true},
+	{key: "acl_rules", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "acl_groups", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
+	{key: "acl_requests", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
+	{key: "acl_approvers_two", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
+	{key: "acl_network_shares", block: proSidecarBlockTier, kind: proSidecarKindBool, lifted: true},
 	{key: "smtp_connections_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "smtp_bytes_per_day", block: proSidecarBlockTier, kind: proSidecarKindBytes},
 	{key: "smtp_recipients_per_message", block: proSidecarBlockTier, kind: proSidecarKindCount},
@@ -129,8 +141,8 @@ var proSidecarLimitRows = [...]proSidecarLimitRow{
 	{key: "smtp_burst_window", block: proSidecarBlockTier, kind: proSidecarKindDuration},
 	{key: "smtp_concurrent_connections", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "mail_inbound_message_bytes", block: proSidecarBlockTier, kind: proSidecarKindBytes},
-	{key: "mail_burners_active", block: proSidecarBlockTier, kind: proSidecarKindCount},
-	{key: "mail_burner_creates_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate},
+	{key: "mail_burners_active", block: proSidecarBlockTier, kind: proSidecarKindCount, lifted: true},
+	{key: "mail_burner_creates_per_day", block: proSidecarBlockTier, kind: proSidecarKindRate, lifted: true},
 	{key: "tls_endpoint_concurrent", block: proSidecarBlockTier, kind: proSidecarKindCount},
 	{key: "tls_endpoint_new_per_s", block: proSidecarBlockTier, kind: proSidecarKindRate},
 	{key: "tls_endpoint_mbit_per_s", block: proSidecarBlockTier, kind: proSidecarKindRate},
@@ -241,6 +253,9 @@ func (self *proSidecarLimitValues) limit(limitKey string) int64 {
 		return 0
 	}
 	row := &proSidecarLimitRows[rowIndex]
+	if row.retired {
+		return proSidecarLimitNone
+	}
 	value := self[rowIndex]
 	if 0 < row.minValue {
 		value = max(value, row.minValue)
@@ -279,6 +294,28 @@ func (self *ProSidecarLimits) Limits() map[string]int64 {
 		limitKeyValues[limitKey] = self.Limit(limitKey)
 	}
 	return limitKeyValues
+}
+
+// Whether the live switch plan_limits is closed (server.SidecarConfig.PlanLimits), which lifts what plans count for as
+// long as it is: a count that turned out wrong then stops nobody. One atomic read.
+func planLimitsLifted() bool {
+	return !server.CurrentSidecarConfig().PlanLimits()
+}
+
+// A tier's limits with those a closed plan_limits lifts read as none, and what a plan does not include as included. A
+// network's own rows are laid over these by the caller, so one that §21's action set stays.
+func (self ProSidecarLimits) lifted() ProSidecarLimits {
+	for rowIndex := range proSidecarLimitRows {
+		row := &proSidecarLimitRows[rowIndex]
+		switch {
+		case !row.lifted:
+		case row.kind == proSidecarKindBool:
+			self.values[rowIndex] = 1
+		default:
+			self.values[rowIndex] = proSidecarLimitNone
+		}
+	}
+	return self
 }
 
 // A copy with one key set, leaving self as it was. Whether a row may set the key is the
@@ -536,7 +573,9 @@ func parseProSidecarBlock(
 		}
 		yamlValue, ok := yamlKeyValues[row.key]
 		if !ok {
-			glog.Errorf("[pro]pro.yml has no %s.%s. It reads zero.\n", blockName, row.key)
+			if !row.retired {
+				glog.Errorf("[pro]pro.yml has no %s.%s. It reads zero.\n", blockName, row.key)
+			}
 			continue
 		}
 		value, ok := parseProSidecarValue(row.kind, yamlValue)

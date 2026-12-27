@@ -34,6 +34,32 @@ type internalGateCommunityTierLoad struct {
 	err       error
 }
 
+// The sockets block's own sources over the world's api (HostDeps.SetGateApiSources), its tier read through the block's
+// quota from api's limits route on the sockets bearer.
+func newInternalGateTestSocketsDeps(tb testing.TB, world *internalGateTestWorld) *socketshost.HostDeps {
+	tb.Helper()
+	bearer := world.bearers[server.InternalGateCallerSockets]
+	digest := sha256.Sum256([]byte(bearer))
+	caller := string(server.InternalGateCallerSockets)
+	verifier, err := server.NewInternalGateVerifier([]byte(caller + ": {class: " + caller + ", sha256: [" + hex.EncodeToString(digest[:]) + "]}\n"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	quotaApi := httptest.NewServer(router.NewRouter(world.ctx, NewQuotaServiceHandlers(nil, &QuotaServiceDeps{Verifier: verifier}).Routes()))
+	tb.Cleanup(quotaApi.Close)
+	tb.Cleanup(server.Vault.PushSimpleResource(server.InternalGateCredentialFileName(server.InternalGateCallerSockets), []byte("current: "+bearer+"\n")))
+	quota, err := quotahost.NewBlockQuota(world.ctx, server.InternalGateCallerSockets, quotaApi.URL, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { quota.Drain(context.Background()) })
+	deps := &socketshost.HostDeps{Quota: quota}
+	if err := deps.SetGateApiSources(world.server.URL, bearer, nil, 1<<20); err != nil {
+		tb.Fatal(err)
+	}
+	return deps
+}
+
 // A Community network's gate load ends as a local store, where api's marker failed every load before: api answers
 // the marker for it, and the limits the block's quota reads say it keeps its own storage. So does a new Pro network's,
 // whose devices hold its log. A compute plan's network, whose log api holds, loads to its tip as before. With no quota
@@ -42,7 +68,6 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
 		world := newInternalGateTestWorld(t, 2, 2)
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		// the world's log is at api, in its own store
 		tb.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
 			return networkId == world.networkId, nil
@@ -79,26 +104,7 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		requireTier(server.Id(communityId), model.NetworkTierFree)
 		requireTier(server.Id(proId), model.NetworkTierPro)
 
-		// api's limits route on the sockets bearer, which the block's quota reads
-		bearer := world.bearers[server.InternalGateCallerSockets]
-		digest := sha256.Sum256([]byte(bearer))
-		caller := string(server.InternalGateCallerSockets)
-		verifier, err := server.NewInternalGateVerifier([]byte(caller + ": {class: " + caller + ", sha256: [" + hex.EncodeToString(digest[:]) + "]}\n"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		quotaApi := httptest.NewServer(router.NewRouter(world.ctx, NewQuotaServiceHandlers(nil, &QuotaServiceDeps{Verifier: verifier}).Routes()))
-		tb.Cleanup(quotaApi.Close)
-		tb.Cleanup(server.Vault.PushSimpleResource(server.InternalGateCredentialFileName(server.InternalGateCallerSockets), []byte("current: "+bearer+"\n")))
-		quota, err := quotahost.NewBlockQuota(world.ctx, server.InternalGateCallerSockets, quotaApi.URL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer quota.Drain(context.Background())
-		deps := &socketshost.HostDeps{Quota: quota}
-		if err := deps.SetGateApiSources(world.server.URL, bearer, nil, 1<<20); err != nil {
-			t.Fatal(err)
-		}
+		deps := newInternalGateTestSocketsDeps(tb, world)
 
 		loads := make(chan internalGateCommunityTierLoad, 64)
 		gateSettings := sidecar.DefaultAclGateSettings()

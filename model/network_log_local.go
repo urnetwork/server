@@ -15,10 +15,9 @@ package model
 // A network whose log api holds already is not local, whatever its plan, until the person moved it home (owner decision
 // 1188; network_log_hosted.go): api takes its appends and serves its reads as before the rule.
 //
-// Two settings, both off by default (QD-702). CommunityLocal is the rule, for networks api holds no log of: until the
-// Community storage service lands on devices (storage-community-api, T33, and the device tracks) every network's log
-// stays api's. MoveHome is the move of a log api holds. The first is turned on for good by sidecar.yml's own_storage
-// (network_log_rule_follow.go); nothing turns the second on yet.
+// The rule for a network that api holds no log of has no switch: our servers never keep the log or the files of a
+// network whose plan keeps its own storage (owner decision 1493). NetworkLogLocalSettings.MoveHome is the move of a log
+// api holds, which nothing turns on yet.
 
 import (
 	"context"
@@ -36,10 +35,6 @@ import (
 const ConfigLogCodeLocalStore = "local_store"
 
 type NetworkLogLocalSettings struct {
-	// Whether Community's rules hold at api: the log of a network that keeps its own storage is local, and a hosted
-	// one's until its adoption. It reaches no network whose log api holds.
-	// Off, every network's log is api's, as before owner decision 816.
-	CommunityLocal bool
 	// Whether a person's own app can move a log api holds home (network_log_hosted.go). Off, every such log stays, and
 	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take, nor
 	// does a suspension's deletion (network_storage_suspension.go). Whoever turns it on sets StorageMoveHomeTime in
@@ -49,8 +44,7 @@ type NetworkLogLocalSettings struct {
 
 func DefaultNetworkLogLocalSettings() *NetworkLogLocalSettings {
 	return &NetworkLogLocalSettings{
-		CommunityLocal: false,
-		MoveHome:       false,
+		MoveHome: false,
 	}
 }
 
@@ -83,9 +77,6 @@ func NewConfigLogLocalStoreError(text string) *ConfigLogError {
 // hosted with no entry 0 at api and a sidecar enrolled while it kept its own, or with its log on its way here and not
 // here whole; in grace when it keeps its own and a network_acl_head row stands.
 func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGrace bool, returnErr error) {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return false, false, nil
-	}
 	if stays, err := networkLogStays(ctx, networkId); err != nil || stays {
 		return false, false, err
 	}
@@ -264,9 +255,6 @@ func ConfigLogReadLocalCheck(ctx context.Context, networkId server.Id) error {
 // base 1's refusal for a network whose sidecars enrolled while it kept its own storage: its Genesis comes with the
 // first migration (D-EVS-80). A network whose log api took already sends base 1 again only as the retry of it.
 func ConfigLogBaseOneLocalCheck(ctx context.Context, networkId server.Id) error {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return nil
-	}
 	if stays, err := networkLogStays(ctx, networkId); err != nil {
 		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	} else if stays {

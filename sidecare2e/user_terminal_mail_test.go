@@ -36,7 +36,6 @@ import (
 
 	"github.com/creack/pty"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/server/smtpedgehost"
@@ -62,6 +61,8 @@ type userTerminalSettings struct {
 	rootKey *ecdsa.PrivateKey
 	// Changes the world before it starts; nil changes nothing.
 	world func(*WorldSettings)
+	// Runs with the started world, before the account and the computer are there; nil does nothing.
+	started func(*World)
 	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
 	sidecarYamlLines []string
 }
@@ -240,10 +241,8 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 func newUserTerminal(t testing.TB, ctx context.Context, binary string, password string, terminalSettings *userTerminalSettings) *userTerminal {
 	t.Helper()
 	world, client, listener := newUserTerminalWorld(t, terminalSettings)
-	// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
-	if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
-		t.Fatal(err)
+	if terminalSettings.started != nil {
+		terminalSettings.started(world)
 	}
 	account, err := world.T3().AddNetwork(ctx, "dana")
 	if err != nil {

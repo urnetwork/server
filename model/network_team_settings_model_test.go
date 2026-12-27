@@ -319,7 +319,8 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		if !result.Idp.Connected || !result.Idp.SsoRequired || result.Idp.More || len(result.Idp.Providers) != 1 {
 			t.Fatalf("the IdP state is %+v", result.Idp)
 		}
-		wantProvider := NetworkTeamIdpProvider{IdpId: idpId, Issuer: issuer, ClientId: "client-" + label, ClientAuth: NetworkIdpClientAuthClientSecret}
+		// the team's only one, which its people are sent to
+		wantProvider := NetworkTeamIdpProvider{IdpId: idpId, Issuer: issuer, ClientId: "client-" + label, ClientAuth: NetworkIdpClientAuthClientSecret, Used: true}
 		if *result.Idp.Providers[0] != wantProvider {
 			t.Fatalf("the provider is %+v, want %+v", result.Idp.Providers[0], wantProvider)
 		}

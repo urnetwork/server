@@ -11,7 +11,11 @@ package model
 //     with its stored bytes and no write, even past not_after or with a stale expect_version; else the spend check,
 //     which needs the request's one RRset to equal the decision's CanonicalAction (plan reading 12), then the claim.
 //     Steps 2 to 9 are the use's effect, whose answer the use's row stores. Under a standing grant the dns block has
-//     already checked §8's admin on dns:<host> for every owner, and api's role gate §7.5's DNS permission;
+//     already checked §8's admin on dns:<host> for every owner, and api's role gate §7.5's DNS permission. A network
+//     that keeps its own storage has no decision judged here and no use stored (owner decision 816; §16.6, §12.8):
+//     its device's own spend check held it, and any of its sidecars may write the zone. A use that may have been
+//     written before (DnsRecordsApproval.Again) writes nothing there and answers use_not_kept, since no row here tells
+//     whether it was, and the record may be a later one now: the device reads the zone;
 //  2. the network's per-network lock (dns_records:<network_id>), which every user writer takes first, and its label,
 //     allocated on first need;
 //  3. the standing (§21.7, ServiceHost.Abuse's shape): suspended refuses, not loaded answers unavailable;
@@ -455,6 +459,12 @@ func WriteDnsRecords(ctx context.Context, write *DnsRecordsWrite) ([]byte, error
 			}
 			if approval == nil {
 				body, returnErr = apply(ctx, tx)
+			} else if networkKeepsOwnStorageWithQuery(ctx, tx, write.Caller.NetworkId) {
+				if approval.Again {
+					returnErr = dnsRecordsError(http.StatusConflict, sidecar.DnsApiCodeUseNotKept, "no use of the network's is kept here")
+				} else {
+					body, returnErr = apply(ctx, tx)
+				}
 			} else {
 				var outcome *ApprovalUseOutcome
 				outcome, returnErr = ConsumeApprovalUseInTx(ctx, tx, &ApprovalUseRequest{
@@ -621,12 +631,16 @@ func applyDnsRecordsInTx(
 			if !enforced || limit == proSidecarLimitNone || usedCount+addCount <= limit {
 				continue
 			}
-			return nil, sidecar.NewDnsQuotaError(&sidecar.QuotaRefusal{
+			refusal := &sidecar.QuotaRefusal{
 				LimitKey: limitKey,
 				Limit:    limit,
 				Used:     usedCount,
 				Upgrade:  limitKey == DnsEntriesLimitKey && limits.UpgradeInTx(ctx, tx, networkId, limitKey, usedCount+addCount-1),
-			})
+			}
+			if limitKey == DnsProbationEntriesLimitKey {
+				refusal.UntilMs = quotaRefusalUntilMs(networkFirstDaysEndTimeWithConn(ctx, tx, networkId, now))
+			}
+			return nil, sidecar.NewDnsQuotaError(refusal)
 		}
 	}
 
@@ -665,8 +679,14 @@ func applyDnsRecordsInTx(
 	// owner is judged in the zone it falls in, the network's or a Team scope's (dns_scope_model.go): the network's
 	// scope labels are no user owner there, and a scope's hosts sit one label below its apex, whose system set must
 	// already be written. A process with no scope source names no scope, so a name two labels below the apex is
-	// refused as no owner of §12.7's.
-	scopeLabels, _ := dnsNetworkScopeLabels(ctx, networkId)
+	// refused as no owner of §12.7's; one that has not read the labels yet judges no owner.
+	var scopeLabels []string
+	if 0 < len(parsed.upserts) {
+		var err error
+		if scopeLabels, err = dnsJudgingScopeLabelsInTx(ctx, tx, networkId); err != nil {
+			return nil, dnsRecordsUnavailable("the network's Team scopes are not loaded")
+		}
+	}
 	recordContext := &dnsservice.DnsUserRecordContext{
 		Root:        root,
 		Apex:        apex,

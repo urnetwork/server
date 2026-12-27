@@ -67,7 +67,7 @@ func newTestIdpTeam(t testing.TB, ctx context.Context) (networkId server.Id, own
 	networkId, _ = newTestSignInTeam(t, ctx, false)
 	testPutTeamTier(ctx, networkId, server.NowUtc())
 	ownerUserId := server.NewId()
-	Testing_CreateNetwork(ctx, server.NewId(), "owner", ownerUserId)
+	Testing_CreateNetwork(ctx, server.NewId(), "owner-"+ownerUserId.String(), ownerUserId)
 	member := addTestSignInMember(t, ctx, networkId, ownerUserId, NetworkMemberRoleOwner, false)
 	byJwt := session.NewByJwt(networkId, ownerUserId, "team", false, false)
 	byJwt.MemberId = &member.MemberId

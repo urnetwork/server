@@ -387,6 +387,13 @@ type AuthNetworkClientError struct {
 	// 326), the code POST /network/enroll answers it with. Empty, and so absent
 	// from the body, for every other refusal, so their bodies are what they were
 	Code string `json:"code,omitempty"`
+	// with ClientLimitExceeded, which limit refused, as a sidecar.QuotaRefusal
+	// names it: the devices connected at once (concurrent_clients) or the most a
+	// network may have made (top_level_client_limit), the limit, and how many
+	// count now. Absent from every other refusal.
+	LimitKey string `json:"limit_key,omitempty"`
+	Limit    int64  `json:"limit,omitempty"`
+	Used     int64  `json:"used,omitempty"`
 }
 
 type ProxyConfigResult struct {
@@ -854,9 +861,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// (concurrentClientLimitRefusal). A URnetwork app's sign-in skips this
 		// gate and is held off at connection instead, where the app shows what
 		// to do (concurrentLimitCreationExempt). A client declared no-egress is
-		// exempt too (§20.8): a top-level mint's marks are its request's.
+		// a device like any other (owner decision 1515).
 		var concurrentLimitRefusal *AuthNetworkClientError
-		if authClient.SourceClientId == nil && !authClient.ProvideIntent && !requestedMarks.declaresNoEgress && !concurrentLimitCreationExempt(authClient, clientSession) {
+		if authClient.SourceClientId == nil && !authClient.ProvideIntent && !concurrentLimitCreationExempt(authClient, clientSession) {
 			concurrentLimitRefusal = networkConcurrentClientLimitRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 		}
 		// A hosted proxy is limited on its own, and always
@@ -1218,7 +1225,8 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				// rate govern it (owner decision 2026-11-08). The limit is per
 				// network: an Embed plan raises it (see
 				// network_client_limit_model.go); the peer valve keeps the constant.
-				// a declared no-egress client is exempt like a provider (§20.8)
+				// a declared no-egress client is exempt like a provider (§20.8),
+				// being no peer either: it counts while it is connected alone
 				if Pro().EnforceConcurrentClients && !authClient.ProvideIntent && authClient.ProxyConfig == nil && !marks.declaresNoEgress {
 					topLevelClientLimit := networkTopLevelClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
 					// the count stops at the limit since only the threshold matters
@@ -1234,6 +1242,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 							Error: &AuthNetworkClientError{
 								ClientLimitExceeded: true,
 								Message:             "Client limit exceeded.",
+								LimitKey:            sidecar.QuotaLimitKeyTopLevelClients,
+								Limit:               int64(topLevelClientLimit),
+								Used:                int64(topLevelClientLimit),
 							},
 						}
 						return

@@ -28,6 +28,13 @@ func captureRuntimeImageBuild(t *testing.T, directory, epoch string) ([]string, 
 	if err := os.WriteFile(filepath.Join(root, "python3"), []byte(prepare), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// The api's recipe reads from its built programs whether they open enrollment
+	// (check-enrollment.sh). No program is built here, so this go names the one
+	// that enrollment.mk asks for, and refuses every other question.
+	goVersion := "#!/bin/sh\nset -eu\n[ \"$#\" = 3 ] && [ \"$1\" = version ] && [ \"$2\" = -m ]\nif grep -qx 'API_ENROLLMENT := open' enrollment.mk; then printf '\\tbuild\\t-tags=sidecar_stage2\\n'; else printf '\\tbuild\\t-trimpath=true\\n'; fi\n"
+	if err := os.WriteFile(filepath.Join(root, "go"), []byte(goVersion), 0700); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, "make", "--no-print-directory", "warp_build_image",

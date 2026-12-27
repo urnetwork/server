@@ -18,9 +18,9 @@ import (
 )
 
 // A compute plan's network keeps its own storage while its devices hold its log: at the source, from the caches, at
-// both kinds of gate host, at the compute caller, whose payer is the owner, and in what its devices are told, also once
-// the first device is replaced. With the rule off, once api holds the log, and once every device that held it is gone, it
-// is a hosted network's.
+// both kinds of gate host, at the compute caller, whose payer is the owner, and in what its devices are told, also
+// once the first device is replaced. Once api holds the log, and once every device that held it is gone, it is a
+// hosted network's.
 func TestNetworkThatBuysAComputePlanGoesOnKeepingItsLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -79,18 +79,13 @@ func TestNetworkThatBuysAComputePlanGoesOnKeepingItsLog(t *testing.T) {
 					testingAddProSubscriptionBalance(ctx, networkId, now.Add(-4*time.Hour), now.Add(-time.Hour))
 				}
 				testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-3*time.Hour))
-				func() {
-					defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
-					if !NetworkKeepsOwnStorageFresh(ctx, networkId) || !NetworkPlanLeavesLogAtHomeFresh(ctx, networkId) {
-						t.Fatalf("%s: before the purchase its log is not its own", name)
-					}
-				}()
+				if !NetworkKeepsOwnStorageFresh(ctx, networkId) || !NetworkPlanLeavesLogAtHomeFresh(ctx, networkId) {
+					t.Fatalf("%s: before the purchase its log is not its own", name)
+				}
 				testingAddProSubscriptionBalance(ctx, networkId, now.Add(-time.Hour), now.AddDate(0, 1, 0))
 				Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, state, now.Add(-time.Hour))
 
-				require(name+", the rule off", networkId, ownerId, false)
 				func() {
-					defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 					require(name, networkId, ownerId, true)
 					if local, inGrace, err := NetworkLogLocal(ctx, networkId); err != nil || !local || inGrace {
 						t.Errorf("%s: the log's routes read local %t, in a grace %t, %v", name, local, inGrace, err)
@@ -133,7 +128,6 @@ func TestTeamWhoseDevicesHoldItsLogIsRefused(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		for _, plan := range testingOwnStoragePlans(t, ctx) {
 			if plan.name != "Team" {
 				continue

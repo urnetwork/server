@@ -67,7 +67,8 @@ func runSearchBookingRecoveryT3(t *testing.T, stop string, rebuild bool) {
 			}
 			request := &computeservice.ComputeSearchHoldRequest{
 				NetworkId: ledger.networkId, RequestId: requestId, Attempt: attempt, OpKey: opKey, Minute: minute,
-				SidecarId: ledger.sidecarId, AgentId: &ledger.agentId, CatalogVersion: 3, HoldNanoUsd: fee,
+				SidecarId: ledger.sidecarId, AgentId: &ledger.agentId, CatalogVersion: 3,
+				Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: fee,
 			}
 			if answer := hold(request); !answer.Admitted || answer.Finished {
 				t.Fatalf("search attempt %d was not admitted: %+v", attempt, answer)

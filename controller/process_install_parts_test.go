@@ -7,9 +7,7 @@ package controller
 
 import (
 	"context"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -138,7 +136,6 @@ func TestApiAndConnectListsInstallWholeInTheirOwnProcess(t *testing.T) {
 		InstallPartLegalHoldRecordMailer,
 		InstallPartAbuseNoticePager,
 		InstallPartAbuseStanding,
-		InstallPartOwnStorageRule,
 		InstallPartLegalHoldDispatch,
 		InstallPartApiAuthorization,
 		InstallPartDeviceAuthorizationStore,
@@ -146,29 +143,5 @@ func TestApiAndConnectListsInstallWholeInTheirOwnProcess(t *testing.T) {
 	}
 	if !slices.Equal(apiNames, want) {
 		t.Fatalf("api's parts %v, want %v", apiNames, want)
-	}
-}
-
-// Every process that reads the rule for new networks' own storage follows it from its start: api's and connect's lists
-// name the part (taskworker's, which cli/all's tests hold against them, does too), and the mains of compute and dns,
-// whose services are no list, follow it themselves.
-func TestEveryProcessThatReadsTheOwnStorageRuleFollowsIt(t *testing.T) {
-	host := &sidecar.ServiceHost{}
-	for name, parts := range map[string][]ProcessInstallPart{
-		"api":     ApiRoutesInstallParts(host, nil),
-		"connect": ConnectExchangeInstallParts(host),
-	} {
-		if !slices.ContainsFunc(parts, func(part ProcessInstallPart) bool { return part.Name == InstallPartOwnStorageRule }) {
-			t.Errorf("%s does not follow the rule", name)
-		}
-	}
-	for _, path := range []string{"../cli/compute/main.go", "../cli/dns/main.go"} {
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(source), "defer model.FollowNetworkOwnStorageRule(ctx, nil)()\n") {
-			t.Errorf("%s does not follow the rule", path)
-		}
 	}
 }

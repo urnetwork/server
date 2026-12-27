@@ -42,6 +42,12 @@ package controller
 //	               member's consented devices (owner decisions 40, 58, 126),
 //	               the scope read from the signed ownership rows by ScopeOf.
 //
+// A network that keeps its own log (model.NetworkLogStates; owner decision 816)
+// has no projection here. Any active sidecar of it, bound to the token's client,
+// orders for the network's own set once the network is verified, its identity
+// key the one the client's binding names (§5.15, D-TLS-16), and no grant is
+// read; a Team scope is proved by nothing here, so no scope's set is given.
+//
 // Anything the projection, §21's standing or Postgres cannot answer is an
 // error, which the route answers 503: a network whose state the cache has not
 // loaded is asked for and waited on for SubjectLoadWait, and a standing not
@@ -84,6 +90,8 @@ const (
 	tlsCertsFileClustersService = "api"
 	// The receiver's listen grant, §8's smtp/ grant for a network's own mail.
 	tlsCertsMailListenName = "smtp/25/mx"
+	// The port a publish is asked at where a network's log is at home.
+	tlsCertsHomePort = 443
 	// What a glob in a published host is asked as: one host the glob names.
 	tlsCertsGlobHostFill = "x"
 )
@@ -161,6 +169,11 @@ type TlsCertsInstallDeps struct {
 	// the network's verified state, false for a network-level device
 	// (TLS-M6-03). nil reads the signed ownership rows.
 	ScopeOf func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
+	// Where a check of the network reads its rules: states, or a source that
+	// says its log is at home. nil: model.NetworkLogStates.
+	LogStates func(ctx context.Context, networkId server.Id, states sidecar.AclContractStateSource) (sidecar.AclContractStateSource, error)
+	// The identity the client's binding names. nil: model.GetSidecarIdentityByClient.
+	ClientIdentity func(ctx context.Context, networkId server.Id, clientId server.Id) *model.SidecarIdentityView
 }
 
 // The same signed ownership projection used by the device when it chooses its requested SANs.
@@ -317,13 +330,27 @@ func buildTlsCerts(ctx context.Context, deps *TlsCertsInstallDeps, settings *Tls
 	if scopeOf == nil {
 		scopeOf = tlsCertScopeOf
 	}
+	logStates := deps.LogStates
+	if logStates == nil {
+		logStates = model.NetworkLogStates
+	}
+	clientIdentity := deps.ClientIdentity
+	if clientIdentity == nil {
+		clientIdentity = model.GetSidecarIdentityByClient
+	}
 	source := &tlsCertSubjectSource{
-		root:     config.Settings.RootDomain,
-		states:   gate.States,
-		view:     sidecar.NewAclGateView(gate.States, gate.Abuse, nil),
-		abuse:    gate.Abuse,
-		names:    names,
-		scopeOf:  scopeOf,
+		root:           config.Settings.RootDomain,
+		states:         gate.States,
+		view:           sidecar.NewAclGateView(gate.States, gate.Abuse, nil),
+		abuse:          gate.Abuse,
+		names:          names,
+		scopeOf:        scopeOf,
+		logStates:      logStates,
+		clientIdentity: clientIdentity,
+		admin: func(ctx context.Context, networkId server.Id, sidecarId server.Id) (bool, error) {
+			_, admin, err := model.ConfigReseedAdminSidecar(ctx, networkId, sidecarId)
+			return admin, err
+		},
 		settings: settings,
 	}
 	installed := &TlsCertsDeps{
@@ -358,14 +385,16 @@ func buildTlsCerts(ctx context.Context, deps *TlsCertsInstallDeps, settings *Tls
 // A custom route's caller from the projection (TLS-M6-05; 17.2.6's orderer): the identity key the projection admits
 // the token's sidecar under, its §8 publish grants on any port of an owner label, and whether its user is an Owner
 // or Admin of the network (model.ConfigReseedAdminSidecar's reading). A sidecar the projection does not admit holds
-// no grant, so every route refuses it.
+// no grant, so every route refuses it. In a network whose log is at home the caller is subject's: its verified
+// network's active sidecar, publishing at any of the network's own hosts as every gate lets it there (D-TLS-16; owner
+// decision 816), and no mail policy's receiver, since nothing here proves one.
 func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *sidecar.Principal, now time.Time) (*model.TlsCustomCaller, error) {
 	if principal == nil || principal.SidecarId == nil {
 		return nil, fmt.Errorf("%w: no sidecar", ErrTlsCertSubjectUnavailable)
 	}
 	networkId := sidecar.Id(principal.NetworkId)
 	sidecarId := sidecar.Id(*principal.SidecarId)
-	snapshot, err := self.state(ctx, networkId)
+	homeView, err := self.homeView(ctx, networkId)
 	if err != nil {
 		return nil, err
 	}
@@ -377,18 +406,36 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 			return false
 		},
 	}
-	identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId)
-	if identityPublicKey == nil {
-		return caller, nil
-	}
-	caller.IdentityPublicKey = identityPublicKey
-	caller.MailReceiver = func(id server.Id) []byte {
-		return self.mailReceiverKey(networkId, sidecar.Id(id))
-	}
+	view := self.view
 	ports := []int{}
-	for _, name := range snapshot.Acl.PublishedNames(now) {
-		if !slices.Contains(ports, name.Port) {
-			ports = append(ports, name.Port)
+	if homeView != nil {
+		identityPublicKey, err := self.homeIdentityKey(ctx, principal)
+		if err != nil {
+			return nil, err
+		}
+		if identityPublicKey == nil {
+			return caller, nil
+		}
+		caller.IdentityPublicKey = identityPublicKey
+		// membership says the same of every port
+		view, ports = homeView, []int{tlsCertsHomePort}
+	} else {
+		snapshot, err := self.state(ctx, networkId)
+		if err != nil {
+			return nil, err
+		}
+		identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId)
+		if identityPublicKey == nil {
+			return caller, nil
+		}
+		caller.IdentityPublicKey = identityPublicKey
+		caller.MailReceiver = func(id server.Id) []byte {
+			return self.mailReceiverKey(networkId, sidecar.Id(id))
+		}
+		for _, name := range snapshot.Acl.PublishedNames(now) {
+			if !slices.Contains(ports, name.Port) {
+				ports = append(ports, name.Port)
+			}
 		}
 	}
 	subject := sidecar.AclSidecarSubject(sidecarId)
@@ -396,7 +443,7 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 		for _, port := range ports {
 			socketName := "tls/" + strconv.Itoa(port) + "/" + ownerLabel
 			for _, appMode := range []protocol.AclAppMode{protocol.AclAppMode_ACL_APP_MODE_HTTP, protocol.AclAppMode_ACL_APP_MODE_RAW} {
-				grant, decision := self.view.PublishGrant(networkId, subject, socketName, appMode, now)
+				grant, decision := view.PublishGrant(networkId, subject, socketName, appMode, now)
 				if decision.Allowed && grant != nil {
 					return true
 				}
@@ -404,7 +451,7 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 		}
 		return false
 	}
-	_, admin, err := model.ConfigReseedAdminSidecar(ctx, server.Id(principal.NetworkId), server.Id(*principal.SidecarId))
+	admin, err := self.admin(ctx, server.Id(principal.NetworkId), server.Id(*principal.SidecarId))
 	if err != nil {
 		return nil, fmt.Errorf("%w: the caller's standing: %w", ErrTlsCertSubjectUnavailable, err)
 	}
@@ -420,10 +467,59 @@ type tlsCertSubjectSource struct {
 	states TlsCertsGateStates
 	view   *sidecar.AclGateView
 	// asked at an order's start so a standing not loaded is on its way; may be nil
-	abuse    sidecar.AbuseGate
-	names    func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (label string, aliases []string, err error)
-	scopeOf  func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
+	abuse   sidecar.AbuseGate
+	names   func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (label string, aliases []string, err error)
+	scopeOf func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
+	// TlsCertsInstallDeps' two
+	logStates      func(ctx context.Context, networkId server.Id, states sidecar.AclContractStateSource) (sidecar.AclContractStateSource, error)
+	clientIdentity func(ctx context.Context, networkId server.Id, clientId server.Id) *model.SidecarIdentityView
+	// whether the sidecar's user is an Owner or Admin of the network
+	admin    func(ctx context.Context, networkId server.Id, sidecarId server.Id) (bool, error)
 	settings *TlsCertsInstallSettings
+}
+
+// The gate's view of a network whose log is at home, nil for one whose log api
+// holds, which the cache answers. See the file header.
+func (self *tlsCertSubjectSource) homeView(ctx context.Context, networkId sidecar.Id) (*sidecar.AclGateView, error) {
+	states, err := self.logStates(ctx, server.Id(networkId), self.states)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTlsCertSubjectUnavailable, err)
+	}
+	if _, status := states.State(networkId); status != sidecar.AclGateLocalStore {
+		return nil, nil
+	}
+	return sidecar.NewAclGateView(states, self.abuse, nil), nil
+}
+
+// The identity key of the principal's sidecar in a network whose log is at
+// home: the one its client's binding names, while the identity is active in the
+// network and the network is verified; nil otherwise, which grants nothing. An
+// error is a read that says nothing.
+func (self *tlsCertSubjectSource) homeIdentityKey(ctx context.Context, principal *sidecar.Principal) ([]byte, error) {
+	if !server.SidecarMg1Linked() {
+		return nil, fmt.Errorf("%w: this binary links no identities (MG1)", ErrTlsCertSubjectUnavailable)
+	}
+	if self.abuse == nil {
+		return nil, fmt.Errorf("%w: no standing is read", ErrTlsCertSubjectUnavailable)
+	}
+	verified, ok := self.abuse.Verified(principal.NetworkId)
+	if !ok {
+		return nil, fmt.Errorf("%w: the network's verification is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	if !verified {
+		return nil, nil
+	}
+	var identity *model.SidecarIdentityView
+	if r := server.HandleError(func() {
+		identity = self.clientIdentity(ctx, server.Id(principal.NetworkId), server.Id(principal.ClientId))
+	}); r != nil {
+		return nil, fmt.Errorf("%w: the client's binding did not read", ErrTlsCertSubjectUnavailable)
+	}
+	if identity == nil || identity.NetworkId != server.Id(principal.NetworkId) || identity.SidecarId != server.Id(*principal.SidecarId) ||
+		identity.Status != model.SidecarIdentityStatusActive || len(identity.IdentityPublicKey) == 0 {
+		return nil, nil
+	}
+	return bytes.Clone(identity.IdentityPublicKey), nil
 }
 
 // The ordering desktop can differ from the submitting device. Read fresh
@@ -453,6 +549,13 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 		// a standing not loaded starts loading while the state is read
 		self.abuse.Standing(principal.NetworkId)
 	}
+	homeView, err := self.homeView(ctx, networkId)
+	if err != nil {
+		return nil, err
+	}
+	if homeView != nil {
+		return self.homeSubject(ctx, homeView, principal, now)
+	}
 	snapshot, err := self.state(ctx, networkId)
 	if err != nil {
 		return nil, err
@@ -475,6 +578,32 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 	if !granted {
 		return &TlsCertSubject{IdentityPublicKey: identityPublicKey}, nil
 	}
+	return self.grantedSubject(ctx, networkId, identityPublicKey, scope, scoped)
+}
+
+// The subject in a network whose log is at home. See the file header.
+func (self *tlsCertSubjectSource) homeSubject(ctx context.Context, view *sidecar.AclGateView, principal *sidecar.Principal, now time.Time) (*TlsCertSubject, error) {
+	networkId := sidecar.Id(principal.NetworkId)
+	identityPublicKey, err := self.homeIdentityKey(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
+	if identityPublicKey == nil {
+		return &TlsCertSubject{}, nil
+	}
+	decision := view.MayListen(networkId, sidecar.AclSidecarSubject(sidecar.Id(*principal.SidecarId)), sidecar.AclSocketName{PublicName: tlsCertsMailListenName}, now)
+	if err := tlsCertUnloaded(decision); err != nil {
+		return nil, err
+	}
+	if !decision.Allowed {
+		// a halted network
+		return &TlsCertSubject{IdentityPublicKey: identityPublicKey}, nil
+	}
+	return self.grantedSubject(ctx, networkId, identityPublicKey, sidecar.AclScope{}, false)
+}
+
+// A granted sidecar's subject: its key and the set it orders for.
+func (self *tlsCertSubjectSource) grantedSubject(ctx context.Context, networkId sidecar.Id, identityPublicKey []byte, scope sidecar.AclScope, scoped bool) (*TlsCertSubject, error) {
 	label, aliases, err := self.names(ctx, networkId, self.root, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the network's names: %w", ErrTlsCertSubjectUnavailable, err)
@@ -574,23 +703,26 @@ func tlsCertIdentityKey(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id)
 	return nil
 }
 
+// An error for a refusal that says nothing of the subject: a state or a
+// standing the view has not loaded.
+func tlsCertUnloaded(decision sidecar.AclDecision) error {
+	if !decision.Allowed && decision.Reason == sidecar.AclReasonNoState {
+		return fmt.Errorf("%w: the gate's view of the network is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	return nil
+}
+
 // Whether the gate holds an active smtp/ or tls/ grant of the network for the
 // sidecar at now (the file header's grant row). An error is a refusal that
 // says nothing of the grant: a state or a standing the view has not loaded.
 func (self *tlsCertSubjectSource) granted(snapshot *sidecar.AclGateSnapshot, networkId sidecar.Id, sidecarId sidecar.Id, scope sidecar.AclScope, scoped bool, now time.Time) (bool, error) {
 	subject := sidecar.AclSidecarSubject(sidecarId)
-	unloaded := func(decision sidecar.AclDecision) error {
-		if !decision.Allowed && decision.Reason == sidecar.AclReasonNoState {
-			return fmt.Errorf("%w: the gate's view of the network is not loaded", ErrTlsCertSubjectUnavailable)
-		}
-		return nil
-	}
 	mailName := tlsCertsMailListenName
 	if scoped {
 		mailName += "." + scope.Label
 	}
 	decision := self.view.MayListen(networkId, subject, sidecar.AclSocketName{PublicName: mailName}, now)
-	if err := unloaded(decision); err != nil {
+	if err := tlsCertUnloaded(decision); err != nil {
 		return false, err
 	}
 	if decision.Allowed {
@@ -606,7 +738,7 @@ func (self *tlsCertSubjectSource) granted(snapshot *sidecar.AclGateSnapshot, net
 		socketName := "tls/" + strconv.Itoa(name.Port) + "/" + host
 		for _, appMode := range []protocol.AclAppMode{protocol.AclAppMode_ACL_APP_MODE_HTTP, protocol.AclAppMode_ACL_APP_MODE_RAW} {
 			grant, decision := self.view.PublishGrant(networkId, subject, socketName, appMode, now)
-			if err := unloaded(decision); err != nil {
+			if err := tlsCertUnloaded(decision); err != nil {
 				return false, err
 			}
 			if decision.Allowed && grant != nil {

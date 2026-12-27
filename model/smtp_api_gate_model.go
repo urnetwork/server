@@ -20,6 +20,10 @@ package model
 //	burn        POST /mail/burned (mail_burned_model.go), which takes a burn back too: AclGateView.MayBurnMailAddress,
 //	            with the standing and the unavailable answers of mail_send
 //
+// A network that keeps its own log (NetworkLogStates; owner decision 816) has no rows here to judge by. Any sidecar of
+// it passes mail_send and burn on membership alone, the standing and the routes' own checks as before, and reads the
+// reports' fields without their sealed copies (§14.14).
+//
 // No check reads an alias, a recipient or a client IP (I-13). Safe for concurrent use.
 
 import (
@@ -52,9 +56,13 @@ func (self *smtpApiCacheGate) MaySendMail(ctx context.Context, networkId server.
 	if self.states == nil {
 		return false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
 	}
+	states, err := NetworkLogStates(ctx, networkId, self.states)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrSmtpApiUnavailable, err)
+	}
 	// a view of this one call: its standing is the asked network's, read at now
 	standing := &smtpApiNetworkStanding{ctx: ctx, networkId: networkId, now: now}
-	decision := sidecar.NewAclGateView(self.states, standing, nil).MaySendMail(sidecar.Id(networkId), sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), now)
+	decision := sidecar.NewAclGateView(states, standing, nil).MaySendMail(sidecar.Id(networkId), sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), now)
 	switch {
 	case decision.Allowed:
 		return true, nil
@@ -69,8 +77,12 @@ func (self *smtpApiCacheGate) MayBurnMailAddress(ctx context.Context, networkId 
 	if self.states == nil {
 		return false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
 	}
+	states, err := NetworkLogStates(ctx, networkId, self.states)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrSmtpApiUnavailable, err)
+	}
 	standing := &smtpApiNetworkStanding{ctx: ctx, networkId: networkId, now: now}
-	decision := sidecar.NewAclGateView(self.states, standing, nil).MayBurnMailAddress(sidecar.Id(networkId), sidecar.Id(sidecarId), now)
+	decision := sidecar.NewAclGateView(states, standing, nil).MayBurnMailAddress(sidecar.Id(networkId), sidecar.Id(sidecarId), now)
 	switch {
 	case decision.Allowed:
 		return true, nil
@@ -81,21 +93,30 @@ func (self *smtpApiCacheGate) MayBurnMailAddress(ctx context.Context, networkId 
 }
 
 // See SmtpApiGate.
-func (self *smtpApiCacheGate) MayReadReports(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (bool, error) {
+func (self *smtpApiCacheGate) MayReadReports(ctx context.Context, networkId server.Id, sidecarId server.Id, now time.Time) (allowed bool, sealed bool, returnErr error) {
 	if self.states == nil {
-		return false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
+		return false, false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
 	}
-	snapshot := sidecar.RequestAclGateSnapshot(self.states, sidecar.Id(networkId))
-	if snapshot == nil || snapshot.Acl == nil {
-		self.states.Changed(sidecar.Id(networkId))
-		return false, fmt.Errorf("%w: the network's verified state is not loaded", ErrSmtpApiUnavailable)
+	states, err := NetworkLogStates(ctx, networkId, self.states)
+	if err != nil {
+		return false, false, fmt.Errorf("%w: %w", ErrSmtpApiUnavailable, err)
+	}
+	snapshot, status := states.State(sidecar.Id(networkId))
+	if status == sidecar.AclGateLocalStore {
+		// no rows say who reads the network mail key's repo, so no sealed copy goes to anybody
+		return true, false, nil
+	}
+	if status != sidecar.AclGateLoaded || snapshot == nil || snapshot.Acl == nil {
+		states.Changed(sidecar.Id(networkId))
+		return false, false, fmt.Errorf("%w: the network's verified state is not loaded", ErrSmtpApiUnavailable)
 	}
 	repoId, found := snapshot.Acl.NetworkMailKeyRepo()
 	if !found {
-		return false, nil
+		return false, false, nil
 	}
 	access := snapshot.Acl.EvsAccess(sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), repoId, sidecar.AclTokenAudienceEvs, now)
-	return access.Rights.Has(sidecar.AclEvsRead), nil
+	allowed = access.Rights.Has(sidecar.AclEvsRead)
+	return allowed, allowed, nil
 }
 
 // §21.7's standing of the one network a mail_send check asks, read from Postgres when the view asks it

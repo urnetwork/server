@@ -39,7 +39,6 @@ func newBridgeShareRouteSides(t *testing.T, tb testing.TB, ctx context.Context, 
 		networkIds = append(networkIds, fmt.Sprintf("%q", side.networkId))
 	}
 	tb.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n", strings.Join(networkIds, ", "))))
-	tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	for _, side := range sides {
 		side.sidecar = newSidecarRouteClient(t, side.routeAccessDbFixture, nil, nil)
 		if status, code, _ := side.sidecar.bind(side.sidecar.binding(1)); status != http.StatusOK {

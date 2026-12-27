@@ -6,11 +6,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -36,8 +38,6 @@ var agentKeySpecOwnAnswerRoutes = map[string]bool{
 	"POST /sn/wallet/hotkey-delegation/history": true,
 	// reads a bearer only to link an identity, and answers a key own_sign_in
 	"POST /auth/sso-sign-in": true,
-	// reads the repair in its body alone, and answers any other word expired
-	"POST /auth/team-repair": true,
 	// a Team's SCIM bearer is a credential of its own kind, and any other is answered 401
 	"GET /scim/v2/([^/]+)/ServiceProviderConfig": true,
 	"GET /scim/v2/([^/]+)/ResourceTypes":         true,
@@ -137,6 +137,30 @@ func TestSpecDocumentsTheAgentKeyRefusal(t *testing.T) {
 	agentKeySpecRefusals(t)
 }
 
+// What some routes answer the bare request below before they ask who calls: 503
+// or 404 where this process does not hold their part, 400 where a request has to
+// name something. Behind the same gates, whoever asks who calls refuses the key.
+var agentKeySpecAnswersFirst = map[string]int{
+	"DELETE /mail/direct-mx":           http.StatusServiceUnavailable,
+	"POST /mail/direct-mx":             http.StatusServiceUnavailable,
+	"GET /mail/records":                http.StatusServiceUnavailable,
+	"POST /mail/records/check":         http.StatusServiceUnavailable,
+	"POST /mail/records/repair":        http.StatusServiceUnavailable,
+	"GET /mail/status":                 http.StatusServiceUnavailable,
+	"POST /mail/burned":                http.StatusServiceUnavailable,
+	"POST /mail/disable":               http.StatusServiceUnavailable,
+	"POST /mail/enable":                http.StatusServiceUnavailable,
+	"POST /mail/enable-again":          http.StatusServiceUnavailable,
+	"POST /network/dns/connect":        http.StatusServiceUnavailable,
+	"POST /network/dns/dmarc-manage":   http.StatusServiceUnavailable,
+	"GET /sidecar/sync/poll":           http.StatusServiceUnavailable,
+	"POST /compute/credits/x402":       http.StatusNotFound,
+	"GET /sidecar/identity":            http.StatusBadRequest,
+	"GET /sidecar/signing-key/([^/]+)": http.StatusBadRequest,
+	"POST /sidecar/cloud-invite":       http.StatusBadRequest,
+	"POST /sidecar/enclave-invite":     http.StatusBadRequest,
+}
+
 // Every route the spec says refuses an agent key answers a real one 403 with
 // the message the spec gives.
 func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
@@ -145,6 +169,15 @@ func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		self := newAgentKeyDbFixture(t, ctx, agentKeyDbTestCaps())
+		routes := map[string]*router.Route{}
+		for _, route := range Routes() {
+			routes[routeAccessKey(route)] = route
+		}
+		for key := range agentKeySpecAnswersFirst {
+			if !refusals[key] {
+				t.Errorf("agentKeySpecAnswersFirst names %s, which the spec does not say refuses an agent key", key)
+			}
+		}
 		for key := range refusals {
 			// the admin sweep covers the routes that answer in their own shape
 			if agentKeyRefusalOwnShapeRoutes[key] {
@@ -157,6 +190,14 @@ func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
 				body = map[string]any{}
 			}
 			w := self.serve(method, path, self.agent(), body)
+			if first, ok := agentKeySpecAnswersFirst[key]; ok && w.Code == first {
+				var authErr error
+				serveStubbedSignIn(routes[key], self.agent(), &authErr)
+				if !errors.Is(authErr, session.ErrAgentKeyRouteRefused) {
+					t.Errorf("%s: an agent key signs in behind the route's gates: %v", key, authErr)
+				}
+				continue
+			}
 			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != session.AgentKeyRouteRefusedMessage {
 				t.Errorf("%s: an agent key is answered %d %q, want 403 %q", key, w.Code, w.Body.String(), session.AgentKeyRouteRefusedMessage)
 			}

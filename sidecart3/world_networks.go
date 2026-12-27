@@ -1018,13 +1018,12 @@ func (self *T3Network) AddSidecars(ctx context.Context, count int, settings func
 	return self.AddSidecarsWith(ctx, &T3EnrollArgs{Count: count, Settings: settings})
 }
 
-// Marks the network as one whose log our servers hold, as api marks it before its first base (ClaimNetworkLogHosted),
-// whatever its plan. A Community network's devices, and a Pro one's without a compute plan, otherwise read from their
+// Marks the network as one whose log our servers hold already, whatever its plan (model.Testing_HoldNetworkLog). A Community network's devices, and a Pro one's without a compute plan, otherwise read from their
 // limits that the log is on their own storage (DESIGN.md §20.7, §11.13.1), and a world's sidecars hold none: a Pro
 // balance alone doesn't change that. AddSidecarsWith calls it before the first device reads them; a test whose first
-// device is not the world's own calls it itself. Refused, 409 local_store, once the rule for new networks is on.
+// device is not the world's own calls it itself.
 func (self *T3Network) HoldLog(ctx context.Context) error {
-	if err := model.ClaimNetworkLogHosted(ctx, self.NetworkId); err != nil {
+	if err := model.Testing_HoldNetworkLog(ctx, self.NetworkId); err != nil {
 		return fmt.Errorf("%s's log at our servers: %w", self.Name, err)
 	}
 	return nil
@@ -1048,12 +1047,18 @@ type T3EnrollArgs struct {
 	// prefixes may run at once on one network. "": the network's name, each numbered from the network's count, one call
 	// at a time.
 	Name string
+	// What the one device enrolls with as it is, in place of an auth key made here: an enclave's own keys with the key
+	// and the anchor of its bundle. Tags still says what its key carries, and Count is 1.
+	Credential *sidecar.SidecarEnrollCredential
 }
 
 // AddSidecars under args: each device enrolled from an auth key args' credential makes, carrying args' tags, so a
 // team's member enrolls its own devices and a tag owner its tagged ones. One call at a time per network, unless each
 // names a prefix of its own (T3EnrollArgs.Name).
 func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) ([]*T3Device, error) {
+	if args.Credential != nil && args.Count != 1 {
+		return nil, fmt.Errorf("one credential enrolls one device, not %d", args.Count)
+	}
 	if err := self.HoldLog(ctx); err != nil {
 		return nil, err
 	}
@@ -1083,7 +1088,7 @@ func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) 
 			tickets <- struct{}{}
 			defer func() { <-tickets }()
 			name := fmt.Sprintf("%s-%d", prefix, start+index)
-			added[index], errs[index] = self.enroll(ctx, name, root, memberId, args.Tags, settings)
+			added[index], errs[index] = self.enroll(ctx, name, root, memberId, args.Tags, args.Credential, settings)
 		})
 	}
 	group.Wait()
@@ -1101,12 +1106,16 @@ func (self *T3Network) AddSidecarsWith(ctx context.Context, args *T3EnrollArgs) 
 	return added, nil
 }
 
-// One sidecar named name enrolled from a fresh auth key root makes with tags, Online, the device of memberId (zero
-// for a tagged one). It runs until the world closes, ctx bounding only its enrollment.
-func (self *T3Network) enroll(ctx context.Context, name string, root string, memberId sidecar.Id, tags []string, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*T3Device, error) {
-	authKey, err := self.authKeyAs(ctx, root, tags)
-	if err != nil {
-		return nil, err
+// One sidecar named name enrolled from credential, or with none from a fresh auth key root makes with tags, Online, the
+// device of memberId (zero for a tagged one). It runs until the world closes, ctx bounding only its enrollment.
+func (self *T3Network) enroll(ctx context.Context, name string, root string, memberId sidecar.Id, tags []string,
+	credential *sidecar.SidecarEnrollCredential, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*T3Device, error) {
+	if credential == nil {
+		authKey, err := self.authKeyAs(ctx, root, tags)
+		if err != nil {
+			return nil, err
+		}
+		credential = &sidecar.SidecarEnrollCredential{AuthKey: authKey}
 	}
 	sidecarSettings := sidecar.DefaultSidecarSettings()
 	if !self.world.settings.FakeGkm && 0 < self.world.settings.KeyResyncInterval {
@@ -1119,7 +1128,7 @@ func (self *T3Network) enroll(ctx context.Context, name string, root string, mem
 	if err != nil {
 		return nil, err
 	}
-	if err := running.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{AuthKey: authKey}); err != nil {
+	if err := running.EnrollOnline(ctx, credential); err != nil {
 		running.Close()
 		return nil, err
 	}

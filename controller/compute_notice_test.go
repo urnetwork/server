@@ -67,14 +67,10 @@ func TestComputeNoticeHintOverrunOnEveryPlan(t *testing.T) {
 					server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
 				})
 			}
-			for _, communityLocal := range []bool{false, true} {
-				restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: communityLocal})
-				err := notifier.HintOverrun(nil, ctx, networkId, nil)
-				restore()
-				readsRoles := !communityLocal || plan.compute || plan.team
-				if readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !readsRoles && err != nil {
-					t.Errorf("%s, Community's rules %t: %v", plan.name, communityLocal, err)
-				}
+			err := notifier.HintOverrun(nil, ctx, networkId, nil)
+			readsRoles := plan.compute || plan.team
+			if readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !readsRoles && err != nil {
+				t.Errorf("%s: %v", plan.name, err)
 			}
 		}
 	})
@@ -173,6 +169,26 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 	}
 	if computeNoticeUsd(4_000_000) != "< $0.01" || computeNoticeUsd(-1_250_000_000) != "-$1.25" || computeNoticeUsd(0) != "$0.00" {
 		t.Error("an amount's words")
+	}
+}
+
+// A monthly plan's notice links Stripe's page of the unpaid invoice, where a payment that waits for the bank is
+// confirmed, and says nothing of it where Stripe named none.
+func TestComputeNoticeOfAnUnpaidPlanLinksItsInvoice(t *testing.T) {
+	for _, payUrl := range []string{"", "https://invoice.stripe.com/i/synthetic?s=1&t=2"} {
+		template := computeNoticeTemplateOf(&sidecarcontroller.ComputeNotice{
+			NetworkId: server.NewId(), Kind: sidecarcontroller.ComputeNoticeMonthlyFailed, Key: "k", AmountNanoUsd: 20_000_000_000, PayUrl: payUrl,
+		}, "")
+		template.nameNetwork("Synthetic")
+		_, bodyHtml, bodyText, err := RenderEmailTemplate(template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked := payUrl != ""
+		if strings.Contains(bodyText, "Stripe's page") != linked || strings.Contains(bodyText, "https://invoice.stripe.com/") != linked ||
+			strings.Contains(bodyHtml, `href="https://invoice.stripe.com/i/synthetic`) != linked || linked && !strings.Contains(bodyText, payUrl) {
+			t.Fatalf("%q: %s", payUrl, bodyText)
+		}
 	}
 }
 

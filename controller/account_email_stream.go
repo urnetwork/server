@@ -100,6 +100,7 @@ func init() {
 		(&SecurityPayoutWalletChangedTemplate{}).Name(),
 		(&SecurityRecoveryCodeUsedTemplate{}).Name(),
 		(&SecuritySignInChangedTemplate{}).Name(),
+		(&IndexerRestartedTemplate{}).Name(),
 	)
 	registerAccountEmailStreams(accountEmailClassBilling, "",
 		(&SubscriptionTransferBalanceCodeTemplate{}).Name(),

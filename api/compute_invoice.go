@@ -14,12 +14,19 @@ import (
 var computeApiInvoice = controller.CreateCryptoPaymentIntent
 
 // Only a presently admitted member device on this network can start the
-// invoice. A request never authorizes a spend or a broker purchase.
+// invoice, or the person's own sign-in where the network keeps its own storage
+// and api knows no device's member. A request never authorizes a spend or a
+// broker purchase.
 func computeApiBindInvoice(client *session.ClientSession, caller *handler.ComputeApiCaller) {
 	jwt := client.ByJwt
-	if jwt == nil || jwt.ClientId == nil || client.ApiKeyAuthenticated || client.UnsignedIdentity ||
-		jwt.GuestMode || jwt.LagGuest || caller.Credential != handler.ComputeApiCredentialSidecar ||
+	if jwt == nil || client.ApiKeyAuthenticated || jwt.ApiKeyId != nil || client.UnsignedIdentity ||
+		jwt.GuestMode || jwt.LagGuest ||
 		caller.MemberId == nil || caller.NetworkId != jwt.NetworkId || !caller.MayBuy() {
+		return
+	}
+	device := jwt.ClientId != nil && caller.Credential == handler.ComputeApiCredentialSidecar
+	person := jwt.ClientId == nil && caller.Credential == handler.ComputeApiCredentialNetwork && caller.Community
+	if !device && !person {
 		return
 	}
 	caller.CryptoInvoice = func(asset string, quantity int64) (*sidecar.ComputeInvoice, error) {

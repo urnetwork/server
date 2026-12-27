@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -192,6 +193,77 @@ func TestDnsRecordsJudgeEachOwnerInItsScope(t *testing.T) {
 		SetDnsScopeLabelSource(nil)
 		if _, err := world.write(ctx, testDnsUpsert("mail2.web."+scopeApex, "A", "11.22.33.44")); testDnsApiError(t, err).Status != http.StatusBadRequest {
 			t.Errorf("no source: %v", err)
+		}
+	})
+}
+
+// Installs the scope source of a process that has read no log yet: its own gate cache over an empty store.
+func testDnsScopeSourceUnread(t testing.TB, ctx context.Context) {
+	t.Helper()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	settings := sidecar.DefaultAclGateSettings()
+	settings.PollInterval = 0
+	settings.Log = sidecar.NewNoopLogger()
+	source := sidecar.NewAclGateDirectSource(sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil), sidecartest.NewFakeBlobs(clock, nil, nil, nil), settings)
+	cache := sidecar.NewAclGateCache(ctx, source, clock, settings)
+	t.Cleanup(cache.Close)
+	t.Cleanup(SetDnsScopeLabelSource(DnsScopeLabelSourceOf(cache)))
+}
+
+// Gives the network a head row, and api its log, as its first base does.
+func testDnsLogAtApi(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_acl_head (network_id, version, chain) VALUES ($1, 1, $2)`, networkId, make([]byte, 32)))
+		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+	})
+}
+
+// A user's record is judged by the network's scope labels, never by their absence: a process that has not read them
+// yet writes none and says to ask again, a scope's own name among them, while a delete, which no label decides, goes
+// through. Once they are read the scope's name is refused and another passes. A network with no log at api, and one
+// that keeps its own, take their one-label hosts at once, and no host two labels down.
+func TestDnsRecordsWaitForTheScopeLabels(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		if _, err := world.write(ctx, testDnsUpsert("old."+world.apex, "A", "11.22.33.44")); err != nil {
+			t.Fatal(err)
+		}
+		testDnsScopeSourceUnread(t, ctx)
+		// no log at api: nothing to wait for
+		if _, err := world.write(ctx, testDnsUpsert("early."+world.apex, "A", "11.22.33.44")); err != nil {
+			t.Errorf("a network with no log at api: %v", err)
+		}
+		testDnsLogAtApi(ctx, world.networkId)
+		before := world.serial(t, ctx)
+		for _, owner := range []string{"eng." + world.apex, "web." + world.apex, "web.eng." + world.apex} {
+			if _, err := world.write(ctx, testDnsUpsert(owner, "A", "11.22.33.44")); testDnsApiError(t, err).Status != http.StatusServiceUnavailable {
+				t.Errorf("%s before the labels are read: %v", owner, err)
+			}
+		}
+		if after := world.serial(t, ctx); after != before {
+			t.Errorf("a write that waits took serial %d", after)
+		}
+		if _, err := world.write(ctx, &sidecar.DnsRecordsRequest{Deletes: []sidecar.DnsRecordDelete{{Name: "old." + world.apex, Type: "A"}}}); err != nil {
+			t.Errorf("a delete before the labels are read: %v", err)
+		}
+		// in a downgrade's grace the head stands and the network keeps its own log
+		testingLogMoved(t, ctx, world.networkId)
+		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})
+		if _, err := world.write(ctx, testDnsUpsert("home."+world.apex, "A", "11.22.33.44")); err != nil {
+			t.Errorf("a host of a network that keeps its own log: %v", err)
+		}
+		if _, err := world.write(ctx, testDnsUpsert("web.eng."+world.apex, "A", "11.22.33.44")); testDnsApiError(t, err).Status != http.StatusBadRequest {
+			t.Errorf("a scope's host nothing proves: %v", err)
+		}
+		restore()
+
+		testDnsScopeSource(t, world.networkId, "eng")
+		if _, err := world.write(ctx, testDnsUpsert("eng."+world.apex, "A", "11.22.33.44")); testDnsApiError(t, err).Status != http.StatusBadRequest {
+			t.Errorf("a scope's own name: %v", err)
+		}
+		if _, err := world.write(ctx, testDnsUpsert("web."+world.apex, "A", "11.22.33.44")); err != nil {
+			t.Errorf("a host once the labels are read: %v", err)
 		}
 	})
 }

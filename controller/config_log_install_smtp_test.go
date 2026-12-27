@@ -31,7 +31,7 @@ func TestApiProjectionInstallsTheSmtpRoutesChecks(t *testing.T) {
 	if allowed, err := gate.MaySendMail(t.Context(), networkId, sidecarId, now); allowed || !errors.Is(err, model.ErrSmtpApiUnavailable) {
 		t.Errorf("mail_send for a network the cache has not loaded: %t, %v", allowed, err)
 	}
-	if allowed, err := gate.MayReadReports(t.Context(), networkId, sidecarId, now); allowed || !errors.Is(err, model.ErrSmtpApiUnavailable) {
+	if allowed, _, err := gate.MayReadReports(t.Context(), networkId, sidecarId, now); allowed || !errors.Is(err, model.ErrSmtpApiUnavailable) {
 		t.Errorf("the reports read for a network the cache has not loaded: %t, %v", allowed, err)
 	}
 	closeViews()

@@ -13,8 +13,10 @@ import (
 )
 
 // The sidecar gates, config/<env>/sidecar.yml (§19.11, D-OPS-10). The file is
-// optional and inert when absent, like onboarding.yml, and services reread it,
-// so a gate changes with a config push and no deploy:
+// optional and inert when absent, like onboarding.yml. Services reread it, but a
+// container mounts one config version for as long as it runs, so an edit here
+// reaches a block at its next start. What reaches a running block is a switch
+// sent live, which is laid over the file (sidecar_switches_live.go):
 //
 //	sidecar:
 //	  availability: {enabled: false}
@@ -29,7 +31,6 @@ import (
 //	  acl_contract_gate: {enabled: false}
 //	  certs: {enabled: false}
 //	  dnsedge: {enabled: false}
-//	  own_storage: {enabled: false}
 //	  storage_move: {enabled: false}
 //	  reseed: false
 //	  place_new: meta-1
@@ -69,15 +70,11 @@ import (
 // UDP 53, only when it reads on as a block starts; a block reads it at start
 // alone, so a change reaches a block at its next start. It is the server's own,
 // never listed to a client.
-// own_storage is the rule that a new network whose plan keeps its own storage
-// (Community, and Pro without a compute plan) keeps its authorization log and
-// its storage on its own devices (owner decisions 816 and 1188). Unlike every
-// other key it goes one way: the first process that reads it on starts the rule
-// in the database, every process follows that row, and turning the key off
-// again changes nothing, since logs written since are on people's own devices
-// (model/network_log_rule_follow.go). So it is turned on only once the apps that
-// keep a network's storage are out. A network our servers hold storage of keeps
-// it there. It is the server's own, never listed to a client.
+// own_storage was the switch of the rule that a network whose plan keeps its own
+// storage (Community, and Pro without a compute plan) keeps its log and its
+// storage on its own devices. The rule has no switch any more (owner decision
+// 1493; model/network_log_hosted.go): a file that still names the key reads as
+// one without it, whatever its value, and the log says so.
 // storage_move lets a device move its network's log and storage to our servers
 // (owner decision 1322; model/network_log_arrival.go), and so lets such a
 // network buy a Team. Off, api reserves no log; one it reserved already is
@@ -139,18 +136,25 @@ func (self *SidecarConfig) Dnsedge() bool {
 	return self.Switch(SidecarSwitchDnsedge)
 }
 
-// The rule that a new network whose plan keeps its own storage keeps its log
-// itself, which model.FollowNetworkOwnStorageRule starts for good.
-const SidecarSwitchOwnStorage = "own_storage"
+// The key of a switch that is gone, which an old file may still hold.
+const sidecarConfigOwnStorageKey = "own_storage"
 
-// Whether the file asks for that rule: off, absent or unreadable on a first
-// read asking for nothing. Whether it holds is the database's to say.
-func (self *SidecarConfig) OwnStorage() bool {
-	return self.Switch(SidecarSwitchOwnStorage)
-}
+// Whether this process has said that it ignores that key.
+var sidecarConfigOwnStorageSaid atomic.Bool
 
 // The move of a network's log and storage from its own devices to our servers.
 const SidecarSwitchStorageMove = "storage_move"
+
+// The limits of the plans, for a day on which a count is wrong and stops people who are within their plan.
+const SidecarSwitchPlanLimits = "plan_limits"
+
+// Whether the plans' limits hold where pro.yml enforces them (owner decision 1496). Unlike every other switch it is
+// on where the file does not name it, or cannot be read: only a plan_limits that is there and off, or closed live,
+// lifts them. The guards against abuse are no plan's and never ask it.
+func (self *SidecarConfig) PlanLimits() bool {
+	open, named := self.switches[SidecarSwitchPlanLimits]
+	return !named || open
+}
 
 // Whether api takes a device's log over: off, absent or unreadable on a first
 // read taking none.
@@ -160,6 +164,10 @@ func (self *SidecarConfig) StorageMove() bool {
 
 // Settings of the reader.
 type SidecarConfigSettings struct {
+	// How long one read of the live switches answers, where the container has
+	// them (sidecar_switches_live.go): 20 s, so that with the host's own looks at
+	// the table a switch sent live is everywhere within a minute.
+	SwitchesRereadInterval time.Duration
 	// How long one read answers before the next. §19.11 fixes 60 s for every
 	// service, so a gate moves everywhere within a minute of a config push.
 	// Non-positive rereads on every call.
@@ -171,8 +179,9 @@ type SidecarConfigSettings struct {
 // §19.11's interval.
 func DefaultSidecarConfigSettings() *SidecarConfigSettings {
 	return &SidecarConfigSettings{
-		RereadInterval:   60 * time.Second,
-		AdmissionTimeout: 5 * time.Second,
+		RereadInterval:         60 * time.Second,
+		SwitchesRereadInterval: 20 * time.Second,
+		AdmissionTimeout:       5 * time.Second,
 	}
 }
 
@@ -222,8 +231,9 @@ type sidecarConfigYaml struct {
 		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
-		OwnStorage        *sidecarSwitchYaml `yaml:"own_storage"`
+		OwnStorage        yaml.Node          `yaml:"own_storage"` // ignored, whatever it holds
 		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
+		PlanLimits        *sidecarSwitchYaml `yaml:"plan_limits"`
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
@@ -412,12 +422,17 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchAclContractGate: y.Sidecar.AclContractGate,
 		SidecarSwitchCerts:           y.Sidecar.Certs,
 		SidecarSwitchDnsedge:         y.Sidecar.Dnsedge,
-		SidecarSwitchOwnStorage:      y.Sidecar.OwnStorage,
 		SidecarSwitchStorageMove:     y.Sidecar.StorageMove,
 	} {
 		config.switches[name] = value != nil && value.Enabled
 	}
+	if y.Sidecar.PlanLimits != nil {
+		config.switches[SidecarSwitchPlanLimits] = y.Sidecar.PlanLimits.Enabled
+	}
 	config.escrowDrawOrderNamed = y.Sidecar.EscrowDrawOrder != nil
+	if !y.Sidecar.OwnStorage.IsZero() && !sidecarConfigOwnStorageSaid.Swap(true) {
+		glog.Infof("[sidecar]%s still sets %s, which is ignored: a network whose plan keeps its own storage always does\n", sidecarConfigResourceName, sidecarConfigOwnStorageKey)
+	}
 	if grace := y.Sidecar.DowngradeGrace; grace != nil {
 		config.downgradeGraceMode = parseSidecarDowngradeGraceMode(grace.Mode)
 	}
@@ -513,38 +528,49 @@ func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
 	return
 }
 
-// A read and when it was taken.
+// A read of the file and of the live switches, and when each was taken.
 type sidecarConfigRead struct {
-	config   *SidecarConfig
+	// the file with the switches laid over it; the file itself when there are none
+	config *SidecarConfig
+
+	file     *SidecarConfig
 	readTime time.Time
+
+	// nil in a container without live switches
+	switches     *sidecarSwitchesRead
+	switchesTime time.Time
 }
 
 // Answers from the latest read and rereads once it is older than the settings
 // allow. One caller rereads while the rest keep the latest read, so a reread
 // never queues requests. Safe for concurrent use.
 type sidecarConfigReader struct {
-	settings  *SidecarConfigSettings
-	now       func() time.Time
-	load      func(previous *SidecarConfig) *SidecarConfig
-	rereading atomic.Bool
-	latest    atomic.Pointer[sidecarConfigRead]
+	settings *SidecarConfigSettings
+	now      func() time.Time
+	load     func(previous *SidecarConfig) *SidecarConfig
+	// nil reads no live switches
+	loadSwitches func(previous *sidecarSwitchesRead) *sidecarSwitchesRead
+	rereading    atomic.Bool
+	latest       atomic.Pointer[sidecarConfigRead]
 }
 
 // A reader of the file on the wall clock.
 func newSidecarConfigReader(settings *SidecarConfigSettings) *sidecarConfigReader {
 	return &sidecarConfigReader{
-		settings: settings,
-		now:      time.Now,
-		load:     loadSidecarConfig,
+		settings:     settings,
+		now:          time.Now,
+		load:         loadSidecarConfig,
+		loadSwitches: loadSidecarSwitches,
 	}
 }
 
 // The latest read, taken again first when it is stale and no other caller is
-// taking it.
+// taking it. The live switches grow stale sooner than the file.
 func (self *sidecarConfigReader) get() *SidecarConfig {
 	now := self.now()
 	read := self.latest.Load()
-	if read != nil && now.Sub(read.readTime) < self.settings.RereadInterval {
+	fileFresh := read != nil && now.Sub(read.readTime) < self.settings.RereadInterval
+	if fileFresh && (read.switches == nil || now.Sub(read.switchesTime) < self.settings.SwitchesRereadInterval) {
 		return read.config
 	}
 	if self.rereading.CompareAndSwap(false, true) {
@@ -552,13 +578,22 @@ func (self *sidecarConfigReader) get() *SidecarConfig {
 	} else if read != nil {
 		return read.config
 	}
-	var previous *SidecarConfig
+	previous := &sidecarConfigRead{}
 	if read != nil {
-		previous = read.config
+		previous = read
 	}
-	config := self.load(previous)
-	self.latest.Store(&sidecarConfigRead{config: config, readTime: now})
-	return config
+	next := *previous
+	if !fileFresh {
+		next.file, next.readTime = self.load(previous.file), now
+	}
+	if self.loadSwitches != nil {
+		next.switches, next.switchesTime = self.loadSwitches(previous.switches), now
+	}
+	if read == nil || next.file != previous.file || next.switches != previous.switches {
+		next.config = next.file.withLiveSwitches(next.switches)
+	}
+	self.latest.Store(&next)
+	return next.config
 }
 
 // The process's reader. The file is the process's, so unlike a budget it has one
@@ -595,7 +630,9 @@ func Testing_RereadSidecarConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(sidecarConfigResourceName, []byte(yaml))
 	if read := defaultSidecarConfigReader.latest.Load(); read != nil {
 		// a zero read time is always older than the interval
-		defaultSidecarConfigReader.latest.Store(&sidecarConfigRead{config: read.config})
+		stale := *read
+		stale.readTime = time.Time{}
+		defaultSidecarConfigReader.latest.Store(&stale)
 	}
 	return func() {
 		pop()

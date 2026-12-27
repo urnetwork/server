@@ -80,7 +80,7 @@ func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 		settings := sidecar.DefaultWebSearchSettings()
 		sealed, answerKey, err := sidecar.WebSearchSealPayee(signer.PublicKey(), &protocol.SearchPayee{
 			PayTo: payee[:], Nonce: nonce[:],
-		}, &sidecar.WebSearchSealBinding{Amount: amount, Asset: asset, Network: offer.Network}, settings)
+		}, &sidecar.WebSearchSealBinding{Engine: sidecar.WebSearchEngineParallel, Amount: amount, Asset: asset, Network: offer.Network}, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func TestE2eSearchAuthorizationThroughComputeHost(t *testing.T) {
 		requestId := sidecar.NewId()
 		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ComputeSearchAuthorizeRequest{
 			CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, SealedPayee: sealed,
-			Amount: amount, Asset: asset[:], Network: offer.Network,
+			Amount: amount, Asset: asset[:], Network: offer.Network, Engine: sidecar.WebSearchEngineParallel,
 		})
 		if err != nil {
 			t.Fatal(err)

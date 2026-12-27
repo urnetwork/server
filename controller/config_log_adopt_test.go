@@ -29,7 +29,6 @@ import (
 func TestNetworkConfigAdoptOnEveryPlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		installTestConfigLogSequencer(t, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()))
 		start := server.NowUtc().Add(-time.Hour)
 		for _, plan := range []struct {
@@ -78,7 +77,7 @@ func TestNetworkConfigAdoptOnEveryPlan(t *testing.T) {
 func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-local")
 		networkId := clientSession.ByJwt.NetworkId
 		keys := newSidecarBindTestKeys(t)

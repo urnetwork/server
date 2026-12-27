@@ -24,9 +24,9 @@ package model
 //
 // On Community a production reaches only what URnetwork holds (D-ABUSE-9; storage-community-abuse). Each entry names
 // the networks it reaches (AbuseProductionRow.Networks), and one reading per network at production time decides them,
-// a network being Community here, as NetworkLogLocal reads it, while Community's rules hold at api
-// (NetworkLogLocalSettings.CommunityLocal) and it keeps its own storage, read at the source of truth, as Community does
-// and Pro without a compute plan (§11.13.1; networkKeepsOwnStorageOf). A compute plan's and a Team's read as before:
+// a network being Community here, as NetworkLogLocal reads it, while it keeps its own storage, read at the source of
+// truth, as Community does and Pro without a compute plan (§11.13.1; networkKeepsOwnStorageOf). A compute plan's and
+// a Team's read as before:
 //
 //   - the server rows, accounts to sends, on every network;
 //   - the store's rows, the reach graph, evs's and gkm's, only where URnetwork holds the network's store: on a
@@ -280,7 +280,7 @@ func currentAbuseProductionSocketStore() socketsservice.SocketStore {
 
 // What a production finds URnetwork holding of one network, read once at production time (see the file header).
 type abuseProductionReach struct {
-	// Community's rules hold for the network: at api, and it keeps its own storage
+	// the network keeps its own storage, so Community's rules hold for it
 	community bool
 	tierKnown bool
 	// URnetwork holds the network's store: its projection, evs's repos or gkm's groups
@@ -293,9 +293,6 @@ type abuseProductionReach struct {
 // reconcile the zone's mail policy. A network that bought a compute plan while its own devices hold its log is read as
 // one that keeps its own storage until that log is adopted here; a Team is read as hosted.
 func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return &abuseProductionReach{tierKnown: true, storeHeld: true}
-	}
 	reach := &abuseProductionReach{}
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {

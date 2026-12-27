@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/oauth"
 )
 
 const oauthApprovalTestCodeVerifier = "oauth-approval-test-code-verifier-oauth-approval-test"
@@ -100,6 +101,34 @@ func TestOauthApprovalNeedsASignedInUser(t *testing.T) {
 		}
 		if consents, codes := oauthApprovalTestRows(ctx, clientId); consents != 1 || codes != 1 {
 			t.Fatalf("the sign-in's approval recorded %d consents and %d codes, want 1 and 1", consents, codes)
+		}
+	})
+}
+
+// The two answers of the page for a device's code are a signed-in person's too:
+// an API key is refused both before the code is looked at, and an account's
+// sign-in gets past that to a code that nobody has.
+func TestOauthDeviceApprovalNeedsASignedInUser(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		self := newRouteAccessDbFixture(t, ctx)
+		defer oauth.InstallDeviceAuthorizationStore()()
+
+		for _, path := range []string{"/oauth/device_consent", "/oauth/device_approve"} {
+			for _, approve := range []bool{true, false} {
+				body := map[string]any{"user_code": "BBBB-BBBB", "consent_receipt": "", "approve": approve}
+				var refusal struct {
+					Error string `json:"error"`
+				}
+				w := self.serve(http.MethodPost, path, self.key(), body)
+				if w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &refusal) != nil || refusal.Error != "access_denied" {
+					t.Fatalf("POST %s with an API key: status = %d, want 403 access_denied: %s", path, w.Code, w.Body.String())
+				}
+				if w := self.serve(http.MethodPost, path, self.root(), body); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized || w.Code == http.StatusOK {
+					t.Fatalf("POST %s with the sign-in: status = %d: %s", path, w.Code, w.Body.String())
+				}
+			}
 		}
 	})
 }

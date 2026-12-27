@@ -158,6 +158,9 @@ func networkSidecarLimitsWithTier(ctx context.Context, tx server.PgTx, networkId
 	}
 	tier := entitlement.tier
 	limits := Pro().tierForSeats(tier, entitlement.seatCount).Sidecar
+	if planLimitsLifted() {
+		limits = limits.lifted()
+	}
 	for limitKey, limitValue := range networkSidecarLimitSnapshotLocal.keyValues(ctx, tx, networkId) {
 		limits = limits.withLimit(limitKey, limitValue)
 	}

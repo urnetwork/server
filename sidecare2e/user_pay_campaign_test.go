@@ -168,7 +168,7 @@ func refuseUserPayPromoSearch(ctx context.Context, world *computeLedgerStripeFix
 	ledger := computeservice.NewComputeSearchLedger(world.env, world.settings)
 	answer, err := ledger.Hold(ctx, &computeservice.ComputeSearchHoldRequest{
 		NetworkId: identity.NetworkId, RequestId: requestId, Attempt: 1, OpKey: op, Minute: minute,
-		MemberId: &device.MemberId, SidecarId: identity.SidecarId, CatalogVersion: 3, HoldNanoUsd: computeLedgerCredit,
+		MemberId: &device.MemberId, SidecarId: identity.SidecarId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: computeLedgerCredit,
 	})
 	if err != nil || answer == nil || answer.Admitted || answer.Finished || answer.Refusal == nil ||
 		answer.Refusal.Code != computeservice.ComputeRefusalInsufficientQuota || answer.Refusal.Reason != string(computeledger.ComputeRefusalBalance) {

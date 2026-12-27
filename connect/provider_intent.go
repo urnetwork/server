@@ -247,9 +247,10 @@ func (self modelProviderIntentStore) scheduleCheck(ctx context.Context, networkI
 	controller.ScheduleProviderIntentCheck(ctx, networkId, clientId, runAt)
 }
 
-// pro.yml enforce_concurrent_clients, read live.
+// pro.yml enforce_concurrent_clients, read live, and the live switch
+// plan_limits.
 func (self modelProviderIntentStore) enforced() bool {
-	return model.Pro().EnforceConcurrentClients
+	return model.ConcurrentClientsEnforced()
 }
 
 // The server clock.
