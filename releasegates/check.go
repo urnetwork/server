@@ -48,6 +48,9 @@ type Confirmation struct {
 	At string `yaml:"at"`
 }
 
+// sidecar.yml's line that opens enrollment for everybody from its time on.
+const fullSignInsKey = "full_sign_ins_since"
+
 // One gate as the files leave it.
 type State struct {
 	Gate  *Gate
@@ -190,8 +193,13 @@ func (self *Facts) checkNumbers(refuse func(format string, args ...any)) {
 	}
 }
 
-// Once everybody can set up a device, no gate may be open for our own networks alone.
+// The day on which everybody can set up a device is one that has come: a time still ahead, or one that does not read,
+// counts as closed here and would open enrollment later with nothing checked. Once it is open, no gate may be open for
+// our own networks alone.
 func (self *Facts) checkEnrollment(reaches map[string]Reach, refuse func(format string, args ...any)) {
+	if _, ok := self.Next.FullSignInsSince(self.Now); !ok && slices.Contains(self.Keys, fullSignInsKey) {
+		refuse("%s is there and is no time that has passed: it would open enrollment by itself, with nothing checked. Take the line out, or let --since write it", fullSignInsKey)
+	}
 	if reaches[GateEnroll] != Everybody {
 		return
 	}
