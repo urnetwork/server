@@ -69,7 +69,7 @@ func TestProviderDownloadOfATurn(t *testing.T) {
 func TestProviderDownloadsKeptAndRead(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		// more providers than a page
 		settings.PageCount = 2
 		now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
@@ -384,6 +384,16 @@ func TestCountClientScoreDownloads(t *testing.T) {
 	connect.AssertEqual(t, kept, []int{37, 38, 39, 40})
 	connect.AssertEqual(t, outcomes, map[string]int{"at_bar": 1, "slow": 36, "slow_kept": 4})
 
+	// one operator fills the list with fast providers: the only other one keeps
+	// its fastest all the same, for a party that already has an exit there
+	filled := []provider{{networks[1], 100_000}, {networks[1], 200_000}, {networks[0], 300_000}}
+	for range providerSlowListMinCount {
+		filled = append(filled, provider{networks[0], 1_500_000})
+	}
+	kept, outcomes = count(filled, both)
+	connect.AssertEqual(t, kept, []int{1})
+	connect.AssertEqual(t, outcomes, map[string]int{"at_bar": 10, "slow": 2, "slow_kept": 1})
+
 	// a list of its own: the slow provider is the only one native to Quality
 	kept, _ = count([]provider{providers[0], {networks[2], 100_000}}, func(i int) map[string]bool {
 		if i == 1 {
@@ -429,7 +439,7 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
 		now := server.NowUtc()
 		for range 3 {
