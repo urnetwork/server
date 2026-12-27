@@ -1039,6 +1039,58 @@ func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrE
 	return
 }
 
+// Who a client is by its owner row alone, where no log of its network is here
+// to say it: the member whose device it is, or a tagged client's admitting
+// user. Neither is set for a client with neither.
+type ClientOwner struct {
+	// the member whose device it is, nil for a tagged client
+	MemberId *server.Id
+	// a tagged client's admitting user, nil for any other
+	SponsorUserId *server.Id
+	Tagged        bool
+	Ephemeral     bool
+}
+
+// The network's client's owner row, nil for a client that has none or is
+// another network's, and in a binary that does not link MG0; an error for a
+// read that failed.
+func GetClientOwner(ctx context.Context, networkId server.Id, clientId server.Id) (owner *ClientOwner, returnErr error) {
+	if !server.SidecarMg0Linked() {
+		return nil, nil
+	}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			owner = nil
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT
+						network_client_owner.member_id,
+						network_client_owner.sponsor_user_id,
+						network_client_owner.tagged,
+						network_client_owner.ephemeral
+					FROM network_client_owner
+					INNER JOIN network_client ON network_client.client_id = network_client_owner.client_id
+					WHERE
+						network_client_owner.client_id = $1 AND
+						network_client.network_id = $2
+				`,
+				clientId,
+				networkId,
+			)
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					owner = &ClientOwner{}
+					server.Raise(result.Scan(&owner.MemberId, &owner.SponsorUserId, &owner.Tagged, &owner.Ephemeral))
+				}
+			})
+		})
+	}); r != nil {
+		return nil, fmt.Errorf("client owner: %v", r)
+	}
+	return
+}
+
 // Replaces the check of a network's base 1, returning a restore function, for
 // tests that enroll a tagged or ephemeral key with no log.
 func Testing_SetNetworkEnrollHasGenesis(hasGenesis func(ctx context.Context, networkId server.Id) (bool, error)) func() {
