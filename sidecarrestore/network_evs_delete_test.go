@@ -979,18 +979,12 @@ func TestDowngradeGraceDeleteLeavesNoNetworkEvsState(t *testing.T) {
 				`, row[0], row[1], make([]byte, 32), server.NowUtc()))
 			}
 		})
-		ref := make([]byte, 32)
-		ref[0] = 1
 		gkmKeys := func(networkId server.Id, sidecarId server.Id) []string {
-			kpKey, err := gkmservice.GkmKeyPackageKey(sidecar.Id(sidecarId), ref)
-			if err != nil {
-				t.Fatal(err)
-			}
 			dkeyKey, err := gkmservice.GkmDelegationKeyKey(sidecar.Id(networkId), append(sidecarId.Bytes(), sidecarId.Bytes()...))
 			if err != nil {
 				t.Fatal(err)
 			}
-			return []string{kpKey, gkmservice.GkmReaderKeyKey(sidecar.Id(sidecarId)), gkmservice.GkmWelcomePointerKey(sidecar.Id(sidecarId), sidecar.NewId(), 1), dkeyKey}
+			return []string{gkmservice.GkmReaderKeyKey(sidecar.Id(sidecarId)), dkeyKey}
 		}
 		otherKeys := gkmKeys(other.networkId, otherSidecarId)
 		for _, keys := range [][]string{gkmKeys(network.networkId, sidecarIds[0]), gkmKeys(network.networkId, sidecarIds[1]), gkmKeys(network.networkId, sidecarIds[2]), otherKeys} {

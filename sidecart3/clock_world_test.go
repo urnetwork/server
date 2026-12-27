@@ -64,7 +64,7 @@ func TestWorldStoreClockReadsAgesOnTheScheduleClock(t *testing.T) {
 func TestWorldStoreClockRefusesRedisFamilies(t *testing.T) {
 	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 	settings := DefaultStoreClockSettings()
-	settings.RedisFamilies = []string{"{gka_*}*"}
+	settings.RedisFamilies = []string{"{evsl_*}*"}
 	if _, _, err := NewWorldStoreClock(clock, clock, settings, sidecartest.NewFakeBlobs(clock, sidecartest.NewFaultQueue(), nil, nil), nil); err == nil {
 		t.Fatal("a world's store clock took Redis families")
 	}

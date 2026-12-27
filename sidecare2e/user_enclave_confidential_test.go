@@ -1025,7 +1025,8 @@ func (self *userEnc6Rules) answers(gate *userEnc6Gate, networkId sidecar.Id, wan
 				continue
 			}
 			enclave, ok := sidecar.ConfigRowEnclaveAdmission(want.SidecarRow(device.SidecarId))
-			if agents := ok && enclave.Agents; facts.Enclave != agents || facts.MemberDevice != standing.MemberDevice || (ok && facts.MemberDevice) ||
+			if agents := ok && enclave.Agents; facts.Enclave != agents ||
+				(facts.MemberId == nil) != (standing.MemberId == nil) || (facts.MemberId != nil && *facts.MemberId != *standing.MemberId) ||
 				facts.Revoked != standing.Revoked || facts.ReadOnly != standing.ReadOnly {
 				self.t.Errorf("after %s, gkm reads %s as %+v", what, device.Name, facts)
 			}

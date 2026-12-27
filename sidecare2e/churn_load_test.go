@@ -354,7 +354,6 @@ func defaultChurnLoadSettings() *churnLoadSettings {
 	bridge.ClientCount = 2
 	reconciler := gkmservice.DefaultGkmReconcilerSettings()
 	reconciler.PendingHintInterval = 10 * time.Second
-	reconciler.DroppedLeafHintInterval = 10 * time.Second
 	settings := &churnLoadSettings{
 		CaseTimeout:          10 * time.Minute,
 		SetupTimeout:         4 * time.Minute,

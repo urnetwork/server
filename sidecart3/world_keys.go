@@ -31,7 +31,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
@@ -130,7 +129,7 @@ func (self *t3WorldKeys) builtGroup() *sidecar.GkmGroupClient {
 }
 
 // The network's GkmApi, gkm hint intake and key upkeep, built at the first call once the Sidecar knows its network and
-// identity. The upkeep publishes and renews the device's ReaderKey and KeyPackages.
+// identity. The upkeep publishes and renews the device's ReaderKey.
 func (self *t3WorldKeys) intake() (*sidecar.GkmApi, *sidecar.GkmHints, error) {
 	self.intakeLock.Lock()
 	defer self.intakeLock.Unlock()
@@ -254,7 +253,7 @@ func (self *t3WorldKeys) groupClient() (*sidecar.GkmGroupClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	groupArgs, err := self.running.GkmGroupClientArgs(api, nil)
+	groupArgs, err := self.running.GkmGroupClientArgs(api)
 	if err != nil {
 		return nil, err
 	}
@@ -325,8 +324,7 @@ func (self *t3WorldKeys) readerPrivateKey(keySha256 []byte) (hpke.PrivateKey, er
 	return upkeep.ReaderPrivateKey(keySha256)
 }
 
-// The repos this sidecar reads at the newest state the key client was given, where a Welcome's group is looked for:
-// the config repo and each repo of the state's rows whose readers name it; while joining, the config repo alone.
+// The repos this sidecar reads at the newest state the key client was given: the config repo and each repo of the state's rows whose readers name it; while joining, the config repo alone.
 func (self *t3WorldKeys) readerRepoIds() []sidecar.Id {
 	view, joiningRepoId, confirmed := self.gkm.joiningState()
 	if !confirmed && joiningRepoId != (sidecar.Id{}) {
@@ -370,15 +368,6 @@ func (self *t3WorldKeys) verifiedConfig() sidecar.GkmAuthView {
 	return state
 }
 
-// This device's epoch pin for a group it is a leaf of, which a push's sealed metadata carries for HeadCheck.
-func (self *t3WorldKeys) groupHead(groupId sidecar.Id) (*protocol.GroupHead, bool) {
-	group := self.builtGroup()
-	if group == nil {
-		return nil, false
-	}
-	return group.GroupHead(groupId)
-}
-
 // The device's EvsClient, built at the first call over the key client, judging statements at the follower's newest
 // verified state, with its evs component on the Sidecar's generations, format 2 and the prefix rules bound as the
 // daemon binds them.
@@ -400,7 +389,6 @@ func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	args.GroupHead = self.groupHead
 	client, err = sidecar.NewEvsClient(args)
 	if err != nil {
 		return nil, err
@@ -551,9 +539,6 @@ var (
 	_ sidecar.GkmConfigJoiner     = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmGenerationReader = (*t3WorldKeysGkm)(nil)
 )
-
-// This host forms and follows groups through their signed generation and KeyDelivery wraps.
-func (self *t3WorldKeysGkm) KeyDeliveryOnly() bool { return true }
 
 // The newest verified state given, else the newest unconfirmed one with the config repo it serves; confirmed says
 // which. A nil state before either.

@@ -31,8 +31,8 @@ package sidecart3
 //	          (AddNetwork): its first sidecar bootstraps it (Bootstrap) and admits the others (Admit), each then
 //	          following the log through its own token with its own key client; statements a device files go through
 //	          POST /network/config/delta with its token (FileStatement)
-//	keys      each device's real key client at the world's gkm origin, its network's KeyDelivery group client with no
-//	          MLS, and its EvsClient over it at evs's origin, as ur daemon composes them (world_keys.go): each repo's
+//	keys      each device's real key client at the world's gkm origin, its network's KeyDelivery group client,
+//	          and its EvsClient over it at evs's origin, as ur daemon composes them (world_keys.go): each repo's
 //	          group forms at gkm, and a joining device takes the config repo's generation as the first wrap its
 //	          admission's signer delivers, or by a late delivery a holder's next sync makes. gkm and evs answer at their
 //	          origins: a test serves them (ServeGkm, ServeEvs), or a world of hosts its own blocks (sidecare2e's World)

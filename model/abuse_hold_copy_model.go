@@ -8,9 +8,9 @@ package model
 //	            by a cursor over (time, key) and appended as gzip-compressed parts of at most PartMaxByteCount,
 //	            16 MiB, each value in its text form: tls-3's tls_connection_record here; ABUSE-M7-01's
 //	            mail_connection_record and ABUSE-M9-01's smtp_send register theirs
-//	soft state  evs-8's {evsl_<repo_id>} lease fields and gkm-10's acks of the network's repos in the hold's
-//	            scope, read at placement from the process's AbuseHoldSoftStateSource; a missing key is no error, what
-//	            existed is recorded, and a missing source refuses placement
+//	soft state  evs-8's {evsl_<repo_id>} lease fields of the network's repos in the hold's scope, read at
+//	            placement from the process's AbuseHoldSoftStateSource; a missing key is no error, what existed is
+//	            recorded, and a missing source refuses placement
 //
 // A part's copied_rows is u8(1) || u32 big-endian header length || its header's JSON (HoldCopyPartHeader) || one
 // gzip stream of JSON lines, a row's text values or a key's fields each. The header stays outside the stream, so a
@@ -21,7 +21,7 @@ package model
 //
 // Only rows existing at placement are copied: a row written later is new collection, which a hold never makes. A
 // keyed visitor hash copies as it is, and nothing unhashes it (I-13). copied_rows is never served to the network;
-// it is excepted from mx-2's, evs-8's and gkm-10's ttls, its life being its hold's. While a hold placed after a
+// it is excepted from mx-2's and evs-8's ttls, its life being its hold's. While a hold placed after a
 // range began has not finished copying, AbuseHoldCopyPending keeps that range of a table the hold's network has
 // rows in from before the placement, so a stuck copy keeps its own ranges, never another's, and shows up as a
 // warning in the range's retirement, never as a lost row. When a hold ends, its parts move to a later, overlapping
@@ -283,8 +283,8 @@ type AbuseHoldSoftStateKey struct {
 	Fields map[string]string `json:"fields"`
 }
 
-// Where a copy reads the Redis soft state existing at placement: the network's repos, and each repo's lease fields
-// and its group's acks. A key that does not exist is left out, never an error.
+// Where a copy reads the Redis soft state existing at placement: the network's repos, and each repo's lease fields.
+// A key that does not exist is left out, never an error.
 type AbuseHoldSoftStateSource interface {
 	NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) ([]server.Id, error)
 	RepoSoftState(ctx context.Context, repoId server.Id, at time.Time) ([]*AbuseHoldSoftStateKey, error)

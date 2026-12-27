@@ -83,11 +83,8 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 		forgers := newSafeForgerTeamCase(t, world, &WorldTeam{WorldNetwork: network}, defaultSafeForgerSettings())
 		front := newSafeForgerFront(t, world, WorldBlockGkm)
 		var served atomic.Pointer[userStart2BadKey]
-		var wrapCount, sealedCount, keyPackageCount atomic.Int64
+		var wrapCount, sealedCount atomic.Int64
 		front.watch(func(request *http.Request, body []byte) {
-			if strings.HasPrefix(request.URL.Path, "/gkm/key-packages") {
-				keyPackageCount.Add(1)
-			}
 			bad := served.Load()
 			if bad == nil || request.Method != http.MethodPost || !strings.Contains(request.URL.Path, "/wraps/") {
 				return
@@ -140,12 +137,6 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 				t.Fatalf("%d of %d wraps are sealed to %s", sealedCount.Load(), wrapCount.Load(), bad.name)
 			}
 		}
-		// the stock clients keep every key by wraps, so a service has no KeyPackage to forge
-		if count := keyPackageCount.Load(); count != 0 {
-			t.Fatalf("Dana's devices asked gkm about KeyPackages %d times, and this case forges none", count)
-		}
-		t.Log("not run: a forged KeyPackage, since no stock device asks for one while the MLS groups are a draft (GkmGroupClientArgs takes no engine)")
-
 		// api refuses the forged admission itself, and a taken-over api that sequences it is refused by the device. The forger
 		// makes a new second entry for each read, and each is a fork of its own (DESIGN.md 6.4's alarms).
 		victims := []*sidecart3.T3Device{laptop, desktop}

@@ -103,7 +103,7 @@ gates:
     - item: 'D-ARCH-4''s assembly check: DESIGN.md rebuilt from design/source equals the checked-in one, validate.json clean, every superseded-option hit read, <me> only in PLAN quotations, and the Q- items added since the last gate listed (TEST-M1-12)'
       commands:
         - {repo: server, command: [go, run, ./local/sidecar-gate, assembly]}
-    - item: peer review of the schemas and state machines of §7.9's records, format 1 (§11.5 to §11.8 included), credential 0xF552, suite 0x0010 and D-KEYS-10's delivery wire, by their owning sections (§22.10's M2 entry)
+    - item: peer review of the schemas and state machines of §7.9's records, format 1 (§11.5 to §11.8 included) and D-KEYS-10's delivery wire, by their owning sections (§22.10's M2 entry)
       external: 'people: the owning sections'' reviewers read and sign the schemas and state machines (owner decision 99: no external review stands in)'
     - item: 'EvsCommit.tla and StoreSettle.tla passing TLC at their bounds, their mutants refused and their liveness held, by the runs sidecartest/model/modelled.yml records at these sources (§22.10''s M2 entry; D-PHASE-7; TEST-M2-08, EVS1-M2-02); where none stands, open: this report runs no TLC itself'
       commands:
@@ -324,9 +324,9 @@ gates:
     - item: FS-150 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-150]}
-    - item: 'the vector schemas fixed: the vector files of §7.9''s records, format 1, credential 0xF552, suite 0x0010 and the delivery wire, with the tests that hold the code to them byte for byte (§22.10''s M2 entry)'
+    - item: 'the vector schemas fixed: the vector files of §7.9''s records, format 1 and the delivery wire, with the tests that hold the code to them byte for byte (§22.10''s M2 entry)'
       tests:
-        - {repo: sidecar, package: ., names: [TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestGkmLadderVectors, TestGkmWrapAadVectors, TestGkmWrapPathVectors, TestAuthChainVectors, TestMlsCryptoBasicsVectors, TestMlsInteropTranscripts]}
+        - {repo: sidecar, package: ., names: [TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestGkmLadderVectors, TestGkmWrapAadVectors, TestGkmWrapPathVectors, TestAuthChainVectors]}
         - {repo: sidecar, package: ./protocol/bridge, names: [TestSignedVectorsAreByteEqual, TestAuthEntryVectorsAreByteEqual, TestAuthChainDigestFollowsTheVectors]}
     - item: 'RECORD.md reviewed (§22.10''s M2 entry; owner decision 25; §23.8''s G0 row: here or by M2''s entry)'
       external: 'people: a reviewer reads RECORD.md and signs it'
@@ -709,11 +709,11 @@ gates:
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs1HistoriesLinearizeOnT3, TestFs58HistoriesLinearizeOnT3]}
         - {repo: server, package: ./sidecart3, tags: sidecar_testhooks, names: [TestFs1HistoriesLinearizeOnT2, TestFs58HistoriesLinearizeOnT2, TestFs1HistoryMutantsFailOnT2]}
         - {repo: server, package: ./sidecart3, names: [TestCheckLinearizablePassesAnUnknownOutcomeThatCommitted, TestCheckLinearizablePassesAnUnknownOutcomeThatDidNot, TestCheckLinearizableRefusesAHistoryWithNoUnknownOutcome, TestCheckLinearizableFailsALostUpdate, TestCheckLinearizableFailsADoubleCommit]}
-    - item: '§22.7''s stored-commits assertion (TEST-M2-09): every stored commit but an external commit parses as PrivateMessage'
+    - item: '§22.7''s stored-keys assertion (TEST-M2-09): every stored key is sealed'
       tests:
-        - {repo: sidecar, package: ./sidecartest, names: [TestAnExternalCommitPassesThePrivateMessageAssertAndAPlaintextBlobFails]}
-        - {repo: sidecar, package: ./sidecartest, names: [TestAGkmCommitHeaderCarriesOnlyTheGenerationAndThePin]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestT3StoredCommitsArePrivateMessages]}
+        - {repo: sidecar, package: ./sidecartest, names: [TestSealedKeysPassTheStoredKeysAssertAndAKeyInTheClearFails]}
+        - {repo: sidecar, package: ./sidecartest, names: [TestAStoredKeysStatementCarriesOnlyItsOwnFields]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestT3StoredKeysAreSealed]}
     - item: '§22.7''s store-writes assertion (TEST-M2-09): evs and gkm touch no Postgres and write Redis only in'
       tests:
         - {repo: sidecar, package: ./sidecartest, names: [TestAWriteToAnUnlistedFamilyFails]}
@@ -753,16 +753,14 @@ gates:
     - item: 'X-Wing KATs: the draft''s Appendix C and the hpke-pq draft''s vectors through crypto/hpke''s MLKEM768X25519, DeriveKeyPair included, the KEM every ReaderKey and KeyDelivery wrap seals under (§22.10''s M2 exit; §10.4''s kem row)'
       tests:
         - {repo: sidecar, package: ., names: [TestXWingKatKeyGeneration, TestXWingKatDerandomizedEncapsulation, TestXWingKatEncapsulationThroughHpke, TestXWingKatDecapsulationThroughHpke, TestXWingDeriveKeyPairMatchesHpkePq, TestXWingHpkePqVectorBaseMode, TestXWingRefusesBadCiphertexts, TestXWingRefusesBadKeys]}
-        - {repo: sidecar, dir: mlsinterop, package: ., names: [TestXWingHpkePqVectorsThroughCryptoHpke]}
-    - item: '§10.6''s sizes measured (D-KEYS-10): the size table''s 10-leaf column and per-object rows on the real ladder at reduced scale, its MLS rows counting toward nothing while MLS is Later (owner decision 610)'
+    - item: '§10.6''s sizes held (D-KEYS-10): a ReaderKey, a staged and a late ReaderWrap and DelegationWrap, a RecoveryWrap and a GenRotate, as a device makes and signs them, within the bounds gkm holds each to'
       tests:
-        - {repo: sidecar, package: ., names: [TestMlsSizesHoldSection106sTable]}
-        - {repo: sidecar, package: ./gkmservice, names: [TestGkmDelegationKeyByteCountIsXWings]}
+        - {repo: sidecar, package: ./gkmservice, names: [TestGkmBoundsHoldSection106sObjects, TestGkmDelegationWrapFitsDeliveryBound, TestGkmDelegationKeyByteCountIsXWings]}
     - item: the format vectors in testdata/, byte for byte, the wrap paths and wrap_aad among them, KeyDelivery's wrap_aad also written apart in mlsinterop's own code (§22.10's M2 exit; D-KEYS-10's delivery wire)
       tests:
         - {repo: sidecar, package: ., names: [TestGkmWrapPathVectors, TestGkmWrapAadVectors, TestGkmLadderVectors, TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestAuthChainVectors]}
         - {repo: sidecar, package: ./protocol/bridge, names: [TestSignedVectorsAreByteEqual, TestAuthEntryVectorsAreByteEqual]}
-        - {repo: sidecar, dir: mlsinterop, package: ., names: [TestLadderWrapAadMatchesMls]}
+        - {repo: sidecar, dir: mlsinterop, package: ., names: [TestLadderWrapAadMatchesTheCore]}
     - item: 'the fuzz seeds: every §22.6 target registered with its seeds, each target''s seeds run as ordinary tests under test.sh (§22.10''s M2 exit; R-TEST-5; TEST-M1-10)'
       tests:
         - {repo: sidecar, package: ./check, tags: sidecar_check, names: [TestFuzzRegistry, TestFuzzSeedsRunUnderTestSh]}
@@ -1001,11 +999,9 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/cmd/pagestack, names: [TestVaultRecordOpensOverHttpsAlone, TestFixtureIdsAnswerAtTheHarnessAddressAlone, TestServicesHonorNothingTheFixtureDoesNotHold, TestKeyOriginServesOnlyItsFilesWithItsCsp, TestServicesAnswerCorsForTheKeyOriginAlone, TestProxyTunnelsOnlyTheFixtureNames, TestListenersBindOnlyLoopbackAboveFiftyThousand]}
       external: 'hardware and people: the Playwright run on Chromium, Firefox and WebKit, which this build ran on Chromium alone with re-enrollment after eviction, no network by_jwt and a vault record opening in the page Worker left fixme until the Worker enrolls and reads; Safari''s real 7-day cap and storage pressure'
-    - item: 'FS-106''s page Worker case and FS-97''s leaf legs below their rows (KEYS-M4-01): the Worker''s upkeep and the stale-leaf view at unit level on a fake of gkm''s routes, and the Worker''s leaf on the MLS subset; these are no run of FS-106''s schedule on gkmservice, so its row above reads missing whatever they show'
+    - item: 'the page Worker''s last use below FS-97''s and FS-106''s rows (KEYS-M4-01): when a browser last ran, by the age of the ReaderKey it signs, at unit level on a fake of gkm''s routes; it is no run of either schedule on gkmservice, so their rows above read missing whatever it shows'
       tests:
-        - {repo: sidecar, package: ./sidecartest, names: [TestAPageWorkersLeafOnTheRealSubset, TestAPageWorkersEngineYieldsInsideAnMlsOperation]}
-    - item: 'the MLS legs of FS-97 and of FS-106''s page Worker case left the gates with MLS (owner decision 610; QD-1040): §10.9''s stale Removes, KF5''s resync and KF2''s re-add, path-only and external commits, GroupInfo, KeyPackages, epochs and acks; until KEYS reworks both rows onto deliveries their drafted clauses still run, so a pass there counts only what v0''s wraps keep'
-      external: 'people: the review phase''s rework of FS-97 and FS-106''s page Worker case onto deliveries, and design-records'' fold of owner decision 610 into §22.8''s two rows'
+        - {repo: sidecar, package: ., names: [TestABrowserIsStaleOnceItSignedNoKeyFor90Days, TestNoNetworkCallsABrowserThatRunsClosed, TestABrowserIsNotStaleWithoutProof]}
     - item: 'suspension within one epoch (§23.4''s M4 exit; §8.6, D-ACL-8; ACL-M4-04): the contract gate holds a suspension within its head''s interval, a suspend swaps the policy before its other effects, and a suspended device''s keys and delegations drop until the unsuspend'
       tests:
         - {repo: sidecar, package: ., names: [TestAclContractGateHoldsASuspensionWithinItsHeadsInterval, TestAclSuspendEffectsSwapThePolicyFirst, TestAclSuspendEffectsRetryIsANoOp, TestAclSuspendSigners, TestAclSuspendAndUnsuspendInBothOrders, TestAclSuspendDropsTheDelegationsKey, TestAclGateHonorScopeClosesAtASuspend]}

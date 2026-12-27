@@ -63,7 +63,7 @@ func (self *hostTestAuthState) Sidecar(principal *sidecar.Principal, sidecarId s
 		return nil, gkmservice.GkmAuthDenied
 	}
 	memberId := sidecarId
-	return &gkmservice.GkmSidecarFacts{IdentityPublicKey: identityKey, MemberDevice: true, MemberId: &memberId}, gkmservice.GkmAuthAllowed
+	return &gkmservice.GkmSidecarFacts{IdentityPublicKey: identityKey, MemberId: &memberId}, gkmservice.GkmAuthAllowed
 }
 
 func (self *hostTestAuthState) HonorScope(principal *sidecar.Principal, repoId sidecar.Id, right sidecar.AclEvsRights, now time.Time) gkmservice.GkmAuthAnswer {
@@ -82,10 +82,6 @@ func (self *hostTestAuthState) Reads(principal *sidecar.Principal, repoId sideca
 		return gkmservice.GkmAuthAllowed
 	}
 	return gkmservice.GkmAuthDenied
-}
-
-func (self *hostTestAuthState) PendingTargets(principal *sidecar.Principal, sidecarId sidecar.Id, now time.Time) ([]*gkmservice.GkmPendingTarget, gkmservice.GkmAuthAnswer) {
-	return nil, gkmservice.GkmAuthAllowed
 }
 
 func (self *hostTestAuthState) RepoReaders(principal *sidecar.Principal, repoId sidecar.Id, now time.Time) ([]sidecar.Id, gkmservice.GkmAuthAnswer) {
@@ -120,7 +116,7 @@ func (self *hostTestAuthState) HoldersDropped(principal *sidecar.Principal, repo
 	return gkmservice.GkmAuthDenied
 }
 
-// No member's recovery code covers a repo in these tests, so a claim at v0's defaults, which must find a recovery wrap
+// No member's recovery code covers a repo in these tests, so a claim, which must find a recovery wrap
 // of its generation for each binding that covers its repo, finds none to look for. With no answer at all it would be
 // unavailable, 503, as on a state not loaded.
 func (self *hostTestAuthState) RepoRecoveryBindings(principal *sidecar.Principal, repoId sidecar.Id, now time.Time) (map[sidecar.Id][]byte, gkmservice.GkmAuthAnswer) {

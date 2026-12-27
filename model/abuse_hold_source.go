@@ -3,20 +3,17 @@ package model
 import (
 	"bytes"
 	"context"
-	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
-	"github.com/urnetwork/sidecar/gkmservice"
 )
 
-// Only the leases and group acknowledgments belonging to a verified repo are
-// read. A missing hash means no fields existed. A missing or inconsistent
-// projection, failed object read or unavailable Redis is a failed snapshot.
+// Only the leases of the network's repos are read. A missing hash means no
+// fields existed. A missing or inconsistent projection, failed object read or
+// unavailable Redis is a failed snapshot.
 type abuseHoldSource struct {
 	host      *sidecar.ServiceHost
 	leaseLife time.Duration
@@ -87,64 +84,33 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 }
 
 func (s *abuseHoldSource) RepoSoftState(ctx context.Context, id server.Id, at time.Time) ([]*AbuseHoldSoftStateKey, error) {
-	if s.host == nil || s.host.Redis == nil || s.host.Blobs == nil {
+	if s.host == nil || s.host.Redis == nil {
 		return nil, ErrHoldPlacementSnapshotUnavailable
 	}
-	repoId := sidecar.Id(id)
-	leaseKey := evsservice.LeaseKey(repoId)
-	keys := []string{leaseKey}
-	placement := sidecar.NewEvsRepoPlaceResolver(s.host.Blobs, s.host.Clock, nil)
-	cluster, _, err := placement.Cluster(ctx, repoId)
-	if err != nil && !errors.Is(err, sidecar.ErrEvsRepoNotPlaced) {
+	key := evsservice.LeaseKey(sidecar.Id(id))
+	fields, err := s.host.Redis.HashGetAll(ctx, key)
+	if err != nil {
 		return nil, err
 	}
-	if err == nil {
-		ackKeys, err := gkmservice.RepoAckKeys(ctx, cluster, repoId)
-		if err != nil {
-			return nil, err
-		}
-		keys = append(keys, ackKeys...)
+	if len(fields) == 0 {
+		return nil, nil
 	}
-	var found []*AbuseHoldSoftStateKey
-	for _, key := range keys {
-		fields, err := s.host.Redis.HashGetAll(ctx, key)
-		if err != nil {
-			return nil, err
+	entry := &AbuseHoldSoftStateKey{Key: key, Fields: make(map[string]string, len(fields))}
+	for field, value := range fields {
+		if !at.IsZero() && !s.leaseExistedAt(string(value), at) {
+			return nil, ErrHoldPlacementSnapshotUnavailable
 		}
-		if len(fields) == 0 {
-			continue
-		}
-		entry := &AbuseHoldSoftStateKey{Key: key, Fields: make(map[string]string, len(fields))}
-		for field, value := range fields {
-			if !at.IsZero() && !s.softStateExistedAt(key == leaseKey, field, string(value), at) {
-				return nil, ErrHoldPlacementSnapshotUnavailable
-			}
-			entry.Fields[field] = string(value)
-		}
-		found = append(found, entry)
+		entry.Fields[field] = string(value)
 	}
-	return found, nil
+	return []*AbuseHoldSoftStateKey{entry}, nil
 }
 
-// EVS stores the seven-day expiry on each write. GKM stores each ack's
-// receipt millisecond and the hash's creation millisecond. An overwrite
-// after the placement cut makes the previous value unknowable.
-func (s *abuseHoldSource) softStateExistedAt(lease bool, field, value string, at time.Time) bool {
-	stamp := value
-	if !lease && field != "since" {
-		var ok bool
-		_, stamp, ok = strings.Cut(value, ":")
-		if !ok {
-			return false
-		}
-	}
-	ms, err := strconv.ParseInt(stamp, 10, 64)
+// EVS stores the seven-day expiry on each write. An overwrite after the placement cut makes the previous value
+// unknowable.
+func (s *abuseHoldSource) leaseExistedAt(value string, at time.Time) bool {
+	ms, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || ms <= 0 {
 		return false
 	}
-	written := time.UnixMilli(ms)
-	if lease {
-		written = written.Add(-s.leaseLife)
-	}
-	return !written.After(at)
+	return !time.UnixMilli(ms).Add(-s.leaseLife).After(at)
 }

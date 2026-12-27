@@ -2,8 +2,7 @@ package sidecart3
 
 // M2's exit sweep on T3 (TEST-M2-19): the rules its rules item says a T3 row runs under are the ones RunRow takes. The
 // sweep's T3 rows themselves run where their owners wrote them, in evshost and in this package under
-// sidecar_localstack (sidecar's gate_m2_out.go); R2's epoch resync, which this file once was to hold, went with MLS
-// (owner decision 610), since v0 keeps no epochs or acks.
+// sidecar_localstack (sidecar's gate_m2_out.go).
 
 import (
 	"slices"
