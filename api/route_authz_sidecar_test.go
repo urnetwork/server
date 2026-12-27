@@ -291,6 +291,7 @@ var sidecarAllowlist = []string{
 	"GET /network/bridge/share/([^/]+)",
 	"PUT /network/bridge/share/([^/]+)",
 	"DELETE /network/bridge/share/([^/]+)",
+	"PUT /network/bridge/share/([^/]+)/statement",
 	"GET /network/bridge/shares",
 	// §7.9's authorization log (TEAM-M2-13)
 	"POST /network/config/delta",

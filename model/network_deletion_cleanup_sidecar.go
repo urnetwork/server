@@ -86,6 +86,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_plan_end", linked: server.SidecarPlanEndLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	// what each network signed of a share, and the devices it named, cascade with the share's row
+	{table: "network_bridge_share_statement", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_bridge_share_device", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_team", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_invite", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},

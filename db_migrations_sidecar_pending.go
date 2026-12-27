@@ -1693,6 +1693,7 @@ func sidecarMg6Migrations() []any {
 		sidecarMg6DirectoryGroupMigrations(),
 		sidecarMg6IdpKeyMigrations(),
 		sidecarMg6ClientListMigrations(),
+		sidecarMg6ShareStatementMigrations(),
 		[]any{
 			// the group's marker (SidecarMg6Linked); it changes nothing
 			newCodeMigration(sidecarMg6MigrationId, func(ctx context.Context) {}),

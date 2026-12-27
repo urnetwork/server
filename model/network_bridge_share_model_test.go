@@ -233,7 +233,7 @@ func TestNetworkBridgeShareStatusesAndRefusals(t *testing.T) {
 			if err != nil || share.AcceptStatus != status {
 				t.Fatalf("status %s came back %+v %v", status, share, err)
 			}
-			if binds := NetworkBridgeShareBinds(ctx, x.networkId, y.networkId); binds != (status == NetworkBridgeShareAcceptStatusActive) {
+			if binds := NetworkBridgeShareCovers(ctx, &NetworkBridgeSharePair{SharingNetworkId: x.networkId, InvitedNetworkId: y.networkId}, server.NowUtc()); binds != (status == NetworkBridgeShareAcceptStatusActive) {
 				t.Fatalf("status %s: the share binds y to x: %t", status, binds)
 			}
 		}
@@ -411,7 +411,7 @@ func TestEndingABridgeShareUnbindsBothNetworks(t *testing.T) {
 		}
 		bound := func() bool {
 			return GetSidecarIdentity(ctx, y.networkId, x.sidecarId, 0) != nil || GetSidecarIdentity(ctx, x.networkId, y.sidecarId, 0) != nil ||
-				NetworkBridgeShareBinds(ctx, x.networkId, y.networkId)
+				NetworkBridgeShareCovers(ctx, &NetworkBridgeSharePair{SharingNetworkId: x.networkId, InvitedNetworkId: y.networkId}, server.NowUtc())
 		}
 		for name, side := range map[string]*bridgeShareTestSide{"the sharing network": x, "the invited network": y} {
 			shareId, _, _ := bridgeShareTestAccepted(t, ctx, x, y, NetworkBridgeShareAcceptStatusActive)
@@ -432,7 +432,7 @@ func TestEndingABridgeShareUnbindsBothNetworks(t *testing.T) {
 					now.Add(time.Hour),
 				))
 			})
-			if !bound() || NetworkBridgeShareBinds(ctx, y.networkId, x.networkId) {
+			if !bound() || NetworkBridgeShareCovers(ctx, &NetworkBridgeSharePair{SharingNetworkId: y.networkId, InvitedNetworkId: x.networkId}, server.NowUtc()) {
 				t.Fatalf("%s: before the end, the share binds x to y alone", name)
 			}
 			if _, err := EndNetworkBridgeShareForSidecar(shareId, z.clientSession); bridgeShareTestStatus(err) != "404" {
