@@ -20,7 +20,6 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/customer"
 	"github.com/stripe/stripe-go/v85/ephemeralkey"
 
 	stripesession "github.com/stripe/stripe-go/v85/billingportal/session"
@@ -2447,31 +2446,19 @@ func StripeCreatePaymentIntent(
 		return refused(refusal), nil
 	}
 
-	// check if user has a stripe customer id
-	stripeCustomerId, _ := model.GetStripeCustomer(session)
-
 	stripe.Key = stripeApiToken()
 
-	if stripeCustomerId == nil {
-		// create a new stripe customer
-		params := &stripe.CustomerParams{}
-		// every object this request makes carries a key of its own, derived
-		// from the request's: a run again under the request's key gets the
-		// same objects (provider_idempotency.go)
-		stripeSetIdempotencyKey(session.Ctx, params, "customer")
-		result, err := customer.New(params)
-		if err != nil {
-			return startFailed("create the stripe customer", err), nil
-		}
-
-		err = model.CreateStripeCustomer(result.ID, session)
-		if err != nil {
-			return startFailed("save the stripe customer", err), nil
-		}
-
-		stripeCustomerId = &result.ID
+	// the network's one customer, as for every other purchase: a start under
+	// another request's key, or beside another purchase, makes no second one
+	customerId, err := stripeCustomerIdForSession(session)
+	if err != nil {
+		return startFailed("the stripe customer", err), nil
 	}
+	stripeCustomerId := &customerId
 
+	// every other object this request makes carries a key of its own, derived
+	// from the request's: a run again under the request's key gets the same
+	// objects (provider_idempotency.go)
 	ekparams := &stripe.EphemeralKeyParams{
 		Customer:      stripeCustomerId,
 		StripeVersion: stripe.String("2023-08-16"),
