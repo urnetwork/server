@@ -563,6 +563,10 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 		for _, call := range []*userFlToolCall{document.read, message.read, document.search, command} {
 			own.toolRefused(t, call, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
 		}
+		// nor does a file or a message come as a resource that she attaches to her turn
+		for _, uri := range []string{document.resource, message.resource} {
+			own.resourceRefused(t, uri, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
+		}
 	}
 	refused()
 	place.checkWrite(t, ctx, own)
@@ -572,7 +576,7 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
 
 	// 3. The same calls from a session started with ur claude.
-	const gatewayCalls = 7
+	const gatewayCalls = 9
 	scriptUserFlTeeCalls(t, world, gatewayCalls)
 	vendorCalls := laptop.vendor.count()
 	gateway := laptop.open(t, ctx, userFlClaude, "dana-gateway", "ur", "claude")
@@ -583,6 +587,8 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if text := message.text(t, gateway); text != content.mail {
 		t.Fatalf("the gateway session read another message: %q", text)
 	}
+	gateway.resourceHolds(t, document.resource, content.file)
+	gateway.resourceHolds(t, message.resource, content.mail)
 	qualification.at(t, ctx, place.store, userFl4Gateway, laptop.device, vaultId, path)
 
 	// Also: a sign-in code stays withheld until Dana allows it.
@@ -616,6 +622,8 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if text := message.text(t, own); text != content.mail {
 		t.Fatalf("the own-plan session read another message: %q", text)
 	}
+	own.resourceHolds(t, document.resource, content.file)
+	own.resourceHolds(t, message.resource, content.mail)
 	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 0)
 	if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, content.file) || !laptop.vendor.saw(0, content.mail) {
 		t.Fatal("the vendor's API never saw what the lifted rule gives its session")
