@@ -485,7 +485,7 @@ const networkNameFormKeyPurpose = "network-name-form"
 // Who a call counts for alone: the network that is signed in, or the case whose key it has. "" is anybody else, whom the
 // address counts for, together with everybody else like that.
 func networkNameFormCaller(clientSession *session.ClientSession, caseIdText string, caseKey string) string {
-	if clientSession.ByJwt != nil && clientSession.ByJwt.ClientId == nil {
+	if model.IsNetworkNameOwnSignIn(clientSession) {
 		return "network:" + clientSession.ByJwt.NetworkId.String()
 	}
 	if caseId, err := server.ParseId(caseIdText); err == nil && caseKey != "" && model.NetworkNameCaseKeyOpens(caseId, caseKey) {

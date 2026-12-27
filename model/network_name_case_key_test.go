@@ -43,8 +43,8 @@ func (self *testNetworkNames) mails(address string) (kinds []string) {
 	return
 }
 
-// A device's token, which a network gives to devices, agents and an app's users, is nobody in a name's cases, though it has
-// the owner's user id.
+// A device's token, which a network gives to devices, agents and an app's users, and an API key, whatever it may do, are
+// nobody in a name's cases, though each has the owner's user id.
 func TestNetworkNameDeviceTokenDecidesNothing(t *testing.T) {
 	runTestNetworkNames(t, func(t testing.TB, names *testNetworkNames) {
 		caseId := names.fileRights(t)
@@ -60,6 +60,33 @@ func TestNetworkNameDeviceTokenDecidesNothing(t *testing.T) {
 		}
 		_, err := ActInNetworkNameCase(device, &NetworkNameCaseAct{CaseId: caseId, Act: "withdraw", ActId: "device-1"}, NewNetworkNameCaseReader(device, ""), names.now)
 		requireNetworkNameRefusal(t, err, NetworkNameErrorNoCase)
+
+		keyId := server.NewId()
+		owner := func(apiKeyId *server.Id) *session.ClientSession {
+			return session.Testing_CreateClientSession(names.ctx, &session.ByJwt{
+				NetworkId: names.claimantId, UserId: names.claimantSession.ByJwt.UserId, ApiKeyId: apiKeyId,
+			})
+		}
+		key, agentKey, token := owner(nil), owner(nil), owner(&keyId)
+		key.ApiKeyAuthenticated = true
+		agentKey.ApiKeyId = &keyId
+		unsigned := owner(nil)
+		unsigned.UnsignedIdentity = true
+		for what, clientSession := range map[string]*session.ClientSession{
+			"an API key": key, "a token of an agent's key": agentKey, "a token made by an API key": token, "an identity nobody signed": unsigned,
+		} {
+			if names.caseView(t, caseId, clientSession) != nil {
+				t.Errorf("%s reads its network's case", what)
+			}
+			if _, err := names.sendRights(NewNetworkNameCaseReader(clientSession, ""), "ravenhill", testNetworkNameClaimantEmail); err != nil {
+				t.Errorf("%s can't claim as anybody can: %v", what, err)
+			}
+			_, err := ActInNetworkNameCase(clientSession, &NetworkNameCaseAct{CaseId: caseId, Act: "withdraw", ActId: server.NewId().String()}, NewNetworkNameCaseReader(clientSession, ""), names.now)
+			requireNetworkNameRefusal(t, err, NetworkNameErrorNoCase)
+		}
+		if names.caseView(t, caseId, owner(nil)) == nil {
+			t.Fatal("the owner's own sign-in doesn't read the case")
+		}
 	})
 }
 
@@ -158,6 +185,12 @@ func TestNetworkNameClaimantIsShutOutByNobody(t *testing.T) {
 		requireNoNetworkNameError(t, "the same claim again", err)
 		if kinds := names.mails(testNetworkNameClaimantEmail); again != own || kinds[len(kinds)-1] != NetworkNameNoticeCaseAgain {
 			t.Errorf("sending it again made the case %s of %s, and sent %q", again, own, kinds)
+		}
+		sent := len(names.mails(testNetworkNameClaimantEmail))
+		_, err = names.sendRights(nobody, "ravenwood", testNetworkNameClaimantEmail)
+		requireNoNetworkNameError(t, "the same claim once more", err)
+		if len(names.mails(testNetworkNameClaimantEmail)) != sent {
+			t.Error("an open case is mailed again twice in a day")
 		}
 
 		// and an address's own limit holds once its key was used

@@ -516,13 +516,20 @@ type NetworkNameCaseReader struct {
 	TakeKey string
 }
 
+// Whether the caller is a person's own sign-in, and not a key or a token made from one. The routes of a case are public, so
+// nothing before them looks at what a key may do.
+func IsNetworkNameOwnSignIn(clientSession *session.ClientSession) bool {
+	return clientSession != nil && clientSession.ByJwt != nil && clientSession.ByJwt.ClientId == nil && clientSession.ByJwt.ApiKeyId == nil &&
+		!clientSession.ApiKeyAuthenticated && clientSession.ApiKeyId == nil && !clientSession.UnsignedIdentity
+}
+
 // The reader of a session, which may be nil or a member's who decides nothing about the name.
 func NewNetworkNameCaseReader(clientSession *session.ClientSession, caseKey string) *NetworkNameCaseReader {
 	reader := &NetworkNameCaseReader{CaseKey: caseKey}
 	if clientSession != nil && clientSession.ByJwt != nil {
 		networkId, userId := clientSession.ByJwt.NetworkId, clientSession.ByJwt.UserId
 		reader.NetworkId, reader.UserId = &networkId, &userId
-		reader.Acts = NetworkNameActs(clientSession)
+		reader.Acts = IsNetworkNameOwnSignIn(clientSession) && NetworkNameActs(clientSession)
 	}
 	return reader
 }
@@ -1064,8 +1071,10 @@ func FileNetworkNameRights(ctx context.Context, args *NetworkNameRightsArgs, rea
 			if reader.Acts {
 				return networkNameRefusal(NetworkNameErrorClaimOpen)
 			}
-			// the answer says nothing of it, since anybody can send this address: the mail does
-			oweNetworkNameCaseNoticeInTx(ctx, tx, open, NetworkNameCaseRoleClaimant, &NetworkNameNotice{Kind: NetworkNameNoticeCaseAgain}, "again:"+args.ActId)
+			// the answer says nothing of it, since anybody can send this address: the mail does, once a day
+			oweNetworkNameCaseNoticeInTx(
+				ctx, tx, open, NetworkNameCaseRoleClaimant, &NetworkNameNotice{Kind: NetworkNameNoticeCaseAgain}, "again:"+now.UTC().Format(time.DateOnly),
+			)
 			caseId = open.CaseId
 			return nil
 		}
