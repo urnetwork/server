@@ -52,8 +52,8 @@ import (
 //
 // A network whose hosted bytes are on credits (DESIGN-SECOND-PASS.md §48.11, Q-TIER-36; network_storage_plan_model.go)
 // takes no grace: a compute plan's or a Team's store, and the copies a Community or Pro network keeps after a fall from
-// either, stay charged on the balance and reserved, the 90-day and 30-day keeps no longer applying, and Q-TIER-22's
-// path deletes them only after a suspension. The pass clears a grace such a network has, the detector and the pass
+// either, stay charged on the balance and reserved, and only a plan's end deletes them, once no credit pays either
+// (network_plan_end_delete.go). The pass clears a grace such a network has, the detector and the pass
 // start none, read again in the transaction that would start it, and the deletion is never due for it.
 
 // Errors.

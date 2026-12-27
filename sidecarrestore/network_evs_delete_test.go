@@ -45,10 +45,11 @@ type testGraceWorld struct {
 	wrap func(sidecar.BlobStore) sidecar.BlobStore
 	// the job's settings, nil for the defaults
 	settings *DowngradeGraceDeleteSettings
-	// A credit-funded run can proceed even with the ordinary grace in observe.
-	storage *StorageSuspensionDeps
-	observe bool
-	paused  bool
+	// the deletion after a plan's end, nil for a job without it
+	planEnd *PlanEndDeleteDeps
+	// sidecar.yml's mode, "" for on
+	mode   server.SidecarDowngradeGraceMode
+	paused bool
 	// kept from run to run, as taskworker's process keeps it; nil for none
 	unread *DowngradeGraceUnreadLogs
 	// the evs.shred runs by repo
@@ -115,7 +116,7 @@ func (self *testGraceWorld) deps() *DowngradeGraceDeleteDeps {
 		blobs = self.wrap(blobs)
 	}
 	return &DowngradeGraceDeleteDeps{
-		Storage:   self.storage,
+		PlanEnd:   self.planEnd,
 		Paused:    func() bool { return self.paused },
 		Unread:    self.unread,
 		Blobs:     blobs,
@@ -124,8 +125,8 @@ func (self *testGraceWorld) deps() *DowngradeGraceDeleteDeps {
 		Clock:     self.clock,
 		Sequencer: model.NewConfigLogSequencer(self.first, sequencerSettings, nil),
 		Mode: func() server.SidecarDowngradeGraceMode {
-			if self.observe {
-				return server.SidecarDowngradeGraceObserve
+			if self.mode != "" {
+				return self.mode
 			}
 			return server.SidecarDowngradeGraceOn
 		},
@@ -215,11 +216,21 @@ type testGraceNetwork struct {
 	world         *testGraceWorld
 	networkId     server.Id
 	downgradeTime time.Time
-	log           *testLogWorld
-	repoIds       []sidecar.Id
+	// since when nothing pays, for a network whose deletion comes from its plan's end; nil for a grace's
+	unpaidTime *time.Time
+	log        *testLogWorld
+	repoIds    []sidecar.Id
 }
 
 func (self *testGraceWorld) network(label string, endBefore time.Duration, states ...protocol.EvsRepoState) *testGraceNetwork {
+	self.t.Helper()
+	network := self.hosted(label, states...)
+	model.Testing_SetNetworkDowngradeGraceDue(self.ctx, network.networkId, model.NetworkDowngradeGraceKindLapse, self.clock.Now().Add(-endBefore), 1, self.clock.Now().Add(-endBefore-24*time.Hour))
+	return network
+}
+
+// One network fallen from Pro an hour before real now, its log on the first cluster with repos, its head at its tip.
+func (self *testGraceWorld) hosted(label string, states ...protocol.EvsRepoState) *testGraceNetwork {
 	self.t.Helper()
 	networkId, ownerId := server.NewId(), server.NewId()
 	model.Testing_CreateNetwork(self.ctx, networkId, label+networkId.String()[:8], ownerId)
@@ -241,7 +252,6 @@ func (self *testGraceWorld) network(label string, endBefore time.Duration, state
 	if _, err := model.AdvanceNetworkAclHead(self.ctx, networkId, version, network.log.chainAt(version), false); err != nil {
 		self.t.Fatal(err)
 	}
-	model.Testing_SetNetworkDowngradeGraceDue(self.ctx, networkId, model.NetworkDowngradeGraceKindLapse, self.clock.Now().Add(-endBefore), 1, self.clock.Now().Add(-endBefore-24*time.Hour))
 	downgradeTime, _, fell := model.NetworkDowngradeTime(self.ctx, networkId)
 	if !fell {
 		self.t.Fatal("the network did not fall")
@@ -251,6 +261,9 @@ func (self *testGraceWorld) network(label string, endBefore time.Duration, state
 }
 
 func (self *testGraceNetwork) deletionId() sidecar.Id {
+	if self.unpaidTime != nil {
+		return model.PlanEndDeletionId(self.networkId, *self.unpaidTime)
+	}
 	return model.DowngradeGraceDeletionId(self.networkId, self.downgradeTime)
 }
 

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -170,6 +172,10 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 1, HostedByteCount: 1, DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 7, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(7 * 24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 1, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
+		// the mails after a plan's end (storage_plan_end.go): the first, one before the day, and a Team's
+		{storagePlanEndSample(90, "en", ""), false},
+		{storagePlanEndSample(7, "de", ""), false},
+		{storagePlanEndSample(1, "en", "acme"), false},
 		// §20.9's mails of a Team's seats and plan (team_notice.go)
 		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme", Address: "jo@example.com"}}, false},
 		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme"}}, false},
@@ -476,24 +482,30 @@ func TestStarAndRatingAskFooter(t *testing.T) {
 	}
 }
 
-// The change in Pro storage must never tell a paying customer that their subscription ended.
-func TestStorageGraceWarningProChange(t *testing.T) {
-	warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
-		Kind: model.NetworkDowngradeGraceKindChange, LeadDays: 7, HostedByteCount: 128,
-		DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro",
-	}}
-	_, html, text, err := RenderEmailTemplate(warning)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, body := range []string{html, text} {
-		for _, phrase := range []string{"migration wizard", "compute plan", "February 3, 2027"} {
-			if !strings.Contains(body, phrase) {
-				t.Errorf("missing %q in the migration warning", phrase)
-			}
+// A grace stands only for a network that brought its storage home, so its warning never says that the files themselves or
+// a subscription end, whatever its kind.
+func TestStorageGraceWarningSaysThatOldCopiesGo(t *testing.T) {
+	for _, kind := range []string{model.NetworkDowngradeGraceKindLapse, model.NetworkDowngradeGraceKindChosen, model.NetworkDowngradeGraceKindChange} {
+		warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
+			Kind: kind, LeadDays: 7, HostedByteCount: 128,
+			DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro",
+		}}
+		subject, html, text, err := RenderEmailTemplate(warning)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(body, "plan ended") || strings.Contains(body, "canceled") {
-			t.Error("the change warning reported a subscription ending")
+		connect.AssertEqual(t, strings.TrimSpace(subject), "Old copies of your storage are deleted in 7 days")
+		for _, body := range []string{html, text} {
+			for _, phrase := range []string{"You brought your storage home", "old copies", "February 3, 2027"} {
+				if !strings.Contains(body, phrase) {
+					t.Errorf("%s: missing %q in the warning", kind, phrase)
+				}
+			}
+			for _, phrase := range []string{"plan ended", "canceled", "migration wizard", "Renew"} {
+				if strings.Contains(body, phrase) {
+					t.Errorf("%s: the warning says %q", kind, phrase)
+				}
+			}
 		}
 	}
 }

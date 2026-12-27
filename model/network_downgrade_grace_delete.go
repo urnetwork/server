@@ -41,7 +41,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -65,8 +64,8 @@ func DowngradeGraceDeletionId(networkId server.Id, downgradeTime time.Time) side
 
 // One network due for deletion.
 type DowngradeGraceDue struct {
-	// Only for a credit-funded suspension. This mode can never retire a hosted log.
-	Suspension    *sidecarmodel.ComputeStorageSuspended
+	// Only for a plan's end (network_plan_end_delete.go), which never takes a log.
+	PlanEnd       *NetworkPlanEndDeletion
 	NetworkId     server.Id
 	EndTime       time.Time
 	DowngradeTime time.Time
@@ -108,7 +107,7 @@ func downgradeGraceRowDue(row downgradeGraceRow, now time.Time, settings *Downgr
 func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, networkId server.Id, downgradeTime time.Time, now time.Time, settings *DowngradeGraceSettings, lockHead bool) (*DowngradeGraceDue, error) {
 	_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
 	if networkStorageOnCreditsInTx(ctx, tx, networkId) {
-		// its hosted bytes are on credits: no grace deletes them, only Q-TIER-22's path after a suspension (§48.11)
+		// its hosted bytes are on credits: no grace deletes them, only the plan's end does (network_plan_end_delete.go)
 		return nil, nil
 	}
 	if movedTime := networkLogMovedTimeInTx(ctx, tx, networkId); movedTime == nil || now.Before(movedTime.Add(networkDowngradeGraceSettings.shortest())) {

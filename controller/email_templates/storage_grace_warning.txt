@@ -1,10 +1,9 @@
 {{define "headline"}}{{.Subject}}{{end}}
-{{define "why"}}{{if .PlanChange}}We sent this to your billing contacts because hosted storage is changing on Pro.{{else}}Sent to the billing contacts of a network whose {{.FromPlan}} plan
-ended while it still keeps hosted storage.{{end}}{{end}}
+{{define "why"}}Sent to the billing contacts of a network that brought its storage home.{{end}}
 {{define "content"}}
-{{if .PlanChange}}Pro now stores data on your devices. Use the migration wizard to move your hosted copies to your devices, or choose a compute plan to keep them hosted.{{else}}{{if .Chosen}}Your {{.FromPlan}} plan was canceled{{else}}Your {{.FromPlan}} plan ended{{end}}, and Community plans keep no hosted storage.{{end}}
-Your network's hosted copies ({{.HostedSize}}) are deleted on {{.DeletionDay}}.
+You brought your storage home. Your files are on your own device, and nothing changes there.
 
-The copies on your own devices are not touched. To keep the hosted copies,
-{{if .PlanChange}}choose a compute plan{{else}}renew{{end}} before then at https://ur.io/app/subscription
+Our servers still have old copies of them ({{.HostedSize}}). We delete those copies on {{.DeletionDay}}.
+
+You don't need to do anything. To store with us again, choose a plan at https://ur.io/app/subscription
 {{end}}

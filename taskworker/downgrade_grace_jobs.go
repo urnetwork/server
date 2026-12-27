@@ -9,9 +9,10 @@ package taskworker
 // The grace pass's QueueDelete is model.QueueDowngradeGraceDelete, which queues the start again, in the pass's own
 // transaction, through what this file sets at init, so a pass that queues a network many times queues one start; in a
 // process that does not link this package nothing is set, and the pass counts the network overdue. In a binary that
-// does not link MG2 every run ends at once, so no chain goes on. With
-// MG-C1, the same cluster chain also handles overdue credit suspensions,
-// which always keep config and the hosted log (QD-1898).
+// does not link MG2 every run ends at once, so no chain goes on. Where the rows of a plan's end are linked, the same
+// chain takes the networks whose files go after it, which keep their config repo and their log (owner decision 1504).
+// The mails before that day count what a network has with us through this file too, since only this process has an evs
+// host (model.SetNetworkPlanEndContent).
 
 import (
 	"context"
@@ -20,7 +21,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/sidecar"
-	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -33,6 +33,16 @@ import (
 func init() {
 	evsJobs = append(evsJobs, &evsJob{name: sidecarrestore.DowngradeGraceDeleteJobName, run: runDowngradeGraceDelete, first: firstDowngradeGraceDelete})
 	model.SetDowngradeGraceDeleteQueue(queueDowngradeGraceDeleteInTx)
+	model.SetNetworkPlanEndContent(networkPlanEndContentBytes)
+}
+
+// What the network has with us beside its settings, counted on the process's evs host. An error while it has none.
+func networkPlanEndContentBytes(ctx context.Context, networkId server.Id) (int64, error) {
+	host := evsJobHost.Load()
+	if host == nil {
+		return 0, model.ErrNetworkPlanEndContentUnavailable
+	}
+	return sidecarrestore.NetworkContentBytes(ctx, &sidecarrestore.NetworkContentDeps{Host: host, Evs: evsJobSettings(ctx)}, networkId)
 }
 
 // The due networks whose log did not read, for every run of this process.
@@ -44,14 +54,12 @@ func downgradeGraceDeleteDeps(ctx context.Context, host *sidecar.ServiceHost) *s
 	settings := sidecarrestore.DefaultDowngradeGraceDeleteSettings()
 	evs := evsJobSettings(ctx)
 	settings.PriceBlockByteCount = evs.PriceBlockByteCount
-	var storage *sidecarrestore.StorageSuspensionDeps
-	if server.SidecarMg2Linked() && server.SidecarMgC1Linked() {
-		storage = &sidecarrestore.StorageSuspensionDeps{
-			Host: host, Ledger: sidecarmodel.DefaultComputeLedgerSettings(), Evs: evs,
-		}
+	var planEnd *sidecarrestore.PlanEndDeleteDeps
+	if model.NetworkPlanEndNoticeLinked() {
+		planEnd = &sidecarrestore.PlanEndDeleteDeps{Host: host, Evs: evs}
 	}
 	return &sidecarrestore.DowngradeGraceDeleteDeps{
-		Storage:  storage,
+		PlanEnd:  planEnd,
 		Blobs:    host.Blobs,
 		Tasks:    host.Tasks,
 		Budget:   host.Budget,

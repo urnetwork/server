@@ -111,6 +111,7 @@ func init() {
 		(&GammaReceiptTemplate{}).Name(),
 		(&ComputeNoticeTemplate{}).Name(),
 		(&StorageGraceWarningTemplate{}).Name(),
+		(&StoragePlanEndTemplate{}).Name(),
 		(&TeamSeatWaitTemplate{}).Name(),
 		(&TeamSeatReadyTemplate{}).Name(),
 		(&TeamStoreRenewalTemplate{}).Name(),
