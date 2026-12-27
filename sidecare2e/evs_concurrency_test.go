@@ -2,8 +2,8 @@
 
 // Many writers and readers on evs at once, with chaos (the end-to-end plan's e2e-evs-concurrency; the owner's
 // end-to-end tests of 2026-11-21): N sidecars of one network (ClientCount, 8 by default) on the world's real keys,
-// every one a writer, a reader and a subscriber of two repos, with random pauses throughout. sidecar.yml opens §19.11's
-// format2 gate to the network, as production's M10 release does, since a DROP and a completion ERASE are format 2's.
+// every one a writer, a reader and a subscriber of two repos, with random pauses throughout. A DROP and a completion
+// ERASE are format 2's, which every store writes, and sidecar.yml has the drops delete, as production's does.
 //
 // The repos: a general one, the writers' repo, and a group inbox, a general repo whose files keep their keys in slots
 // (§11.12), so an erasure can name a path's keys. Setup writes a seed file at each repo's top and in each directory

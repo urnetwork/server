@@ -406,10 +406,6 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 	}
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
-		if device.t3 != nil {
-			// a device offers its open sessions in a versionless file. A device's own store admits none by default
-			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
-		}
 		// the record writes only to a vault its device's configuration names
 		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, first.configVersion()); err != nil {
 			t.Fatalf("%s follows the member's vault: %v", device.Name, err)
