@@ -138,18 +138,12 @@ func (self *testDeletedWorld) account(label string, states ...protocol.EvsRepoSt
 			`, sidecarId, account.networkId, make([]byte, 32), server.NowUtc()))
 		}
 	})
-	ref := make([]byte, 32)
-	ref[0] = 1
 	for _, sidecarId := range account.sidecarIds {
-		kpKey, err := gkmservice.GkmKeyPackageKey(sidecar.Id(sidecarId), ref)
-		if err != nil {
-			self.t.Fatal(err)
-		}
 		dkeyKey, err := gkmservice.GkmDelegationKeyKey(sidecar.Id(account.networkId), append(sidecarId.Bytes(), sidecarId.Bytes()...))
 		if err != nil {
 			self.t.Fatal(err)
 		}
-		for _, key := range []string{kpKey, gkmservice.GkmReaderKeyKey(sidecar.Id(sidecarId)), gkmservice.GkmWelcomePointerKey(sidecar.Id(sidecarId), sidecar.NewId(), 1), dkeyKey} {
+		for _, key := range []string{gkmservice.GkmReaderKeyKey(sidecar.Id(sidecarId)), dkeyKey} {
 			put(self.first, key)
 		}
 	}

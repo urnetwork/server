@@ -288,7 +288,6 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/api-key/revoke":                  {path: "/account/api-key/revoke", body: map[string]any{"id": self.apiKeyId}},
 		"POST /account/api-key/policy":                  {path: "/account/api-key/policy", body: map[string]any{"id": self.apiKeyId, "policy": map[string]any{"payment_cap_usd": 1}}},
 		"GET /account/usage":                            {path: "/account/usage"},
-		"GET /sidecar/availability":                     {path: "/sidecar/availability"},
 		"GET /network/sessions":                         {path: "/network/sessions"},
 		"POST /network/revoke-session":                  {path: "/network/revoke-session", body: map[string]any{"session_id": server.NewId(), "operation_id": server.NewId()}},
 		"POST /network/revoke-other-sessions":           {path: "/network/revoke-other-sessions", body: map[string]any{"operation_id": server.NewId()}},
@@ -493,6 +492,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /sn/fleet/device/leave":     {path: "/sn/fleet/device/leave", body: map[string]any{"generation": 1, "effective_epoch": 1}},
 		"GET /sn/claim-relay":             {path: "/sn/claim-relay"},
 		"POST /sn/claim-relay/claim-now":  {path: "/sn/claim-relay/claim-now", body: map[string]any{"coldkey_ss58": "attacker"}},
+		// own device
+		"GET /sidecar/availability": {path: "/sidecar/availability"},
 	}
 }
 
@@ -559,7 +560,11 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
   evs: {enabled: true, networks: [%q]}
   gkm: {enabled: true, networks: [%q]}
 `, preview.networkId, preview.networkId, other.networkId))()
-		_, clientJwt := preview.mintClient(t, preview.root(), nil)
+		clientId, clientJwt := preview.mintClient(t, preview.root(), nil)
+		_, childJwt := preview.mintClient(t, "Bearer "+clientJwt, &clientId)
+		// Windows' and Linux's apps mint theirs so
+		desktopJwt := *preview.mintMarked(t, preview.root(), map[string]any{"admin_refused": true}, nil).ByClientJwt
+		_, otherClientJwt := other.mintClient(t, other.root(), nil)
 		strictJwt := session.NewByJwt(preview.networkId, preview.userId, preview.networkName, false, false).
 			Client(server.NewId(), server.NewId())
 		strictJwt.SetStrictExp(true)
@@ -598,7 +603,10 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
 				status:        http.StatusOK,
 				body:          `{"v":1,"available":false,"reason":"not_preview","components":[]}`,
 			},
-			{name: "client JWT", authorization: "Bearer " + clientJwt, status: http.StatusForbidden, body: router.ClientCredentialRefusedMessage},
+			{name: "listed network's device", authorization: "Bearer " + clientJwt, status: http.StatusOK, body: `{"v":1,"available":true,"reason":"","components":["evs"]}`},
+			{name: "listed network's desktop app", authorization: "Bearer " + desktopJwt, status: http.StatusOK, body: `{"v":1,"available":true,"reason":"","components":["evs"]}`},
+			{name: "child client", authorization: "Bearer " + childJwt, status: http.StatusForbidden, body: router.ClientCredentialRefusedMessage},
+			{name: "unlisted network's device", authorization: "Bearer " + otherClientJwt, status: http.StatusOK, body: `{"v":1,"available":false,"reason":"not_preview","components":[]}`},
 			{name: "sidecar JWT", authorization: "Bearer " + strictJwt.Testing_Sign(), status: http.StatusForbidden, body: router.StrictExpCredentialRefusedMessage},
 			{name: "API key", authorization: preview.key(), status: http.StatusForbidden, body: "A network sign-in token is required."},
 			{name: "unsigned", status: http.StatusUnauthorized, body: "Not authorized."},
@@ -642,7 +650,7 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
 
 // routeAccessGatedClasses are the classes whose routes refuse an Embed
 // network's client tokens.
-var routeAccessGatedClasses = []routeAccess{routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout}
+var routeAccessGatedClasses = []routeAccess{routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice}
 
 // requireEmbedClientTokenRefused requires the client token refused on every
 // gated route, and counts them.
