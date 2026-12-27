@@ -76,6 +76,8 @@ type aloneMoney struct {
 	held map[string]string
 	// how often each notice was taken by our server
 	taken map[string]int
+	// whose card the page for pay as you go is about (alone_world_paygo_test.go)
+	paygoCustomer string
 }
 
 // Opens the companies. Before the first request, which reads their keys and prices; people sells the Teams.
@@ -110,6 +112,14 @@ compute:
   product_id: prod_alone
   success_url: https://billing.example/complete
   cancel_url: https://billing.example/cancel
+  paygo:
+    test_only: true
+    success_url: https://billing.example/complete
+    cancel_url: https://billing.example/cancel
+    price_id: price_test_compute_block
+    team_price_id: price_test_team_compute_block
+    meter_id: mtr_test_compute_blocks
+    event_name: compute_blocks
 `, aloneTeamSeatsPrice, aloneTeamSeatPrice, aloneProMonthPrice, aloneProYearPrice, aloneProProduct)))
 	company := httptest.NewServer(self)
 	t.Cleanup(company.Close)
@@ -194,6 +204,7 @@ func (self *aloneMoney) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case self.pro.sells(r, form):
 		self.pro.serve(w, r, form)
 	default:
+		self.openPaygo(r, form)
 		self.fake.ServeHTTP(w, r)
 	}
 }
@@ -290,6 +301,9 @@ func (self *aloneMoney) pay(page string, declined bool, late bool) (string, erro
 		if self.pro.owns(payment) {
 			return payment, self.pro.pay(payment, declined)
 		}
+		if payment == self.stores.Stripe.PaygoSession() {
+			return payment, self.payPaygo(declined)
+		}
 		card := &computetest.FakeStripeCard{Label: "journeys", Behavior: computetest.FakeStripeCardSucceeds}
 		if declined {
 			card.Behavior = computetest.FakeStripeCardDeclines
@@ -371,6 +385,7 @@ func (self *aloneMoney) charged(networkId string) (count int, cents int, refunde
 
 // The control's part about payments.
 func (self *aloneMoney) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
+	self.controlPaygo(of)
 	// the person pays on the page, late=yes where the company's word comes later
 	of("/buy/page", func(_ context.Context, value func(name string) string) (string, error) {
 		return self.pay(value("page"), false, value("late") == "yes")
