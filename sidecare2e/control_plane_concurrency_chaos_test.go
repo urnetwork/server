@@ -21,19 +21,20 @@
 // store, keeping its enrollment, keys and anchor, with new key clients and a follower from its kept anchor.
 //
 // What must hold, after each chaos and its retry where the sender has one: nothing acknowledged is lost, and nothing is
-// applied twice. An accept whose answer was lost made one membership, which a retry finds (§7.5: the invite is spent);
-// an accept lost unseen made none, and its retry makes one; an invite whose answer was lost is a row nobody holds the
-// bearer of, since api keeps only its secret's hash (§7.5), left to expire beside the one the inviter makes again, as
-// the invite route says of a lost answer (model's network_invite_model.go), and the person joins once by the one it
-// holds; a removal whose answer was lost denied the member once, the retry refused as finding no such member, and one
-// lost unseen denies it at the retry, one denial logged either way, and the admin device's MemberRevoke lands once; a
-// statement whose answer was lost stands once, and the same signed bytes posted again are refused as a replay or
-// answered at the entry already holding them, never a second entry; a statement a device's own act signed, its post
-// held while the device restarts, lands once from the act's pending records (§5.9: a signed statement is kept before it
-// is posted, and the device's next generation posts the same bytes again), whether or not the held post is then served;
-// a base whose answer was lost, or whose publish was lost unseen or given up by a restarting device, leaves every
-// device of the network converged on one pin whose head holds the saved document, the document saved once more planning
-// no change; and a restarted inviting device still signs, its kept identity's MemberAdmit landing once.
+// applied twice. An accept whose answer was lost made one membership, which its retry is answered with (§7.5: a spent
+// invite, asked again by its person); an accept lost unseen made none, and its retry makes one; an invite whose answer
+// was lost is a row nobody holds the bearer of, since api keeps only its secret's hash (§7.5), left to expire beside
+// the one the inviter makes again, as the invite route says of a lost answer (model's network_invite_model.go), and the
+// person joins once by the one it holds; a removal whose answer was lost denied the member once, the retry refused as
+// finding no such member, and one lost unseen denies it at the retry, one denial logged either way, and the admin
+// device's MemberRevoke lands once; a statement whose answer was lost stands once, and the same signed bytes posted
+// again are refused as a replay or answered at the entry already holding them, never a second entry; a statement a
+// device's own act signed, its post held while the device restarts, lands once from the act's pending records (§5.9: a
+// signed statement is kept before it is posted, and the device's next generation posts the same bytes again), whether
+// or not the held post is then served; a base whose answer was lost, or whose publish was lost unseen or given up by a
+// restarting device, leaves every device of the network converged on one pin whose head holds the saved document, the
+// document saved once more planning no change; and a restarted inviting device still signs, its kept identity's
+// MemberAdmit landing once.
 //
 // The personal network's bases are its later-admitted config writers', the bootstrapping device's second and third
 // devices', and api restarts after each: every restart after the first base loads that network cold at a base a writer
@@ -574,23 +575,15 @@ func (self *controlPlaneCase) chaosAccept(ctx context.Context, chaos *controlPla
 		t.Errorf("%s holds %d memberships of the team after an accept under chaos and its retry (%v)", name, len(memberIds), retryErr)
 		return
 	}
-	switch kind {
-	case controlPlaneChaosActed:
-		// the first accept spent the invite; the retry finds the membership it made, refused
-		if retryErr == nil {
-			t.Errorf("%s's retried accept made a membership again after the first one's lost answer", name)
-		}
-		member = &WorldTeamMember{
-			WorldPerson: person,
-			MemberId:    sidecar.Id(memberIds[0]),
-			Role:        bridge.MemberRole_MEMBER_ROLE_MEMBER,
-			Root:        worldTeamCredential(team.NetworkId, team.networkName, person.UserId, memberIds[0]),
-		}
-	default:
-		if retryErr != nil {
-			t.Errorf("%s's retried accept, the first lost unseen: %v", name, retryErr)
-			return
-		}
+	// acted's first accept spent the invite, and api answers its person again with the membership it made; lost's retry
+	// makes it
+	if retryErr != nil {
+		t.Errorf("%s's retried accept (kind %d): %v", name, kind, retryErr)
+		return
+	}
+	if member.MemberId != sidecar.Id(memberIds[0]) {
+		t.Errorf("%s's retried accept (kind %d) answered member %s, and the team holds %s", name, kind, member.MemberId, memberIds[0])
+		return
 	}
 	if _, err := team.AdmitMember(ctx, ownerDevice, member); err != nil {
 		t.Errorf("%s's MemberAdmit after api's restart: %v", name, err)
