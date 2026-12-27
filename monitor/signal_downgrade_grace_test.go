@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
