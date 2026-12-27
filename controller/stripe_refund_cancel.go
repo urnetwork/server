@@ -1,14 +1,17 @@
 package controller
 
-// A card payment that goes back whole ends its plan at once, a Team's as much as Pro's. The subscription would go on at
-// Stripe and charge the full price at the next period, so the server cancels it, too (owner decision 1627).
+// A card payment that goes back whole ends what it paid for at once, a Team's as much as Pro's. The subscription would go
+// on at Stripe and charge the full price at the next period, so the server cancels it, too (owner decisions 1627, 1629).
 //
-//	refund in full, chargeback     canceled now, when nothing of the plan is left: a Team's last paid seats ended
-//	                               (TeamCardPaymentEnd.PlanEnded), or Pro by card (model.StripeProEndedByReversalInTx)
+//	refund in full, chargeback     canceled now, when the subscription's own whole payment went back: Pro's
+//	                               (model.StripeProPaymentReversedInTx), or a Team's (TeamCardPaymentEnd.PlanEnded)
 //	a part, an inquiry             nothing
 //	a period that is over          nothing: the one that runs was paid for
-//	a second subscription's        nothing while the other payment stands
-//	seats added to a Team          nothing while the plan stands, nor for seats that Stripe sold beside a store's plan
+//	a second Pro subscription's    that one alone: the other was paid for, and goes on
+//	a plan changed since           nothing: a later payment of the same subscription stands
+//	seats that Stripe sold beside  canceled as a plan is: they are a subscription of their own, and the store's plan
+//	  a store's plan               goes on
+//	seats added to a card plan     nothing: the plan was paid for, and goes on
 //	chargeback won since           stays canceled: the paid time comes back and doesn't renew. Who wants the plan again
 //	                               buys it again
 //
@@ -34,16 +37,18 @@ type CancelRefundedStripeSubscriptionArgs struct {
 	NetworkId server.Id `json:"network_id"`
 	// the invoice whose payment went back
 	InvoiceId string `json:"invoice_id"`
+	// the network's other payments that stood then. A later one of the same subscription pays for the plan
+	StandingInvoiceIds []string `json:"standing_invoice_ids,omitempty"`
 }
 
 type CancelRefundedStripeSubscriptionResult struct{}
 
 // Runs in the clawback's transaction.
-func scheduleCancelRefundedStripeSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoiceId string) {
+func scheduleCancelRefundedStripeSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoiceId string, standingInvoiceIds []string) {
 	task.ScheduleTaskInTx(
 		tx,
 		CancelRefundedStripeSubscription,
-		&CancelRefundedStripeSubscriptionArgs{NetworkId: networkId, InvoiceId: invoiceId},
+		&CancelRefundedStripeSubscriptionArgs{NetworkId: networkId, InvoiceId: invoiceId, StandingInvoiceIds: standingInvoiceIds},
 		session.NewLocalClientSession(ctx, "0.0.0.0:0", nil),
 		task.RunOnce("cancel_refunded_stripe_subscription", invoiceId),
 		task.RunAt(server.NowUtc()),
@@ -51,21 +56,37 @@ func scheduleCancelRefundedStripeSubscriptionInTx(ctx context.Context, tx server
 	)
 }
 
-// CancelRefundedStripeSubscription cancels the subscription that the invoice billed. Safe to run again: one that is
-// canceled is done.
+// CancelRefundedStripeSubscription cancels the subscription that the invoice billed, and no other. Safe to run again: one
+// that is canceled is done.
 func CancelRefundedStripeSubscription(args *CancelRefundedStripeSubscriptionArgs, clientSession *session.ClientSession) (*CancelRefundedStripeSubscriptionResult, error) {
 	ctx := clientSession.Ctx
 	settings := stripeDunningSettingsFunc()
 	result := &CancelRefundedStripeSubscriptionResult{}
 
-	readCtx, cancelRead := context.WithTimeout(ctx, settings.StripeReadTimeout)
-	defer cancelRead()
-	sub, err := stripeSubscriptionFromInvoice(readCtx, args.InvoiceId)
-	if errors.Is(err, errStripeInvoiceNoSubscription) {
-		return result, nil
+	billedBy := func(invoiceId string) (*stripeCustomerSubscription, error) {
+		readCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
+		defer cancel()
+		sub, err := stripeSubscriptionFromInvoice(readCtx, invoiceId)
+		if errors.Is(err, errStripeInvoiceNoSubscription) {
+			return nil, nil
+		}
+		return sub, err
 	}
+	sub, err := billedBy(args.InvoiceId)
 	if err != nil {
 		return nil, err
+	}
+	if sub == nil {
+		return result, nil
+	}
+	for _, invoiceId := range args.StandingInvoiceIds {
+		standing, err := billedBy(invoiceId)
+		if err != nil {
+			return nil, err
+		}
+		if standing != nil && standing.Id == sub.Id {
+			return result, nil
+		}
 	}
 	event := &model.PaymentReconciliationEvent{
 		RunId:     server.NewId(),

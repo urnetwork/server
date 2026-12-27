@@ -7,49 +7,43 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// What a card payment that went back whole leaves of its plan (owner decision 1627; controller
-// stripe_refund_cancel.go cancels the subscription at Stripe once it leaves nothing).
+// What a card payment that went back whole leaves of its plan (owner decisions 1627 and 1629; controller
+// stripe_refund_cancel.go cancels its subscription at Stripe).
 
-// Whether the reversal of the invoice's payment, which its clawback has just ended at now, ended the
-// network's Pro by card: the invoice's paid period still ran, rather than its grace, and no other card
-// payment of the network's reaches past now. A second subscription's, or that of a later period, keeps
-// the plan. A Pro of another market doesn't, since this subscription isn't what renews it.
-func StripeProEndedByReversalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoiceId string, now time.Time) (ended bool) {
+// Whether the invoice's payment, whose reversal its clawback has just ended at now, was for a period of
+// Pro by card that still ran, rather than for its grace. standingInvoiceIds are the network's payments
+// that began with it or later and reach past now: one of the same subscription, whose plan was changed,
+// still pays for it. An earlier one only keeps what it paid for, and nothing of it renews.
+func StripeProPaymentReversedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoiceId string, now time.Time) (reversed bool, standingInvoiceIds []string) {
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
-			SELECT EXISTS (
-				SELECT 1
-				FROM subscription_renewal reversed
-				WHERE
-					reversed.network_id = $1 AND
-					reversed.subscription_type = $2 AND
-					reversed.market = $3 AND
-					reversed.transaction_id = $4 AND
-					(reversed.paid_end_time IS NULL OR $5 < reversed.paid_end_time) AND
-					NOT EXISTS (
-						SELECT 1
-						FROM subscription_renewal other
-						WHERE
-							other.network_id = reversed.network_id AND
-							other.subscription_type = reversed.subscription_type AND
-							other.market = reversed.market AND
-							other.transaction_id IS DISTINCT FROM reversed.transaction_id AND
-							$5 < other.end_time AND
-							-- a row from before paid_end_time: an earlier one is taken to be in its grace
-							CASE
-								WHEN other.paid_end_time IS NULL THEN reversed.start_time <= other.start_time
-								ELSE $5 < other.paid_end_time
-							END
-					)
-			)
+			SELECT
+				COUNT(*) > 0,
+				COALESCE(array_agg(DISTINCT standing.transaction_id) FILTER (WHERE standing.transaction_id IS NOT NULL), '{}')
+			FROM subscription_renewal reversed
+			LEFT JOIN subscription_renewal standing ON
+				standing.network_id = reversed.network_id AND
+				standing.subscription_type = reversed.subscription_type AND
+				standing.market = reversed.market AND
+				standing.transaction_id LIKE 'in\_%' AND
+				standing.transaction_id != reversed.transaction_id AND
+				reversed.start_time <= standing.start_time AND
+				$5 < standing.end_time AND
+				(standing.paid_end_time IS NULL OR $5 < standing.paid_end_time)
+			WHERE
+				reversed.network_id = $1 AND
+				reversed.subscription_type = $2 AND
+				reversed.market = $3 AND
+				reversed.transaction_id = $4 AND
+				(reversed.paid_end_time IS NULL OR $5 < reversed.paid_end_time)
 		`,
 		networkId,
 		SubscriptionTypeSupporter,
 		SubscriptionMarketStripe,
 		invoiceId,
 		now.UTC(),
-	).Scan(&ended))
+	).Scan(&reversed, &standingInvoiceIds))
 	return
 }
 

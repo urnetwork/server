@@ -376,8 +376,9 @@ func TestTeamPeriodRefundKeepsASeatPaidApart(t *testing.T) {
 	})
 }
 
-// Seats that Stripe sold alone, beside a store's plan, are no plan: their refund ends them and cancels nothing.
-func TestTeamSeatsAloneRefundCancelsNothing(t *testing.T) {
+// Seats that Stripe sold beside a store's plan are a subscription of their own: a part of the money ends none of them,
+// their refund ends them and cancels it, and the store's plan stays.
+func TestTeamSeatsAloneRefundCancelsTheirSubscription(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		env := newTeamStripeTestEnv(t)
@@ -393,13 +394,34 @@ func TestTeamSeatsAloneRefundCancelsNothing(t *testing.T) {
 		env.setSubscription(team.subscriptionId, team.networkId, true, "active")
 		env.setSubscriptionSeats(team.subscriptionId, false, false, 2, team.start, team.end)
 		setTestSeatsInvoice(env, "in_refund_alone", team.subscriptionId, "paid", "subscription_create", false, false, 2, team.start, team.end)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.PutTeamSeatInTx(ctx, tx, &model.TeamSeat{
+				Market: model.SubscriptionMarketGoogle, SubscriptionRef: "play_synthetic_refund_alone", NetworkId: team.networkId,
+				BaseSeatCount: 3, SeatCount: 3, NextSeatCount: 3, Renews: true,
+				StartTime: team.start, PeriodStartTime: team.start, PeriodEndTime: team.end,
+			}))
+		})
 		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_refund_alone")
-		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(2))
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(5))
+
+		env.setCharge("in_refund_alone", 2000, 500)
+		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_alone", "re_refund_alone_part", 500)
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(5))
+		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
 
 		env.setCharge("in_refund_alone", 2000, 2000)
-		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_alone", "re_refund_alone", 2000)
-		requireTestPaidSeats(t, ctx, team, now, 0, 0)
-		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
+		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_alone", "re_refund_alone", 1500)
+		requireTestPaidSeats(t, ctx, team, now, 3, 0)
+		connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+		connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+		env.deliverSubscriptionDeleted(t, team.clientSession, team.subscriptionId)
+		requireTestPaidSeats(t, ctx, team, now, 3, 0)
+		billing, err := GetNetworkTeamBilling(team.clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(billing.Subscriptions), 1)
+		connect.AssertEqual(t, *billing.Subscriptions[0], NetworkTeamSubscription{
+			Market: "google", Term: "month", Seats: 3, NextSeats: 3, Renews: true, EndTime: team.end,
+		})
 	})
 }
 
@@ -494,7 +516,8 @@ func TestTeamChargebackWonBack(t *testing.T) {
 			restoreCheckout := testSetTeamCheckoutNow(won)
 			env.setDispute(invoiceId, disputeId, "won")
 			deliverTestTeamDispute(t, env, team, "charge.dispute.closed", disputeId)
-			requireWon := func() {
+			// ended is whether Stripe has ended the subscription, from when on it sells the plan again
+			requireWon := func(ended bool) {
 				t.Helper()
 				requireTestPaidSeats(t, ctx, team, won, 3, 18*model.Tib)
 				requireTestPaymentEnd(t, ctx, team, model.SubscriptionTypeTeam, invoiceId, team.end)
@@ -504,17 +527,19 @@ func TestTeamChargebackWonBack(t *testing.T) {
 				connect.AssertEqual(t, err, nil)
 				connect.AssertEqual(t, len(billing.Subscriptions), 1)
 				connect.AssertEqual(t, *billing.Subscriptions[0], NetworkTeamSubscription{
-					Market: "stripe", Term: "month", Seats: 3, NextSeats: 0, Renews: false, EndTime: team.end, Metered: true,
+					Market: "stripe", Term: "month", Seats: 3, NextSeats: 0, Renews: false, EndTime: team.end, Ended: ended, Metered: true,
 				})
+				connect.AssertEqual(t, billing.hasFirstSeats(), !ended)
+				connect.AssertEqual(t, billing.Offer != nil && 0 < len(billing.Offer.Web), true)
 			}
-			requireWon()
+			requireWon(c.canceledFirst)
 			connect.AssertEqual(t, testTeamMemberPending(ctx, waitingId), false)
 			connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionDisputeWon, disputeId), 1)
 			if !c.canceledFirst {
 				env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
-				requireWon()
+				requireWon(false)
 				cancel()
-				requireWon()
+				requireWon(true)
 			}
 			connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
 			connect.AssertEqual(t, testCountStripeEvents(t, ctx, model.PaymentReconcileActionSubscriptionCanceled, team.subscriptionId), 1)
@@ -527,7 +552,7 @@ func TestTeamChargebackWonBack(t *testing.T) {
 			// Stripe's late word of the dispute's start takes nothing again
 			env.setDispute(invoiceId, disputeId, "needs_response")
 			deliverTestTeamDispute(t, env, team, "charge.dispute.funds_withdrawn", disputeId)
-			requireWon()
+			requireWon(true)
 
 			env.setCharge(invoiceId, 1000, 1000)
 			env.unnameChargeInvoice(invoiceId)

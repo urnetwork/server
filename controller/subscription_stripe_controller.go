@@ -2522,8 +2522,8 @@ func stripeHandleRefundInConn(
 				)
 				details["ended"] = 0 < len(endedNetworkIds)
 				for _, networkId := range endedNetworkIds {
-					if model.StripeProEndedByReversalInTx(ctx, tx, networkId, invoiceId, now) {
-						scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, networkId, invoiceId)
+					if reversed, standingInvoiceIds := model.StripeProPaymentReversedInTx(ctx, tx, networkId, invoiceId, now); reversed {
+						scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, networkId, invoiceId, standingInvoiceIds)
 						break
 					}
 				}

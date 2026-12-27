@@ -127,8 +127,8 @@ func (self *TeamCardPayment) moveEndInTx(ctx context.Context, tx server.PgTx, en
 type TeamCardPaymentEnd struct {
 	SubscriptionRef string `json:"subscription"`
 	Added           bool   `json:"added,omitempty"`
-	// nothing of the plan was left, so its subscription is canceled at Stripe. Seats that Stripe sold beside
-	// a store's plan are none
+	// nothing of the subscription was left, so it is canceled at Stripe: a plan's, or that of the seats
+	// which Stripe sold beside a store's plan
 	PlanEnded bool `json:"plan_ended,omitempty"`
 	// the seats that ended; 0 in a Team made before seats were sold
 	SeatCount int64 `json:"seats,omitempty"`
@@ -404,7 +404,7 @@ func EndTeamCardPaymentInTx(ctx context.Context, tx server.PgTx, payment *TeamCa
 	}
 	end.DataByteCount, end.LinesEnded = endTeamCardGrantsInTx(ctx, tx, seat, grants, lineIds, now)
 	held.moveEndInTx(ctx, tx, now)
-	end.PlanEnded = whole && 0 < seat.BaseSeatCount
+	end.PlanEnded = whole
 	if whole {
 		// the row keeps its last seats, as the row of a plan that ended does
 		seat.EndTime = &now

@@ -1,7 +1,7 @@
 package controller
 
 // The subscription of a card payment that went back whole is canceled at Stripe (stripe_refund_cancel.go; owner
-// decision 1627): Pro's, against the test database and a fake Stripe. A Team's is in team_stripe_refund_db_test.go.
+// decisions 1627 and 1629): Pro's, against the test database and a fake Stripe. A Team's is in team_stripe_refund_db_test.go.
 
 import (
 	"context"
@@ -180,8 +180,8 @@ func TestStripeProReversalCancelsTheSubscription(t *testing.T) {
 	})
 }
 
-// What leaves the plan paid for cancels nothing: a part of the money, an inquiry, a period that is over, and a second
-// subscription's payment while the first stands.
+// What leaves the subscription paid for cancels nothing: a part of the money, an inquiry, a period that is over, and a
+// payment whose plan was changed since, on the same subscription.
 func TestStripeProReversalThatLeavesThePlanCancelsNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -196,16 +196,52 @@ func TestStripeProReversalThatLeavesThePlanCancelsNothing(t *testing.T) {
 		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, kept.networkId), true)
 		connect.AssertEqual(t, len(refundCancelTestPending(ctx, kept.networkId)), 0)
 
-		twice := newRefundCancelTestPro(t, ctx, env, "canceltwice")
-		twice.pay(t, "in_twice_first", "sub_twice_first", 3)
-		twice.pay(t, "in_twice_second", "sub_twice_second", 2)
-		twice.refund(t, "in_twice_second", 500)
-		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, twice.networkId), true)
-		connect.AssertEqual(t, len(refundCancelTestPending(ctx, twice.networkId)), 0)
-		// the last payment that stood
-		twice.refund(t, "in_twice_first", 500)
-		connect.AssertEqual(t, refundCancelTestRun(t, ctx, twice.networkId), nil)
-		connect.AssertEqual(t, env.cancellations.canceled, []string{"sub_twice_first"})
+		changed := newRefundCancelTestPro(t, ctx, env, "cancelchanged")
+		changed.pay(t, "in_changed_before", "sub_changed", 5)
+		changed.pay(t, "in_changed", "sub_changed", 2)
+		changed.refund(t, "in_changed_before", 500)
+		connect.AssertEqual(t, refundCancelTestRun(t, ctx, changed.networkId), nil)
+		connect.AssertEqual(t, len(env.cancellations.canceled), 0)
+		connect.AssertEqual(t, refundCancelTestEvents(t, ctx, model.PaymentReconcileActionSubscriptionCanceled, "sub_changed"), 0)
+		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, changed.networkId), true)
+		// what paid for the plan it was changed to
+		changed.refund(t, "in_changed", 500)
+		connect.AssertEqual(t, refundCancelTestRun(t, ctx, changed.networkId), nil)
+		connect.AssertEqual(t, env.cancellations.canceled, []string{"sub_changed"})
+	})
+}
+
+// Of two Pro subscriptions only the one whose payment went back is canceled, the earlier or the later. The other goes on
+// and keeps the network on Pro.
+func TestStripeProReversalCancelsOneOfTwoSubscriptions(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newStripeRefundTestEnv(t)
+		for _, c := range []struct {
+			name           string
+			refunded, kept int
+		}{
+			{"later", 2, 3},
+			{"earlier", 3, 2},
+		} {
+			env.cancellations = stripeTestCancellations{}
+			pro := newRefundCancelTestPro(t, ctx, env, "canceltwo"+c.name)
+			refunded, kept := "two_"+c.name+"_refunded", "two_"+c.name+"_kept"
+			pro.pay(t, "in_"+refunded, "sub_"+refunded, c.refunded)
+			pro.pay(t, "in_"+kept, "sub_"+kept, c.kept)
+			pro.refund(t, "in_"+refunded, 500)
+			connect.AssertEqual(t, model.IsProNetworkFresh(ctx, pro.networkId), true)
+			connect.AssertEqual(t, refundCancelTestRun(t, ctx, pro.networkId), nil)
+			connect.AssertEqual(t, env.cancellations.canceled, []string{"sub_" + refunded})
+			connect.AssertEqual(t, model.IsProNetworkFresh(ctx, pro.networkId), true)
+			goesOn, known := stripeLastWindowSubscriptionGoesOn(ctx, pro.networkId)
+			connect.AssertEqual(t, []bool{goesOn, known}, []bool{true, true})
+			// the last payment that stood
+			pro.refund(t, "in_"+kept, 500)
+			connect.AssertEqual(t, refundCancelTestRun(t, ctx, pro.networkId), nil)
+			connect.AssertEqual(t, env.cancellations.canceled, []string{"sub_" + refunded, "sub_" + kept})
+			requireTestPaymentReversed(t, ctx, pro.networkId)
+		}
 	})
 }
 
