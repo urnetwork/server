@@ -11,7 +11,9 @@ package model
 //     with its stored bytes and no write, even past not_after or with a stale expect_version; else the spend check,
 //     which needs the request's one RRset to equal the decision's CanonicalAction (plan reading 12), then the claim.
 //     Steps 2 to 9 are the use's effect, whose answer the use's row stores. Under a standing grant the dns block has
-//     already checked §8's admin on dns:<host> for every owner, and api's role gate §7.5's DNS permission;
+//     already checked §8's admin on dns:<host> for every owner, and api's role gate §7.5's DNS permission. A network
+//     that keeps its own storage has no decision judged here and no use stored (owner decision 816; §16.6, §12.8):
+//     its device's own spend check held it, and any of its sidecars may write the zone;
 //  2. the network's per-network lock (dns_records:<network_id>), which every user writer takes first, and its label,
 //     allocated on first need;
 //  3. the standing (§21.7, ServiceHost.Abuse's shape): suspended refuses, not loaded answers unavailable;
@@ -453,7 +455,7 @@ func WriteDnsRecords(ctx context.Context, write *DnsRecordsWrite) ([]byte, error
 			apply := func(ctx context.Context, tx server.PgTx) ([]byte, error) {
 				return applyDnsRecordsInTx(ctx, tx, root, write, parsed, ttl, settings, now)
 			}
-			if approval == nil {
+			if approval == nil || networkKeepsOwnStorageWithQuery(ctx, tx, write.Caller.NetworkId) {
 				body, returnErr = apply(ctx, tx)
 			} else {
 				var outcome *ApprovalUseOutcome

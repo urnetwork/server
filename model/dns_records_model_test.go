@@ -575,6 +575,8 @@ func newTestDnsDecisionWorld(t testing.TB, ctx context.Context) *testDnsDecision
 		return approval.state, nil
 	})
 	t.Cleanup(func() { SetApprovalGateStates(nil) })
+	// a server gate judges a decision by the log it holds
+	testDnsLogAtApi(ctx, approval.networkId)
 	return &testDnsDecisionWorld{testDnsRecordsWorld: records, approval: approval}
 }
 
@@ -655,6 +657,47 @@ func TestDnsRecordsDecisionRetryAnswersTheStoredBytes(t *testing.T) {
 		}
 		if _, err = world.decisionWrite(ctx, approvalId, decision, use, nil, "11.22.33.30", nil, now); testDnsApiError(t, err).Status != http.StatusForbidden {
 			t.Fatalf("a different zone precondition read the result: %v", err)
+		}
+	})
+}
+
+// On a network that keeps its own log the write of a use its device spent passes, as the device's plain write does, with
+// no state of the network here, and takes no use; it answers a retry again. What is no policy still refuses it. While
+// api holds the network's log and has not read it, the same write waits.
+func TestDnsRecordsDecisionWhereTheLogIsAtHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsDecisionWorld(t, ctx)
+		SetApprovalGateStates(func(ctx context.Context, networkId server.Id) (sidecar.SpendState, error) {
+			return nil, errors.New("the network's verified state is not loaded")
+		})
+		now := server.NowUtc()
+		use := world.action(t, "shop."+world.apex, "11.22.33.30", false)
+		approvalId := sidecar.NewId()
+		decision := world.approval.decision(t, use, approvalId, 1, now.Add(time.Hour), world.approval.phone)
+		write := func() ([]byte, error) {
+			return world.decisionWrite(ctx, approvalId, decision, use, nil, "11.22.33.30", nil, now)
+		}
+		serial := world.serial(t, ctx)
+		if _, err := write(); testDnsApiError(t, err).Status != http.StatusServiceUnavailable {
+			t.Fatalf("a hosted log not read yet: %v", err)
+		}
+		testingLogMoved(t, ctx, world.networkId)
+		world.abuse.Set(connect.Id(world.networkId), sidecar.AbuseStandingSuspended, true)
+		if _, err := write(); testDnsApiError(t, err).Status != http.StatusForbidden {
+			t.Fatalf("a suspended network: %v", err)
+		}
+		if after := world.serial(t, ctx); after != serial {
+			t.Fatalf("a refused write took serial %d", after)
+		}
+		world.abuse.Set(connect.Id(world.networkId), sidecar.AbuseStandingStandard, true)
+		for _, attempt := range []string{"first", "retry"} {
+			if _, err := write(); err != nil {
+				t.Fatalf("%s: %v", attempt, err)
+			}
+		}
+		if rows := testApprovalRows(t, ctx, approvalId); len(rows) != 0 {
+			t.Fatalf("rows %v", rows)
 		}
 	})
 }
