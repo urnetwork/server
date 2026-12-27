@@ -68,7 +68,7 @@ func (self *networkPlanEnd) quotaPlanEnd(now time.Time, mode server.SidecarDowng
 	switch {
 	case self.moving:
 		planEnd.State = sidecar.QuotaPlanEndStateMoving
-	case self.HeldReason != "", !mode.Sends(),
+	case self.HeldReason != "", self.paying, !mode.Sends(),
 		!mode.Deletes() && !now.Before(self.DeleteTime),
 		!now.Before(self.DeleteTime.Add(networkPlanEndDayLate)):
 		planEnd.State = sidecar.QuotaPlanEndStateHeld

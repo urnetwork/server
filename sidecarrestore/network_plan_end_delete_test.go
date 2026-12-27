@@ -97,11 +97,11 @@ func (self *testGraceNetwork) planEndDeleted() bool {
 
 func (self *testGraceNetwork) configRepoId() sidecar.Id {
 	self.world.t.Helper()
-	_, config, err := model.NetworkContentRepos(self.world.ctx, self.world.deps().Sequencer, self.networkId, self.head())
+	named, err := model.ReadNetworkPlanEndRepos(self.world.ctx, self.world.deps().Sequencer, self.networkId, self.head())
 	if err != nil {
 		self.world.t.Fatal(err)
 	}
-	return config
+	return named.Config
 }
 
 // Places the network's config repo on clusterId, by a create that has written no repo/ there.
@@ -369,6 +369,30 @@ func planEndRefusals(world *testGraceWorld) []*planEndRefusal {
 			},
 		}
 	}
+	// a coin's transfer that no plan or credit counts yet, to an invoice whose time is over
+	transfer := func(state string) *planEndRefusal {
+		return &planEndRefusal{
+			name: "a coin's transfer to it is " + state, rows: true,
+			refuse: func(network *testGraceNetwork) {
+				intentId, now := server.NewId(), world.clock.Now()
+				world.exec(`
+					INSERT INTO crypto_payment_intent (intent_id, status_token_hash, asset, delivery, network_id, item,
+						price_usd_nano_cents, regular_price_usd_nano_cents, address, amount_atomic, rate_usd, quoted_at, expires_at)
+					VALUES ($1, '\x01', 'BTC', $2, $3, 'pro_month', 1, 1, $4, 1000, 1, $5, $5)
+				`, intentId, model.CryptoDeliveryAccount, network.networkId, "synthetic-"+intentId.String(), now.Add(-time.Hour))
+				world.exec(`
+					INSERT INTO crypto_payment_receipt (asset, tx_id, output_key, intent_id, amount_atomic, first_seen_at, state, update_time)
+					VALUES ('BTC', $1, '0', $2, 1000, $3, $4, $3)
+				`, "synthetic-"+intentId.String(), intentId, now, state)
+			},
+			allow: func(network *testGraceNetwork) {
+				world.exec(`
+					UPDATE crypto_payment_receipt SET state = $2
+					WHERE intent_id IN (SELECT intent_id FROM crypto_payment_intent WHERE network_id = $1)
+				`, network.networkId, model.CryptoReceiptStateReturned)
+			},
+		}
+	}
 	arrivalVersion := int64(3)
 	var head *model.NetworkAclHead
 	var moveHomeBack func()
@@ -430,6 +454,23 @@ func planEndRefusals(world *testGraceWorld) []*planEndRefusal {
 			if _, err := model.AdvanceNetworkAclHead(world.ctx, network.networkId, head.Version, head.Chain, false); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		transfer(model.CryptoReceiptStateSeen), transfer(model.CryptoReceiptStateConfirmed),
+		transfer(model.CryptoReceiptStateReview), transfer(model.CryptoReceiptStateOrphaned),
+		{name: "an invoice is open", rows: true, refuse: func(network *testGraceNetwork) {
+			world.exec(`
+				INSERT INTO solana_payment_intent (payment_reference, network_id, expires_at) VALUES ($1, $2, $3)
+			`, "synthetic-"+network.networkId.String(), network.networkId, world.clock.Now().Add(planEndTestDay))
+		}, allow: deleteOf("solana_payment_intent")},
+		{name: "a transfer waits for an operator", rows: true, refuse: func(network *testGraceNetwork) {
+			world.exec(`
+				INSERT INTO solana_unfulfilled_payment (tx_signature, reason, token_amount_usd, network_id) VALUES ($1, 'underpaid', 1, $2)
+			`, "synthetic-"+network.networkId.String(), network.networkId)
+		}, allow: deleteOf("solana_unfulfilled_payment")},
+		{name: "a bank debit is on its way", rows: true, refuse: func(network *testGraceNetwork) {
+			connect.AssertEqual(t, model.AddNetworkCheckoutUnpaid(world.ctx, network.networkId, "cs_synthetic", world.clock.Now()), nil)
+		}, allow: func(network *testGraceNetwork) {
+			connect.AssertEqual(t, model.EndNetworkCheckoutUnpaid(world.ctx, network.networkId, "cs_synthetic", false, world.clock.Now()), nil)
 		}},
 		{name: "nobody can bring storage home", rows: true, refuse: func(network *testGraceNetwork) {
 			moveHomeBack = model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{})
@@ -722,6 +763,99 @@ func TestPlanEndDeleteSharesTheGraceSlot(t *testing.T) {
 			network.assertPlanEndDeleted(0)
 		}
 		world.assertArgsFixedPerOnceKey()
+	})
+}
+
+// The repos with settings beside the config repo stay as they are and count as what the network stores from then on, since
+// its log takes no second one of them. Nothing goes while one of them moves, and one that its people deleted, or that moved
+// away before, holds nothing up.
+func TestPlanEndDeleteKeepsTheReposWithSettings(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world := newPlanEndWorld(t)
+		create := func(directory protocol.EvsRepoState) (network *testGraceNetwork, keptIds []sidecar.Id) {
+			network = world.planEnded("settings", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+			for _, repo := range []struct {
+				kind  protocol.RepoKind
+				state protocol.EvsRepoState
+			}{
+				{kind: protocol.RepoKind_REPO_KIND_RECORD, state: protocol.EvsRepoState_EVS_REPO_ACTIVE},
+				{kind: protocol.RepoKind_REPO_KIND_MAILCFG, state: protocol.EvsRepoState_EVS_REPO_ACTIVE},
+				{kind: protocol.RepoKind_REPO_KIND_DIRECTORY, state: directory},
+			} {
+				repoId := network.log.placedRepoOf(world.host.Blobs, repo.kind, repo.state, world.clock.Now().Add(-time.Hour))
+				if model.PlanEndContentKind(repo.kind) {
+					network.repoIds = append(network.repoIds, repoId)
+				} else {
+					keptIds = append(keptIds, repoId)
+				}
+			}
+			version := network.log.tip.GetVersion()
+			if _, err := model.AdvanceNetworkAclHead(world.ctx, network.networkId, version, network.log.chainAt(version), false); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+
+		network, keptIds := create(protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		named, err := model.ReadNetworkPlanEndRepos(world.ctx, world.deps().Sequencer, network.networkId, network.head())
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, len(named.Content), 2)
+		connect.AssertEqual(t, len(named.Kept), 2)
+		remaining := int64(0)
+		packKeys, etags := []string{}, []string{}
+		for index, repoId := range append(keptIds, network.placeConfig()) {
+			body := bytes.Repeat([]byte{1}, 100+index)
+			remaining += int64(len(body))
+			packKeys = append(packKeys, world.putPack(repoId, body))
+			_, etag := world.repoObject(repoId)
+			etags = append(etags, etag)
+		}
+		for _, repoId := range network.repoIds {
+			world.putPack(repoId, []byte("content"))
+		}
+		deps := &NetworkContentDeps{Host: world.host.ServiceHost(), Evs: evsservice.DefaultEvsSettings(), Sequencer: world.deps().Sequencer}
+		byteCount, err := NetworkContentBytes(world.ctx, deps, network.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, byteCount, int64(2*len("content")))
+
+		// the settings of the mail move: nothing goes until they stand here again
+		world.setRepoState(keptIds[0], protocol.EvsRepoState_EVS_REPO_MOVING)
+		world.start()
+		world.runDue()
+		world.nextLook()
+		startTime, _, _ := network.planEndRow()
+		connect.AssertEqual(t, network.takenCount() == 0 && startTime == nil, true)
+		world.setRepoState(keptIds[0], protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		_, etags[0] = world.repoObject(keptIds[0])
+
+		world.start()
+		world.runDue()
+		connect.AssertEqual(t, network.takenCount(), 2)
+		world.settle()
+		network.assertPlanEndDeleted(remaining)
+		segments, err := world.host.Blobs.SegmentCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, repoId := range append(keptIds, network.configRepoId()) {
+			object, etag := world.repoObject(repoId)
+			if _, err := segments.Head(world.ctx, packKeys[index]); err != nil || etag != etags[index] || object.GetState() != protocol.EvsRepoState_EVS_REPO_ACTIVE {
+				t.Fatalf("a repo that stays is %s, its pack: %v", object.GetState(), err)
+			}
+			connect.AssertEqual(t, world.shredRuns[repoId], 0)
+		}
+
+		for _, state := range []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED} {
+			network, _ := create(state)
+			network.placeConfig()
+			world.start()
+			world.runDue()
+			connect.AssertEqual(t, network.takenCount(), 2)
+			world.settle()
+			network.assertPlanEndDeleted(0)
+		}
 	})
 }
 

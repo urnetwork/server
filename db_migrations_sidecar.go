@@ -180,9 +180,10 @@ func SidecarPlanEndMigrationVersion() int {
 	return CodeMigrationVersion(sidecarPlanEndMigrationId)
 }
 
-// Whether this binary links network_plan_end_deletion and network_plan_end_notice, the day a network's files with us are
-// deleted after its plan's end and the mails that told it (owner decision 1504). Nothing may read or write either, tell a
-// day or delete for a plan's end while it is false.
+// Whether this binary links network_plan_end_deletion, network_plan_end_notice and network_checkout_unpaid: the day a
+// network's files with us are deleted after its plan's end, the mails that told it, and the checkouts whose money is still
+// to come (owner decision 1504). Nothing may read or write any of them, tell a day or delete for a plan's end while it is
+// false.
 func SidecarPlanEndNoticeLinked() bool {
 	return SidecarPlanEndLinked() && sidecarPlanEndNoticeLinked()
 }

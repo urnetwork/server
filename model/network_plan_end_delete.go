@@ -7,10 +7,12 @@ package model
 //
 //	due      nothing pays, read from the plans and the credit; the day came, and everyone who may act was told it, the
 //	         last time a whole day ago (NetworkPlanEndDeletion.due); nothing holds it; no storage moves in either
-//	         direction; our servers have the network's log, at a head row. Read again before each repo, and in the
-//	         transaction that ends it
-//	content  every repo that the log names but the config repo, taken only from a log that stands exactly at the head row
-//	stays    the log, its head and the config repo with the network's settings, so its devices go on working
+//	         direction; no payment is on its way, and no invoice open (network_payment_under_way.go); our servers have
+//	         the network's log, at a head row. Read again before each repo, and in the transaction that ends it
+//	content  the repos of files, sessions, mail, saved passwords and keys, and of what each agent keeps
+//	         (PlanEndContentKind), taken only from a log that stands exactly at the head row
+//	stays    the log, its head and the repos with the network's settings, so its devices go on working: the config repo, the
+//	         mail's settings, a Team's directory, the listeners and the lists of agents. A log takes no second one of them
 //	late     a day that passed LateAfter ago without a deletion, because someone had closed it, is told again first
 //	begun    start_time, before the first repo is taken: from then on nobody is told another day
 //	ended    deleted_time, with the count of what stays
@@ -25,6 +27,7 @@ import (
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -50,7 +53,7 @@ func planEndDeleteDueInTx(ctx context.Context, tx server.PgTx, networkId server.
 		return nil, nil
 	}
 	plan := loadNetworkPlanEndIn(ctx, tx, networkId, now, settings, lock)
-	if plan == nil || !plan.fixed || plan.moving || plan.DeletedTime != nil || !plan.due(now, settings) {
+	if plan == nil || !plan.fixed || plan.moving || plan.paying || plan.invoicing || plan.DeletedTime != nil || !plan.due(now, settings) {
 		return nil, nil
 	}
 	headOf := getNetworkAclHeadInTx
@@ -152,13 +155,35 @@ func (self *DowngradeGraceDue) SamePlanEndDelete(current *DowngradeGraceDue) boo
 		bytes.Equal(self.Head.Chain, current.Head.Chain)
 }
 
-// The repos that the network's log names, the config repo apart, from one verified state exactly at head. A log that is
-// missing, or stands anywhere else, names none: ErrDowngradeGraceLogOffHead.
-func NetworkContentRepos(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, head *NetworkAclHead) (content []sidecar.Id, config sidecar.Id, err error) {
-	if head == nil {
-		return nil, sidecar.Id{}, ErrDowngradeGraceLogOffHead
+// What a network's log names, by what becomes of it after the network's plan's end.
+type NetworkPlanEndRepos struct {
+	// deleted
+	Content []sidecar.Id
+	// what stays: the config repo, and the others with settings
+	Config sidecar.Id
+	Kept   []sidecar.Id
+}
+
+// Whether a repo of the kind goes after its network's plan's end, as the mails say (controller/storage_plan_end.go). One of
+// a kind that isn't named here stays, since no mail told that it goes.
+func PlanEndContentKind(kind protocol.RepoKind) bool {
+	switch kind {
+	case protocol.RepoKind_REPO_KIND_GENERAL, protocol.RepoKind_REPO_KIND_RECORD, protocol.RepoKind_REPO_KIND_TEAM_RECORD,
+		protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX, protocol.RepoKind_REPO_KIND_SECRET,
+		protocol.RepoKind_REPO_KIND_AGENT:
+		return true
 	}
-	err = sequencer.withFreshLog(ctx, networkId, func(log *sidecar.ConfigLog) error {
+	return false
+}
+
+// The repos that the network's log names, from one verified state exactly at head. A log that is missing, or stands
+// anywhere else, names none: ErrDowngradeGraceLogOffHead.
+func ReadNetworkPlanEndRepos(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, head *NetworkAclHead) (*NetworkPlanEndRepos, error) {
+	if head == nil {
+		return nil, ErrDowngradeGraceLogOffHead
+	}
+	repos := &NetworkPlanEndRepos{}
+	err := sequencer.withFreshLog(ctx, networkId, func(log *sidecar.ConfigLog) error {
 		if log == nil {
 			return ErrDowngradeGraceLogOffHead
 		}
@@ -170,20 +195,27 @@ func NetworkContentRepos(ctx context.Context, sequencer *ConfigLogSequencer, net
 		if err != nil {
 			return err
 		}
-		var ok bool
-		config, ok = acl.ConfigRepoId()
+		config, ok := acl.ConfigRepoId()
 		if !ok || config == (sidecar.Id{}) || !bytes.Equal(state.Genesis().GetConfigRepoId(), config.Bytes()) ||
 			!bytes.Equal(state.Genesis().GetNetworkId(), networkId.Bytes()) {
 			return ErrDowngradeGraceLogOffHead
 		}
+		repos.Config, repos.Content, repos.Kept = config, nil, nil
 		for _, id := range acl.RepoIds() {
-			if id != config {
-				content = append(content, id)
+			switch {
+			case id == config:
+			case PlanEndContentKind(acl.Repo(id).GetKind()):
+				repos.Content = append(repos.Content, id)
+			default:
+				repos.Kept = append(repos.Kept, id)
 			}
 		}
 		return nil
 	})
-	return
+	if err != nil {
+		return nil, err
+	}
+	return repos, nil
 }
 
 // Records, before the first repo is taken, that the deletion began. False where the network is no longer due.
@@ -243,7 +275,7 @@ func TellPlanEndAgain(ctx context.Context, due *DowngradeGraceDue, now time.Time
 }
 
 // Ends the deletion once every content repo is gone or held for good: the network's count falls to remaining, what its
-// settings take. Its plan, log, head, config repo and keys stay untouched. A run whose network is no longer due, or
+// settings take. Its plan, log, head, the repos with its settings and its keys stay untouched. A run whose network is no longer due, or
 // whose head moved, writes nothing, and so does one that comes again.
 func FinishPlanEndDelete(ctx context.Context, due *DowngradeGraceDue, remaining int64, now time.Time, settings *NetworkPlanEndNoticeSettings) (finished bool, returnErr error) {
 	if due == nil || due.PlanEnd == nil || remaining < 0 || !NetworkPlanEndNoticeLinked() {

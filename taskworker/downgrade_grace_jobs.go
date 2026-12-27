@@ -10,7 +10,7 @@ package taskworker
 // transaction, through what this file sets at init, so a pass that queues a network many times queues one start; in a
 // process that does not link this package nothing is set, and the pass counts the network overdue. In a binary that
 // does not link MG2 every run ends at once, so no chain goes on. Where the rows of a plan's end are linked, the same
-// chain takes the networks whose files go after it, which keep their config repo and their log (owner decision 1504).
+// chain takes the networks whose files go after it, which keep their log and the repos with their settings (owner decision 1504).
 // The mails before that day count what a network has with us through this file too, and the grace pass asks here whether a
 // network's storage is home, since only this process has an evs host (model.SetNetworkPlanEndContent,
 // model.SetNetworkStorageHome).

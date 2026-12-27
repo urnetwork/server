@@ -2872,6 +2872,12 @@ func sidecarPlanEndNoticeMigrations() []any {
 				sent_time timestamp NULL,
 				fail_time timestamp NULL,
 				PRIMARY KEY (network_id, message_key)
+			);
+			CREATE TABLE network_checkout_unpaid (
+				network_id uuid NOT NULL,
+				checkout_id varchar(255) NOT NULL,
+				end_time timestamp NOT NULL,
+				PRIMARY KEY (network_id, checkout_id)
 			)
 		`),
 		newCodeMigration(sidecarPlanEndNoticeMigrationId, func(ctx context.Context) {}),

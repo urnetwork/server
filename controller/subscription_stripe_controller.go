@@ -360,6 +360,11 @@ func StripeWebhook(
 
 	glog.Infof("Stripe webhook hit: %s", stripeWebhook.Id)
 
+	// whoever sells what the checkout pays for, its payment may be days on its way (subscription_stripe_checkout_payment.go)
+	if err := stripeKeepCheckoutPayment(clientSession.Ctx, stripeWebhook); err != nil {
+		return nil, err
+	}
+
 	// compute's own purchases, told apart by the metadata compute's checkout
 	// writes, go to compute's branch and never to a Pro handler, so Pro's
 	// events credit no compute. A compute tier's paid invoice grants its

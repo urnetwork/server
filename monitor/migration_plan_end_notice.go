@@ -2,8 +2,8 @@ package monitor
 
 import "github.com/urnetwork/server"
 
-// Requires the day a network's files with us go after its plan's end, and the mails that told it, only after their own
-// pending marker (owner decision 1504).
+// Requires the day a network's files with us go after its plan's end, the mails that told it, and the checkouts whose
+// money is still to come, only after their own pending marker (owner decision 1504).
 func planEndNoticeMigrationContracts() []snMainnetMigrationContract {
 	version := server.SidecarPlanEndNoticeMigrationVersion()
 	if version == 0 {
@@ -37,6 +37,12 @@ func planEndNoticeMigrationContracts() []snMainnetMigrationContract {
 				snMainnetMigrationColumn{name: "sent_time", kind: timestamp},
 				snMainnetMigrationColumn{name: "fail_time", kind: timestamp}),
 			snMainnetMigrationConstraints("network_plan_end_notice", "PRIMARY KEY (network_id, message_key)"),
+			migrationFp2Table("network_checkout_unpaid"),
+			snMainnetMigrationColumns("network_checkout_unpaid",
+				snMainnetMigrationColumn{name: "network_id", kind: "uuid", notNull: true},
+				snMainnetMigrationColumn{name: "checkout_id", kind: "character varying(255)", notNull: true},
+				snMainnetMigrationColumn{name: "end_time", kind: timestamp, notNull: true}),
+			snMainnetMigrationConstraints("network_checkout_unpaid", "PRIMARY KEY (network_id, checkout_id)"),
 		),
 	}
 }

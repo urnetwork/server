@@ -361,6 +361,7 @@ func TestStripePixDataPackIsFulfilledOnlyOnceThePixClears(t *testing.T) {
 	t.Cleanup(func() {
 		stripeRecordCheckoutPaymentFailed = previousRecord
 	})
+	stripeTestUnpaidCheckouts(t)
 
 	for _, destination := range stripePixTestDestinations {
 		// the fulfilment reads the line items first; a supporter line then

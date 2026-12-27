@@ -33,11 +33,16 @@ import (
 // deletion of its own.
 func (self *testLogWorld) placedRepoIn(blobs *sidecartest.FakeBlobs, state protocol.EvsRepoState, stateTime time.Time) sidecar.Id {
 	self.t.Helper()
+	return self.placedRepoOf(blobs, protocol.RepoKind_REPO_KIND_GENERAL, state, stateTime)
+}
+
+func (self *testLogWorld) placedRepoOf(blobs *sidecartest.FakeBlobs, kind protocol.RepoKind, state protocol.EvsRepoState, stateTime time.Time) sidecar.Id {
+	self.t.Helper()
 	before, _, err := self.sequencer.RestoreRepoIds(self.ctx, self.networkId)
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	self.post(self.world.RepoCreate(protocol.RepoKind_REPO_KIND_GENERAL))
+	self.post(self.world.RepoCreate(kind))
 	after, _, err := self.sequencer.RestoreRepoIds(self.ctx, self.networkId)
 	if err != nil {
 		self.t.Fatal(err)
@@ -64,7 +69,7 @@ func (self *testLogWorld) placedRepoIn(blobs *sidecartest.FakeBlobs, state proto
 	}
 	object := &protocol.EvsRepoObject{
 		RepoId:    repoId.Bytes(),
-		Kind:      protocol.RepoKind_REPO_KIND_GENERAL,
+		Kind:      kind,
 		State:     state,
 		Format:    sidecar.EvsRepoFormat1,
 		NetworkId: sidecar.Id(self.networkId).Bytes(),

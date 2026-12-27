@@ -248,6 +248,13 @@ tables:
       queue_time: api-13
       sent_time: api-13
       unpaid_time: api-13
+  # the checkouts whose money is still to come
+  network_checkout_unpaid:
+    group: plan-end-notice
+    columns:
+      checkout_id: api-13
+      end_time: api-13
+      network_id: api-13
   network_acl_ack:
     group: MG2
     columns:

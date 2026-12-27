@@ -21,7 +21,7 @@ func TestPlanEndNoticeMigrationFollowsItsMarker(t *testing.T) {
 		t.Fatal("no contract of its own after the plan's end")
 	}
 	contract := migrationCurrentSuffixTestContract(t, version)
-	for _, name := range []string{"network_plan_end_deletion", "delete_time", "told_lead_days", "network_plan_end_notice", "message_key"} {
+	for _, name := range []string{"network_plan_end_deletion", "delete_time", "told_lead_days", "network_plan_end_notice", "message_key", "network_checkout_unpaid", "checkout_id"} {
 		if !strings.Contains(contract.query, name) {
 			t.Fatalf("the contract leaves out %s", name)
 		}

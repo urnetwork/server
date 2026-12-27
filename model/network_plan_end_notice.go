@@ -15,7 +15,8 @@ package model
 //	sent      only what the account message outbox says was sent, copied here before it forgets
 //	held      while a person can't be told: no address, one that sent our mail back, or a mail that was given up, which
 //	          is written again a day later. Also while the content can't be counted, and while a move goes on in either
-//	          direction, which keeps the day MoveDays away
+//	          direction or a payment is on its way (network_payment_under_way.go), which both keep the day MoveDays away:
+//	          nobody is asked to pay who did, and a payment that fails after all leaves time for another
 //	market    asked again before each mail of a network that has 30 days, the last of them a day before the deletion.
 //	          Any other answer than the person's own cancellation, or none by the time the mail is due, makes it 90 days
 //	nothing   for a network that has nothing with us but its settings: no mail, and no day shown
@@ -86,8 +87,8 @@ type NetworkPlanEndNoticeSettings struct {
 	RetryInterval time.Duration
 	// How old the count of the content may be when a mail is written, and how often a network with none is looked at.
 	LookInterval time.Duration
-	// How far off a move keeps the day while it goes on, and how long a device may be silent before its move no longer
-	// counts as going on.
+	// How far off a move, or a payment on its way, keeps the day while it goes on, and how long a device may be silent
+	// before its move no longer counts as going on.
 	MoveDays      int
 	MoveLostAfter time.Duration
 	// How long past its day a deletion that never began may still begin. Later, the day is told again, LateDays away, so
@@ -167,10 +168,11 @@ const (
 	NetworkPlanEndHeldSendFailed = "send_failed"
 	NetworkPlanEndHeldUnread     = "unread"
 	NetworkPlanEndHeldMoving     = "moving"
+	NetworkPlanEndHeldPayment    = "payment"
 )
 
 var NetworkPlanEndHeldReasons = []string{
-	NetworkPlanEndHeldNoAddress, NetworkPlanEndHeldBounced, NetworkPlanEndHeldSendFailed, NetworkPlanEndHeldUnread, NetworkPlanEndHeldMoving,
+	NetworkPlanEndHeldNoAddress, NetworkPlanEndHeldBounced, NetworkPlanEndHeldSendFailed, NetworkPlanEndHeldUnread, NetworkPlanEndHeldMoving, NetworkPlanEndHeldPayment,
 }
 
 // A network's network_plan_end_deletion row.
@@ -292,6 +294,14 @@ type networkPlanEnd struct {
 	// network_quota_state's count of everything the network stores with us
 	storedByteCount int64
 	moving          bool
+	// a payment is on its way, and an invoice that may be paid any moment is open
+	paying    bool
+	invoicing bool
+}
+
+// What is read of a row at now beside its columns, as SQL, both statement's arguments.
+func networkPlanEndStates(now string, heardAfter string) string {
+	return networkPlanEndMovingSql(heardAfter) + `, ` + networkPaymentUnderWaySql(`fallen.network_id`, now) + `, ` + networkInvoiceOpenSql(`fallen.network_id`, now)
 }
 
 const networkPlanEndColumns = `
@@ -324,7 +334,7 @@ func scanNetworkPlanEnds(result server.PgResult, err error) (plans []*networkPla
 				&plan.NetworkId, &plan.EndTime, &plan.UnpaidTime, &plan.reasonChosen,
 				&plan.fixed, &chosen, &deleteTime, &byteCount, &plan.LookTime,
 				&plan.ToldLeadDays, &plan.ToldTime, &plan.HeldTime, &heldReason, &plan.StartTime, &plan.DeletedTime,
-				&plan.storedByteCount, &plan.moving,
+				&plan.storedByteCount, &plan.moving, &plan.paying, &plan.invoicing,
 			))
 			utc(&plan.EndTime, &plan.UnpaidTime, plan.LookTime, plan.ToldTime, plan.HeldTime, plan.StartTime, plan.DeletedTime)
 			if plan.fixed {
@@ -357,7 +367,7 @@ func loadNetworkPlanEndUnproven(ctx context.Context, query server.PgCanQuery, ne
 }
 
 func loadNetworkPlanEndWhere(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time, settings *NetworkPlanEndNoticeSettings, where string, lock bool) *networkPlanEnd {
-	statement := `SELECT ` + networkPlanEndColumns + `, ` + networkPlanEndMovingSql(`$3`) + networkPlanEndFrom + `
+	statement := `SELECT ` + networkPlanEndColumns + `, ` + networkPlanEndStates(`$2`, `$3`) + networkPlanEndFrom + `
 		WHERE fallen.network_id = $1 AND ` + where
 	if lock {
 		statement += ` FOR UPDATE OF fallen`
@@ -380,6 +390,7 @@ func RunNetworkPlanEndNotices(ctx context.Context, now time.Time, deps *NetworkP
 		run.settings = DefaultNetworkPlanEndNoticeSettings()
 	}
 	removeEndedNetworkPlanEndRounds(ctx)
+	removeEndedNetworkCheckouts(ctx, run.now)
 	if !networkPlanEndNoticesOn() {
 		return result, nil
 	}
@@ -555,15 +566,17 @@ func (self *networkPlanEndNoticeRun) step(ctx context.Context, networkId server.
 		}
 		held := ""
 		switch {
-		case current.moving:
-			held = NetworkPlanEndHeldMoving
+		case current.moving, current.paying:
+			if held = NetworkPlanEndHeldMoving; !current.moving {
+				held = NetworkPlanEndHeldPayment
+			}
 			moveNetworkPlanEndDayInTx(ctx, tx, current, networkPlanEndDay(self.now.Add(planEndLead(self.settings.MoveDays))), self.now, self.settings)
 		case unread:
 			held = NetworkPlanEndHeldUnread
 		case current.ByteCount <= 0:
 		case !sends || self.deps.Message == nil:
 			// what is held for a person who can't be told stays held while nobody is told
-			if held = current.HeldReason; held == NetworkPlanEndHeldUnread || held == NetworkPlanEndHeldMoving {
+			if held = current.HeldReason; held == NetworkPlanEndHeldUnread || held == NetworkPlanEndHeldMoving || held == NetworkPlanEndHeldPayment {
 				held = ""
 			}
 		default:
@@ -890,7 +903,7 @@ const (
 	NetworkPlanEndStandingEmpty = "empty"
 	// its day is to come
 	NetworkPlanEndStandingKept = "kept"
-	// nobody could be told, or it doesn't read
+	// nobody could be told, a payment is on its way, or it doesn't read
 	NetworkPlanEndStandingHeld   = "held"
 	NetworkPlanEndStandingMoving = "moving"
 	// its day has come and everyone was told: the deletion takes it as soon as it may
@@ -922,7 +935,7 @@ func (self *networkPlanEnd) standing(now time.Time, settings *NetworkPlanEndNoti
 		standing.Standing = NetworkPlanEndStandingDeleting
 	case self.moving:
 		standing.Standing = NetworkPlanEndStandingMoving
-	case self.HeldReason != "":
+	case self.HeldReason != "", self.paying:
 		standing.Standing = NetworkPlanEndStandingHeld
 	case standing.ContentByteCount == 0:
 		standing.Standing = NetworkPlanEndStandingEmpty
@@ -945,7 +958,7 @@ func ListNetworkPlanEndStandings(ctx context.Context, now time.Time, after *serv
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(ctx, `
-				SELECT `+networkPlanEndColumns+`, `+networkPlanEndMovingSql(`$2`)+networkPlanEndFrom+`
+				SELECT `+networkPlanEndColumns+`, `+networkPlanEndStates(`$1`, `$2`)+networkPlanEndFrom+`
 				WHERE ($3::uuid IS NULL OR $3 < fallen.network_id) AND `+networkPlanEndCountsSql(`$1`)+`
 				ORDER BY fallen.network_id
 				LIMIT $4

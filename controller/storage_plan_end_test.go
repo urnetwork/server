@@ -48,6 +48,8 @@ func TestStoragePlanEndMailNamesTheDayAndTheWays(t *testing.T) {
 				"3.2 GiB", "Jan 4, 2027 at 00:00 UTC", "Oct 5, 2026",
 				"Pay again", "Bring your storage home", "Take everything out", "Account, then Storage",
 				"Your account, your devices and your settings stay",
+				// everything that goes, by its kinds (model.PlanEndContentKind)
+				"your files and mail", "sessions and notes", "saved passwords and keys",
 			} {
 				if !strings.Contains(body, phrase) {
 					t.Errorf("%d days before: no %q", leadDays, phrase)

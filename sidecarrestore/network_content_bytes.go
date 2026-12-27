@@ -1,8 +1,8 @@
 package sidecarrestore
 
 // What of a network our servers hold beside its settings, counted for the mails after its plan's end (owner decision
-// 1504; model.NetworkPlanEndNoticeDeps.ContentBytes): the bytes of every repo that its log names but the config repo.
-// Reads alone.
+// 1504; model.NetworkPlanEndNoticeDeps.ContentBytes): the bytes of every repo that goes (model.PlanEndContentKind). Reads
+// alone.
 
 import (
 	"context"
@@ -40,7 +40,7 @@ func NetworkContentBytes(ctx context.Context, deps *NetworkContentDeps, networkI
 	if err != nil {
 		return 0, err
 	}
-	repoIds, _, err := model.NetworkContentRepos(ctx, sequencer, networkId, head)
+	named, err := model.ReadNetworkPlanEndRepos(ctx, sequencer, networkId, head)
 	if err != nil {
 		return 0, err
 	}
@@ -49,7 +49,7 @@ func NetworkContentBytes(ctx context.Context, deps *NetworkContentDeps, networkI
 		return 0, err
 	}
 	total := int64(0)
-	for _, repoId := range repoIds {
+	for _, repoId := range named.Content {
 		read, err := ReadPlacedRepo(ctx, deps.Host.Blobs, firstCluster, networkId, repoId)
 		if err != nil {
 			return 0, err

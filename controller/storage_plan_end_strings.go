@@ -26,10 +26,10 @@ var storagePlanEndStrings = map[string]map[string]string{
 		"en": "The plan of your Team {team} ended on {end_date}, and no credit pays for what it stores with us.",
 	},
 	"day": {
-		"en": "Our servers still have {size} of your files and mail. You can open them and take them out, but nothing new is saved there. On {date} at 00:00 UTC we delete them. After that, nobody can bring them back.",
+		"en": "Our servers still have {size} of yours: your files and mail, your agents’ sessions and notes, and your saved passwords and keys. You can open all of it and take it out, but nothing new is saved there. On {date} at 00:00 UTC we delete it. After that, nobody can bring it back.",
 	},
 	"ways": {
-		"en": "To keep them, do one of these before then:",
+		"en": "To keep it, do one of these before then:",
 	},
 	"way_pay": {
 		"en": "Pay again. With a plan or credit, everything stays as it is.",
@@ -41,7 +41,7 @@ var storagePlanEndStrings = map[string]map[string]string{
 		"en": "Take everything out. In any URnetwork app, open Account, then Storage, and save a copy that ordinary programs open.",
 	},
 	"stays": {
-		"en": "Your account, your devices and your settings stay as they are.",
+		"en": "Your account, your devices and your settings stay as they are, and so do the settings of your mail and your agents.",
 	},
 	"button": {
 		"en": "Choose a plan",
