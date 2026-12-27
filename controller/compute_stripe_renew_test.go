@@ -57,6 +57,7 @@ type testComputeRenewFake struct {
 	cancelForms         []url.Values
 	detached            []string
 	invoiceIntent       map[string]string
+	invoiceStatus       map[string]string
 	refunds             []url.Values
 	// what a list of refunds by their time answers, each with its created
 	refundsByTime []map[string]any
@@ -66,7 +67,7 @@ type testComputeRenewFake struct {
 func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 	fake := &testComputeRenewFake{
 		intents: map[string]map[string]any{}, intentForms: map[string]url.Values{}, keys: map[string]string{},
-		subscriptions: map[string]string{}, invoiceIntent: map[string]string{},
+		subscriptions: map[string]string{}, invoiceIntent: map[string]string{}, invoiceStatus: map[string]string{},
 		subscriptionObjects: map[string]map[string]any{}, updates: map[string][]url.Values{},
 	}
 	writeJson := func(w http.ResponseWriter, status int, object any) {
@@ -222,6 +223,11 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 		fake.cancelled = append(fake.cancelled, r.PathValue("subscriptionId"))
 		fake.cancelForms = append(fake.cancelForms, values)
 		writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("subscriptionId"), "object": "subscription", "status": "canceled"})
+	})
+	mux.HandleFunc("GET /v1/invoices/{invoiceId}", func(w http.ResponseWriter, r *http.Request) {
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("invoiceId"), "object": "invoice", "status": fake.invoiceStatus[r.PathValue("invoiceId")]})
 	})
 	mux.HandleFunc("GET /v1/invoice_payments", func(w http.ResponseWriter, r *http.Request) {
 		fake.stateLock.Lock()
@@ -559,6 +565,26 @@ func TestComputeRenewalEventsCreditOnceAndReachNoProHandler(t *testing.T) {
 		if !servermodel.IsProNetworkFresh(ctx, networkId) {
 			tb.Fatal("the tier's paid invoice did not grant Pro")
 		}
+		// a renewal waits for its payer to confirm it with their bank: compute's event, never Pro's, and the tier is in
+		// its retry. One paid since, or one that the payer confirms where they bought it, changes nothing
+		for _, test := range []struct {
+			status, reason string
+			want           model.ComputeTierState
+		}{
+			{"paid", "subscription_cycle", model.ComputeTierStateActive}, {"open", "subscription_update", model.ComputeTierStateActive},
+			{"open", "subscription_cycle", model.ComputeTierStateRetry},
+		} {
+			fake.stateLock.Lock()
+			fake.invoiceStatus["in_synthetic_unconfirmed"] = test.status
+			fake.stateLock.Unlock()
+			deliver(testComputeRenewEvent("invoice.payment_action_required", map[string]any{
+				"id": "in_synthetic_unconfirmed", "object": "invoice", "status": "open", "subtotal": 2999, "currency": "usd", "billing_reason": test.reason,
+				"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{"metadata": metadata, "subscription": "sub_synthetic_plan"}},
+			}))
+			if tier, err := model.ComputeTierGet(env, ctx, networkId); err != nil || tier == nil || tier.State != test.want {
+				tb.Fatalf("%+v: the tier %+v %v", test, tier, err)
+			}
+		}
 		// an upgrade to Compute Ultra in place, a day into the month: its prorated invoice credits the difference
 		changed := periodStart.Add(24 * time.Hour)
 		upgradeMetadata := map[string]any{}
@@ -747,8 +773,23 @@ func TestComputeTierFromProCoveredByYearlyCredit(t *testing.T) {
 		if lot, err := instance.lotOf(ctx, "in_paid_by_credit"); err != nil || lot != nil {
 			tb.Fatalf("underpriced invoice credited %v %v", lot, err)
 		}
+		// a renewal of Pro failed before the move, and its invoice is still open
+		server.Tx(ctx, func(tx server.PgTx) {
+			servermodel.RecordStripeInvoicePaymentFailureInTx(ctx, tx, &servermodel.StripeInvoicePaymentFailure{
+				InvoiceId: "in_pro_before", NetworkId: networkId, CustomerId: "cus_synthetic_renew", SubscriptionId: "sub_from_yearly", AttemptCount: 1,
+			}, server.NowUtc())
+		})
+		pastDue := func() *PaymentPastDue {
+			return paymentPastDueForNetwork(ctx, networkId, server.NowUtc(), defaultStripeDunningSettings())
+		}
+		if pastDue() == nil {
+			tb.Fatal("the failed renewal of Pro isn't past due")
+		}
 		newLine["amount"] = 1499
 		deliver()
+		if owed := pastDue(); owed != nil {
+			tb.Fatalf("moved over from Pro and paid, still past due: %+v", owed)
+		}
 		deliver()
 		tier, err := model.ComputeTierGet(env, ctx, networkId)
 		if err != nil || tier == nil || !tier.PeriodStart.Equal(start) || !tier.PeriodEnd.Equal(end) {
