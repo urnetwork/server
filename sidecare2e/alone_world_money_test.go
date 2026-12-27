@@ -505,14 +505,19 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 		}
 		return "", self.spend(ctx, networkId, nanoUsd)
 	})
-	// our team stops or starts the private model's provider, the one thing here that credit can be spent on
+	// our team stops or starts what credit can be spent on here: the private model's provider, and with of=computers the
+	// seller of the cloud computers that the Compute plans promise
 	of("/provider", func(ctx context.Context, value func(name string) string) (string, error) {
 		db, err := self.compute.env.Db()
 		if err != nil {
 			return "", err
 		}
-		gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
-		_, err = computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, computeservice.ComputeProviderIdChutes,
+		provider := computeservice.ComputeProviderIdChutes
+		if value("of") == "computers" {
+			provider = computeservice.ComputeProviderIdCathedral
+		}
+		gate, _ := computeservice.ComputeProviderGateOf(provider)
+		_, err = computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, provider,
 			&computeservice.ComputeProviderGateResult{Gate: gate, Passed: value("on") == "yes", By: "journeys"}, time.Now().UTC().Truncate(time.Millisecond))
 		return "", err
 	})

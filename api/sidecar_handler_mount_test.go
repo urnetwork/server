@@ -463,11 +463,16 @@ func TestComputePlanSaleFollowsWhoHoldsTheLog(t *testing.T) {
 			t.Errorf("%s asks for a plan %t", body, !plan)
 		}
 	}
-	sheet := computeApiPlansNotForSale(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":true,"may_buy":true,"plans":[{"plan":"mini","month_nano_usd":9007199254740993}]}`)}, "own_storage")
+	sheet := computeApiPlansNotForSale(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":true,"credit_open":true,"may_buy":true,"plans":[{"plan":"mini","month_nano_usd":9007199254740993}]}`)}, "own_storage")
 	read := map[string]json.RawMessage{}
-	if err := json.Unmarshal(sheet.Body, &read); err != nil || sheet.Status != http.StatusOK || string(read["sales_open"]) != "false" ||
+	if err := json.Unmarshal(sheet.Body, &read); err != nil || sheet.Status != http.StatusOK || string(read["sales_open"]) != "false" || string(read["credit_open"]) != "true" ||
 		string(read["not_for_sale"]) != `"own_storage"` || string(read["may_buy"]) != "true" || string(read["plans"]) != `[{"plan":"mini","month_nano_usd":9007199254740993}]` {
 		t.Errorf("the sheet: %d %s, %v", sheet.Status, sheet.Body, err)
+	}
+	// no plan is sold to anybody yet: nothing says that moving the files would change it
+	closed := &handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":false,"credit_open":true}`)}
+	if answer := computeApiPlansNotForSale(closed, "own_storage"); string(answer.Body) != `{"sales_open":false,"credit_open":true}` {
+		t.Errorf("the sheet while no plan is sold: %s", answer.Body)
 	}
 	home := computeApiSheetWith(&handler.ComputeApiAnswer{Status: http.StatusOK, Body: []byte(`{"sales_open":true}`)}, map[string]any{"storage_stays": true})
 	if string(home.Body) != `{"sales_open":true,"storage_stays":true}` {
