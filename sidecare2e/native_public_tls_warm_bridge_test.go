@@ -740,7 +740,6 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 	websocket := httputil.NewSingleHostReverseProxy(exchange)
 	websocket.Transport = &http.Transport{}
 	api := world.T3().Api().Transport()
-	computeIngress := aloneComputeIngress(api)
 	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.TrimSuffix(r.Host, ":443")
 		if !origins[host] {
@@ -754,7 +753,8 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		aloneComputeAsked.saw(r, compute != "" && host == compute)
 		if compute != "" && host == compute {
-			computeIngress.ServeHTTP(w, r)
+			// over loopback, since a tunnel changes its connection's protocol and api's transport is in memory
+			(&worldLb{block: world.Block(worldBlockComputeLedger)}).ServeHTTP(w, r)
 			return
 		}
 		request := r.Clone(r.Context())

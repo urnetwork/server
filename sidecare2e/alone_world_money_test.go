@@ -91,6 +91,7 @@ func newAloneMoney(t testing.TB, world *World, compute *aloneCompute, internet *
 	self := &aloneMoney{world: world, compute: compute, stores: stores, team: aloneCompanyAt(t, people.companyUrl), fake: aloneCompanyAt(t, stores.Stripe.Url()),
 		held: map[string]string{}, taken: map[string]int{}}
 	self.pro = newAlonePro(stores.Stripe.WebhookSecret())
+	people.secret = stores.Stripe.WebhookSecret()
 	t.Cleanup(server.Vault.PushSimpleResource("stripe.yml", fmt.Appendf(nil, "api:\n  token: %s\n  publishable_key: pk_test_alone\nwebhook:\n  signing_secret: %s\n",
 		stores.Stripe.ApiKey(), stores.Stripe.WebhookSecret())))
 	t.Cleanup(server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `checkout:
@@ -188,7 +189,7 @@ func (self *aloneMoney) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	price := form.Get("line_items[0][price]")
 	switch {
-	case price == aloneTeamSeatsPrice, strings.HasPrefix(r.URL.Path, "/v1/prices/price_alone_team"), r.Method == http.MethodGet && r.URL.Path == "/v1/customers":
+	case price == aloneTeamSeatsPrice, strings.HasPrefix(r.URL.Path, "/v1/prices/price_alone_team"), strings.Contains(r.URL.Path, aloneTeamMark), r.Method == http.MethodGet && r.URL.Path == "/v1/customers":
 		self.team.ServeHTTP(w, r)
 	case self.pro.sells(r, form):
 		self.pro.serve(w, r, form)
