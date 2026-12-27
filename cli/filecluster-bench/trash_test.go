@@ -101,13 +101,10 @@ func TestTrashRunOverwritesAtItsPaceAndSamplesTrash(t *testing.T) {
 	settings.Duration = 5 * time.Second
 	settings.SampleInterval = time.Second
 	measurement := &TrashMeasurement{SweepInterval: 30 * time.Second, RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
-	done := make(chan struct{})
 	var runErr error
-	go func() {
-		defer close(done)
+	runOnClock(t, clock, 100*time.Millisecond, func() {
 		runErr = RunTrash(context.Background(), target, trash, settings, "filecluster-bench/0123456789abcdef/", measurement)
-	}()
-	advanceUntil(t, clock, 100*time.Millisecond, done)
+	})
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
