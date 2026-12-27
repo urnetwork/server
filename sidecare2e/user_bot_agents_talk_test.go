@@ -127,7 +127,8 @@ func (self *userBot3Talker) script(fresh []string) error {
 		}
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{
 			{Id: step.id, Name: step.name, Arguments: string(plan)}}})
-		match = &computetest.ScriptedMatch{ToolCallId: step.id, ToolResultText: step.result}
+		// a child's answer can arrive between the plan and the send, which goes out all the same
+		match = &computetest.ScriptedMatch{AfterToolCallId: step.id}
 	}
 	id := fmt.Sprintf("talk-%d", self.sent)
 	return self.Script(append(turns,
