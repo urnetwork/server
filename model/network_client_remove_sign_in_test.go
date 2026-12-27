@@ -314,7 +314,7 @@ func (self *testSignedInApp) requireSession(t testing.TB, name string, stands bo
 }
 
 // How many admin events the network has.
-func testAdminEventCount(ctx context.Context, networkId server.Id) int {
+func testNetworkEventCount(ctx context.Context, networkId server.Id) int {
 	return countRows(ctx, `SELECT COUNT(*) FROM network_admin_event WHERE network_id = $1`, networkId)
 }
 
@@ -331,7 +331,7 @@ func TestRemoveClientSignedEndsTheSessionAgainAfterARestore(t *testing.T) {
 		keeper.sidecar.remove(t, lostSigned)
 		keeper.sidecar.remove(t, staleSigned)
 		lost.requireSession(t, "removed as lost", false)
-		eventCount := testAdminEventCount(owner.ctx, owner.networkId)
+		eventCount := testNetworkEventCount(owner.ctx, owner.networkId)
 
 		restoredSince := func(since time.Time) func() {
 			return server.Testing_PushSidecarConfig(fmt.Sprintf(
@@ -354,7 +354,7 @@ func TestRemoveClientSignedEndsTheSessionAgainAfterARestore(t *testing.T) {
 		lost.requireSession(t, "sent again after a restore", false)
 		stale.requireSignedIn(t, "tidied away, and sent again after a restore", true)
 		keeper.requireSignedIn(t, "the device that removed them", true)
-		connect.AssertEqual(t, testAdminEventCount(owner.ctx, owner.networkId), eventCount)
+		connect.AssertEqual(t, testNetworkEventCount(owner.ctx, owner.networkId), eventCount)
 	})
 }
 
@@ -622,7 +622,7 @@ func TestARestoreEndsTheSessionsOfRemovalsItKnows(t *testing.T) {
 		self.revoke(t, since.sidecar, testReasonLost)
 		self.apply(t, self.sequencer)
 		since.requireSession(t, "removed after the backup", false)
-		eventCount := testAdminEventCount(self.ctx, self.networkId)
+		eventCount := testNetworkEventCount(self.ctx, self.networkId)
 
 		testLoseSessionEnds(self.ctx, self.networkId)
 		self.apply(t, self.process(self.cluster))
@@ -631,7 +631,7 @@ func TestARestoreEndsTheSessionsOfRemovalsItKnows(t *testing.T) {
 		since.requireSession(t, "removed after the backup, applied again", false)
 		before.requireSession(t, "removed before the backup", true)
 		self.requireStands(t, "the device that removed them", self.keeper, true)
-		connect.AssertEqual(t, testAdminEventCount(self.ctx, self.networkId), eventCount)
+		connect.AssertEqual(t, testNetworkEventCount(self.ctx, self.networkId), eventCount)
 	})
 }
 
@@ -644,7 +644,7 @@ func TestTheEffectsTaskWaitsForTheRestore(t *testing.T) {
 		app := self.app(t)
 		self.apply(t, self.sequencer)
 		self.revoke(t, app.sidecar, testReasonLost)
-		eventCount := testAdminEventCount(self.ctx, self.networkId)
+		eventCount := testNetworkEventCount(self.ctx, self.networkId)
 		run := func() error {
 			_, err := ApplyConfigLogEffectsTask(&ApplyConfigLogEffectsArgs{NetworkId: self.networkId}, self.owner.root)
 			return err
@@ -655,7 +655,7 @@ func TestTheEffectsTaskWaitsForTheRestore(t *testing.T) {
 				t.Errorf("under the hold: %v", err)
 			}
 		}()
-		connect.AssertEqual(t, testAdminEventCount(self.ctx, self.networkId), eventCount)
+		connect.AssertEqual(t, testNetworkEventCount(self.ctx, self.networkId), eventCount)
 		connect.AssertEqual(t, self.owedCount(t), 1)
 		app.requireSignedIn(t, "under the hold", true)
 
