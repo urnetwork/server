@@ -625,6 +625,34 @@ func userFindRenamedStats(text string, added int) string {
 	}))
 }
 
+// The one file of the corpus whose text is shorter than its bytes: UTF-16, which every other search reads as its text.
+const userFindWideText = "fn parse_wide() {}\nwide text\n"
+
+var userFindJsonSearched = regexp.MustCompile(`(?m)^(\{"data":\{"elapsed_total":.*"bytes_searched":)([0-9]+)`)
+
+// want, ripgrep's output for args, with the one number changed that ur rg may count otherwise, where text has it so: the
+// bytes that --json's summary says were searched, in a search of the whole repo that prints nothing of docs/wide.txt.
+// The index rules that file out, and then its bytes count as the tree states them, 31 more than its text has, since only
+// a read tells that they are UTF-16 (DESIGN-COMPUTE §32.4, Narrowing). Nothing else may differ, nor this number in
+// another way.
+func userFindRgCounted(args []string, want string, text string) string {
+	if !slices.Contains(args, "--json") || slices.Contains(args, "-g") || strings.Contains(want, "/docs/wide.txt") {
+		return want
+	}
+	counted := userFindJsonSearched.ReplaceAllStringFunc(want, func(summary string) string {
+		parts := userFindJsonSearched.FindStringSubmatch(summary)
+		count, err := strconv.Atoi(parts[2])
+		if err != nil {
+			return summary
+		}
+		return parts[1] + strconv.Itoa(count+len(userFindUtf16(userFindWideText))-len(userFindWideText))
+	})
+	if strings.TrimSuffix(counted, userFindNoMatch) == strings.TrimSuffix(text, userFindNoMatch) {
+		return counted
+	}
+	return want
+}
+
 // What ur rg printed, apart from the Harness's own lines and --json's timings.
 func userFindRgText(call *userToolCall) (string, []string) {
 	text, notices := strings.Builder{}, []string{}
