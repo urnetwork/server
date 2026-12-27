@@ -180,7 +180,7 @@ func TestE2eUserInst20(t *testing.T) {
 	}
 	for _, command := range []string{
 		"curl -fsSL https://ur.io/app/uninstall.sh | sh", "irm https://ur.io/app/uninstall.ps1 | iex",
-		"curl -fsSL https://ur.io/app/uninstall.sh | sh -s -- --dry-run", "sh uninstall.sh --dry-run", `.\uninstall.ps1 -DryRun`,
+		"curl -fsSL https://ur.io/app/uninstall.sh | sh -s -- --dry-run", "sh uninstall.sh --dry-run", `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -DryRun`,
 	} {
 		if !slices.Contains(guide.Commands, command) {
 			t.Fatalf("the guide does not show %q: %q", command, guide.Commands)
@@ -412,13 +412,13 @@ func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, relea
 			if said := do("ur uninstall --help", 0); !strings.Contains(said, words[len(words)-1]) {
 				t.Fatalf("ur takes no %q:\n%s", command, said)
 			}
-		case `.\uninstall.ps1 -DryRun`, "-Yes", "-Purge":
+		case `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -DryRun`, "-Yes", "-Purge":
 			words := strings.Fields(command)
 			if name := strings.TrimPrefix(words[len(words)-1], "-"); !slices.Contains(switches, name) {
 				t.Fatalf("uninstall.ps1 takes %q, not %s", switches, name)
 			}
 		case "--yes", "--purge", "ur uninstall-daemon --purge", "ur",
-			"Invoke-WebRequest https://ur.io/app/uninstall.ps1 -OutFile uninstall.ps1", `Get-Content .\uninstall.ps1`, `.\uninstall.ps1`,
+			"Invoke-WebRequest https://ur.io/app/uninstall.ps1 -OutFile uninstall.ps1", `Get-Content .\uninstall.ps1`, `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`,
 			"irm https://ur.io/app/uninstall.ps1 | more", "irm https://ur.io/app/uninstall.ps1 | iex":
 		default:
 			t.Fatalf("the guide shows a command this test does not know: %q", command)
