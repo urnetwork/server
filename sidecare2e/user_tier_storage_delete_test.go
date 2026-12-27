@@ -90,7 +90,8 @@ func newUserTierStorageJobs(ctx context.Context, t testing.TB, world *userTierSt
 		t.Fatal(err)
 	}
 	deletion := &sidecarrestore.DowngradeGraceDeleteDeps{
-		Storage: &sidecarrestore.StorageSuspensionDeps{Host: &self.host, Ledger: world.settings, Evs: evsservice.DefaultEvsSettings()},
+		PlanEnd: &sidecarrestore.PlanEndDeleteDeps{Host: &self.host, Evs: evsservice.DefaultEvsSettings()},
+		Mode:    func() server.SidecarDowngradeGraceMode { return server.SidecarDowngradeGraceOn },
 		Blobs:   self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: world.clock,
 		Sequencer: model.NewConfigLogSequencer(first, nil, nil), Paused: func() bool { return false },
 	}

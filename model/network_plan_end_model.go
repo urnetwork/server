@@ -2,21 +2,22 @@ package model
 
 // The day a network's plan ended, whether the person chose it, and since when nothing pays for what the network stores
 // with us (owner decision 1504; DESIGN-COMPUTE.md §48.11's "After a plan's end"): what the deletion 90 days after a
-// plan's end, 30 after one the person chose, is to be counted from. Nothing here deletes, warns or refuses anything,
-// and nothing else reads the row yet.
+// plan's end, 30 after one the person chose, is counted from. Nothing here deletes, warns or refuses anything: the day,
+// its mails and the deletion are network_plan_end_notice.go's and network_plan_end_delete.go's.
 //
 //	plan_end_time  when the last plan that brought storage ended: Pro, a Team or a compute plan. NULL while a compute
 //	               plan still runs and is set to end
-//	chosen         whether the person ended it. A compute plan's: it was set to end before it did, since its row keeps
-//	               no reason. Pro's and a Team's: the market's reason, read within DowngradeGraceSettings.KindReadMax,
-//	               is one of ChosenEndReasons. NULL until known; what stays unknown is not chosen
+//	chosen         whether the person ended it: the market's reason, read within DowngradeGraceSettings.KindReadMax,
+//	               is one of ChosenEndReasons. The same for a compute plan as for Pro and a Team, since a plan set to
+//	               end was not always set so by the person (we close one in Play, and a store stops one whose new price
+//	               nobody accepted). NULL until known; what stays unknown is not chosen
 //	unpaid_time    since when neither a plan nor credit pays, as a run first found it, so a plan that ended before the
 //	               first run counts from that run. NULL while credit pays
 //
 // RunNetworkPlanEndPass writes it, in taskworker's hourly grace pass. A plan that runs again ends the row, and so does a
-// network that stores nothing with us; credit clears unpaid_time alone, since it can run out long after the plan's own
-// rows are gone (subscription_balance_retention.go). A payment writes nothing here itself, so whatever acts on the row
-// reads the plan and the credit again first.
+// network that stores nothing with us, but for one whose files the plan's end deleted; credit clears unpaid_time alone,
+// since it can run out long after the plan's own rows are gone (subscription_balance_retention.go). A payment writes
+// nothing here itself, so whatever acts on the row reads the plan and the credit again first.
 
 import (
 	"context"
@@ -38,6 +39,10 @@ type NetworkPlanEndSettings struct {
 	PlanTailMax time.Duration
 	// The most markets one run asks for a reason.
 	ReasonMaxCount int
+	// How long one market may take to answer, and all of one run's together, so that one that hangs keeps neither the
+	// others nor the hourly pass (10 minutes) from their end.
+	ReasonTimeout time.Duration
+	ReasonMaxTime time.Duration
 }
 
 func DefaultNetworkPlanEndSettings() *NetworkPlanEndSettings {
@@ -45,6 +50,8 @@ func DefaultNetworkPlanEndSettings() *NetworkPlanEndSettings {
 		// Pro's days of grace, and a day for a run that comes late
 		PlanTailMax:    ProGrantGrace + 24*time.Hour,
 		ReasonMaxCount: 200,
+		ReasonTimeout:  10 * time.Second,
+		ReasonMaxTime:  2 * time.Minute,
 	}
 }
 
@@ -89,14 +96,23 @@ func RunNetworkPlanEndPass(
 	}
 	now = now.UTC()
 	ending, ended := int16(sidecarmodel.ComputeTierStateEnding), int16(sidecarmodel.ComputeTierStateEnded)
+	// what the deletion left may be nothing at all, and its row still says what became of the files
+	deleted := `false`
+	if server.SidecarPlanEndNoticeLinked() {
+		deleted = `EXISTS (
+			SELECT 1
+			FROM network_plan_end_deletion deletion
+			WHERE deletion.network_id = fallen.network_id AND deletion.unpaid_time = fallen.unpaid_time AND deletion.start_time IS NOT NULL
+		)`
+	}
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		// a plan runs, and it is neither a compute plan set to end nor what is left of one that did
 		tag := server.RaisePgResult(tx.Exec(ctx, `
 			DELETE FROM network_plan_end fallen
-			WHERE NOT EXISTS (
+			WHERE (NOT EXISTS (
 				SELECT 1 FROM network_quota_state state WHERE state.network_id = fallen.network_id AND 0 < state.stored_byte_count
-			) OR (`+networkStoragePaidSql(`fallen.network_id`, `$1`)+` AND NOT EXISTS (
+			) AND NOT `+deleted+`) OR (`+networkStoragePaidSql(`fallen.network_id`, `$1`)+` AND NOT EXISTS (
 				SELECT 1
 				FROM compute_tier tier
 				WHERE tier.network_id = fallen.network_id AND
@@ -107,23 +123,20 @@ func RunNetworkPlanEndPass(
 	})
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `
-			INSERT INTO network_plan_end (network_id, chosen)
-			SELECT tier.network_id, true
+			INSERT INTO network_plan_end (network_id)
+			SELECT tier.network_id
 			FROM compute_tier tier
 			INNER JOIN network_quota_state state ON state.network_id = tier.network_id AND 0 < state.stored_byte_count
 			WHERE tier.state = $1
-			ON CONFLICT (network_id) DO UPDATE SET plan_end_time = NULL, chosen = true, unpaid_time = NULL
-			WHERE network_plan_end.plan_end_time IS NOT NULL OR network_plan_end.chosen IS DISTINCT FROM true
+			ON CONFLICT (network_id) DO UPDATE SET plan_end_time = NULL, chosen = NULL, unpaid_time = NULL
+			WHERE network_plan_end.plan_end_time IS NOT NULL
 		`, ending))
 	})
 	server.Tx(ctx, func(tx server.PgTx) {
-		// chosen stays unknown only where the end was Pro's or a Team's own, whose market is asked below
+		// the market is asked below whether the person ended it
 		tag := server.RaisePgResult(tx.Exec(ctx, `
-			INSERT INTO network_plan_end (network_id, plan_end_time, chosen)
-			SELECT
-				ends.network_id,
-				GREATEST(ends.balance_time, ends.tier_time),
-				CASE WHEN ends.balance_time IS NULL OR ends.balance_time < ends.tier_time + $3::interval THEN false END
+			INSERT INTO network_plan_end (network_id, plan_end_time)
+			SELECT ends.network_id, GREATEST(ends.balance_time, ends.tier_time)
 			FROM (
 				SELECT
 					state.network_id,
@@ -143,10 +156,10 @@ func RunNetworkPlanEndPass(
 			WHERE COALESCE(ends.balance_time, ends.tier_time) IS NOT NULL
 			ON CONFLICT (network_id) DO UPDATE SET
 				plan_end_time = EXCLUDED.plan_end_time,
-				chosen = CASE WHEN network_plan_end.plan_end_time IS NULL THEN COALESCE(network_plan_end.chosen, EXCLUDED.chosen) ELSE EXCLUDED.chosen END,
+				chosen = NULL,
 				unpaid_time = NULL
 			WHERE network_plan_end.plan_end_time IS NULL OR network_plan_end.plan_end_time < EXCLUDED.plan_end_time
-		`, now, ended, settings.PlanTailMax))
+		`, now, ended))
 		result.EndedCount = tag.RowsAffected()
 	})
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -191,10 +204,13 @@ func readNetworkPlanEndReasons(
 			}
 		})
 	})
+	// a market that is left out is asked by the next run
+	reasonsCtx, cancel := context.WithTimeout(ctx, settings.ReasonMaxTime)
+	defer cancel()
 	for _, end := range ends {
 		chosen, known := false, !now.Before(end.endTime.Add(graceSettings.KindReadMax))
-		if !known && readEndReason != nil {
-			reason, err := readEndReason(ctx, end.networkId)
+		if !known && readEndReason != nil && reasonsCtx.Err() == nil {
+			reason, err := readPlanEndReason(reasonsCtx, end.networkId, settings, readEndReason)
 			if err != nil {
 				glog.Infof("[quota][plan end]%s reason not read yet: %s\n", end.networkId, err)
 			} else if kind, ok := DowngradeGraceKindOfEndReason(graceSettings, reason); ok {
@@ -215,7 +231,54 @@ func readNetworkPlanEndReasons(
 	return
 }
 
-// Removes the network's row in its deletion transaction.
+// One market's answer, within ReasonTimeout.
+func readPlanEndReason(
+	ctx context.Context,
+	networkId server.Id,
+	settings *NetworkPlanEndSettings,
+	readEndReason func(ctx context.Context, networkId server.Id) (string, error),
+) (string, error) {
+	reasonCtx, cancel := context.WithTimeout(ctx, settings.ReasonTimeout)
+	defer cancel()
+	return readEndReason(reasonCtx, networkId)
+}
+
+// Removes the network's rows in its deletion transaction.
 func removeNetworkPlanEndInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_plan_end WHERE network_id = $1`, networkId))
+	if server.SidecarPlanEndNoticeLinked() {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_plan_end_notice WHERE network_id = $1`, networkId))
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_plan_end_deletion WHERE network_id = $1`, networkId))
+	}
+}
+
+// A compute plan that ended: where it was bought, its handle there, and when it ended.
+type NetworkEndedComputePlan struct {
+	Market    sidecarmodel.ComputeMarket
+	MarketRef string
+	EndTime   time.Time
+}
+
+// The network's compute plan that ended, nil for one that runs, for a network that had none, and in a binary that links
+// none.
+func GetNetworkEndedComputePlan(ctx context.Context, networkId server.Id) (plan *NetworkEndedComputePlan) {
+	if !server.SidecarMgC1Linked() {
+		return nil
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `
+			SELECT market, market_ref, update_time
+			FROM compute_tier
+			WHERE network_id = $1 AND state = $2
+		`, networkId, int16(sidecarmodel.ComputeTierStateEnded))
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				plan = &NetworkEndedComputePlan{}
+				var market int16
+				server.Raise(result.Scan(&market, &plan.MarketRef, &plan.EndTime))
+				plan.Market, plan.EndTime = sidecarmodel.ComputeMarket(market), plan.EndTime.UTC()
+			}
+		})
+	})
+	return
 }

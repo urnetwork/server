@@ -40,6 +40,7 @@ func testTeamCheckoutCompleted(networkId server.Id) map[string]any {
 
 func TestTeamCheckoutCompletedIsAnswered(t *testing.T) {
 	api := newStripeCheckoutPaymentTestApi(t, false)
+	stripeTestUnpaidCheckouts(t)
 	// the skus of a deployment, none of them the Team's product
 	stripeSkusFunc = func() map[string]*Sku {
 		return map[string]*Sku{"prod_synthetic_pro": {Supporter: true}}

@@ -238,6 +238,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarPlanEndMigrationVersion(); got != head+offset {
 		t.Fatalf("plan end marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarPlanEndNoticeMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the plan end notice group: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := SidecarPlanEndNoticeMigrationVersion(); got != head+offset {
+		t.Fatalf("plan end notice marker at %d, want %d", got, head+offset)
+	}
 	for _, migration := range networkNamesMigrations() {
 		identity, err := migrationIdentity(migration)
 		if err != nil {
@@ -264,6 +278,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
 		SidecarMgF1Linked, SidecarWalletDoubleKeyLinked, SidecarInviteScimUserLinked,
 		SidecarTeamChargesLinked, ServicesInquiryLinked, SidecarMemberSuspensionLinked, SidecarPlanEndLinked,
+		SidecarPlanEndNoticeLinked,
 		NetworkNamesLinked,
 	} {
 		if !linked() {
@@ -325,6 +340,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("plan end", sidecarPlanEndMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("plan end notice", sidecarPlanEndNoticeMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("network names", networkNamesMigrations()) {

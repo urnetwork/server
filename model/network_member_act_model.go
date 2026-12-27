@@ -294,6 +294,17 @@ func Testing_SetNetworkMemberActLog(state func(ctx context.Context, networkId se
 	}
 }
 
+// Whether the call may remove clientIds with no statement: they are its caller's own, or the network is one person's. For
+// the ways to a removal that carry none.
+func OwnNetworkClients(clientSession *session.ClientSession, clientIds []server.Id) bool {
+	ctx, byJwt := clientSession.Ctx, clientSession.ByJwt
+	if !NetworkIsTeam(ctx, byJwt.NetworkId) {
+		return true
+	}
+	caller := GetNetworkMemberOfUser(ctx, byJwt.NetworkId, byJwt.UserId)
+	return caller != nil && !caller.Pending && !HasOtherNetworkClients(ctx, caller, clientSession, clientIds)
+}
+
 // Whether one of clientIds is an active client of the network's that isn't caller's own: neither a device of theirs nor its
 // child, nor one that they registered, that the call's session opened or that its API key did. A tagged client is the
 // team's, never a person's. What is no client of the network is nobody's, and its removal answers that itself.

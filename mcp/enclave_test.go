@@ -256,14 +256,14 @@ func TestEnclaveOfANetworkWithAPersonIsTheirs(t *testing.T) {
 	if status.Answer != EnclaveAnswerOk || status.Enclave.State != McpEnclaveStateNone || !strings.Contains(status.NextStep, "ur assistants on") {
 		t.Fatalf("status: %+v", status)
 	}
-	created := callEnclaveTool(t, session, "enclave_create", nil)
-	if created.Answer != EnclaveAnswerTeamRequired || created.Team == nil || created.Team.Sku != "team_1month" {
-		t.Fatalf("without a Team plan: %+v", created)
-	}
-	stack.plans.teams[networkId] = true
-	created = callEnclaveTool(t, session, "enclave_create", nil)
-	if created.Answer != EnclaveAnswerPerson || created.Enclave != nil || !strings.Contains(created.Message, "price") {
-		t.Fatalf("with a Team plan: %+v", created)
+	// on every plan their own computer serves, so no plan is asked for
+	for _, team := range []bool{false, true} {
+		stack.plans.teams[networkId] = team
+		created := callEnclaveTool(t, session, "enclave_create", nil)
+		if created.Answer != EnclaveAnswerPerson || created.Enclave != nil || created.Team != nil ||
+			!strings.Contains(created.Message, "every plan") || !strings.Contains(created.NextStep, "ur assistants on") {
+			t.Fatalf("with a Team plan %t: %+v", team, created)
+		}
 	}
 
 	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.network/mcp"})

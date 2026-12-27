@@ -523,8 +523,8 @@ func TestWaitEndsWithALaterInvitation(t *testing.T) {
 			})
 			server.Raise(err)
 		})
-		if back := accept(NetworkMemberRoleMember); back.Error == nil || back.Error.Message != networkInviteAlreadyMemberMessage {
-			t.Fatalf("a suspended person's accept: %+v", back)
+		if back := accept(NetworkMemberRoleMember); back.Error == nil || back.Error.Message != networkInviteAlreadyMemberMessage || back.NetworkId != nil {
+			t.Fatalf("a suspended person's accept, which names no team: %+v, the team %v", back, back.NetworkId)
 		}
 		connect.AssertEqual(t, GetNetworkMember(self.ctx, *accepted.MemberId).Pending, true)
 	})

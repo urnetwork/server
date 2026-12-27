@@ -41,9 +41,14 @@ func trialMailLocale(locale string) string {
 // filled from args (name, value pairs). A key that does not exist panics: the
 // tests render every key in every locale.
 func trialMailText(locale string, key string, args ...string) string {
-	translations, ok := trialMailStrings[key]
+	return mailText(trialMailStrings, locale, key, args...)
+}
+
+// mailText is trialMailText of any mail's own table.
+func mailText(table map[string]map[string]string, locale string, key string, args ...string) string {
+	translations, ok := table[key]
 	if !ok {
-		panic(fmt.Errorf("trial mail string %q does not exist", key))
+		panic(fmt.Errorf("mail string %q does not exist", key))
 	}
 	locale = trialMailLocale(locale)
 	if alias, ok := trialMailLocaleAliases[locale]; ok {

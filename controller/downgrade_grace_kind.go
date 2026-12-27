@@ -108,7 +108,11 @@ var downgradeGraceStoreLookups = &subscriptionStoreLookups
 // Why the network's paid tier ended, as its newest renewal's market says. unknown where the market has not said; an
 // error where it could not be asked.
 func ReadNetworkFallEndReason(ctx context.Context, networkId server.Id) (MarketEndReason, error) {
-	renewal := model.GetNetworkFallSubscriptionRenewal(ctx, networkId)
+	return readRenewalEndReason(ctx, networkId, model.GetNetworkFallSubscriptionRenewal(ctx, networkId))
+}
+
+// Why the plan of one of the network's renewals ended, as its market says.
+func readRenewalEndReason(ctx context.Context, networkId server.Id, renewal *model.ActiveSubscriptionRenewal) (MarketEndReason, error) {
 	if renewal == nil {
 		return MarketEndReasonUnknown, nil
 	}

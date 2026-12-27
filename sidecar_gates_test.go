@@ -677,12 +677,17 @@ func TestSidecarConfigFilesAreDark(t *testing.T) {
 		if format2 := config.Format2(); format2.Purge() != SidecarFormat2On || format2.Drop() != SidecarFormat2On {
 			t.Errorf("%s keeps what a person replaced or deleted: purge %s, drop %s", path, format2.Purge(), format2.Drop())
 		}
-		// §19.4's downgrade grace pass is written in observe, each step up the owner's (storage-grace-pass)
+		// §19.4's downgrade grace pass and the deletion after a plan's end (owner decision 1504) are on in the release,
+		// and each file says so itself, since one that names no mode observes
 		if _, found := sidecarYamlLookup(generic, "sidecar", "downgrade_grace", "mode"); !found {
 			t.Errorf("%s has no downgrade_grace mode", path)
 		}
-		if mode := config.DowngradeGraceMode(); mode != SidecarDowngradeGraceObserve {
-			t.Errorf("%s runs the downgrade grace pass in %s", path, mode)
+		wantMode := SidecarDowngradeGraceOn
+		if env == "canary" {
+			wantMode = SidecarDowngradeGraceObserve
+		}
+		if mode := config.DowngradeGraceMode(); mode != wantMode {
+			t.Errorf("%s runs the downgrade grace pass in %s, want %s", path, mode, wantMode)
 		}
 		for name, on := range config.switches {
 			if on {

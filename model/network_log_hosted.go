@@ -24,9 +24,10 @@ package model
 //	gone     with the head row (removeNetworkAclHeadInTx); the move alone is forgotten when a hand-back makes the hosted
 //	         log current again (finishConfigLogHandback), so after a later fall it stays until it is moved again
 //
-// A network whose hosted bytes are on credits takes no grace at all, moved or not (§48.11, Q-TIER-36). What it holds is
-// deleted for a suspension alone, 30 days after its credits ran out, and that too only while the move is on
-// (network_storage_suspension.go; owner decision 1203).
+// A network whose hosted bytes are on credits takes no grace at all, moved or not (§48.11, Q-TIER-36). A credit that ran
+// out deletes nothing (owner decision 1203). What a network keeps with us after its plan's end goes 90 days later, 30
+// where the person ended the plan, and only while the move is on and has not brought it home (network_plan_end_delete.go;
+// owner decision 1504).
 
 import (
 	"context"

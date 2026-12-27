@@ -590,6 +590,13 @@ func TestNetworkStorageMoveReports(t *testing.T) {
 				t.Errorf("%+v was taken", wrong)
 			}
 		}
+		// the page that moves the storage to another device asks when each was last heard; a sign-in with no device isn't told
+		if result, err := NetworkStorageMoveGetDevices(move.clientSession); err != nil || result.Now == 0 || len(result.Devices) != 1 || result.Devices[0].SidecarId != move.sidecarId || result.Devices[0].HeardAt <= 0 {
+			t.Errorf("the network's devices: %+v, %v", result, err)
+		}
+		if result, err := NetworkStorageMoveGetDevices(ownerSession); err != nil || len(result.Devices) != 0 {
+			t.Errorf("a sign-in is told of the devices: %+v, %v", result, err)
+		}
 		// a client that is no bound device, as a third party's, tells nothing and reads no device's name
 		unbound, _ := newSidecarBindTestClient(t, ctx, "log-move-unbound")
 		if _, err := NetworkStorageMoveReport(report, unbound); err == nil {
@@ -608,6 +615,24 @@ func TestNetworkStorageMoveReports(t *testing.T) {
 		}
 		if result := read(ownerSession); result.Moves[0].State != "done" || result.Moves[0].Lost {
 			t.Errorf("a finished move: %+v", result.Moves[0])
+		}
+		// home from our servers: a silent device loses nothing of it, and a removed one asks nobody anything
+		report.State, report.Home, report.MovedRepoCount, report.MovedByteCount = "moving", true, 1, 100
+		if _, err := NetworkStorageMoveReport(report, move.clientSession); err != nil {
+			t.Fatal(err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_storage_move SET heard_time = heard_time - interval '25 hours' WHERE network_id = $1`, move.networkId))
+		})
+		if result := read(ownerSession); !result.Moves[0].Home || result.Moves[0].Lost || result.Moves[0].MovedByteCount != 100 {
+			t.Errorf("a move home: %+v", result.Moves[0])
+		}
+		report.State, report.Home = "done", false
+		if _, err := NetworkStorageMoveReport(report, move.clientSession); err != nil {
+			t.Fatal(err)
+		}
+		if result := read(ownerSession); result.Moves[0].Home {
+			t.Errorf("the direction of the last report stayed: %+v", result.Moves[0])
 		}
 		retention := model.DefaultNetworkStorageMoveSettings().DoneRetention
 		model.RemoveOldNetworkStorageMoves(ctx, server.NowUtc().Add(-retention))

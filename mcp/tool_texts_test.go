@@ -22,7 +22,7 @@ func TestMcpToolTextsNameWhatTheServerLists(t *testing.T) {
 	ctx := context.Background()
 	for _, listingSafe := range []bool{false, true} {
 		clientTransport, serverTransport := mcpsdk.NewInMemoryTransports()
-		serverSession, err := newMcpServerFor(listingSafe).Connect(ctx, serverTransport, nil)
+		serverSession, err := newMcpServerFor(DefaultMcpServerSettings(), listingSafe).Connect(ctx, serverTransport, nil)
 		connect.AssertEqual(t, err, nil)
 		clientSession, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, clientTransport, nil)
 		connect.AssertEqual(t, err, nil)
@@ -34,7 +34,7 @@ func TestMcpToolTextsNameWhatTheServerLists(t *testing.T) {
 			"next_step":        true,
 			"payment_required": true,
 		}
-		texts := map[string]string{"instructions": mcpInstructionsFor(listingSafe)}
+		texts := map[string]string{"instructions": mcpInstructionsFor(DefaultMcpServerSettings(), listingSafe)}
 		for _, tool := range tools.Tools {
 			known[tool.Name] = true
 			texts[tool.Name] = tool.Description
