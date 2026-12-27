@@ -22,8 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -394,7 +392,7 @@ func openUserDec10Browser(t testing.TB, closing *caseClose, windowCount int) (*u
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseKey := signer.Keys().Release.PublicKey()
+	releaseKeys := signer.Keys().Release.Public()
 
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") },
@@ -407,7 +405,7 @@ func openUserDec10Browser(t testing.TB, closing *caseClose, windowCount int) (*u
 			settings.Plan.SignInOn = true
 			settings.Oauth.Seal.SyncInterval = 2 * time.Second
 			settings.Attest.FetchBaseUrls = nil
-			settings.Attest.SetTestReleaseForTest([]ssh.PublicKey{releaseKey}, false, signed.Document, signed.Signature)
+			settings.Attest.SetTestReleaseForTest(releaseKeys, false, signed.Document, signed.Signature)
 		})
 		if err != nil {
 			t.Fatalf("open the phone's app: %v", err)

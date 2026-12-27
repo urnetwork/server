@@ -461,6 +461,8 @@ func (self *AcceptNetworkMemberInviteArgs) bearer(adminCommand *session.AdminCom
 
 type AcceptNetworkMemberInviteError struct {
 	Message string `json:"message"`
+	// a NetworkInviteCode* value (network_invite_read.go)
+	Code string `json:"code,omitempty"`
 }
 
 // Prints without the key.
@@ -529,7 +531,7 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		}
 	}
 	refusal := func(message string) *AcceptNetworkMemberInviteResult {
-		return &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: message}}
+		return &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: message, Code: networkInviteCode(message)}}
 	}
 	bearer, ok := args.bearer(adminCommand)
 	if !ok {

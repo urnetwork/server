@@ -160,7 +160,7 @@ type userPay4BudgetKey struct {
 	period    string
 }
 
-// Checks the rows ur compute budget lists, caps in dollars, all of each left, and the text of each.
+// Checks the rows ur compute budget lists, caps in dollars, all of each left that a device counts, and the text of each.
 func requireUserPay4Budgets(ctx context.Context, laptop *userPayDoors, want map[userPay4BudgetKey]int64) {
 	t := laptop.t
 	t.Helper()
@@ -169,8 +169,10 @@ func requireUserPay4Budgets(ctx context.Context, laptop *userPayDoors, want map[
 	printed := laptop.compute(ctx, "budget")
 	got := map[userPay4BudgetKey]int64{}
 	for _, row := range rows {
-		if row.LeftNanoUsd != row.CapNanoUsd {
-			t.Fatalf("an unspent budget has less than its cap left: %+v", row)
+		// a member's and the network's are the server's to count, so the device says nothing of what is left
+		serverCounts := row.Subject == sidecar.ComputeBudgetNameMember || row.Subject == sidecar.ComputeBudgetNameNetwork
+		if (row.LeftNanoUsd == nil) != serverCounts || row.LeftNanoUsd != nil && *row.LeftNanoUsd != row.CapNanoUsd {
+			t.Fatalf("an unspent budget does not have its whole cap left: %+v", row)
 		}
 		got[userPay4BudgetKey{row.Subject, row.SubjectId, row.Period}] = row.CapNanoUsd
 		if line := sidecar.ComputeMoneyText(row.CapNanoUsd) + " a " + row.Period; !strings.Contains(printed, row.SubjectId.String()+"  "+line) {

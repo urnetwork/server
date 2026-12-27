@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -369,7 +370,7 @@ func TestNetworkSsoSignInIsTakenOnceByItsCode(t *testing.T) {
 			}
 		}
 		taken, err := other.TakeSignIn(ctx, code)
-		if err != nil || taken == nil || !taken.ExpireTime.Equal(signIn.ExpireTime) || *taken.Identity() != *signIn.Identity() ||
+		if err != nil || taken == nil || !taken.ExpireTime.Equal(signIn.ExpireTime) || !reflect.DeepEqual(taken.Identity(), signIn.Identity()) ||
 			taken.IdpId != signIn.IdpId || taken.NetworkId != signIn.NetworkId || taken.AppChallenge != signIn.AppChallenge {
 			t.Fatalf("the sign-in taken: %+v %v", taken, err)
 		}

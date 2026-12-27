@@ -23,7 +23,7 @@ import (
 func init() {
 	for _, command := range []struct{ action, usage, summary string }{
 		{action: "stop", usage: "<env> --by=<operator> --reason=<reason>", summary: "Stop new paid compute and chain signatures. Keep any active incident."},
-		{action: "status", usage: "<env> [--challenge-for=<operator>]", summary: "Show the current stop and signer answer, or print one operator's file to sign."},
+		{action: "status", usage: "<env> [--challenge-for=<operator>]", summary: "Show the current stop, the signer answer and whether two people can start payments again, or print one operator's file to sign."},
 		{action: "clear", usage: "<env> --challenge=<file> --ssh=<file> --mldsa=<file>", summary: "Submit one signed clear. Two different configured operators must sign the same incident."},
 	} {
 		registerSidecarctlCommand(&sidecarctlCommand{words: "compute chains " + command.action, usage: command.usage, summary: command.summary, run: func(args []string, out io.Writer) error {
@@ -181,7 +181,21 @@ func runComputeChains(action string, args []string, settings *computeChainsSetti
 		_, err = out.Write(request.Message())
 		return err
 	}
-	return writeComputeChainsStatus(out, state)
+	if err := writeComputeChainsStatus(out, state); err != nil || action != "status" {
+		return err
+	}
+	return writeComputeChainsRestarters(out, env, settings.roster)
+}
+
+// Says on every status, not only after a stop, whether two people could start payments again. A roster that is missing or
+// names one of them is no failure of the status, which is read in an emergency.
+func writeComputeChainsRestarters(out io.Writer, env string, roster func() (*computeservice.ComputeChainOperators, error)) error {
+	line := "Two people can start payments again after a stop."
+	if _, err := roster(); err != nil {
+		line = fmt.Sprintf("NOBODY can start payments again after a stop: config/%s/compute_chain_stop.yml has to name two people with both their public keys (%v).", env, err)
+	}
+	_, err := fmt.Fprintln(out, line)
+	return err
 }
 
 // Distinguish the primary decision from the last operator revision acknowledged by the isolated signer.

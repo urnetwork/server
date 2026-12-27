@@ -20,12 +20,25 @@ func isProgramShareLease(name string) bool {
 	return ok && isProgramShareHost(host)
 }
 
-// Narrow the live list to this pass's program pages without changing a
-// source's cached listing. A noncanonical name or a path cannot qualify.
+// Whether host is the address at which a person's computer serves outside assistants (sidecar's assistant_address.go), a
+// system publish as a program page is.
+func isAssistantHost(host string) bool {
+	_, _, ok := sidecar.ParseAssistantHost(host)
+	return ok
+}
+
+// Whether the live name takes no endpoint unit: a program page's, or an assistants' address.
+func isSystemPageLease(name string) bool {
+	host, ok := strings.CutPrefix(name, "tls/443/")
+	return ok && (isProgramShareHost(host) || isAssistantHost(host))
+}
+
+// Narrow the live list to this pass's program pages and assistants'
+// addresses, which no grant lists, without changing a source's cached listing. A noncanonical name or a path cannot qualify.
 func programShareLeases(names []string) []string {
 	kept := []string{}
 	for _, name := range names {
-		if isProgramShareLease(name) {
+		if isSystemPageLease(name) {
 			kept = append(kept, name)
 		}
 	}

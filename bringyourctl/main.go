@@ -142,6 +142,7 @@ Usage:
     bringyourctl payments stripe-dunning [--send]
     bringyourctl payments goodwill --network_id=<network_id> --transaction_id=<transaction_id> --until=<until> --reason=<reason> [(--commit --expect=<digest>)]
     bringyourctl payments goodwill --network_id=<network_id> --purchase_token=<purchase_token> --order_id=<order_id> --until=<until> --reason=<reason> [(--commit --expect=<digest>)]
+    bringyourctl payments paid-twice [(--decided=<subscription_id> --reason=<reason> [--commit])]
     bringyourctl crypto list [--asset=<asset>] [--state=<state>] [--limit=<n>]
     bringyourctl crypto show --intent=<intent_id>
     bringyourctl crypto credit --intent=<intent_id> [--sanctions-cleared]
@@ -504,6 +505,7 @@ Options:
     --purchase_token=<purchase_token>  With payments goodwill, the Google Play purchase token of the window the marker keeps.
     --order_id=<order_id>  With payments goodwill, the Google Play order id (the GPA. id on the receipt) that paid the window the marker keeps.
     --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended; for a Google Play purchase, at most the end of its open window.
+    --decided=<subscription_id>  With payments paid-twice, the second subscription whose money a person decided on; --reason says what, as a short tag, and --commit writes it.
     --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed. With network reindex-names, index only the networks after this network id: a stopped or --max_networks --commit prints the last one it committed.
     --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed. With network reindex-names, the newest network id in scope; the dry run defaults to the newest network created 10 minutes or longer ago and prints it, and --commit needs the one the dry run printed.
     --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default). With db scrub-sign-in-tokens, the accounts each transaction reads and rewrites, at most 5000 (default 500). With network reindex-names --commit, the networks each transaction indexes, at most 200 (default 10).
@@ -775,6 +777,8 @@ func main() {
 			os.Exit(paymentsStripeDunning(opts, os.Stdout))
 		} else if goodwill, _ := opts.Bool("goodwill"); goodwill {
 			os.Exit(paymentsGoodwillCommand(opts, os.Stdout, os.Stderr))
+		} else if paidTwice, _ := opts.Bool("paid-twice"); paidTwice {
+			os.Exit(paymentsPaidTwiceCommand(opts, os.Stdout, os.Stderr))
 		}
 	} else if crypto, _ := opts.Bool("crypto"); crypto {
 		if creditUsdc, _ := opts.Bool("credit-usdc"); creditUsdc {

@@ -30,8 +30,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
@@ -512,7 +510,8 @@ func (self *userImportRoomWorld) delistBy(t testing.TB, signer computetest.FakeP
 	// held off until every supported release reads the lines, as this test's do: the delistings, and the rooms' pins,
 	// which the policy the devices hold already has
 	settings.FeaturedDelistingsSignable, settings.EnclavesSignable = true, true
-	build, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()},
+	releaseKeys := fake.Keys().Release.Public()
+	build, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ReleaseKeys: &releaseKeys,
 		Clock: fake.Clock()}).Build(&sidecar.ComputePolicyBuildArgs{Previous: current, Changes: &sidecar.ComputePolicyChangeSet{FeaturedDelistings: line}})
 	if err != nil {
 		t.Fatalf("build the policy update: %v", err)

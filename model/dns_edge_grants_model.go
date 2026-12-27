@@ -99,6 +99,8 @@ func DnsEdgeGrantsOfHosts(hosts []string, mailNetwork func() bool) DnsEdgeGrants
 			// a scope host, which its scope's set answers
 		case sidecar.ProgramShareLabelReserved(host):
 			// A historical grant cannot reserve a program page.
+		case sidecar.AssistantLabelReserved(host):
+			// nor the address of a computer that serves assistants
 		case host == dnsEdgeSystemPublishHost:
 			system = true
 		default:
@@ -129,7 +131,7 @@ func DnsEdgeScopeWildcardsOfHosts(hosts []string, scopeLabels []string) map[stri
 		wildcards[scope] = false
 	}
 	for _, host := range hosts {
-		if sidecar.ProgramShareLabelReserved(host) {
+		if sidecar.ProgramShareLabelReserved(host) || sidecar.AssistantLabelReserved(host) {
 			continue
 		}
 		if host == "*" {
@@ -151,6 +153,9 @@ func DnsEdgeScopeWildcardsOfHosts(hosts []string, scopeLabels []string) map[stri
 type DnsEdgePublished struct {
 	// Read from the same verified policy as Names. False if unread.
 	ProgramSharesAllowed bool
+	// Whether a computer of a member's may serve outside assistants at a host that no grant names (sidecar's
+	// assistant_address.go), which resolves through * as a program page does. False if unread.
+	AssistantsAllowed bool
 	// The names its rules publish (sidecar.AclState.PublishedNames), each with the expiry the gates hold it to.
 	Names []*sidecar.AclPublishedName
 	// Its Team scope labels (sidecar.ConfigState.TeamScopeLabels).
@@ -164,6 +169,7 @@ func DnsEdgePublishedOf(acl *sidecar.AclState, config *sidecar.ConfigState, now 
 		published.Names = acl.PublishedNames(now)
 		published.ProgramSharesAllowed = sidecar.ProgramsShareOfRows(acl.ComputeRows()) != protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_OFF
 	}
+	published.AssistantsAllowed = acl != nil && config != nil
 	if config != nil {
 		published.ScopeLabels = config.TeamScopeLabels()
 	}
@@ -210,10 +216,11 @@ func DnsEdgeZoneGrantsOf(published *DnsEdgePublished, now time.Time, mailNetwork
 }
 
 // Hold the network and each Team wildcard in a verified network with
-// sharing enabled. Ordinary grants and apex addresses remain independent.
+// sharing enabled, or whose computers may serve assistants. Ordinary grants
+// and apex addresses remain independent.
 func dnsEdgeVerifiedZoneGrants(published *DnsEdgePublished, now time.Time, mailNetwork func() bool, verified bool) *DnsEdgeZoneGrants {
 	grants := DnsEdgeZoneGrantsOf(published, now, mailNetwork)
-	if verified && published != nil && published.ProgramSharesAllowed {
+	if verified && published != nil && (published.ProgramSharesAllowed || published.AssistantsAllowed) {
 		grants.Network.Wildcard = true
 		for scope := range grants.ScopeWildcards {
 			grants.ScopeWildcards[scope] = true
@@ -225,7 +232,7 @@ func dnsEdgeVerifiedZoneGrants(published *DnsEdgePublished, now time.Time, mailN
 // The tip writer and the scheduled pass take the same two facts. Read
 // verification outside the zone's write transaction.
 func dnsEdgeNetworkGrants(ctx context.Context, networkId server.Id, published *DnsEdgePublished, now time.Time) *DnsEdgeZoneGrants {
-	verified := published != nil && published.ProgramSharesAllowed && IsNetworkVerified(ctx, networkId)
+	verified := published != nil && (published.ProgramSharesAllowed || published.AssistantsAllowed) && IsNetworkVerified(ctx, networkId)
 	return dnsEdgeVerifiedZoneGrants(published, now, func() bool { return GetMailNetwork(ctx, networkId) != nil }, verified)
 }
 
