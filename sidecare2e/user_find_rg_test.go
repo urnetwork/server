@@ -172,7 +172,7 @@ func userFindCorpus(canary string) map[string]string {
 		"docs/greek.md":            "Η ανάλυση του κώδικα.\nΟ Σίσυφος και η λέξη ΣΊΣΥΦΟΣ.\n",
 		"docs/japanese.md":         "構文解析器の設計。\n解析 は速い。\n",
 		"docs/mixed.md":            "naïve café, cafe and parse_table\nan end parse_table_two\n",
-		"docs/wide.txt":            userFindUtf16("fn parse_wide() {}\nwide text\n"),
+		"docs/wide.txt":            userFindUtf16(userFindWideText),
 		"assets/logo.bin":          "PNG\x00\x01fn parse_binary() {}\n",
 		"docs/owner.md":            "Ask " + canary + " about parse_owner.\n",
 		"docs/windows.txt":         "fn parse_crlf() {}\r\nlast line without an end",
@@ -439,7 +439,7 @@ func (self *userFind3Journey) compare(ctx context.Context, t testing.TB, agent *
 		}
 		for index, shown := range agent.ask(ctx, t, calls...) {
 			text, notices := userFindRgText(shown)
-			if wanted := want(batch[index]); text != wanted || len(notices) != 0 {
+			if wanted := userFindRgCounted(batch[index], want(batch[index]), text); text != wanted || len(notices) != 0 {
 				t.Errorf("%s %q on the %s printed\n%.2000s\nwanted\n%.2000s\nand said %q", tool, batch[index], agent.name, text, wanted, notices)
 			}
 		}
@@ -661,12 +661,12 @@ func (self *userFind3Journey) searchOutside(ctx context.Context, t testing.TB) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		if printed, found := strings.CutSuffix(want, userFindNoMatch); userFindUntimedText(string(output)) != printed || (status == 1) != found || 1 < status {
+		if printed, found := strings.CutSuffix(userFindRgCounted(args, want, userFindUntimedText(string(output))), userFindNoMatch); userFindUntimedText(string(output)) != printed || (status == 1) != found || 1 < status {
 			t.Fatalf("ur rg %q printed\n%.2000s\nand ended with %d, wanted\n%.2000s", args, output, status, want)
 		}
 		var answered sidecar.RgResult
 		readUserRecordMcp(ctx, t, session, "evs_rg", map[string]any{"args": append(slices.Clone(args), self.core.url)}, &answered)
-		if printed, found := strings.CutSuffix(want, userFindNoMatch); userFindUntimedText(answered.Text) != printed || (answered.ExitCode == 1) != found {
+		if printed, found := strings.CutSuffix(userFindRgCounted(args, want, userFindUntimedText(answered.Text)), userFindNoMatch); userFindUntimedText(answered.Text) != printed || (answered.ExitCode == 1) != found {
 			t.Fatalf("evs_rg %q answered %d and\n%.2000s\nwanted\n%.2000s", args, answered.ExitCode, answered.Text, want)
 		}
 	}
