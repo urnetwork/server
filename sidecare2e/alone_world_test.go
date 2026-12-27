@@ -105,7 +105,9 @@ func TestAloneWorld(t *testing.T) {
 			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
-			search, service = compute.search, newAloneService(t, compute.model)
+			search = compute.search
+			// what a person connects once (alone_world_service_test.go)
+			service = newAloneService(t, compute.model)
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
