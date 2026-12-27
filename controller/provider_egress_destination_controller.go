@@ -695,7 +695,7 @@ func downloadsNotAtRest(targets []download.Target, atRest map[string]bool) []dow
 var providerDownloadSiteAtRest = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "urnetwork_provider_download_site_at_rest",
 	Help: "Whether a site (host) of the full tests' downloads (qualityprobe.yml downloads) was left out of the pool this process built last (1) or served (0). A site rests for a day once it refuses or fails too many downloads of an hour, and until the next UTC day once it carried its day's bytes",
-}, []string{"host"})
+}, []string{"download_host"})
 
 func init() {
 	prometheus.MustRegister(providerDownloadSiteAtRest)

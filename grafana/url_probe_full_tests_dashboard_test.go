@@ -18,7 +18,7 @@ func TestEgressProbeDashboardChartsFullTests(t *testing.T) {
 		return "sum by (country) (increase(" + tests + "{" + selector + `,country=~"$country",test="speed_test",outcome` + outcomes + "}[6h]))"
 	}
 	downloads := func(outcomes string) string {
-		return "sum by (host) (increase(" + sites + "{" + selector + `,outcome` + outcomes + "}[1h]))"
+		return "sum by (download_host) (increase(" + sites + "{" + selector + `,outcome` + outcomes + "}[1h]))"
 	}
 	rowY := -1
 	for _, panel := range dashboard.Panels {
@@ -45,7 +45,7 @@ func TestEgressProbeDashboardChartsFullTests(t *testing.T) {
 			[]string{"not_tested", "under 20 tests", "second try"}},
 		{"downloads not measured by site, share (1h, top 15)", "percentunit", 9,
 			[]string{"topk(15, " + downloads(`=~"failed|refused_by_site"`) + " / (" + downloads(`!="not_tested"`) + " >= 20))",
-				"max by (host) (urnetwork_provider_download_site_at_rest{" + selector + "}) == 1"},
+				"max by (download_host) (urnetwork_provider_download_site_at_rest{" + selector + "}) == 1"},
 			[]string{"at 100 %", "for a day", "its day's bytes", "at random", "qualityprobe.yml downloads", "under 20 downloads"}},
 		{"download speed p10 / p50 and bytes / s", "Bps", 9,
 			[]string{

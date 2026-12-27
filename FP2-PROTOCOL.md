@@ -1393,11 +1393,11 @@ The 32-MiB tier keeps that half for now (§7.4).
 | Metric | Labels | Source | Dashboard |
 |---|---|---|---|
 | `urnetwork_url_probe_full_tests_total` | `test` (`download`, `speed_test`), `country`, `outcome` | taskworker prober | urnetwork / provider quality probes |
-| `urnetwork_url_probe_downloads_by_site_total` | `host`, `outcome` | taskworker prober | urnetwork / provider quality probes |
-| `urnetwork_url_probe_download_bytes_per_second` | `host` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_downloads_by_site_total` | `download_host`, `outcome` | taskworker prober | urnetwork / provider quality probes |
+| `urnetwork_url_probe_download_bytes_per_second` | `download_host` | taskworker prober | urnetwork / provider quality probes |
 | `urnetwork_url_probe_download_bytes_total` | | taskworker prober | urnetwork / provider quality probes |
 | `urnetwork_url_probe_full_tests_not_tested_total` | `test`, `reason` | taskworker prober | urnetwork / provider quality probes |
-| `urnetwork_provider_download_site_at_rest` | `host` | taskworker prober and api, at each pool build | urnetwork / provider quality probes |
+| `urnetwork_provider_download_site_at_rest` | `download_host` | taskworker prober and api, at each pool build | urnetwork / provider quality probes |
 
 The capability probe's metrics (capprobe/metrics.go) retire with it. Its
 dashboard, "capability-probes", is replaced by the URL-probe PQ panels, and
