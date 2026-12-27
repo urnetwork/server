@@ -86,8 +86,10 @@ const (
 
 // The canary's settings: monitor.yml's dns_canary block beside dns.yml (config.go).
 type DnsCanarySettings struct {
-	// Optional site-only test mailboxes. Nil leaves the live canary dark.
+	// The site's daily check of sent mail (mail_auth_config.go). Nil makes no check.
 	MailAuth *MailAuthSettings
+	// Why the site's check is off, which is said and reported. Empty says nothing.
+	MailAuthOff string
 	// Daily delivery budget from UTC midnight. Non-positive refuses the canary.
 	MailAuthWait time.Duration
 	// Bound the complete daily reply in bytes. Non-positive refuses the canary.
