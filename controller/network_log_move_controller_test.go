@@ -590,6 +590,13 @@ func TestNetworkStorageMoveReports(t *testing.T) {
 				t.Errorf("%+v was taken", wrong)
 			}
 		}
+		// the page that moves the storage to another device asks when each was last heard; a sign-in with no device isn't told
+		if result, err := NetworkStorageMoveGetDevices(move.clientSession); err != nil || result.Now == 0 || len(result.Devices) != 1 || result.Devices[0].SidecarId != move.sidecarId || result.Devices[0].HeardAt <= 0 {
+			t.Errorf("the network's devices: %+v, %v", result, err)
+		}
+		if result, err := NetworkStorageMoveGetDevices(ownerSession); err != nil || len(result.Devices) != 0 {
+			t.Errorf("a sign-in is told of the devices: %+v, %v", result, err)
+		}
 		// a client that is no bound device, as a third party's, tells nothing and reads no device's name
 		unbound, _ := newSidecarBindTestClient(t, ctx, "log-move-unbound")
 		if _, err := NetworkStorageMoveReport(report, unbound); err == nil {

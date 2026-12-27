@@ -339,6 +339,7 @@ type NetworkStorageMoveHeardDevice struct {
 	ClientId   server.Id `json:"client_id"`
 	DeviceName string    `json:"device_name"`
 	Phone      bool      `json:"phone"`
+	Browser    bool      `json:"browser,omitempty"`
 	HeardAt    int64     `json:"heard_at"`
 }
 

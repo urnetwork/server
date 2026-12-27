@@ -61,7 +61,12 @@ func NetworkStorageMoveReport(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(controller.NetworkStorageMoveReport, w, r)
 }
 
-// GET /network/storage/move: what each device of the network last told, and whether its files are taken.
+// GET /network/storage/move: what each device of the network last told, and whether its files are taken; with
+// devices=all when each device was last heard (controller.NetworkStorageMoveGetDevices).
 func NetworkStorageMoveGet(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("devices") == "all" {
+		router.WrapRequireAuth(controller.NetworkStorageMoveGetDevices, w, r)
+		return
+	}
 	router.WrapRequireAuth(controller.NetworkStorageMoveGet, w, r)
 }
