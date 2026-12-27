@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
@@ -18,7 +19,8 @@ import (
 
 // api as its process links it, with no grant check registered by the test: a Member whom the network's rules let buy
 // passes the checkout route's check from their own device, a Member no rule names is refused there, and so is the first
-// one once their access ended, which the state doesn't say yet, and while no verified state is loaded.
+// one once their access ended, which the state doesn't say yet, while no verified state is loaded, and once the rule's own
+// time is over.
 func TestApiLetsAMemberBuyByTheNetworksRule(t *testing.T) {
 	networkId := server.NewId()
 	view := sidecartest.NewFakeAclView()
@@ -37,16 +39,22 @@ func TestApiLetsAMemberBuyByTheNetworksRule(t *testing.T) {
 	named, namedToken := device()
 	_, otherToken := device()
 	group := sidecar.NewId()
-	acl, err := sidecar.NewAclState(&protocol.AclRows{
-		HasDocument: true,
-		Atoms:       []*protocol.AclAtom{{Atom: group.Bytes(), MemberIds: [][]byte{named.Bytes()}}},
-		Rules: []*protocol.AclRule{{RuleId: sidecar.NewId().Bytes(), SrcAtoms: [][]byte{group.Bytes()},
-			Targets: []*protocol.AclTarget{{ComputeResource: protocol.AclComputeResource_ACL_COMPUTE_RESOURCE_BUY}},
-			Actions: []uint32{uint32(protocol.AclAction_ACL_ACTION_BUY)}}},
-	}, view)
-	if err != nil {
-		t.Fatal(err)
+	// the network's rules, the one for them ending at a time in unix milliseconds, 0 for never
+	rules := func(ends int64) *sidecar.AclState {
+		t.Helper()
+		acl, err := sidecar.NewAclState(&protocol.AclRows{
+			HasDocument: true,
+			Atoms:       []*protocol.AclAtom{{Atom: group.Bytes(), MemberIds: [][]byte{named.Bytes()}}},
+			Rules: []*protocol.AclRule{{RuleId: sidecar.NewId().Bytes(), SrcAtoms: [][]byte{group.Bytes()}, Expires: ends,
+				Targets: []*protocol.AclTarget{{ComputeResource: protocol.AclComputeResource_ACL_COMPUTE_RESOURCE_BUY}},
+				Actions: []uint32{uint32(protocol.AclAction_ACL_ACTION_BUY)}}},
+		}, view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return acl
 	}
+	acl := rules(0)
 	loaded := true
 	setComputeApiRead(t, &computeApiClientSidecar, func(ctx context.Context, callerNetworkId server.Id, clientId server.Id) (server.Id, bool) {
 		sidecarId, found := clients[clientId]
@@ -88,5 +96,13 @@ func TestApiLetsAMemberBuyByTheNetworksRule(t *testing.T) {
 	live, loaded = true, false
 	if status := checkout(namedToken); status != http.StatusForbidden {
 		t.Fatalf("a Member got %d at the checkout with no verified state", status)
+	}
+	loaded, acl = true, rules(time.Now().Add(time.Hour).UnixMilli())
+	if status := checkout(namedToken); status != http.StatusBadRequest {
+		t.Fatalf("a Member got %d at the checkout before their rule ends", status)
+	}
+	acl = rules(time.Now().Add(-time.Second).UnixMilli())
+	if status := checkout(namedToken); status != http.StatusForbidden {
+		t.Fatalf("a Member got %d at the checkout after their rule ended", status)
 	}
 }

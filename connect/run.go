@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/router"
 )
@@ -124,16 +125,30 @@ func Run(ctx context.Context, options RunOptions) error {
 	if startStatsPusher == nil {
 		startStatsPusher = server.StartStatsPusher
 	}
-	readiness := func(ctx context.Context) error {
-		err := router.CheckStartupReadiness(ctx)
+	readiness := connectReadiness(options.WarpStatus, router.CheckStartupReadiness, nil)
+	return runWithDependencies(ctx, options, readiness, startStatsPusher, server.HttpListenAndServeWithReusePort)
+}
+
+// Connect's one-shot startup readiness, its outcome latched in warpStatus: check, and then, while sidecar.yml's
+// acl_contract_gate is on, the contract gate's first read, since a gate without one refuses every network
+// (controller.WaitAclContractGateReady). gateSettings may be nil for the defaults.
+func connectReadiness(
+	warpStatus *router.WarpStatusState,
+	check func(context.Context) error,
+	gateSettings *controller.AclContractGateReadySettings,
+) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := check(ctx)
+		if err == nil {
+			err = controller.WaitAclContractGateReady(ctx, gateSettings)
+		}
 		if err != nil {
-			options.WarpStatus.SetNotReady(err)
+			warpStatus.SetNotReady(err)
 		} else {
-			options.WarpStatus.SetReady()
+			warpStatus.SetReady()
 		}
 		return err
 	}
-	return runWithDependencies(ctx, options, readiness, startStatsPusher, server.HttpListenAndServeWithReusePort)
 }
 
 // Run's body over its dependencies, which a test replaces, with the process's dnsedge (dnsedge.go).

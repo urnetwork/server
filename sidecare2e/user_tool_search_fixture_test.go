@@ -63,9 +63,10 @@ func newUserTool1Gateway(t testing.TB, world *computeLedgerWorld) *userTool1Gate
 	base.Fund(payer.Address(), funds)
 	return &userTool1Gateway{base: base, parallel: parallel, payer: payer, signer: signer, funds: funds, settings: sidecar.DefaultWebSearchSettings(),
 		line: &sidecar.WebSearchPolicyLine{
-			Host: computetest.FakeParallelHost, Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
-			AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion, CeilingAmount: userTool1Amount,
+			Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
+			AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
 			Payer: sidecar.WebSearchAddress(payer.Address()), SignerKey: signer.PublicKey(),
+			Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: userTool1Amount}},
 		}}
 }
 
@@ -73,7 +74,7 @@ func newUserTool1Gateway(t testing.TB, world *computeLedgerWorld) *userTool1Gate
 // minute, the payer's signature, and the authorization sealed back to the device.
 func (self *userTool1Gateway) sign(request *protocol.SearchSignRequest) (*protocol.SearchSignResponse, error) {
 	payee, answerKey, err := sidecar.WebSearchOpenPayee(self.signer, request.GetSealedPayee(),
-		&sidecar.WebSearchSealBinding{Amount: request.GetAmount(), Asset: self.line.Asset, Network: self.line.Network}, self.settings)
+		&sidecar.WebSearchSealBinding{Engine: request.GetEngine(), Amount: request.GetAmount(), Asset: self.line.Asset, Network: self.line.Network}, self.settings)
 	if err != nil {
 		return &protocol.SearchSignResponse{Refusal: protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_SEAL_INVALID}, nil
 	}

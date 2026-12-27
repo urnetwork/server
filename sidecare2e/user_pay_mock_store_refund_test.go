@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -134,10 +135,26 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 		for i := range markets {
 			store := &markets[i]
 			store.targetReference, store.targetLot = buyPack(store)
-			buyPack(store)
+			otherReference, _ := buyPack(store)
+			if store.kind != sidecar.ComputeMarketGooglePlay {
+				continue
+			}
+			// a tier is a subscription: Play refunds one that is never acknowledged, and none is ever consumed
+			for _, purchaseToken := range []string{store.targetReference, otherReference} {
+				subscription, err := server.HttpGetRequireStatusOk(ctx,
+					fmt.Sprintf("%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
+						play.Url(), url.PathEscape(settings.Play.PackageName), url.PathEscape(purchaseToken)),
+					func(header http.Header) { header.Set("Authorization", "Bearer "+play.AccessToken()) },
+					server.ResponseJsonObject[struct {
+						AcknowledgementState string `json:"acknowledgementState"`
+					}])
+				if err != nil || subscription.AcknowledgementState != "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" {
+					t.Fatalf("a credited Play purchase isn't acknowledged: %q, %v", subscription.AcknowledgementState, err)
+				}
+			}
 		}
-		if consumed := play.ConsumeCount(); consumed != 2 {
-			t.Fatalf("Play consumed %d purchases, want two", consumed)
+		if consumed, notBuilt := play.ConsumeCount(), play.NotBuiltRequests(); consumed != 0 || len(notBuilt) != 0 {
+			t.Fatalf("Play recorded %d consumes for subscriptions and the unsupported requests %v, want none", consumed, notBuilt)
 		}
 
 		readBalance := func(want int64) *sidecar.ComputeBalance {

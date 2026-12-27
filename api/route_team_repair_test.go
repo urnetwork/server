@@ -14,6 +14,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // An Owner whom the team's IdP keeps out is given a repair in place of a sign-in,
@@ -23,6 +24,14 @@ import (
 func TestATeamsRepairIsACredentialOnNoRoute(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		// api's own log, in which the team's has not begun
+		blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(server.NowUtc()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
+		cluster, err := blobs.FirstCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, model.DefaultConfigLogSettings(), nil))
+		defer model.SetConfigLogSequencer(nil)
 		owner, admin, team := newRouteAccessDbFixture(t, ctx), newRouteAccessDbFixture(t, ctx), newRouteAccessDbFixture(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id, sso_required) VALUES($1, true)`, team.networkId))

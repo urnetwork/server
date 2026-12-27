@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -306,6 +307,50 @@ func TestTlsListenFactsCountEndpointsWhereTheStorageIsOwn(t *testing.T) {
 				if facts.TlsEndpoints != want || standingRead != counted {
 					t.Errorf("%s, Community's rules %t: %d endpoints, want %d, the standing read %t", plan.name, communityLocal, facts.TlsEndpoints, want, standingRead)
 				}
+			}
+		})
+	})
+}
+
+// The listen facts read the scope labels from the process's own gate cache over its own store, which holds a log of none
+// of these networks. Of a network that keeps its own storage they say so, whatever its plan, and carry the rest; a
+// hosted network has no facts until its log is read, nor has any network while Community's rules are off. Where the
+// log is that does not read is an error, never either answer.
+func TestTlsListenFactsWhereTheLogIsAtHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer testingSetTeamProConfig()()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		settings := sidecar.DefaultAclGateSettings()
+		settings.PollInterval = 0
+		settings.Log = sidecar.NewNoopLogger()
+		source := sidecar.NewAclGateDirectSource(sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil), sidecartest.NewFakeBlobs(clock, nil, nil, nil), settings)
+		cache := sidecar.NewAclGateCache(ctx, source, clock, settings)
+		defer cache.Close()
+		defer SetDnsScopeLabelSource(DnsScopeLabelSourceOf(cache))()
+		var genesisErr error
+		defer Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) {
+			return genesisErr == nil, genesisErr
+		})()
+		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
+			for _, communityLocal := range []bool{false, true} {
+				restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: communityLocal})
+				facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
+				if plan.own && communityLocal {
+					if err != nil || facts == nil || !facts.ScopeLabelsLocal || len(facts.ScopeLabels) != 0 || facts.Tier != string(plan.tier) || !facts.Verified {
+						t.Errorf("%s: the facts are %+v, %v", plan.name, facts, err)
+					}
+				} else if facts != nil || !errors.Is(err, ErrDnsScopeUnknown) {
+					t.Errorf("%s, Community's rules %t: a log not read answered %+v, %v", plan.name, communityLocal, facts, err)
+				}
+				if !plan.own && communityLocal {
+					genesisErr = errors.New("the store did not read")
+					if facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc()); facts != nil || !errors.Is(err, genesisErr) {
+						t.Errorf("%s: a store that does not read answered %+v, %v", plan.name, facts, err)
+					}
+					genesisErr = nil
+				}
+				restore()
 			}
 		})
 	})

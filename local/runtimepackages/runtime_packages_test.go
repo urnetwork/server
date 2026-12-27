@@ -184,7 +184,7 @@ func checkRuntimePackageLock(lock runtimePackageLock) error {
 			}
 		}
 	}
-	wantServices := map[string]string{"api": "certificates", "compute": "certificates", "connect": "certificates", "dns": "certificates", "dnssigner": "certificates", "evs": "certificates", "gkm": "certificates", "gossip": "certificates", "mcp": "certificates", "mxedge": "certificates", "mxedge-platform": "certificates", "searchsigner": "certificates", "smtpedge": "certificates", "sockets": "certificates", "taskworker": "taskworker", "tlsedge": "certificates", "proxy": "proxy"}
+	wantServices := map[string]string{"api": "certificates", "compute": "certificates", "connect": "certificates", "dns": "certificates", "dnssigner": "certificates", "evs": "certificates", "feedback": "certificates", "gkm": "certificates", "gossip": "certificates", "mcp": "certificates", "mxedge": "certificates", "mxedge-platform": "certificates", "searchsigner": "certificates", "smtpedge": "certificates", "sockets": "certificates", "taskworker": "taskworker", "tlsedge": "certificates", "proxy": "proxy"}
 	if !reflect.DeepEqual(lock.Services, wantServices) {
 		return errors.New("service package coverage changed")
 	}

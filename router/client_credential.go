@@ -53,8 +53,8 @@ func (self *Route) Pattern() string {
 // Testing_WithHandler returns a copy of the route that serves handler behind
 // the route's gates, in the order Routes() and api.applyRouteAccess apply
 // them: the record of idempotency keys (Idempotent) nearest the handler, then
-// the strict_exp proof gate, the limited sign-in gate, the role gate, the agent
-// key mark, the client token gate, the strict_exp gate or the forwarding client
+// the strict_exp proof gate, the team's IdP gate, the limited sign-in gate, the
+// role gate, the agent key mark, the client token gate, the strict_exp gate or the forwarding client
 // gate, the lag.dev guest gate, the intended network gate and the restore hold.
 // So a test observes what reaches the handler, and what authenticates there, and
 // a keyed request's repeats are answered by the record as the route's are.
@@ -66,6 +66,9 @@ func Testing_WithHandler(route *Route, handler http.HandlerFunc) *Route {
 	}
 	if route.strictExpProofRefusal != nil {
 		replaced.handler = strictExpProofGate(route.strictExpProofRefusal, replaced.handler)
+	}
+	if route.teamSignInRefused {
+		replaced.handler = teamSignInGate(replaced.handler)
 	}
 	if route.limitedSignInRefusal != nil {
 		replaced.handler = limitedSignInGate(route.limitedSignInRefusal, replaced.handler)
