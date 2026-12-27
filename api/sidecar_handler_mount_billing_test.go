@@ -64,6 +64,11 @@ func (self *computeApiCheckout) Spendable(env operator.Env, ctx context.Context,
 	return ctx.Value(computeApiSalesNetworkKey{}) == networkId, nil
 }
 
+// A Compute plan is sold where credit is. See controller.ComputePlanService.
+func (self *computeApiCheckout) RunsWithPlan(env operator.Env, ctx context.Context, networkId operator.Id, use controller.ComputeSalesUse) (bool, error) {
+	return self.Spendable(env, ctx, networkId)
+}
+
 type computeApiSalesNetworkKey struct{}
 
 // Synthetic ledger keys. No host keys or real checkout service are used.
