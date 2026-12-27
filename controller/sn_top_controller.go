@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"sort"
 	"strings"
@@ -420,6 +421,9 @@ func snTopEmptySnapshot() *SnTopSnapshot {
 	}
 }
 
+// snTopFleetFromModel is the fleet as the board's answers carry it. The contract
+// counts a generation in an unsigned 64-bit number, the answer's integers are
+// signed ones, so it ends at the largest of those.
 func snTopFleetFromModel(fleet *model.SnTopFleetRow) SnTopFleet {
 	var replicaScore *float64
 	if fleet.ReplicaAvailable {
@@ -428,7 +432,7 @@ func snTopFleetFromModel(fleet *model.SnTopFleetRow) SnTopFleet {
 	}
 	return SnTopFleet{
 		Uid:             int(fleet.Key.Uid),
-		Generation:      fleet.Key.Generation,
+		Generation:      min(fleet.Key.Generation, math.MaxInt64),
 		ValidToEpoch:    fleet.ValidToEpoch,
 		ReplicaScore:    replicaScore,
 		ValidatorScore:  fleet.ValidatorScore,
