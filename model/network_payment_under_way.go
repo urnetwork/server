@@ -5,7 +5,7 @@ package model
 //
 //	a coin's       a transfer that an invoice of the network received and that is neither credited nor given back: seen,
 //	               confirmed, held for an operator, or dropped from its chain in the last 30 days, which may show it again;
-//	               and a Solana transfer that an operator has yet to match
+//	               and a Solana transfer that an operator has yet to match or give back
 //	a bank debit   a Stripe checkout that the person completed and whose money takes days to come. Its row is written by
 //	               the webhook that says so and stands 14 days at most. The one that says that the money came leaves it a day
 //	               more, since what the money buys is credited by an event of its own; the one that says that none will
@@ -48,12 +48,12 @@ func networkPaymentUnderWaySql(networkId string, now string) string {
 	) OR EXISTS (
 		SELECT 1
 		FROM solana_unfulfilled_payment unmatched
-		WHERE unmatched.network_id = %[1]s
+		WHERE unmatched.network_id = %[1]s AND unmatched.reason <> '%[8]s'
 	) OR EXISTS (
 		SELECT 1
 		FROM network_checkout_unpaid checkout
 		WHERE checkout.network_id = %[1]s AND %[2]s::timestamp < checkout.end_time
-	))`, networkId, now, CryptoReceiptStateSeen, CryptoReceiptStateConfirmed, CryptoReceiptStateReview, CryptoReceiptStateOrphaned, networkOrphanedReceiptDays)
+	))`, networkId, now, CryptoReceiptStateSeen, CryptoReceiptStateConfirmed, CryptoReceiptStateReview, CryptoReceiptStateOrphaned, networkOrphanedReceiptDays, SolanaUnfulfilledReasonReturned)
 }
 
 // Whether an invoice of the network that the SQL expression networkId names is open at now, a statement's argument, as SQL.
