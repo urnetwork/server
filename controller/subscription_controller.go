@@ -479,6 +479,14 @@ const (
 	// (subscription_stripe_card_authorization.go). Only the purchase report
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeCardDeclined = "card_declined"
+	// the free trial did not start because the card or the account had one before; nothing was
+	// charged, and the answer's trial_question asks whether to subscribe now
+	// (subscription_stripe_trial_question.go). Only the purchase report
+	// (/subscription/verify-stripe-checkout) answers it.
+	PurchaseErrorCodeTrialUsed = "trial_used"
+	// the free trial did not start because the payment method is not a card; the
+	// same otherwise
+	PurchaseErrorCodeTrialNeedsCard = "trial_needs_card"
 	// an App Store sandbox purchase (a TestFlight build, a sandbox tester) for
 	// a network that is not an internal tester: sandbox purchases are free, so
 	// they unlock nothing (apple_sandbox_testers.go). Only the App Store
@@ -550,6 +558,19 @@ type CoinbaseEventDataPaymentAmount struct {
 	Currency string `json:"currency"`
 }
 
+// coinbasePurchaseRecord is what a balance code keeps of the charge it was
+// bought with (purchase_record): what was bought, the payment's local amount
+// after Coinbase's fee, which is not the price paid, and the network the
+// purchase was made for, when it names one, so a purchase whose data did not
+// land there can still be delivered. The code's purchase event id is the
+// charge's id, and the address the code is sent to is its purchase email.
+type coinbasePurchaseRecord struct {
+	Name      string     `json:"name"`
+	Amount    string     `json:"amount"`
+	Currency  string     `json:"currency"`
+	NetworkId *server.Id `json:"network_id,omitempty"`
+}
+
 type CoinbaseWebhookResult struct {
 }
 
@@ -583,17 +604,23 @@ func CoinbaseWebhook(
 				return nil, errors.New("Missing purchase email to send balance code.")
 			}
 
-			coinbaseDataJsonBytes, err := json.Marshal(coinbaseWebhook.Event.Data)
-			if err != nil {
-				return nil, err
-			}
-
 			payments := coinbaseWebhook.Event.Data.Payments
 			if len(payments) == 0 || payments[0] == nil || payments[0].Net == nil || payments[0].Net.Local == nil {
 				return nil, errors.New("Coinbase event has no payment amount.")
 			}
+			paymentAmount := payments[0].Net.Local
 
-			paymentUsd, err := strconv.ParseFloat(payments[0].Net.Local.Amount, 64)
+			paymentUsd, err := strconv.ParseFloat(paymentAmount.Amount, 64)
+			if err != nil {
+				return nil, err
+			}
+
+			purchaseRecordJsonBytes, err := json.Marshal(&coinbasePurchaseRecord{
+				Name:      skuName,
+				Amount:    paymentAmount.Amount,
+				Currency:  paymentAmount.Currency,
+				NetworkId: redeemNetworkId,
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -606,7 +633,7 @@ func CoinbaseWebhook(
 				model.Pro().DataCodeDuration,
 				netRevenue,
 				chargeId,
-				string(coinbaseDataJsonBytes),
+				string(purchaseRecordJsonBytes),
 				purchaseEmail,
 				// a Coinbase purchase is not tied to a signed-in session: the network is
 				// known only when the buy-data checkout named one (charge metadata),

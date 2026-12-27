@@ -3,12 +3,21 @@
 package handlers
 
 import (
+	"net/netip"
 	"os"
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 )
 
+// Puts back the addresses an extender is activated from in production.
+var restoreExtenderActivateAddresses func()
+
 func TestMain(m *testing.M) {
+	// the extenders of these tests are on loopback
+	restoreExtenderActivateAddresses = controller.Testing_SetExtenderActivateAddresses(
+		func(netip.Addr) bool { return true },
+	)
 	os.Exit(server.RunTests(m))
 }

@@ -35,6 +35,26 @@ type providerWorkSessionFixture struct {
 	destinationConnectionId server.Id
 }
 
+// A synthetic signer of its own key, valid for an hour around now.
+func newProviderWorkSessionTestSource(t testing.TB) *ProviderWorkSessionSource {
+	t.Helper()
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{109}, ed25519.SeedSize))
+	now := server.NowUtc()
+	authority := protocol.ProviderWorkSourceAuthority{DomainHash: [32]byte{107}, SourceId: server.NewId().String(), Generation: server.NewId().String(), PublicKey: [32]byte(key.Public().(ed25519.PublicKey)), FromUnixMicro: now.Add(-time.Hour).UnixMicro(), ThroughUnixMicro: now.Add(time.Hour).UnixMicro(), MaxEndpointEvents: 4096, MaxCohortMembers: 64, DirectoryPublicKeys: [][32]byte{}}
+	source, err := NewProviderWorkSessionSource(authority, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// Opts the transaction's connection writes into the session journal, as the
+// connection owners do with a signer and as every connection owner of an
+// earlier release does (server db_provider_work_session_opt_in.go).
+func journalConnectionWritesInTx(ctx context.Context, tx server.PgTx) {
+	server.RaisePgResult(tx.Exec(ctx, `SELECT set_config('urnetwork.provider_work_cooperating','1',true)`))
+}
+
 // A dedicated synthetic source signs actual model operations independently of
 // all artifact/SDK keys. Both endpoint baselines precede their first admission.
 // The journal holds provider clients only (server
@@ -44,13 +64,8 @@ func newProviderWorkSessionFixture(t testing.TB) *providerWorkSessionFixture {
 	t.Helper()
 	Testing_ResetExtenderAddressCache()
 	t.Cleanup(Testing_ResetExtenderAddressCache)
-	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{109}, ed25519.SeedSize))
+	source := newProviderWorkSessionTestSource(t)
 	now := server.NowUtc()
-	authority := protocol.ProviderWorkSourceAuthority{DomainHash: [32]byte{107}, SourceId: server.NewId().String(), Generation: server.NewId().String(), PublicKey: [32]byte(key.Public().(ed25519.PublicKey)), FromUnixMicro: now.Add(-time.Hour).UnixMicro(), ThroughUnixMicro: now.Add(time.Hour).UnixMicro(), MaxEndpointEvents: 4096, MaxCohortMembers: 64, DirectoryPublicKeys: [][32]byte{}}
-	source, err := NewProviderWorkSessionSource(authority, key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx := WithProviderWorkSessionSource(t.Context(), source)
 	f := &providerWorkSessionFixture{ctx: ctx, source: source, sourceId: server.NewId(), destinationId: server.NewId(), intermediaryId: server.NewId(), sourceNetworkId: server.NewId(), destinationNetworkId: server.NewId(), intermediaryNetworkId: server.NewId()}
 	addContractPayoutTestClients(ctx, map[server.Id]server.Id{f.sourceId: f.sourceNetworkId, f.destinationId: f.destinationNetworkId, f.intermediaryId: f.intermediaryNetworkId})
@@ -63,6 +78,7 @@ func newProviderWorkSessionFixture(t testing.TB) *providerWorkSessionFixture {
 		recordConnectDayForTest(ctx, f.intermediaryNetworkId, f.intermediaryId, now),
 	)
 	f.handlerId = CreateNetworkClientHandler(ctx)
+	var err error
 	f.sourceConnectionId, _, _, _, err = ConnectNetworkClientWithIpFamily(ctx, f.sourceId, "192.0.2.10:10001", f.handlerId, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -278,10 +294,11 @@ func TestProviderWorkSessionLegacyGapCannotBeSignedAfterCleanup(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newProviderWorkSessionFixture(t)
-		unsigned := WithProviderWorkSessionSource(f.ctx, nil)
-		if err := DisconnectNetworkClient(unsigned, f.sourceConnectionId); err != nil {
-			t.Fatal(err)
-		}
+		// an owner of an earlier release journals its retirement unsigned
+		server.Tx(f.ctx, func(tx server.PgTx) {
+			journalConnectionWritesInTx(f.ctx, tx)
+			server.RaisePgResult(tx.Exec(f.ctx, `DELETE FROM network_client_connection WHERE connection_id=$1`, f.sourceConnectionId))
+		})
 		if _, _, _, _, err := ConnectNetworkClientWithIpFamily(f.ctx, f.sourceId, "192.0.2.13:10004", f.handlerId, 4); err != nil {
 			t.Fatal(err)
 		}
@@ -729,6 +746,7 @@ func TestProviderWorkSessionLegacyWriterRetriesWithoutHoldingConnectionRow(t *te
 				server.Raise(err)
 				defer rollbackCloseReportTestTransaction(ctx, legacy)
 				server.RaisePgResult(legacy.Exec(ctx, `SET LOCAL lock_timeout='2s'`))
+				journalConnectionWritesInTx(ctx, legacy)
 				_, err = legacy.Exec(ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, f.sourceConnectionId, server.NowUtc())
 				var pgErr *pgconn.PgError
 				if !errors.As(err, &pgErr) || pgErr.Code != "40001" {

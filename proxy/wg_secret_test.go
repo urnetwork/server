@@ -176,7 +176,11 @@ func TestWgServerAddsEachPeerWithItsSecret(t *testing.T) {
 		notRead.AuthToken = model.SignProxyId(notRead.ProxyId)
 		unread := &notRead
 
-		unusableBefore := testutil.ToFloat64(wgUnusableSecretsCounter)
+		leftOut := func(reason string) float64 {
+			return testutil.ToFloat64(wgClientsLeftOutCounter.WithLabelValues(reason))
+		}
+		unreadableBefore := leftOut(wgLeftOutSecretUnreadable)
+		noConfigBefore := leftOut(wgLeftOutNoConfig)
 		proxyClients := []*model.ProxyClient{
 			withSecret.read(current, previous, ended),
 			old.read(),
@@ -215,7 +219,8 @@ func TestWgServerAddsEachPeerWithItsSecret(t *testing.T) {
 		connect.AssertEqual(t, testutil.ToFloat64(wgClientsBySecretGauge.WithLabelValues(wgSecretLabelYes)), float64(1))
 		connect.AssertEqual(t, testutil.ToFloat64(wgClientsBySecretGauge.WithLabelValues(wgSecretLabelNo)), float64(2))
 		// once by the delivery, once by the full sync
-		connect.AssertEqual(t, testutil.ToFloat64(wgUnusableSecretsCounter)-unusableBefore, float64(2))
+		connect.AssertEqual(t, leftOut(wgLeftOutSecretUnreadable)-unreadableBefore, float64(2))
+		connect.AssertEqual(t, leftOut(wgLeftOutNoConfig)-noConfigBefore, float64(2))
 
 		if !strings.Contains(captured, "[wg]") {
 			t.Fatal("the capture saw none of the host's log lines")

@@ -248,6 +248,8 @@ func ProcessAppleNotification(
 	// the purchase's account was deleted: a refund or revocation ends its window as any
 	// other, and nothing else is done for it
 	accountGone := false
+	refundTakenBack := false
+	reversed := false
 	var familyEndedNetworkIds []server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		processed = false
@@ -257,6 +259,8 @@ func ProcessAppleNotification(
 		restored = nil
 		familyEndedNetworkIds = nil
 		accountGone = false
+		refundTakenBack = false
+		reversed = false
 
 		if transaction != nil {
 			accountGone = !appleNetworkExistsInTx(tx, ctx, transaction.networkId)
@@ -281,7 +285,7 @@ func ProcessAppleNotification(
 			notificationId,
 			notification.NotificationType,
 			notification.Subtype,
-			time.UnixMilli(notification.SignedDate).UTC(),
+			appleSignedTime(notification),
 		))
 		if notificationTag.RowsAffected() == 0 {
 			return
@@ -302,6 +306,12 @@ func ProcessAppleNotification(
 
 		if reversal {
 			restored = appleReverseRefund(&appleRefundReversalDbTx{tx: tx, ctx: ctx}, transaction, notification, server.NowUtc())
+			if restored == nil {
+				// a refund of a period that was over ended no window, and took back
+				// only the days given back for it
+				model.GiveBackStoreOverlapAgainInTx(tx, ctx, transaction.networkId, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc())
+			}
+			reversed = true
 			return
 		}
 
@@ -313,6 +323,14 @@ func ProcessAppleNotification(
 				server.Raise(holdErr)
 				graceHeld = held
 			}
+			return
+		}
+
+		if notification.NotificationType == "REFUND" &&
+			model.AppleRefundTakenBackInTx(tx, ctx, transaction.transactionId, appleSignedTime(notification), appleRefundsSince(revokedTransaction)) {
+			// Apple took this refund back, and the reversal was processed
+			// first: the purchase stands
+			refundTakenBack = true
 			return
 		}
 
@@ -349,7 +367,11 @@ func ProcessAppleNotification(
 			}
 			// a period that is over has nothing left to end, but the days given
 			// back for it can still wait
-			model.RevokeAppleOverlapInTx(tx, ctx, transaction.transactionId, server.NowUtc())
+			for _, networkId := range model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketApple, transaction.transactionId, server.NowUtc()) {
+				if !slices.Contains(revokedNetworkIds, networkId) {
+					revokedNetworkIds = append(revokedNetworkIds, networkId)
+				}
+			}
 			if eventErr := model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
 				RunId:     server.NewId(),
 				Store:     model.SubscriptionMarketApple,
@@ -359,6 +381,7 @@ func ProcessAppleNotification(
 				Details: map[string]any{
 					"notification_type": notification.NotificationType,
 					"subtype":           notification.Subtype,
+					"signed_date":       appleSignedTime(notification),
 					"ended":             0 < len(revokedNetworkIds),
 				},
 			}); eventErr != nil {
@@ -392,13 +415,19 @@ func ProcessAppleNotification(
 		if _, err := model.RepairReconciledProEntitlement(ctx, model.SubscriptionMarketApple, restored, server.NowUtc(), false); err != nil {
 			glog.Errorf("[sub]apple refund reversal of transaction %s: could not repair the Pro marker: %v\n", transaction.transactionId, err)
 		}
-		model.UpdateProNetwork(ctx, restored.NetworkId)
 		glog.Infof("[sub]apple refund reversal: restored transaction %s on network %s\n", transaction.transactionId, restored.NetworkId)
+	}
+	if reversed {
+		// the window, or the days given back for a period that is over
+		model.UpdateProNetwork(ctx, transaction.networkId)
+	}
+	if refundTakenBack {
+		glog.Infof("[sub]apple refund of transaction %s: Apple took it back already, nothing ended\n", transaction.transactionId)
 	}
 	if actionable && errors.Is(returnErr, errAppleAccountNetworkMissing) {
 		appleRecordUnownedTransaction(ctx, notification, "destination_deleted", &transaction.networkId)
 	}
-	if returnErr == nil && transaction != nil && !family && !accountGone {
+	if returnErr == nil && transaction != nil && !family && !accountGone && !refundTakenBack {
 		// a family member is no customer of the onboarding funnel: no trial
 		// outcome and no refund of its own
 		appleRecordOnboardingOutcome(ctx, notification.NotificationType, transaction, processed, revokedNetworkIds)
@@ -407,6 +436,21 @@ func ProcessAppleNotification(
 		}
 	}
 	return processed, returnErr
+}
+
+// appleSignedTime is when Apple signed the notification, the same in every repeat.
+func appleSignedTime(notification AppleNotificationDecodedPayload) time.Time {
+	return time.UnixMilli(notification.SignedDate).UTC()
+}
+
+// appleRefundsSince is a time before the first refund the transaction can have: the
+// App Store charges a renewal ahead of its period. Zero, for all of them, when
+// the claims name no paid window.
+func appleRefundsSince(transaction *validatedAppleTransaction) time.Time {
+	if transaction == nil || transaction.purchaseTime.IsZero() {
+		return time.Time{}
+	}
+	return transaction.purchaseTime.Add(-appleMaximumRenewalLead)
 }
 
 // The verified transaction names no network this server can credit: no
@@ -593,13 +637,17 @@ func appleCreditSubscriptionTransactionInTx(
 		// credit would add another Pro balance for it
 		return false
 	}
+	if model.AppleRefundStandsInTx(tx, ctx, transaction.transactionId, appleRefundsSince(transaction)) {
+		// Apple refunded it since these claims were signed: a repeated
+		// notification, or an app's report, can come after the refund's. The
+		// caller sees it as in claims that name the revocation
+		transaction.revoked = true
+		return false
+	}
 	if appleWindowCutInTx(tx, ctx, transaction) {
-		// it credited this paid window and something ended it early. While the
-		// purchase stands, with no refund on record, what was paid for is given
-		// back, and it is no second sale
-		if model.AppleRefundStandsInTx(tx, ctx, transaction.transactionId) {
-			return false
-		}
+		// it credited this paid window and something ended it early. The
+		// purchase stands, so what was paid for is given back, and it is no
+		// second sale
 		return appleGiveBackWindowRestInTx(tx, ctx, notificationId, transaction, server.NowUtc())
 	}
 	if !appleAddLedgerTransactionInTx(tx, ctx, notificationId, transaction) {

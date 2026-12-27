@@ -30,19 +30,23 @@ const networkRemoveGammaChargeInFlightMessage = "A Gamma payment for your accoun
 
 // networkRemoveSteps are the store and storage steps of an account deletion.
 // NetworkRemove runs them in this order: the store snapshot, the App Store
-// check, Stripe cancellation, Google Play cancellation, then the network
-// removal, which queues the Brevo contact removals and the cleanup of the
-// network's data in its own transaction.
+// check, the session store check, Stripe cancellation, Google Play
+// cancellation, then the network removal, which queues the Brevo contact
+// removals and the cleanup of the network's data in its own transaction. The
+// cancellations call renewalEnded for each renewal the store confirms ended.
 type networkRemoveSteps struct {
 	// reads the App Store and Google Play renewals once, for every step below
 	storeSnapshot func(clientSession *session.ClientSession) *model.RemoveNetworkStoreSnapshot
 	// reports whether any of the App Store subscriptions may still renew; an
 	// error counts as renewing
 	appleRenewing func(clientSession *session.ClientSession, originalTransactionIds []string) (bool, error)
+	// refuses the deletion, for a retry, while the session store the removal
+	// writes to does not answer
+	checkSessionStore func(clientSession *session.ClientSession) error
 	// cancels and closes the network's Stripe subscriptions
-	unsubscribeStripe func(clientSession *session.ClientSession) error
+	unsubscribeStripe func(clientSession *session.ClientSession, renewalEnded func()) error
 	// cancels the renewal of the Google Play subscriptions
-	cancelPlay func(clientSession *session.ClientSession, purchaseTokens []string) error
+	cancelPlay func(clientSession *session.ClientSession, purchaseTokens []string, renewalEnded func()) error
 	// removes the network unless an App Store or Google Play renewal outside
 	// the snapshot is active, and in the same transaction queues the removal
 	// of its addresses from Brevo and the cleanup of its data
@@ -54,7 +58,10 @@ var defaultNetworkRemoveSteps = networkRemoveSteps{
 	storeSnapshot: func(clientSession *session.ClientSession) *model.RemoveNetworkStoreSnapshot {
 		return model.GetRemoveNetworkStoreSnapshot(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 	},
-	appleRenewing:     networkRemoveAppleRenewing,
+	appleRenewing: networkRemoveAppleRenewing,
+	checkSessionStore: func(clientSession *session.ClientSession) error {
+		return session.CheckNetworkRecordStore(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+	},
 	unsubscribeStripe: UnsubscribeStripe,
 	cancelPlay:        networkRemoveCancelPlay,
 	removeNetwork: func(clientSession *session.ClientSession, storeSnapshot *model.RemoveNetworkStoreSnapshot) (model.RemoveNetworkOutcome, map[string]bool) {
@@ -193,17 +200,37 @@ func networkRemoveWithSteps(
 		return networkRemoveError(networkRemoveAppleRenewingMessage), nil
 	}
 
-	if err := steps.unsubscribeStripe(clientSession); err != nil {
+	// The cancellations below are not undone when the removal rolls back. The
+	// removal needs the database, which the reads above asked, and the session
+	// store, asked here, so an outage of either refuses the deletion first.
+	if err := steps.checkSessionStore(clientSession); err != nil {
+		return nil, err
+	}
+
+	// returned or raised, an end that keeps the account after a renewal ended
+	// leaves a trace
+	renewalsEnded := 0
+	renewalEnded := func() { renewalsEnded += 1 }
+	accountGone := false
+	defer func() {
+		if 0 < renewalsEnded && !accountGone {
+			observeNetworkRemoveStoppedAfterRenewalEnd(clientSession.ByJwt.NetworkId, renewalsEnded)
+		}
+	}()
+
+	if err := steps.unsubscribeStripe(clientSession, renewalEnded); err != nil {
 		glog.Errorf("Failed to unsubscribe Stripe: %v", err)
 		return networkRemoveError(networkRemoveStripeFailedMessage), nil
 	}
 
-	if err := steps.cancelPlay(clientSession, storeSnapshot.PlayPurchaseTokens); err != nil {
+	if err := steps.cancelPlay(clientSession, storeSnapshot.PlayPurchaseTokens, renewalEnded); err != nil {
 		glog.Errorf("[network]remove failed to cancel Google Play: %v\n", err)
 		return networkRemoveError(networkRemovePlayFailedMessage), nil
 	}
 
 	outcome, _ := steps.removeNetwork(clientSession, storeSnapshot)
+	// not found: a deletion beside this one removed it
+	accountGone = outcome == model.RemoveNetworkRemoved || outcome == model.RemoveNetworkNotFound
 	switch outcome {
 	case model.RemoveNetworkRemoved:
 		return &NetworkRemoveResult{}, nil
@@ -271,8 +298,8 @@ func appleSubscriptionsRenewing(
 }
 
 // The Google Play step: cancels each subscription's renewal at Google Play.
-func networkRemoveCancelPlay(clientSession *session.ClientSession, purchaseTokens []string) error {
-	return playCancelDeletionSubscriptions(clientSession.Ctx, purchaseTokens)
+func networkRemoveCancelPlay(clientSession *session.ClientSession, purchaseTokens []string, renewalEnded func()) error {
+	return playCancelDeletionSubscriptions(clientSession.Ctx, purchaseTokens, renewalEnded)
 }
 
 // playSubscriptionRenews reports whether Google Play will bill the purchase
@@ -319,11 +346,11 @@ const playCancellationTypeUserStopRenewals = "USER_REQUESTED_STOP_RENEWALS"
 // playCancelDeletionSubscriptions stops the renewal of every Google Play
 // subscription that still renews. This is cancel, not revoke: the paid period
 // is neither refunded nor cut short, matching the Stripe deletion, which
-// cancels without a refund.
+// cancels without a refund. renewalEnded is called after each cancel.
 //
 // https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2/get
 // https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2/cancel
-func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []string) error {
+func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []string, renewalEnded func()) error {
 	seen := map[string]bool{}
 	for _, purchaseToken := range purchaseTokens {
 		if seen[purchaseToken] {
@@ -350,6 +377,7 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 		if err := playCancelSubscription(ctx, purchaseToken, playCancellationTypeDeveloperStopPayments); err != nil {
 			return err
 		}
+		renewalEnded()
 	}
 	return nil
 }

@@ -23,30 +23,50 @@ import (
 )
 
 // UnreachableGuestIdleTime is how long a guest account must have gone unused before
-// it counts as unreachable. The measure is network_client.auth_time, the last
-// sign-in or connect of each of its clients, over the clients that have been signed
-// out as well. 30 days is what those rows can prove: a client's row stays
-// NetworkClientReapAfterDeactivate after it is signed out, so any use within that
-// time is still there to be read, and an older one may not be. It is also the time
-// after which the idle cleanup signs an unused device out
-// (TopLevelClientIdleExpiration).
+// it counts as unreachable. Its last use is read from two records:
+//   - network_client.auth_time, the last sign-in or connect of each of its clients,
+//     over the clients that have been signed out as well. A client's row stays
+//     NetworkClientReapAfterDeactivate after it is signed out, so any use within the
+//     idle time is still there to be read.
+//   - guest_use_day, the day of its last signed-in request of any kind, which an
+//     account with a running store plan has (guest_use_day_model.go).
 //
-// A sign-in that made no client, as on ur.io, leaves no such row. Its live session,
-// which lasts until 90 days after its last refresh, keeps the account reachable
-// however long ago it was used.
+// A device that is still signed in, or a live session, says that someone may come
+// back. It does not say that they have the device: a lost phone stays signed in. So it
+// keeps the account reachable only until the day shows the idle time without a use. An
+// account that has no day is kept for as long as something is signed in to it.
+//
+// It is also the time after which the idle cleanup signs an unused device out
+// (TopLevelClientIdleExpiration).
 const UnreachableGuestIdleTime = 30 * 24 * time.Hour
 
-// Why a guest can still be reached, the first that holds, or nothing.
-// $1 is the network, $2 its admin user, $3 now and $4 the start of the idle time.
-// An email or phone counts before it is confirmed: its owner may still confirm it.
-const guestReachSql = `
+// GuestReach is whether someone can still reach a guest account.
+type GuestReach struct {
+	// Reason says why someone can, "" when nobody can.
+	Reason string
+	// FreeDay is the first day on which nobody can any more if the account stays
+	// unused until then, in every time zone. nil when more than its last use keeps
+	// the account, or when nothing tells its last use.
+	FreeDay *time.Time
+}
+
+// hasSignInSql is the condition that a user has a sign-in, for the SQL expression that
+// is its id. An email or phone counts before it is confirmed: its owner may still
+// confirm it.
+func hasSignInSql(userId string) string {
+	return `(
+			EXISTS (SELECT 1 FROM network_user_auth_password WHERE user_id = ` + userId + `) OR
+			EXISTS (SELECT 1 FROM network_user_auth_sso WHERE user_id = ` + userId + `) OR
+			EXISTS (SELECT 1 FROM network_user_auth_wallet WHERE user_id = ` + userId + `) OR
+			EXISTS (SELECT 1 FROM network_user_auth_seedphrase WHERE user_id = ` + userId + `)
+		)`
+}
+
+// A way in to a guest account other than the device it was made on, the first that
+// holds, or nothing. $1 is the network, $2 its admin user and $3 now.
+var guestWayInSql = `
 	SELECT CASE
-		WHEN
-			EXISTS (SELECT 1 FROM network_user_auth_password WHERE user_id = $2) OR
-			EXISTS (SELECT 1 FROM network_user_auth_sso WHERE user_id = $2) OR
-			EXISTS (SELECT 1 FROM network_user_auth_wallet WHERE user_id = $2) OR
-			EXISTS (SELECT 1 FROM network_user_auth_seedphrase WHERE user_id = $2)
-		THEN 'it has a sign-in'
+		WHEN ` + hasSignInSql("$2") + ` THEN 'it has a sign-in'
 		WHEN EXISTS (
 			SELECT 1 FROM network WHERE admin_user_id = $2 AND network_id <> $1
 		) THEN 'its user has another account'
@@ -71,45 +91,32 @@ const guestReachSql = `
 			SELECT 1 FROM oauth_authorization_code
 			WHERE network_id = $1 AND redeem_time IS NULL AND $3 < expire_time
 		) THEN 'an application is signing in to it'
-		WHEN EXISTS (
-			SELECT 1 FROM network_client
-			WHERE network_id = $1 AND active = true
-		) THEN 'a device is signed in to it'
-		WHEN EXISTS (
-			SELECT 1 FROM network_client
-			WHERE network_id = $1 AND $4 < auth_time
-		) THEN 'it was used lately'
-		WHEN EXISTS (
-			SELECT 1 FROM network_client
-			INNER JOIN network_client_connection ON
-				network_client_connection.client_id = network_client.client_id AND
-				network_client_connection.connected = true
-			WHERE network_client.network_id = $1
-		) THEN 'a device is connected'
 		ELSE ''
 	END
 `
 
 // LockUnreachableGuestInTx decides whether networkId is a guest account that nobody
-// can reach, and keeps it so until the transaction ends. reach is empty when nobody
-// can, and otherwise says why someone can. It is ErrPaymentNetworkNotFound for a
-// network that does not exist, and the session store's error when that cannot be
-// read: an account is never called unreachable on a missing answer.
+// can reach, and gives it no new way in until the transaction ends. reach.Reason is
+// empty when nobody can. It is ErrPaymentNetworkNotFound for a network that does not
+// exist, and the session store's error when that cannot be read: an account is never
+// called unreachable on a missing answer.
 //
 // The locks hold off every new session, client, sign-in code and sign-in method. The
 // exclusive session lifecycle lock, which the first three take shared, is taken
 // first, as an account removal takes it. The user's row is locked FOR UPDATE, which
-// every added sign-in waits for (lockSignInUserInTx). The transaction must be
-// ReadCommitted, so that what is read after a lock includes what committed while it
-// waited, and it must not hold the network's row already, or it could deadlock with a
-// removal. An account that never was a guest is answered before any lock.
+// every added sign-in waits for (lockSignInUserInTx). A request of a device that is
+// already signed in waits for neither: the decision goes by the use on record when it
+// is made. The transaction must be ReadCommitted, so that what is read after a lock
+// includes what committed while it waited, and it must not hold the network's row
+// already, or it could deadlock with a removal. An account that never was a guest is
+// answered before any lock.
 func LockUnreachableGuestInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	networkId server.Id,
 	now time.Time,
-) (reach string, returnErr error) {
-	const notGuest = "it is not a guest account"
+) (reach GuestReach, returnErr error) {
+	notGuest := GuestReach{Reason: "it is not a guest account"}
 
 	var authType string
 	err := tx.QueryRow(
@@ -123,7 +130,7 @@ func LockUnreachableGuestInTx(
 		networkId,
 	).Scan(&authType)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrPaymentNetworkNotFound
+		return GuestReach{}, ErrPaymentNetworkNotFound
 	}
 	server.Raise(err)
 	if authType != AuthTypeGuest {
@@ -140,7 +147,7 @@ func LockUnreachableGuestInTx(
 		networkId,
 	).Scan(&userId, &createTime)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrPaymentNetworkNotFound
+		return GuestReach{}, ErrPaymentNetworkNotFound
 	}
 	server.Raise(err)
 
@@ -171,30 +178,17 @@ func LockUnreachableGuestInTx(
 		return notGuest, nil
 	}
 
-	idleStart := now.Add(-UnreachableGuestIdleTime)
-	if idleStart.Before(createTime) {
-		return "it is new", nil
-	}
-	server.Raise(tx.QueryRow(
-		ctx,
-		guestReachSql,
-		networkId,
-		userId,
-		now.UTC(),
-		idleStart.UTC(),
-	).Scan(&reach))
-	if reach != "" {
-		return reach, nil
+	wayIn := ""
+	server.Raise(tx.QueryRow(ctx, guestWayInSql, networkId, userId, now.UTC()).Scan(&wayIn))
+	if wayIn != "" {
+		return GuestReach{Reason: wayIn}, nil
 	}
 
-	sessions, err := session.LiveNetworkSessions(ctx, networkId, now)
+	use, err := readGuestUseInTx(ctx, tx, networkId, createTime, now)
 	if err != nil {
-		return "", err
+		return GuestReach{}, err
 	}
-	if 0 < len(sessions) {
-		return "it has a live session", nil
-	}
-	return "", nil
+	return use.reach(now), nil
 }
 
 // lockSignInUserInTx makes an added sign-in and a decision that the account has none

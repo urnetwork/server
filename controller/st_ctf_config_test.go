@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gopkg.in/yaml.v3"
 
 	stconn "github.com/urnetwork/server/st"
@@ -59,6 +60,8 @@ amendment_lines: ["`+ctfTestEntryLine(t, 8)+`"]
 	}
 }
 
+// A refused block is logged and counted once, so the alert rules that read the
+// count see it; a block that stands is neither.
 func TestStCtfConfigRefusals(t *testing.T) {
 	for _, test := range []struct {
 		name, text, reason string
@@ -85,13 +88,18 @@ func TestStCtfConfigRefusals(t *testing.T) {
 				test.mutate(cfg)
 			}
 			node := ctfTestYaml(t, test.text)
+			before := testutil.ToFloat64(stCtfAlerts.WithLabelValues(StCtfAlertConfig))
 			stCtfSelect(cfg, stconn.ProfileTestnet, &node)
+			counted := testutil.ToFloat64(stCtfAlerts.WithLabelValues(StCtfAlertConfig)) - before
 			if test.reason == "" {
 				// yaml.v3 decodes unknown keys without complaint; the block stands
-				if cfg.CtfConfigError != "" {
-					t.Fatalf("refused: %s", cfg.CtfConfigError)
+				if cfg.CtfConfigError != "" || counted != 0 {
+					t.Fatalf("refused: %q, counted %v", cfg.CtfConfigError, counted)
 				}
 				return
+			}
+			if counted != 1 {
+				t.Errorf("a refused block counted %v times", counted)
 			}
 			if cfg.Ctf.On() || !strings.HasPrefix(cfg.CtfConfigError, "st.yml testnet ctf block refused, capture the flag is off: ") || !strings.Contains(cfg.CtfConfigError, test.reason) {
 				t.Fatalf("%+v %q", cfg.Ctf, cfg.CtfConfigError)

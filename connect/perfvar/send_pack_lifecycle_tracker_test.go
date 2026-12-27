@@ -51,14 +51,17 @@ type sendPackLifecycleTracker struct {
 	// remains both recoverable and a datagram failure. The measured gate uses
 	// this explicit intersection when forming their allowed-failure union.
 	workloadRecoverableDatagramFailures atomic.Uint64
-	workloadStarted                     atomic.Uint64
-	workloadPublishing                  atomic.Int64
-	healthProbeStarted                  atomic.Uint64
-	healthProbeFailures                 atomic.Uint64
-	nextClient                          atomic.Uint64
-	failureLock                         sync.Mutex
-	failureSamples                      []clientconnect.SendPackLifecycleObservation
-	workloadFailureSamples              []clientconnect.SendPackLifecycleObservation
+	// Retained provider returns refused on their way into a send sequence
+	// because their connection had ended, not because there was no room.
+	workloadEndedReturnRefusals atomic.Uint64
+	workloadStarted             atomic.Uint64
+	workloadPublishing          atomic.Int64
+	healthProbeStarted          atomic.Uint64
+	healthProbeFailures         atomic.Uint64
+	nextClient                  atomic.Uint64
+	failureLock                 sync.Mutex
+	failureSamples              []clientconnect.SendPackLifecycleObservation
+	workloadFailureSamples      []clientconnect.SendPackLifecycleObservation
 
 	// Nil test barriers expose publication races without delaying production
 	// measurement callbacks.
@@ -405,6 +408,9 @@ func (self *sendPackLifecycleTracker) run() {
 					if recoverableAttempt {
 						self.workloadRecoverableFailures.Add(1)
 					}
+					if endedProviderReturnRefusal(observation) {
+						self.workloadEndedReturnRefusals.Add(1)
+					}
 					if !observation.AckRequired &&
 						observation.MessageType == protocol.MessageType_IpIpPacketFromProvider {
 						self.workloadDatagramFailures.Add(1)
@@ -443,6 +449,19 @@ func nativeReadyPureAckAdmissionRefusal(observation clientconnect.SendPackLifecy
 		admissionErr.Boundary == "pack-admission" && admissionErr.Timeout == 0 &&
 		!admissionErr.RecoveredByOwner && !admissionErr.OwnerTrackingOverflow &&
 		errors.Is(admissionErr.Err, clientconnect.ErrSendPackNotAdmitted)
+}
+
+// A retained return, which waits for room, refused before the send sequence
+// took it: its connection, its source or the provider had ended. What the
+// packet was, and which of them ended, is in the return's own record
+// (providerReturnTcpFlow).
+func endedProviderReturnRefusal(observation clientconnect.SendPackLifecycleObservation) bool {
+	var admissionErr *clientconnect.SendPackAdmissionError
+	return observation.AckRequired && observation.UpstreamRecoverable && !observation.HealthProbe &&
+		observation.MessageType == protocol.MessageType_IpIpPacketFromProvider &&
+		errors.As(observation.Err, &admissionErr) && admissionErr.Timeout != 0 &&
+		!admissionErr.RecoveredByOwner && !admissionErr.OwnerTrackingOverflow &&
+		!errors.Is(admissionErr.Err, clientconnect.ErrSendPackNotAdmitted)
 }
 
 // Only the exact locally superseded device replay can use this outcome.

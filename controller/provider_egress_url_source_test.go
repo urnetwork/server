@@ -18,6 +18,8 @@ import (
 // A catalog with one general destination, one candidate the test promotes
 // on probation, and one country list (REVIEW-INDEPENDENT.md D3).
 var providerEgressUrlSourceTestCatalog = []byte(`schema_version: 1
+settings:
+  country_checks: true
 destinations:
   - name: general-site
     class: site
@@ -65,8 +67,8 @@ func pushProviderEgressUrlSourceTestCatalog(t testing.TB, ctx context.Context) {
 	for _, destination := range pool.Destinations {
 		served[destination.Name] = true
 	}
-	if !served["general-site"] || !served["promoted-site"] || len(pool.Countries["de"]) != 1 || pool.Countries["de"][0].Name != "de-site" {
-		t.Fatalf("the served pool is not the test catalog: %+v %+v", pool.Destinations, pool.Countries)
+	if !served["general-site"] || !served["promoted-site"] || len(pool.Countries) != 0 || len(pool.CountrySites()["de"]) != 1 || pool.CountrySites()["de"][0].Name != "de-site" {
+		t.Fatalf("the served pool is not the test catalog: %+v %+v", pool.Destinations, pool.CountrySites())
 	}
 }
 

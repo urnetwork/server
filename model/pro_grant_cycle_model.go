@@ -249,6 +249,12 @@ func (self proRenewalRow) paidEnd() (paidEndTime time.Time, paid bool) {
 // paid for and didn't get.
 const makeGoodTransactionPrefix = "makegood:"
 
+// MakeGoodTransactionId is the transaction id of the days that `source` gives
+// back, by the id of its record of them.
+func MakeGoodTransactionId(source string, id server.Id) string {
+	return makeGoodTransactionPrefix + source + ":" + id.String()
+}
+
 // The transaction id of the rest of a charged Google Play period that moved to another
 // account (RehomePlayPurchaseEntitlementInTx). A Play row is known by its purchase
 // token, and has no transaction id otherwise.

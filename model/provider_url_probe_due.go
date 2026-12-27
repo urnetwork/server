@@ -46,6 +46,17 @@ type ProviderUrlProbeDue struct {
 	// evidence (provider_url_probe_post_quantum.go). A prober that predates
 	// it ignores it and opens none.
 	PostQuantum bool `json:"post_quantum,omitempty"`
+	// The turn makes the full test once its URL's result is fixed: a real
+	// download and the app's speed test, in the tunnel it already has, stored
+	// as full_test evidence (qualityprobe/egresshealth url_fulltest.go). A
+	// prober that predates it ignores it.
+	FullTest bool `json:"full_test,omitempty"`
+	// The turn may load a site of the provider's country that is not scored
+	// yet, beside its own load and once that one's result is fixed. The claim
+	// leaves it unset: whoever serves the claim marks the turns once it is
+	// complete (provider_url_probe_country_check_turns.go). A prober that
+	// predates it ignores it.
+	CountryCheck bool `json:"country_check,omitempty"`
 }
 
 // A stable provider slot belongs to one logical shard, independently of the
@@ -94,10 +105,10 @@ const ProviderUrlProbeRenewalHeadroom = 6 * time.Minute
 // A row without a latest result (NULL) keeps the horizon alone.
 const ProviderUrlProbeRenewalSpacing = ProviderEgressProbeRefreshAge / ProviderUrlProbeRunTarget
 
-// The one quota-full renewal deadline. The accepted-history writer stores it,
-// admission tests it and re-parks a row found early at it, and completion
-// gates a local retry on it. The census reads only the stored deadline, so all
-// of them agree on dueness. LEAST ignores a NULL latest result.
+// The one quota-full renewal deadline. Its readers take it with the second look
+// a failure after a good record calls for (providerUrlProbeQuotaFullDueAtSql);
+// the census reads only the stored deadline, so all of them agree on dueness.
+// LEAST ignores a NULL latest result.
 func providerUrlProbeRenewalAtSql(oldestRunExpression, latestResultExpression string) string {
 	return fmt.Sprintf("LEAST(%s + interval '%d seconds', %s + interval '%d seconds')",
 		oldestRunExpression, int((ProviderEgressProbeRefreshAge-ProviderUrlProbeRenewalHeadroom)/time.Second),
@@ -106,10 +117,11 @@ func providerUrlProbeRenewalAtSql(oldestRunExpression, latestResultExpression st
 
 // The latest ten accepted measurements suffice to decide whether at least ten
 // will remain at the replacement horizon; any older measurements expire first.
-// Full cohorts before their renewal deadline do not receive another measured turn.
-func providerUrlProbeMeasuredWorkDueSql(recentAlias, latestResultExpression, nowExpression, targetExpression string) string {
+// Full cohorts before their renewal deadline, and before a second look, do not
+// receive another measured turn.
+func providerUrlProbeMeasuredWorkDueSql(recentAlias, clientIdExpression, latestResultExpression, nowExpression, targetExpression string) string {
 	return fmt.Sprintf("(%s.run_count < %s OR %s <= %s::timestamp)", recentAlias, targetExpression,
-		providerUrlProbeRenewalAtSql(recentAlias+".oldest_run_at", latestResultExpression), nowExpression)
+		providerUrlProbeQuotaFullDueAtSql(clientIdExpression, recentAlias+".oldest_run_at", latestResultExpression, nowExpression), nowExpression)
 }
 
 // Compatibility readers share the exact slot-to-shard mapping with indexed
@@ -327,6 +339,8 @@ func claimProviderUrlProbeDue(ctx context.Context, now time.Time, limit, shardIn
 	// which issued turns measure post-quantum, decided after the claim's
 	// transaction so its row locks are not held for the reads
 	markProviderUrlProbePostQuantumTurns(ctx, now, result.Providers, DefaultProviderUrlProbePostQuantumSettings())
+	// and which carry a full test
+	markProviderUrlProbeFullTestTurns(ctx, now, result.Providers, DefaultProviderFullTestSettings())
 	// Two-day receipt storage cleanup has a durable Taskworker owner. Current
 	// completion expiry above and measured-history clock predicates retain all
 	// admission authority even when that independent cleanup is delayed;
@@ -446,7 +460,7 @@ func providerUrlProbeDueSql(shardIndex, shardCount int, priorities ...bool) stri
 				RETURNING cycle.client_id
 			), measured AS MATERIALIZED (
 				SELECT candidates.*, recent.run_count, recent.oldest_run_at, successes.success_count,
-					`+providerUrlProbeMeasuredWorkDueSql("recent", "candidates.latest_result_at", "$1", "$6")+` AS measured_work_due,
+					`+providerUrlProbeMeasuredWorkDueSql("recent", "candidates.client_id", "candidates.latest_result_at", "$1", "$6")+` AS measured_work_due,
 					security.security_exception
 				FROM candidates CROSS JOIN LATERAL (%s) AS recent
 				CROSS JOIN LATERAL (%s) AS successes
@@ -486,6 +500,6 @@ func providerUrlProbeDueSql(shardIndex, shardCount int, priorities ...bool) stri
 			ORDER BY %s
 		`, providerUrlProbeAdmissionSql("provider"), providerUrlProbeRunWindowSql("candidates.client_id", "$1"),
 		providerUrlProbeSuccessWindowSql("candidates.client_id", "$1"),
-		providerHasUrlSecurityRecheckSql("candidates.client_id"), providerUrlProbeRenewalAtSql("measured.oldest_run_at", "measured.latest_result_at"),
+		providerHasUrlSecurityRecheckSql("candidates.client_id"), providerUrlProbeQuotaFullDueAtSql("measured.client_id", "measured.oldest_run_at", "measured.latest_result_at", "$1"),
 		countProjection, resultOrder)
 }

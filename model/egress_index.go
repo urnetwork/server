@@ -224,6 +224,15 @@ type EgressIndexSettings struct {
 	// `online_url_ratio_country_exemption` in provider.yml, default true; a
 	// value that cannot be read keeps true.
 	OnlineUrlRatioCountryExemption bool
+	// Where the Online URL ratio applies, a provider whose newest runs of the
+	// general catalog carried nothing this many times in a row leaves every
+	// bucket until a run carries again (provider_egress_failed_in_a_row.go):
+	// its share of the last eight hours still shows the time before it
+	// stopped. `online_max_failed_in_a_row` in provider.yml, at most
+	// ProviderOnlineMaxFailedInARow. Zero, the default, is off, and so is a
+	// value that cannot be read or is outside that range; the score export
+	// counts the providers either way, behind its lists while it is off.
+	OnlineMaxFailedInARow int
 	// The modern provider gate (egress_modern_provider.go): a provider the
 	// probe has not shown to be modern leaves Quality and Speed, keeping
 	// Online. `quality_speed_requires_modern_provider` in provider.yml, nil
@@ -260,6 +269,10 @@ type EgressIndexSettings struct {
 	// rollback: the next pass writes gob again. False, the default, writes
 	// gob. `typed_score_pages` in the egress_index block.
 	TypedScorePages bool
+	// The speed under which a provider's downloads are slow
+	// (network_client_score_download.go). Zero is none.
+	// `slow_download_bytes_per_second` in the block.
+	SlowDownloadBytesPerSecond ByteCount
 	// The most discovered exits of one payout group that FindProviders2
 	// answers a client's window with (provider_payout_diversity.go), counted
 	// across the request's window destinations and the answer as each pool is
@@ -449,6 +462,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// single exit while admitting only its best few below the bar
 		// (FP2FIX.md, "The country floor", "Why three").
 		CountryFloorProviders: 3,
+		// 3.2 Mbit/s
+		SlowDownloadBytesPerSecond: 400_000,
 		// as long as the online url-success guard's reads and writes wait
 		CountryFloorRedisTimeout: 2 * time.Second,
 		// one slot of a window per party (see the field)
@@ -503,6 +518,8 @@ type egressIndexSettingsBlock struct {
 	// non-positive turns the country floor off
 	CountryFloorProviders *int  `yaml:"country_floor_providers"`
 	TypedScorePages       *bool `yaml:"typed_score_pages"`
+	// zero is no bar
+	SlowDownloadBytesPerSecond *int `yaml:"slow_download_bytes_per_second"`
 	// zero turns the payout rule off
 	MaxProvidersPerPayoutGroup *int `yaml:"max_providers_per_payout_group"`
 }
@@ -699,6 +716,20 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	} else if urlRatioCountryExemption != nil {
 		settings.OnlineUrlRatioCountryExemption = *urlRatioCountryExemption
 	}
+	var maxFailedInARow *int
+	if err := decode("online_max_failed_in_a_row", &maxFailedInARow); err != nil {
+		glog.Errorf("[egress]provider config online_max_failed_in_a_row is unreadable (%s); it is off\n", err)
+	} else if maxFailedInARow != nil {
+		// a run in a row is one of the newest ProviderOnlineMaxFailedInARow; a
+		// higher number could never be reached, and one alone would take a
+		// provider out for a single run
+		if *maxFailedInARow == 0 || (ProviderOnlineMinMeasuredUrlRuns <= *maxFailedInARow && *maxFailedInARow <= ProviderOnlineMaxFailedInARow) {
+			settings.OnlineMaxFailedInARow = *maxFailedInARow
+		} else {
+			glog.Errorf("[egress]provider config online_max_failed_in_a_row = %d is neither 0 nor within [%d, %d]; it is off\n", *maxFailedInARow,
+				ProviderOnlineMinMeasuredUrlRuns, ProviderOnlineMaxFailedInARow)
+		}
+	}
 	// A switch given without a value (empty, ~ or null) decodes as absent,
 	// which is off too, but it is most likely a switch that was meant, so it
 	// is a failure the monitor reports, as one that cannot be read is.
@@ -795,6 +826,9 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	if overrides.TypedScorePages != nil {
 		settings.TypedScorePages = *overrides.TypedScorePages
 	}
+	slowDownloadBytesPerSecond := int(settings.SlowDownloadBytesPerSecond)
+	setInt("slow_download_bytes_per_second", overrides.SlowDownloadBytesPerSecond, 0, &slowDownloadBytesPerSecond)
+	settings.SlowDownloadBytesPerSecond = ByteCount(slowDownloadBytesPerSecond)
 	return settings, modernGateFailure
 }
 
@@ -1047,7 +1081,8 @@ type providerEgressFacts struct {
 	noUrlSuccess bool
 	// the Online URL ratio holds: measured often enough, with a success but
 	// below the filter's guard's ratio, which applies in the published
-	// country
+	// country; or, where the ratio applies, the newest runs one after another
+	// carried nothing (stoppedCarryingIn)
 	lowUrlSuccess bool
 	// the modern provider gate: the outcome the latest probe evidence gives
 	// the provider, "" read as no evidence, and whether the gate holds
@@ -1163,7 +1198,8 @@ func (self providerCountFilter) egressFactsWithCounts(
 		// scoped reader
 		noUrlSuccess: providerCarriesNoUrl(onlineCounts, onlineUrlIndex) &&
 			self.onlineSuccessBaseline.noSuccessAppliesIn(publishedCountryCode),
-		lowUrlSuccess: self.onlineSuccessBaseline.belowUrlRatioIn(onlineCounts, onlineUrlIndex, publishedCountryCode),
+		lowUrlSuccess: self.onlineSuccessBaseline.belowUrlRatioIn(onlineCounts, onlineUrlIndex, publishedCountryCode) ||
+			self.onlineSuccessBaseline.stoppedCarryingIn(onlineCounts, onlineUrlIndex, publishedCountryCode),
 		modernOutcome: classifyProviderModernEvidence(self.modernEvidence[clientId], self.now),
 		// at the filter's instant, as every reader decides it
 		modernGate: settings.RequiresModernProvider(self.now),
