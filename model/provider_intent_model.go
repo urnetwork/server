@@ -1521,9 +1521,14 @@ const providerIntentClientLimitedReadTimeout = 5 * time.Second
 
 // Which of the clients the client limit turned away, by their live records
 // (ProviderIntentStatusOverLimit). For the provider status, which tells a
-// provider why it isn't connected: a read that fails names none.
+// provider why it isn't connected: a read that fails names none. While
+// enforce_concurrent_clients is false the limit is only counted and turns
+// nobody away, so a record over the limit is no reason either.
 func getProviderIntentClientLimitedIds(ctx context.Context, networkId server.Id, clientIds []server.Id) map[server.Id]bool {
 	clientLimitedIds := map[server.Id]bool{}
+	if !Pro().EnforceConcurrentClients {
+		return clientLimitedIds
+	}
 	nowMs := server.NowUtc().UnixMilli()
 	for clientIdsPart := range slices.Chunk(clientIds, providerIntentClientLimitedReadCount) {
 		members := make([]string, len(clientIdsPart))

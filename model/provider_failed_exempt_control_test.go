@@ -263,10 +263,12 @@ func TestProviderFailedExemptionEndsWithTheControl(t *testing.T) {
 }
 
 // The provider status is told which providers the limit turned away: by their
-// live record alone, across more clients than one read asks for.
+// live record alone, across more clients than one read asks for. While the
+// limit is only counted, it turned nobody away.
 func TestProviderIntentClientLimitedIds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		defer Testing_SetEnforceConcurrentClients(true)()
 		networkId := testingProviderIntentNetwork(ctx)
 		now := server.NowUtc()
 		settings := DefaultProviderIntentSettings()
@@ -282,5 +284,9 @@ func TestProviderIntentClientLimitedIds(t *testing.T) {
 		}
 		connect.AssertEqual(t, getProviderIntentClientLimitedIds(ctx, networkId, clientIds), map[server.Id]bool{overLimitId: true})
 		connect.AssertEqual(t, getProviderIntentClientLimitedIds(ctx, networkId, nil), map[server.Id]bool{})
+
+		restore := Testing_SetEnforceConcurrentClients(false)
+		connect.AssertEqual(t, getProviderIntentClientLimitedIds(ctx, networkId, clientIds), map[server.Id]bool{})
+		restore()
 	})
 }
