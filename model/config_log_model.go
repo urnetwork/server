@@ -37,8 +37,10 @@ import (
 //	                Owner's signature where a statement makes or removes an
 //	                Owner or gives or takes billing, also while the network's
 //	                readers don't ask for it yet (CheckOwnerSigned, §7.5), and
-//	                config_admissions (AdmissionCap, §20.4)
-//	CheckTick       config_admissions for a tick's activations (ActivationCap)
+//	                config_admissions (AdmissionCap, §20.4); last, the
+//	                removal's effects as owed (OweRemoval, decision 1592)
+//	CheckTick       config_admissions for a tick's activations (ActivationCap),
+//	                and OweRemoval for a removal that a tick activates
 //	Limiter         §7.9's Redis append limits (config_log_limit.go), and before a base whose network's log api
 //	                holds (ClaimHosted, network_log_hosted.go)
 //	PutContext,     the write budget: every PUT carries P0, and each object
@@ -88,6 +90,14 @@ type ConfigLogSettings struct {
 	// again, one object over. 1,024: each needs the store to fail both a write
 	// and the read after it. Non-positive remembers none.
 	UnsettledWriteCount int
+	// How long after an entry's create is judged against the network's hand-back the store may still take it: the
+	// create carries that deadline, which the store holds (x-ur-deadline-ms). 5 s, under the store's own request
+	// timeout. Non-positive sends none, so ReleaseSettleTimeout must then cover the store's.
+	AppendPutTimeout time.Duration
+	// How long after api's log is stopped for another store its end is taken as final: AppendPutTimeout and what the
+	// clocks of api's processes and the store may differ by. 6 s, inside a device's 15 s for one request. Non-positive
+	// waits for nothing, for a log no other process appends to.
+	ReleaseSettleTimeout time.Duration
 	// The clock entries' time_ms comes from. nil is real time.
 	Clock sidecar.Clock
 	// Whether a network is on the team tier, which a directory RepoCreate needs at api alone (§8.8). nil is
@@ -121,6 +131,10 @@ type ConfigLogSettings struct {
 	// append's own outcome lands first, and without it after an entry lands, to run at once. Best effort: the
 	// task finds what to do from the log. nil schedules nothing.
 	Effects func(ctx context.Context, networkId server.Id, intent bool)
+	// Names a statement or a tick that may remove a device as one appended here, before its first PUT
+	// (network_log_removal.go): only the effects of an entry named so end a sign-in, so none does that is read again or
+	// came with a log from elsewhere. An error refuses the append. nil names nothing, so no removal ends a sign-in.
+	OweRemoval func(ctx context.Context, networkId server.Id, owed []byte) error
 	// Schedules the activation task of an open proposal a recovery window holds (§7.9's Recovery; QD-745), to run
 	// at runAt, the end of its window: called after each statement this instance lands, for each such proposal
 	// the entry signed. Best effort: the task judges the proposal at the tip when it runs. nil schedules nothing.
@@ -136,6 +150,10 @@ type ConfigLogSettings struct {
 	// site loss, the base past a network's adopted run sets its resumed marker (§7.9, QD-724;
 	// config_log_reseed_redis.go). Best effort. nil tells nothing.
 	BaseLanded func(ctx context.Context, networkId server.Id, pin *bridge.AuthPin)
+	// Whether a site loss's adopted run waits for the base that resumes it (§7.9's site loss resume row): until then api
+	// has not checked the run by descent and may discard it, so a statement or a tick is answered 503 and its signer
+	// sends it again. nil is never.
+	ResumeDue func(ctx context.Context, networkId server.Id) (bool, error)
 	// The core's barriers (sidecar.ConfigSequencerHooks.Barrier): called at each durable step of an append,
 	// "verified", "put.before", "put.after" and "appended", and of an adopted run's write, with the network and
 	// the position, where T2 and T3 schedules hold or stop it. An error stops the step. nil in production.
@@ -144,10 +162,12 @@ type ConfigLogSettings struct {
 
 func DefaultConfigLogSettings() *ConfigLogSettings {
 	return &ConfigLogSettings{
-		AppendAttemptCount:  64,
-		ReadPageCount:       1024,
-		NetworkCount:        10000,
-		UnsettledWriteCount: 1024,
+		AppendAttemptCount:   64,
+		ReadPageCount:        1024,
+		NetworkCount:         10000,
+		UnsettledWriteCount:  1024,
+		AppendPutTimeout:     5 * time.Second,
+		ReleaseSettleTimeout: 6 * time.Second,
 	}
 }
 
@@ -717,7 +737,7 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 		},
 		CheckStatement: func(ctx context.Context, networkId sidecar.Id, state *sidecar.ConfigState, signed []byte, verdict sidecar.ConfigVerdict, timeMs int64) error {
 			if sidecar.AclStatementNeedsTeamTier(signed) && !self.teamTier(ctx, server.Id(networkId)) {
-				return fmt.Errorf("%w: the directory is the team tier's", sidecar.ErrConfigRule)
+				return fmt.Errorf("%w: the directory and the team record are the team tier's", sidecar.ErrConfigRule)
 			}
 			if state != nil {
 				if err := state.CheckOwnerSigned(signed, timeMs); err != nil {
@@ -735,7 +755,13 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				}
 			}
 			if fixture.CheckStatement != nil {
-				return fixture.CheckStatement(ctx, networkId, state, signed, verdict, timeMs)
+				if err := fixture.CheckStatement(ctx, networkId, state, signed, verdict, timeMs); err != nil {
+					return err
+				}
+			}
+			// last, so that only what is about to be written is named
+			if owed, removes := configLogOwedStatement(verdict); removes && self.settings.OweRemoval != nil {
+				return self.settings.OweRemoval(ctx, server.Id(networkId), owed)
 			}
 			return nil
 		},
@@ -744,7 +770,12 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				return err
 			}
 			if fixture.CheckTick != nil {
-				return fixture.CheckTick(ctx, networkId, state, tick, timeMs)
+				if err := fixture.CheckTick(ctx, networkId, state, tick, timeMs); err != nil {
+					return err
+				}
+			}
+			if owed, removes := configLogOwedTick(tick); removes && self.settings.OweRemoval != nil {
+				return self.settings.OweRemoval(ctx, server.Id(networkId), owed)
 			}
 			return nil
 		},
@@ -770,6 +801,21 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				return fixture.Answered(ctx, networkId, pin, state, base)
 			}
 			return nil
+		},
+		// the hand-back is read again right before each create is sent: one recorded since the append began stops it
+		Admit: func(ctx context.Context, networkId sidecar.Id) (context.Context, error) {
+			ctx = configLogPutContext(ctx, self.settings.AppendPutTimeout)
+			if err := configLogHandbackAppendCheck(ctx, server.Id(networkId)); err != nil {
+				var refused *ConfigLogError
+				if errors.As(err, &refused) {
+					return nil, &sidecar.ConfigSequencerError{Status: refused.Status, Code: refused.Code, Err: refused.Err}
+				}
+				return nil, err
+			}
+			if fixture.Admit != nil {
+				return fixture.Admit(ctx, networkId)
+			}
+			return ctx, nil
 		},
 		Moved:    fixture.Moved,
 		HideRead: fixture.HideRead,
@@ -886,10 +932,29 @@ func (self *ConfigLogSequencer) AppendStatement(ctx context.Context, networkId s
 	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
 		return nil, err
 	}
+	if err := self.resumeCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	pin, err := self.Core().AppendStatement(ctx, sidecar.Id(networkId), signed)
 	err = configLogCoreError(err)
 	configLogCount(bridge.AuthEntryKindStatement, err)
 	return pin, err
+}
+
+// Refuses an entry other than a base while the network's restored log waits for
+// the base that resumes it (ResumeDue), and while that is not known.
+func (self *ConfigLogSequencer) resumeCheck(ctx context.Context, networkId server.Id) error {
+	if self.settings.ResumeDue == nil {
+		return nil
+	}
+	due, err := self.settings.ResumeDue(ctx, networkId)
+	if err == nil && due {
+		err = errors.New("the restored log waits for its resume base")
+	}
+	if err != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	return nil
 }
 
 // Whether the network is on the team tier: the settings' check, else
@@ -951,6 +1016,9 @@ func (self *ConfigLogSequencer) AppendTick(ctx context.Context, networkId server
 // non-positive interval spaces nothing.
 func (self *ConfigLogSequencer) AppendTickSpaced(ctx context.Context, networkId server.Id, tick *bridge.ApiTick, interval time.Duration) (*bridge.AuthPin, error) {
 	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
+	if err := self.resumeCheck(ctx, networkId); err != nil {
 		return nil, err
 	}
 	pin, err := self.Core().AppendTickSpaced(ctx, sidecar.Id(networkId), tick, interval)

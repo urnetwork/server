@@ -174,7 +174,7 @@ type testAbuseKindCase struct {
 
 // The cases, every kind at least once and review once per decision.
 func testAbuseKindCases() []*testAbuseKindCase {
-	return []*testAbuseKindCase{
+	return append(testNetworkNameKindCases(), []*testAbuseKindCase{
 		{
 			kind:     "lookup_case",
 			args:     []string{"-case-id=" + testAbuseKindCaseId},
@@ -282,6 +282,10 @@ func testAbuseKindCases() []*testAbuseKindCase {
 			},
 		},
 		{
+			kind:     "legal_requests_overdue",
+			wantBody: map[string]any{"kind": "legal_requests_overdue"},
+		},
+		{
 			kind: "file_notice",
 			args: []string{"-class=registrar", "-target= sidecarctl-test.example ", "-category= phishing ", "-barred"},
 			wantBody: map[string]any{
@@ -302,7 +306,7 @@ func testAbuseKindCases() []*testAbuseKindCase {
 				"kind": "file_notice", "class": "registry", "case_id": testAbuseKindCaseId,
 			},
 		},
-	}
+	}...)
 }
 
 // The parser table: each kind's flags build exactly the body bringyour.yml documents, ids in the form the route
@@ -746,7 +750,10 @@ func TestAbuseStaffKindsMatchTheRoute(t *testing.T) {
 	for _, match := range regexp.MustCompile("`([a-z_]+)` \\{([^}]*)\\}").FindAllStringSubmatch(operation.Description, -1) {
 		fields := []string{}
 		for _, field := range strings.Split(match[2], ",") {
-			fields = append(fields, strings.TrimSpace(field))
+			// a kind that takes nothing is written {}
+			if field = strings.TrimSpace(field); field != "" {
+				fields = append(fields, field)
+			}
 		}
 		slices.Sort(fields)
 		kindDocumentedFields[match[1]] = fields
@@ -781,7 +788,7 @@ func TestAbuseStaffKindsMatchTheRoute(t *testing.T) {
 			t.Errorf("%s sends %v, and bringyour.yml documents %v", kindSpec.kind, sentFields, documentedFields)
 		}
 	}
-	if len(abuseStaffKindSpecs()) != 8 {
-		t.Fatalf("%d kinds, want the seven ABUSE-M5-12 documents and file_notice (owner decision 612)", len(abuseStaffKindSpecs()))
+	if len(abuseStaffKindSpecs()) != 20 {
+		t.Fatalf("%d kinds, want the seven ABUSE-M5-12 documents, file_notice (owner decision 612), legal_requests_overdue and the eleven about network names", len(abuseStaffKindSpecs()))
 	}
 }

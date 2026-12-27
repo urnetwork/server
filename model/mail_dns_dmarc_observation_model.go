@@ -41,7 +41,11 @@ func (self *mailDnsCheck) currentDmarc(now time.Time) bool {
 // A stale cache cannot prove that the owner replaced or removed a policy.
 // All the customer's authorities must agree before the job can use the answer.
 func (self *MailDnsJob) checkDmarcObservation(ctx context.Context, reader MailDnsReader, target *mailDnsTarget, check *mailDnsCheck, evidence MailDnsEvidence, finding *MailDnsObservation) {
-	if finding.State == "unreachable" || finding.State == "propagating" || finding.State == "bogus" {
+	if finding.State == "propagating" {
+		proposeMailDmarc(target, check, evidence)
+		return
+	}
+	if finding.State == "unreachable" || finding.State == "bogus" {
 		return
 	}
 	for _, answer := range evidence.Authorities {
@@ -80,6 +84,21 @@ func (self *MailDnsJob) checkDmarcObservation(ctx context.Context, reader MailDn
 	default:
 		self.Alarm("edge_disagreement", false)
 	}
+}
+
+// While caches may still hold the customer's last policy, the new one is not judged, but what the app proposes follows
+// it at once: a proposal made of the last policy could lower the new one or drop its tags (CO-87).
+func proposeMailDmarc(target *mailDnsTarget, check *mailDnsCheck, evidence MailDnsEvidence) {
+	if target.Type != "TXT" || len(evidence.Authorities) == 0 {
+		return
+	}
+	newest := MailDnsObservation{State: "wrong", Have: evidence.Authorities[0].Have}
+	for _, answer := range evidence.Authorities {
+		if answer.State != "ok" && answer.State != "wrong" || answer.Have != newest.Have || answer.Reason != "" && answer.Reason != "unexpected_value" {
+			return
+		}
+	}
+	judgeMailDmarc(check, &newest)
 }
 
 // Reconstruct the expected served copy independently of the customer's alias.

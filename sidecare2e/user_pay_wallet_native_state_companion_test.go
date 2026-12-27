@@ -8,10 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -30,48 +26,24 @@ import (
 const nativePay3Marker = "PAY3_NATIVE_NO_ENCLAVE_WALLET_COMPANION "
 const nativePay3Facts = "floor=0 held_only_no_attempt=true state_path=active,low,suspended,active retired_checkout_refused=true off_session_attempts=0 attended_captures=2"
 
-// TestPay3NativeNoEnclaveWalletCompanion drives the shipped M12 wallet with
+// TestE2eUserPay3NativeWallet drives the shipped M12 wallet with
 // no running enclave, rate hook, or lifecycle listener. Its zero floor makes
 // zero credit suspend immediately. The ordinary native CLI, app SDK, mounted
 // API, and production workers are observed in one synthetic Stripe fixture.
 // Ledger metering is synthetic. There is no paid provider dispatch, enclave
 // lifecycle, grace witness, broker restart, or canonical PAY-3 qualification.
-func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
-	binary := os.Getenv(nativePublicTlsBinaryEnv)
-	if binary == "" {
-		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's stock ur binary")
-	}
-	if !filepath.IsAbs(binary) {
-		t.Fatal(nativePublicTlsBinaryEnv + " must name an absolute path")
-	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the native wallet fixture requires only loopback up: %v", err)
-	}
-	hosts, err := sidecar.SidecarHostListV1()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, host := range hosts.Hosts {
-		if !strings.HasSuffix(host.Host, ".example") {
-			t.Fatal("the test and stock ur require the same synthetic .example host table")
-		}
-	}
-	clientSettings := sidecar.DefaultSidecarSettings()
-	if err := hosts.ApplyServiceUrls(clientSettings); err != nil {
-		t.Fatal(err)
-	}
-	api, err := url.Parse(clientSettings.ApiUrl)
-	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Host, ".example") {
-		t.Fatal("the wallet fixture requires a synthetic API origin")
-	}
+func TestE2eUserPay3NativeWallet(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
+	binary, clientSettings, domain := userPayNativeHosts(t, "the native wallet fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		configureComputeLedgerWorld(settings, strings.TrimPrefix(api.Host, "api."))
+		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
+		settings.CaseClose = closing
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			world.Close()
@@ -79,7 +51,7 @@ func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
 		}
 		return world
 	}, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay3NativeNoEnclaveWallet(ctx, world, binary, clientSettings)
+		checkPay3NativeNoEnclaveWallet(ctx, world, run, closing, binary, clientSettings)
 		complete = true
 	})
 	if !parent {
@@ -87,6 +59,7 @@ func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
 			t.Fatal("the private child did not finish the native wallet journey")
 		}
 		fmt.Println(nativePay3Marker + nativePay3Facts)
+		run.qualify(t, nil, false)
 		return
 	}
 	count := 0
@@ -102,9 +75,12 @@ func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
 		t.Fatalf("private child emitted %d wallet witnesses, want one", count)
 	}
 	t.Log(nativePay3Marker + nativePay3Facts)
+	run.qualify(t, child, true)
 }
 
-func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, binary string, clientSettings *sidecar.SidecarSettings) {
+// Takes a wallet from active through low to suspended by metered charges, and back by a purchase, and reads each state
+// in the app, at the terminal and from the api.
+func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose, binary string, clientSettings *sidecar.SidecarSettings) {
 	t := world.t
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -126,6 +102,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 	runUserStartSelectionTerminal(ctx, t, native, profile.dir, "unlock", "pass: ", "pay3-fixture-passphrase")
 	binding := enrollUserStartSelectionNetwork(ctx, t, native, world.World, team.WorldNetwork, team.Owner.Root)
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	approveUserStartSelectionDevice(ctx, t, owner, binding, team.Owner.MemberId)
 	awaitUserStartSelectionNetworks(ctx, t, native, binding)
 	if err := owner.Follower().Client().CatchUp(ctx); err != nil {
@@ -343,27 +320,16 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 		}
 		delete(want, charge.ChargeId)
 	}
-}
-
-// Exercise every page of the registered wallet job in the private fixture.
-func runPay3NativeWalletJob(ctx context.Context, t testing.TB, name string) {
-	t.Helper()
-	job := work.RegisteredJob(name)
-	if job == nil {
-		t.Fatalf("missing production worker %s", name)
-	}
-	var args []byte
-	for page := 0; page < 32; page++ {
-		next, err := job.Run(ctx, args)
-		if err != nil {
-			t.Fatalf("run registered job %s: %v", name, err)
-		}
-		if len(next) == 0 {
-			return
-		}
-		args = next
-	}
-	t.Fatalf("private registered job %s did not finish its small fixture", name)
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: initial + recovery*computeLedgerCredit,
+		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initial},
+		files:      []*caseRepoFile{note},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+		others:     map[sidecar.Id]string{binding.SidecarId: "terminal"},
+		status:     func(ctx context.Context) (string, error) { return native.run(ctx, "compute", "status") },
+	})
+	closing.finish(ctx, t)
 }
 
 // Complete the owner's attended purchase on a card requiring authentication.

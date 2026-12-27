@@ -67,7 +67,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "expr": "sum((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"})",
           "instant": true,
           "range": false,
           "legendFormat": ""
@@ -106,7 +106,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / 1e9",
+          "expr": "sum((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}) / 1e9",
           "instant": true,
           "range": false,
           "legendFormat": ""
@@ -145,7 +145,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / sum((increase(urnetwork_compute_direct_settled_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_settled_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_settled_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "expr": "sum((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}) / sum((increase(urnetwork_compute_direct_settled_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_settled_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_settled_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"})",
           "instant": true,
           "range": false,
           "legendFormat": ""
@@ -215,7 +215,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"})",
           "instant": false,
           "range": true,
           "legendFormat": "{{provider}}"
@@ -264,7 +264,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / 1e9",
+          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}) / 1e9",
           "instant": false,
           "range": true,
           "legendFormat": "{{provider}}"
@@ -308,7 +308,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (provider, model) ((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "expr": "sum by (provider, model) ((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"})",
           "instant": false,
           "range": true,
           "legendFormat": "{{provider}} {{model}}"
@@ -339,7 +339,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (provider, model) ((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / 1e9",
+          "expr": "sum by (provider, model) ((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}) / 1e9",
           "instant": false,
           "range": true,
           "legendFormat": "{{provider}} {{model}}"
@@ -383,7 +383,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_mismatches_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_mismatches_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_mismatches_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_mismatches_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_mismatches_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_mismatches_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"})",
           "instant": false,
           "range": true,
           "legendFormat": "{{provider}}"
@@ -414,7 +414,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (provider, answer) ((increase(urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "expr": "sum by (provider, answer) ((increase(urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"})",
           "instant": false,
           "range": true,
           "legendFormat": "{{provider}} {{answer}}"

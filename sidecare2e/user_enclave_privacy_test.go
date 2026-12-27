@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ENC-3's hosted prerequisites run on ordinary admitted devices on the real-DNS
 // checkout. A synthetic crossing request exercises the shipped approval path.
@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -29,8 +30,10 @@ import (
 // Dana's private mail stays in her account. Her second device reviews the
 // exact simulated build crossing from the already tainted mail run.
 func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-3", "default")
+	closing := newCaseClose(t, "ENC-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserMailWorld(t)
+		world := newUserMailWorld(t, closing.join)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -71,9 +74,50 @@ func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
 		}
 		t.Log("Lee's builder verified the report signed by Lee's phone")
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
+		userEncRestartVaults(t, world, qualification)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
-		t.Log("Dana's signed crossing approval stayed unspent and Lee's mailbox stayed isolated")
+		finishUserEnc3Mail(ctx, t, closing, &userEnc3Letter{whose: "Dana's", inbox: dana, subject: privateSubject, body: privateBody},
+			&userEnc3Letter{whose: "Lee's", inbox: lee, subject: buildSubject, body: buildBody})
+		qualification.Complete()
+		t.Log("Dana's signed approval let one crossing through and Lee's mailbox stayed isolated")
 	})
+}
+
+// The one letter a household was sent, which its phone read (checkUserEnc3PhoneMail).
+type userEnc3Letter struct {
+	whose         string
+	inbox         *worldSmokeMailbox
+	subject, body string
+}
+
+// The last step of a case of two households' mail: each letter stands once in its own inbox and nothing else does, and
+// what it says is for its household's devices alone.
+func finishUserEnc3Mail(ctx context.Context, t testing.TB, closing *caseClose, letters ...*userEnc3Letter) {
+	t.Helper()
+	for _, letter := range letters {
+		userEncShowed(closing, letter.whose+" phone", "the letter", letter.subject+"\n"+letter.body,
+			map[string]string{letter.whose + " subject": letter.subject, letter.whose + " letter": letter.body})
+		closing.Effects().Did("letter", letter.whose+" "+letter.subject)
+	}
+	closing.Effects().Read("letter", func(ctx context.Context) ([]string, error) {
+		held := []string{}
+		for _, letter := range letters {
+			page, err := letter.inbox.Mail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 10})
+			if err != nil {
+				return nil, err
+			}
+			if page.Next != nil || page.Unreadable != 0 {
+				return nil, fmt.Errorf("%s inbox holds more than the case sent, or %d it cannot read", letter.whose, page.Unreadable)
+			}
+			for _, entry := range page.Entries {
+				held = append(held, letter.whose+" "+entry.Entry.GetSubject())
+			}
+		}
+		return held, nil
+	})
+	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads each signed admission and approval it asks for as it is made", sidecartest.CaseCheckRecord)
+	closing.finish(ctx, t)
 }
 
 // Associates the ordinary MCP session with a fixed fixture step label.
@@ -405,13 +449,13 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 	if err != nil {
 		t.Fatal(err)
 	}
-	effectRan := false
+	crossings := 0
 	action.Effect = userCalendarEffect(func(context.Context, []byte) ([]byte, error) {
-		effectRan = true
-		return nil, sidecar.ErrSidecarEffectNotDone
+		crossings += 1
+		return []byte("crossed"), nil
 	})
 	var pending *sidecar.ApprovalPendingError
-	if err := running.Authorize(ctx, action, nil); !errors.As(err, &pending) || pending == nil || effectRan {
+	if err := running.Authorize(ctx, action, nil); !errors.As(err, &pending) || pending == nil || crossings != 0 {
 		t.Fatalf("the crossing did not wait for Dana's decision: %v", err)
 	}
 	ledger, err := approvalLedger.State(pending.ApprovalId)
@@ -465,12 +509,16 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 	if err := gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := running.Authorize(ctx, action, nil); !errors.Is(err, sidecar.ErrApprovalNoLookup) || effectRan {
-		t.Fatalf("the stock gate should hold the approved crossing at the absent effect lookup: %v", err)
+	if err := running.Authorize(ctx, action, nil); err != nil || crossings != 1 {
+		t.Fatalf("the crossing Dana approved ran %d times: %v", crossings, err)
 	}
 	ledger, err = approvalLedger.State(item.ApprovalId)
-	if err != nil || ledger == nil || len(ledger.Decisions) != 1 || len(ledger.Reserves) != 0 || len(ledger.Outcomes) != 0 {
-		t.Fatalf("the ledger did not keep one phone decision and zero uses: %v", err)
+	if err != nil || ledger == nil || len(ledger.Decisions) != 1 || len(ledger.Reserves) != 1 || len(ledger.Outcomes) != 1 {
+		t.Fatalf("the ledger did not keep one phone decision and its one use: %v", err)
+	}
+	// her one yes is spent, whatever the desktop asks for next
+	if err := running.Authorize(ctx, action, nil); crossings != 1 {
+		t.Fatalf("one approval let %d crossings through: %v", crossings, err)
 	}
 	decision, err := sidecar.ParseStoredApprovalDecision(ledger.Decisions[0])
 	if err != nil || !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), phoneId.Bytes()) ||

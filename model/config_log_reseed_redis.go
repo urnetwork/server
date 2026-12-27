@@ -236,12 +236,22 @@ end
 return 0
 `
 
+// KEYS[1] is {acl_}r. Returns 1 for a network whose adopted run is written and
+// whose resume base has not landed, else 0.
+const configReseedAwaitsBaseScriptSource = `
+if redis.call('HEXISTS', KEYS[1], 'w') == 1 and redis.call('HEXISTS', KEYS[1], 'resumed') == 0 then
+    return 1
+end
+return 0
+`
+
 var (
 	configReseedPutScript       = redis.NewScript(configReseedPutScriptSource)
 	configReseedClearScript     = redis.NewScript(configReseedClearScriptSource)
 	configReseedWrittenScript   = redis.NewScript(configReseedWrittenScriptSource)
 	configReseedResumedScript   = redis.NewScript(configReseedResumedScriptSource)
 	configReseedIsResumedScript = redis.NewScript(configReseedIsResumedScriptSource)
+	configReseedAwaitsScript    = redis.NewScript(configReseedAwaitsBaseScriptSource)
 )
 
 // A network's uploads as {acl_}r holds them.
@@ -385,6 +395,12 @@ func (self *ConfigReseedUploads) Resumed(ctx context.Context, networkId server.I
 	return resumed == 1, err
 }
 
+// Whether the network's log came back and its resume base has not landed yet.
+func (self *ConfigReseedUploads) AwaitsBase(ctx context.Context, networkId server.Id) (bool, error) {
+	awaits, err := self.run(ctx, self.settings.MarkerRedisTimeout, configReseedAwaitsScript, networkId)
+	return awaits == 1, err
+}
+
 // api's uploads, with the default settings.
 var configReseedUploads = NewConfigReseedUploads(nil)
 
@@ -393,6 +409,18 @@ var configReseedUploads = NewConfigReseedUploads(nil)
 // allows re-seed mode at all. An error is Redis's, and decides nothing.
 func ConfigReseedResumed(ctx context.Context, networkId server.Id) (bool, error) {
 	return configReseedUploads.Resumed(ctx, networkId)
+}
+
+// The sequencer's ResumeDue on server's Redis: while sidecar.yml's reseed is
+// true, whether the network's adopted run waits for its resume base.
+func NewConfigReseedResumeDue(settings *ConfigReseedSettings) func(ctx context.Context, networkId server.Id) (bool, error) {
+	uploads := NewConfigReseedUploads(settings)
+	return func(ctx context.Context, networkId server.Id) (bool, error) {
+		if !server.CurrentSidecarConfig().Reseed() {
+			return false, nil
+		}
+		return uploads.AwaitsBase(ctx, networkId)
+	}
 }
 
 // The sequencer's BaseLanded on server's Redis: while sidecar.yml's reseed is

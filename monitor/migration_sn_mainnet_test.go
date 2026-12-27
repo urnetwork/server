@@ -34,8 +34,50 @@ type snMainnetMigrationAlertObservation struct {
 	want   string
 }
 
+// The database as a release migrates it, in either build. Past the registered
+// migrations the signal calls no failed predicate drift, since a pending
+// build's tail has no reviewed contracts (newPublishedMigrationsSignal), so on
+// a database with that tail no fault reaches its owner.
+type publishedMigrationTestEnv struct {
+	*server.TestEnv
+}
+
+func (self *publishedMigrationTestEnv) Run(t *testing.T, callback func(t testing.TB)) {
+	if !self.ApplyDbMigrations || server.RegisteredMigrationCount() == server.MigrationCount() {
+		self.TestEnv.Run(t, callback)
+		return
+	}
+	environment := *self.TestEnv
+	environment.ApplyDbMigrations = false
+	environment.Run(t, func(t testing.TB) {
+		applyPublishedMigrations(t.Context())
+		server.Testing_ApplyPartitionSwitches(t.Context())
+		callback(t)
+	})
+}
+
+// A run that asks for a partitioned layout stands on it in a pending build too.
+func TestPublishedMigrationTestEnvKeepsThePartitionSwitches(t *testing.T) {
+	t.Setenv("URNETWORK_TEST_FINISHED_TASK_PARTITIONS", "1")
+	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
+		if !server.IsFinishedTaskPartitioned(t.Context()) {
+			t.Fatal("URNETWORK_TEST_FINISHED_TASK_PARTITIONS left finished_task plain")
+		}
+	})
+}
+
+// Every registered migration and none of a pending build's tail.
+func applyPublishedMigrations(ctx context.Context) {
+	server.ApplyDbMigrationsUpTo(ctx, server.RegisteredMigrationCount())
+}
+
 // A schema qualification retains its first failure without a development rerun.
-func snMainnetMigrationTestEnv() *server.TestEnv {
+func snMainnetMigrationTestEnv() *publishedMigrationTestEnv {
+	return &publishedMigrationTestEnv{TestEnv: linkedMigrationTestEnv()}
+}
+
+// Every migration this binary links, for a test of a pending group's tables.
+func linkedMigrationTestEnv() *server.TestEnv {
 	environment := server.DefaultTestEnv()
 	environment.RerunCount = 0
 	return environment
@@ -290,7 +332,7 @@ func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context
 // These paths must be wired into the actual signal, including the original
 // positional row protocol, before any standalone predicate can count as done.
 func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	if head < 779 {
 		t.Fatalf("mainnet catalog requires the original JSON repair at head779, got %d", head)
 	}
@@ -310,7 +352,7 @@ func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T)
 			}
 			return []Row{row}, nil
 		}}
-		alerts, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source))
+		alerts, err := newPublishedMigrationsSignal().Run(t.Context(), syntheticSettings(source))
 		if err != nil {
 			t.Fatal(err)
 		}

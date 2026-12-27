@@ -33,6 +33,35 @@ func TestMailDnsDmarcWeakening(t *testing.T) {
 	}
 }
 
+// A customer who makes its policy stricter is offered that policy with strict alignment from the first check that sees
+// it, while caches may still hold the last one, and never the last proposal, which would lower it. Name servers that
+// disagree leave the proposal as it was.
+func TestMailDnsDmarcProposalFollowsAChange(t *testing.T) {
+	const (
+		last     = "v=DMARC1; p=quarantine; rua=mailto:a@shop.example"
+		stricter = "v=DMARC1; p=reject; sp=quarantine; np=reject; fo=1; rua=mailto:a@shop.example,mailto:b@analyst.example"
+	)
+	job := NewMailDnsJob(&mailDmarcTestResolver{})
+	target := &mailDnsTarget{MailDnsQuestion: MailDnsQuestion{Kind: "custom", Domain: "shop.example", Owner: "_dmarc.shop.example.", Type: "TXT", Want: last + "; adkim=s"}}
+	stale := MailDnsObservation{State: "wrong", Reason: "unexpected_value", Have: last}
+	changed := MailDnsObservation{State: "wrong", Reason: "unexpected_value", Have: stricter}
+	for _, test := range []struct {
+		authorities []MailDnsObservation
+		want        string
+	}{
+		{authorities: []MailDnsObservation{changed, changed}, want: stricter + "; adkim=s"},
+		{authorities: []MailDnsObservation{changed, stale}, want: last + "; adkim=s"},
+	} {
+		check := &mailDnsCheck{kind: "custom", MailRecord: MailRecord{Owner: target.Owner, Type: "TXT", Want: target.Want}}
+		finding := MailDnsObservation{State: "propagating", Reason: "waiting_for_dns", Have: stricter}
+		evidence := MailDnsEvidence{Authorities: test.authorities, Validators: [2]MailDnsObservation{stale, stale}}
+		job.checkDmarcObservation(t.Context(), nil, target, check, evidence, &finding)
+		if finding.State != "propagating" || finding.Reason != "waiting_for_dns" || check.Want != test.want {
+			t.Errorf("with %+v answered the proposal is %q in state %q, not %q", test.authorities, check.Want, finding.State, test.want)
+		}
+	}
+}
+
 // A duplicate or stale answer cannot grant permission to replace a policy,
 // even if deduplicating its TXT values yields an otherwise valid string.
 func TestMailDnsDmarcConsentEvidence(t *testing.T) {
@@ -140,8 +169,13 @@ func TestMailDnsDmarcTargetEvidence(t *testing.T) {
 		}
 		check.observe(job.Settings, now, finding)
 		check.observe(job.Settings, now.Add(job.Settings.SecondRetry), finding)
-		if check.prompt(job.Settings, true) != "hidden" || check.persistent(job.Settings) {
-			t.Fatal("a network-owned target triggered customer action")
+		// a fault of the target that lasts shows as URnetwork's own, and is never the customer's to act on
+		prompt := "ours"
+		if test.wantState == "ok" {
+			prompt = "hidden"
+		}
+		if got := check.prompt(job.Settings, true); got != prompt || check.persistent(job.Settings) {
+			t.Fatalf("a network-owned target that is %s prompts %q, not %q", test.state, got, prompt)
 		}
 	}
 	if len(alarms) != 3 || alarms[2] != "hosted_dnssec" {

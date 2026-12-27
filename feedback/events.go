@@ -6,8 +6,9 @@ package feedback
 //	scope=member   a member's device, feedback:read:member: its member's whole conversation, every item its person
 //	               and agents filed, a tagged sidecar's of the member's included (§28.5, §28.11)
 //	scope=mine     feedback:read:own: the items the token's sidecar sent and their events, a tagged sender's view
-//	include=       note, body: support's notes' text and the messages' text; a body in scope=mine only for the
-//	               caller's own messages, since an agent token never receives a person's body (FB section 12)
+//	include=       note, body: support's notes' text and the messages' text, or an enumerated report's fields; a body
+//	               in scope=mine only for the caller's own messages, since an agent token never receives a person's
+//	               (FB section 12)
 //
 // Each event is one server-sent event, its id the cursor after it and its data FB section 4's fields as JSON, with no
 // signature (QD-1485). A read sends what the store holds past the cursor, at most EventsPageMaxCount, and ends: the

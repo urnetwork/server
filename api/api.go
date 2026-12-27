@@ -287,10 +287,6 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// while pending), then accept the offered terms once approved, which
 		// starts the pack. The network's sign-in token only
 		router.NewRoute("POST", "/network/embed/request", handlers.NetworkEmbedRequest),
-		// Both spend the signed-in network's action budget.
-		router.NewRoute("POST", "/early-access/request", handlers.EarlyAccessRequest),
-		router.NewRoute("POST", "/early-access/leave", handlers.EarlyAccessLeave),
-
 		router.NewRoute("POST", "/network/embed/accept", handlers.NetworkEmbedAccept),
 
 		// the public Services contact form (EMBED1.md)
@@ -544,10 +540,14 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/member-invites", handlers.GetNetworkMemberInvites),
 		router.NewRoute("POST", "/network/member-invite-revoke", handlers.RevokeNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
+		// which team an invite is for, before its person joins
+		router.NewRoute("POST", "/network/member-invite-read", handlers.ReadNetworkMemberInvite),
 		// the proof an invited person's first device sends the device that invited them
 		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
 		router.NewRoute("GET", "/network/member-invite-joins", handlers.GetNetworkMemberInviteJoins),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
+		// the person's own sign-in for one command of `ur`, allowed on the consent page
+		router.NewRoute("POST", "/auth/terminal-sign-in", handlers.TerminalSignIn),
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
@@ -564,10 +564,13 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/team-seats", handlers.TeamSeats),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
 		router.NewRoute("POST", "/network/idp-secret", handlers.SetNetworkIdpSecret),
+		router.NewRoute("POST", "/network/idp-key", handlers.MakeNetworkIdpKey),
+		router.NewRoute("POST", "/network/idp-key-use", handlers.UseNetworkIdpKey),
 		router.NewRoute("POST", "/network/idp-remove", handlers.RemoveNetworkIdp),
 		router.NewRoute("POST", "/network/sso-required", handlers.SetNetworkSsoRequired),
 		router.NewRoute("POST", "/network/member-readmit", handlers.ReadmitNetworkMembers),
 		router.NewRoute("GET", "/auth/sso/callback", handlers.NetworkSsoCallback),
+		router.NewRoute("GET", "/auth/sso/keys/([^/]+)", handlers.NetworkIdpKeys),
 		// §7.6's verified domains and the discovery that routes them (TEAM-M6-06)
 		router.NewRoute("GET", "/network/domains", handlers.GetNetworkDomains),
 		router.NewRoute("POST", "/network/domain-add", handlers.AddNetworkDomain),
@@ -585,6 +588,20 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/dns/alias-release", handlers.ReleaseNetworkDnsAlias),
 		router.NewRoute("POST", "/network/dns/custom-host-add", handlers.AddNetworkDnsCustomHost),
 		router.NewRoute("POST", "/network/dns/custom-host-remove", handlers.RemoveNetworkDnsCustomHost),
+		// the network's name: claims with an X account or by right, reports and cases (DESIGN-NAMES.md)
+		router.NewRoute("GET", "/network/name", handlers.GetNetworkName),
+		router.NewRoute("POST", "/network/name/x-start", handlers.StartNetworkNameX),
+		router.NewRoute("POST", "/network/name/x-finish", handlers.FinishNetworkNameX),
+		router.NewRoute("POST", "/network/name/claim", handlers.ClaimNetworkNameWithX),
+		router.NewRoute("POST", "/network/name/claim-cancel", handlers.CancelNetworkNameClaim),
+		router.NewRoute("POST", "/network/name/hand-over", handlers.HandOverNetworkName),
+		router.NewRoute("POST", "/network/name/object", handlers.ObjectNetworkNameClaim),
+		router.NewRoute("POST", "/network/name/show-handle", handlers.ShowNetworkNameHandle),
+		router.NewRoute("GET", "/names/addresses-moved", handlers.GetMovedNetworkNameAddresses),
+		router.NewRoute("POST", "/names/claim", handlers.FileNetworkNameRights),
+		router.NewRoute("POST", "/names/report", handlers.ReportNetworkName),
+		router.NewRoute("POST", "/names/case", handlers.GetNetworkNameCase),
+		router.NewRoute("POST", "/names/case-act", handlers.ActInNetworkNameCase),
 		// §7.11's audit log reads and SIEM webhooks (TEAM-M6-09)
 		router.NewRoute("GET", "/network/admin-events", handlers.GetNetworkAdminEvents),
 		// §20.14's usage and limits (QUOTA-M2-12)
@@ -613,6 +630,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/label", handlers.GetSidecarLabel),
 		// §7.6's SCIM removals outside the AdminSet, for the indexer ServiceSettings.scim_signer names alone (QD-829)
 		router.NewRoute("GET", "/sidecar/scim-changes", handlers.GetSidecarScimChanges),
+		// §7.6's groups at the team's sign-in provider, for its Owners' and Admins' devices and the scim_signer
+		router.NewRoute("GET", "/sidecar/directory-groups", handlers.GetSidecarDirectoryGroups),
 		// §18.7's wake token of the bearer's own client, dark until MG8 and the wake switch (SDK-M8-09)
 		router.NewRoute("POST", "/sidecar/push-token", handlers.SidecarPushToken),
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch
@@ -622,6 +641,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/waiting", handlers.GetSidecarWaiting),
 		// a person refuses a device that waits (D-UI-69, decision 1452)
 		router.NewRoute("POST", "/sidecar/waiting-refuse", handlers.SidecarWaitingRefuse),
+		// what the removal of a device would sign out, before a person confirms it (decision 1592)
+		router.NewRoute("POST", "/sidecar/removal-preview", handlers.SidecarRemovalPreview),
 		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
 		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
 		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
@@ -653,6 +674,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §21.16's customer routes: a report from the form, the network's own cases, an Owner's or Admin's appeal and
 		// the network's standing (ABUSE-M5-11)
 		router.NewRoute("POST", "/abuse/report", handlers.AbuseReport),
+		router.NewRoute("POST", "/abuse/mail-report", handlers.AbuseMailReport),
 		router.NewRoute("GET", "/abuse/cases", handlers.AbuseCases),
 		router.NewRoute("POST", "/abuse/appeal", handlers.AbuseAppeal),
 		router.NewRoute("GET", "/abuse/status", handlers.AbuseStatus),
@@ -681,6 +703,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/bridge/share/([^/]+)", handlers.GetNetworkBridgeShare),
 		router.NewRoute("PUT", "/network/bridge/share/([^/]+)", handlers.PutNetworkBridgeShare),
 		router.NewRoute("DELETE", "/network/bridge/share/([^/]+)", handlers.EndNetworkBridgeShare),
+		router.NewRoute("PUT", "/network/bridge/share/([^/]+)/statement", handlers.PutNetworkShareStatement),
 		router.NewRoute("GET", "/network/bridge/shares", handlers.GetNetworkBridgeShares),
 		// §7.9's authorization log (TEAM-M2-13)
 		router.NewRoute("POST", "/network/config/delta", handlers.NetworkConfigDelta),
@@ -693,6 +716,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// how a network's storage moves from its devices to our servers (owner decision 1322)
 		router.NewRoute("POST", "/network/storage/move", handlers.NetworkStorageMoveReport),
 		router.NewRoute("GET", "/network/storage/move", handlers.NetworkStorageMoveGet),
+		router.NewRoute("POST", "/network/config/release", handlers.NetworkConfigRelease),
 		router.NewRoute("POST", "/account/payout-wallet", handlers.SetPayoutWallet),
 		router.NewRoute("GET", "/account/payout-wallet", handlers.GetPayoutWallet),
 		router.NewRoute("POST", "/account/circle-wallet", handlers.CircleWebhook),

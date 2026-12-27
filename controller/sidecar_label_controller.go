@@ -80,6 +80,7 @@ func GetSidecarLabel(clientSession *session.ClientSession) (*sidecar.SidecarLabe
 			}
 			answer.Label = label
 			answer.Alias = model.GetNetworkDnsAliasNameInTx(ctx, tx, networkId, root)
+			answer.AliasNoMail = model.NetworkDnsAliasNoMailInTx(ctx, tx, networkId, root, answer.Alias)
 			answer.RetiringAliases = model.GetNetworkDnsRetiringAliasesInTx(ctx, tx, networkId, root)
 		}, server.TxReadCommitted)
 	}()
@@ -91,6 +92,9 @@ func GetSidecarLabel(clientSession *session.ClientSession) (*sidecar.SidecarLabe
 	case errors.Is(labelErr, dnsservice.ErrDnsRestoring):
 		// a first draw writes its zone, which a restoring root refuses as it refuses every write (§12.6)
 		return nil, sidecarLabelUnavailable("the dns root is restoring")
+	case errors.Is(labelErr, model.ErrDnsZoneUnlabeled):
+		// deleted since this request's credential was checked
+		return nil, &sidecar.DnsApiError{Status: http.StatusForbidden, Code: sidecar.DnsApiCodeRefused, Message: "the network is deleted"}
 	case labelErr != nil:
 		return nil, labelErr
 	}

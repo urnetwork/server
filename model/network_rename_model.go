@@ -19,8 +19,11 @@ package model
 //     write's transaction under the network's row lock, so copies of one rename
 //     take turns there and the later finds the name set, spending nothing;
 //   - the released name gets a network_name_reclaim tombstone held 24 hours
-//     (Q-TEAM-9), and the rename an admin event (§7.11), both in the rename's
-//     transaction.
+//     (Q-TEAM-9), or 90 days when the network had it for 30 (Q-NAME-30), which
+//     the network itself may take back meanwhile, and the rename an admin event
+//     (§7.11), both in the rename's transaction;
+//   - the first rename after a name went to another network by a claim or a
+//     decision is outside the day's budget (sidecar DESIGN-NAMES.md S7).
 //
 // Before this only a change wrote a tombstone, so a claim, an update and a
 // network deletion released their names at once: the takeover paths I-14
@@ -299,8 +302,12 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 
 		now := self.now()
 		// spent with the rename and under its lock: once per rename, and given
-		// back when the write is refused
-		if allow, _ := checkAndRecordAccountActionRateLimitInTxAt(ctx, tx, userId, action, limit, self.settings.LimitWindow, now); !allow {
+		// back when the write is refused. A network whose name went to another one
+		// has one rename outside it
+		moved := getNetworkNameMovedInTx(ctx, tx, networkId, now)
+		if moved != nil && moved.freeRename {
+			// spends nothing
+		} else if allow, _ := checkAndRecordAccountActionRateLimitInTxAt(ctx, tx, userId, action, limit, self.settings.LimitWindow, now); !allow {
 			refused = maxAccountActionAttemptsError(action, self.settings.LimitWindow)
 			return
 		}
@@ -309,7 +316,8 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 			args.BeforeWrite()
 		}
 
-		releaseNetworkNameInTx(ctx, tx, oldName, now.Add(self.settings.ReclaimCooldown))
+		letNetworkNameGoInTx(ctx, tx, networkId, oldName, NetworkNameCauseRename, self.settings.ReclaimCooldown, now)
+		takeNetworkNameInTx(ctx, tx, networkId, name, NetworkNameCauseRename, now)
 		tag := RaiseNetworkNameWrite(tx.Exec(
 			ctx,
 			`UPDATE network SET network_name = $2 WHERE network_id = $1`,
@@ -352,7 +360,8 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 }
 
 // Whether the network may take the name, as of the query's snapshot: no other
-// network holds it, no tombstone holds it now, and dns_label does not hold it.
+// network holds it, no tombstone of another network holds it now, no claim or
+// case keeps it, and dns_label holds it as nothing but the network's own address.
 // The write's transaction repeats the check that came before it.
 func (self *networkRenamer) availableInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, name string) bool {
 	available := true
@@ -373,10 +382,13 @@ func (self *networkRenamer) availableInTx(ctx context.Context, query server.PgCa
 	if !available {
 		return false
 	}
-	if networkNameReclaimHeldInTx(ctx, query, name, self.now()) {
+	if _, releaser, held := networkNameHoldInTx(ctx, query, name, self.now()); held && (releaser == nil || *releaser != networkId) {
 		return false
 	}
-	return !self.labelHolder.HoldsNameInTx(ctx, query, name)
+	if networkNameKeptInTx(ctx, query, &networkId, name, self.now()) {
+		return false
+	}
+	return !self.labelHolder.HoldsNameInTx(ctx, query, name) || networkNameAddressOwnInTx(ctx, query, name, networkId)
 }
 
 // Whether a reclaim tombstone holds the name at now.

@@ -125,6 +125,8 @@ func PublishDnsKeyRecord(ctx context.Context, record *DnsKeyRecord) (*sidecar.Dn
 	if err != nil {
 		return nil, dnsRecordsApiError(err)
 	}
+	// the network's routes name the receivers whose key is published, whom the router wakes on a miss (§15.6's step 5)
+	followMailChange(ctx, record.NetworkId, root, false, "routes of a receiver's key published just now wait for the pass")
 	return answer, nil
 }
 
@@ -350,7 +352,11 @@ func DnsPutTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id, ro
 		}
 		args.Upserts = []dnsservice.DnsRecordSet{set}
 	}
-	return DnsWriteInTx(ctx, tx, args)
+	written, err := DnsWriteInTx(ctx, tx, args)
+	if err == nil && len(args.Upserts) > 0 {
+		mailDnsDeviceFixInTx(ctx, tx, networkId, owner, dns.TypeTLSA)
+	}
+	return written, err
 }
 
 // Whether two TLSA value lists hold the same records, whatever their order or the case of their hex.

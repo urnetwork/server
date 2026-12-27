@@ -88,7 +88,7 @@ func TestComputeSearchLowBalanceAndLapses(t *testing.T) {
 
 // What one device's word or an engine's own cap raises warns, and pages nobody.
 func TestComputeSearchWarnings(t *testing.T) {
-	for _, class := range []string{"compute-search-payee-changed", "compute-search-engine-closed"} {
+	for _, class := range []string{"compute-search-payee-changed", "compute-search-engine-closed", "compute-search-volume-review"} {
 		findings := computeFamilyJudge(computeSearchFamily(), computeTestSettings("search"), []*sidecarStorageSample{
 			computeTestLive(), computeTestSample(class, "alarms", 1, nil),
 		})

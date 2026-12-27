@@ -31,6 +31,7 @@ const (
 type payEnclaves struct {
 	world    *computeLedgerWorld
 	device   *sidecart3.T3Device
+	shape    string
 	hourly   int64
 	rooms    *computeservice.EnclaveOrchestrator
 	store    *computeservice.EnclaveStore
@@ -39,6 +40,12 @@ type payEnclaves struct {
 }
 
 func newPayEnclaves(world *computeLedgerWorld, device *sidecart3.T3Device, hourly int64) *payEnclaves {
+	world.t.Helper()
+	return newPayEnclavesOfShape(world, device, payRoomShape, hourly)
+}
+
+// The same sponsor's rooms on another of the synthetic provider's shapes.
+func newPayEnclavesOfShape(world *computeLedgerWorld, device *sidecart3.T3Device, shape string, hourly int64) *payEnclaves {
 	world.t.Helper()
 	redis, err := world.env.Redis()
 	if err != nil {
@@ -62,7 +69,7 @@ func newPayEnclaves(world *computeLedgerWorld, device *sidecart3.T3Device, hourl
 	}
 	world.closes = append(world.closes, provider.Close)
 	enclaves := &payEnclaves{
-		world: world, device: device, hourly: hourly, provider: provider,
+		world: world, device: device, shape: shape, hourly: hourly, provider: provider,
 		store: computeservice.NewEnclaveStore(world.env), settings: computeservice.DefaultEnclaveOrchestratorSettings(),
 	}
 	first, err := computeservice.NewEnclaveFirstIntervalAccounting(world.env, world.settings, enclaves.attribution)
@@ -92,14 +99,14 @@ func (self *payEnclaves) attribution(ctx context.Context, ref computeservice.Enc
 	version, priceRead := int64(3), int64(7)
 	return computeledger.ComputeEnclaveChargeSource{
 		NetworkId: ref.NetworkId, EnclaveId: ref.EnclaveId, Incarnation: int64(ref.Incarnation),
-		SidecarId: identity.SidecarId, MemberId: &self.device.MemberId, CatalogId: payRoomShape,
+		SidecarId: identity.SidecarId, MemberId: &self.device.MemberId, CatalogId: self.shape,
 		CatalogVersion: &version, PriceRead: &priceRead, Provider: int16(computeservice.ComputeProviderCodeCathedral),
 	}, ctx.Err()
 }
 
 func (self *payEnclaves) rates(ctx context.Context, row computeledger.ComputeEnclaveChargeSource, at time.Time) (int64, int64, error) {
 	if row.PriceRead == nil || *row.PriceRead != 7 || row.CatalogVersion == nil || *row.CatalogVersion != 3 ||
-		at.IsZero() || row.CatalogId != payRoomShape || row.SidecarId != self.device.Sidecar().Identity().SidecarId {
+		at.IsZero() || row.CatalogId != self.shape || row.SidecarId != self.device.Sidecar().Identity().SidecarId {
 		return 0, 0, errors.New("interval did not pin the sponsor's offer")
 	}
 	return self.hourly, self.hourly / 2, ctx.Err()
@@ -123,7 +130,7 @@ func (self *payEnclaves) request(ref computeservice.EnclaveIncarnation, role pro
 	digest := sidecar.EnclaveBootstrapSha256(bootstrap)
 	fields := &protocol.EnclaveFields{
 		EnclaveId: ref.EnclaveId.Bytes(), Incarnation: ref.Incarnation, Provider: sidecar.EnclaveProviderCathedral,
-		Shape: payRoomShape, PricePerHour: uint64(self.hourly),
+		Shape: self.shape, PricePerHour: uint64(self.hourly),
 	}
 	if err := sidecar.SetEnclaveReserveChoice(fields, &reserve, role == protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, false); err != nil {
 		return nil, err
@@ -139,9 +146,9 @@ func (self *payEnclaves) request(ref computeservice.EnclaveIncarnation, role pro
 			ApprovalId: approvalId, EffectKey: sidecar.ApprovalEffectKey(approvalId, stored.ActionId(approvalId)),
 		},
 		ApprovedAction: stored.Bytes, ReserveMonth: &reserve,
-		Shape: &computeservice.ComputeProviderShape{ShapeId: payRoomShape, Label: sidecar.ComputeLabelNone},
+		Shape: &computeservice.ComputeProviderShape{ShapeId: self.shape, Label: sidecar.ComputeLabelNone},
 		Spec: &computeservice.ComputeVmSpec{
-			EnclaveId: ref.EnclaveId, Incarnation: ref.Incarnation, ShapeId: payRoomShape, ImageVersion: payRoomImage,
+			EnclaveId: ref.EnclaveId, Incarnation: ref.Incarnation, ShapeId: self.shape, ImageVersion: payRoomImage,
 			Bootstrap: bootstrap, BootstrapSha256: digest[:], VmToken: []byte("private-vm-token"),
 		},
 	}, nil

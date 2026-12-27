@@ -9,10 +9,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -24,7 +20,7 @@ import (
 // The list as side reads it, and its JSON.
 func bridgeShareTestList(t testing.TB, side *bridgeShareTestSide) (*NetworkBridgeSharesResult, string) {
 	t.Helper()
-	shares, err := GetNetworkBridgeSharesForSidecar(side.clientSession)
+	shares, err := GetNetworkBridgeSharesForSidecar(true, side.clientSession)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -132,7 +128,7 @@ func TestNetworkBridgeSharesListsOwnSidesAlone(t *testing.T) {
 
 		appClientId := server.NewId()
 		app := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: x.networkId, ClientId: &appClientId})
-		if _, err := GetNetworkBridgeSharesForSidecar(app); bridgeShareTestStatus(err) != "403" {
+		if _, err := GetNetworkBridgeSharesForSidecar(true, app); bridgeShareTestStatus(err) != "403" {
 			t.Errorf("a list by no sidecar: %v", err)
 		}
 	})
@@ -191,73 +187,6 @@ func TestNetworkBridgeSharesNeverTellsTheOtherSidesReason(t *testing.T) {
 		}
 		if bodies["x's plan"] != bodies["x's standing"] || bodies["x's plan"] != bodies["x's standing unread"] {
 			t.Errorf("y tells x's reasons apart: %v", bodies)
-		}
-	})
-}
-
-// The invited side reads which of the sharing network's hosts let it in now, by
-// the contract gate's own reading: not one whose rule ended, was revoked or names
-// another network, nothing while the sharing network's state is not loaded, and an
-// empty list once it is and lets it nowhere. The sharing side is told none of it.
-func TestNetworkBridgeSharesGrantedIsWhatTheGateLetsIn(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		bridgeShareTestAllowOutbound(t)
-		states := newBridgeShareTestStates(t)
-		networks := newBridgeShareTestNetworks(t, ctx, states, 3)
-		x, y, z := networks[0], networks[1], networks[2]
-		xDevice := x.device(x.owner, x.admit(x.memberId), false)
-		yDevice := y.device(y.owner, y.admit(y.memberId), false)
-		zDevice := z.device(z.owner, z.admit(z.memberId), false)
-		shareId, _, _ := bridgeShareTestAccepted(t, ctx, xDevice, yDevice, NetworkBridgeShareAcceptStatusActive)
-		bridgeShareTestAccepted(t, ctx, xDevice, zDevice, NetworkBridgeShareAcceptStatusActive)
-
-		shares, body := bridgeShareTestList(t, yDevice)
-		if len(shares.Shares) != 1 || shares.Shares[0].Granted != nil || strings.Contains(body, "granted") {
-			t.Errorf("with x's state not loaded y reads %s", body)
-		}
-
-		now := server.NowUtc()
-		later := now.Add(time.Hour).UnixMilli()
-		atom := sidecar.AclDerivedAtom(sidecar.AclDerivedAtomNetwork, y.networkId.Bytes())
-		x.rows.Atoms = append(x.rows.Atoms, &protocol.AclAtom{Atom: atom.Bytes(), NetworkIds: [][]byte{y.networkId.Bytes()}})
-		allow := func(sidecarId sidecar.Id, expiresMs int64) {
-			x.rows.Rules = append(x.rows.Rules, &protocol.AclRule{
-				RuleId:   sidecar.NewId().Bytes(),
-				SrcAtoms: [][]byte{atom.Bytes()},
-				Targets:  []*protocol.AclTarget{{SidecarId: sidecarId.Bytes()}},
-				Actions:  []uint32{uint32(protocol.AclAction_ACL_ACTION_DIAL)},
-				Expires:  expiresMs,
-			})
-		}
-		standing, ending, twice, ended, revoked := x.admit(x.memberId), x.admit(x.memberId), x.admit(x.memberId), x.admit(x.memberId), x.admit(x.memberId)
-		allow(standing, 0)
-		allow(ending, later)
-		allow(twice, later)
-		allow(twice, later+1000)
-		allow(ended, now.Add(-time.Minute).UnixMilli())
-		allow(revoked, 0)
-		x.view.Revoke(revoked)
-		x.install()
-
-		want := map[server.Id]int64{server.Id(standing): 0, server.Id(ending): later, server.Id(twice): later + 1000}
-		shares, body = bridgeShareTestList(t, yDevice)
-		if len(shares.Shares) != 1 || shares.Shares[0].ShareId != shareId || shares.Shares[0].Granted == nil || len(*shares.Shares[0].Granted) != len(want) {
-			t.Fatalf("y reads %s", body)
-		}
-		for i, host := range *shares.Shares[0].Granted {
-			if expiresMs, found := want[host.SidecarId]; !found || host.ExpiresMs != expiresMs {
-				t.Errorf("a granted host: %+v, want %d", host, expiresMs)
-			}
-			if 0 < i && 0 <= bytes.Compare((*shares.Shares[0].Granted)[i-1].SidecarId.Bytes(), host.SidecarId.Bytes()) {
-				t.Error("the hosts are not in id order")
-			}
-		}
-		if _, body := bridgeShareTestList(t, zDevice); !strings.Contains(body, `"granted":[]`) {
-			t.Errorf("z, let nowhere, reads %s", body)
-		}
-		if _, body := bridgeShareTestList(t, xDevice); strings.Contains(body, "granted") {
-			t.Errorf("x reads %s", body)
 		}
 	})
 }

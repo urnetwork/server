@@ -7,11 +7,14 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"mime/quotedprintable"
 	"net/http"
 	"net/mail"
 	"net/textproto"
@@ -41,17 +44,12 @@ func TestE2eMailBurnerReplyAndReplacement(t *testing.T) {
 	runMailBurnerReplyAndReplacement(t, mailBurnerLifecycleScenario{})
 }
 
-// MAIL-3's 30-day overlap. The app's category scheduler is represented by a test clock;
-// the reply, replacement, mailbox and burn still use the hosted mail components.
-func TestE2eUserMail3TimedCategoryRotation(t *testing.T) {
-	runMailBurnerReplyAndReplacement(t, mailBurnerLifecycleScenario{timedRotation: true})
-}
-
 // Sam's second enrolled device signs the burner replies and opens their
 // durable outcomes. The same lifecycle exercises the timed receive overlap.
 func TestE2eUserMail3(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-3 %s fixture is pending", variant)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
+		runUserMail3Store(t)
+		return
 	}
 	qualification := readUserMail3Qualification(t)
 	if qualification != nil {
@@ -69,9 +67,17 @@ type mailBurnerLifecycleScenario struct {
 }
 
 func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycleScenario) {
+	closing := newCaseClose(t, "MAIL-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
+		// a reply that does not arrive prints why each of its attempts was held, which the sender logs at level 2
+		worldSettings.DumpLogLineCount = 200000
+		worldSettings.T3 = cmp.Or(worldSettings.T3, sidecart3.DefaultT3WorldSettings())
+		sidecarSettings := *cmp.Or(worldSettings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
+		sidecarSettings.MaxLogLevel = 2
+		worldSettings.T3.Sidecar = &sidecarSettings
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		joinUserMailWorld(closing, worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -121,7 +127,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		senderSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		senderSettings.Receive.Enabled = false
 		senderSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(senderSettings); err != nil {
 			t.Fatal(err)
@@ -216,6 +222,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 			deliverOfflineMailBeforeDataRetries(t, ctx, world, &WorldMailDelivery{
 				Dns: route, From: support, To: []string{burner.Address}, Message: message, AfterRcpt: afterRcpt,
 			}, settings.Mail)
+			closing.Effects().Did(userMail1ListEffect, messageId)
 			got, err := world.AwaitMailMessage(ctx, owner, ownerMail, subject, nil, settings.Mail)
 			if err != nil || got.Entry.Entry.GetAddress() != burner.Address || got.Header("Message-ID") != "<"+messageId+">" ||
 				!strings.Contains(got.Header("From"), support) || strings.TrimSpace(got.Read.Text) != body {
@@ -242,9 +249,10 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 			if err != nil || sent == nil || sent.SendId == (sidecar.Id{}) || !sent.SentCopy || len(sent.Recipients) != 1 || sent.Recipients[0].Outcome != sidecar.MailSendQueued {
 				t.Fatalf("queueing the burner reply: %v", err)
 			}
-			awaitBurnerSendResult(ctx, t, ownerMail, sent.SendId, shop.Domain(), settings.Mail)
+			closing.Effects().Did(userMail4TakenEffect, userMailTakenKey(subject, shop.Domain()))
+			awaitBurnerSendResult(ctx, t, world, owner, ownerMail, sent.SendId, shop.Domain(), settings.Mail)
 			if approvals != nil {
-				awaitBurnerSendResult(ctx, t, receiverMail, sent.SendId, shop.Domain(), settings.Mail)
+				awaitBurnerSendResult(ctx, t, world, receiver, receiverMail, sent.SendId, shop.Domain(), settings.Mail)
 			}
 			transactions := shop.Mx().Transactions()
 			if len(transactions) != transactionIndex+1 {
@@ -258,8 +266,9 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain, false)
 		const first = "Your notebook order"
 		firstId := "order@" + shop.Domain()
-		firstMail := deliver(old, oldRoute, first, firstId, "", "Your order is ready to ship.", nil)
-		oldReplyId, oldSelector := answer(old, oldRoute, "Re: "+first, "Please send the shipping date.", firstId, 0)
+		capture := world.T3().Net().Capture()
+		firstMail := deliver(old, oldRoute, first, firstId, "", "Your order is ready to ship. "+capture.CanaryText("the shop's message"), nil)
+		oldReplyId, oldSelector := answer(old, oldRoute, "Re: "+first, "Please send the shipping date. "+capture.CanaryText("Sam's reply"), firstId, 0)
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain, true)
 		const response = "Support confirms your shipping date"
 		responseMail := deliver(old, oldRoute, response, userMail3SupportAnswerId+"@"+shop.Domain(), oldReplyId, "We will ship the notebook on Monday.", nil)
@@ -360,6 +369,18 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		checkBurnedDnsRecords(ctx, t, zone.Root, network, oldRoute.Domain)
 		checkBurnerDnsRecords(ctx, t, zone.Root, network, newRoute.Domain, true)
 		awaitBurnedNullMx(ctx, t, world, oldRoute.Domain)
+		sentCopy, err := world.AwaitMailMessage(ctx, owner, ownerMail, "Re: "+first, nil, settings.Mail)
+		if err != nil {
+			t.Fatalf("Sam's own copy of his reply: %v", err)
+		}
+		closing.Screens().Showed("Sam's laptop", "the shop's message", firstMail.Read.Text)
+		closing.Screens().Says("Sam's laptop", "the shop's message", "Your order is ready to ship.")
+		closing.Screens().Showed("Sam's laptop", "his reply", sentCopy.Read.Text)
+		closing.Screens().Says("Sam's laptop", "his reply", "Please send the shipping date.")
+		closing.Effects().Read(userMail1ListEffect, userMailListed(ownerMail, sidecar.MailFolderInbox, ""))
+		closing.Effects().Read(userMail4TakenEffect, userMailTaken(shop.Mx()))
+		leaveOutUserMailReads(closing)
+		closing.finish(ctx, t)
 		if scenario.qualification != nil {
 			scenario.qualification.finish(t, world)
 		}
@@ -703,25 +724,41 @@ func awaitBurnerSender(ctx context.Context, t testing.TB, client *sidecar.MailCl
 	}
 }
 
-// Reads the terminal status through the same mail API the application wraps.
-func awaitBurnerSendResult(ctx context.Context, t testing.TB, client *sidecar.MailClient, sendId sidecar.Id, domain string, settings *WorldMailSettings) {
+// Reads the terminal status through the same mail API the application wraps. A reply that does not arrive says the last
+// status device read and what its mail wrote to its log.
+func awaitBurnerSendResult(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, client *sidecar.MailClient, sendId sidecar.Id, domain string, settings *WorldMailSettings) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
+	mailLines := func() string {
+		lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
+			return !strings.Contains(line, "[smtp]") && !strings.Contains(line, "[mail]")
+		})
+		return strings.Join(lines[max(0, len(lines)-80):], "\n")
+	}
+	read := "none"
 	for {
 		result, err := client.SendResult(ctx, sendId)
+		if err == nil {
+			outcomes := []string{}
+			for _, outcome := range result.Domains {
+				outcomes = append(outcomes, fmt.Sprintf("%+v", *outcome))
+			}
+			read = fmt.Sprint(outcomes)
+		}
 		if err == nil && len(result.Domains) == 1 {
 			outcome := result.Domains[0]
 			if outcome.Outcome == sidecar.SmtpOutcomeSent && outcome.Domain == domain {
 				return
 			}
 			if outcome.Outcome != sidecar.SmtpOutcomeQueued && outcome.Outcome != sidecar.SmtpOutcomeDeferred {
-				t.Fatalf("the burner reply ended before reaching the shop: %+v", outcome)
+				t.Fatalf("the burner reply ended before reaching the shop: %+v; %s's mail lines:\n%s", outcome, device.Name, mailLines())
 			}
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the reply did not reach the shop's MX: %+v, %v (%v)", result, err, ctx.Err())
+			t.Fatalf("the reply did not reach the shop's MX: the last status read %s, the last answer %v (%v); %s's mail lines:\n%s",
+				read, err, ctx.Err(), device.Name, mailLines())
 		case <-time.After(settings.RetryInterval):
 		}
 	}
@@ -742,9 +779,13 @@ func checkBurnerWireReply(ctx context.Context, t testing.TB, world *World, trans
 		message.Header.Get("In-Reply-To") != "<"+replyTo+">" || message.Header.Get("References") != "<"+replyTo+">" {
 		t.Fatalf("the shop did not read a reply from the expected burner: %v", err)
 	}
-	text, err := io.ReadAll(io.LimitReader(message.Body, 16*1024))
+	// a line over 76 characters is broken by the encoding, so the shop reads the decoded text (RFC 2045 section 6.7)
+	if encoding := message.Header.Get("Content-Transfer-Encoding"); encoding != "quoted-printable" {
+		t.Fatalf("the reply's body is encoded as %q", encoding)
+	}
+	text, err := io.ReadAll(io.LimitReader(quotedprintable.NewReader(message.Body), 16*1024))
 	if err != nil || strings.TrimSpace(string(text)) != body {
-		t.Fatalf("the reply body the shop received: %v", err)
+		t.Fatalf("the reply body the shop received: %q (%v)", text, err)
 	}
 	for _, name := range []string{"Received", "User-Agent", "X-Mailer", "X-Client-Id", "Reply-To", "Bcc"} {
 		if _, found := message.Header[textproto.CanonicalMIMEHeaderKey(name)]; found {
@@ -929,8 +970,9 @@ func checkBurnerDkimRetirement(ctx context.Context, t testing.TB, world *World, 
 	if result.FailedCount != 0 || result.RemovedFromDnsCount != 1 {
 		t.Fatalf("expiring the burned label's final selector: %+v", result)
 	}
+	// a name the zone no longer holds is its wildcard's, whose TXT is the null SPF (§12.7)
 	if _, err := world.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
-		return answer.Authoritative && (answer.Rcode == dns.RcodeSuccess || answer.Rcode == dns.RcodeNameError) && len(answer.Answer) == 0
+		return answer.Authoritative && dnsAnswerHoldsSignedTxt(answer, owner, dnsCertsNullSpf)
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

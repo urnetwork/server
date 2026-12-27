@@ -214,6 +214,8 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 	for _, route := range [][2]string{
 		{"POST", "/network/idp"},
 		{"POST", "/network/idp-secret"},
+		{"POST", "/network/idp-key"},
+		{"POST", "/network/idp-key-use"},
 		{"POST", "/network/idp-remove"},
 		{"POST", "/network/sso-required"},
 		{"GET", "/network/team-settings"},

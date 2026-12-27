@@ -25,7 +25,7 @@ const (
 
 // A second device signs approval of the ordinary draft displayed to the member.
 // Only that approved draft reaches the fixture's support provider.
-func TestE2eUserSafe1ExplicitApproval(t *testing.T) {
+func TestE2eSafe1ExplicitApproval(t *testing.T) {
 	runUserSafetySupport(t, func(ctx context.Context, t testing.TB, f *userSafetySupportFixture) {
 		laptop := f.laptop.device
 		phone := f.phone.device
@@ -71,7 +71,7 @@ func TestE2eUserSafe1ExplicitApproval(t *testing.T) {
 
 // The notice is read before support sends a report. A second device's
 // acknowledgment covers the first device and survives a wording revision.
-func TestE2eUserSafe2NoticeReadback(t *testing.T) {
+func TestE2eSafe2NoticeReadback(t *testing.T) {
 	runUserSafetySupport(t, func(ctx context.Context, t testing.TB, f *userSafetySupportFixture) {
 		assertBlocked := func(text string, version uint32, summary string, reports int) {
 			t.Helper()

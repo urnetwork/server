@@ -150,6 +150,34 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarMailObservationMigrationVersion(); got != head+offset {
 		t.Fatalf("mail observation marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarWalletDoubleKeyMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the wallet double key follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarWalletDoubleKeyMigrationId); got != head+offset {
+		t.Fatalf("wallet double key marker at %d, want %d", got, head+offset)
+	}
+	for _, migration := range sidecarInviteScimUserMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the invite SCIM user follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarInviteScimUserMigrationId); got != head+offset {
+		t.Fatalf("invite SCIM user marker at %d, want %d", got, head+offset)
+	}
 	for _, migration := range sidecarTeamChargesMigrations() {
 		identity, err := migrationIdentity(migration)
 		if err != nil {
@@ -210,6 +238,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarPlanEndMigrationVersion(); got != head+offset {
 		t.Fatalf("plan end marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range networkNamesMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the network names group: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := NetworkNamesMigrationVersion(); got != head+offset {
+		t.Fatalf("network names marker at %d, want %d", got, head+offset)
+	}
 	// once a group is registered, the release's later migrations may follow it
 	if len(migrations) < head+offset || (sidecarRegisteredBase == 0 && offset != len(pending)) {
 		t.Fatalf("the groups hold %d migrations after version %d of %d and the pending tail %d", offset, head, len(migrations), len(pending))
@@ -220,7 +262,9 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
-		SidecarMgF1Linked, SidecarTeamChargesLinked, ServicesInquiryLinked, SidecarMemberSuspensionLinked, SidecarPlanEndLinked,
+		SidecarMgF1Linked, SidecarWalletDoubleKeyLinked, SidecarInviteScimUserLinked,
+		SidecarTeamChargesLinked, ServicesInquiryLinked, SidecarMemberSuspensionLinked, SidecarPlanEndLinked,
+		NetworkNamesLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -262,6 +306,12 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 	for _, finding := range sidecarGroupFindings("mail observation", sidecarMailObservationMigrations()) {
 		t.Error(finding)
 	}
+	for _, finding := range sidecarGroupFindings("wallet double key", sidecarWalletDoubleKeyMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("invite SCIM user", sidecarInviteScimUserMigrations()) {
+		t.Error(finding)
+	}
 	for _, finding := range sidecarGroupFindings("team charges", sidecarTeamChargesMigrations()) {
 		t.Error(finding)
 	}
@@ -275,6 +325,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("plan end", sidecarPlanEndMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("network names", networkNamesMigrations()) {
 		t.Error(finding)
 	}
 }
@@ -723,6 +776,8 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"sidecar_identity_binding.client_public_key": {"api-5", "client public key"},
 	"sidecar_identity_binding.signatures":        {"api-5", "dual signatures"},
 	"sidecar_identity_binding.create_time":       {"api-5", "time"},
+	"sidecar_identity_binding.device_client_id":  {"api-5", "its app's own client"},
+	"sidecar_identity_binding.session_id":        {"api-5", "the session of the sign-in it lives on"},
 }
 
 // Each MG1 column maps to a row of §2.8's list whose store names its table and
@@ -985,13 +1040,14 @@ func TestSidecarMg5TlsSignInMigrationsAreAdditive(t *testing.T) {
 	}
 }
 
-// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): three nullable
+// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): four nullable
 // columns on network_quota_state, each with its lock wait bounded, changing nothing the running release uses.
 func TestSidecarMg2GraceWarningPartIsAdditive(t *testing.T) {
 	want := []*regexp.Regexp{
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_lead_days integer NULL\s*$`),
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_time timestamp NULL\s*$`),
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL\s*$`),
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_reason varchar\(16\) NULL\s*$`),
 	}
 	migrations := sidecarMg2GraceWarningMigrations()
 	if len(migrations) != len(want) {

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,6 +260,100 @@ func TestTlsCustomAccountIsAnAdminDesktops(t *testing.T) {
 			t.Fatalf("a second create: %v", err)
 		}
 	})
+}
+
+// A domain's first strong-mode host waits, pending, for a CAA set that names the account, so an admin's device that
+// may publish its owner makes the account while it waits. Nothing else of the account opens to it before the host is
+// active.
+func TestTlsCustomAccountComesBeforeAPendingHostsPin(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestTlsCustomWorld(t, ctx)
+		domain := "first" + world.domain
+		testDnsNetworkDomain(t, ctx, world.networkId, domain, true)
+		desktop := newTestTlsCustomDevice(t)
+		thumbprint := sha256.Sum256([]byte("account key 1"))
+		create := func(caller *TlsCustomCaller) (*sidecar.TlsCustomAccount, error) {
+			return world.store.AccountOp(ctx, caller, &sidecar.TlsCustomAccountArgs{
+				Domain:        domain,
+				Op:            sidecar.TlsCustomAccountCreate,
+				AccountUri:    "https://ca.example/acme/acct/2",
+				KeyThumbprint: thumbprint[:],
+				KeyRepoId:     sidecar.NewId(),
+			})
+		}
+		refused := func(name string, err error) {
+			t.Helper()
+			if testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalOrderer {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		_, err := create(world.caller(desktop, true))
+		refused("no host", err)
+		host := "www." + domain
+		if answer, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: "shop." + world.apex}); err != nil ||
+			answer.CustomHost.State != sidecar.DnsCustomHostStatePending {
+			t.Fatalf("add the strong host: %+v, %v", answer, err)
+		}
+		_, err = create(world.caller(desktop, false))
+		refused("no admin", err)
+		ungranted := world.caller(desktop, true)
+		ungranted.PublishGranted = func(string) bool { return false }
+		_, err = create(ungranted)
+		refused("no grant", err)
+		account, err := create(world.caller(desktop, true))
+		if err != nil || account.KeySeq != 1 || account.Domain != domain {
+			t.Fatalf("the account of a pending host's domain: %+v, %v", account, err)
+		}
+		// the admin who made it reads it back while the host waits, whose CAA set is to name it, and nobody else does
+		for _, c := range []struct {
+			name   string
+			caller *TlsCustomCaller
+			listed bool
+		}{
+			{name: "the admin", caller: world.caller(desktop, true), listed: true},
+			{name: "a desktop that is no admin's", caller: world.caller(desktop, false)},
+			{name: "an admin's with no grant", caller: ungranted},
+		} {
+			work, err := world.store.Work(ctx, c.caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(work.Accounts, func(listed *sidecar.TlsCustomAccount) bool { return listed.Domain == domain })
+			if (index != -1) != c.listed || 0 < len(work.QueuedCsrs) {
+				t.Errorf("%s while the host is pending: %+v, %d rows", c.name, work.Accounts, len(work.QueuedCsrs))
+			}
+			if index != -1 && work.Accounts[index].AccountUri != account.AccountUri {
+				t.Errorf("%s reads %s", c.name, work.Accounts[index].AccountUri)
+			}
+		}
+		// a second creation is refused, and the account it made stays the domain's
+		if _, err := create(world.caller(desktop, true)); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalExists {
+			t.Errorf("a second creation: %v", err)
+		}
+		if seen := getTestTlsCustomOrdererSeen(t, ctx, world.networkId, domain); seen != "{}" {
+			t.Errorf("a reader that orders nothing is stamped an orderer: %s", seen)
+		}
+		claim := &sidecar.TlsCustomClaimArgs{Domain: domain, Purpose: sidecar.TlsCustomPurposeRollover, KeySeq: account.KeySeq}
+		_, err = world.store.Claim(ctx, world.caller(desktop, true), claim)
+		refused("a claim before the host is active", err)
+		if _, err := DnsCustomHostResultApply(ctx, &DnsCustomHostResult{Host: host, Pass: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.store.Claim(ctx, world.caller(desktop, true), claim); err != nil {
+			t.Fatalf("a claim once the host is active: %v", err)
+		}
+	})
+}
+
+// The account row's orderer_seen as stored.
+func getTestTlsCustomOrdererSeen(t testing.TB, ctx context.Context, networkId server.Id, domain string) string {
+	t.Helper()
+	seen := ""
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT orderer_seen::text FROM network_tls_account WHERE network_id = $1 AND domain = $2`, networkId, domain).Scan(&seen))
+	})
+	return seen
 }
 
 func TestTlsCustomQueueOrderRefusesAndSupersedes(t *testing.T) {
@@ -718,6 +813,45 @@ func TestTlsCustomKeyChangeOps(t *testing.T) {
 		ended, err := op(sidecar.TlsCustomAccountRollEnd, next[:])
 		if err != nil || ended.KeySeq != 2 || string(ended.KeyThumbprint) != string(next[:]) || ended.NextKeyThumbprint != nil || ended.KeyRepoId != repoId {
 			t.Fatalf("roll_end: %+v, %v", ended, err)
+		}
+	})
+}
+
+// A key change that ends on an error releases its claim, after which another desktop orders at once instead of when the
+// lease ends. A release by another desktop, or under a claim before it, frees nothing.
+func TestTlsCustomKeyChangeReleasesItsClaim(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestTlsCustomWorld(t, ctx)
+		admin, other := newTestTlsCustomDevice(t), newTestTlsCustomDevice(t)
+		account := world.createAccount(t, admin)
+		certId := world.queue(t, newTestTlsCustomDevice(t))
+		claim, err := world.store.Claim(ctx, world.caller(admin, true), &sidecar.TlsCustomClaimArgs{Domain: world.domain, Purpose: sidecar.TlsCustomPurposeRollover, KeySeq: account.KeySeq})
+		if err != nil {
+			t.Fatal(err)
+		}
+		order := func() error {
+			_, err := world.store.Claim(ctx, world.caller(other, false), &sidecar.TlsCustomClaimArgs{Domain: world.domain, Purpose: sidecar.TlsCustomPurposeOrder, CertId: certId, KeySeq: account.KeySeq})
+			return err
+		}
+		release := func(desktop *testTlsCustomDevice, claimSeq uint64) error {
+			_, err := world.store.Progress(ctx, world.caller(desktop, true), &sidecar.TlsCustomProgressArgs{Domain: world.domain, ClaimSeq: claimSeq, Event: sidecar.TlsCustomEventRelease})
+			return err
+		}
+		if err := release(other, claim.ClaimSeq); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalClaim {
+			t.Errorf("another desktop's release: %v", err)
+		}
+		if err := release(admin, claim.ClaimSeq+1); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalClaim {
+			t.Errorf("a release under another claim: %v", err)
+		}
+		if err := order(); testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalLocked {
+			t.Errorf("an order under a held key change: %v", err)
+		}
+		if err := release(admin, claim.ClaimSeq); err != nil {
+			t.Fatalf("the holder's release: %v", err)
+		}
+		if err := order(); err != nil {
+			t.Errorf("an order after the release: %v", err)
 		}
 	})
 }

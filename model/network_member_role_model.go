@@ -310,6 +310,13 @@ var apiKeyScopePermissions = map[string]map[RolePermission]bool{
 	AdminTokenScopeMemberLeave: {
 		RolePermissionSelf: true,
 	},
+	// a terminal's sign-in (terminal_sign_in_model.go)
+	AdminTokenScopeSignIn: {
+		RolePermissionSelf: true,
+	},
+	AdminTokenScopeSignInTeam: {
+		RolePermissionSelf: true,
+	},
 }
 
 // The scope of the one admin token that ends its member's own membership

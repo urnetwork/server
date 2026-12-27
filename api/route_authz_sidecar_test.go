@@ -22,8 +22,8 @@ import (
 )
 
 // The P0 auth fix's route gates (route_authz.go; §7.4's stage 1, D-TEAM-14;
-// §22.5's §7 row). Pure except where a test says: tokens are signed with the
-// local vault key, the model's decisions are replaced, and no request reaches a
+// §22.5's §7 row). Pure except where a test says: tokens are signed with a
+// key of the test's own, the model's decisions are replaced, and no request reaches a
 // handler.
 
 // sidecar.yml as an environment may hold it: absent, and, as files an old
@@ -125,6 +125,7 @@ func childAdminCallCount(routeKey string, refusal string, result string) float64
 // on each of the 37 routes, before its handler, and each refusal is counted,
 // whatever sidecar.yml says about M0's switch or whether it is there at all.
 func TestClientAdminRefusalIsEnforcedWhateverTheConfigSays(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -165,6 +166,7 @@ func TestClientAdminRefusalIsEnforcedWhateverTheConfigSays(t *testing.T) {
 // A legacy client keeps the routes: the shipped apps call them with such
 // a token until stage 3, so it is neither refused nor counted.
 func TestEnforcementLeavesALegacyClientItsAdminRoutes(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -186,6 +188,7 @@ func TestEnforcementLeavesALegacyClientItsAdminRoutes(t *testing.T) {
 // What an Embed network already refuses it refuses on its own, and is not one of
 // stage 1's refusals, so the count stays a measure of what stage 1 refuses.
 func TestEmbedRefusalIsNotCountedAsStageOne(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return true
@@ -244,8 +247,9 @@ var sidecarAllowlist = []string{
 	"POST /smtp/dkim-keys",
 	"GET /smtp/status",
 	"GET /smtp/reports",
-	// §21.16's status, the one /abuse/ route on the list (ABUSE-M5-11)
+	// §21.16's status (ABUSE-M5-11) and a person's mail report (§21.8), the two /abuse/ routes on the list
 	"GET /abuse/status",
+	"POST /abuse/mail-report",
 	// §13.15's certificate routes (TLS-M5-16)
 	"POST /tls/cert-order",
 	"GET /tls/cert-order/([^/]+)",
@@ -267,6 +271,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/label",
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names (QD-829)
 	"GET /sidecar/scim-changes",
+	// §7.6's groups at the sign-in provider, for the devices that act on them
+	"GET /sidecar/directory-groups",
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)
@@ -275,6 +281,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/waiting",
 	// and refusing one that waits (D-UI-69)
 	"POST /sidecar/waiting-refuse",
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
@@ -285,6 +293,7 @@ var sidecarAllowlist = []string{
 	"GET /network/bridge/share/([^/]+)",
 	"PUT /network/bridge/share/([^/]+)",
 	"DELETE /network/bridge/share/([^/]+)",
+	"PUT /network/bridge/share/([^/]+)/statement",
 	"GET /network/bridge/shares",
 	// §7.9's authorization log (TEAM-M2-13)
 	"POST /network/config/delta",
@@ -297,6 +306,8 @@ var sidecarAllowlist = []string{
 	// a device's storage on its way to our servers (owner decision 1322)
 	"POST /network/storage/move",
 	"GET /network/storage/move",
+	// §7.9's downgrade: the hosted log stopped for the store that takes it over
+	"POST /network/config/release",
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
 	"GET /compute/balance",
 	"POST /compute/checkout",
@@ -336,6 +347,7 @@ var sidecarRouteFamilies = []string{
 	"/socket/",
 	"/dns/",
 	"/abuse/status",
+	"/abuse/mail-report",
 	"/compute/",
 }
 
@@ -360,6 +372,19 @@ func strictExpProofStub(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		clientProofPublicKey = previous
+	})
+	setClientRemoved(t, false)
+}
+
+// The bearers of these tests are synthetic, with no client row to look up.
+func setClientRemoved(t *testing.T, removed bool) {
+	t.Helper()
+	previous := clientRemoved
+	clientRemoved = func(ctx context.Context, clientId server.Id) bool {
+		return removed
+	}
+	t.Cleanup(func() {
+		clientRemoved = previous
 	})
 }
 
@@ -467,6 +492,7 @@ func TestSidecarTokenRoutes(t *testing.T) {
 // account, stats, provider or extender route. The families are spelled out here so
 // a route that moved onto the list by mistake fails by name.
 func TestStrictExpTokenIsRefusedOnEveryPaymentRoute(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -506,6 +532,7 @@ func TestStrictExpTokenIsRefusedOnEveryPaymentRoute(t *testing.T) {
 // says about M0's switch, on a route any client token reaches and on one that
 // refuses every client token alike: the sidecar refusal is what it hears.
 func TestStrictExpGateRefusesWhateverTheConfigSays(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -537,6 +564,7 @@ func TestStrictExpGateRefusesWhateverTheConfigSays(t *testing.T) {
 // the client token in its form, never as a bearer, so a strict_exp bearer is
 // refused there on every grant, the exchange's included.
 func TestStrictExpTokenIsRefusedOnTheTokenRoute(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -630,6 +658,7 @@ func newStrictExpProofFixture(t *testing.T) *strictExpProofFixture {
 	t.Cleanup(func() {
 		clientProofPublicKey = previous
 	})
+	setClientRemoved(t, false)
 	return self
 }
 
@@ -702,10 +731,41 @@ func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 	})
 }
 
+// A key the database could not give says nothing of the proof: the call is
+// answered 503 and counted as no refusal, and the same device passes once the
+// database answers. Reads Redis for the jti.
+func TestStrictExpProofGateAsksAgainWhereTheKeyIsUnread(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newStrictExpProofFixture(t)
+		ordinaryProofClient(t, self.tokens)
+		authorization := "Bearer " + self.tokens.strictToken
+		bound := clientProofPublicKey
+		for _, route := range proofRoutes() {
+			key := routeAccessKey(route)
+			before := childAdminCallCount(key, p0RefusalProof, p0ResultRefused)
+			clientProofPublicKey = func(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
+				return nil, fmt.Errorf("%w: store down", model.ErrClientKeyUnread)
+			}
+			w, reached := serveStubbed(route, authorization, self.proof(route, self.privateKey))
+			if reached || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s: status = %d body = %q, handler ran = %t; want 503 before the handler", key, w.Code, w.Body.String(), reached)
+			}
+			if after := childAdminCallCount(key, p0RefusalProof, p0ResultRefused); after != before {
+				t.Fatalf("%s: counted %v refusals", key, after-before)
+			}
+			clientProofPublicKey = bound
+			if w, reached := serveStubbed(route, authorization, self.proof(route, self.privateKey)); !reached || w.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d body = %q, handler ran = %t once the key could be read; want the handler", key, w.Code, w.Body.String(), reached)
+			}
+		}
+	})
+}
+
 // With no key bound a proof cannot pass (§7.4), so the call is refused and
 // counted, whatever sidecar.yml says. The network credential and an ordinary
 // client token are never asked for a proof.
 func TestStrictExpProofGateRefusesAClientWithNoBoundKey(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newStrictExpTokens()
 	ordinaryProofClient(t, tokens)
 	strictExpProofStub(t)

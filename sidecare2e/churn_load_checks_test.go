@@ -330,7 +330,7 @@ func (self *churnLoadCase) checkAclSaves(ctx context.Context, phase string) {
 
 // Every network's shared repo verified on a live device, or on every live device at the end: every acknowledged commit
 // once in its path's history at what its writer was answered, its content read back, main's versions each one
-// acknowledged commit (evsConcurrencyCase.verifyDevice); and no ref version acknowledged twice.
+// acknowledged commit or a turn of its names (evsConcurrencyCase.verifyDevice); and no ref version acknowledged twice.
 func (self *churnLoadCase) checkEvs(ctx context.Context, phase string, everyDevice bool) {
 	t, settings := self.t, self.settings
 	for _, network := range self.evsNetworks() {
@@ -736,9 +736,9 @@ func (self *churnLoadCase) checkWriteBudgets(ctx context.Context, phase string) 
 		t.Errorf("%s: the budget sampler: %v", phase, err)
 	}
 	standIns := map[string]string{
-		apiProcessId:                       "api's",
-		self.worker.processId():            "the evs.nightly stand-in's",
-		self.reconciler.budget.ProcessId(): "the reconciler stand-in's",
+		apiProcessId:            "api's",
+		self.worker.processId(): "the evs.nightly stand-in's",
+		self.world.gkmReconciler.budget.ProcessId(): "the reconciler's",
 	}
 	blockRuns := self.world.Block(WorldBlockEvs).RunCount() + self.world.Block(WorldBlockGkm).RunCount()
 	for clusterId, processReports := range clusterReports {

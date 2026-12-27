@@ -73,7 +73,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -97,9 +96,9 @@ const fileClusterDeadlineHeader = "X-Ur-Deadline-Ms"
 const fileClusterUnmodifiedHeader = "X-Ur-If-Unmodified-Ms"
 
 // A request that ended waiting for a connection to its host, its deadline or its ctx coming first. It
-// was not sent, so it says nothing of the host and marks none failed (the file header). A dial that
-// fails is an error of its own, and marks its host.
-var errFileClusterConnWait = errors.New("no connection to the host before the request ended, so it was not sent")
+// was not sent, so it says nothing of the host and marks none failed (the file header), and a write's caller
+// reads nothing back (sidecar.ErrBlobUnsent). A dial that fails is an error of its own, and marks its host.
+var errFileClusterConnWait = fmt.Errorf("no connection to the host before the request ended: %w", sidecar.ErrBlobUnsent)
 
 // Marks a request that carries the deadline header: every operation but PutStream sets it.
 type fileClusterDeadlineKey struct{}

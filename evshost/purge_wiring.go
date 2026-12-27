@@ -6,9 +6,10 @@ package evshost
 // The engine's step 7 hands each certain commit's candidates to its PurgeSink (EvsEngineDeps.Purge); this host's is
 // the block's evsservice.Purger, built over what the engine itself reads:
 //
-//	format2  the block's format2 gate (Host.Format2Gate): the purge deletes only while sidecar.yml's format2.purge
+//	format2  the host's own purge mode (ServiceHost.Gates): the purge deletes only while sidecar.yml's format2.purge
 //	         reads exactly on; observe, or any other value, logs each candidate and counts its ids in
-//	         urnetwork_evs_versionless_observed_total, deleting nothing
+//	         urnetwork_evs_versionless_observed_total, deleting nothing. A host given no gates builds no Purger and
+//	         lists it missing, so the block is not ready rather than keeping everything in silence
 //	newest   the engine's reader of a path's newest version, over its head store and record cache
 //	holds    the hold cache the engine's slot takeovers read, so one hold/ read at most 5 s old serves both
 //	usage    the usage producer the engine counts stored bytes with, which takes each freed segment's negative delta
@@ -57,7 +58,6 @@ func (self *Host) startPurger(ctx context.Context, host *sidecar.ServiceHost, se
 		return
 	}
 	purger, err := evsservice.NewPurger(ctx, host, &evsservice.PurgerDeps{
-		Format2:  self.Format2Gate(),
 		Newest:   self.engine.PurgeNewest(),
 		Holds:    holds,
 		Usage:    self.usage,

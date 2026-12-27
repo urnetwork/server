@@ -32,6 +32,7 @@ var accountScopeRoutes = []string{
 // network (no Embed plan) with 403 before its handler, and serves the
 // network's sign-in token.
 func TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false

@@ -109,8 +109,8 @@ func TestOauthClientCreateListRevoke(t *testing.T) {
 	})
 }
 
-// Who may not manage clients: a Member, a client token, an API key, a network outside the team tier; and no scope, or
-// one §7.8 does not name, is refused.
+// Who may not manage clients: a Member, a client token, an API key; a network outside the team tier makes none, and a
+// lapsed team still revokes its own; and no scope, or one §7.8 does not name, is refused.
 func TestOauthClientRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newOauthClientFixture(t)
@@ -131,6 +131,17 @@ func TestOauthClientRefusals(t *testing.T) {
 		outside := &networkOauthClients{now: server.NowUtc, tierOf: func(ctx context.Context, networkId server.Id) NetworkTier { return NetworkTierPro }}
 		if _, err := outside.create(args, self.admin); err == nil {
 			t.Error("a network outside the team tier created a client")
+		}
+		// a client made while the plan stood acts again once it is paid, so a lapsed team lists and revokes it
+		made, err := self.clients.create(args, self.admin)
+		if err != nil || made.Error != nil {
+			t.Fatalf("the client: %v %+v", err, made)
+		}
+		if held, err := outside.list(self.admin); err != nil || len(held.OauthClients) != 1 {
+			t.Errorf("a lapsed team's clients: %v %+v", err, held)
+		}
+		if revoked, err := outside.revoke(&RevokeNetworkOauthClientArgs{OauthClientId: *made.OauthClientId}, self.admin); err != nil || revoked.Error != nil {
+			t.Errorf("a lapsed team's client stays: %v %+v", err, revoked)
 		}
 		for _, scopes := range [][]string{{}, {"mcp:read"}, {ApiKeyScopeAuthKeys, "admin"}} {
 			refused, err := self.clients.create(&CreateNetworkOauthClientArgs{Scopes: scopes}, self.admin)

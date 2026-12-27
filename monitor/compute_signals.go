@@ -59,6 +59,9 @@ type ComputeMonitorSettings struct {
 	// The window a job's alarm counter is read over: 10 min, so an alarm pages from the next run and its page clears
 	// once the window passes it.
 	AlarmWindow time.Duration
+	// How far before its window a counted series' last value is looked for (computeCounted): a day, past an outage of
+	// Mimir or of a process's pushes.
+	CountedStartLookback time.Duration
 
 	// A provider failing every call for 5 minutes, judged once the window holds a call.
 	ProviderFailingWindow time.Duration
@@ -125,6 +128,7 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		MimirQueryTimeout:            15 * time.Second,
 		PageSustain:                  2,
 		AlarmWindow:                  10 * time.Minute,
+		CountedStartLookback:         24 * time.Hour,
 		ProviderFailingWindow:        5 * time.Minute,
 		AttestationFailureShare:      0.05,
 		AttestationFailureWindow:     10 * time.Minute,
@@ -208,11 +212,19 @@ type computeRule struct {
 	// judges one target's values: whether the rule fires, the values seen, and false where a value it needs is
 	// absent, which reads unobservable
 	judge func(settings *ComputeMonitorSettings, values map[string]float64) (fires bool, observed string, measured bool)
-	// a warning, never a page: one that a person reads in the day
-	warns bool
+	// what the finding is raised as: "" pages, tierWarn does not
+	tier string
 	// the finding's words: what fired, the action §14.7's runbook gives
 	symptom string
 	action  string
+}
+
+// The tier the rule's finding is raised at.
+func (self *computeRule) findingTier() string {
+	if self.tier == "" {
+		return tierPage
+	}
+	return self.tier
 }
 
 // One family's signal: its liveness metric and its rules.
@@ -375,10 +387,6 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 	}
 	findings := []finding{}
 	for _, rule := range family.rules {
-		tier := tierPage
-		if rule.warns {
-			tier = tierWarn
-		}
 		targetValues := ruleTargetValues[rule.class]
 		targets := []string{}
 		for target := range targetValues {
@@ -398,7 +406,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 			switch {
 			case !measured:
 				findings = append(findings, finding{
-					probeId: family.probeId, tier: tier, class: rule.class, target: target,
+					probeId: family.probeId, tier: rule.findingTier(), class: rule.class, target: target,
 					sustain: 1, unobservable: true,
 					symptom:  "the rule's series is absent: " + rule.symptom,
 					observed: observed,
@@ -406,7 +414,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 				})
 			case fires:
 				findings = append(findings, finding{
-					probeId: family.probeId, tier: tier, class: rule.class, target: target,
+					probeId: family.probeId, tier: rule.findingTier(), class: rule.class, target: target,
 					sustain:  settings.PageSustain,
 					symptom:  rule.symptom,
 					baseline: "DESIGN-COMPUTE §14.7's page line is not crossed.",
@@ -416,7 +424,7 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 					playbook: "SIGNALS.md §" + family.number + "; xops' COMPUTE-OPERATIONS.md, the pages",
 				})
 			default:
-				findings = append(findings, healthyFinding(family.probeId, tier, rule.class, target))
+				findings = append(findings, healthyFinding(family.probeId, rule.findingTier(), rule.class, target))
 			}
 		}
 	}
@@ -455,6 +463,12 @@ func computeIncrease(environment string, metric string, span time.Duration, by s
 	return "sum by (" + by + ") (" + expression + ")"
 }
 
+// A rare counter's count over span, summed, or summed by label. An alarm's or a dispute's series is born by its first
+// event, which computeIncrease reads as flat, so the first one, mostly the only one, would never be seen.
+func computeCounted(environment string, settings *ComputeMonitorSettings, metric string, span time.Duration, by string, matchers ...string) string {
+	return sidecarStorageCounted(environment, metric, span, settings.CountedStartLookback, by, matchers...)
+}
+
 // A gauge's current value: its maximum, or its maximum by label, over its current series.
 func computeGauge(environment string, settings *ComputeMonitorSettings, metric string, by string, matchers ...string) string {
 	expression := sidecarStorageFresh(sidecarStorageSelector(environment, metric, matchers...), settings.MetricFreshness)
@@ -479,7 +493,7 @@ func computeAlarmRule(class string, kinds []string, symptom string, action strin
 		class: class,
 		expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
 			return map[string]string{
-				"alarms": computeIncrease(environment, computeMetricAlarms, settings.AlarmWindow, "", "kind=~"+strconv.Quote(strings.Join(kinds, "|"))),
+				"alarms": computeCounted(environment, settings, computeMetricAlarms, settings.AlarmWindow, "", "kind=~"+strconv.Quote(strings.Join(kinds, "|"))),
 			}
 		},
 		judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
@@ -493,10 +507,10 @@ func computeAlarmRule(class string, kinds []string, symptom string, action strin
 	}
 }
 
-// computeAlarmRule's, as a warning.
+// computeAlarmRule for an alarm that is a finding to review and wakes nobody.
 func computeAlarmWarnRule(class string, kinds []string, symptom string, action string) *computeRule {
 	rule := computeAlarmRule(class, kinds, symptom, action)
-	rule.warns = true
+	rule.tier = tierWarn
 	return rule
 }
 
@@ -512,8 +526,8 @@ func computeShareText(name string, part float64, whole float64) string {
 // §33's metric names, urnetwork_compute_*, as the compute block, taskworker's compute jobs and searchsigner publish
 // them, each label an opaque id or a closed set. TestComputeMetricNamesAreDocumented holds each to SIGNALS.md §33.
 const (
-	// a job's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, search_payer_transfer,
-	// search_nonce_unknown, search_sanctions_record, search_base_disagree, search_row_retained)
+	// a job's, the broker's, api's or searchsigner's alarm, by kind: SIGNALS.md §33 lists every one with its class, and
+	// TestEveryComputeAlarmKindHasItsRule holds each kind the code raises to a rule or a written reason
 	computeMetricAlarms = "urnetwork_compute_alarms_total"
 	// A closed UTC day's fleet cache alarm by catalog model.
 	computeMetricCacheDay = "urnetwork_compute_cache_day_page"
@@ -574,6 +588,8 @@ const (
 	computeMetricMargin       = "urnetwork_compute_margin_ratio"
 	// a direct provider's costliest worst case, in nano-USD
 	computeMetricDirectWorstCase = "urnetwork_compute_direct_worst_case_nano_usd"
+	// a provider's listed models that take no new work, too few instances serving them
+	computeMetricModelsUnavailable = "urnetwork_compute_models_unavailable"
 )
 
 // Every metric §33 names, for the test that holds them to SIGNALS.md.
@@ -588,7 +604,7 @@ var computeMetricNames = []string{
 	computeMetricSearchSettled, computeMetricSearchDayUnbalanced, computeMetricSignerUnsettled,
 	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchFloat, computeMetricSearchScreenAge,
 	computeMetricReconcileGap, computeMetricCanaryGap,
-	computeMetricMargin, computeMetricDirectWorstCase,
+	computeMetricMargin, computeMetricDirectWorstCase, computeMetricModelsUnavailable,
 }
 
 // §33's five signals, one a family, in its order.

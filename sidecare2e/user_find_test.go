@@ -25,17 +25,31 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// FIND-1's hosted leg searches code, files and signed vault notes from an enrolled app.
+// FIND-1: a search over everything Dana has, on her phone, through MCP and at her terminal, on a hosted store and on
+// her own NAS.
 func TestE2eUserFind1(t *testing.T) {
+	runUserFind1(t, newUserVariantRun(t, "FIND-1", userVariantHosted, userVariantStore))
+}
+
+// FIND-1 in a team: a phone parked for Dana's consent, and a vault Ben shares with it. Only a Team keeps its records on
+// the hosted store, so it runs there alone.
+func TestE2eUserFind1Team(t *testing.T) {
+	runUserFind1Team(t, newUserVariantRun(t, "FIND-1", userVariantHosted))
+}
+
+// FIND-1's results held to the shared corpus oracle, version by version, through a dropped cache, the store's outage
+// and the repo's index going off, from an enrolled app on hosted.
+func TestE2eUserFind1Corpus(t *testing.T) {
 	requireUserFindHosted(t)
 	stock := readUserFind1StockRun(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newCaseClose(t, "FIND-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if stock != nil {
@@ -47,6 +61,8 @@ func TestE2eUserFind1(t *testing.T) {
 		userFindCaptureEvs(t, world, privacy)
 		queryCanary := privacy.CanaryText("file query")
 		noteCanary := privacy.CanaryText("vault note")
+		closing.Plant(world.T3().Net().Capture(), "file query", queryCanary)
+		closing.Plant(world.T3().Net().Capture(), "vault note", noteCanary)
 		network, err := world.AddNetwork(ctx, "dana", 1, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -81,22 +97,73 @@ func TestE2eUserFind1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		if err := owner.Sidecar().BindSearchWrites(writer); err != nil {
 			t.Fatal(err)
 		}
-		exerciseUserFindFiles(ctx, t, world, network, phone, writer, privacy, queryCanary, stock)
+		files := exerciseUserFindFiles(ctx, t, world, network, phone, writer, privacy, queryCanary, stock)
 		t.Log("the phone checked its hosted file results against the corpus oracle")
 		exerciseUserFindVault(ctx, t, world, network, phone, writer, noteCanary, true)
 		for _, finding := range privacy.Scan() {
 			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
 		}
+		closing.Screens().Says(userVariantPhone, userFind1Opened, "Kingfishers on the river", "The first survey.")
+		closing.Screens().Says(userVariantPhone, userFind1Reopened, "Marshland at the inlet")
+		finishUserFindPhone(ctx, t, closing, network, phone, files, "repo_create by laptop", "repo_grant by laptop", userFind1ErasesFirst)
 		if stock != nil {
 			stock.completed = true
 		}
 	})
+}
+
+// FIND-2: a phone asks its person's own indexers, then a team's, for older mail and files, on a hosted store and on her
+// own NAS.
+func TestE2eUserFind2(t *testing.T) {
+	runUserFind2(t, newUserVariantRun(t, "FIND-2", userVariantHosted, userVariantStore))
+}
+
+// FIND-2's lying indexer: the phone's own check names it, and a false match goes once a device with the text looked.
+func TestE2eUserFind2Lies(t *testing.T) {
+	runUserFind2Lies(t, newUserVariantRun(t, "FIND-2", userVariantHosted, userVariantStore))
+}
+
+// FIND-3: an agent searches a repository of 5,000 files with rg and with grep, and gets what each program prints.
+func TestE2eUserFind3(t *testing.T) {
+	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
+// FIND-3's other ways in: grep, a regex `search`, the terminal and MCP. Also a refused flag, the workspace, a tainted
+// run's file, and the index off.
+func TestE2eUserFind3Tools(t *testing.T) {
+	runUserFind3Tools(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
+// What FIND-3 holds for every flag of DESIGN-COMPUTE §32.4's table, on the laptop and on the phone.
+func TestE2eUserFind3Flags(t *testing.T) {
+	runUserFind3Flags(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
+// Also in FIND-3: rg over a worktree cloned sparse searches the paths the clone left unfetched too, and fetches the
+// candidates among them alone.
+func TestE2eUserFind3SparseWorktree(t *testing.T) {
+	runUserFind3SparseWorktree(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
+// FIND-4: agents change files on Dana's laptop, and the next search on each of her devices shows every change and
+// nothing a change took away, on a hosted store and on her own NAS.
+func TestE2eUserFind4(t *testing.T) {
+	runUserFind4(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+}
+
+// FIND-4's step 6, and the store away: a phone out of reach of the store answers from its copies and says how old they
+// are, and it catches up once it is back, whether the phone went offline or the device that holds the store.
+func TestE2eUserFind4Away(t *testing.T) {
+	runUserFind4Away(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+}
+
+// Also in FIND-4: a 3 MiB log changes in its second MiB, a text file turns binary, and rg prints the same with the repo's
+// index off.
+func TestE2eUserFind4Unindexed(t *testing.T) {
+	runUserFind4Unindexed(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
 type userFind1StockRun struct {
@@ -145,11 +212,13 @@ func (self *userFind1StockRun) report(t testing.TB) {
 // Exercises the vault without opening a view or asking the reader to sync.
 // The app's running Record component must hear the signed changes on its own.
 func TestE2eUserFind1PassiveVault(t *testing.T) {
-	requireUserFindHosted(t)
+	run := newUserVariantRun(t, "FIND-1", userVariantHosted)
+	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "FIND-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		privacy := sidecartest.NewPrivacyCapture()
@@ -176,14 +245,85 @@ func TestE2eUserFind1PassiveVault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
+		note := privacy.CanaryText("passive vault note")
+		closing.Plant(world.T3().Net().Capture(), "passive vault note", note)
+		vault := exerciseUserFindVault(ctx, t, world, network, phone, writer, note, false)
+		loseUserFindEvs(t, world, run, func() {
+			hits := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: "marshland", RepoIds: vault, Remote: sdk.SidecarSearchRemoteOff})
+			if len(hits) != 1 || hits[0].Title != "Marshland at the inlet" {
+				t.Fatalf("with evs away the phone shows %d hits, wanted the note that was not erased", len(hits))
+			}
 		})
-		exerciseUserFindVault(ctx, t, world, network, phone, writer, privacy.CanaryText("passive vault note"), false)
 		for _, finding := range privacy.Scan() {
 			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
 		}
+		closing.Screens().Says(userVariantPhone, userFind1Reopened, "Marshland at the inlet")
+		finishUserFindPhone(ctx, t, closing, network, phone, nil, userFind1ErasesFirst)
+		run.Complete()
 	})
+}
+
+// Holds the close of a case on Dana's laptop and one phone to what the two did: the phone's admission, the files, their
+// versions and what evs drew for them, and every statement of her log after the admission. Call it last, while the
+// phone is open.
+func finishUserFindPhone(ctx context.Context, t testing.TB, closing *caseClose, network *WorldNetwork, phone *sdk.Sidecar,
+	files []*caseRepoFile, statements ...string) {
+	t.Helper()
+	closing.expect(userFindPhoneNetwork(network, phone, files, statements...))
+	closing.finish(ctx, t)
+}
+
+// Dana's network for the close: her laptop, her phone, the files written and the statements signed.
+func userFindPhoneNetwork(network *WorldNetwork, phone *sdk.Sidecar, files []*caseRepoFile, statements ...string) *caseNetwork {
+	return &caseNetwork{
+		network: network.T3Network, client: network.Owner().Follower().Client(),
+		deviceNames: map[sidecar.Id]string{
+			network.Owner().Sidecar().Identity().SidecarId: userVariantLaptop, phone.Core().Identity().SidecarId: userVariantPhone,
+		},
+		files: files, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+		statements: append([]string{"sidecar_admit by laptop"}, statements...),
+	}
+}
+
+// The laptop becomes the vault's admin with the person's first erasure there.
+const userFind1ErasesFirst = "repo_admin by laptop"
+
+// What the phone of FIND-1's own worlds shows, by the name its close reads it under.
+const (
+	userFind1Opened   = "an opened hit"
+	userFind1Hits     = "its hits"
+	userFind1Reopened = "its hits after the erasure"
+)
+
+// Tells the case's close what the phone shows.
+func showUserFind1(what string, text string) {
+	caseCloseRunning.Load().Screens().Showed(userVariantPhone, what, text)
+}
+
+// Gives the close each hit as the phone shows it.
+func showUserFind1Hits(hits ...*sdk.SidecarSearchHit) {
+	for _, hit := range hits {
+		showUserFind1(userFind1Hits, strings.Join([]string{hit.Title, hit.Path, hit.Snippet}, "\n"))
+	}
+}
+
+// With chaos, the hosted evs stops while check runs, and starts again.
+func loseUserFindEvs(t testing.TB, world *World, run *userVariantRun, check func()) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop evs: %v", err)
+	}
+	check()
+	if _, available := world.Block(WorldBlockEvs).Status(); available {
+		t.Fatal("evs did not stay stopped")
+	}
+	if err := world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("start evs again: %v", err)
+	}
+	run.AddFaults(1)
 }
 
 // The hosted fixture has no Community store indexer.
@@ -212,7 +352,7 @@ func userFindCaptureEvs(t testing.TB, world *World, privacy *sidecartest.Privacy
 // The laptop writes a small corpus into an indexed repo. The phone warms its
 // cache as an app does, then checks local result pages against the corpus oracle.
 func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, phone *sdk.Sidecar,
-	writer *sidecar.EvsClient, privacy *sidecartest.PrivacyCapture, queryCanary string, stock *userFind1StockRun) {
+	writer *sidecar.EvsClient, privacy *sidecartest.PrivacyCapture, queryCanary string, stock *userFind1StockRun) []*caseRepoFile {
 	t.Helper()
 	owner := network.Owner()
 	ownerId, phoneId := owner.Sidecar().Identity().SidecarId, phone.Core().Identity().SidecarId
@@ -243,6 +383,7 @@ func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, netw
 		{path: warmPath, content: "Terns at the inlet\nA control outside the search results."},
 	}
 	contents := map[string]string{}
+	files := []*caseRepoFile{}
 	witnessIndex := -1
 	if stock != nil {
 		witnessIndex = int(stock.seed % uint64(len(documents)))
@@ -266,6 +407,7 @@ func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, netw
 			t.Fatal(err)
 		}
 		contents[doc.path] = doc.content
+		files = append(files, &caseRepoFile{repo: repo, path: doc.path, versions: []*caseFileWrite{{deviceName: userVariantLaptop, byteCount: len(doc.content)}}})
 		if index == witnessIndex {
 			witness = info
 		}
@@ -292,6 +434,7 @@ func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, netw
 			file.SignerSidecarId.String() != ownerId.String() || (version > 0 && file.Version != version) {
 			t.Fatalf("open %s from the phone: wrong content, version or signer", path)
 		}
+		showUserFind1(userFind1Opened, string(file.Data))
 		return file
 	}
 	readStart := len(privacy.RequestLog(""))
@@ -345,6 +488,7 @@ func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, netw
 			}
 			delete(want, hit.Path)
 		}
+		showUserFind1Hits(hits...)
 		return hits
 	}
 	start := len(privacy.RequestLog(""))
@@ -396,6 +540,7 @@ func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, netw
 	repoIds := sdk.NewIdList()
 	repoIds.Add(sdkRepoId)
 	check("kingfishers", "kingfishers", "", repoIds)
+	return files
 }
 
 // A fresh read through the enrolled phone's EVS client witnesses the outage
@@ -454,18 +599,13 @@ func (self *userFind1StockRun) checkCorpus(ctx context.Context, t testing.TB, wo
 }
 
 // Holds a page across a signed vault erasure, then opens a fresh search after
-// the phone's record reader observes the erased copy.
+// the phone's record reader observes the erased copy. Returns the vault as a search names it: no index is built of it
+// here, and a search of every repo leaves out one without an index.
 func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, phone *sdk.Sidecar,
-	writer *sidecar.EvsClient, noteCanary string, watch bool) {
+	writer *sidecar.EvsClient, noteCanary string, watch bool) *sdk.IdList {
 	t.Helper()
 	owner, member := network.Owner(), network.MemberId()
-	vault, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &member, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("create the member's encrypted vault: %v", err)
-	}
-	vaultId := vault.RepoId()
+	vaultId := openUserFindVault(ctx, t, owner.Sidecar(), writer, owner.Follower().Client(), member)
 	// The laptop created the vault after the phone's initial admission.
 	// Verify that configuration before checking its effect on the phone.
 	config := phone.Core().ConfigFollower().Client()
@@ -489,6 +629,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
+	settleUserFindRecord(ctx, t, record)
 	note := func(text string) *sidecar.RecordEntryRef {
 		t.Helper()
 		refs, err := record.Writer().Append(&sidecar.RecordDraft{
@@ -496,7 +637,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 			Body: &protocol.CoordinationBody{Text: text},
 		})
 		if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultId || refs[0].Spooled {
-			t.Fatalf("file the signed vault note: %v", err)
+			t.Fatalf("file the signed vault note: %+v, %v", refs, err)
 		}
 		if err := record.Land(ctx, refs); err != nil {
 			t.Fatal(err)
@@ -551,6 +692,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	if !slices.Contains(titles, targetText) || !slices.Contains(titles, survivorText) {
 		t.Fatal("search returned different notes from those signed by the laptop")
 	}
+	showUserFind1Hits(original.hits.Get(0), original.hits.Get(1))
 	first, pages, handle := awaitUserFindVaultPage(ctx, t, search, request)
 	defer handle.Cancel()
 	if first.done || first.hits.Len() != 1 {
@@ -562,7 +704,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	if err != nil || erased == nil || erased.ErasureId == (sidecar.Id{}) || !slices.Equal(erased.Erased, []sidecar.Id{target.EntryId}) {
 		t.Fatalf("erase the target note from the laptop: %v", err)
 	}
-	marks, err := vault.ReadErasures(ctx, 0)
+	marks, err := writer.Repo(vaultId).ReadErasures(ctx, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,6 +745,8 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	if survivingHit.Title != survivorText || survivingHit.RepoId == nil || survivingHit.RepoId.String() != repoId.String() {
 		t.Fatal("the reopened search returned a different note")
 	}
+	showUserFind1(userFind1Reopened, survivingHit.Title)
+	return repos
 }
 
 // A new search may race an in-flight passive refresh. Reopen only the starting
@@ -629,6 +773,79 @@ func awaitUserFindVaultPage(ctx context.Context, t testing.TB, search *sdk.Sidec
 		}
 	})
 	return result, pages, handle
+}
+
+// A device keeps the entries it makes before its person has a vault, and any newer one waits behind them for the time of
+// its next try. They are filed now.
+func settleUserFindRecord(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error { return record.Flush(ctx) }); err != nil {
+		t.Fatalf("file the entries the device kept: %v", err)
+	}
+}
+
+// The member's vault, made here where none of their devices has made one. A device files it by itself once it has
+// something to write there, so two can: the earlier RepoCreate names the vault, and RecordVault deletes the other.
+func openUserFindVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, evs *sidecar.EvsClient, config *sidecar.ConfigClient, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	// a journal beside the device's own, whose filing may be under way
+	store, err := core.LocalStore().Directory("find-vault", "record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerId := core.Identity().SidecarId
+	vault, err := sidecar.NewRecordVault(&sidecar.RecordVaultArgs{
+		SidecarId: writerId, Client: evs, Store: store, Authority: &userFindVaultAuthority{config: config},
+		Auth: func() sidecar.RecordAuthView { return sidecar.NewRecordAuthView(config.State()) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vaultId, err := vault.Ensure(ctx)
+	if err != nil {
+		t.Fatalf("make the member's encrypted vault: %v", err)
+	}
+	var last error
+	awaitPassiveVaultT3(t, ctx, "the device's key of the member's vault", func(ctx context.Context) (bool, error) {
+		if _, err := evs.Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(writerId)); err != nil {
+			if last == nil || last.Error() != err.Error() {
+				t.Logf("the vault %s has no key here yet: %v", vaultId, err)
+			}
+			last = err
+			return false, nil
+		}
+		return true, nil
+	})
+	return vaultId
+}
+
+// Says which device may make its member's vault: one the member consented to.
+type userFindVaultAuthority struct {
+	config *sidecar.ConfigClient
+}
+
+// See sidecar.RecordVaultAuthority.
+func (self *userFindVaultAuthority) VaultCreator(sidecarId sidecar.Id, memberId sidecar.Id) bool {
+	acl, err := self.config.State().Acl()
+	return err == nil && acl.ConsentedFor(sidecarId, memberId)
+}
+
+// Longer than the pause between two calls of one round of an app's.
+const userFindStill = 2 * time.Second
+
+// Waits until count has stood for still: the devices' own work, which their person asked nothing of, is at rest.
+func awaitUserFindStill(ctx context.Context, t testing.TB, still time.Duration, count func() int) {
+	t.Helper()
+	last, since := -1, time.Time{}
+	awaitPassiveVaultT3(t, ctx, "the app's own requests to end", func(context.Context) (bool, error) {
+		if now := count(); now != last {
+			last, since = now, time.Now()
+		}
+		return still <= time.Since(since), nil
+	})
 }
 
 // Counts only a current whole-repo lease for the enrolled phone.
@@ -738,17 +955,27 @@ func awaitUserFindPage(ctx context.Context, t testing.TB, pages <-chan userFindP
 // Reads each full page and checks that the app can reach its terminal state.
 func readUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
 	t.Helper()
+	hits, ended := listUserFindResults(ctx, t, search, query)
+	if ended != nil {
+		t.Fatalf("search did not complete: %+v", ended)
+	}
+	return hits
+}
+
+// Reads each full page of one search. Where the search stops short of its end, ended says how it stopped.
+func listUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) (
+	hits []*sdk.SidecarSearchHit, ended *sdk.SidecarSearchProgress) {
+	t.Helper()
 	pageSize := int(query.PageSize)
 	if pageSize == 0 {
 		pageSize = 50
 	}
 	pages, handle := startUserFindSearch(ctx, search, query)
 	defer handle.Cancel()
-	var hits []*sdk.SidecarSearchHit
 	for {
 		page := awaitUserFindPage(ctx, t, pages, pageSize)
 		if page.progress.Code != "" || page.progress.Waiting != "" {
-			t.Fatalf("search did not complete: %+v", page.progress)
+			return nil, page.progress
 		}
 		for index := 0; index < page.hits.Len(); index++ {
 			hit := page.hits.Get(index)
@@ -758,7 +985,7 @@ func readUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarS
 			hits = append(hits, hit)
 		}
 		if page.done {
-			return hits
+			return hits, nil
 		}
 		handle.More(query.PageSize)
 	}

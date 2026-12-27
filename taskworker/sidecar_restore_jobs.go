@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecarrestore"
 )
 
@@ -31,6 +32,11 @@ func runSidecarRestoreOrphanLog(ctx context.Context, host *sidecar.ServiceHost, 
 		Tasks:  host.Tasks,
 		Budget: host.Budget,
 		Now:    host.ClockOrReal().Now,
+		Clock:  host.ClockOrReal(),
+		Paused: func() bool {
+			config := server.CurrentSidecarConfig()
+			return config.Reseed() || config.RestoreHold()
+		},
 	}, args)
 	if errors.Is(err, sidecarrestore.ErrOrphanLogJobArgs) {
 		glog.Errorf("[restore]%s with args that name no orphaned log, dropped: %v\n", sidecarrestore.OrphanLogJobName, err)

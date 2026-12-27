@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -289,6 +290,16 @@ func TestNetworkRemoveLastTeamOwnerAnswerShape(t *testing.T) {
 	want := `{"error":{"message":` + string(messageJson) + `,"code":"last_team_owner","team_network_id":` + string(teamNetworkIdJson) + `,"team_network_name":"synthetic-team"}}`
 	if string(body) != want {
 		t.Fatalf("refusal body = %s, want %s", body, want)
+	}
+
+	// where only the IdP keeps the others out, a code of its own: an app that
+	// knows last_team_owner adds that another member must become an Owner,
+	// which alone does not help here, and shows the message alone for any
+	// other code, so the message names the team
+	throughIdp := networkRemoveLastTeamOwnerError(&model.LastOwnerTeam{NetworkId: teamNetworkId, NetworkName: "synthetic-team", ThroughIdp: true})
+	if throughIdp.Error.Code != "last_team_idp_owner" || !strings.Contains(throughIdp.Error.Message, `only Owner of the team "synthetic-team" who has signed in through the IdP`) ||
+		throughIdp.Error.TeamNetworkId == nil || *throughIdp.Error.TeamNetworkId != teamNetworkId || throughIdp.Error.TeamNetworkName != "synthetic-team" {
+		t.Fatalf("the refusal of the last Owner through the IdP = %+v", throughIdp.Error)
 	}
 
 	for _, message := range []string{

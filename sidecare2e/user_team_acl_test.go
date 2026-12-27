@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -42,13 +41,7 @@ const (
 
 // Invited devices exchange build notes, then a counted suspension ends one stream until the team lifts it.
 func TestE2eUserTeam4(t *testing.T) {
-	userTeam4HostedSockets(t, true, userTeam4StockQualification(t))
-}
-
-// Ben and Ana's second signature ends both ends of Fay's socket. Cleo's
-// concurrent connection to the same listener remains usable throughout.
-func TestE2eUserTeam4HostedSocketAuthority(t *testing.T) {
-	userTeam4HostedSockets(t, false, nil)
+	userTeam4HostedSockets(t, userTeam4StockQualification(t))
 }
 
 type userTeam4Qualification struct {
@@ -93,15 +86,15 @@ func userTeam4StockQualification(t *testing.T) *userTeam4Qualification {
 	return qualification
 }
 
-func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification *userTeam4Qualification) {
+// Runs the socket scope of TEAM-4: a grant, the suspension that Ben proposes and Ana signs, and the grant after it is
+// lifted. qualification is nil where no scheduled row asked for the run.
+func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted authority fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted authority fixture")
+	closing := newCaseClose(t, "TEAM-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
-		settings.NetworkCount = 0
+		settings.NetworkCount, settings.CaseClose = 0, closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
@@ -124,13 +117,10 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 			world.FailProgress(t, "create the hosted team", err, nil)
 		}
 		ana := team.Owner.Devices()[0]
-		if verifyInvitations {
-			userTeam4PersonalSession(ctx, t, team.Owner.WorldPerson)
-			userTeam4SwitchToTeam(ctx, t, world, team, team.Owner)
-		}
-		benJoin := userTeam4Enroll(ctx, t, world, team, ana, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN, verifyInvitations)
-		fayJoin := userTeam4Enroll(ctx, t, world, team, ana, "fay", bridge.MemberRole_MEMBER_ROLE_ADMIN, verifyInvitations)
-		cleoJoin := userTeam4Enroll(ctx, t, world, team, ana, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, verifyInvitations)
+		userTeam4OwnerSession(ctx, t, team.Owner)
+		benJoin := userTeam4Enroll(ctx, t, world, team, ana, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN, true)
+		fayJoin := userTeam4Enroll(ctx, t, world, team, ana, "fay", bridge.MemberRole_MEMBER_ROLE_ADMIN, true)
+		cleoJoin := userTeam4Enroll(ctx, t, world, team, ana, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, true)
 		ben, fay, cleo := benJoin.device, fayJoin.device, cleoJoin.device
 		if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
 			Owners: [][]byte{team.Owner.MemberId.Bytes()}, Admins: [][]byte{benJoin.member.MemberId.Bytes(), fayJoin.member.MemberId.Bytes()},
@@ -171,66 +161,56 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 			world.FailProgress(t, "listen on the team's build socket", err, nil)
 		}
 		defer build.Close()
-		var fayBinding, cleoBinding *sidecar.SidecarIdentityBinding
-		if verifyInvitations {
-			fayBinding = userTeam4ReadBinding(ctx, t, world, team, ana, fayJoin, pin)
-			cleoBinding = userTeam4ReadBinding(ctx, t, world, team, ana, cleoJoin, pin)
-		} else {
-			restricted, err := world.Listen(ctx, ana, restrictedName, nil, nil)
-			if err != nil {
-				world.FailProgress(t, "listen on the team's maintenance socket", err, nil)
-			}
-			defer restricted.Close()
-			for _, peer := range []*sidecart3.T3Device{fay, cleo} {
-				checkUserTeam4Socket(t, ana, peer, buildName, true)
-				checkUserTeam4Socket(t, ana, peer, restrictedName, false)
-				denyUserTeam4Socket(ctx, t, peer, restrictedName)
-			}
+		fayBinding := userTeam4ReadBinding(ctx, t, world, team, ana, fayJoin, pin)
+		cleoBinding := userTeam4ReadBinding(ctx, t, world, team, ana, cleoJoin, pin)
+		restricted, err := world.Listen(ctx, ana, restrictedName, nil, nil)
+		if err != nil {
+			world.FailProgress(t, "listen on the team's maintenance socket", err, nil)
+		}
+		defer restricted.Close()
+		for _, peer := range []*sidecart3.T3Device{fay, cleo} {
+			checkUserTeam4Socket(t, ana, peer, buildName, true)
+			checkUserTeam4Socket(t, ana, peer, restrictedName, false)
+			denyUserTeam4Socket(ctx, t, peer, restrictedName)
 		}
 		grantId := userTeam4BuildGrant(t, ana, fay, buildName)
 		fayFlow := openUserTeam4Socket(ctx, t, fay, build, buildName)
 		cleoFlow := openUserTeam4Socket(ctx, t, cleo, build, buildName)
-		var fayTicket, cleoTicket sidecar.Id
-		if verifyInvitations {
-			fayTicket = userTeam4VerifiedTicket(t, ana, fayJoin.member.Name, fayFlow, fayBinding, pin, grantId)
-			cleoGrantId := userTeam4BuildGrant(t, ana, cleo, buildName)
-			cleoTicket = userTeam4VerifiedTicket(t, ana, cleoJoin.member.Name, cleoFlow, cleoBinding, pin, cleoGrantId)
-			if fayTicket == cleoTicket {
-				t.Fatal("the two invited clients used the same admission ticket")
-			}
+		fayTicket := userTeam4VerifiedTicket(t, ana, fayJoin.member.Name, fayFlow, fayBinding, pin, grantId)
+		cleoGrantId := userTeam4BuildGrant(t, ana, cleo, buildName)
+		cleoTicket := userTeam4VerifiedTicket(t, ana, cleoJoin.member.Name, cleoFlow, cleoBinding, pin, cleoGrantId)
+		if fayTicket == cleoTicket {
+			t.Fatal("the two invited clients used the same admission ticket")
 		}
-		fayFlow.exchange(t, "Fay before the proposal")
-		cleoFlow.exchange(t, "Cleo before the proposal")
-		if verifyInvitations {
-			t.Logf("Fay and Cleo exchanged their first build notes on distinct verified tickets at or above policy position %d", pin.GetVersion())
-		}
+		fayFlow.converse(t, closing, userTeam4Fay, "Fay before the proposal")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo before the proposal")
+		t.Logf("Fay and Cleo exchanged their first build notes on distinct verified tickets at or above policy position %d", pin.GetVersion())
 
 		fayId := fay.Sidecar().Identity().SidecarId
 		suspendId := sidecar.NewId()
 		suspend := &bridge.Suspend{Subject: fayId.Bytes(), SuspendId: suspendId.Bytes()}
-		if !verifyInvitations {
-			signed, err := controlPlaneSignStatement(team.T3Network, ben, bridge.SignedType_SIGNED_SUSPEND, suspend, time.Minute)
-			if err != nil {
-				t.Fatal(err)
-			}
-			status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/config/delta", ben.Bearer(), &controller.NetworkConfigDeltaArgs{Signed: signed})
-			var refusal model.ConfigLogRefusal
-			if err != nil || status != http.StatusForbidden || json.Unmarshal(answer, &refusal) != nil || refusal.Code != "config_refused" ||
-				refusal.Tip == nil || refusal.Tip.N != pin.GetVersion() || !bytes.Equal(refusal.Tip.Chain, pin.GetChain()) {
-				t.Fatalf("Ben's unilateral suspension did not receive the config refusal at the same tip: HTTP %d, %v", status, err)
-			}
+		signed, err := controlPlaneSignStatement(team.T3Network, ben, bridge.SignedType_SIGNED_SUSPEND, suspend, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/config/delta", ben.Bearer(), &controller.NetworkConfigDeltaArgs{Signed: signed})
+		var refusal model.ConfigLogRefusal
+		if err != nil || status != http.StatusForbidden || json.Unmarshal(answer, &refusal) != nil || refusal.Code != "config_refused" ||
+			refusal.Tip == nil || refusal.Tip.N != pin.GetVersion() || !bytes.Equal(refusal.Tip.Chain, pin.GetChain()) {
+			t.Fatalf("Ben's unilateral suspension did not receive the config refusal at the same tip: HTTP %d, %v", status, err)
 		}
 		first, proposalId := proposeUserTeam4Authority(ctx, t, team, ben, bridge.SignedType_SIGNED_SUSPEND, suspend)
 		if first.GetVersion() != pin.GetVersion()+1 || ana.Follower().Client().State().Suspended(fayId) {
 			t.Fatal("Ben's signed proposal did not stay pending at the next position")
 		}
-		if verifyInvitations {
-			userTeam4CheckStanding(t, first, fayId, false, ana, fay, cleo)
-		}
+		userTeam4CheckStanding(t, first, fayId, false, ana, fay, cleo)
 		checkUserTeam4Socket(t, ana, fay, buildName, true)
-		fayFlow.exchange(t, "Fay with one signature")
-		cleoFlow.exchange(t, "Cleo with one signature")
+		fayFlow.converse(t, closing, userTeam4Fay, "Fay with one signature")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo with one signature")
 
+		if !userTeam4ContractForwards(ctx, ana, fay) {
+			t.Fatal("Fay's open socket runs on no contract")
+		}
 		const adoptionBound = 5 * time.Second
 		start := time.Now()
 		revokeCtx, cancelRevoke := context.WithTimeout(ctx, adoptionBound)
@@ -242,21 +222,18 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 		if state := ana.Follower().Client().State(); !state.Suspended(fayId) || len(state.OpenProposalIds()) != 0 {
 			t.Fatal("the completing signature did not close the proposal and suspend Fay")
 		}
-		if verifyInvitations {
-			userTeam4CheckStanding(t, denial, fayId, true, ana, fay, cleo)
-		}
+		userTeam4CheckStanding(t, denial, fayId, true, ana, fay, cleo)
 		fayFlow.expectRevoked(t, start.Add(adoptionBound))
 		revokeElapsed := time.Since(start)
-		if verifyInvitations && adoptionBound < revokeElapsed {
+		if adoptionBound < revokeElapsed {
 			t.Fatalf("both ends observed the counted suspension after %s, want at most %s", revokeElapsed, adoptionBound)
 		}
 		t.Logf("both ends observed the counted suspension by %s, at position %d", revokeElapsed, denial.GetVersion())
-		cleoFlow.exchange(t, "Cleo after the completing signature")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo after the completing signature")
 		checkUserTeam4Socket(t, ana, fay, buildName, false)
 		checkUserTeam4Socket(t, ana, cleo, buildName, true)
-		if !verifyInvitations {
-			denyUserTeam4Socket(ctx, t, fay, buildName)
-		}
+		denyUserTeam4Socket(ctx, t, fay, buildName)
+		awaitUserTeam4SuspensionAtApi(ctx, t, team, ana, fay, denial)
 
 		lift, liftId := proposeUserTeam4Authority(ctx, t, team, ben, bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{
 			Subject: fayId.Bytes(), SuspendId: suspendId.Bytes(),
@@ -264,9 +241,7 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 		if !ana.Follower().Client().State().Suspended(fayId) {
 			t.Fatal("one signature lifted the counted suspension")
 		}
-		if verifyInvitations {
-			userTeam4CheckStanding(t, lift, fayId, true, ana, fay, cleo)
-		}
+		userTeam4CheckStanding(t, lift, fayId, true, ana, fay, cleo)
 		grantStart := time.Now()
 		grantCtx, cancelGrant := context.WithTimeout(ctx, adoptionBound)
 		defer cancelGrant()
@@ -274,24 +249,20 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 		if err != nil || grant.GetVersion() != lift.GetVersion()+1 || ana.Follower().Client().State().Suspended(fayId) {
 			world.FailProgress(t, "lift the suspension by two signatures", fmt.Errorf("pin %v after %d: %v", grant, lift.GetVersion(), err), nil)
 		}
-		if verifyInvitations {
-			userTeam4CheckStanding(t, grant, fayId, false, ana, fay, cleo)
-		}
+		userTeam4CheckStanding(t, grant, fayId, false, ana, fay, cleo)
 		fayReturn := openUserTeam4Socket(grantCtx, t, fay, build, buildName)
-		if verifyInvitations {
-			restoredGrantId := userTeam4BuildGrant(t, ana, fay, buildName)
-			restoredTicket := userTeam4VerifiedTicket(t, ana, fayJoin.member.Name, fayReturn, fayBinding, grant, restoredGrantId)
-			if !bytes.Equal(restoredGrantId, grantId) || restoredTicket == fayTicket || restoredTicket == cleoTicket {
-				t.Fatal("Fay's restored socket did not use a fresh ticket for the original build rule")
-			}
+		restoredGrantId := userTeam4BuildGrant(t, ana, fay, buildName)
+		restoredTicket := userTeam4VerifiedTicket(t, ana, fayJoin.member.Name, fayReturn, fayBinding, grant, restoredGrantId)
+		if !bytes.Equal(restoredGrantId, grantId) || restoredTicket == fayTicket || restoredTicket == cleoTicket {
+			t.Fatal("Fay's restored socket did not use a fresh ticket for the original build rule")
 		}
-		fayReturn.exchange(t, "Fay after the suspension lifts")
+		fayReturn.converse(t, closing, userTeam4Fay, "Fay after the suspension lifts")
 		if elapsed := time.Since(grantStart); adoptionBound < elapsed {
 			t.Fatalf("Fay could use the restored grant after %s, want at most %s", elapsed, adoptionBound)
 		} else {
 			t.Logf("Fay used the restored grant in %s, at position %d", elapsed, grant.GetVersion())
 		}
-		cleoFlow.exchange(t, "Cleo after Fay reconnects")
+		cleoFlow.converse(t, closing, userTeam4Cleo, "Cleo after Fay reconnects")
 		if qualification != nil {
 			// Consecutive seeds use the owner's, an admin's and a member's normal reads.
 			readers := [...]*sidecart3.T3Device{ana, ben, cleo}
@@ -299,6 +270,30 @@ func userTeam4HostedSockets(t *testing.T, verifyInvitations bool, qualification 
 			qualification.verifiedCuts = checkUserTeam4ConfigAvailability(ctx, t, world, reader, grant, policy, qualification.chaos)
 		}
 		checkUserTeam4HostedLog(ctx, t, team, before, grant, ben, ana, grantId, buildName, restrictedName)
+		// what each of them read of the other's words on the build socket
+		screens := closing.Screens()
+		screens.Says(userTeam1Ana, userTeam4Socket, "Fay before the proposal", "Fay after the suspension lifts", "Cleo after Fay reconnects")
+		screens.Says(userTeam4Fay, userTeam4Socket, "Fay with one signature", "Fay after the suspension lifts")
+		screens.Says(userTeam4Cleo, userTeam4Socket, "Cleo after the completing signature", "Cleo after Fay reconnects")
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: ana.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				ana.Sidecar().Identity().SidecarId: userTeam1Ana, ben.Sidecar().Identity().SidecarId: "Ben's laptop",
+				fayId: userTeam4Fay, cleo.Sidecar().Identity().SidecarId: userTeam4Cleo,
+			},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, reached: true,
+			statements: []string{
+				"repo_create(directory) by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"admin_set by Ana's laptop",
+				// Ben proposes to suspend Fay and to lift it, and Ana signs both
+				"authority_proposal by Ben's laptop", "authority_cosign by Ana's laptop",
+				"authority_proposal by Ben's laptop", "authority_cosign by Ana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.completed = true
 		}
@@ -420,6 +415,17 @@ func userTeam4PersonalSession(ctx context.Context, t testing.TB, person *WorldPe
 		t.Fatalf("open %s's personal network session: %v", person.Name, err)
 	}
 	person.PersonalRoot = "Bearer " + token
+}
+
+// Opens the Owner's session on her own network, which became the team in place (decision 854) and so names her membership.
+func userTeam4OwnerSession(ctx context.Context, t testing.TB, owner *WorldTeamMember) {
+	t.Helper()
+	token, signIn, err := model.MintNetworkSignIn(ctx, owner.UserId, owner.PersonalNetworkId, "password", false)
+	if err != nil || token == "" || signIn == nil || signIn.UserId != owner.UserId || signIn.NetworkId != owner.PersonalNetworkId ||
+		signIn.MemberId == nil || sidecar.Id(*signIn.MemberId) != owner.MemberId {
+		t.Fatalf("open %s's session on the team: %v", owner.Name, err)
+	}
+	owner.Root = "Bearer " + token
 }
 
 func userTeam4SwitchToTeam(ctx context.Context, t testing.TB, world *World, team *WorldTeam, member *WorldTeamMember) {
@@ -686,18 +692,53 @@ func checkUserTeam4HostedLog(ctx context.Context, t testing.TB, team *WorldTeam,
 	}
 }
 
-// Checks the genuine dial refusal against a listener that is otherwise available.
+// Whether a contract between the two devices still forwards at the platform, whichever of them opened it.
+func userTeam4ContractForwards(ctx context.Context, a, b *sidecart3.T3Device) bool {
+	aId, bId := server.Id(a.Sidecar().Identity().ClientId), server.Id(b.Sidecar().Identity().ClientId)
+	return model.HasOpenContractHole(ctx, aId, bId) || model.HasOpenContractHole(ctx, bId, aId)
+}
+
+// Waits until api's worker carried the suspension out (§8.6's one switch): the network's admin events name the entry
+// that took effect and the device it suspended, and no contract the device opened before it forwards any more.
+func awaitUserTeam4SuspensionAtApi(ctx context.Context, t testing.TB, team *WorldTeam, peer, suspended *sidecart3.T3Device, pin *bridge.AuthPin) {
+	t.Helper()
+	suspendedId := server.Id(suspended.Sidecar().Identity().SidecarId)
+	userRecoveryWait(ctx, t, fmt.Sprintf("what entry %d ends at api", pin.GetVersion()), func() (bool, error) {
+		recorded := slices.ContainsFunc(model.GetNetworkAdminEvents(ctx, team.NetworkId, 0, 1000), func(event *model.NetworkAdminEvent) bool {
+			return event.Action == model.AdminEventActionConfigPrefix+"authority_cosign" && event.TargetKind == model.AdminEventTargetSidecar &&
+				event.TargetId != nil && *event.TargetId == suspendedId
+		})
+		if !recorded {
+			return false, errors.New("no admin event names the suspended device")
+		}
+		if userTeam4ContractForwards(ctx, peer, suspended) {
+			return false, errors.New("a contract of the suspended device still forwards")
+		}
+		return true, nil
+	})
+}
+
+// Checks the genuine dial refusal against a listener that is otherwise available. A service that has not read the
+// network's log to its end answers unavailable and a time to ask again (§9.10), which is no verdict and is waited out.
 func denyUserTeam4Socket(ctx context.Context, t testing.TB, device *sidecart3.T3Device, name string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, err := device.Sidecar().Dial(ctx, name, nil)
-	if conn != nil {
-		conn.Close()
-	}
-	if !errors.Is(err, sidecar.ErrSocketDenied) && !errors.Is(err, sidecar.ErrSocketNoListener) {
-		t.Fatalf("%s's dial to %s returned a different result from the policy denial: %v", device.Name, name, err)
-	}
+	userRecoveryWait(ctx, t, fmt.Sprintf("the policy's denial of %s's dial to %s", device.Name, name), func() (bool, error) {
+		conn, err := device.Sidecar().Dial(ctx, name, nil)
+		if conn != nil {
+			conn.Close()
+			t.Fatalf("%s reached %s", device.Name, name)
+		}
+		var code *sidecar.SocketCodeError
+		if errors.Is(err, sidecar.ErrSocketUnavailable) && errors.As(err, &code) && 0 < code.RetryAfter {
+			return false, err
+		}
+		if !errors.Is(err, sidecar.ErrSocketDenied) && !errors.Is(err, sidecar.ErrSocketNoListener) {
+			t.Fatalf("%s's dial to %s returned a different result from the policy denial: %v", device.Name, name, err)
+		}
+		return true, nil
+	})
 }
 
 // The two application ends of one admitted socket stream.
@@ -746,6 +787,22 @@ func (self *userTeam4SocketFlow) exchange(t testing.TB, challenge string) {
 			t.Fatalf("the socket's %q challenge returned %q: %v", challenge, received, err)
 		}
 	}
+}
+
+// TEAM-4's devices beside Ana's, and what each of the four reads of the others' words, as its close names them.
+const (
+	userTeam4Fay    = "Fay's laptop"
+	userTeam4Cleo   = "Cleo's laptop"
+	userTeam4Socket = "the build socket"
+)
+
+// As exchange, for TEAM-4's close: device and Ana's laptop each read what the other wrote, and no service holds it.
+func (self *userTeam4SocketFlow) converse(t testing.TB, closing *caseClose, device string, challenge string) {
+	t.Helper()
+	self.exchange(t, challenge)
+	closing.Plant(closing.currentCapture(), "words on a socket", challenge)
+	closing.Screens().Showed(userTeam1Ana, userTeam4Socket, challenge)
+	closing.Screens().Showed(device, userTeam4Socket, challenge)
 }
 
 // Waits for the real revocation reset on both ends within one absolute deadline.

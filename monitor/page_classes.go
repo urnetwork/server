@@ -75,9 +75,9 @@ type pageClass struct {
 	hours pageHours
 }
 
-// §19.8 gives a set at risk and a cluster refusing writes one row, and its
-// business row gives a cluster's projected exhaustion and its cohort limit one
-// clause.
+// §19.8 gives a set at risk and a cluster refusing writes one row, a refused
+// drop job and a late mark past its bounds one, and its business row gives a
+// cluster's projected exhaustion and its cohort limit one clause.
 const (
 	pageRowClusterAtRisk    = "a set at_risk, or a cluster refusing writes"
 	pageActionClusterAtRisk = "the cold spare within 1 h of the page (19.10); restored within 4 h"
@@ -85,6 +85,8 @@ const (
 	pageActionCohort        = "19.9's cohorts row: date the move tool by the earliest projection, and confirm deletions and erasures pass"
 	pageRowLbMap            = "an interface map-stale, or a custom host pending past 20 min (W1)"
 	pageActionLbMap         = "that interface's lbmap and reload logs; else drain it (W1), naming its hosts"
+	pageRowDropIntegrity    = "a drop job refused {verify} or {mismatch}, or a late mark of a candidate whose bounds the horizon had passed (storage integrity)"
+	pageActionDropIntegrity = "19.10's drop rows: on {verify} or a late mark, `warpctl switches close <env> format2.deletes --why=...` (19.11)"
 )
 
 var pageClasses = []pageClass{
@@ -133,6 +135,12 @@ var pageClasses = []pageClass{
 		action:         "§15.9.1's shared names: the record written again by the rota",
 	},
 	{
+		class:          "mail-dns-hosted-bogus",
+		row:            "a mail record in a network's own zone answering bogus DNSSEC",
+		firstMilestone: "M9",
+		action:         "§15.9.1's bogus DNSSEC, an outage: §12.6's runbook",
+	},
+	{
 		class:          "mail-dns-repair-breaker",
 		row:            "the mail records breaker tripping",
 		firstMilestone: "M9",
@@ -158,9 +166,27 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "evs-drop-refused",
-		row:            "a drop job refused {verify} or {mismatch} (storage integrity)",
+		row:            pageRowDropIntegrity,
 		firstMilestone: "M10",
-		action:         "19.10's drop rows: on {verify}, format2's drop to observe (19.11)",
+		action:         pageActionDropIntegrity,
+	},
+	{
+		class:          "evs-drop-late-mark",
+		row:            pageRowDropIntegrity,
+		firstMilestone: "M10",
+		action:         pageActionDropIntegrity,
+	},
+	{
+		class:          "evs-deleted-more-than-replaced",
+		row:            "more stored content deleted than people replaced, removed or dropped (owner decision 1586)",
+		firstMilestone: "M10",
+		action:         "`warpctl switches close <env> format2.deletes --why=...` at once: every host reads observe within a minute (19.11)",
+	},
+	{
+		class:          "evs-drop-index-corrupt",
+		row:            "a drop job's list file failing its trailer or layout",
+		firstMilestone: "M10",
+		action:         "`sidecarctl evs drop-reindex <repo_id> <job_id>` rewrites the job's list files from its snap-0, kept for the repo's life",
 	},
 	{
 		// pager.NoticePageClass, named here as every class is named, by its literal
@@ -239,6 +265,48 @@ var pageClasses = []pageClass{
 		action:         computeGammaUnknownSpendAction,
 	},
 	{
+		class:          "compute-provider-uncredited",
+		row:            "a gamma payment uncredited 48 hours after it was paid",
+		firstMilestone: "M12",
+		action:         computeProviderUncreditedAction,
+	},
+	{
+		class:          "compute-direct-settle-unread",
+		row:            "a direct provider compute_direct_settle cannot ask about its calls",
+		firstMilestone: "M12",
+		action:         computeDirectSettleUnreadAction,
+	},
+	{
+		class:          "compute-direct-zero-retention",
+		row:            "a direct call whose provider did not show the zero retention the policy requires",
+		firstMilestone: "M12",
+		action:         computeDirectZeroRetentionAction,
+	},
+	{
+		class:          "compute-direct-receipts",
+		row:            "a direct provider out of the catalog for its day's failed receipts",
+		firstMilestone: "M12",
+		action:         computeDirectReceiptsAction,
+	},
+	{
+		class:          "compute-direct-receipts-suspend",
+		row:            "a direct provider whose receipts failed and which the broker could not suspend",
+		firstMilestone: "M12",
+		action:         computeDirectReceiptsSuspendAction,
+	},
+	{
+		class:          "compute-direct-mismatch-flag",
+		row:            "a direct call's model mismatch the ledger did not keep",
+		firstMilestone: "M12",
+		action:         computeDirectMismatchFlagAction,
+	},
+	{
+		class:          "compute-direct-settlement-key",
+		row:            "the broker's settlement key unreadable, every direct call refused",
+		firstMilestone: "M12",
+		action:         computeDirectSettlementKeyAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            computePolicyExpiringRow,
 		firstMilestone: "M12",
@@ -285,6 +353,24 @@ var pageClasses = []pageClass{
 		row:            "another compute plan's renewal, or the new plan's next bill, that its store has not changed in eight tries",
 		firstMilestone: "M12",
 		action:         "compute_other_plan's rows of 8 tries and more name the network, the store and the days owed; do it in the store's console before it bills, and refund a month billed twice",
+	},
+	{
+		class:          "compute-suspend-missed",
+		row:            "a network's suspension or resumption its enclaves did not take",
+		firstMilestone: "M14",
+		action:         computeSuspendMissedAction,
+	},
+	{
+		class:          "compute-enclave-room-unknown",
+		row:            "a room at the enclave provider that belongs to no enclave",
+		firstMilestone: "M14",
+		action:         computeEnclaveRoomUnknownAction,
+	},
+	{
+		class:          "compute-notice-unowed",
+		row:            "a billing notice owed in a process that sends none",
+		firstMilestone: "M12",
+		action:         computeNoticeUnowedAction,
 	},
 	{
 		class:          "compute-search-lapses",
@@ -341,6 +427,18 @@ var pageClasses = []pageClass{
 		action:         "compare the provider's usage with the devices'; a provider over-reporting leaves the catalog by the policy's next line",
 	},
 	{
+		class:          "compute-dispute-day",
+		row:            "a provider's disputes past the page's line by the ledger's own count of the UTC day",
+		firstMilestone: "M12",
+		action:         computeDisputeDayAction,
+	},
+	{
+		class:          "compute-provider-balance-unpaged",
+		row:            "a provider's low balance the broker could not record",
+		firstMilestone: "M12",
+		action:         computeProviderBalanceUnpagedAction,
+	},
+	{
 		class:          "compute-canary-gap",
 		row:            "a compute canary gap over 2%",
 		firstMilestone: "M12",
@@ -360,6 +458,12 @@ var pageClasses = []pageClass{
 		action:         "compute_provider_prices' exposure rule: hold the provider out of direct at the next sitting if the rise outruns the holds",
 	},
 	{
+		class:          "compute-model-instances-low",
+		row:            "a listed TEE model marked `unavailable` for too few instances",
+		firstMilestone: "M12",
+		action:         computeModelInstancesAction,
+	},
+	{
 		class:          "compute-op-stale",
 		row:            "a compute operation row open past 24 hours, or settled and unbooked past 60 s",
 		firstMilestone: "M12",
@@ -370,6 +474,36 @@ var pageClasses = []pageClass{
 		row:            "a web search row past 72 hours",
 		firstMilestone: "M13",
 		action:         "compute_search_purge's last run: no per-search row may outlive 72 hours",
+	},
+	{
+		class:          "compute-search-admissions-persistent",
+		row:            "the search admissions' Redis keeping what it holds on disk",
+		firstMilestone: "M13",
+		action:         computeSearchAdmissionsPersistentAction,
+	},
+	{
+		class:          "compute-search-sanctions-unrecorded",
+		row:            "a sanctions record that was not written, or has no network to be kept with",
+		firstMilestone: "M13",
+		action:         computeSearchSanctionsUnrecordedAction,
+	},
+	{
+		class:          "compute-search-report-conflict",
+		row:            "a search the ledger and the signer disagree on",
+		firstMilestone: "M13",
+		action:         computeSearchReportConflictAction,
+	},
+	{
+		class:          "compute-search-signer-store",
+		row:            "a stop searchsigner's store did not take",
+		firstMilestone: "M13",
+		action:         computeSearchSignerStoreAction,
+	},
+	{
+		class:          "compute-search-signer-policy",
+		row:            "a compute policy whose search line searchsigner cannot sign under",
+		firstMilestone: "M13",
+		action:         computeSearchSignerPolicyAction,
 	},
 	{
 		class:          "compute-search-unattributed",

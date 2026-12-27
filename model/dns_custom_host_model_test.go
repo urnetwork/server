@@ -20,9 +20,12 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 )
@@ -236,6 +239,92 @@ func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
 	})
 }
 
+// A Community network serves custom hosts beside its one page: past the first days a mapping takes none of its one unit,
+// whichever came first, and neither does a second one, on that page or on another.
+func TestDnsCustomHostServesBesideCommunitysOneEndpoint(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		testDnsScopeSource(t, world.networkId)
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 1})()
+		defer SetTlsLiveNamesSource(nil)
+		for _, liveNames := range [][]string{{}, {"tls/443/shop"}} {
+			SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return liveNames, nil })
+			hosts := []string{}
+			for i, owner := range []string{"shop.", "shop.", "wiki."} {
+				host := fmt.Sprintf("host%d.%s", i, world.domain)
+				if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: owner + world.apex}); err != nil {
+					t.Fatalf("custom host %d beside %q: %v", i, liveNames, err)
+				}
+				hosts = append(hosts, host)
+				facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
+				if err != nil || facts.TlsEndpoints != 1 || len(facts.TlsEndpointHostNames) != 0 {
+					t.Fatalf("listen facts with custom host %d: %+v, %v", i, facts, err)
+				}
+			}
+			for _, host := range hosts {
+				if _, err := RemoveDnsCustomHost(ctx, &DnsCustomHostRequest{Root: world.root, NetworkId: world.networkId, Remove: &sidecar.DnsCustomHostRemoveRequest{Host: host}, ActorKind: AdminEventActorSystem}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
+}
+
+// A custom host takes no unit of the plan's at api's verifier either, so past the first days Community's one unit is
+// there for a page beside it, the one it leads to or another. It pays for no page: with no unit neither is granted.
+func TestDnsCustomHostTakesNoUnitOfAGrant(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		testDnsScopeSource(t, world.networkId)
+		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 1})()
+		SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return []string{}, nil })
+		defer SetTlsLiveNamesSource(nil)
+		if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}); err != nil {
+			t.Fatal(err)
+		}
+		// what the verifier says of a grant that publishes host, at a tip with no other grant
+		grant := func(host string) error {
+			action, err := sidecar.NewCanonicalAction(&protocol.CanonicalAction{
+				Kind: uint32(sidecar.SidecarActionPublish), Host: host, Port: 443,
+				Audience: uint32(protocol.AclAudience_ACL_AUDIENCE_MEMBERS), AppMode: uint32(protocol.AclAppMode_ACL_APP_MODE_HTTP),
+				RuleId: server.NewId().Bytes(), Subject: server.NewId().Bytes(),
+				GrantDst: []string{"dns:" + host, "sock:tls/443/" + host}, GrantAllow: []string{"publish", "listen"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := proto.Marshal(&protocol.GrantActivate{GrantId: server.NewId().Bytes(), CanonicalAction: action.Bytes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed, err := proto.Marshal(&bridge.Signed{Body: body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			verdict := sidecar.ConfigVerdict{SignedType: bridge.SignedType_SIGNED_GRANT_ACTIVATE}
+			return CheckGrantActivationLimits(ctx, world.networkId, &sidecar.ConfigState{}, signed, verdict, server.NowUtc().UnixMilli())
+		}
+		for _, host := range []string{"shop", "wiki"} {
+			if err := grant(host); err != nil {
+				t.Fatalf("the grant of %s beside a custom host: %v", host, err)
+			}
+		}
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 0})()
+		for _, host := range []string{"shop", "wiki"} {
+			refusal := &QuotaRefusalError{}
+			if err := grant(host); !errors.As(err, &refusal) || refusal.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || refusal.Refusal.Used != 0 {
+				t.Fatalf("the grant of %s with no unit: %v", host, err)
+			}
+		}
+	})
+}
+
 // The cap of a network's first days counts own hosts beside its published names (§21.7), whatever its plan has: a page
 // and the own host that leads to it are one, a second host is a second (owner decision 1544), and the refusal says
 // until when. A replay of a mapping
@@ -248,6 +337,7 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 		testDnsScopeSource(t, world.networkId)
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 3})()
+		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 20})()
 		standing := int64(1)
 		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return standing, nil })()
 		available := true
@@ -255,7 +345,7 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 			if !available || networkId != world.networkId {
 				return nil, ErrTlsPublishedNamesUnavailable
 			}
-			return []string{"tls/443/shop", "tls/443/mta-sts"}, nil
+			return []string{"tls/443/shop", "tls/443/wiki", "tls/443/mta-sts"}, nil
 		})
 		defer SetTlsLiveNamesSource(nil)
 

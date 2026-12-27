@@ -21,7 +21,7 @@ import (
 //	sidecar:
 //	  availability: {enabled: false}
 //	  evs: {enabled: false, writes: true, networks: [], percent: 0, blocks: <n>}
-//	  format2: {enabled: false, networks: [], percent: 0, purge: observe, drop: observe}
+//	  format2: {purge: on, drop: on}  # every repo is format 2: these two modes alone, and no other key here says anything
 //	  gkm: {enabled: false, networks: [], percent: 0}  # sockets, tlsedge, mxedge, smtpedge alike
 //	  dns: {enabled: false, writes: true}
 //	  push: {enabled: false}
@@ -33,6 +33,7 @@ import (
 //	  dnsedge: {enabled: false}
 //	  storage_move: {enabled: false}
 //	  reseed: false
+//	  restored_since: 2027-03-01T04:00:00Z  # after a restore alone: the older dump's snapshot (sidecarrestore/api_step.go)
 //	  place_new: meta-1
 //	  drained: []
 //	  preview_networks: []          # §7.4, D-PHASE-3: networks that hold strict_exp clients before stage 2
@@ -40,6 +41,7 @@ import (
 //	  sockets_control_qps: {rate: 50, burst: 500}
 //	  urnetwork_edge: <network_id>
 //	  file_clusters: {<cluster id>: {settle_passed_build: <commit>, hdd_capacity_ops: <n>}}
+//	  compute_credit_terms: <time>  # DESIGN-COMPUTE §48.7: when the credit-expiry terms take effect
 //	  auth_features: {api: [], evs: [], gkm: [], mxedge: [], compute: []}  # DESIGN-COMPUTE §16.6; sidecar_gates.go
 //
 // No key enforces §7.4's stage 1 or D-TEAM-14: since M1 (TEAM-M1-01) they refuse
@@ -80,6 +82,8 @@ import (
 // network buy a Team. Off, api reserves no log; one it reserved already is
 // taken all the same, since its device has stopped. It is the server's own,
 // never listed to a client: the routes say what is open.
+// community_local was the same rule's switch under another name (owner decision
+// 816), and is read as own_storage is.
 // evs's blocks is QD-639's (question quota-m2-10-evs-block-count), which §19.4's
 // evs row carries (owner decision 500): how many evs blocks serve the env,
 // set by the operator with services.yml's evs block count, as tlsedge.yml's
@@ -88,6 +92,11 @@ import (
 // no default: unset, or below 1, reads as unset, and server/evshost refuses to
 // start a block whose gate is enabled without it. The count is the env's, never
 // what one host sees of its peers.
+// restored_since is the time from which a restored database lacks what was
+// written, set with the restore and absent otherwise: GET /sidecar/limits tells it
+// to every device, which sends its signed removals from after it once more, so
+// that a removed device's sign-in ends again on a network whose log api doesn't
+// hold (model.DatabaseRestoredSinceMs). It stays until the next restore changes it.
 // full_sign_ins_since is the time from which a sign-in without the limited claim
 // is a full one: every sign-in first made before it is limited, as if it carried
 // the claim (session/limited_sign_in.go). It is set once every api host mints and
@@ -95,6 +104,10 @@ import (
 // come, it limits nobody, and a build with the tag sidecar_stage2 keeps
 // enrollment to preview_networks until it holds a time that has passed
 // (model/sidecar_preview_model.go).
+// compute_credit_terms is DESIGN-COMPUTE §48.7's (D-TIER-39): the day the owner's
+// new terms take effect, from which credits last a year from the last one added.
+// Unset, or not a time, keeps the rule off: no balance shows a date, no notice
+// goes out and nothing lapses, so a broken file never takes a person's credits.
 // sidecar_gates.go holds what each gate answers.
 //
 // A gate that loosens when the file breaks would open a service, or preview a
@@ -136,10 +149,13 @@ func (self *SidecarConfig) Dnsedge() bool {
 	return self.Switch(SidecarSwitchDnsedge)
 }
 
-// The key of a switch that is gone, which an old file may still hold.
-const sidecarConfigOwnStorageKey = "own_storage"
+// The keys of a switch that is gone, which an old file may still hold.
+const (
+	sidecarConfigOwnStorageKey     = "own_storage"
+	sidecarConfigCommunityLocalKey = "community_local"
+)
 
-// Whether this process has said that it ignores that key.
+// Whether this process has said that it ignores those keys.
 var sidecarConfigOwnStorageSaid atomic.Bool
 
 // The move of a network's log and storage from its own devices to our servers.
@@ -172,8 +188,6 @@ type SidecarConfigSettings struct {
 	// service, so a gate moves everywhere within a minute of a config push.
 	// Non-positive rereads on every call.
 	RereadInterval time.Duration
-	// Bound each independent database read. Non-positive expires immediately.
-	AdmissionTimeout time.Duration
 }
 
 // §19.11's interval.
@@ -181,7 +195,6 @@ func DefaultSidecarConfigSettings() *SidecarConfigSettings {
 	return &SidecarConfigSettings{
 		RereadInterval:         60 * time.Second,
 		SwitchesRereadInterval: 20 * time.Second,
-		AdmissionTimeout:       5 * time.Second,
 	}
 }
 
@@ -192,9 +205,6 @@ type sidecarGateYaml struct {
 	Writes   *bool    `yaml:"writes"`
 	Networks []string `yaml:"networks"`
 	Percent  int      `yaml:"percent"`
-	// format2's alone
-	Purge string `yaml:"purge"`
-	Drop  string `yaml:"drop"`
 	// evs's alone: a node, since it has no default and only a whole number counts
 	Blocks yaml.Node `yaml:"blocks"`
 }
@@ -202,6 +212,13 @@ type sidecarGateYaml struct {
 // A key that is only `enabled`.
 type sidecarSwitchYaml struct {
 	Enabled bool `yaml:"enabled"`
+}
+
+// format2's two modes. A file an old test deployment still carries with enabled, networks or percent reads as one
+// without them.
+type sidecarFormat2Yaml struct {
+	Purge string `yaml:"purge"`
+	Drop  string `yaml:"drop"`
 }
 
 // A key that is only `mode`.
@@ -212,33 +229,35 @@ type sidecarModeYaml struct {
 // The keys this reader reads.
 type sidecarConfigYaml struct {
 	Sidecar struct {
-		PreviewNetworks   []string           `yaml:"preview_networks"`
-		FullSignInsSince  string             `yaml:"full_sign_ins_since"`
-		Availability      *sidecarSwitchYaml `yaml:"availability"`
-		Evs               *sidecarGateYaml   `yaml:"evs"`
-		Format2           *sidecarGateYaml   `yaml:"format2"`
-		Gkm               *sidecarGateYaml   `yaml:"gkm"`
-		Sockets           *sidecarGateYaml   `yaml:"sockets"`
-		Tlsedge           *sidecarGateYaml   `yaml:"tlsedge"`
-		Mxedge            *sidecarGateYaml   `yaml:"mxedge"`
-		Smtpedge          *sidecarGateYaml   `yaml:"smtpedge"`
-		Dns               *sidecarGateYaml   `yaml:"dns"`
-		Compute           *sidecarGateYaml   `yaml:"compute"`
-		Push              *sidecarSwitchYaml `yaml:"push"`
-		Wake              *sidecarSwitchYaml `yaml:"wake"`
-		Bridge            *sidecarSwitchYaml `yaml:"bridge"`
-		EscrowDrawOrder   *sidecarSwitchYaml `yaml:"escrow_draw_order"`
-		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
-		Certs             *sidecarSwitchYaml `yaml:"certs"`
-		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
-		OwnStorage        yaml.Node          `yaml:"own_storage"` // ignored, whatever it holds
-		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
-		PlanLimits        *sidecarSwitchYaml `yaml:"plan_limits"`
-		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
-		Reseed            bool               `yaml:"reseed"`
-		RestoreHold       bool               `yaml:"restore_hold"`
-		PlaceNew          string             `yaml:"place_new"`
-		Drained           []string           `yaml:"drained"`
+		PreviewNetworks   []string            `yaml:"preview_networks"`
+		FullSignInsSince  string              `yaml:"full_sign_ins_since"`
+		Availability      *sidecarSwitchYaml  `yaml:"availability"`
+		Evs               *sidecarGateYaml    `yaml:"evs"`
+		Format2           *sidecarFormat2Yaml `yaml:"format2"`
+		Gkm               *sidecarGateYaml    `yaml:"gkm"`
+		Sockets           *sidecarGateYaml    `yaml:"sockets"`
+		Tlsedge           *sidecarGateYaml    `yaml:"tlsedge"`
+		Mxedge            *sidecarGateYaml    `yaml:"mxedge"`
+		Smtpedge          *sidecarGateYaml    `yaml:"smtpedge"`
+		Dns               *sidecarGateYaml    `yaml:"dns"`
+		Compute           *sidecarGateYaml    `yaml:"compute"`
+		Push              *sidecarSwitchYaml  `yaml:"push"`
+		Wake              *sidecarSwitchYaml  `yaml:"wake"`
+		Bridge            *sidecarSwitchYaml  `yaml:"bridge"`
+		EscrowDrawOrder   *sidecarSwitchYaml  `yaml:"escrow_draw_order"`
+		AclContractGate   *sidecarSwitchYaml  `yaml:"acl_contract_gate"`
+		Certs             *sidecarSwitchYaml  `yaml:"certs"`
+		Dnsedge           *sidecarSwitchYaml  `yaml:"dnsedge"`
+		OwnStorage        yaml.Node           `yaml:"own_storage"`     // ignored, whatever it holds
+		CommunityLocal    yaml.Node           `yaml:"community_local"` // ignored as well
+		StorageMove       *sidecarSwitchYaml  `yaml:"storage_move"`
+		PlanLimits        *sidecarSwitchYaml  `yaml:"plan_limits"`
+		DowngradeGrace    *sidecarModeYaml    `yaml:"downgrade_grace"`
+		Reseed            bool                `yaml:"reseed"`
+		RestoreHold       bool                `yaml:"restore_hold"`
+		RestoredSince     string              `yaml:"restored_since"`
+		PlaceNew          string              `yaml:"place_new"`
+		Drained           []string            `yaml:"drained"`
 		SocketsControlQps *struct {
 			Rate  float64 `yaml:"rate"`
 			Burst int     `yaml:"burst"`
@@ -248,7 +267,8 @@ type sidecarConfigYaml struct {
 			SettlePassedBuild string `yaml:"settle_passed_build"`
 			HddCapacityOps    int64  `yaml:"hdd_capacity_ops"`
 		} `yaml:"file_clusters"`
-		AuthFeatures map[string][]string `yaml:"auth_features"`
+		ComputeCreditTerms yaml.Node           `yaml:"compute_credit_terms"`
+		AuthFeatures       map[string][]string `yaml:"auth_features"`
 	} `yaml:"sidecar"`
 }
 
@@ -264,8 +284,6 @@ type SidecarConfig struct {
 
 	// the networks that may hold strict_exp clients before stage 2 (D-TRUST-3)
 	previewNetworkIds map[Id]bool
-	// Share the immutable member set with the service gates.
-	admittedNetworkIds map[Id]bool
 
 	// sign-ins first made before it are limited; zero for a file that sets none
 	fullSignInsSince time.Time
@@ -277,6 +295,7 @@ type SidecarConfig struct {
 	switches      map[string]bool
 	reseed        bool
 	restoreHold   bool
+	restoredSince time.Time
 	placeNew      string
 	drained       []string
 	socketsRate   float64
@@ -291,6 +310,9 @@ type SidecarConfig struct {
 	// the evs gate's blocks, 0 when the file sets none that is at least 1
 	evsBlocks int
 
+	// when the credit-expiry terms take effect, nil when the file names no time
+	computeCreditTerms *time.Time
+
 	// the authorization features each log-reading service implements, by name (sidecar_gates.go)
 	authFeatures map[string]sidecar.AuthFeature
 
@@ -298,9 +320,9 @@ type SidecarConfig struct {
 	downgradeGraceMode SidecarDowngradeGraceMode
 }
 
-// Whether the network is listed for preview or admitted to the beta.
+// Whether the network is listed for preview.
 func (self *SidecarConfig) PreviewNetwork(networkId Id) bool {
-	return self.previewNetworkIds[networkId] || self.admittedNetworkIds[networkId]
+	return self.previewNetworkIds[networkId]
 }
 
 // The time from which a sign-in without the limited claim is a full one, false
@@ -358,18 +380,38 @@ func parseSidecarConfigEvsBlocks(node *yaml.Node) int {
 	return blocks
 }
 
-// The time of full_sign_ins_since, zero for none and for one that is not an
-// RFC 3339 time, which is logged once a read.
-func parseSidecarConfigFullSignInsSince(value string) time.Time {
+// The time that the key sets, zero for none and for one that is not an RFC 3339
+// time, which is logged once a read.
+func parseSidecarConfigTime(key string, value string) time.Time {
 	if value == "" {
 		return time.Time{}
 	}
-	since, err := time.Parse(time.RFC3339, value)
+	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		glog.Errorf("[sidecar]%s sets a full_sign_ins_since that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName)
+		glog.Errorf("[sidecar]%s sets a %s that is not an RFC 3339 time, which reads as unset\n", sidecarConfigResourceName, key)
 		return time.Time{}
 	}
-	return since.UTC()
+	return parsed.UTC()
+}
+
+// The credit-expiry terms' effective time: a timestamp, or a day, which begins at
+// midnight UTC. Anything else is unset, said once a read, since a time read wrong
+// lapses credits early.
+func parseSidecarConfigCreditTerms(node *yaml.Node) *time.Time {
+	if node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	if node.Kind == 0 || node.ShortTag() == "!!null" {
+		// no key
+		return nil
+	}
+	terms := time.Time{}
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!timestamp" || node.Decode(&terms) != nil || terms.IsZero() {
+		glog.Errorf("[sidecar]%s sets a compute_credit_terms that is not a time, so credits do not expire\n", sidecarConfigResourceName)
+		return nil
+	}
+	terms = terms.UTC()
+	return &terms
 }
 
 // One bad entry costs only that entry.
@@ -381,10 +423,13 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		switches:          map[string]bool{},
 		reseed:            y.Sidecar.Reseed,
 		restoreHold:       y.Sidecar.RestoreHold,
+		restoredSince:     parseSidecarConfigTime("restored_since", y.Sidecar.RestoredSince),
 		placeNew:          y.Sidecar.PlaceNew,
 		fileClusters:      map[string]SidecarFileCluster{},
 		authFeatures:      parseSidecarAuthFeatures(y.Sidecar.AuthFeatures),
-		fullSignInsSince:  parseSidecarConfigFullSignInsSince(y.Sidecar.FullSignInsSince),
+		fullSignInsSince:  parseSidecarConfigTime("full_sign_ins_since", y.Sidecar.FullSignInsSince),
+
+		computeCreditTerms: parseSidecarConfigCreditTerms(&y.Sidecar.ComputeCreditTerms),
 	}
 	for _, networkId := range parseSidecarConfigIds("preview_networks", y.Sidecar.PreviewNetworks) {
 		config.previewNetworkIds[networkId] = true
@@ -408,7 +453,6 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	}
 	if gate := y.Sidecar.Format2; gate != nil {
 		config.format2 = &SidecarFormat2Gate{
-			gate:  newSidecarServiceGate(SidecarGateFormat2, gate),
 			purge: parseSidecarFormat2Mode(gate.Purge),
 			drop:  parseSidecarFormat2Mode(gate.Drop),
 		}
@@ -430,8 +474,8 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		config.switches[SidecarSwitchPlanLimits] = y.Sidecar.PlanLimits.Enabled
 	}
 	config.escrowDrawOrderNamed = y.Sidecar.EscrowDrawOrder != nil
-	if !y.Sidecar.OwnStorage.IsZero() && !sidecarConfigOwnStorageSaid.Swap(true) {
-		glog.Infof("[sidecar]%s still sets %s, which is ignored: a network whose plan keeps its own storage always does\n", sidecarConfigResourceName, sidecarConfigOwnStorageKey)
+	if (!y.Sidecar.OwnStorage.IsZero() || !y.Sidecar.CommunityLocal.IsZero()) && !sidecarConfigOwnStorageSaid.Swap(true) {
+		glog.Infof("[sidecar]%s still sets %s or %s, which is ignored: a network whose plan keeps its own storage always does\n", sidecarConfigResourceName, sidecarConfigOwnStorageKey, sidecarConfigCommunityLocalKey)
 	}
 	if grace := y.Sidecar.DowngradeGrace; grace != nil {
 		config.downgradeGraceMode = parseSidecarDowngradeGraceMode(grace.Mode)
@@ -473,6 +517,11 @@ func ReadSidecarConfigFile(path string) (*SidecarConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseSidecarConfig(data)
+}
+
+// ParseSidecarConfigText is ReadSidecarConfigFile for a text that is in no file.
+func ParseSidecarConfigText(data []byte) (*SidecarConfig, error) {
 	return parseSidecarConfig(data)
 }
 
@@ -528,7 +577,8 @@ func loadSidecarConfig(previous *SidecarConfig) (config *SidecarConfig) {
 	return
 }
 
-// A read of the file and of the live switches, and when each was taken.
+// A read of the file and of the live switches, and when each was taken. With no
+// config it is no read: what forget leaves.
 type sidecarConfigRead struct {
 	// the file with the switches laid over it; the file itself when there are none
 	config *SidecarConfig
@@ -569,17 +619,18 @@ func newSidecarConfigReader(settings *SidecarConfigSettings) *sidecarConfigReade
 func (self *sidecarConfigReader) get() *SidecarConfig {
 	now := self.now()
 	read := self.latest.Load()
-	fileFresh := read != nil && now.Sub(read.readTime) < self.settings.RereadInterval
+	held := read != nil && read.config != nil
+	fileFresh := held && now.Sub(read.readTime) < self.settings.RereadInterval
 	if fileFresh && (read.switches == nil || now.Sub(read.switchesTime) < self.settings.SwitchesRereadInterval) {
 		return read.config
 	}
 	if self.rereading.CompareAndSwap(false, true) {
 		defer self.rereading.Store(false)
-	} else if read != nil {
+	} else if held {
 		return read.config
 	}
 	previous := &sidecarConfigRead{}
-	if read != nil {
+	if held {
 		previous = read
 	}
 	next := *previous
@@ -589,11 +640,17 @@ func (self *sidecarConfigReader) get() *SidecarConfig {
 	if self.loadSwitches != nil {
 		next.switches, next.switchesTime = self.loadSwitches(previous.switches), now
 	}
-	if read == nil || next.file != previous.file || next.switches != previous.switches {
+	if !held || next.file != previous.file || next.switches != previous.switches {
 		next.config = next.file.withLiveSwitches(next.switches)
 	}
-	self.latest.Store(&next)
+	// a read that forget or another first read overtook is answered and not kept
+	self.latest.CompareAndSwap(read, &next)
 	return next.config
+}
+
+// Forgets every read, one still under way included: its file may be the one before a test's push.
+func (self *sidecarConfigReader) forget() {
+	self.latest.Store(&sidecarConfigRead{})
 }
 
 // The process's reader. The file is the process's, so unlike a budget it has one
@@ -602,23 +659,23 @@ var defaultSidecarConfigReader = newSidecarConfigReader(DefaultSidecarConfigSett
 
 // The current sidecar.yml.
 func CurrentSidecarConfig() *SidecarConfig {
-	return sidecarAdmissions.get(defaultSidecarConfigReader.get(), false)
+	return defaultSidecarConfigReader.get()
 }
 
 // Stands in for sidecar.yml until the returned pop. The next read answers with it
 // at once, and the pop forgets it as quickly.
 func Testing_PushSidecarConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(sidecarConfigResourceName, []byte(yaml))
-	defaultSidecarConfigReader.latest.Store(nil)
+	defaultSidecarConfigReader.forget()
 	return func() {
 		pop()
-		defaultSidecarConfigReader.latest.Store(nil)
+		defaultSidecarConfigReader.forget()
 	}
 }
 
 // Forgets every read, so the process's next read of sidecar.yml is a first read.
 func Testing_ForgetSidecarConfig() {
-	defaultSidecarConfigReader.latest.Store(nil)
+	defaultSidecarConfigReader.forget()
 }
 
 // Stands in for sidecar.yml until the returned pop, as a config push changes the
@@ -628,7 +685,7 @@ func Testing_ForgetSidecarConfig() {
 // read, as Testing_PushSidecarConfig's does, so no read outlives the test.
 func Testing_RereadSidecarConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(sidecarConfigResourceName, []byte(yaml))
-	if read := defaultSidecarConfigReader.latest.Load(); read != nil {
+	if read := defaultSidecarConfigReader.latest.Load(); read != nil && read.config != nil {
 		// a zero read time is always older than the interval
 		stale := *read
 		stale.readTime = time.Time{}
@@ -636,6 +693,6 @@ func Testing_RereadSidecarConfig(yaml string) func() {
 	}
 	return func() {
 		pop()
-		defaultSidecarConfigReader.latest.Store(nil)
+		defaultSidecarConfigReader.forget()
 	}
 }

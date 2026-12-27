@@ -35,7 +35,7 @@ var errEnclaveFixtureReplyLost = errors.New("the fixture lost the provider creat
 // The hosted ENC-1 slice exercises paid balance, signed disclosure, kind-19
 // approval and the persisted approval receipt. The fixture is the kind-19
 // effect and its provider. The stock C3 route remains closed throughout.
-func TestE2eUserEnc1FakeProviderApprovalBoundary(t *testing.T) {
+func TestE2eEnc1FakeProviderApprovalBoundary(t *testing.T) {
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		registry := newEnclaveFixtureDisclosure(t, world)

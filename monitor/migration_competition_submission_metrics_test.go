@@ -18,7 +18,7 @@ func TestMigrationsCompetitionSubmissionMetricsIndexLifetimeAndFuture(t *testing
 	if contract.artifact.rowColumn != version-589 || contract.artifact.removedVersion != 0 {
 		t.Fatalf("metrics index contract is %+v", contract.artifact)
 	}
-	compiledHead := server.MigrationCount()
+	compiledHead := server.RegisteredMigrationCount()
 	for _, test := range []struct {
 		name    string
 		head    int
@@ -37,9 +37,9 @@ func TestMigrationsCompetitionSubmissionMetricsIndexLifetimeAndFuture(t *testing
 		}
 		catalog := syntheticMigrationCatalogRows(min(test.head, compiledHead))
 		if compiledHead < test.head {
-			catalog = migrationFutureSchemaCatalogRows()
+			catalog = migrationFutureSchemaCatalogRowsAfter(server.RegisteredMigrationCount())
 		}
-		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), test.name, row, catalog)
+		alerts := migrationFutureSchemaAlerts(t, newPublishedMigrationsSignal(), test.name, row, catalog)
 		classes := map[string]int{}
 		for _, alert := range alerts {
 			classes[alert.Class]++

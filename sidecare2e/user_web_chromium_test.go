@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 package sidecare2e
 
@@ -15,169 +15,208 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
-const userWebChromiumIssuer = "https://auth.web-fixture.example"
+// The folder of ur.io's /authorize page, its browser driver and Playwright (testdata/web1-browser/stage.sh).
+const userWebChromiumStageEnv = "UR_WEB1_CHROMIUM_STAGE"
 
-type userWebChromium struct {
-	dist       string
-	node       string
-	chromium   string
-	playwright string
-	driver     string
-	trustRoots string
+// Cleo at a real browser: signed out, she opens the app's name, is sent to ur.io's own sign-in page, signs in there with
+// her password in the page's dialog, and comes back to the app, its page, its cookie and its WebSocket.
+func TestE2eUserWeb1Chromium(t *testing.T) {
+	chromium := requireUserWebChromium(t)
+	runUserWebWorld(t, newUserVariantRun(t, "WEB-1", userVariantHosted), defaultUserWeb1Settings(), func(ctx context.Context, t testing.TB, world *userWeb1World) {
+		app := newUserWeb1App(t, "Dana's laptop", world.privacy.Canary("app-page"), world.run.Seed, world.settings.DownloadByteCount)
+		site := world.publish(ctx, t, world.Laptop, userWeb1AppHost, app.target(), sidecar.TlsPublishAudienceMembers)
+		if world.run.Chaos {
+			// her browser comes by an edge that has just restarted
+			if err := world.World.Restart(WorldBlockTlsedge); err != nil {
+				t.Fatal(err)
+			}
+			world.run.AddFaults(1)
+		}
+		chromium.visitMember(ctx, t, world, site, app)
+		if pages, talks := app.servedAt("/"), app.servedAt(userWeb1TalkPath); pages != 1 || talks != 1 {
+			t.Errorf("the app served Cleo's browser its page %d times and its WebSocket %d times, not once each", pages, talks)
+		}
+		world.closing.showedPage("Cleo's browser", app, app.page)
+		app.checkCookies(t)
+		world.unpublish(ctx, t, site)
+		world.namesNobody(ctx, t, site)
+	})
 }
 
+// What the browser runs from.
+type userWebChromium struct {
+	dist     string
+	node     string
+	chromium string
+	entry    string
+	driver   string
+}
+
+// A machine that cannot build the page reports the case as not run.
 func requireUserWebChromium(t testing.TB) *userWebChromium {
 	t.Helper()
-	stage := os.Getenv("UR_WEB1_CHROMIUM_STAGE")
+	stage := os.Getenv(userWebChromiumStageEnv)
 	if stage == "" {
-		t.Skip("set UR_WEB1_CHROMIUM_STAGE to the offline WEB1 browser stage")
+		t.Skipf("not run: requires ur.io's sign-in page, built by container/make-inputs.py, via %s", userWebChromiumStageEnv)
 	}
 	assets := &userWebChromium{
-		dist:       filepath.Join(stage, "browser/astro/dist"),
-		node:       os.Getenv("UR_WEB1_CHROMIUM_NODE"),
-		chromium:   os.Getenv("UR_WEB1_CHROMIUM_EXECUTABLE"),
-		playwright: filepath.Join(stage, "browser/astro/node_modules/playwright/index.mjs"),
-		driver:     filepath.Join(stage, "browser-member.mjs"),
-		trustRoots: filepath.Join(stage, "trust-chromium-roots"),
+		dist:     filepath.Join(stage, "dist"),
+		node:     os.Getenv("UR_WEB1_CHROMIUM_NODE"),
+		chromium: os.Getenv("UR_WEB1_CHROMIUM_EXECUTABLE"),
+		entry:    filepath.Join(stage, "node_modules/playwright/index.mjs"),
+		driver:   filepath.Join(stage, "browser-member.mjs"),
 	}
-	for _, path := range []string{assets.node, assets.chromium, assets.playwright, assets.driver, assets.trustRoots, filepath.Join(assets.dist, "authorize.html")} {
-		if !filepath.IsAbs(path) {
-			t.Fatal("the WEB1 browser inputs require absolute paths")
-		}
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			t.Fatalf("missing WEB1 browser input %s: %v", path, err)
+	for _, path := range []string{assets.node, assets.chromium, assets.entry, assets.driver, filepath.Join(assets.dist, "authorize.html")} {
+		if info, err := os.Stat(path); err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
+			t.Fatalf("the WEB-1 browser has no file at %q: %v", path, err)
 		}
 	}
 	return assets
 }
 
-func (self *userWebChromium) authorizationPage() http.Handler {
-	files := http.FileServer(http.Dir(self.dist))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/authorize" {
-			w.Header().Set("X-Frame-Options", "DENY")
-			http.ServeFile(w, r, filepath.Join(self.dist, "authorize.html"))
-			return
-		}
-		files.ServeHTTP(w, r)
+// ur.io as the issuer's front serves it to a browser: the sign-in page and its scripts, and the issuer behind them.
+// Answers its address and the root it is trusted by.
+func (self *userWebChromium) serveIssuer(t testing.TB, world *userWeb1World) (string, string) {
+	t.Helper()
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(request *httputil.ProxyRequest) { request.SetURL(world.issuer) },
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs: world.issuerRoots, ServerName: world.issuer.Hostname(), MinVersion: tls.VersionTLS12,
+		}},
+	}
+	pages := http.NewServeMux()
+	pages.Handle("GET /_astro/", http.FileServer(http.Dir(self.dist)))
+	pages.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		http.ServeFile(w, r, filepath.Join(self.dist, "authorize.html"))
 	})
+	pages.Handle("/", proxy)
+	certificate, rootPath := newS5PlatformCertificate(t, t.TempDir(), map[string]bool{world.issuer.Hostname(): true})
+	front := httptest.NewUnstartedServer(pages)
+	front.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+	front.StartTLS()
+	t.Cleanup(front.Close)
+	return front.Listener.Addr().String(), rootPath
 }
 
-func (self *userWebChromium) visitMember(t testing.TB, parent context.Context, world *World, settings *WorldTlsSettings,
-	transport *http.Transport, issuerCaPath, published string, issuer *url.URL, email, guidePath string, guide []byte,
-	websocketPath, announcement string) {
+// Opens site as Cleo. Chromium trusts the issuer's root and the certificate authority's through its own store and reaches
+// the issuer and the site alone; both ends of the journey are checked where they happen, by the browser's own record.
+func (self *userWebChromium) visitMember(ctx context.Context, t testing.TB, world *userWeb1World, site *userWeb1Site, app *userWeb1App) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, world.settings.TerminalTimeout)
 	defer cancel()
-	publishedOrigin, err := url.Parse(published)
+	front, issuerRootPath := self.serveIssuer(t, world)
+	published, err := url.Parse(site.origin)
 	if err != nil {
-		t.Fatal("invalid published origin")
+		t.Fatal(err)
 	}
-	publishedTarget := net.JoinHostPort(publishedOrigin.Hostname(), "443")
-	issuerTarget := net.JoinHostPort(issuer.Hostname(), "443")
+	issuerTarget := world.issuer.Host
+	if world.issuer.Port() == "" {
+		issuerTarget = net.JoinHostPort(world.issuer.Hostname(), "443")
+	}
+	publishedTarget := net.JoinHostPort(published.Hostname(), strconv.Itoa(site.port))
 
-	// Obtain Pebble's root from a verified handshake through the same edge.
-	// The existing transport also verifies the served leaf against the native
-	// publisher's signed request before exposing the chain here.
-	probe, err := transport.DialTLSContext(ctx, "tcp", publishedTarget)
-	if err != nil {
-		t.Fatalf("read the private publisher's verified certificate chain: %v", err)
-	}
-	chains := probe.(*tls.Conn).ConnectionState().VerifiedChains
-	probe.Close()
-	if len(chains) == 0 || len(chains[0]) < 2 {
-		t.Fatal("the private publisher had no verified CA chain")
-	}
-	root := chains[0][len(chains[0])-1]
 	profile := t.TempDir()
-	dataDir := filepath.Join(profile, "data")
-	database := filepath.Join(dataDir, "pki", "nssdb")
+	dataFolder := filepath.Join(profile, "data")
+	database := filepath.Join(dataFolder, "pki", "nssdb")
 	if err := os.MkdirAll(database, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	pebbleCaPath := filepath.Join(profile, "pebble.pem")
-	if err := os.WriteFile(pebbleCaPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0o600); err != nil {
+	siteRootPath := filepath.Join(profile, "authority.pem")
+	if err := os.WriteFile(siteRootPath, self.siteRoot(ctx, t, world, site), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	trust := exec.CommandContext(ctx, self.trustRoots, "sql:"+database, issuerCaPath, pebbleCaPath)
-	if output, err := trust.CombinedOutput(); err != nil {
-		t.Fatalf("prepare isolated Chromium certificate trust: %v\n%s", err, output)
+	for _, words := range [][]string{
+		{"-N", "--empty-password"},
+		{"-A", "-a", "-t", "C,,", "-n", "issuer", "-i", issuerRootPath},
+		{"-A", "-a", "-t", "C,,", "-n", "certificate authority", "-i", siteRootPath},
+	} {
+		if output, err := exec.CommandContext(ctx, "certutil", append([]string{"-d", "sql:" + database}, words...)...).CombinedOutput(); err != nil {
+			t.Fatalf("give Cleo's browser its roots: %v\n%s", err, output)
+		}
 	}
 
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			http.Error(w, "expected a local TLS tunnel", http.StatusForbidden)
-			return
-		}
+	cleo := world.browser(t, "Cleo's browser")
+	tunnel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var upstream net.Conn
 		var err error
-		switch r.Host {
-		case publishedTarget:
-			upstream, err = world.DialLb(r.Context(), settings.VisitorAddress, netip.AddrPortFrom(world.settings.LbAddress, worldTlsPort))
-		case issuerTarget:
-			upstream, err = (&net.Dialer{}).DialContext(r.Context(), "tcp4", "127.0.0.1:443")
+		switch {
+		case r.Method != http.MethodConnect:
+			http.Error(w, "expected a tunnel", http.StatusForbidden)
+			return
+		case r.Host == publishedTarget:
+			upstream, err = cleo.dial(r.Context(), site.port)
+		case r.Host == issuerTarget:
+			upstream, err = (&net.Dialer{}).DialContext(r.Context(), "tcp4", front)
 		default:
-			http.Error(w, "not a WEB1 destination", http.StatusForbidden)
+			http.Error(w, "neither the site nor its issuer", http.StatusForbidden)
 			return
 		}
 		if err != nil {
-			http.Error(w, "private destination unavailable", http.StatusBadGateway)
+			http.Error(w, "the destination is unavailable", http.StatusBadGateway)
 			return
 		}
 		defer upstream.Close()
-		client, rw, err := http.NewResponseController(w).Hijack()
+		client, buffered, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			return
 		}
 		defer client.Close()
-		deadline, _ := ctx.Deadline()
-		client.SetDeadline(deadline)
-		upstream.SetDeadline(deadline)
-		if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			client.SetDeadline(deadline)
+			upstream.SetDeadline(deadline)
+		}
+		if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buffered.Flush() != nil {
 			return
 		}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			io.Copy(upstream, rw)
+			io.Copy(upstream, buffered)
 			upstream.Close()
 		}()
 		io.Copy(client, upstream)
 		client.Close()
 		<-done
 	}))
-	defer proxy.Close()
-	guideHash := sha256.Sum256(guide)
+	defer tunnel.Close()
+
+	pageHash := sha256.Sum256(app.page)
+	const words = "a word from Chromium"
 	input, err := json.Marshal(map[string]any{
-		"issuer":        issuer.String(),
-		"published":     published,
-		"proxy":         proxy.URL,
-		"email":         email,
+		"issuer":        world.issuer.String(),
+		"published":     site.origin,
+		"proxy":         tunnel.URL,
+		"email":         world.memberEmail,
 		"password":      "password", // model.Testing_CreateNetwork's verified account
-		"guidePath":     guidePath,
-		"guideBytes":    len(guide),
-		"guideHash":     hex.EncodeToString(guideHash[:]),
-		"websocketPath": websocketPath,
-		"announcement":  announcement,
+		"pagePath":      "/",
+		"pageBytes":     len(app.page),
+		"pageHash":      hex.EncodeToString(pageHash[:]),
+		"websocketPath": userWeb1TalkPath,
+		"words":         words,
+		"answer":        app.name + " heard " + words,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(ctx, self.node, self.driver, self.playwright, self.chromium)
+	command := exec.CommandContext(ctx, self.node, self.driver, self.entry, self.chromium)
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 3 * time.Second
 	command.Env = append(os.Environ(),
-		"XDG_DATA_HOME="+dataDir,
+		"XDG_DATA_HOME="+dataFolder,
 		"XDG_CACHE_HOME="+filepath.Join(profile, "cache"),
 		"XDG_CONFIG_HOME="+filepath.Join(profile, "config"),
 		"TMPDIR="+profile,
@@ -185,10 +224,39 @@ func (self *userWebChromium) visitMember(t testing.TB, parent context.Context, w
 	command.Stdin = bytes.NewReader(input)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		t.Fatalf("the authorized Chromium journey failed: %v\n%s", err, output)
+		t.Fatalf("Cleo's browser: %v\n%s\n%s", err, output, world.Laptop.recentLogs())
 	}
-	if !bytes.Contains(output, []byte(fmt.Sprintf("%d-byte file, and WebSocket.", len(guide)))) {
-		t.Fatal("Chromium did not report the protected journey")
+	if !bytes.Contains(output, []byte(fmt.Sprintf("%d-byte page, and WebSocket.", len(app.page)))) {
+		t.Fatalf("Cleo's browser did not say that it finished: %s", output)
 	}
 	t.Log(string(bytes.TrimSpace(output)))
+}
+
+// How many requests for path reached the app.
+func (self *userWeb1App) servedAt(path string) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	count := 0
+	for _, request := range self.requests {
+		if request.path == path {
+			count++
+		}
+	}
+	return count
+}
+
+// The root of the certificate that site shows, once it is the one Dana's laptop ordered.
+func (self *userWebChromium) siteRoot(ctx context.Context, t testing.TB, world *userWeb1World, site *userWeb1Site) []byte {
+	t.Helper()
+	leaf := world.checkCertificate(ctx, t, site)
+	conn, _, err := world.browser(t, "a first look").handshake(ctx, site.serverName, site.port, &tls.Config{})
+	if err != nil {
+		t.Fatalf("read the site's certificate: %v", err)
+	}
+	defer conn.Close()
+	chains := conn.ConnectionState().VerifiedChains
+	if len(chains) == 0 || len(chains[0]) < 2 || !chains[0][0].Equal(leaf) {
+		t.Fatal("the site shows no certificate of the laptop's under the authority's root")
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: chains[0][len(chains[0])-1].Raw})
 }

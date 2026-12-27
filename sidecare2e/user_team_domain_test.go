@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -31,129 +32,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// TEAM-7's hosted web path, with the supported CNAME custom host mode.
-func TestE2eUserTeam7HostedCustomDomain(t *testing.T) {
-	runUserTeamDomainLifecycle(t, false, false)
-}
-
-// A restored ownership proof clears a failing run. After a later complete
-// lapse, the successor can claim the domain and publish from its own device.
-func TestE2eUserTeam7(t *testing.T) {
-	runUserTeamDomainLifecycle(t, true, false)
-}
-
-func runUserTeamDomainLifecycle(t *testing.T, handoff, mailCompanion bool) {
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		const domain = "company.team7.example"
-		const host = "www." + domain
-		settings := defaultDnsCertsSettings()
-		settings.NetworkCount = 2
-		settings.PebbleNonceRejectPercent = 0
-		worldSettings := DefaultWorldSettings()
-		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
-		if mailCompanion {
-			worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge)
-			worldSettings.Dnssec.ParentZones = append(worldSettings.Dnssec.ParentZones, dns.Fqdn(domain))
-		}
-		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
-		world := stack.World
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), settings.PhaseTimeout)
-		defer cancel()
-
-		proof := startUserTeamDomainProof(t, model.NetworkDomainChallengeName(domain))
-		model.SetNetworkDomainResolver(proof)
-		defer model.SetNetworkDomainResolver(nil)
-
-		grants := []string{settings.DnsAclGrant, settings.TlsAclGrant(time.Now().Add(settings.TlsGrantLife))}
-		teamGrants := grants
-		var successorGrants []string
-		if handoff {
-			successorGrants = slices.Clone(grants)
-		}
-		if mailCompanion {
-			teamGrants = append(teamGrants, defaultWorldSmokeMailSettings().AclGrants...)
-		}
-		team := userTeamDomainTeam(t, ctx, world, "ana", teamGrants)
-		other := userTeamDomainTeam(t, ctx, world, "bea", successorGrants)
-		if handoff {
-			checkUserTeamDomainOwner(t, team)
-			checkUserTeamDomainOwner(t, other)
-		}
-		args := &model.NetworkDomainArgs{Domain: domain}
-		added := userTeamDomainCall[model.NetworkDomainResult](t, ctx, world, http.MethodPost, "/network/domain-add", team.Owner.Root, args)
-		again := userTeamDomainCall[model.NetworkDomainResult](t, ctx, world, http.MethodPost, "/network/domain-add", team.Owner.Root, args)
-		if added.Error != nil || added.Domain == nil || added.Domain.Verified || added.Domain.Domain != domain ||
-			added.Domain.TxtName != model.NetworkDomainChallengeName(domain) || added.Domain.TxtValue == "" ||
-			again.Error != nil || again.Domain == nil || again.Domain.TxtValue != added.Domain.TxtValue {
-			t.Fatal("the Team API did not return a stable ownership challenge")
-		}
-		unverified := userTeamDomainCall[sidecar.NetworkDns](t, ctx, world, http.MethodGet, "/network/dns", team.Owner.Root, nil)
-		if len(unverified.CustomDomains) != 0 {
-			t.Fatal("the DNS console offered a delegation before domain verification")
-		}
-		proof.publish(added.Domain.TxtValue)
-		verified := userTeamDomainCall[model.NetworkDomainResult](t, ctx, world, http.MethodPost, "/network/domain-verify", team.Owner.Root, args)
-		if verified.Error != nil || verified.Domain == nil || !verified.Domain.Verified ||
-			verified.Domain.VerifyTime == nil || verified.Domain.CheckTime == nil || verified.Domain.FailTime != nil {
-			t.Fatal("the ownership verifier did not accept the signed-in Owner's TXT proof")
-		}
-		stored := model.GetNetworkDomain(ctx, team.NetworkId, domain)
-		if stored == nil || stored.VerifyTime == nil || !stored.VerifyTime.Equal(*verified.Domain.VerifyTime) {
-			t.Fatal("the verified claim was missing from the durable domain row")
-		}
-
-		// A second Team may prepare its challenge during a migration. Publishing
-		// both proof values still leaves the existing verified owner in place.
-		candidate := userTeamDomainCall[model.NetworkDomainResult](t, ctx, world, http.MethodPost, "/network/domain-add", other.Owner.Root, args)
-		if candidate.Error != nil || candidate.Domain == nil || candidate.Domain.TxtValue == "" || candidate.Domain.TxtValue == added.Domain.TxtValue {
-			t.Fatal("the second Team did not get its own pending challenge")
-		}
-		proof.publish(added.Domain.TxtValue, candidate.Domain.TxtValue)
-		collision := userTeamDomainCall[model.NetworkDomainResult](t, ctx, world, http.MethodPost, "/network/domain-verify", other.Owner.Root, args)
-		if collision.Error == nil || collision.Error.Message != "Another network has verified this domain." ||
-			collision.Domain == nil || collision.Domain.Verified {
-			t.Fatal("the incumbent Team's domain was not exclusive")
-		}
-		withdrawn := userTeamDomainCall[model.NetworkDomainResult](t, ctx, world, http.MethodPost, "/network/domain-remove", other.Owner.Root, args)
-		if withdrawn.Error != nil || !withdrawn.Removed {
-			t.Fatal("the second Team could not withdraw its own pending claim")
-		}
-		proof.publish(added.Domain.TxtValue)
-
-		incumbent := publishUserTeamDomainHost(t, ctx, stack, team, domain, host, "ana-host")
-		defer incumbent.close()
-		incumbent.visit(t, ctx, stack)
-		t.Log("The verified Team domain resolved through its CNAME and served the publishing device's Pebble certificate.")
-
-		claim := &userTeamDomainClaim{team: team, domain: domain, checkedAt: *verified.Domain.CheckTime}
-		var mail *userTeamDomainMailWitness
-		if handoff {
-			cleo, invite := checkUserTeamDomainSignIn(t, ctx, world, team, domain, mailCompanion)
-			incumbent.visit(t, ctx, stack)
-			t.Log("Cleo signed in with the verified Team domain while its Pebble app served the same response and leaf.")
-			if mailCompanion {
-				mail = checkUserTeamDomainMail(t, ctx, world, team, cleo, invite, domain)
-			}
-			userTeamDomainRecover(t, ctx, stack, proof, claim, incumbent, added.Domain.TxtValue, candidate.Domain.TxtValue)
-		}
-		var beforeDrop userTeamDomainAuditCursor
-		if mailCompanion {
-			checkUserTeamDomainDnsAvailability(t, ctx, stack, proof, claim, incumbent, added.Domain.TxtValue)
-			beforeDrop = userTeamDomainAuditSequence(t, ctx, world, team, userTeamDomainAuditCursor{}, false)
-		}
-		userTeamDomainLapse(t, ctx, world, proof, claim)
-		awaitQuotaDowngradeTlsRefusal(t, ctx, world, host, dnsCertsSpkiSha256(incumbent.leaf), []byte(settings.TlsRequest), settings.Tls)
-		t.Log("After the seven-day failing run, the domain and host mapping disappeared and the TLS edge refused the host.")
-		if mailCompanion {
-			checkUserTeamDomainLapseConsequences(t, ctx, world, claim, mail, beforeDrop)
-		}
-		if handoff {
-			userTeamDomainHandoff(t, ctx, stack, proof, claim, other, host, candidate.Domain.TxtValue, incumbent)
-		}
-	})
-}
 
 func checkUserTeamDomainSignIn(t testing.TB, ctx context.Context, world *World, team *WorldTeam, domain string, keepInvite bool) (*WorldTeamMember, *WorldTeamInvite) {
 	t.Helper()
@@ -327,15 +205,36 @@ func publishUserTeamDomainHost(t testing.TB, ctx context.Context, stack *dnsCert
 	publisher := userTeamDomainPublisher(t, ctx, stack, team, deviceName)
 	userTeamDomainCheckCname(t, ctx, stack, host, ownerName)
 	leaf := userTeamDomainOrder(t, ctx, stack, team, publisher, domain, host)
+	return serveUserTeamDomainHosts(t, ctx, stack, publisher, ownerName, userTeamDomainLeaf{host: host, leaf: leaf})[0]
+}
+
+// A custom host and the certificate issued for it on the publishing device's key.
+type userTeamDomainLeaf struct {
+	host string
+	leaf *x509.Certificate
+}
+
+// Serves each host from the publishing device on its issued leaf, at the one owner the hosts map to. Closing any of the
+// sites closes the socket they share.
+func serveUserTeamDomainHosts(t testing.TB, ctx context.Context, stack *dnsCertsStack, publisher *dnsCertsPublisher, ownerName string, leaves ...userTeamDomainLeaf) []*userTeamDomainSite {
+	t.Helper()
+	world, settings := stack.World, stack.settings
 	spki, err := worldTlsKeySpkiSha256(publisher.Device)
-	if err != nil || !bytes.Equal(dnsCertsSpkiSha256(leaf), spki) {
-		t.Fatalf("the custom certificate did not use the publishing device's key: %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	installed, err := publisher.Device.Sidecar().TlsDeviceCertificate([]string{host})
-	if err != nil || installed == nil || len(installed.Certificate) == 0 || !bytes.Equal(installed.Certificate[0], leaf.Raw) {
-		t.Fatalf("the publishing device did not install the issued custom leaf: %v", err)
+	hosts := []string{}
+	for _, served := range leaves {
+		if !bytes.Equal(dnsCertsSpkiSha256(served.leaf), spki) {
+			t.Fatalf("the custom certificate of %s did not use the publishing device's key", served.host)
+		}
+		installed, err := publisher.Device.Sidecar().TlsDeviceCertificate([]string{served.host})
+		if err != nil || installed == nil || len(installed.Certificate) == 0 || !bytes.Equal(installed.Certificate[0], served.leaf.Raw) {
+			t.Fatalf("the publishing device did not install the issued custom leaf: %v", err)
+		}
+		hosts = append(hosts, served.host)
 	}
-	// Publish after issuance so the first socket registration sees the certified host.
+	// Publish after issuance so the first socket registration sees the certified hosts.
 	if err := world.StartSockets(ctx, publisher.Device); err != nil {
 		t.Fatal(err)
 	}
@@ -345,26 +244,30 @@ func publishUserTeamDomainHost(t testing.TB, ctx context.Context, stack *dnsCert
 	socketName := "tls/443/" + settings.TlsHost
 	listener, err := world.Listen(ctx, publisher.Device, socketName, &sidecar.SocketListenSettings{AppMode: "raw"}, settings.Tls)
 	if err != nil {
-		t.Fatalf("listen on the Team's mapped owner: %v", err)
+		t.Fatalf("listen on the mapped owner: %v", err)
 	}
-	echo := dnsCertsServeTls(publisher.Device, listener, host, publisher.answer, settings.Tls)
-	closeSite := func() {
+	echo := dnsCertsServeTls(publisher.Device, listener, hosts, publisher.answer, settings.Tls)
+	closeSites := sync.OnceFunc(func() {
 		listener.Close()
 		echo.Wait()
-	}
+	})
 	published := false
 	defer func() {
 		if !published {
-			closeSite()
+			closeSites()
 		}
 	}()
-	if err := listener.UpdateTls(nil, []string{host}, nil); err != nil {
-		t.Fatalf("announce the installed custom leaf on the socket: %v", err)
+	if err := listener.UpdateTls(nil, hosts, nil); err != nil {
+		t.Fatalf("announce the installed custom leaves on the socket: %v", err)
 	}
-	userTeamDomainAwaitRegistration(t, ctx, publisher, socketName, host, settings.Tls)
+	sites := []*userTeamDomainSite{}
+	for _, served := range leaves {
+		userTeamDomainAwaitRegistration(t, ctx, publisher, socketName, served.host, settings.Tls)
+		sites = append(sites, &userTeamDomainSite{host: served.host, ownerName: ownerName, publisher: publisher, leaf: served.leaf, close: closeSites})
+	}
 	published = true
-	t.Log("The publishing device installed the issued custom leaf and the socket service accepted the certified name.")
-	return &userTeamDomainSite{host: host, ownerName: ownerName, publisher: publisher, leaf: leaf, close: closeSite}
+	t.Log("The publishing device installed each issued custom leaf and the socket service accepted the certified name.")
+	return sites
 }
 
 func (self *userTeamDomainSite) visit(t testing.TB, ctx context.Context, stack *dnsCertsStack) {
@@ -493,7 +396,13 @@ func userTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsS
 	if err := team.AdmitMemberDevices(ctx, team.Owner, nil, devices); err != nil {
 		t.Fatal(err)
 	}
-	device := devices[0]
+	return certifyUserTeamDomainPublisher(t, ctx, stack, team.WorldNetwork, devices[0])
+}
+
+// Makes an admitted device of network a publisher: its TLS component runs and holds the network's ordinary certificate.
+func certifyUserTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsStack, network *WorldNetwork, device *sidecart3.T3Device) *dnsCertsPublisher {
+	t.Helper()
+	world, settings := stack.World, stack.settings
 	args, err := device.Sidecar().TlsForegroundComponentArgs()
 	if err != nil {
 		t.Fatal(err)
@@ -507,7 +416,7 @@ func userTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsS
 		t.Fatal(err)
 	}
 	publisher := &dnsCertsPublisher{
-		Network: &dnsCertsNetwork{WorldNetwork: team.WorldNetwork}, Device: device,
+		Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device,
 		Component: component, SidecarId: device.Sidecar().Identity().SidecarId,
 	}
 	orderCtx, cancel := context.WithTimeout(ctx, settings.OrderTimeout)
@@ -519,14 +428,14 @@ func userTeamDomainPublisher(t testing.TB, ctx context.Context, stack *dnsCertsS
 		return len(rows) != 0 || err != nil
 	}
 	if err := dnsCertsAwaitRows(orderCtx, []*dnsCertsPublisher{publisher}, settings, awaitOrder); err != nil {
-		t.Fatalf("queue the Team's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
+		t.Fatalf("queue the network's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
 	}
 	if _, err := dnsCertsKick(orderCtx, "tls_cert_orders"); err != nil {
 		t.Fatal(err)
 	}
 	order.Wait()
 	if _, err := publisher.Order(); err != nil {
-		t.Fatalf("order the Team's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
+		t.Fatalf("order the network's ordinary certificate: %v (%s)", err, stack.DescribeCerts())
 	}
 	return publisher
 }
@@ -590,7 +499,9 @@ type userTeamDomainKeyFiles struct {
 
 func (self userTeamDomainKeyFiles) ReadKeyFile(ctx context.Context, repoId sidecar.Id, domain string) ([]byte, error) {
 	var key bytes.Buffer
-	if _, err := self.client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.TlsCustomKeyFilePath(domain), Fresh: true}, &key); err != nil {
+	if _, err := self.client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.TlsCustomKeyFilePath(domain), Fresh: true}, &key); errors.Is(err, sidecar.ErrEvsPathAbsent) {
+		return nil, sidecar.ErrTlsCustomKeyFileAbsent
+	} else if err != nil {
 		return nil, sidecar.ErrTlsCustomKeyUnavailable
 	}
 	return key.Bytes(), nil
@@ -605,14 +516,22 @@ func (self userTeamDomainKeyFiles) WriteKeyFile(ctx context.Context, repoId side
 
 func userTeamDomainOrder(t testing.TB, ctx context.Context, stack *dnsCertsStack, team *WorldTeam, publisher *dnsCertsPublisher, domain, host string) *x509.Certificate {
 	t.Helper()
+	orderer, _ := newUserTeamDomainOrderer(t, ctx, stack, publisher, team.Owner.MemberId, domain)
+	return issueUserTeamDomainLeaf(t, ctx, stack, publisher, orderer, host)
+}
+
+// The publishing device's orderer and the account it made at Pebble for domain, whose key is in memberId's new secret
+// repo.
+func newUserTeamDomainOrderer(t testing.TB, ctx context.Context, stack *dnsCertsStack, publisher *dnsCertsPublisher, memberId sidecar.Id, domain string) (*sidecar.TlsCustomDomainOrderer, *sidecar.TlsCustomAccount) {
+	t.Helper()
 	device := publisher.Device
 	evs, err := device.EvsClient()
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_SECRET, OwnerMemberId: &team.Owner.MemberId, Confirmed: true})
+	repo, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_SECRET, OwnerMemberId: &memberId, Confirmed: true})
 	if err != nil {
-		t.Fatalf("create Ana's secret repo for the custom domain: %v", err)
+		t.Fatalf("create the member's secret repo for the custom domain: %v", err)
 	}
 	settings := sidecar.DefaultTlsCustomSettings()
 	settings.DirectoryUrl = stack.Pebble.DirectoryUrl
@@ -627,28 +546,38 @@ func userTeamDomainOrder(t testing.TB, ctx context.Context, stack *dnsCertsStack
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := orderer.CreateAccount(ctx, domain, repo.RepoId(), 0); err != nil {
+	account, err := orderer.CreateAccount(ctx, domain, repo.RepoId(), 0)
+	if err != nil {
 		t.Fatalf("create the custom domain's account at Pebble: %v", err)
 	}
+	return orderer, account
+}
+
+// Runs orderer's passes until the publishing device holds a leaf for host, issued by the delegated DNS-01 challenge.
+func issueUserTeamDomainLeaf(t testing.TB, ctx context.Context, stack *dnsCertsStack, publisher *dnsCertsPublisher, orderer *sidecar.TlsCustomDomainOrderer, host string) *x509.Certificate {
+	t.Helper()
 	var leaf *x509.Certificate
 	if err := dnsCertsRetry(ctx, stack.settings.CustomPassInterval, func() error {
 		if err := publisher.Component.CertManager().Sync(ctx); err != nil {
 			return err
 		}
-		if _, err := orderer.RunOnce(ctx); err != nil {
-			return err
-		}
-		rows, err := dnsCertsCustomCerts(ctx, team.NetworkId)
+		pass, err := orderer.RunOnce(ctx)
 		if err != nil {
 			return err
 		}
+		rows, err := dnsCertsCustomCerts(ctx, publisher.Network.NetworkId)
+		if err != nil {
+			return err
+		}
+		states := []string{}
 		for _, row := range rows {
 			if row.CustomHost == host && row.SidecarId == publisher.SidecarId && row.State == sidecar.TlsCertStateCustomIssued {
 				leaf, err = dnsCertsVerifyChain(row.Chain, stack.Pebble.Roots, []string{host}, time.Now())
 				return err
 			}
+			states = append(states, fmt.Sprintf("%s of %s is %s %s", row.CustomHost, row.SidecarId, row.State, row.CustomReason))
 		}
-		return errors.New("the publishing device's custom certificate is still pending")
+		return fmt.Errorf("the publishing device %s's custom certificate is still pending: rows %q, the last pass %+v", publisher.SidecarId, states, pass)
 	}); err != nil {
 		t.Fatalf("issue the valid custom leaf with the delegated DNS-01 challenge: %v (%s)", err, stack.DescribeCerts())
 	}
@@ -748,7 +677,24 @@ func userTeamDomainHandoff(t testing.TB, ctx context.Context, stack *dnsCertsSta
 	t.Log("The successor's fresh signed-in claim now serves its own app and certificate at the same private hostname")
 }
 
-func userTeamDomainLapse(t testing.TB, ctx context.Context, world *World, proof *userTeamDomainProof, claim *userTeamDomainClaim) {
+// Moves the claim's verification and its last check in time, so that check was at checkedAt.
+func ageUserTeamDomainClaim(t testing.TB, ctx context.Context, claim *userTeamDomainClaim, checkedAt time.Time) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE network_domain SET verify_time = verify_time + ($4::timestamp - check_time), check_time = $4
+			WHERE network_id = $1 AND domain = $2 AND check_time = $3 AND verify_time IS NOT NULL AND fail_time IS NULL
+		`, claim.team.NetworkId, claim.domain, claim.checkedAt, checkedAt))
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("%s has no healthy check at %s to move", claim.domain, claim.checkedAt)
+		}
+	})
+	claim.checkedAt = checkedAt
+}
+
+// Ana removes the record: the daily check fails for seven days, and the domain goes with the next. failing runs on the
+// last of those days, with the instant the run began.
+func userTeamDomainLapse(t testing.TB, ctx context.Context, world *World, proof *userTeamDomainProof, claim *userTeamDomainClaim, failing func(since time.Time)) {
 	t.Helper()
 	settings := model.DefaultNetworkDomainSettings()
 	const day = 24 * time.Hour
@@ -756,6 +702,9 @@ func userTeamDomainLapse(t testing.TB, ctx context.Context, world *World, proof 
 	if settings.RecheckInterval != day || settings.DropAfter != failingDays*day {
 		t.Fatal("the domain's published daily and seven-day windows changed")
 	}
+	// the last check drops the domain now, so whatever reads that departure by the server's own clock finds it past
+	const lapseDays = 1 + 1 + failingDays
+	ageUserTeamDomainClaim(t, ctx, claim, server.NowUtc().Add(-lapseDays*day))
 	check := func(at time.Time, checked, failed, dropped int) {
 		t.Helper()
 		// The scheduled task calls this same pass with server.NowUtc. Supply
@@ -778,6 +727,9 @@ func userTeamDomainLapse(t testing.TB, ctx context.Context, world *World, proof 
 			row.CheckTime == nil || !row.CheckTime.Equal(at) {
 			t.Fatalf("the domain did not retain ownership on day %d of the failing run", elapsed)
 		}
+	}
+	if failing != nil {
+		failing(firstFailure)
 	}
 	dropAt := firstFailure.Add(failingDays * day)
 	check(dropAt.Add(-time.Microsecond), 0, 0, 0)

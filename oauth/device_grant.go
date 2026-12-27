@@ -395,6 +395,8 @@ func decideDeviceAt(ctx context.Context, userCode string, approve bool, receipt 
 			decided.UserId = user.UserId
 			decided.NetworkId = user.NetworkId
 			decided.AuthTime = user.AuthTime
+			// after the receipt was held to the request as it was asked
+			decided.Scopes = urcliApprovedScopes(authorization.Scopes, user)
 		} else {
 			decided.Denied = true
 		}
@@ -501,12 +503,13 @@ func exchangeDeviceCodeAt(ctx context.Context, args *ExchangeDeviceCodeArgs, pro
 	}
 	urcliSettings := DefaultUrcliSettings()
 	token, expiry, err := MintAdminToken(&MintAdminTokenArgs{
-		NetworkId: taken.NetworkId,
-		MemberId:  memberId,
-		Scopes:    taken.Scopes,
-		Jkt:       taken.DpopJkt,
-		Cmd:       taken.Cmd,
-		Duration:  urcliSettings.tokenDuration(taken.Scopes),
+		NetworkId:  taken.NetworkId,
+		MemberId:   memberId,
+		Scopes:     taken.Scopes,
+		Jkt:        taken.DpopJkt,
+		Cmd:        taken.Cmd,
+		SignInTime: taken.AuthTime,
+		Duration:   urcliSettings.tokenDuration(taken.Scopes),
 	})
 	if err != nil {
 		return nil, err

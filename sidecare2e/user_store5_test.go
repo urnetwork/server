@@ -53,11 +53,16 @@ const (
 // three branches and verifies every acknowledged push. A separate device
 // rebuilds the same Git object graph after ordinary disagreements and outages.
 func TestE2eUserStore5(t *testing.T) {
-	requireUserSdkFixture(t)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserStore5Swarm(t, newUserVariantRun(t, "STORE-5", userVariantStore))
+		return
+	}
 	qualification := readUserStore5Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "STORE-5", nil)
+	requireUserSdkFixture(t)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the paired ur binary")
@@ -81,7 +86,7 @@ func TestE2eUserStore5(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
-		world, phoneSpace, exporter, disk := userStore5World(ctx, t, binary)
+		world, phoneSpace, exporter, disk := userStore5World(ctx, t, binary, closing.join)
 		defer world.Close()
 		defer exporter.close()
 		defer phoneSpace.Close()
@@ -222,6 +227,44 @@ func TestE2eUserStore5(t *testing.T) {
 		qualification.readBack(check, userStore5AfterDiskRecovery, diskWorker.name, diskWorker.ref, diskPath, diskBody)
 		check.revokeWriter()
 		check.export(ctx, exporter, seedName, seedAck.push)
+
+		capture := world.T3().Net().Capture()
+		ownerCore := network.Owner().Sidecar()
+		names := map[sidecar.Id]string{
+			ownerCore.Identity().SidecarId: "laptop", readerDevice.Sidecar().Identity().SidecarId: "reader",
+			nas.Sidecar().Identity().SidecarId: "nas", phone.app.Core().Identity().SidecarId: "phone", check.exporterId: "exporter",
+		}
+		laptop.git("fetch", "--quiet", "origin", userStore5MainRef)
+		refs := closing.Effects()
+		refs.Did("ref", userStore5MainRef+" at "+check.mainTip)
+		written := len(seedBody)
+		for _, worker := range check.workers {
+			names[worker.id] = fmt.Sprintf("agent %02d", worker.index+1)
+			refs.Did("ref", worker.ownedRef()+" at "+worker.tip)
+			for round := range 2 {
+				path, body := worker.file(round + 1)
+				closing.Plant(capture, "agent's notes", strings.TrimSpace(body))
+				closing.Screens().Showed("laptop", path, laptop.git("show", check.mainTip+":"+path))
+				closing.Screens().Says("laptop", path, strings.TrimSpace(body))
+				written += len(body)
+			}
+		}
+		refs.Read("ref", func(ctx context.Context) ([]string, error) {
+			return caseGitRefs(laptop.command("-C", laptop.cloneDir, "ls-remote", "--refs", "origin"))
+		})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: network.Owner().Follower().Client(), deviceNames: names,
+			files: []*caseRepoFile{{repo: phoneRepo, path: seedName, versions: []*caseFileWrite{{"laptop", written}}}},
+			// the export goes to the NAS and back over sockets, and the links decide how much of it the relays carry
+			draws: map[string]int64{sidecar.QuotaMeterRelay: 1},
+			// everyone but the exporter joined before the first write, and the exporter once the lost device was out; the
+			// NAS then has a repo of its own, for the laptop and the reader
+			statements: slices.Concat(slices.Repeat([]string{"sidecar_admit by laptop"}, len(names)-2), []string{
+				"repo_create by phone", "repo_grant by laptop", "sidecar_revoke by laptop", "sidecar_admit by laptop",
+				"repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop",
+			}),
+		})
+		closing.finish(ctx, t)
 		qualification.finish(check)
 	})
 }
@@ -373,7 +416,7 @@ func (self *userStore5Qualification) report(t testing.TB) {
 
 // Serve one set of pinned TLS origins. Stock ur uses the private CONNECT
 // proxy, and the SDK's separately constructed core dials the TLS ingress.
-func userStore5World(ctx context.Context, t testing.TB, binary string) (*World, *sdk.NetworkSpace, *s5NativeUr, *homeStorageFullFault) {
+func userStore5World(ctx context.Context, t testing.TB, binary string, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *s5NativeUr, *homeStorageFullFault) {
 	t.Helper()
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -414,9 +457,11 @@ func userStore5World(ctx context.Context, t testing.TB, binary string) (*World, 
 	settings.T3.Sidecar.ApiOrigin = client.ApiUrl
 	settings.T3.Sidecar.AuthOrigin = client.AuthUrl
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	disk, endpoint := newHomeStorageFullFault(t, settings.T3.Net.MinioEndpoint)
 	settings.T3.Net.MinioEndpoint = endpoint
+	for _, each := range configure {
+		each(settings)
+	}
 	world := NewWorld(t, settings)
 	t.Cleanup(world.Close)
 
@@ -819,6 +864,8 @@ type userStore5Scenario struct {
 	versions                map[sidecar.Id]uint64
 	acknowledgments         map[userStore5RefVersion]userStore5Acknowledgment
 	refNames                [][]byte
+	// the native exporter's, once enrolled
+	exporterId sidecar.Id
 }
 
 func (self *userStore5Worker) ownedKey() userStore5PushKey {
@@ -1385,6 +1432,7 @@ func (self *userStore5Scenario) revokeWriter() {
 func (self *userStore5Scenario) export(ctx context.Context, exporter *s5NativeUr, seedPath string, seedPush userStore5Push) {
 	self.t.Helper()
 	binding := enrollS5NativeUr(self.t, ctx, exporter, self.world, self.network)
+	self.exporterId = binding.SidecarId
 	owner := self.network.Owner()
 	approval, err := owner.Sidecar().OpenAdmission(&sidecar.SidecarAdmissionRequest{
 		SidecarId: binding.SidecarId, MemberId: self.network.MemberId(), IdentityPublicKey: binding.IdentityPublicKey,

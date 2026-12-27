@@ -89,13 +89,16 @@ func inviteSession(clientSession *session.ClientSession) (bool, error) {
 	caller := clientSession.ByJwt
 	return caller.ClientId != nil && caller.DeviceId != nil && caller.UserId != (server.Id{}) && caller.NetworkId != (server.Id{}) &&
 		*caller.ClientId != (server.Id{}) && *caller.DeviceId != (server.Id{}) && !caller.GuestMode && !caller.LagGuest && caller.ApiKeyId == nil &&
-		caller.StrictExp && caller.AdminRefused && !caller.EgressWindow && (caller.RootClientId == nil || *caller.RootClientId == *caller.ClientId) &&
+		caller.StrictExp && caller.AdminRefused && !caller.EgressWindow &&
 		SidecarPreviewAllowed(caller.NetworkId), nil
 }
 
 // Lock the same principal, active client, owner and identity that the credential names until the key is written, and
 // return the sidecar it is bound to. permits judges a Team member's access. A personal network's owner needs none.
 // An enrollment key alone may suffice for a first bind. It never suffices for this operation.
+// An app's sidecar is a child of its device's client, so a direct child of a live device may call too, where its token
+// names that device as its root and the child is itself the bound sidecar. Any other child is refused: a window, a
+// forwarding client and a child of a child.
 func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession, permits func(NetworkMemberAccess) bool) (sidecarId server.Id, bound bool) {
 	caller := clientSession.ByJwt
 	memberId := caller.UserId
@@ -139,7 +142,14 @@ func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *s
 		JOIN sidecar_identity_binding b ON b.client_id = c.client_id
 		JOIN sidecar_identity i ON i.sidecar_id = b.sidecar_id AND i.network_id = c.network_id
 		WHERE c.network_id = $1 AND c.client_id = $2 AND c.device_id = $3
-			AND c.active AND c.source_client_id IS NULL
+			AND c.active AND (
+				(c.source_client_id IS NULL AND ($8::uuid IS NULL OR $8 = c.client_id)) OR
+				(c.source_client_id = $8 AND EXISTS (
+					SELECT 1 FROM network_client device
+					WHERE device.client_id = c.source_client_id AND device.network_id = c.network_id
+						AND device.active AND device.source_client_id IS NULL
+				))
+			)
 			AND o.owner_user_id = $4 AND (o.member_id = $5 OR ($6 AND o.member_id IS NULL))
 			AND o.sponsor_user_id IS NULL AND NOT o.tagged AND NOT o.ephemeral AND o.admin_refused AND o.strict_exp
 			AND i.status = $7 AND NOT EXISTS (
@@ -147,7 +157,7 @@ func cloudInviteCallerInTx(ctx context.Context, tx server.PgTx, clientSession *s
 				WHERE later.sidecar_id = b.sidecar_id AND later.generation > b.generation
 			)
 		FOR SHARE OF c, o, i
-	`, caller.NetworkId, *caller.ClientId, *caller.DeviceId, caller.UserId, memberId, caller.MemberId == nil, SidecarIdentityStatusActive)
+	`, caller.NetworkId, *caller.ClientId, *caller.DeviceId, caller.UserId, memberId, caller.MemberId == nil, SidecarIdentityStatusActive, caller.RootClientId)
 	server.WithPgResult(rows, err, func() {
 		if rows.Next() {
 			server.Raise(rows.Scan(&sidecarId))

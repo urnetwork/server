@@ -3,13 +3,17 @@
 // two gauges the monitor's compute-reconcile-gap and compute-margin-low read, set in every taskworker. The providers
 // are those compute_gamma.yml lists and those charged for, so one that opens later is compared from its first charge.
 //
-// It reads Postgres alone: it holds no provider's credentials, calls none and moves no money. Web search's day isn't
-// among its steps yet, since this service holds no client of the search signer.
+// It reads Postgres alone: it holds no provider's credentials, calls none and moves no money. After it, the same day,
+// comes the review of web search's volume, which counts the networks new to paying that reached their search cap day
+// after day into the monitor's compute-search-volume-review; `sidecarctl compute search-review` names them. Web
+// search's day against the signer's totals is the broker's, which alone holds the signer's client.
 package taskworker
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"time"
 
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
@@ -21,23 +25,38 @@ import (
 	"github.com/urnetwork/server/sidecarhost"
 )
 
-// Installs the run and sets its gauges where this binary links the ledger's and the providers' tables, until ctx ends.
-// One that does not build leaves the job failing and waiting, as a job without its logic does.
-func installComputeReconcileRun(ctx context.Context, lifetime *sync.WaitGroup, settings *work.ComputeJobSettings, linked func(string) bool) {
+// Gives deps the run, and sets its gauges until ctx ends, where this binary links the ledger's and the providers'
+// tables. One that does not build leaves the job failing and waiting, as a job without its logic does.
+func installComputeReconcileRun(ctx context.Context, lifetime *sync.WaitGroup, deps *work.ComputeJobDeps, linked func(string) bool) {
 	if !linked(work.ComputeJobGroupLedger) || !linked(work.ComputeJobGroupProviders) {
 		return
 	}
-	run, err := newComputeReconcileRun(operator.GlobalEnv(), settings, sidecarhost.NewMetrics())
+	run, err := newComputeReconcileRun(operator.GlobalEnv(), deps.Settings, sidecarhost.NewMetrics())
 	if err != nil {
 		glog.Errorf("[computejobs]the providers' reconciliation did not build: %v\n", err)
 		return
 	}
-	remove := work.InstallComputeReconcile(run.Run)
-	lifetime.Go(func() { run.Watch(ctx) })
-	lifetime.Go(func() {
-		<-ctx.Done()
-		remove()
+	review, err := computeservice.NewComputeSearchVolumeReview(&computeservice.ComputeSearchVolumeReviewArgs{
+		Env: operator.GlobalEnv(), Metrics: sidecarhost.NewMetrics(),
 	})
+	if err != nil {
+		glog.Errorf("[computejobs]the review of web search's volume did not build: %v\n", err)
+		return
+	}
+	deps.ReconcileRun = computeReconcileThenReview(run.Run, review.Run)
+	lifetime.Go(func() { run.Watch(ctx) })
+}
+
+// reconcile, then review, whose flags its own alarm counts. A review is run after a reconciliation that failed too.
+func computeReconcileThenReview(
+	reconcile work.ComputeReconcileStep,
+	review func(ctx context.Context) ([]*computeservice.ComputeSearchVolumeFlag, error),
+) work.ComputeReconcileStep {
+	return func(ctx context.Context, day time.Time) error {
+		reconcileErr := reconcile(ctx, day)
+		_, err := review(ctx)
+		return errors.Join(reconcileErr, err)
+	}
 }
 
 // The run over env, its day closing at the job's own time.

@@ -419,6 +419,7 @@ func (self *networkTeamRepairs) repair(args *NetworkTeamRepairArgs, ctx context.
 		networkId: record.NetworkId,
 		userId:    record.UserId,
 		now:       self.now().UTC(),
+		repair:    true,
 		event: func(action string, targetKind string, targetId *server.Id) *AdminEvent {
 			event := &AdminEvent{
 				NetworkId:  record.NetworkId,
@@ -507,7 +508,8 @@ func (self *networkTeamRepairs) change(
 			case NetworkTeamRepairSecret:
 				refusal = change.secretInTx(tx, *args.IdpId, sealed)
 			case NetworkTeamRepairRemove:
-				refusal = change.removeInTx(tx, *args.IdpId, ssoRequired)
+				// whom it leaves in and out is not the repair's to answer
+				refusal = change.removeInTx(tx, &NetworkIdpRemoveArgs{IdpId: *args.IdpId}, ssoRequired, &NetworkIdpRemoveAnswer{})
 			case NetworkTeamRepairNotRequire:
 				change.setSsoRequiredInTx(tx, false)
 				change.readmitOwnerInTx(tx, record.MemberId)

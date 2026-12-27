@@ -24,14 +24,20 @@ import (
 	"github.com/urnetwork/server/controller"
 )
 
+const userPayEgressBytes = 2 * 1024 * 1024
+
 // Use the enrolled owner and a new broker at each edge. Both roles run
 // on the same synthetic provider. All debits are actual ledger operations.
-func runUserPayEnclaveKeeper(t *testing.T) {
+// Once both rooms have stopped, closes gets what the buyer was credited and what each kind of work cost.
+func runUserPayEnclaveKeeper(t *testing.T,
+	closes func(ctx context.Context, world *computeLedgerStripeFixture, buyer *WorldNetwork, credited int64, kindSpent map[computemodel.ComputeChargeKind]int64)) {
+	run := readUserPayRun(t, "PAY-3", 1)
 	processor := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
-	runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-keeper")
 		device := buyer.Owner()
+		createUserPayVault(ctx, world.World, buyer)
 		owner := device.Sidecar().Identity()
 		client := world.client(device)
 		network := owner.NetworkId
@@ -70,6 +76,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		// The month costs 4.32 credits. The unreserved room and
 		// the reserved indexer enter the same full ten-minute slot.
 		const hourly = int64(6_000_000)
+		egress := int64(0)
 		grid := world.settings.EnclaveInterval
 		world.clock.AdvanceTo(world.clock.Now().Truncate(grid).Add(grid))
 		rooms := newPayEnclaves(world.computeLedgerWorld, device, hourly)
@@ -102,6 +109,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			}
 		}
 		checkIndexer()
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		// The same worker sees a settled fall below T once, never an
 		// open hold. Three $5 blocks exhaust the $15 signed web mandate.
 		runPayMockTopupWorker(ctx, world, "above")
@@ -110,6 +118,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			before := wallet()
 			const low = 3 * computeLedgerCredit
 			rooms.spendTo(ctx, before.BalanceNanoUsd, low)
+			egress += before.BalanceNanoUsd - low
 			if wallet().BalanceNanoUsd != low {
 				t.Fatal("settled spend missed the threshold")
 			}
@@ -121,7 +130,8 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			}
 			runPayMockTopupWorker(ctx, world, outcome)
 			requirePay3Meter(ctx, world, client, "on", want)
-			if cycle != 4 {
+			// the third block uses up the cap, whatever the balance is
+			if cycle < 3 {
 				runPayMockTopupWorker(ctx, world, "above")
 			} else {
 				runPayMockTopupWorker(ctx, world, "limited")
@@ -169,7 +179,9 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		}
 		rooms.replaceBroker(ctx)
 		review(sidecar.ComputeAccountStateLow)
-		rooms.spendTo(ctx, wallet().BalanceNanoUsd, -1)
+		last := wallet().BalanceNanoUsd
+		rooms.spendTo(ctx, last, -1)
+		egress += last + 1
 		review(sidecar.ComputeAccountStateGrace)
 		notice := client.LowNotice()
 		if notice == nil || notice.State != sidecar.ComputeAccountStateGrace || notice.IndexerDaysLeft == nil || *notice.IndexerDaysLeft < 30 ||
@@ -232,12 +244,51 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		checkIndexer()
 		const paid = computeLedgerCredit / 100
 		before := wallet().BalanceNanoUsd
-		world.settleInference(ctx, device, paid)
+		call, err := world.prepareInference(ctx, device, paid)
+		if err != nil {
+			t.Fatalf("the paid call after recovery: %v", err)
+		}
+		// Redis stamped the hold with the real time. The call ends by the ledger's clock, days ahead of it, so that its
+		// repeat is inside the settlement window.
+		call.Outcome.EndTime, call.Outcome.SettleTime = world.clock.Now(), world.clock.Now()
+		if err := world.reportInference(ctx, call, true); err != nil {
+			t.Fatal(err)
+		}
 		world.book(ctx, network, 1)
 		if wallet().BalanceNanoUsd != before-paid {
 			t.Fatal("paid inference failed after recovery")
 		}
+
+		// Both rooms stop at the end of a slot, and each machine cost its rate for as long as it ran.
+		world.clock.AdvanceTo(world.clock.Now().Truncate(grid).Add(grid))
+		for _, room := range []*computeservice.EnclaveRecord{indexer, restarted} {
+			if ended, err := rooms.rooms.Stop(ctx, room.Ref); err != nil || ended == nil || !ended.VmGone || ended.State != protocol.EnclaveState_ENCLAVE_STATE_STOPPED {
+				t.Fatalf("stop the room: %+v, %v", ended, err)
+			}
+		}
+		rooms.meter(ctx)
+		rooms.meter(ctx)
+		world.book(ctx, network, 2)
+		world.book(ctx, network, 0)
+		ran := int64(0)
+		for _, room := range []*computeservice.EnclaveRecord{indexer, running, restarted} {
+			window, err := rooms.store.ReadRunWindow(ctx, room.Ref)
+			if err != nil || window == nil || window.RunningFrom.IsZero() || window.RunningUntil.IsZero() {
+				t.Fatalf("the machine's committed window: %+v, %v", window, err)
+			}
+			// a month's price and running time are rounded alike
+			cost, err := computeledger.ComputeEnclaveReserveAmount(hourly, window.RunningFrom, window.RunningUntil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ran += cost
+		}
+		closes(ctx, world, buyer, (10+25)*computeLedgerCredit+3*pay3Block, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindEnclaveHostEgress: egress, computemodel.ComputeChargeKindInference: paid,
+			computemodel.ComputeChargeKindEnclaveRun: ran,
+		})
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Submit each completed synthetic egress hour through the origin ledger.
@@ -362,6 +413,8 @@ type pay3Keeper struct {
 	target sidecar.EnclaveLifecycleTarget
 	pinned bool
 	next   *computeservice.EnclaveRecord
+	// A reader that wrote nothing, as the member's other devices are: it knows the cause from the record alone.
+	other *sidecar.EnclaveStopReader
 }
 
 func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.ComputeClient, original *computeservice.EnclaveRecord, request *computeservice.EnclaveLaunchRequest) *pay3Keeper {
@@ -376,7 +429,7 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	id := original.Ref.EnclaveId
 	first, err := store.Read(ctx, id)
 	if err != nil || first == nil || first.File != nil {
-		t.Fatal("unexpected earlier settings")
+		t.Fatalf("unexpected earlier settings: %+v, %v", first, err)
 	}
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: id, Incarnation: original.Ref.Incarnation, SidecarId: sidecar.NewId()}
 	owner := sponsor.Identity().SidecarId
@@ -394,15 +447,16 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	if err != nil || written == nil || written.File == nil {
 		t.Fatalf("store the signed initial target: %v", err)
 	}
-	recorder, err := sponsor.EnclaveRecorder(store)
+	// nobody tells the device why the room stopped: the broker's view has no cause, and this observation leaves it out
+	stops, err := sponsor.EnclaveStopReader(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reason := sidecar.EnclaveStopRecord{Cause: sidecar.EnclaveStopBalance}
-	if err := recorder.Stop(ctx, target, reason); err != nil {
+	other, err := sponsor.EnclaveStopReader(store)
+	if err != nil {
 		t.Fatal(err)
 	}
-	k := &pay3Keeper{rooms: self, target: target, pinned: true}
+	k := &pay3Keeper{rooms: self, target: target, pinned: true, other: other}
 	k.keeper = &sidecar.EnclaveKeeper{Store: store, Clock: w.clock}
 	k.keeper.Observe = func(ctx context.Context, current sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 		if current != target {
@@ -426,8 +480,8 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 		}
 		return &sidecar.EnclaveKeeperObservation{View: &protocol.EnclaveView{
 			EnclaveId: id.Bytes(), Incarnation: current.Incarnation, Role: row.Role, Provider: string(row.Provider), Shape: row.ShapeId,
-			State: row.State, BootstrapSha256: row.BootstrapSha256[:], PricePerHour: uint64(row.PricePerHourNanoUsd),
-		}, Stop: reason, PinnedHost: k.pinned, Revoked: true, BalanceReady: balance.State.CanPay() && balance.AvailableNanoUsd > 0}, nil
+			State: row.State, StateMs: row.StateTime.UnixMilli(), BootstrapSha256: row.BootstrapSha256[:], PricePerHour: uint64(row.PricePerHourNanoUsd),
+		}, PinnedHost: k.pinned, Revoked: true, BalanceReady: balance.State.CanPay() && balance.AvailableNanoUsd > 0}, nil
 	}
 	k.keeper.StartNext = func(ctx context.Context, current sidecar.EnclaveLifecycleTarget, handoff bool) error {
 		if current != target || handoff || k.next != nil {
@@ -452,6 +506,7 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 		_, err = store.Write(ctx, written, file)
 		return err
 	}
+	stops.Explain(k.keeper)
 	return k
 }
 
@@ -461,7 +516,7 @@ func (self *pay3Keeper) refuseWhileSuspended(ctx context.Context) {
 	t.Helper()
 	card, err := self.keeper.Housekeep(ctx, self.target.EnclaveId)
 	if err != nil || card == nil || card.Target != self.target || card.Restart || card.Stop.Cause != sidecar.EnclaveStopBalance || self.next != nil {
-		t.Fatalf("unexpected keeper card before funding: %v", err)
+		t.Fatalf("unexpected keeper card before funding: %+v, %v", card, err)
 	}
 }
 
@@ -472,6 +527,25 @@ func (self *pay3Keeper) restartAfterFunding(ctx context.Context) *computeservice
 	card, err := self.keeper.Housekeep(ctx, self.target.EnclaveId)
 	if err != nil || card == nil || !card.AskPerson || card.Restart || self.next != nil {
 		t.Fatalf("unverified placement allowed: %v", err)
+	}
+	// the suspension is over by the device's own clock, days behind the broker's here: only what the keeper wrote says it
+	if card.Stop.Cause != sidecar.EnclaveStopBalance {
+		t.Fatalf("the card lost the balance as its cause once funded: %+v", card.Stop)
+	}
+	// the entry leaves as the daemon's record component sends it, and then a reader that wrote nothing finds it
+	record, err := self.rooms.device.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.Flush(ctx); err != nil {
+		t.Fatalf("send the stop's entry: %v", err)
+	}
+	facts, err := self.keeper.Observe(ctx, self.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop := self.other.Stop(ctx, self.target.EnclaveId, self.target.Incarnation, facts.View); stop.Cause != sidecar.EnclaveStopBalance {
+		t.Fatalf("the record says %+v stopped the room, want the balance", stop)
 	}
 	self.pinned = true
 	card, err = self.keeper.Housekeep(ctx, self.target.EnclaveId)

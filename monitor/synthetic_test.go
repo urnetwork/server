@@ -25,6 +25,10 @@ func (s *syntheticSource) PostgreSQL(_ context.Context, query string) ([]Row, er
 	return s.postgresFn(query)
 }
 
+// Canned rows answer the logical census. A source over this one that asks a
+// database splits it (migrationCensusFixtureInTx).
+func (*syntheticSource) readsMigrationCensusInParts() {}
+
 func (s *syntheticSource) Redis(_ context.Context, host HostSettings, port int, args ...string) (string, error) {
 	if s.redisFn == nil {
 		return "", nil

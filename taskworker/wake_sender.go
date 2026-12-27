@@ -167,7 +167,13 @@ func startWakeSenderOnHost(ctx context.Context, lifetime *sync.WaitGroup, host *
 // the rejected token, then applies the tombstone.
 type wakeTokenStore struct{}
 
-// See pushservice.WakeTokenStore.
-func (self wakeTokenStore) TombstoneIfRevision(ctx context.Context, clientId connect.Id, revision int64) (bool, error) {
-	return model.TombstonePushTokenIfRevision(ctx, server.Id(clientId), revision, nil)
+// See pushservice.WakeTokenStore. Postgres unreachable, or ctx ended, is an error like any other: the sender calls
+// this on a worker of its own, where a raise would end the process with every job it runs.
+func (self wakeTokenStore) TombstoneIfRevision(ctx context.Context, clientId connect.Id, revision int64) (tombstoned bool, returnErr error) {
+	server.HandleError(func() {
+		tombstoned, returnErr = model.TombstonePushTokenIfRevision(ctx, server.Id(clientId), revision, nil)
+	}, func(err error) {
+		tombstoned, returnErr = false, err
+	})
+	return tombstoned, returnErr
 }

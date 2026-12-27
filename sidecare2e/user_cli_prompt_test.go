@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -17,6 +18,13 @@ import (
 // Answers a local CLI prompt only after its full text appears on the controlling terminal.
 // Stdout is collected separately, and a normal nonzero CLI exit is returned to the caller.
 func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer string, beforeAnswer func()) ([]byte, error) {
+	t.Helper()
+	_, output, err := answerUserCliTerminal(t, cmd, text, prompt, answer, beforeAnswer)
+	return output, err
+}
+
+// As answerUserCliPrompt, with what the terminal showed before the prompt, which is what the person read.
+func answerUserCliTerminal(t testing.TB, cmd *exec.Cmd, text, prompt, answer string, beforeAnswer func()) (string, []byte, error) {
 	t.Helper()
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -33,6 +41,7 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 	}()
 
 	var transcript bytes.Buffer
+	var shown string
 	var replied bool
 	var buffer [4096]byte
 	for {
@@ -50,7 +59,7 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 				if _, err := io.WriteString(terminal, answer+"\n"); err != nil {
 					t.Fatalf("answer the CLI terminal prompt: %v", err)
 				}
-				replied = true
+				shown, replied = before, true
 			}
 		}
 		if readErr != nil {
@@ -63,13 +72,18 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 
 	err = cmd.Wait()
 	if !replied {
-		t.Fatalf("the CLI exited before displaying the expected prompt: %v", err)
+		t.Fatalf("the CLI exited before displaying the expected prompt: %v\n%s%s", err, transcript.String(), output.String())
 	}
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || !exit.Exited()) {
 		t.Fatalf("wait for the CLI after answering the prompt: %v", err)
 	}
-	return output.Bytes(), err
+	if err != nil {
+		// what it said on the terminal after the answer, where a command says why it failed
+		_, said, _ := strings.Cut(strings.ReplaceAll(transcript.String(), "\r\n", "\n"), prompt)
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(said))
+	}
+	return shown, output.Bytes(), err
 }
 
 // Runs a local fixture CLI with piped output and without an inherited controlling terminal.

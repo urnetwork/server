@@ -96,6 +96,8 @@ func insertMailNetworkInTx(ctx context.Context, tx server.PgTx, networkId server
 		networkId,
 		server.NowUtc(),
 	).Scan(&mailNetwork.CreateTime, &created))
+	// the addresses under the network's names carry its mail from now on, and nobody else's ever (DESIGN-NAMES.md S6)
+	keepNetworkNameMailInTx(ctx, tx, networkId, server.NowUtc())
 	return
 }
 

@@ -183,5 +183,6 @@ func describeEdgeConsent(ctx context.Context, origin *EdgeOrigin, request *Autho
 		TeamChargesOff:          teamChargesOff,
 		EndpointName:            origin.Name(),
 		EndpointNetworkName:     endpointNetworkName,
+		NameChangedMs:           model.NetworkNameChangedMs(ctx, endpointNetworkName),
 	}, nil
 }

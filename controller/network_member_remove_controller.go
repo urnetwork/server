@@ -4,15 +4,22 @@ package controller
 // FS-87): POST /network/member-remove {member_id} denies a team's member at
 // once and leaves its removal owed to an admin device's signature.
 //
-//	caller   a network credential of an Owner or Admin of a team on the team
-//	         tier, or of a member whose own role gives the people right, or a
+//	caller   a network credential of an Owner or Admin of a team, or of a
+//	         member whose own role gives the people right, or a
 //	         one-command admin token with the all scope whose use the removal's
-//	         transaction spends; never a client token or an API key. A member
+//	         transaction spends; never a client token or an API key. No tier is
+//	         asked: a lapsed team keeps its members and their sign-ins (§20.7's
+//	         downgrade row), and one who has to go must not stay for it (§7.6's
+//	         "an Owner removes whoever it had", on every tier). A member
 //	         of the AdminSet (§7.5's first four roles), or one who holds a right
 //	         that changes the team (NetworkMemberAccess.Protected), is removed
 //	         only by an Owner, since the admin set is the Owner's (§7.5's
 //	         table). Who holds people alone removes a Member who holds no right
-//	         at all. The team keeps at least one Owner
+//	         at all. The team keeps at least one Owner, one who has signed in
+//	         through the IdP where it takes no other sign-in (§7.6)
+//	statement  the act signed by a device of the caller's that the team let in
+//	         (network_member_act_controller.go; owner decision 1590): a sign-in
+//	         alone, a stolen one's too, removes nobody
 //	waits    an Owner or Admin whose end would take the last signature that a
 //	         change of the team's admins needs, for leaving's reasons
 //	         (network_member_own_leave_model.go; owner decision 1446):
@@ -58,6 +65,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/urnetwork/sidecar/protocol"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -73,6 +82,7 @@ const (
 	networkMemberRemoveAdminSetMessage    = "Only the team's Owners may remove a member of the admin set, or a person who may change the team."
 	networkMemberRemoveHoldsRightsMessage = "You may remove people whose role is Member and who hold no right. Ask an Owner or an Admin."
 	networkMemberRemoveLastOwnerMessage   = "The team's last Owner cannot be removed."
+	networkMemberRemoveLastIdpMessage     = "The team signs in only through its IdP, and no other Owner has signed in through it. Have another Owner sign in through it, or stop requiring the IdP, first."
 	networkMemberRemoveScopeMessage       = "The admin token does not carry the all scope."
 	networkMemberRemoveUnavailableReason  = "Teams are not available."
 	networkMemberRemoveUnsignedMessage    = "An admin who left or was removed still counts in this team. Sign that removal first."
@@ -93,6 +103,8 @@ func init() {
 
 type RemoveNetworkMemberArgs struct {
 	MemberId server.Id `json:"member_id"`
+	// the removal, signed by a device of the caller's (sidecar's MemberAct)
+	Statement []byte `json:"statement,omitempty"`
 }
 
 // The code of a removal by somebody who holds people alone, of a member who
@@ -146,15 +158,16 @@ type RemoveNetworkMemberResult struct {
 
 // What removals depend on apart from the database, so tests can replace it.
 type networkMemberRemovals struct {
-	now             func() time.Time
-	requireTier     func(ctx context.Context, networkId server.Id) error
+	now func() time.Time
+	// the refusal of a network that is no team
+	requireTeam     func(ctx context.Context, networkId server.Id) error
 	adminSignatures func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error)
 }
 
 func newNetworkMemberRemovals() *networkMemberRemovals {
 	return &networkMemberRemovals{
 		now:             server.NowUtc,
-		requireTier:     model.RequireTeamTier,
+		requireTeam:     model.RequireTeam,
 		adminSignatures: model.GetNetworkAdminSignatures,
 	}
 }
@@ -207,10 +220,17 @@ func (self *networkMemberRemovals) waitingInTx(
 		return nil
 	}
 	left := model.NetworkAdminsLeftInTx(ctx, tx, target, signatures)
+	// after it, since it locks the Owners among the rows that are locked by now
+	_, lastThroughIdp := model.LastNetworkOwnerInTx(ctx, tx, target.NetworkId, target.MemberId)
 	waiting := &RemoveNetworkMemberError{Code: left.Waits(target, signatures)}
 	switch {
 	case waiting.Code == model.NetworkMemberEndLastOwner:
 		return &RemoveNetworkMemberError{Message: networkMemberRemoveLastOwnerMessage}
+	case lastThroughIdp:
+		return &RemoveNetworkMemberError{
+			Message:    networkMemberRemoveLastIdpMessage,
+			CanSuspend: server.SidecarMemberSuspensionLinked() && target.MemberId != caller.MemberId,
+		}
 	case left.Role == "", !server.SidecarMemberSuspensionLinked():
 		// with no suspension the access ends by the removal alone
 		return nil
@@ -242,7 +262,7 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 	ctx := clientSession.Ctx
 	byJwt := clientSession.ByJwt
 	adminCommand := clientSession.AdminCommand
-	if err := self.requireTier(ctx, byJwt.NetworkId); err != nil {
+	if err := self.requireTeam(ctx, byJwt.NetworkId); err != nil {
 		return nil, err
 	}
 	now := self.now().UTC().Truncate(time.Microsecond)
@@ -253,6 +273,7 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 	if target := model.GetNetworkMember(ctx, args.MemberId); target != nil && target.NetworkId == byJwt.NetworkId && target.Role.SignsForAdmins() {
 		signatures, signaturesErr = self.adminSignatures(ctx, byJwt.NetworkId)
 	}
+	act := checkNetworkMemberAct(clientSession, protocol.MemberActKind_MEMBER_ACT_KIND_REMOVE, args.MemberId, args.Statement, now)
 
 	var answer *RemoveNetworkMemberResult
 	var refusedErr error
@@ -279,15 +300,24 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 		refuse := func(message string) {
 			answer = &RemoveNetworkMemberResult{Error: &RemoveNetworkMemberError{Message: message}}
 		}
-		// a role or a right that reaches the target after this read fails the
-		// denial's lock on its row, and the removal runs again
-		target := model.GetNetworkMemberInTx(ctx, tx, args.MemberId)
-		refusal := networkMemberTargetRefusal(byJwt.NetworkId, caller, target)
-		if refusal == nil {
-			refusal = self.waitingInTx(ctx, tx, caller, target, signatures, signaturesErr)
-		}
-		if refusal != nil {
-			answer = &RemoveNetworkMemberResult{Error: refusal}
+		replayed := &RemoveNetworkMemberResult{}
+		taken, actRefusal, err := act.ClaimInTx(ctx, tx, caller, now, replayed)
+		server.Raise(err)
+		if actRefusal != nil {
+			answer = &RemoveNetworkMemberResult{Error: &RemoveNetworkMemberError{Code: actRefusal.Code, Message: actRefusal.Message}}
+		} else if !taken {
+			answer = replayed
+		} else {
+			// a role or a right that reaches the target after this read fails the
+			// denial's lock on its row, and the removal runs again
+			target := model.GetNetworkMemberInTx(ctx, tx, args.MemberId)
+			refusal := networkMemberTargetRefusal(byJwt.NetworkId, caller, target)
+			if refusal == nil {
+				refusal = self.waitingInTx(ctx, tx, caller, target, signatures, signaturesErr)
+			}
+			if refusal != nil {
+				answer = &RemoveNetworkMemberResult{Error: refusal}
+			}
 		}
 		if answer == nil {
 			// the removal's event, which the denial records after its keys'
@@ -320,6 +350,9 @@ func (self *networkMemberRemovals) remove(args *RemoveNetworkMemberArgs, clientS
 					answer.Note = networkMemberRemoveBundleNote
 				}
 			}
+		}
+		if taken {
+			server.Raise(act.StoreAnswerInTx(ctx, tx, answer))
 		}
 		if adminCommand != nil {
 			// a refusal is the command's answer too, which a retry repeats

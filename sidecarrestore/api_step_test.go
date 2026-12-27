@@ -162,8 +162,22 @@ func testApiStepDeps(cluster sidecar.BlobCluster, clock sidecar.Clock, held bool
 		Sequencer:    model.NewConfigLogSequencer(cluster, settings, model.AdvanceNetworkAclHead),
 		FirstCluster: cluster,
 		RestoreHeld:  func() bool { return held },
-		Now:          func() time.Time { return now },
+		RestoredSince: func() time.Time {
+			// the older snapshot of testIncidentList
+			return time.Date(2026, 11, 6, 1, 0, 0, 0, time.UTC)
+		},
+		Now: func() time.Time { return now },
 	}
+}
+
+// The same for a list of the script's own, whose snapshot times the test doesn't choose.
+func testApiStepDepsOf(incident *Incident, cluster sidecar.BlobCluster, clock sidecar.Clock, held bool, now time.Time) *ApiStepDeps {
+	deps := testApiStepDeps(cluster, clock, held, now)
+	deps.RestoredSince = func() time.Time {
+		older, _ := incident.OlderSnapshotTime()
+		return older.Truncate(time.Second)
+	}
+	return deps
 }
 
 // The detail of the list's one row of kind for rowId, empty for none; more than one fails.
@@ -232,6 +246,33 @@ func TestApiStepRefusesWhileTheRoutesAreOpen(t *testing.T) {
 	})
 }
 
+// The step doesn't end before sidecar.yml tells the sidecars since when the database lacks what was written, and names the
+// line; it ends once the file holds it, and lists it.
+func TestApiStepWaitsForRestoredSince(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		incident := testIncident(t, IncidentKindPostgres)
+		testMarkRestoredDatabase(t, ctx, incident.IncidentId())
+		cluster, err := testFakeBlobs(t).FirstCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := testApiStepDeps(cluster, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), true, server.NowUtc())
+		set := deps.RestoredSince
+		for name, since := range map[string]time.Time{"unset": {}, "an earlier restore's": set().Add(-24 * time.Hour)} {
+			deps.RestoredSince = func() time.Time { return since }
+			err = RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}})
+			if !errors.Is(err, ErrRestoredSinceUnset) || !strings.Contains(err.Error(), "restored_since: 2026-11-06T01:00:00Z") {
+				t.Errorf("%s: %v", name, err)
+			}
+			connect.AssertEqual(t, len(incident.RowsOfKind(ListKindRestoreHold)), 0)
+		}
+		deps.RestoredSince = set
+		connect.AssertEqual(t, RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}}), nil)
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindRestoredSince, incident.IncidentId()), "2026-11-06T01:00:00Z")
+	})
+}
+
 func TestApiStepAdvancesHeadsAndReappliesRemovalsOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -259,6 +300,20 @@ func TestApiStepAdvancesHeadsAndReappliesRemovalsOnce(t *testing.T) {
 		later := newTestLogWorld(t, ctx, cluster, laterId, laterOwner)
 		later.admit()
 
+		// a network deleted after the dump, whose deletion took its log last: its row and its head came back
+		deletedId := server.NewId()
+		model.Testing_CreateNetwork(ctx, deletedId, "restore-deleted", server.NewId())
+		_, err = model.AdvanceNetworkAclHead(ctx, deletedId, 1, restored.chainAt(1), false)
+		connect.AssertEqual(t, err, nil)
+
+		// a network that kept its account when its hosted store's grace ended after the dump: its head came back
+		graceId := server.NewId()
+		model.Testing_CreateNetwork(ctx, graceId, "restore-grace", server.NewId())
+		_, err = model.AdvanceNetworkAclHead(ctx, graceId, 1, restored.chainAt(1), false)
+		connect.AssertEqual(t, err, nil)
+		graceEndTime := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+		model.Testing_SetNetworkDowngradeGraceDue(ctx, graceId, model.NetworkDowngradeGraceKindLapse, graceEndTime, 1, graceEndTime.Add(-24*time.Hour))
+
 		// a network newer than both dumps: a log and no row
 		orphanId := server.NewId()
 		orphan := newTestLogWorld(t, ctx, cluster, orphanId, server.NewId())
@@ -280,6 +335,18 @@ func TestApiStepAdvancesHeadsAndReappliesRemovalsOnce(t *testing.T) {
 		head, err = model.GetNetworkAclHead(ctx, orphanId)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, head == nil, true)
+
+		// the deleted network is named to the operator as one to delete again, the one whose store alone went as one to
+		// keep, and no other; the deleted one's head stands as the dump held it
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindNetworkLogGone, deletedId), "head 1, no log: the account was deleted after the dump")
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindNetworkLogGone, graceId),
+			"head 1, no log: the hosted store's grace ends "+graceEndTime.Format(time.RFC3339)+", so the store alone may have been deleted after the dump, and the account stays")
+		connect.AssertEqual(t, len(incident.RowsOfKind(ListKindNetworkLogGone)), 2)
+		connect.AssertEqual(t, strings.Contains(out.String(), "so 1 of those networks' accounts were deleted after the dump"), true)
+		connect.AssertEqual(t, strings.Contains(out.String(), "\n1 of those networks were in the grace of their hosted store"), true)
+		head, err = model.GetNetworkAclHead(ctx, deletedId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, head.Version, uint64(1))
 
 		// every entry's effects were owed: the restored rows held none of their admin events
 		effects := testListDetail(t, incident, ListKindEffectsReapplied, restoredId)

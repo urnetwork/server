@@ -226,11 +226,13 @@ func TestMailDnsSpfSharedOutageRecovery(t *testing.T) {
 				Authorities: []MailDnsObservation{{State: "ok", Have: shared.Have}},
 				Validators:  [2]MailDnsObservation{shared, shared},
 			}
-			for _, elapsed := range []time.Duration{0, settings.SecondRetry} {
+			// hidden at first as any other, then the operators' for everyone, never a person's own fault
+			for index, elapsed := range []time.Duration{0, settings.SecondRetry} {
 				now := start.Add(elapsed)
+				prompt := []string{"hidden", "ours"}[index]
 				check.observe(settings, now, check.finding(now, evidence))
 				if check.State != state || check.Have != shared.Have || check.persistent(settings) ||
-					check.prompt(settings, true) != "hidden" || check.prompt(settings, false) != "hidden" {
+					check.prompt(settings, true) != prompt || check.prompt(settings, false) != prompt {
 					t.Fatalf("shared %s %s %+v", kind, state, check)
 				}
 			}

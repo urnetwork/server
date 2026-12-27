@@ -37,6 +37,7 @@ func payDataTestUrls() StripeCheckoutUrls {
 
 func TestPayDataValidate(t *testing.T) {
 	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	_, _, errCode, errMessage := payDataValidate(&PayDataCheckoutArgs{ItemId: "data_7tib", Provider: "stripe"})
 	connect.AssertEqual(t, errMessage, "Unknown item.")
 	connect.AssertEqual(t, errCode, PurchaseErrorCodeInvalidRequest)
@@ -204,6 +205,7 @@ func TestCoinbaseAppliedNetwork(t *testing.T) {
 // or provider call.
 func TestPayDataCheckoutEarlyErrors(t *testing.T) {
 	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	clientSession := payDataTestSession(t)
 
 	result, err := PayDataCheckout(&PayDataCheckoutArgs{ItemId: "data_2tib", Provider: "stripe"}, clientSession)

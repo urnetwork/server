@@ -1153,6 +1153,7 @@ func TestPaymentReconcileStripeCreditsMissedInvoice(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
@@ -1454,6 +1455,7 @@ func TestPaymentReconcileCompletedCreditAuditFailureRemainsBestEffort(t *testing
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
@@ -2240,6 +2242,7 @@ func TestPaymentReconcileAppleCreditsMissedRenewal(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		appleEnv := newAppleReconcileTestEnv(t, []string{"supporter_monthly"})
 
@@ -2593,6 +2596,7 @@ func TestPaymentReconcileGoogleCreditsMissedRenewal(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		playEnv := newPlayWebhookTestEnv(t, map[string]*Sku{
 			"supporter_monthly": {
@@ -2771,6 +2775,7 @@ func TestPaymentReconcileGoogleEndsExpiredNotCancelWithTimeRemaining(t *testing.
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		playEnv := newPlayWebhookTestEnv(t, map[string]*Sku{
 			"supporter_monthly": {
@@ -2842,6 +2847,7 @@ func TestPaymentReconcileSolanaCreditsResolvedUnfulfilled(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		newSolanaReconcileTestEnv(t)
 
@@ -3200,6 +3206,7 @@ func TestPaymentReconcileSolanaEndsVanishedPayment(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
 

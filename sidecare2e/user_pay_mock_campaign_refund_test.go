@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,26 +19,27 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
 )
 
 // A tagged runner and a scoped Team OAuth client cannot use the Owner's code.
 // The Owner's second device reads both lots and both charges after a refund.
 func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the campaign and refund fixture needs an isolated loopback interface: %v", err)
-	}
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
+	requireLoopbackOnly(t, "the campaign and refund fixture")
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "pay2-campaign-refund"
-		settings.OwnerDeviceCount = 2
+		settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 		settings.OwnerDeviceSettings = world.configureStripeBuyer
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatalf("enroll the billing Team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		device, readerDevice := team.Owner.Devices()[0], team.Owner.Devices()[1]
 		if device.Sidecar().Identity().SidecarId == readerDevice.Sidecar().Identity().SidecarId {
 			t.Fatal("the billing reader needs a separate enrolled device")
@@ -131,6 +131,7 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 			return lots
 		}
 		intent, paid := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{Credits: stripeCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		// Synthetic reports pass through the real hold, settlement and booking paths.
 		paidDebit := world.settleInference(ctx, device, paidSpend)
 		world.book(ctx, networkId, 1)
@@ -257,5 +258,12 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 			}
 			delete(chargeIdAmounts, charge.ChargeId)
 		}
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, credited: purchasedAmount + promotionAmount, givenBack: paidRemaining, files: []*caseRepoFile{note},
+			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: paidSpend + promotionSpend},
+			statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant", "sidecar_admit"},
+		})
+		closing.finish(ctx, t)
 	})
+	run.qualify(t, childOutput, ranChild)
 }

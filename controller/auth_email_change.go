@@ -243,14 +243,15 @@ func AuthEmailChangeStatus(clientSession *session.ClientSession) (*AuthEmailChan
 // the current one: the same operation as Settings > Sessions' "sign out all
 // others", under an id derived from the change so a retried confirmation
 // finds it. False when it could not: the current sign-in has no session to
-// keep (a token from before sessions), or the operation was refused.
+// keep (a token from before sessions), the operation was refused, or the
+// account's network is a Team.
 type authEmailChangeSignOutOthers func(clientSession *session.ClientSession, change *model.EmailChangeConfirm) bool
 
 func authEmailChangeSessionSignOut(clientSession *session.ClientSession, change *model.EmailChangeConfirm) bool {
 	if clientSession.ByJwt.SessionId == nil {
 		return false
 	}
-	_, err := session.RevokeOtherNetworkSessions(
+	operation, err := session.RevokeOtherNetworkSessions(
 		&session.RevokeOtherSessionsArgs{OperationId: model.EmailChangeSignOutOperationId(clientSession.ByJwt.UserId, change.RequestId)},
 		clientSession,
 	)
@@ -258,7 +259,9 @@ func authEmailChangeSessionSignOut(clientSession *session.ClientSession, change 
 		glog.Infof("[auth]email change of network %s: the other sessions were not signed out: %s\n", clientSession.ByJwt.NetworkId, err)
 		return false
 	}
-	return true
+	// a Team's sessions are its every member's, so an operation on them that
+	// the Team's first Owner asks for ends cancelled, with no error (QD-1716)
+	return operation.State == "enforced"
 }
 
 func AuthEmailChangeConfirm(args *AuthEmailChangeConfirmArgs, clientSession *session.ClientSession) (*AuthEmailChangeConfirmResult, error) {

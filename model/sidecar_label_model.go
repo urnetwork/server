@@ -82,3 +82,8 @@ func GetNetworkDnsRetiringAliasesInTx(ctx context.Context, query server.PgCanQue
 	})
 	return retiringAliases
 }
+
+// Whether the network's alias is its for the web alone, another network having received mail there first.
+func NetworkDnsAliasNoMailInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, root string, alias string) bool {
+	return alias != "" && networkNameNoMailInTx(ctx, query, dnsLabelRoot(root), alias, networkId)
+}

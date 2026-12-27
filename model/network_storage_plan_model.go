@@ -77,6 +77,12 @@ var networkStorageHostedTierStates = []int16{
 	int16(sidecarmodel.ComputeTierStateEnding),
 }
 
+// networkStorageHostedTierStates as an array in a statement whose arguments are its caller's.
+func networkStorageHostedTierStatesSql() string {
+	return fmt.Sprintf(`ARRAY[%d, %d, %d]::smallint[]`,
+		networkStorageHostedTierStates[0], networkStorageHostedTierStates[1], networkStorageHostedTierStates[2])
+}
+
 // Whether entry 23's rules hold where the binary links them: always, but for the tests of the rules before entry 23
 // that a binary without the compute ledger still keeps (Testing_SetNetworkStoragePlanRules).
 var networkStoragePlanRulesOn = true
@@ -204,6 +210,29 @@ func networkStorageHostedOf(tier NetworkTier, hosting *networkStorageHosting) bo
 	return tier == NetworkTierTeam || hosting.computePlan
 }
 
+// networkStorageHostedOf in SQL, of the network the column networkId names, now the statement's argument numbered nowArg.
+func networkStorageHostedSql(networkId string, nowArg int) string {
+	paid := func(tier string) string {
+		return fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM transfer_balance paid
+			WHERE paid.network_id = %s AND paid.pro = true%s AND paid.start_time <= $%d AND $%d < paid.end_time
+		)`, networkId, tier, nowArg, nowArg)
+	}
+	if !networkStoragePlanRulesLinked() {
+		return paid(``)
+	}
+	hosted := fmt.Sprintf(`EXISTS (
+		SELECT 1
+		FROM compute_tier plan
+		WHERE plan.network_id = %s AND plan.state = ANY(%s) AND $%d::timestamp IS NOT NULL
+	)`, networkId, networkStorageHostedTierStatesSql(), nowArg)
+	if server.SidecarMg6Linked() {
+		hosted += ` OR ` + paid(` AND paid.tier = 'team'`)
+	}
+	return `(` + hosted + `)`
+}
+
 // Whether a network of tier with hosting has its hosted bytes above what its plan includes charged on the compute balance
 // and reserved: hosted, kept after a fall from a compute plan or a Team (Q-TIER-36), or with a log here that Pro or the
 // person's move brought under the same rule. Never with nil hosting.
@@ -224,6 +253,12 @@ type NetworkStoragePlan struct {
 	OnCredits bool
 	// Whether entry 23's rules hold in this binary; false keeps the rules before it, Pro and Team hosted.
 	PlanRules bool
+}
+
+// Drops the network's hosting facts from this process's snapshot, as its ttl running out would, for tests of a plan that
+// begins or ends with no writer.
+func Testing_ExpireNetworkStorageHosting(networkId server.Id) {
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
 }
 
 // The network's storage plan, read at the source of truth: its tier and its hosting facts in one repeatable-read

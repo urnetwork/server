@@ -6,7 +6,7 @@ package oauth
 //
 //	header  {alg PS256+ML-DSA-65, kid adm-..., typ at+jwt}
 //	claims  {iss, sub, aud "api", network_id, member_id, scope, cnf {jkt}, jti,
-//	         iat, exp <= 1 h, cmd}
+//	         iat, exp <= 1 h, cmd, sign_in_time}
 //
 // cmd is sidecar.AdminCommandDigest of the one command the person consented to,
 // method, path and JCS body, and cnf.jkt the thumbprint of the DPoP key ur-cli
@@ -17,6 +17,11 @@ package oauth
 // transaction (model.ClaimAdminTokenUseInTx), so a replay returns the stored
 // result and runs nothing. The token enters the session as an unsigned identity,
 // so no route signs it back into a by_jwt (session.AdminCommandUse).
+//
+// sign_in_time is when the person signed in who allowed the command. What comes of
+// the command as a sign-in (urcli_sign_in.go) is no newer than that, so a password
+// reset or a sign-out everywhere since then ends it before it begins; a token of the
+// sign_in scopes always says it.
 //
 // network_id is not among §7.8's claims; api needs it to act for the member's
 // network, as service tokens carry it. Tokens are never stored.
@@ -65,6 +70,7 @@ type AdminTokenClaims struct {
 	MemberId     server.Id               `json:"member_id"`
 	Confirmation *AdminTokenConfirmation `json:"cnf"`
 	Cmd          string                  `json:"cmd"`
+	SignInTime   time.Time               `json:"sign_in_time,omitzero"`
 
 	gojwt.RegisteredClaims
 }
@@ -78,8 +84,10 @@ type MintAdminTokenArgs struct {
 	// the DPoP key's thumbprint
 	Jkt string
 	// sidecar.AdminCommandDigest of the consented command
-	Cmd      string
-	Duration time.Duration
+	Cmd string
+	// when the person who allowed it signed in
+	SignInTime time.Time
+	Duration   time.Duration
 }
 
 // The checks every admin token meets, minted or verified.
@@ -99,8 +107,12 @@ func validateAdminTokenClaims(claims *AdminTokenClaims) error {
 	if claims.ID == "" || 64 < len(claims.ID) {
 		return errors.New("no jti")
 	}
-	if len(ParseScope(claims.Scope)) == 0 {
+	scopes := ParseScope(claims.Scope)
+	if len(scopes) == 0 {
 		return errors.New("no scope")
+	}
+	if urcliSignInScopes(scopes) && claims.SignInTime.IsZero() {
+		return errors.New("no sign_in_time")
 	}
 	return nil
 }
@@ -121,6 +133,7 @@ func MintAdminToken(args *MintAdminTokenArgs) (string, time.Time, error) {
 		MemberId:     args.MemberId,
 		Confirmation: &AdminTokenConfirmation{Jkt: args.Jkt},
 		Cmd:          args.Cmd,
+		SignInTime:   args.SignInTime,
 		RegisteredClaims: gojwt.RegisteredClaims{
 			Issuer:    Issuer(),
 			Subject:   args.MemberId.String(),
@@ -254,6 +267,7 @@ func authenticateAdminToken(ctx context.Context, req *http.Request, token string
 		Jti:        claims.ID,
 		Cmd:        claims.Cmd,
 		Scopes:     ParseScope(claims.Scope),
+		SignInTime: claims.SignInTime,
 		ExpireTime: claims.ExpiresAt.Time,
 	}, nil
 }

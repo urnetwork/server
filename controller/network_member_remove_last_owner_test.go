@@ -16,7 +16,7 @@ import (
 
 // POST /network/member-remove's last Owner refusal (network_member_remove_controller.go) against an account
 // deletion (§7.5's last Owner, owner decision 329), which needs MG6: the removal's count locks the team's Owners in
-// the order the deletion does (model.CountNetworkOwnersInTx), so a removal and a deletion racing on a team's two
+// the order the deletion does (model.LastNetworkOwnerInTx), so a removal and a deletion racing on a team's two
 // Owners leave one.
 
 // Starts a database interleaving, reporting a panic as its error through a buffered channel.
@@ -107,7 +107,7 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 		second.join(t, ctx, teamNetworkId, teamName, model.NetworkMemberRoleOwner)
 		removals := &networkMemberRemovals{
 			now:         server.NowUtc,
-			requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
+			requireTeam: model.RequireTeam,
 			adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
 				return nil, nil
 			},
@@ -139,6 +139,7 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 			t.Fatal("the holder did not lock")
 		}
 
+		signed := signedRemoval(t, second.member.MemberId, second.teamSession)
 		var removal *model.RemoveNetworkResult
 		deleteDone := runLastOwnerRouteTest(func() error {
 			removal = model.RemoveNetworkWithStoreSnapshot(ctx, first.networkId, &first.userId, nil)
@@ -150,7 +151,7 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 		var removeDone <-chan error
 		if waitErr == nil {
 			removeDone = runLastOwnerRouteTest(func() error {
-				answer, removeErr = removals.remove(&RemoveNetworkMemberArgs{MemberId: second.member.MemberId}, second.teamSession)
+				answer, removeErr = removals.remove(signed, second.teamSession)
 				return nil
 			})
 			// the removal waits on the Owners the deletion holds

@@ -3,7 +3,6 @@
 package sidecare2e
 
 import (
-	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -17,10 +16,9 @@ import (
 // TestE2eUserPay2TermsConsent exercises a team's compute terms through the
 // mounted API with enrolled devices and a private synthetic publication.
 func TestE2eUserPay2TermsConsent(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the PAY-2 consent fixture needs an isolated, up loopback interface: %v", err)
-	}
+	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newCaseClose(t, "PAY-2", nil)
+	requireLoopbackOnly(t, "the PAY-2 consent fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		first := computemodel.ComputeTermsClauseText{
 			Clause:  computemodel.ComputeTermsClauseWebSearch,
@@ -31,6 +29,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
@@ -45,6 +44,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll Dana's team: %v", err)
 		}
+		note := closing.tierNote(ctx, t, team.WorldNetwork)
 		dana := team.Owner.Devices()[0]
 		cleo := addUserPay6Member(ctx, t, team, "cleo-pay-terms", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben-pay-terms", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
@@ -101,6 +101,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		requireUserPay2TermsAcceptance(t, "Dana after the refused requests", read("Dana", owner, true, first), nil, false)
 
 		ownerReceipt := accept("Dana", owner, team.Owner.MemberId, ownerView.WebSearchClause.Version)
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		requireUserPay2TermsAcceptance(t, "Cleo", read("Cleo", member, false, first), ownerReceipt, true)
 
 		revised := first
@@ -115,7 +116,17 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		requireUserPay2TermsAcceptance(t, "Dana", read("Dana", owner, true, revised), adminReceipt, true)
 		requireUserPay2TermsAcceptance(t, "Cleo", read("Cleo", member, false, revised), adminReceipt, true)
 		t.Log("PAY-2 records Owner and Admin acceptance with version, member and time and refuses the member and tagged runner")
+		// accepting a clause buys nothing and signs nothing in the log
+		closing.expectWallets(ctx, t, &payWallet{
+			network: team.WorldNetwork, files: []*caseRepoFile{note},
+			statements: []string{
+				"repo_create(directory)", "repo_create", "repo_grant", "member_admit", "sidecar_admit", "member_admit", "sidecar_admit",
+				"admin_set", "sidecar_admit",
+			},
+		})
+		closing.finish(ctx, t)
 	})
+	run.qualify(t, nil, false)
 }
 
 func requireUserPay2TermsAcceptance(t testing.TB, label string, view *sidecar.ComputeTerms, want *sidecar.ComputeTermsAcceptance, current bool) {

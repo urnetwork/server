@@ -210,6 +210,11 @@ func FailBurstErrors(t testing.TB, bursts []*WorldBurst) {
 // shows, before cleanup turns the stall into a shutdown's error.
 func (self *World) FailProgress(t testing.TB, phase string, err error, bursts []*WorldBurst) {
 	t.Helper()
+	t.Fatalf("%s stalled: %v\n%s", phase, err, strings.Join(self.progressLines(bursts), "\n"))
+}
+
+// FailProgress's dump: how each block, sidecar and burst stands now.
+func (self *World) progressLines(bursts []*WorldBurst) []string {
 	lines := []string{}
 	for _, block := range self.blocks {
 		status, answered := block.Status()
@@ -242,7 +247,7 @@ func (self *World) FailProgress(t testing.TB, phase string, err error, bursts []
 			lines = append(lines, "    "+burstErr.Error())
 		}
 	}
-	t.Fatalf("%s stalled: %v\n%s", phase, err, strings.Join(lines, "\n"))
+	return lines
 }
 
 // The ledgers a scenario reconciles at its end, as they stand when read.

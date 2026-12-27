@@ -59,12 +59,15 @@ const (
 	AbuseStaffRoleLegal AbuseStaffRole = "legal"
 	// a production's engineering sign-off
 	AbuseStaffRoleEngineering AbuseStaffRole = "engineering"
+	// the names agent: checks, asks and notifies in the cases about network names, and decides nothing
+	// (network_name_staff_controller.go)
+	AbuseStaffRoleNamesAgent AbuseStaffRole = "names_agent"
 )
 
 // Whether this build knows the role.
 func (self AbuseStaffRole) known() bool {
 	switch self {
-	case AbuseStaffRoleReviewer, AbuseStaffRoleLegal, AbuseStaffRoleEngineering:
+	case AbuseStaffRoleReviewer, AbuseStaffRoleLegal, AbuseStaffRoleEngineering, AbuseStaffRoleNamesAgent:
 		return true
 	}
 	return false
@@ -111,7 +114,7 @@ var ErrAbuseStaffFileRefused = errors.New("abuse staff file refused")
 //	staff:
 //	  - reviewer_id: <uuid>
 //	    sha256: <hex of the bearer's SHA-256>
-//	    roles: [reviewer, legal, engineering]
+//	    roles: [reviewer, legal, engineering, names_agent]
 //	    expires: 2026-12-31T00:00:00Z
 type abuseStaffEntryYaml struct {
 	ReviewerId string   `yaml:"reviewer_id"`
@@ -332,6 +335,16 @@ var abuseStaffDeps = struct {
 		model.ApplyAbuseConfig(settings, server.GetAbuseConfig())
 		return settings
 	},
+}
+
+// Replaces the clock the staff kinds read until the returned restore: when a legal request came in, and from when a
+// repeat offence and a review count. Set it before a request is on its way.
+func Testing_SetAbuseStaffNow(now func() time.Time) (restore func()) {
+	previous := abuseStaffDeps.now
+	abuseStaffDeps.now = now
+	return func() {
+		abuseStaffDeps.now = previous
+	}
 }
 
 // Refuses reasons a review row cannot hold.
@@ -712,7 +725,7 @@ func init() {
 			if args.ActionId != nil {
 				actionId = *args.ActionId
 			}
-			var untilTime *time.Time
+			untilTime := abuseMailHaltUntil(kind, abuseStaffDeps.now())
 			if 0 < args.UntilTimeMs {
 				until := time.UnixMilli(args.UntilTimeMs).UTC()
 				untilTime = &until
@@ -807,12 +820,13 @@ func init() {
 			if err := validateAbuseStaffReason(args.Reason, settings); err != nil {
 				return nil, err
 			}
-			decision, err := model.DecideAbuseAppeal(ctx, &model.AbuseAppealDecisionArgs{
+			decisionArgs := &model.AbuseAppealDecisionArgs{
 				AppealId:   args.AppealId,
 				ReviewerId: staff.ReviewerId,
 				State:      model.AbuseAppealState(args.Decision),
 				Reason:     args.Reason,
-			}, abuseStaffDeps.now(), settings)
+			}
+			decision, err := model.DecideAbuseAppeal(ctx, decisionArgs, abuseStaffDeps.now(), settings)
 			if err != nil {
 				return nil, err
 			}
@@ -822,10 +836,12 @@ func init() {
 				Recorded: decision.Recorded,
 				Lifts:    []*AbuseStaffActionResult{},
 			}
+			liftedByAnother := false
 			for _, actionId := range decision.LiftActionIds {
 				lift, err := abuseStaffLift(ctx, staff, decision.Appeal.CaseId, actionId, nil, true, args.Reason)
 				if errors.Is(err, model.ErrAbuseActionLifted) {
 					// another lift took it between the decision and this one
+					liftedByAnother = true
 					continue
 				}
 				if err != nil {
@@ -833,6 +849,12 @@ func init() {
 					return nil, err
 				}
 				result.Lifts = append(result.Lifts, lift)
+			}
+			if liftedByAnother {
+				// the other lift may have left the action counted: the same decision again makes it one lifted as wrong
+				if _, err := model.DecideAbuseAppeal(ctx, decisionArgs, abuseStaffDeps.now(), settings); err != nil {
+					return nil, err
+				}
 			}
 			return result, nil
 		},

@@ -84,17 +84,24 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_billed_region", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_plan_end", linked: server.SidecarPlanEndLinked, end: deletedNetworkSidecarGone},
+	{table: "network_name_binding", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	// what each network signed of a share, and the devices it named, cascade with the share's row
+	{table: "network_bridge_share_statement", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_bridge_share_device", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_team", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_invite", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_invite_join", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_idp", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_idp_key", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_idp_identity", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_domain", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_oauth_client", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_scim_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_directory_group", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_directory_group_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_audit_webhook", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_subscription", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_seat", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
@@ -133,6 +140,12 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_service_usage", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarRetained},
 	// tombstoned by the deletion, never freed (api-2, I-14)
 	{table: "dns_label", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarRetained},
+	// 13 months after it ends, and the mail's for good (api-2; network_names_model.go)
+	{table: "network_name_history", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	{table: "network_name_mail", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	// 13 months after the case closes, or the claim ends (api-14)
+	{table: "network_name_claim", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	{table: "network_name_case", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
 	// 7 days (dns-1)
 	{table: "dns_zone_journal", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
 	// 24 hours, and 13 months (tls-3)
@@ -183,6 +196,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// each enclave of a network whose compute account is closed, its room with it, within minutes of the deletion, and
 	// deletes an enclave's rows and events 90 days after its removal
 	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
+	// which of them is the network's MCP enclave (DESIGN-MCP.md §51.7): its broker removes the row with the enclave,
+	// so it waits for the same removal
+	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
 	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
@@ -325,9 +341,9 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 // (cert-1); last, any custom host of the network that no domain row stands for, so none outlives it.
 //
 // The order a domain's removal and §12.6's write path take: the domain rows locked first, as a domain's removal takes
-// its row first; then the network's zones, before the dns_root row the map's raise takes, as every zone write takes
-// them. The zone withdrawal after (DnsWithdrawNetworkInTx) takes those zone locks again without a wait. A no-op while
-// the binary does not link what custom hosts read.
+// its row first; then the network's label lock and its zones', before the dns_root row the map's raise takes, as every
+// zone write takes them. The zone withdrawal after (DnsWithdrawNetworkInTx) takes those locks again without a wait. A
+// no-op while the binary does not link what custom hosts read.
 func removeDeletedNetworkDomainRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	if !dnsCustomHostLinked() {
 		return
@@ -345,6 +361,7 @@ func removeDeletedNetworkDomainRowsInTx(ctx context.Context, tx server.PgTx, net
 			domains = append(domains, domain)
 		}
 	})
+	lockDnsLabelInTx(ctx, tx, networkId)
 	roots := getNetworkDnsRootsInTx(ctx, tx, networkId)
 	slices.Sort(roots)
 	for _, root := range roots {

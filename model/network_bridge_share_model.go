@@ -29,9 +29,10 @@ import (
 //
 // POST /acl/invite and POST /acl/accept-invite are ACL-M6-03's, and their
 // handlers call CreateNetworkBridgeShareInTx and AcceptNetworkBridgeShareInTx in
-// their own transactions. A share's revocation removes its row
-// (RemoveNetworkBridgeShare), and a network's deletion every row naming it on
-// either side. The table belongs to MG6 (server.SidecarMg6Linked): with it
+// their own transactions. A share's end removes its row: either network's act,
+// DELETE /network/bridge/share/<share_id> (network_bridge_share_end.go), after which
+// nothing at api binds the two and neither takes the share up again. A
+// network's deletion removes every row naming it on either side. The table belongs to MG6 (server.SidecarMg6Linked): with it
 // unlinked, every function here refuses and touches nothing.
 //
 // An outbound share is X's: §21.7 gives a network on probation or restricted
@@ -66,20 +67,23 @@ type NetworkBridgeShareSettings struct {
 	// The largest sealed table either side stores: §17.9's targets and aliases,
 	// each padded to a multiple of 256 B, with room for a share of many hosts.
 	TableMaxByteCount int
-	// How long DELETE and the list wait for a network's verified state to load.
+	// How long DELETE and a statement wait for a network's verified state to load.
 	StateLoadWait time.Duration
-	// The most shares GET /network/bridge/shares answers, and the most granted
-	// hosts of one sharing network in it.
-	ListMaxCount    int
-	GrantedMaxCount int
+	// The most shares GET /network/bridge/shares answers.
+	ListMaxCount int
+	// How long an invite or an accept waits for X's standing while it is still
+	// being read, and how often it asks again.
+	StandingWaitTimeout  time.Duration
+	StandingPollInterval time.Duration
 }
 
 func DefaultNetworkBridgeShareSettings() *NetworkBridgeShareSettings {
 	return &NetworkBridgeShareSettings{
-		TableMaxByteCount: 256 * 1024,
-		StateLoadWait:     2 * time.Second,
-		ListMaxCount:      1000,
-		GrantedMaxCount:   1000,
+		TableMaxByteCount:    256 * 1024,
+		StateLoadWait:        2 * time.Second,
+		ListMaxCount:         1000,
+		StandingWaitTimeout:  5 * time.Second,
+		StandingPollInterval: 50 * time.Millisecond,
 	}
 }
 
@@ -187,10 +191,33 @@ func networkBridgeShareOutboundError(ctx context.Context, check NetworkBridgeSha
 		return ErrNetworkBridgeShareOutboundRefused
 	}
 	allowed, err := check(ctx, networkId)
-	if err != nil || !allowed {
+	switch {
+	case errors.Is(err, ErrAbuseStandingUnknown):
+		return errors.Join(ErrNetworkBridgeShareOutboundRefused, err)
+	case err != nil || !allowed:
 		return ErrNetworkBridgeShareOutboundRefused
 	}
 	return nil
+}
+
+// checkNetworkBridgeShareOutbound ahead of a filing's transaction. The standing
+// is answered from memory, and a network's first filing at an api process finds
+// it still being read: that filing waits for it, so a network in good standing
+// is never told that it may not share. One still unknown at the end is refused.
+func awaitNetworkBridgeShareOutbound(ctx context.Context, networkId server.Id, settings *NetworkBridgeShareSettings) error {
+	waitCtx, cancel := context.WithTimeout(ctx, settings.StandingWaitTimeout)
+	defer cancel()
+	for {
+		err := checkNetworkBridgeShareOutbound(ctx, networkId)
+		if !errors.Is(err, ErrAbuseStandingUnknown) {
+			return err
+		}
+		select {
+		case <-waitCtx.Done():
+			return err
+		case <-time.After(settings.StandingPollInterval):
+		}
+	}
 }
 
 // One share's row.
@@ -494,7 +521,9 @@ func networkBridgeShareHttpError(err error) error {
 		return fmt.Errorf("%d %s", http.StatusConflict, err.Error())
 	case errors.Is(err, ErrNetworkBridgeShareInvalid), errors.Is(err, ErrNetworkBridgeShareTargetsFixed):
 		return fmt.Errorf("%d %s", http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused), errors.Is(err, ErrNetworkBridgeShareNotAdmin):
+	case errors.Is(err, ErrNetworkBridgeShareOutboundRefused):
+		return fmt.Errorf("%d %s", http.StatusForbidden, ErrNetworkBridgeShareOutboundRefused.Error())
+	case errors.Is(err, ErrNetworkBridgeShareNotAdmin):
 		return fmt.Errorf("%d %s", http.StatusForbidden, err.Error())
 	default:
 		return err

@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -241,6 +242,45 @@ func TestExchangeRefusesACopiedTokenAndAReplayedProof(t *testing.T) {
 	})
 }
 
+// A refused proof's log line names the client and the check that failed, which
+// tells a device on another key from one with a clock ahead. The caller is told
+// neither.
+func TestExchangeLogsWhichCheckOfAProofFailed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newExchangeFixture(t)
+		_, otherKey, err := ed25519.GenerateKey(rand.Reader)
+		connect.AssertEqual(t, err, nil)
+		dated := func(offset time.Duration) string {
+			return session.Testing_SignDpopProof(self.privateKey, "POST", TokenEndpoint(), self.token, "dated-jti-"+server.NewId().String(), server.NowUtc().Add(offset))
+		}
+		for _, c := range []struct {
+			proof string
+			check string
+		}{
+			{proof: self.proof(otherKey, self.token), check: "jwk is not the bound key"},
+			{proof: self.proof(self.privateKey, "another.client.token"), check: "ath is not the token's hash"},
+			{proof: dated(10 * time.Minute), check: "ahead of this clock"},
+			{proof: dated(-10 * time.Minute), check: "behind this clock"},
+			{proof: "not\na proof", check: "malformed"},
+		} {
+			args := self.args("evs", "")
+			args.Proofs = []string{c.proof}
+			_, err := Exchange(t.Context(), args)
+			requireExchangeRefused(t, c.check, err, ErrInvalidDpopProof)
+			answer := httptest.NewRecorder()
+			writeExchangeError(answer, err)
+			lines := self.logLines()
+			line := strings.TrimSuffix(lines[len(lines)-1], "\n")
+			if !strings.Contains(line, c.check) || !strings.Contains(line, self.clientId.String()) || strings.Contains(line, "\n") {
+				t.Errorf("the log says %q, not %q of client %s", line, c.check, self.clientId)
+			}
+			if body := answer.Body.String(); answer.Code != http.StatusBadRequest || strings.Contains(body, c.check) || strings.Contains(body, self.clientId.String()) {
+				t.Errorf("the caller is told %d %s", answer.Code, body)
+			}
+		}
+	})
+}
+
 // A subject token past its exp is refused with reject_expired off, the state
 // before the fleet flips it, a sidecar's and an ordinary client's alike.
 func TestExchangeRefusesAnExpiredSubjectToken(t *testing.T) {
@@ -296,6 +336,18 @@ func TestExchangeRefusesAnInactiveClient(t *testing.T) {
 		if err == nil || errors.Is(err, ErrInvalidGrant) {
 			t.Fatalf("an unavailable store: err = %v", err)
 		}
+
+		// nor is a key that could not be read a proof that does not hold
+		proofKey := exchangeProofKey
+		exchangeProofKey = func(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
+			return nil, fmt.Errorf("%w: store down", model.ErrClientKeyUnread)
+		}
+		_, err = Exchange(t.Context(), self.args("evs", ""))
+		requireExchangeRefused(t, "an unread key", err, ErrExchangeUnavailable)
+		if errors.Is(err, ErrInvalidDpopProof) {
+			t.Fatalf("an unread key: err = %v", err)
+		}
+		exchangeProofKey = proofKey
 
 		exchangeValidateClient = func(ctx context.Context, byJwt *session.ByJwt) error { return nil }
 		exchangeClientSubject = func(ctx context.Context, networkId server.Id, clientId server.Id) (server.Id, error) {
@@ -701,8 +753,9 @@ func TestExchangeCommunityRuleOffOrUnreadable(t *testing.T) {
 	})
 }
 
-// Re-seed mode holds a Community network's exchange as every other's, and
-// never opens its evs or gkm outside a grace.
+// Re-seed mode never holds what a Community network's exchange issues, since
+// no log of its here could end the mode, and never opens its evs or gkm
+// outside a grace. In a grace it holds the hosted copies as every other's.
 func TestExchangeCommunityUnderReseed(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
@@ -710,11 +763,19 @@ func TestExchangeCommunityUnderReseed(t *testing.T) {
 		previousResumed := exchangeReseedResumed
 		exchangeReseedResumed = func(ctx context.Context, networkId server.Id) (bool, error) { return false, nil }
 		defer func() { exchangeReseedResumed = previousResumed }()
-		self.community(t, func() (bool, bool, error) { return true, false, nil }, false)
+		inGrace := false
+		self.community(t, func() (bool, bool, error) { return true, inGrace, nil }, false)
 
 		_, err := Exchange(t.Context(), self.args("evs", "repo:"+server.NewId().String()+":admin"))
 		requireExchangeRefused(t, "evs", err, ErrInvalidTarget)
-		_, err = Exchange(t.Context(), self.args("sockets", ""))
-		requireExchangeRefused(t, "sockets", err, ErrRestoreRequired)
+		if _, err := Exchange(t.Context(), self.args("sockets", "")); err != nil {
+			t.Errorf("a Community network's sockets token during another's re-seed: %v", err)
+		}
+		inGrace = true
+		_, err = Exchange(t.Context(), self.args("evs", "repo:"+server.NewId().String()+":r"))
+		requireExchangeRefused(t, "evs in a grace", err, ErrRestoreRequired)
+		if _, err := Exchange(t.Context(), self.args("sockets", "")); err != nil {
+			t.Errorf("a sockets token in a grace: %v", err)
+		}
 	})
 }

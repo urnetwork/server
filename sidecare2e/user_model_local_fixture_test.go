@@ -25,6 +25,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -41,6 +42,8 @@ type userModelPullLink struct {
 	available int
 	cut       chan struct{}
 	cutOnce   sync.Once
+	// Runs once in place of the cut: the link holds, and what fails is on the phone.
+	full func()
 
 	stateLock  sync.Mutex
 	chunkCalls []int
@@ -62,6 +65,7 @@ func (self *userModelPullLink) observed() ([]int, int, int) {
 
 // The fixture's model file and the gates at its ingress.
 type userModelMirror struct {
+	files                  *userModelFiles
 	index                  *sidecar.InferModelIndex
 	path                   string
 	phoneApi               string
@@ -80,6 +84,28 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 	pattern := []byte("Synthetic model bytes for checksum verification.\n")
 	data := bytes.Repeat(pattern, userLocalModelFileSize/len(pattern)+1)
 	data = data[:userLocalModelFileSize]
+	files := &userModelFiles{}
+	index := files.seed(ctx, t, data)
+	mirror := &userModelMirror{
+		files:    files,
+		index:    index,
+		path:     "/compute/models/" + index.FileSha256(),
+		phoneApi: world.T3().Api().Settings().ApiOrigin,
+	}
+	world.T3().Api().SetApiHook(mirror.observe)
+	t.Cleanup(func() { world.T3().Api().SetApiHook(nil) })
+	sidecar.UseInferReleaseManifestForTest(t, mirror.manifest())
+	return mirror
+}
+
+// The made-up config's model files, as the manifests the api's model store reads.
+type userModelFiles struct {
+	manifests []string
+}
+
+// Puts one model's file in the config, beside those that are there.
+func (self *userModelFiles) seed(ctx context.Context, t testing.TB, data []byte) *sidecar.InferModelIndex {
+	t.Helper()
 	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), userLocalModelChunkSize, sidecar.DefaultInferSettings())
 	if err != nil {
 		t.Fatal(err)
@@ -96,8 +122,10 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 			t.Fatal(err)
 		}
 	}
+	self.manifests = append(self.manifests, filepath.Join(directory, "manifest.json"))
+	manifests := slices.Clone(self.manifests)
 	store := server.NewComputeModelConfigStore(func(relPath string) ([]string, error) {
-		return []string{filepath.Join(directory, "manifest.json")}, nil
+		return manifests, nil
 	}, nil)
 	select {
 	case <-store.Check():
@@ -105,15 +133,7 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 		t.Fatal(ctx.Err())
 	}
 	server.UseComputeModelConfigStoreForTest(t, store)
-	mirror := &userModelMirror{
-		index:    index,
-		path:     "/compute/models/" + index.FileSha256(),
-		phoneApi: world.T3().Api().Settings().ApiOrigin,
-	}
-	world.T3().Api().SetApiHook(mirror.observe)
-	t.Cleanup(func() { world.T3().Api().SetApiHook(nil) })
-	sidecar.UseInferReleaseManifestForTest(t, mirror.manifest())
-	return mirror
+	return index
 }
 
 // A valid release entry for the phone's built-in host. Every URL stays on the
@@ -199,6 +219,10 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 		case <-request.Context().Done():
 			return nil, request.Context().Err()
 		}
+		if link.full != nil {
+			link.full()
+			return serve()
+		}
 		link.stateLock.Lock()
 		link.cuts += 1
 		link.stateLock.Unlock()
@@ -220,6 +244,12 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 	data[0] ^= 1
 	response.Body = io.NopCloser(bytes.NewReader(data))
 	return response, nil
+}
+
+// What a chaos run adds to a pull: api answers the nth request for one of the model's chunks from now with a 503, and the
+// phone asks for that chunk again. The mirror behind it never sees the refused request.
+func (self *userModelMirror) refusedChunk(nth int) sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: self.path + "/chunks/", Status: http.StatusServiceUnavailable, Nth: nth, Count: 1}
 }
 
 // Shares the phone's offline switch with both real storage service origins.
@@ -278,7 +308,7 @@ func (self *userLocalModelHost) Load(path string, _ string) (int64, error) {
 	return 1, nil
 }
 
-// Answers a real local workspace read, then a separate offline prompt.
+// Answers a real local workspace read, then a separate prompt.
 func (self *userLocalModelHost) Generate(handle int64, request string, listener sdk.SidecarLocalInferenceListener) error {
 	if handle != 1 {
 		return errors.New("the app gave the fake engine an unknown model handle")
@@ -302,9 +332,9 @@ func (self *userLocalModelHost) Generate(handle int64, request string, listener 
 		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I read the workspace note."})
 	case 3:
 		if !strings.Contains(request, self.second) {
-			return errors.New("the second offline request lost the person's prompt")
+			return errors.New("the second request lost the person's prompt")
 		}
-		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I can still answer offline."})
+		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I can still answer."})
 	default:
 		return errors.New("the fake engine received an unscripted call")
 	}

@@ -177,7 +177,7 @@ func newEngineMixTarget(
 	target.budget = evsservice.DefaultWriteBudgetSettings()
 	target.budget.RefillDwpd = refillDwpd
 	target.engine = evsservice.DefaultEvsSettings()
-	target.engine.InstanceFormat = sidecar.EvsRepoFormat1
+	target.engine.InstanceFormat = sidecar.EvsRepoFormat2
 	receiptKey := sha256.Sum256([]byte("filecluster-bench receipt key"))
 	receiptKeys, err := evsservice.NewReceiptKeys([]*evsservice.ReceiptKey{
 		{KeyId: 1, Key: receiptKey[:], IssueFrom: clock.Now().Add(-settings.ReceiptKeyAge)},
@@ -253,7 +253,7 @@ func newEngineMixTarget(
 		}
 		repoBytes, err := proto.Marshal(&protocol.EvsRepoObject{
 			RepoId: repoId.Bytes(), Kind: protocol.RepoKind_REPO_KIND_GENERAL, State: protocol.EvsRepoState_EVS_REPO_ACTIVE,
-			Format: sidecar.EvsRepoFormat1, NetworkId: networkId.Bytes(),
+			Format: sidecar.EvsRepoFormat2, NetworkId: networkId.Bytes(),
 		})
 		if err != nil {
 			return nil, err

@@ -194,17 +194,17 @@ func TestMigrationsLegacyPayerCatalogFaultsReachSignal(t *testing.T) {
 				if matches[fault.version-791] {
 					t.Fatalf("%s cleared its published catalog contract", fault.name)
 				}
-				row := syntheticMigrationArtifactRow(server.MigrationCount())
+				row := syntheticMigrationArtifactRow(server.RegisteredMigrationCount())
 				for i, matched := range matches {
 					row[202+i] = fmt.Sprint(matched)
 				}
 				source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
 					if strings.Contains(query, "FROM migration_catalog") {
-						return syntheticMigrationCatalogRows(server.MigrationCount()), nil
+						return syntheticMigrationCatalogRows(server.RegisteredMigrationCount()), nil
 					}
 					return []Row{row}, nil
 				}}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+				alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 				if err != nil {
 					t.Fatal(err)
 				}

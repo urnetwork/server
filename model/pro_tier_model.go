@@ -243,7 +243,10 @@ type ComputeNetworkBilling struct {
 	Community bool
 	Tier      NetworkTier
 	Team      bool
-	OwnerId   *server.Id
+	// The network's log is its own devices', on Community and on Pro with no
+	// hosted plan alike (networkLogLocalOf), so no projection names a payer.
+	LogLocal bool
+	OwnerId  *server.Id
 }
 
 // The broker and the API resolve the payer from the same snapshot. An in-place
@@ -251,9 +254,10 @@ type ComputeNetworkBilling struct {
 // the transaction that adds network_team. It must never become a payer.
 func ReadComputeNetworkBilling(ctx context.Context, networkId server.Id) (billing ComputeNetworkBilling) {
 	server.Tx(ctx, func(tx server.PgTx) {
+		tier := ReadNetworkTier(ctx, networkId, tx)
 		billing = ComputeNetworkBilling{
 			Community: ReadNetworkKeepsOwnStorage(ctx, networkId, tx),
-			Tier:      ReadNetworkTier(ctx, networkId, tx),
+			Tier:      tier,
 			Team:      GetNetworkTeamInTx(ctx, tx, networkId) != nil,
 		}
 		if billing.Community && !billing.Team {
@@ -432,10 +436,12 @@ func Testing_NetworkTierCacheEntries(ctx context.Context, networkId server.Id) (
 	return localEntitlement.tier, localOk, cachedEntitlement.tier, cachedOk
 }
 
-// Drops the network's tier from both cache tiers, as both ttls running out would, for
-// tests of a balance that ends with no writer.
+// Drops the network's tier from both cache tiers, and where it stores from this process's
+// snapshot, as their ttls running out would, for tests of a balance or a plan that starts
+// or ends with no writer.
 func Testing_ExpireNetworkTierCache(ctx context.Context, networkId server.Id) {
 	networkTierLocal.remove(networkId)
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
 	server.Redis(ctx, func(r server.RedisClient) {
 		r.Del(ctx, networkTierKey(networkId))
 	})

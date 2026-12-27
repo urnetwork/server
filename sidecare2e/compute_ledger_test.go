@@ -231,6 +231,27 @@ func (self *computeLedgerWorld) book(ctx context.Context, networkId sidecar.Id, 
 	}
 }
 
+// Books what the networks' settled charges wait for, each of their shards once, and counts them. Networks can share a
+// shard, so one network's pass may book another's.
+func (self *computeLedgerWorld) bookNetworks(ctx context.Context, networkIds ...sidecar.Id) int {
+	self.t.Helper()
+	count := 0
+	shards := map[int16]bool{}
+	for _, networkId := range networkIds {
+		shard := computemodel.ComputeOpShard(self.settings, networkId)
+		if shards[shard] {
+			continue
+		}
+		shards[shard] = true
+		booked, err := computeledger.ComputeBook(self.env, ctx, self.settings, shard)
+		if err != nil {
+			self.t.Fatalf("book shard %d's compute charges: %v", shard, err)
+		}
+		count += booked.BookedCount
+	}
+	return count
+}
+
 // The Owner sees both members' settled charges, net of the Owner's refund. The
 // invited Member sees only their own charges and cannot issue a refund. A tagged
 // device cannot redeem an otherwise valid code.

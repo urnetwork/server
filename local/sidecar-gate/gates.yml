@@ -932,7 +932,7 @@ gates:
         - {repo: server, package: ./controller, tags: sidecar_pending, stores: true, names: [TestFs56OnT3]}
     - row: FS-97
       tests:
-        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs97WeeklyReEnrollmentForAYearStopsGrowingAfterThirteenWeeks, TestFs97AWorkerBackByAResyncOrAReAddIsNeverRevoked, TestFs97AWorkerNoGroupOfTheDeviceSeatedIsNeverRevoked, TestFs97AKillBetweenTheRevocationsAndTheAdmissionLandsEachOnce, TestFs97AWorkerThatResyncsBeforeThePostOrDuringARetryIsNotRevoked]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs97WeeklyReEnrollmentForAYearStopsGrowingAfterThirteenWeeks, TestFs97AWorkerThatRunsAgainIsNeverRevoked, TestFs97AWorkerWithoutAKnownLastUseIsNeverRevoked, TestFs97AKillBetweenTheRevocationsAndTheAdmissionLandsEachOnce, TestFs97AWorkerThatRunsBeforeThePostOrDuringARetryIsNotRevoked]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs97OnT3]}
     - row: FS-106
       case: page-worker
