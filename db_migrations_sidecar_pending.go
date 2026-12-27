@@ -1692,6 +1692,7 @@ func sidecarMg6Migrations() []any {
 		sidecarMg6QuotaMigrations(),
 		sidecarMg6DirectoryGroupMigrations(),
 		sidecarMg6IdpKeyMigrations(),
+		sidecarMg6ClientListMigrations(),
 		[]any{
 			// the group's marker (SidecarMg6Linked); it changes nothing
 			newCodeMigration(sidecarMg6MigrationId, func(ctx context.Context) {}),
@@ -2124,6 +2125,20 @@ func sidecarMg6IdpKeyMigrations() []any {
 		newSqlMigration(`
 			CREATE INDEX network_idp_key_end_time ON network_idp_key (end_time, key_id) WHERE end_time IS NOT NULL
 		`),
+	}
+}
+
+// MG6's part for a network with many devices: the order that people read its
+// devices in, the last signed in first, a page at a time
+// (model/network_client_list_recent.go). Without it each page sorts all of the
+// network's devices.
+func sidecarMg6ClientListMigrations() []any {
+	return []any{
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS network_client_top_level_auth_time`,
+			`CREATE INDEX CONCURRENTLY network_client_top_level_auth_time ON network_client (network_id, auth_time, client_id) WHERE active = true AND source_client_id IS NULL`,
+			`CREATE INDEX network_client_top_level_auth_time ON network_client (network_id, auth_time, client_id) WHERE active = true AND source_client_id IS NULL`,
+		),
 	}
 }
 

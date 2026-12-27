@@ -104,7 +104,7 @@ const (
 	networkIdpKeyWaitsMessage       = "A new key waits already. Use that one first."
 	networkIdpKeyNoneMessage        = "Make the team's sign-in key first."
 	networkIdpKeyLimitMessage       = "The team changed its key too often today. Try again tomorrow."
-	networkIdpKeyUnavailableMessage = "Sign-in keys are not available yet."
+	networkIdpKeyUnavailableMessage = "This server makes no sign-in keys."
 )
 
 // Why a change of the keys was refused (NetworkIdpChangeError.Code).
