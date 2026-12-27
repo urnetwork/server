@@ -63,7 +63,7 @@ import (
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy build",
-		usage:   "<out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>] [--staging]",
+		usage:   "<out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>] " + computePolicyCloudEndorsementUsage + " [--staging]",
 		summary: "Write a compute policy's canonical bytes from the verified policy before it and a sitting's change set, and print each change for review before it is signed (§5.4).",
 		run:     runComputePolicyBuild,
 	})
@@ -115,6 +115,8 @@ type computePolicyCommandSettings struct {
 	scanReadByteCount int
 	// What a ticket batch's id and a statement's salts are drawn from; nil, crypto/rand.
 	random io.Reader
+	// The clouds' launch endorsements that --cloud-endorsement named (cmd_compute_policy_endorsement.go).
+	cloudEndorsements [][]byte
 }
 
 // The settings of a run. A caller changes its own copy.
@@ -140,6 +142,8 @@ func computePolicyCommandBuilderArgs(settings *computePolicyCommandSettings, sta
 		ReleaseKeys: settings.releaseKeys,
 		BuilderKeys: settings.builderKeys,
 		Clock:       settings.clock,
+
+		CloudEndorsements: settings.cloudEndorsements,
 	}
 }
 
@@ -458,8 +462,12 @@ func runComputePolicyBuildWithSettings(args []string, settings *computePolicyCom
 	version := flags.Uint64("version", 0, "the new version; the one after the previous by default")
 	notAfterText := flags.String("not-after", "", "the new not_after, RFC 3339; 90 days after now by default, 7 for staging")
 	staging := flags.Bool("staging", false, "the staging policy")
+	endorsements := computePolicyCloudEndorsementFlag(flags)
 	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
+		return err
+	}
+	if settings, err = endorsements.read(settings); err != nil {
 		return err
 	}
 	outPath, err := computePolicyOnePath(positionals, "the new policy's path")
