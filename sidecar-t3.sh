@@ -77,7 +77,7 @@ export WARP_TEST_ENV_FAIL_FAST=1
 tags=sidecar_testhooks,sidecar_pending
 minio_health=http://127.0.0.1:59000/minio/health/cluster
 # the first host of T3's meta-1 layout (local/file-cluster-t3/clusters.yml)
-layout_health=http://127.0.0.1:22101/minio/health/cluster
+layout_health=http://127.0.0.1:52101/minio/health/cluster
 
 # nightly's phases, each a function below, in the order they run
 phases=(suites rows clauses packages scenarios card_commits cluster_faults disruptions cluster_suite site_loss)

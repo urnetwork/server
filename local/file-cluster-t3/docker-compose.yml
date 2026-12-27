@@ -63,7 +63,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22101:9000", "127.0.0.1:22111:9100"]
+    ports: ["127.0.0.1:52101:9000", "127.0.0.1:52111:9100"]
     volumes:
       - sidecar-test-fc-meta-1-host1-d1:/drives/d1
       - sidecar-test-fc-meta-1-host1-d2:/drives/d2
@@ -79,7 +79,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22102:9000", "127.0.0.1:22112:9100"]
+    ports: ["127.0.0.1:52102:9000", "127.0.0.1:52112:9100"]
     volumes:
       - sidecar-test-fc-meta-1-host2-d1:/drives/d1
       - sidecar-test-fc-meta-1-host2-d2:/drives/d2
@@ -95,7 +95,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22103:9000", "127.0.0.1:22113:9100"]
+    ports: ["127.0.0.1:52103:9000", "127.0.0.1:52113:9100"]
     volumes:
       - sidecar-test-fc-meta-1-host3-d1:/drives/d1
       - sidecar-test-fc-meta-1-host3-d2:/drives/d2
@@ -111,7 +111,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22104:9000", "127.0.0.1:22114:9100"]
+    ports: ["127.0.0.1:52104:9000", "127.0.0.1:52114:9100"]
     volumes:
       - sidecar-test-fc-meta-1-host4-d1:/drives/d1
       - sidecar-test-fc-meta-1-host4-d2:/drives/d2
@@ -127,7 +127,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:8"
       MINIO_ERASURE_SET_DRIVE_COUNT: "16"
-    ports: ["127.0.0.1:22201:9000", "127.0.0.1:22211:9100"]
+    ports: ["127.0.0.1:52201:9000", "127.0.0.1:52211:9100"]
     volumes:
       - sidecar-test-fc-seg-1-host1-d1:/drives/d1
       - sidecar-test-fc-seg-1-host1-d2:/drives/d2
@@ -145,7 +145,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:8"
       MINIO_ERASURE_SET_DRIVE_COUNT: "16"
-    ports: ["127.0.0.1:22202:9000", "127.0.0.1:22212:9100"]
+    ports: ["127.0.0.1:52202:9000", "127.0.0.1:52212:9100"]
     volumes:
       - sidecar-test-fc-seg-1-host2-d1:/drives/d1
       - sidecar-test-fc-seg-1-host2-d2:/drives/d2
@@ -163,7 +163,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:8"
       MINIO_ERASURE_SET_DRIVE_COUNT: "16"
-    ports: ["127.0.0.1:22203:9000", "127.0.0.1:22213:9100"]
+    ports: ["127.0.0.1:52203:9000", "127.0.0.1:52213:9100"]
     volumes:
       - sidecar-test-fc-seg-1-host3-d1:/drives/d1
       - sidecar-test-fc-seg-1-host3-d2:/drives/d2
@@ -181,7 +181,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:8"
       MINIO_ERASURE_SET_DRIVE_COUNT: "16"
-    ports: ["127.0.0.1:22204:9000", "127.0.0.1:22214:9100"]
+    ports: ["127.0.0.1:52204:9000", "127.0.0.1:52214:9100"]
     volumes:
       - sidecar-test-fc-seg-1-host4-d1:/drives/d1
       - sidecar-test-fc-seg-1-host4-d2:/drives/d2
@@ -199,7 +199,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22301:9000", "127.0.0.1:22311:9100"]
+    ports: ["127.0.0.1:52301:9000", "127.0.0.1:52311:9100"]
     volumes:
       - sidecar-test-fc-meta-2-host1-d1:/drives/d1
       - sidecar-test-fc-meta-2-host1-d2:/drives/d2
@@ -215,7 +215,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22302:9000", "127.0.0.1:22312:9100"]
+    ports: ["127.0.0.1:52302:9000", "127.0.0.1:52312:9100"]
     volumes:
       - sidecar-test-fc-meta-2-host2-d1:/drives/d1
       - sidecar-test-fc-meta-2-host2-d2:/drives/d2
@@ -231,7 +231,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22303:9000", "127.0.0.1:22313:9100"]
+    ports: ["127.0.0.1:52303:9000", "127.0.0.1:52313:9100"]
     volumes:
       - sidecar-test-fc-meta-2-host3-d1:/drives/d1
       - sidecar-test-fc-meta-2-host3-d2:/drives/d2
@@ -247,7 +247,7 @@ services:
       <<: *settle-env
       MINIO_STORAGE_CLASS_STANDARD: "EC:4"
       MINIO_ERASURE_SET_DRIVE_COUNT: "8"
-    ports: ["127.0.0.1:22304:9000", "127.0.0.1:22314:9100"]
+    ports: ["127.0.0.1:52304:9000", "127.0.0.1:52314:9100"]
     volumes:
       - sidecar-test-fc-meta-2-host4-d1:/drives/d1
       - sidecar-test-fc-meta-2-host4-d2:/drives/d2

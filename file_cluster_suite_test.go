@@ -193,8 +193,8 @@ func TestFileClusterSuiteRefusesAClusterOfOneHost(t *testing.T) {
 		t.Errorf("%d requests reached a cluster of one host", len(requests))
 	}
 
-	entry := &FileClusterSuiteHostsEntry{DrivesPerHost: 8, Hooks: []string{"127.0.0.1:22311"}, Containers: []string{"sidecar-test-fc-a"}}
-	if _, err := NewFileClusterSuiteTarget(fileClusterTestConfigs("127.0.0.1:22301")[0], entry, nil); !errors.Is(err, ErrFileClusterConfig) || !strings.Contains(err.Error(), "one host") {
+	entry := &FileClusterSuiteHostsEntry{DrivesPerHost: 8, Hooks: []string{"127.0.0.1:52311"}, Containers: []string{"sidecar-test-fc-a"}}
+	if _, err := NewFileClusterSuiteTarget(fileClusterTestConfigs("127.0.0.1:52301")[0], entry, nil); !errors.Is(err, ErrFileClusterConfig) || !strings.Contains(err.Error(), "one host") {
 		t.Errorf("a hosts file entry for a cluster of one host: %v", err)
 	}
 
@@ -271,28 +271,28 @@ func TestFileClusterSuiteHostsFile(t *testing.T) {
   meta-1:
     drives_per_host: 2
     drive_timeout: 5s
-    hooks: [127.0.0.1:22111, 127.0.0.1:22112]
+    hooks: [127.0.0.1:52111, 127.0.0.1:52112]
     containers: [sidecar-test-fc-a, sidecar-test-fc-b]
   meta-2:
     drives_per_host: 2
-    hooks: [127.0.0.1:22311, 127.0.0.1:22312]
+    hooks: [127.0.0.1:52311, 127.0.0.1:52312]
 `)
 	hostsFile, err := ParseFileClusterSuiteHostsFile(text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := fileClusterTestConfigs("127.0.0.1:22101", "127.0.0.1:22102")[0]
+	config := fileClusterTestConfigs("127.0.0.1:52101", "127.0.0.1:52102")[0]
 	target, err := NewFileClusterSuiteTarget(config, hostsFile.Clusters["meta-1"], nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.Settings.DriveTimeout != 5*time.Second || len(target.Hosts) != 2 || target.Hosts[1].HookAddress != "127.0.0.1:22112" {
+	if target.Settings.DriveTimeout != 5*time.Second || len(target.Hosts) != 2 || target.Hosts[1].HookAddress != "127.0.0.1:52112" {
 		t.Fatalf("the target: %+v %+v", target.Settings, target.Hosts)
 	}
 	if docker, ok := target.Hosts[0].Control.(*FileClusterSuiteDockerHost); !ok || docker.Container != "sidecar-test-fc-a" {
 		t.Errorf("host 0's control: %+v", target.Hosts[0].Control)
 	}
-	three := fileClusterTestConfigs("127.0.0.1:22301", "127.0.0.1:22302", "127.0.0.1:22303")[0]
+	three := fileClusterTestConfigs("127.0.0.1:52301", "127.0.0.1:52302", "127.0.0.1:52303")[0]
 	if _, err := NewFileClusterSuiteTarget(three, hostsFile.Clusters["meta-2"], nil); !errors.Is(err, ErrFileClusterConfig) || !strings.Contains(err.Error(), "hooks and containers") {
 		t.Errorf("two hooks for three hosts: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestFileClusterSuiteHostsFile(t *testing.T) {
 	}
 	// the vault file's shape parses as LoadFileClusters reads it
 	configs, err := ParseFileClusterConfigs([]byte(`clusters:
-  meta-1: {kind: metadata, first: true, endpoints: [127.0.0.1:22101], access_key: a, secret_key: s, bucket: b, region: us-east-1}
+  meta-1: {kind: metadata, first: true, endpoints: [127.0.0.1:52101], access_key: a, secret_key: s, bucket: b, region: us-east-1}
 `))
 	if err != nil || len(configs) != 1 || !bytes.Equal([]byte(configs[0].Bucket), []byte("b")) {
 		t.Errorf("the clusters file: %+v %v", configs, err)

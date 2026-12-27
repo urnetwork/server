@@ -5,7 +5,7 @@ clusters:
   meta-1:
     kind: metadata
     first: true
-    endpoints: [127.0.0.1:22101, 127.0.0.1:22102, 127.0.0.1:22103, 127.0.0.1:22104]
+    endpoints: [127.0.0.1:52101, 127.0.0.1:52102, 127.0.0.1:52103, 127.0.0.1:52104]
     access_key: sidecar-t3-filecluster
     secret_key: sidecar-t3-filecluster-only
     bucket: sidecar-t3-meta-1
@@ -13,7 +13,7 @@ clusters:
     region: us-east-1
   meta-2:
     kind: metadata
-    endpoints: [127.0.0.1:22301, 127.0.0.1:22302, 127.0.0.1:22303, 127.0.0.1:22304]
+    endpoints: [127.0.0.1:52301, 127.0.0.1:52302, 127.0.0.1:52303, 127.0.0.1:52304]
     access_key: sidecar-t3-filecluster
     secret_key: sidecar-t3-filecluster-only
     bucket: sidecar-t3-meta-2
@@ -21,7 +21,7 @@ clusters:
     region: us-east-1
   seg-1:
     kind: segment
-    endpoints: [127.0.0.1:22201, 127.0.0.1:22202, 127.0.0.1:22203, 127.0.0.1:22204]
+    endpoints: [127.0.0.1:52201, 127.0.0.1:52202, 127.0.0.1:52203, 127.0.0.1:52204]
     access_key: sidecar-t3-filecluster
     secret_key: sidecar-t3-filecluster-only
     bucket: sidecar-t3-seg-1
