@@ -206,10 +206,10 @@ func TestComputeTierPageOutlivesRedis(t *testing.T) {
 		}
 		self.emptyRedis()
 		sessions := self.rail.RequestCount("POST /v1/checkout/sessions")
-		if answer := self.ask(self.payerId, sidecar.ComputeTierUltra, ""); !answer.Held || answer.Session != nil {
+		if answer := self.ask(self.payerId, sidecar.ComputeTierUltra, ""); !answer.JustPaid || answer.Session != nil || answer.Changed {
 			tb.Fatalf("a tier for a network whose plan is just paid: %+v", answer)
 		}
-		if answer := self.ask(self.otherId, sidecar.ComputeTierPro, ""); !answer.Changed {
+		if answer := self.ask(self.otherId, sidecar.ComputeTierPro, ""); !answer.JustPaid || answer.Session != nil || answer.Changed {
 			tb.Fatalf("the plan just paid, asked for again: %+v", answer)
 		}
 		if opened := self.rail.RequestCount("POST /v1/checkout/sessions") - sessions; opened != 0 {
