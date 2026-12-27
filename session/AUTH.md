@@ -106,7 +106,27 @@ Every API request (`ClientSession.Auth`) and every connect transport (`connect/t
 
 - A failure answers 401. A failed state check reads "Signed token is no longer active."
 - Rejections count in `urnetwork_auth_jwt_rejections_total{cause}`, with causes such as `signature`, `expired`, `missing_claims`, `no_active_row` and `credential_rotated`.
+- A token that a **revoked key** signed answers the same 401 and counts as `revoked_key` instead of `signature`, so the two are told apart (alert RevokedKeyTokens). The vault `jwt.yml` `revoked_public_keys` lists the public halves of these keys (PEM `PUBLIC KEY`).
+  - The list accepts nothing. It is read only after every held key refused the token.
+  - A refused token is checked against one revoked key at most, and a process makes at most 20 checks a second (`revokedKeyMaxChecksPerSecond`). Tokens past that count as `signature` and in `urnetwork_auth_jwt_revoked_key_checks_total{result="limited"}`.
+  - To revoke a key, take it out of `tls_key_paths` as [TOKEN-HS512.md](TOKEN-HS512.md) §8 describes, and list its public half.
+  - The proxies and the MCP host take no sign-in token from a caller. They refuse these tokens like any other, without this count.
 - An API key skips steps 1–5: its hash lookup is the check.
+
+**Tokens that are no sign-in tokens.** The SN25 validator class, the onboarding and feedback links and the unsubscribe links are signed with HMAC keys derived from the token keys (`session/derived_key.go`). Which of them count depends on the token:
+
+| | Signed with | A replaced key's tokens verify for | A web certificate's key |
+|---|---|---|---|
+| Validator class (`X-UR-Validator-Class`, ≤ 5 min) | The token key file that signs | 1 hour | Never |
+| Onboarding and feedback links (30 days) | The same | 45 days | The first listed one, until 2027-01-15, so keep their order until then: it signed the links before `jwt.yml` listed a token key |
+| Unsubscribe links (no end) | The same | 1 year | Never |
+
+- A web certificate's key is one that `tls_key_paths` lists under `tls/`. A deployment that lists no other key signs with it, and the same rules hold among its versions.
+- A key counts as replaced once the key before it in the order has settled (its file is 2 hours old). It verifies for at least 1 hour after a process first read that key, so a key made long before its delivery refuses nobody.
+- A key taken out of `jwt.yml` counts for none of them from the next read on, at most a minute later. A class token that is already accepted lasts until it ends.
+- Keys derived from a shared secret (`hs512_keys`) that signs, or will, verify already. Nothing signs with one yet.
+- `urnetwork_auth_derived_token_checks_total{purpose,key}` counts every check. `key="not_allowed"` is a refused token that a held key signed (alert DerivedTokenKeyNotAllowed for the validator class). `urnetwork_auth_derived_token_key_checks_total` names the key by `kid`.
+- Roll-out and roll-back: tokens and links pass between a process with these rules and one of the release before in both directions, so services roll, and roll back, in any order, with no configuration or migration. The rules hold once every api and connect process runs them. Replace the token key only after that, and not while one of them is rolled back.
 
 **Connect transports.** These register before their final check. After admission, an authorization lease checks each connection again every 60 s. Only a definitive answer retires a connection: revoked (close 4003), expired (4004) or invalid (4005). A recheck that gets no answer keeps the connection, unverified, and tries again on a 5 to 60 s backoff (owner decision, 2026-10-11). So while Redis and the database answer, a revoked session or a removed client loses its connections within about 90 s. During an outage that happens at the first recheck that gets an answer.
 
@@ -267,7 +287,7 @@ After the flip, a network token that expired unrenewed needs a new sign-in.
 | Concern | Code | Tests |
 |---|---|---|
 | Claims, parsing, the gates, state validation | `session/by_jwt.go`, `session/session_state.go` | `session/*_test.go` |
-| Signing and verification keys, rereads, the signing delay, shared secrets (HS512) | `session/by_jwt_keyring.go`, `session/by_jwt_app_verifications.go`, [TOKEN-HS512.md](TOKEN-HS512.md) | `session/by_jwt_keyring_test.go`, `session/by_jwt_rotation_test.go`, `session/by_jwt_shared_secret_test.go`, `api/auth_refresh_hs512_db_test.go` |
+| Signing and verification keys, rereads, the signing delay, shared secrets (HS512), revoked keys | `session/by_jwt_keyring.go`, `session/by_jwt_revoked_key.go`, `session/by_jwt_app_verifications.go`, [TOKEN-HS512.md](TOKEN-HS512.md) | `session/by_jwt_keyring_test.go`, `session/by_jwt_rotation_test.go`, `session/by_jwt_shared_secret_test.go`, `api/auth_refresh_hs512_db_test.go` |
 | API authentication, API keys, the unsigned and API-key markers | `session/client_session.go`, `apikey/apikey.go`, `mcp/auth.go` | `session/client_session_*_test.go` |
 | Session mint, renewal, revocation | `session/session_mint.go`, `session/session_operation.go` | `session/session_*_test.go` |
 | Route classes and the gate | `api/route_authz.go`, `router/client_credential.go` | `api/route_authz_test.go`, `api/route_authz_db_test.go` |

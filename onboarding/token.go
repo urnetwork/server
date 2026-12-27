@@ -11,15 +11,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
-
-// TokenKeyPurpose labels the HMAC key derived from the jwt signing key.
-const TokenKeyPurpose = "urnetwork-onboarding-token-v1"
 
 // MaxTokenLength bounds what the endpoints will even try to parse.
 const MaxTokenLength = 512
@@ -74,6 +72,12 @@ func sign(key []byte, body string) []byte {
 // ErrTokenExpired carries the parsed claims alongside, so a landing page can
 // still route an expired link without attributing it.
 func ParseToken(keys [][]byte, token string, now time.Time) (*TokenClaims, error) {
+	return parseToken(func(matches func(key []byte) bool) bool { return slices.ContainsFunc(keys, matches) }, token, now)
+}
+
+// ParseToken with verifyKey in place of the keys: whether a key that may sign
+// tokens matches.
+func parseToken(verifyKey func(matches func(key []byte) bool) bool, token string, now time.Time) (*TokenClaims, error) {
 	token = strings.TrimSpace(token)
 	// Strict decoding rejects unused bits, but still ignores embedded newlines.
 	if token == "" || MaxTokenLength < len(token) || strings.ContainsAny(token, "\r\n") {
@@ -87,14 +91,7 @@ func ParseToken(keys [][]byte, token string, now time.Time) (*TokenClaims, error
 	if err != nil {
 		return nil, ErrTokenInvalid
 	}
-	verified := false
-	for _, key := range keys {
-		if hmac.Equal(sign(key, body), signatureBytes) {
-			verified = true
-			break
-		}
-	}
-	if !verified {
+	if !verifyKey(func(key []byte) bool { return hmac.Equal(sign(key, body), signatureBytes) }) {
 		return nil, ErrTokenInvalid
 	}
 	payload, err := base64.RawURLEncoding.Strict().DecodeString(body)
@@ -169,24 +166,20 @@ func IsTokenFlowStep(step string) bool {
 
 // NewToken signs claims with the deployment's current key.
 func NewToken(claims *TokenClaims) (string, error) {
-	keys := session.DerivedKeys(TokenKeyPurpose)
-	if len(keys) == 0 {
-		return "", errors.New("no signing key")
+	key, err := session.DerivedSigningKey(session.DerivedKeyOnboarding)
+	if err != nil {
+		return "", err
 	}
-	return SignToken(keys[0], claims)
+	return SignToken(key, claims)
 }
 
-// Parse verifies a token against every key the deployment has. A token no held
-// key verifies is checked again after the keys are reread: it may be signed
-// with a key version the vault gained after this process read its keys (see
-// session.RereadKeys).
+// Parse verifies a token against the deployment's keys that may sign one
+// (session.DerivedKeyOnboarding), a key version the vault gained after this
+// process read its keys among them.
 func Parse(token string, now time.Time) (*TokenClaims, error) {
-	claims, err := ParseToken(session.DerivedKeys(TokenKeyPurpose), token, now)
-	if errors.Is(err, ErrTokenInvalid) {
-		session.RereadKeys()
-		claims, err = ParseToken(session.DerivedKeys(TokenKeyPurpose), token, now)
-	}
-	return claims, err
+	return parseToken(func(matches func(key []byte) bool) bool {
+		return session.VerifyDerived(session.DerivedKeyOnboarding, matches)
+	}, token, now)
 }
 
 // In-app destinations a landing page routes to (mmm/onboarding/PLAN.md

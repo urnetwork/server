@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -68,47 +67,6 @@ const (
 	ByJwtAudienceApi     = "urnetwork:api"
 	ByJwtAudienceConnect = "urnetwork:connect"
 )
-
-// DerivedKeys returns one 32-byte HMAC key per held key file, bound to a
-// purpose label, for signed tokens that must not need a vault secret of their
-// own (the onboarding landing/feedback tokens). The classical signing key's
-// (byJwtKeys.classicalSigningKey) comes first: sign with it, verify against
-// each, so a token outlives a key rotation exactly as a jwt does, and a
-// verifier that fails every key retries after RereadKeys. The derivation is
-// HMAC-SHA256 over the purpose keyed by the private key's PKCS#8 encoding, so
-// the private key itself never leaves this package. A shared secret derives
-// none: these keys stay what they were before jwt.yml listed one (PQ plan G3
-// moves only the sign-in tokens).
-func DerivedKeys(purpose string) [][]byte {
-	return derivedKeys(defaultByJwtKeyring, purpose)
-}
-
-// DerivedKeys of keyring.
-func derivedKeys(keyring *byJwtKeyring, purpose string) [][]byte {
-	keys := keyring.heldKeys()
-	privateKeys := keys.privateKeysSigningFirst(keys.classicalSigningKey(keyring.settings.now(), keyring.settings.signingDelay))
-	derived := make([][]byte, 0, len(privateKeys))
-	for _, key := range privateKeys {
-		der, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			continue
-		}
-		mac := hmac.New(sha256.New, der)
-		mac.Write([]byte(purpose))
-		derived = append(derived, mac.Sum(nil))
-	}
-	return derived
-}
-
-// RereadKeys reads the vault keys again, at most once per reread interval, and
-// waits for a reread in progress (see byJwtKeyring); DerivedKeys then includes
-// any key gained. A verifier of tokens signed with DerivedKeys calls it when no
-// key verifies a token, so a key version the vault gained after this process
-// read its keys verifies without a restart.
-func RereadKeys() {
-	keyring := defaultByJwtKeyring
-	keyring.reread(keyring.heldKeys())
-}
 
 // jwtKid is a stable key id for a public key: the base64url (no padding) SHA-256
 // of its PKIX DER encoding. The signer and verifier derive the same id from the
@@ -365,6 +323,9 @@ const (
 	// a token signed with an ECDSA or RSA key after the classical stop
 	// (byJwtKeyringSettings.classicalKeyStopTime)
 	AuthRejectionClassicalKey AuthRejectionCause = "classical_key"
+	// a token no held key verifies and a revoked key signed
+	// (by_jwt_revoked_key.go)
+	AuthRejectionRevokedKey AuthRejectionCause = "revoked_key"
 )
 
 // AuthLegacyAcceptCause is the bounded reason a credential was accepted only
@@ -411,15 +372,23 @@ const (
 	AuthKeyUnnamed AuthKeyState = "unnamed"
 )
 
-var authRejectionCounter = prometheus.NewCounterVec(
-	prometheus.CounterOpts{
-		Namespace: "urnetwork",
-		Subsystem: "auth",
-		Name:      "jwt_rejections_total",
-		Help:      "Credential rejections partitioned by a bounded cause class",
-	},
-	[]string{"cause"},
-)
+var authRejectionCounter = newAuthRejectionCounter()
+
+// The cause revoked_key starts at zero: an alert reads its increase, and a
+// series that begins at its first count shows none.
+func newAuthRejectionCounter() *prometheus.CounterVec {
+	counter := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Subsystem: "auth",
+			Name:      "jwt_rejections_total",
+			Help:      "Credential rejections partitioned by a bounded cause class",
+		},
+		[]string{"cause"},
+	)
+	counter.WithLabelValues(string(AuthRejectionRevokedKey))
+	return counter
+}
 
 var authLegacyAcceptCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
@@ -647,7 +616,10 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 	byJwt, verification, err := parseByJwtSignedVerification(keyring, jwtSigned)
 	if err != nil {
 		// the caller-facing error stays opaque; the reason (malformed token
-		// vs bad signature) is only visible server-side
+		// vs bad signature vs a revoked key's) is only visible server-side
+		if keyring.signedWithRevokedKey(jwtSigned) {
+			return nil, rejectByJwt(AuthRejectionRevokedKey, "a revoked key signed it")
+		}
 		return nil, rejectByJwt(AuthRejectionSignature, "parse err = %v", err)
 	}
 	keyringNow := keyring.settings.now()
