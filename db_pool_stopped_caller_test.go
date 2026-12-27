@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,5 +80,17 @@ func TestDbStoppedCallerFindsTheOpenPool(t *testing.T) {
 	}
 	if canceledCount := opened.Stat().CanceledAcquireCount(); canceledCount != 1 {
 		t.Fatalf("the open pool counted %d stopped callers, not 1", canceledCount)
+	}
+}
+
+// The log names who asked for a pool that opens, past this package's own way to it.
+func TestPgPoolOpenerNamesTheCallerOutsideThePackage(t *testing.T) {
+	if opener := pgPoolOpener(); !strings.HasPrefix(opener, "testing.tRunner:") {
+		t.Fatalf("a pool this package's test opens is said to be opened by %q", opener)
+	}
+	done := make(chan string)
+	go func() { done <- pgPoolOpener() }()
+	if opener := <-done; !strings.HasPrefix(opener, "github.com/urnetwork/server.TestPgPoolOpenerNamesTheCallerOutsideThePackage.") {
+		t.Fatalf("a pool a goroutine of this package opens is said to be opened by %q", opener)
 	}
 }

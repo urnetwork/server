@@ -371,6 +371,28 @@ func (self *safePgPool) openFor(ctx context.Context) (*pgxpool.Pool, error) {
 	return self.open(), nil
 }
 
+// Who asked for the pool that opens now, for the log: the nearest caller
+// outside this package, or this package's own outermost function where a
+// goroutine of its own asks. A pool that opens after its last expected use is
+// told by it.
+func pgPoolOpener() string {
+	callers := make([]uintptr, 32)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	opener := ""
+	for {
+		frame, more := frames.Next()
+		if !strings.HasPrefix(frame.Function, "runtime.") {
+			opener = fmt.Sprintf("%s:%d", frame.Function, frame.Line)
+			if !strings.HasPrefix(frame.Function, "github.com/urnetwork/server.") {
+				return opener
+			}
+		}
+		if !more {
+			return opener
+		}
+	}
+}
+
 func (self *safePgPool) open() *pgxpool.Pool {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
@@ -435,6 +457,7 @@ func (self *safePgPool) open() *pgxpool.Pool {
 			// "default_transaction_isolation": "read committed",
 		}
 		glog.Infof("[db]options = %s\n", options)
+		glog.Infof("[db]pool opened by %s\n", pgPoolOpener())
 		optionsPairs := []string{}
 		for key, value := range options {
 			optionsPairs = append(optionsPairs, fmt.Sprintf("%s=%s", key, value))
