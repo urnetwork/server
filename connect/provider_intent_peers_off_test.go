@@ -1,10 +1,9 @@
-// Provider intent on a network whose peers are off (model.NetworkPeersEnabled:
-// more recently signed-in top-level clients than the peer limit). Such a
-// network registers none of its ordinary connections as peers, so before its
-// providers were counted every normal slot decision found room under its client
-// limit. Its intent connections and provider installs are counted now, while
-// qualified and not yet judged providers stay exempt and ordinary connections
-// stay uncounted and unchecked.
+// Networks whose peers are off (model.NetworkPeersEnabled: more recently
+// signed-in top-level clients than the peer list holds). Their connections are
+// counted, unlisted, and held to the plan's limit like any network's; qualified
+// and not yet judged providers stay exempt. On an Embed plan only intent
+// connections and provider installs are counted, and ordinary connections stay
+// uncounted and unchecked (owner decision 1539).
 package connect
 
 import (
@@ -24,7 +23,7 @@ import (
 // than the peer limit, none of them a provider install.
 func testingTurnNetworkPeersOff(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
-	for range model.LimitTopLevelClientIdsPerNetwork + 1 {
+	for range model.NetworkPeersMaxRecentClients + 1 {
 		model.Testing_CreateDevice(ctx, networkId, server.NewId(), server.NewId(), "synthetic", "synthetic")
 	}
 	model.Testing_ClearNetworkPeersEnabledCache()
@@ -151,16 +150,35 @@ func TestConnectProvideIntentPendingProviderStaysExemptWithPeersOff(t *testing.T
 }
 
 // An ordinary connection (no intent, not a provider install) of the same
-// network stays uncounted and unchecked: it is served with the counted
-// providers at the limit, the counts do not change, and client creation is not
-// held against the providers either.
-func TestConnectOrdinaryClientUncountedWithPeersOff(t *testing.T) {
+// network is refused with its normal slots full, as on any network.
+func TestConnectOrdinaryClientRefusedAtTheLimitWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
 		t.Cleanup(model.Testing_SetConcurrentClientsLimit(2, 2))
 		testServer := newProviderIntentPeersOffTestServer(t, ctx)
+
+		clientId, byJwt := testServer.createClient()
+		ws := testServer.dialH1(t, byJwt, false)
+		testingReadClientLimitExceededControl(t, ws)
+		testingRequireClientLimitExceededClose(t, ws)
+		connect.AssertEqual(t, model.CanConnectNetworkPeer(ctx, clientId, false), false)
+		connect.AssertEqual(t, model.NetworkConcurrentClientsExceeded(ctx, testServer.networkId), true)
+	})
+}
+
+// On an Embed plan it stays uncounted and unchecked: it is served with the
+// counted providers at the limit, the counts do not change, and client creation
+// is not held against the providers either.
+func TestConnectOrdinaryClientOfAnEmbedPlanUncountedWithPeersOff(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(2, 2))
+		testServer := newProviderIntentPeersOffTestServer(t, ctx)
+		connect.AssertEqual(t, model.SetNetworkTopLevelClientLimit(ctx, testServer.networkId, 2), nil)
 
 		normalCountBefore, exemptCountBefore := model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)
 		clientId, byJwt := testServer.createClient()
@@ -184,6 +202,47 @@ func TestConnectOrdinaryClientUncountedWithPeersOff(t *testing.T) {
 		connect.AssertEqual(t, exemptCount, exemptCountBefore)
 		connect.AssertEqual(t, model.CanConnectNetworkPeer(ctx, clientId, false), true)
 		connect.AssertEqual(t, model.NetworkConcurrentClientsExceeded(ctx, testServer.networkId), false)
+	})
+}
+
+// An ordinary client of a network whose peers are off is counted through a real
+// exchange, by its announce and its resident, and never listed.
+func TestExchangeClientCountedUnlistedWithPeersOff(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		env := testing_newPeerDiscoveryEnv(ctx, t)
+		defer env.Close()
+
+		clientId, byClientJwt := env.authClient(&model.AuthNetworkClientArgs{
+			Description: "laptop",
+			DeviceSpec:  "laptop spec",
+		})
+		testingTurnNetworkPeersOff(t, ctx, env.networkId)
+
+		client := env.newClient(clientId)
+		defer client.Close()
+		transport := env.newTransport(byClientJwt, server.NewId(), client.RouteManager())
+		defer transport.Close()
+
+		endTime := time.Now().Add(60 * time.Second)
+		for {
+			normalCount, exemptCount := model.GetNetworkConnectedClientCounts(ctx, env.networkId)
+			if normalCount == 1 && exemptCount == 0 {
+				break
+			}
+			if endTime.Before(time.Now()) {
+				t.Fatalf("counts = %d normal, %d exempt; want the client counted", normalCount, exemptCount)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("canceled")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		_, peers := model.GetNetworkPeers(ctx, env.networkId)
+		connect.AssertEqual(t, len(peers), 0)
 	})
 }
 

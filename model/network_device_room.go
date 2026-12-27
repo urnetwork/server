@@ -52,7 +52,7 @@ func NetworkDeviceRoom(ctx context.Context, networkId server.Id, without []serve
 	}
 	room := &DeviceRoom{}
 	if err := server.HandleError(func() {
-		if edgeNetworkExempt(networkId) || !NetworkPeersEnabled(ctx, networkId) {
+		if edgeNetworkExempt(networkId) || networkClientsUncounted(ctx, networkId, NetworkPeersEnabled(ctx, networkId)) {
 			room = none
 			return
 		}

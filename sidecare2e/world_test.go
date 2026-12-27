@@ -296,7 +296,6 @@ func DefaultWorldProSidecarLimits() map[string]int64 {
 	gib := 1024 * mib
 	return map[string]int64{
 		"storage":                     20 * gib,
-		"top_level_client_limit":      100,
 		"dns_entries":                 200,
 		"tls_endpoints":               20,
 		"config_admissions":           500,

@@ -171,7 +171,7 @@ func TestDeclaredClientUnlisted(t *testing.T) {
 		ctx := context.Background()
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("declared%s", networkId), server.NewId())
-		for i := 0; i < LimitTopLevelClientIdsPerNetwork+1; i += 1 {
+		for i := 0; i < NetworkPeersMaxRecentClients+1; i += 1 {
 			testingSidecarCountClient(t, ctx, networkId, nil, true, true, true)
 		}
 		Testing_ClearNetworkPeersEnabledCache()
@@ -180,7 +180,7 @@ func TestDeclaredClientUnlisted(t *testing.T) {
 		// the same count of ordinary clients turns the peer list off
 		other := server.NewId()
 		Testing_CreateNetwork(ctx, other, fmt.Sprintf("ordinary%s", other), server.NewId())
-		for i := 0; i < LimitTopLevelClientIdsPerNetwork+1; i += 1 {
+		for i := 0; i < NetworkPeersMaxRecentClients+1; i += 1 {
 			testingSidecarCountClient(t, ctx, other, nil, false, false, false)
 		}
 		Testing_ClearNetworkPeersEnabledCache()
@@ -313,9 +313,9 @@ func TestSidecarClientEntryExpires(t *testing.T) {
 	})
 }
 
-// §20.8's create cap per tier: pro.yml's top_level_client_limit, an Embed row over it,
-// `none` as the largest allowance, and the constant 100 for an absent value.
-func TestTopLevelClientCreateCapPerTier(t *testing.T) {
+// No plan has a create cap (owner decision 1530), whatever number a file or an older one gives the retired key, and an
+// absent pro.yml brings none back. An Embed row is a network's own, on any plan.
+func TestTopLevelClientCreateCapIsAnEmbedRowsAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		free := server.NewId()
@@ -326,33 +326,36 @@ func TestTopLevelClientCreateCapPerTier(t *testing.T) {
 		testingAddTierBalance(t, ctx, pro, true, now.Add(-time.Hour), now.Add(time.Hour))
 		UpdateProNetwork(ctx, pro)
 
-		limitOf := func(networkId server.Id) (limit int) {
+		capOf := func(networkId server.Id) (limit int, capped bool) {
 			server.Tx(ctx, func(tx server.PgTx) {
-				limit = networkTopLevelClientLimitInTx(ctx, tx, networkId)
+				limit, capped = readNetworkTopLevelClientLimit(ctx, tx, networkId)
 			})
 			return
 		}
+		requireNone := func() {
+			t.Helper()
+			for _, networkId := range []server.Id{free, pro} {
+				if limit, capped := capOf(networkId); limit != 0 || capped {
+					t.Fatalf("a network without an Embed row has a create cap of %d", limit)
+				}
+			}
+		}
+		requireNone()
+		for _, limit := range []int64{0, 3, 100} {
+			restore := []func(){}
+			for _, tier := range []NetworkTier{NetworkTierFree, NetworkTierPro, NetworkTierTeam} {
+				restore = append(restore, Testing_SetSidecarLimits(tier, map[string]int64{"top_level_client_limit": limit}))
+			}
+			requireNone()
+			for _, undo := range restore {
+				undo()
+			}
+		}
 
-		// absent: every tier reads zero, and the cap is the constant
-		restore := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"top_level_client_limit": 0})
-		restorePro := Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"top_level_client_limit": 0})
-		restoreTeam := Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"top_level_client_limit": 0})
-		connect.AssertEqual(t, limitOf(free), LimitTopLevelClientIdsPerNetwork)
-		connect.AssertEqual(t, limitOf(pro), LimitTopLevelClientIdsPerNetwork)
-		restoreTeam()
-		restorePro()
-		restore()
-
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"top_level_client_limit": 3})()
-		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"top_level_client_limit": 50})()
-		defer Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"top_level_client_limit": -1})()
-		connect.AssertEqual(t, limitOf(free), 3)
-		connect.AssertEqual(t, limitOf(pro), 50)
-		connect.AssertEqual(t, tierTopLevelClientLimit(NetworkTierTeam), MaxNetworkTopLevelClientLimit)
-
-		// an Embed row still wins
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, free, 250), nil)
-		connect.AssertEqual(t, limitOf(free), 250)
+		limit, capped := capOf(free)
+		connect.AssertEqual(t, limit, 250)
+		connect.AssertEqual(t, capped, true)
 	})
 }
 

@@ -135,8 +135,8 @@ func TestNetworkEmbedStateMeaningsThroughEnableDisableReenable(t *testing.T) {
 		t.Run(s.name, func(t *testing.T) {
 			networkId := server.NewId()
 			primeNetworkEmbedCacheState(t, networkId, s.enabled, s.everEnabled)
-			// the default allowance, so only the Embed state decides
-			primeNetworkClientLimitCache(t, networkId, LimitTopLevelClientIdsPerNetwork, false)
+			// no allowance, so only the Embed state decides
+			primeNetworkClientLimitCache(t, networkId, 0, false)
 
 			connect.AssertEqual(t, NetworkEmbedEnabled(ctx, networkId), s.enabled)
 			connect.AssertEqual(t, NetworkEmbedEverEnabled(ctx, networkId), s.everEnabled)
@@ -173,7 +173,7 @@ func TestNetworkRefusesClientAdminUsesEverEnabledOrTheAllowance(t *testing.T) {
 
 	ordinaryNetworkId := server.NewId()
 	primeNetworkEmbedCacheState(t, ordinaryNetworkId, false, false)
-	primeNetworkClientLimitCache(t, ordinaryNetworkId, LimitTopLevelClientIdsPerNetwork, false)
+	primeNetworkClientLimitCache(t, ordinaryNetworkId, 0, false)
 	connect.AssertEqual(t, NetworkRefusesClientAdmin(ctx, ordinaryNetworkId), false)
 
 	// no allowance cached: reading it would need a database, so the answer

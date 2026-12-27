@@ -81,7 +81,7 @@ func TestNetworkDeviceRoom(t *testing.T) {
 }
 
 // Where nothing counts a network's devices, there is no limit and no count to tell: enforcement off,
-// with no I/O at all, a closed plan_limits, and a network whose peers are off.
+// with no I/O at all, a closed plan_limits, and a network on an Embed plan whose peers are off.
 func TestNetworkDeviceRoomWhereNothingCounts(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -111,8 +111,12 @@ func TestNetworkDeviceRoomWhereNothingCounts(t *testing.T) {
 			defer server.Testing_PushSidecarConfig("sidecar: {plan_limits: {enabled: false}}")()
 			requireNone("plan_limits closed")
 		}()
+		// more devices than the peer list holds change nothing, but on an Embed plan, which nothing counts then
 		networkPeersEnabledCache.Put(networkId, false)
-		requireNone("the network's peers off")
+		connect.AssertEqual(t, *NetworkDeviceRoom(ctx, networkId, nil), DeviceRoom{Limit: 1, Connected: 1, Known: true})
+		defer Testing_ClearNetworkClientLimitCache()
+		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, networkId, 5), nil)
+		requireNone("an Embed plan with its peers off")
 	})
 }
 

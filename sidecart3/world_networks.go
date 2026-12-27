@@ -230,9 +230,8 @@ type T3WorldSidecarLimits struct {
 	// concurrent_clients, the devices a network may have connected at once: Community's and Pro's, which is a Team's
 	// too. A computer with `ur` alone is a device like any other, and what runs on one counts nowhere (owner decision
 	// 1515). 0 is none, and the default of both: a scenario connects more sidecars to a Community network than the 4
-	// pro.yml allows it (Pro has 2000). With either set the world enforces them, and the create cap
-	// (top_level_client_limit) with them; with neither it enforces no limit of devices, whatever the process's pro.yml
-	// says.
+	// pro.yml allows it (Pro has 2000). With either set the world enforces them; with neither it enforces no
+	// limit of devices, whatever the process's pro.yml says.
 	FreeDevices int
 	ProDevices  int
 }
@@ -250,7 +249,6 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 		LimitKeyValues: map[string]int64{
 			"evs_unpaid_read_rate":        mib,
 			"storage":                     gib,
-			"top_level_client_limit":      100,
 			"dns_entries":                 5,
 			"tls_endpoints":               1,
 			"config_admissions":           50,

@@ -77,8 +77,10 @@ type NetworkPeer struct {
 // network_client_owner.declares_no_egress) is registered like a hosted proxy
 // client too: it is a device of its own and counts toward the concurrent client
 // limit (owner decision 1515), unlisted and with no peer subscription. Being
-// unlisted, it stays out of the create cap and the peer valve, which guard the
-// peer fan-out.
+// unlisted, it stays out of an Embed plan's create cap and the peer valve. An
+// ordinary client of a network whose peers are off (NetworkPeersEnabled) is
+// registered in the provider registry instead: counted, unlisted, no peer
+// subscription (NetworkPeerRegistryCategory, which says where that is not so).
 type NetworkPeerCategory int
 
 const (
@@ -87,7 +89,44 @@ const (
 	NetworkPeerCategoryProvider NetworkPeerCategory = 2
 	NetworkPeerCategoryIsolated NetworkPeerCategory = 3
 	NetworkPeerCategorySidecar  NetworkPeerCategory = 4
+	// how a client of NetworkPeerCategoryClient is registered while its
+	// network's peers are off, never what a profile says of it
+	NetworkPeerCategoryUnlisted NetworkPeerCategory = 5
 )
+
+// NetworkPeerRegistryCategory is the category a connected top-level client is
+// registered by, and whether it is registered, and so counted toward the
+// network's concurrent_clients, at all: its profile's own while the network's
+// peers are on. With peers off an ordinary client is counted and never listed,
+// and on an Embed plan only a provider install is counted
+// (networkClientsUncounted).
+func NetworkPeerRegistryCategory(ctx context.Context, networkId server.Id, category NetworkPeerCategory, peersEnabled bool) (registryCategory NetworkPeerCategory, registered bool) {
+	if peersEnabled || category == NetworkPeerCategoryProvider {
+		return category, true
+	}
+	if networkClientsUncounted(ctx, networkId, peersEnabled) {
+		return category, false
+	}
+	if category == NetworkPeerCategoryClient {
+		return NetworkPeerCategoryUnlisted, true
+	}
+	return category, true
+}
+
+// networkClientsUncounted reports whether nothing counts the network's connected
+// clients but its provider installs and intent connections, and so nothing
+// refuses one: a network on an Embed plan whose peers are off. Its clients are
+// the users of a business's own app, and its plan's create cap bounds them
+// (owner decision 1539). Every other network is held to its plan's
+// concurrent_clients, whatever its size. The Embed row is read through the
+// process cache, and only for a network whose peers are off.
+func networkClientsUncounted(ctx context.Context, networkId server.Id, peersEnabled bool) bool {
+	if peersEnabled {
+		return false
+	}
+	_, embed := networkClientLimitOverride(ctx, networkId)
+	return embed
+}
 
 // use gob encoding for `networkPeerMeta` which is more compact than json
 type networkPeerMeta struct {
@@ -470,10 +509,16 @@ func Testing_ClearNetworkPeersEnabledCache() {
 // rows register no peers and drive no cost, so they must not trip the valve.
 const networkPeersRecentAuthWindow = 14 * 24 * time.Hour
 
-// NetworkPeersEnabled returns whether the network is within the top-level client
-// limit (LimitTopLevelClientIdsPerNetwork), counting only RECENTLY-ACTIVE
+// The most recently active top-level clients of a network whose devices see each
+// other in the peer list (NetworkPeersEnabled). It guards the list's fan-out and
+// limits nobody: a network has as many devices as it likes (owner decision
+// 1530), and those past it connect and count as any other.
+const NetworkPeersMaxRecentClients = 100
+
+// NetworkPeersEnabled returns whether the network is within the peer list's
+// size (NetworkPeersMaxRecentClients), counting only RECENTLY-ACTIVE
 // top-level clients (auth_time within networkPeersRecentAuthWindow). Networks
-// above the limit (genuinely large concurrent fleets) get NO peer registrations
+// above it (genuinely large concurrent fleets) get NO listed registrations
 // or subscriptions: the v2 poll architecture has each connected top-level client
 // full-read the network's connected/disconnected zsets + meta hash on every
 // change, all on the single shard that owns the hash-tagged `{np_<networkId>}`
@@ -498,13 +543,14 @@ const networkPeersRecentAuthWindow = 14 * 24 * time.Hour
 // network_client_acl_group row) are excluded for the same reason.
 //
 // This valve is enforced INDEPENDENTLY of enforce_concurrent_clients: it only
-// removes the peer feature. The connection and creation caps
-// (NetworkConcurrentClientsExceeded, CanConnectNetworkPeer, AuthNetworkClient)
-// stay separately gated by enforce_concurrent_clients, so an over-limit network
-// still connects and carries traffic exactly as before — it just polls no peer
-// list. Concurrent cold callers share one source read per network, then cache
-// its decision for `networkPeersEnabledTtl`. The limit bounds matching rows;
-// the source can still scan rejected rows while evaluating the filters.
+// removes the peer list. The network's connected clients still count toward its
+// plan's concurrent_clients: they register unlisted
+// (NetworkPeerCategoryUnlisted), one sorted set entry each with no metadata,
+// event or reader, so the limit holds for a network of any size (owner decisions
+// 1515, 1530 and 1539). An Embed plan's do not (networkClientsUncounted).
+// Concurrent cold callers share one source read per network, then cache its
+// decision for `networkPeersEnabledTtl`. The limit bounds matching rows; the
+// source can still scan rejected rows while evaluating the filters.
 func NetworkPeersEnabled(ctx context.Context, networkId server.Id) bool {
 	return networkPeersEnabledCache.GetOrLoad(ctx, networkId, func() bool {
 		enabled := false
@@ -535,14 +581,14 @@ func NetworkPeersEnabled(ctx context.Context, networkId server.Id) bool {
 				) t
 			`,
 				networkId,
-				LimitTopLevelClientIdsPerNetwork+1,
+				NetworkPeersMaxRecentClients+1,
 				server.NowUtc().Add(-networkPeersRecentAuthWindow),
 			)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
 					recentTopLevelClientCount := 0
 					server.Raise(result.Scan(&recentTopLevelClientCount))
-					enabled = recentTopLevelClientCount <= LimitTopLevelClientIdsPerNetwork
+					enabled = recentTopLevelClientCount <= NetworkPeersMaxRecentClients
 				}
 			})
 		})
@@ -1741,11 +1787,12 @@ func AddNetworkProviderPeer(
 	})
 }
 
-// Records one connection that declared provide intent in the provider
-// registry, as networkPeerAddProviderLua does, unless the client is live in the
-// peer registry, where it is already counted, or its slot was released
-// (networkPeerReleasedKey). Returns 1 when recorded.
-var networkPeerCountProviderIntentLua = fmt.Sprintf(`%s
+// Records one client of a network whose peers are off in the provider registry,
+// as networkPeerAddProviderLua does, taking over the hold its nomination's gate
+// left, unless the client is live in the peer registry, where it is already
+// counted, or its slot was released (networkPeerReleasedKey). Returns 1 when
+// recorded.
+var networkPeerAddUnlistedLua = fmt.Sprintf(`%s
 local provider_key = KEYS[1]
 local exempt_key = KEYS[2]
 local pi_key = KEYS[3]
@@ -1753,6 +1800,7 @@ local present_key = KEYS[4]
 local expire_key = KEYS[5]
 local connected_key = KEYS[6]
 local released_key = KEYS[7]
+local proxy_key = KEYS[8]
 
 local member = ARGV[1]
 local expiry_ms = ARGV[2]
@@ -1782,19 +1830,12 @@ return 1
 `, providerIntentExemptSyncLua)
 
 // Run by sha, since the body carries the exempt index sync.
-var networkPeerCountProviderIntentScript = redis.NewScript(networkPeerCountProviderIntentLua)
+var networkPeerAddUnlistedScript = redis.NewScript(networkPeerAddUnlistedLua)
 
 // Counts an admitted connection that declared provide intent toward the client
-// limit of a network whose peers are off (NetworkPeersEnabled). Such a network
-// registers none of its connections as peers, so before this its intent
-// clients were never counted, and every normal slot decision found room under
-// the limit however many of them had failed qualification. The client is
-// recorded in the provider registry like a provider install: counted by the
-// provider intent rules, so it stays exempt while pending or qualified with a
-// live intent connection; never a peer, and no events. A network with peers on
-// counts its clients through the peer registry, and a client still live there
-// (its network's peers were on when it connected) is not recorded twice.
-// Refresh by calling again with a fresh ttl; a closed connection ages out.
+// limit of a network whose peers are off (NetworkPeersEnabled), from its check
+// on, as AddNetworkUnlistedPeer counts every client there. A network with peers
+// on counts its clients through the peer registry.
 func CountProviderIntentConnection(
 	ctx context.Context,
 	networkId server.Id,
@@ -1804,11 +1845,29 @@ func CountProviderIntentConnection(
 	if NetworkPeersEnabled(ctx, networkId) {
 		return false
 	}
+	return AddNetworkUnlistedPeer(ctx, networkId, clientId, ttl)
+}
+
+// AddNetworkUnlistedPeer registers a connected client of a network whose peers
+// are off (NetworkPeerCategoryUnlisted). It is recorded in the provider
+// registry like a provider install: counted by the provider intent rules, so a
+// client that declared no intent takes a slot of the network's
+// concurrent_clients, and one that did stays exempt while pending or qualified
+// with a live intent connection. Never a peer, and no events. A client still
+// live in the peer registry (its network's peers were on when it connected) is
+// not recorded twice. Refresh by calling again with a fresh ttl; a closed
+// connection ages out, or goes with RemoveNetworkUnlistedPeer.
+func AddNetworkUnlistedPeer(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+	ttl time.Duration,
+) (counted bool) {
 	member := string(clientId.Bytes())
 	now := server.NowUtc()
 
 	server.Redis(ctx, func(r server.RedisClient) {
-		recorded, err := networkPeerCountProviderIntentScript.Run(
+		recorded, err := networkPeerAddUnlistedScript.Run(
 			ctx,
 			r,
 			[]string{
@@ -1819,6 +1878,7 @@ func CountProviderIntentConnection(
 				providerIntentExpireKey(networkId),
 				networkPeerConnectedKey(networkId),
 				networkPeerReleasedKey(networkId, clientId),
+				networkPeerConnectedProxyKey(networkId),
 			},
 			member,
 			now.Add(ttl).UnixMilli(),
@@ -1851,6 +1911,16 @@ func RemoveNetworkProviderPeer(
 			panic(err)
 		}
 	})
+}
+
+// RemoveNetworkUnlistedPeer removes a connected client of
+// AddNetworkUnlistedPeer.
+func RemoveNetworkUnlistedPeer(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+) {
+	RemoveNetworkProviderPeer(ctx, networkId, clientId)
 }
 
 // GetNetworkEnforceableConnectedCount returns the number of connected top-level
@@ -1978,10 +2048,10 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 // AuthNetworkClient applies the same limit at client creation. It fails open
 // (allows) for an unknown client.
 //
-// A network whose peers are off (NetworkPeersEnabled) registers only its
-// provider installs and intent connections (CountProviderIntentConnection), so
-// its count holds providers alone: an ordinary connection there is neither
-// counted nor checked against it, as before the providers were counted.
+// A network whose peers are off (NetworkPeersEnabled) is held to its plan's limit
+// like any other: its clients register unlisted (AddNetworkUnlistedPeer). Only on
+// an Embed plan is an ordinary connection there neither counted nor checked
+// (networkClientsUncounted).
 func CanConnectNetworkPeer(ctx context.Context, clientId server.Id, provideIntent bool) bool {
 	return AdmitNetworkPeer(ctx, clientId, provideIntent, 0).Admitted
 }
