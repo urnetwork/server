@@ -1,16 +1,20 @@
 package controller
 
 // A card payment that goes back whole ends what it paid for at once, a Team's as much as Pro's. The subscription would go
-// on at Stripe and charge the full price at the next period, so the server cancels it, too (owner decisions 1627, 1629).
+// on at Stripe and charge the full price at the next period, so the server cancels it, too (owner decisions 1627, 1629,
+// 1631).
 //
 //	refund in full, chargeback     canceled now, when the subscription's own whole payment went back: Pro's
-//	                               (model.StripeProPaymentReversedInTx), or a Team's (TeamCardPaymentEnd.PlanEnded)
+//	                               (model.StripeProPaymentReversedInTx), or a Team's (TeamCardPaymentEnd.Cancels)
 //	a part, an inquiry             nothing
 //	a period that is over          nothing: the one that runs was paid for
 //	a second Pro subscription's    that one alone: the other was paid for, and goes on
 //	a plan changed since           nothing: a later payment of the same subscription stands
 //	seats that Stripe sold beside  canceled as a plan is: they are a subscription of their own, and the store's plan
 //	  a store's plan               goes on
+//	a Team's period, while seats   canceled: those seats stay to the end of the period they were paid for
+//	  added by a payment of their
+//	  own stand
 //	seats added to a card plan     nothing: the plan was paid for, and goes on
 //	chargeback won since           stays canceled: the paid time comes back and doesn't renew. Who wants the plan again
 //	                               buys it again

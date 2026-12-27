@@ -2177,7 +2177,7 @@ func stripeRestoreWonDisputeInConn(
 			attemptReason = "dispute_ended_nothing"
 			if end := model.GetDisputeTeamCardPaymentEndInTx(ctx, tx, dispute.Id); end != nil {
 				subscription := *teamSubscription
-				if end.PlanEnded {
+				if end.Cancels {
 					// canceled with the chargeback, whether Stripe has confirmed it yet or not
 					subscription.Ended = true
 				}
