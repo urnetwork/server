@@ -500,7 +500,7 @@ func (self *networkIdpChange) useKeyInTx(tx server.PgTx, keyId server.Id, settin
 
 // POST /network/idp-key (the file header).
 func MakeNetworkIdpKey(args *NetworkIdpKeyArgs, clientSession *session.ClientSession) (*NetworkIdpChangeResult, error) {
-	return changeNetworkIdp(clientSession, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
+	return changeNetworkIdp(clientSession, false, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
 		refusal, err := self.makeKeyInTx(tx, args.Next, DefaultNetworkIdpKeySettings())
 		server.Raise(err)
 		return refusal
@@ -509,7 +509,7 @@ func MakeNetworkIdpKey(args *NetworkIdpKeyArgs, clientSession *session.ClientSes
 
 // POST /network/idp-key-use (the file header).
 func UseNetworkIdpKey(args *NetworkIdpKeyUseArgs, clientSession *session.ClientSession) (*NetworkIdpChangeResult, error) {
-	return changeNetworkIdp(clientSession, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
+	return changeNetworkIdp(clientSession, false, func(self *networkIdpChange, tx server.PgTx, ssoRequired bool, result *NetworkIdpChangeResult) string {
 		refusal, err := self.useKeyInTx(tx, args.KeyId, DefaultNetworkIdpKeySettings())
 		server.Raise(err)
 		return refusal

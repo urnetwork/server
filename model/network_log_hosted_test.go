@@ -227,7 +227,7 @@ func TestHostedLogsMoveIsRecordedOnlyWhereThereIsOne(t *testing.T) {
 
 		fallen, _ := testingFallenNetwork(t, ctx)
 		testingLogNotMoved(ctx, fallen)
-		restore := Testing_SetNetworkLogLocalSettings(DefaultNetworkLogLocalSettings())
+		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: false})
 		refused("the move off", fallen)
 		restore()
 		moved, err := SetNetworkLogMoved(ctx, fallen, now)
@@ -263,7 +263,7 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 		defer Testing_SetEnforceSidecarLimits(true)()
 		proStorage := int64(200 * 1024 * 1024 * 1024)
 		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{quotaStorageLimitKey: proStorage, sidecar.AclTlsEndpointsLimitKey: 3})()
-		defer Testing_SetNetworkLogLocalSettings(DefaultNetworkLogLocalSettings())()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: false})()
 		now := server.NowUtc()
 		plans := testingOwnStoragePlans(t, ctx)
 		networkIds := []server.Id{}

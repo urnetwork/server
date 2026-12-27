@@ -48,6 +48,9 @@ type Confirmation struct {
 	At string `yaml:"at"`
 }
 
+// sidecar.yml's line that opens enrollment for everybody from its time on.
+const fullSignInsKey = "full_sign_ins_since"
+
 // One gate as the files leave it.
 type State struct {
 	Gate  *Gate
@@ -96,16 +99,9 @@ func (self *Facts) reach(name string) Reach {
 		return on(self.Next.Service(name).Enabled())
 	}
 	if slices.Contains(byNetwork, name) {
-		return gateReach(self.gate(self.Next, name))
+		return gateReach(self.Next.Service(name))
 	}
 	return on(self.Next.Switch(name))
-}
-
-func (self *Facts) gate(config *server.SidecarConfig, name string) *server.SidecarServiceGate {
-	if name == server.SidecarGateFormat2 {
-		return config.Format2().Gate()
-	}
-	return config.Service(name)
 }
 
 func gateReach(gate *server.SidecarServiceGate) Reach {
@@ -161,7 +157,7 @@ func Check(facts *Facts) *Report {
 			continue
 		}
 		if reach == Share {
-			refuse("%s is open for %d percent of the networks. The release opens for our own test networks, then for everybody", gate.Name, facts.gate(facts.Next, gate.Name).Percent())
+			refuse("%s is open for %d percent of the networks. The release opens for our own test networks, then for everybody", gate.Name, facts.Next.Service(gate.Name).Percent())
 		}
 		for _, missing := range state.Missing {
 			refuse("%s is open without %s: %s", gate.Name, missing.Need, missing.Text)
@@ -197,8 +193,13 @@ func (self *Facts) checkNumbers(refuse func(format string, args ...any)) {
 	}
 }
 
-// Once everybody can set up a device, no gate may be open for our own networks alone.
+// The day on which everybody can set up a device is one that has come: a time still ahead, or one that does not read,
+// counts as closed here and would open enrollment later with nothing checked. Once it is open, no gate may be open for
+// our own networks alone.
 func (self *Facts) checkEnrollment(reaches map[string]Reach, refuse func(format string, args ...any)) {
+	if _, ok := self.Next.FullSignInsSince(self.Now); !ok && slices.Contains(self.Keys, fullSignInsKey) {
+		refuse("%s is there and is no time that has passed: it would open enrollment by itself, with nothing checked. Take the line out, or let --since write it", fullSignInsKey)
+	}
 	if reaches[GateEnroll] != Everybody {
 		return
 	}

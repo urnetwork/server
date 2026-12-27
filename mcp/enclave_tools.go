@@ -6,9 +6,9 @@ package mcp
 // agent-only network's enclave:<provider> disclosure, the one it must
 // acknowledge before its enclave exists (Q-AG-20, Q-AG-22).
 //
-// In a network with a person the enclave is theirs to start and to stop, on
-// a device of theirs that says its price first, so there enclave_create and
-// enclave_stop tell what the person does and change nothing. In an agent-only
+// In a network with a person their own computer serves the private tools, and
+// they turn that on and off there, so enclave_create and enclave_stop tell
+// what the person does and change nothing. In an agent-only
 // network, whose agent is its account, they ask the orchestrator.
 //
 // Each answers what it needs rather than failing silently: team_required
@@ -156,7 +156,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_status",
 		Title:       "MCP enclave status",
-		Description: "The state of the network's MCP enclave, a cloud computer of the network that serves the private tools, and its address while it runs.",
+		Description: "The state of an agent-only network's MCP enclave, the cloud computer that serves its private tools, and its address while it runs. In a network with a person their own computer serves them, and this tells how it is turned on.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:          "MCP enclave status",
 			ReadOnlyHint:   true,
@@ -167,7 +167,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_create",
 		Title:       "Start the network's MCP enclave",
-		Description: "How the network's MCP enclave starts: a cloud computer of the network that serves the private tools while the person's own computers are off. In a network with a person, a device of theirs starts it, after it has said its price, so this answers what to tell them. In an agent-only network it starts it: that needs a Team plan and, on Cathedral, the enclave:cathedral disclosure acknowledged first; then complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. A network has at most one. Requires the mcp:enclave scope.",
+		Description: "Starts an agent-only network's MCP enclave, the cloud computer that serves its private tools. In a network with a person their own computer serves them, so this answers what to tell them. It needs a Team plan and, on Cathedral, the enclave:cathedral disclosure acknowledged first; then complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. A network has at most one. Requires the mcp:enclave scope.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:           "Start the network's MCP enclave",
 			ReadOnlyHint:    false,
@@ -179,7 +179,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_stop",
 		Title:       "Stop the network's MCP enclave",
-		Description: "Stops an agent-only network's MCP enclave. What it keeps in EVS stays. In a network with a person, a device of theirs stops it, so this answers what to tell them. Requires the mcp:enclave scope.",
+		Description: "Stops an agent-only network's MCP enclave. What it keeps in EVS stays. In a network with a person this answers what to tell them. Requires the mcp:enclave scope.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:           "Stop the network's MCP enclave",
 			ReadOnlyHint:    false,
@@ -234,11 +234,11 @@ func (self *enclaveTools) current(ctx context.Context, networkId server.Id) (age
 
 const (
 	msgEnclaveUnread = "The enclave's state couldn't be read. Please try again."
-	msgEnclavePerson = "A cloud computer that serves this network's private tools holds its keys and costs money while it runs, " +
-		"so only a device of the person's can start or stop one, after it has said the price."
-	msgEnclavePersonStart = "Tell them: in URnetwork, under Settings, Assistants, or with `ur assistants cloud`, they choose the cloud computer that serves. " +
-		"A computer of their own can serve instead, at no price: `ur assistants on`. Then call enclave_status."
-	msgEnclavePersonStop = "Tell them: in URnetwork, under Settings, Assistants, or with `ur assistants cloud off`."
+	msgEnclavePerson = "The person's own computer serves this network's private tools, on every plan and at no extra price, " +
+		"and only they turn that on or off, on that computer."
+	msgEnclavePersonStart = "Tell them: in URnetwork on a computer that stays on, under Settings, Assistants, or there with `ur assistants on`. " +
+		"Then call one of the private tools for its address."
+	msgEnclavePersonStop = "Tell them: in URnetwork on that computer, under Settings, Assistants, or there with `ur assistants off`."
 )
 
 func (self *enclaveTools) status(ctx context.Context, req *mcpsdk.CallToolRequest, args EnclaveStatusArgs) (*mcpsdk.CallToolResult, *EnclaveResult, error) {
@@ -297,6 +297,13 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 			Enclave: enclaveStatusOut(status),
 		})
 	}
+	if !agentOnly {
+		return newEnclaveResult(&EnclaveResult{
+			Answer:   EnclaveAnswerPerson,
+			Message:  msgEnclavePerson,
+			NextStep: msgEnclavePersonStart,
+		})
+	}
 	hasTeam, err := self.deps.Plans.HasLiveTeamPlan(ctx, networkId)
 	if err != nil {
 		glog.Infof("[mcp][enclave]team plan error = %s\n", err)
@@ -304,23 +311,14 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 	}
 	if !hasTeam {
 		result := &EnclaveResult{
-			Answer:  EnclaveAnswerTeamRequired,
-			Message: "An MCP enclave runs only on a network with a Team plan. A computer of the person's own serves the same tools on every plan: `ur assistants on`.",
-		}
-		if agentOnly {
-			result.NextStep = "Buy a Team month by x402, then call enclave_create again."
+			Answer:   EnclaveAnswerTeamRequired,
+			Message:  "An MCP enclave runs only on a network with a Team plan.",
+			NextStep: "Buy a Team month by x402, then call enclave_create again.",
 		}
 		if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
 			result.Team = &TeamOfferOut{Sku: offer.Sku, PriceUsd: offer.PriceUsd, X402Path: offer.X402Path}
 		}
 		return newEnclaveResult(result)
-	}
-	if !agentOnly {
-		return newEnclaveResult(&EnclaveResult{
-			Answer:   EnclaveAnswerPerson,
-			Message:  msgEnclavePerson,
-			NextStep: msgEnclavePersonStart,
-		})
 	}
 	provider := chooseMcpEnclaveProvider(self.deps.Orchestrator.Providers(ctx), true)
 	if provider == "" {

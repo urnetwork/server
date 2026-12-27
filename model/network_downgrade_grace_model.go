@@ -185,13 +185,21 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 		grace.Reason = *reason
 	}
 	if grace.Kind == NetworkDowngradeGraceKindChange && changeTime != nil {
-		grace.DowngradeTime, grace.FromTier = changeTime.UTC(), NetworkTierPro
+		grace.DowngradeTime, grace.FromTier = changeTime.UTC(), networkDowngradeGraceChangeTier(NetworkTierOf(ctx, networkId))
 	} else if downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		grace.DowngradeTime = downgradeTime
 		grace.FromTier = fromTier
 		grace.PaidStorageLimitByteCount = networkGracePaidStorageLimitByteCount(ctx, networkId, fromTier)
 	}
 	return grace, storedByteCount
+}
+
+// The tier a window with no fall names: Pro's own, and none for a network that never had a plan.
+func networkDowngradeGraceChangeTier(tier NetworkTier) NetworkTier {
+	if tier == NetworkTierFree {
+		return ""
+	}
+	return tier
 }
 
 // The storage limit of the tier a network fell from, after its rows: Pro's `storage`, Team's storage_overage_max

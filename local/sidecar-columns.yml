@@ -203,6 +203,7 @@ tables:
       client_id: api-7
       done_time: api-7
       heard_time: api-7
+      home: api-7
       move_id: api-7
       moved_byte_count: api-7
       moved_repo_count: api-7
@@ -373,6 +374,39 @@ tables:
       network_id: api-13
       plan_end_time: api-13
       unpaid_time: api-13
+  # the day its files with us are deleted after that end, and the mails that told it: a group of its own
+  network_plan_end_deletion:
+    group: plan-end-notice
+    columns:
+      byte_count: api-13
+      chosen: api-13
+      delete_time: api-13
+      deleted_time: api-13
+      held_reason: api-13
+      held_time: api-13
+      look_time: api-13
+      network_id: api-13
+      start_time: api-13
+      told_lead_days: api-13
+      told_time: api-13
+      unpaid_time: api-13
+  network_plan_end_notice:
+    group: plan-end-notice
+    columns:
+      fail_time: api-13
+      lead_days: api-13
+      message_key: api-13
+      network_id: api-13
+      queue_time: api-13
+      sent_time: api-13
+      unpaid_time: api-13
+  # the checkouts whose money is still to come
+  network_checkout_unpaid:
+    group: plan-end-notice
+    columns:
+      checkout_id: api-13
+      end_time: api-13
+      network_id: api-13
   network_acl_ack:
     group: MG2
     columns:

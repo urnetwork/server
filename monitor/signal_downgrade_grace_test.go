@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -579,6 +581,8 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 		ctx := context.Background()
 		day := 24 * time.Hour
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
+		// each network's own store has proven that it holds everything, without which no grace starts (owner decision 1585)
+		defer model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) { return time.Time{}, true, nil })()
 		addProBalance := func(networkId server.Id, start time.Time, end time.Time) {
 			model.AddTransferBalance(ctx, &model.TransferBalance{
 				NetworkId:             networkId,
@@ -686,15 +690,19 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 			t.Fatalf("the grace after the payment: %+v, %v", grace, err)
 		}
 		check(end.Add(day))
-		// the network is on Pro, whose store is its own, and still has hosted bytes: the pass opens the plan-change window,
+		// the network is on Pro, whose store is its own, and still has the rest of its old
+		// storage here: the pass opens the plan-change window,
 		// 90 days of its own with the kind known at its start (QD-1933), and clears no grace of the lapse
 		pass(end.Add(day), [6]int{1, 1, 0, 0, 0, 0})
 		check(end.Add(day))
 		check(end.Add(day + passSettings.KindReadMax))
-		// the hosted bytes gone, the pass ends the window and has nothing left to look at
+		// no hosted bytes alone end no window, since the list of its devices and repos is still here. A compute plan,
+		// whose storage is here, does: the pass ends the window and has nothing left to look at
 		if err := model.SetNetworkStoredByteCount(ctx, lapseId, 0); err != nil {
 			t.Fatal(err)
 		}
+		pass(end.Add(36*time.Hour), [6]int{0, 0, 0, 0, 0, 0})
+		model.Testing_SetNetworkComputePlan(ctx, lapseId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, server.NowUtc().Add(-time.Minute))
 		pass(end.Add(2*day), [6]int{0, 0, 0, 0, 0, 1})
 		if result, err := model.RunDowngradeGracePass(ctx, end.Add(3*day), nil, passSettings, deps); err != nil || result.LookedCount != 0 {
 			t.Fatalf("the pass after the store moved down: %+v, %v, want no network looked at", result, err)

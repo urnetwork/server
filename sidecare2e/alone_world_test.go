@@ -65,7 +65,7 @@ func TestAloneWorld(t *testing.T) {
 			// one no secret, calendar or provider key can be saved on our storage. What was replaced is deleted for real from
 			// the first day (owner decision 1585)
 			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
-				"  format2: {enabled: true, percent: 100, purge: on, drop: on}",
+				"  format2: {purge: on, drop: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on

@@ -40,6 +40,8 @@ package model
 //	         person who accepted it is answered the same membership while it
 //	         lives, with another key for another token, AcceptKeyLimit keys an
 //	         invite; anyone else, and a person removed since, finds no invite
+//	in       a person who is in the team already spends no invite. The refusal
+//	         names the team, so an app can open it; a suspended person's doesn't
 //	wait     where every seat the team pays for is taken the person joins and
 //	         waits (team_seat_model.go): waiting_for_seat with approver_roles,
 //	         who may add one, and no key. The same command run again gives one
@@ -467,6 +469,7 @@ type AcceptNetworkMemberInviteError struct {
 
 // Prints without the key.
 type AcceptNetworkMemberInviteResult struct {
+	// the team; with a refusal, only where the person is a member of it already
 	NetworkId *server.Id `json:"network_id,omitempty"`
 	MemberId  *server.Id `json:"member_id,omitempty"`
 	// the role the invite names, which the device that admits the member's
@@ -601,6 +604,11 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			memberId, waits, joined := joinNetworkByInviteInTx(ctx, tx, inviteId, invite, byJwt.UserId, now)
 			if !joined {
 				answer = refusal(networkInviteAlreadyMemberMessage)
+				// the invite stays unspent, and its team is named, so an app can
+				// open it; not to a suspended person, who can't
+				if member := GetNetworkMemberOfUserInTx(ctx, tx, invite.networkId, byJwt.UserId); member != nil && !member.Pending {
+					answer.NetworkId = &member.NetworkId
+				}
 				return
 			}
 			invite.acceptMemberId, waiting = &memberId, waits

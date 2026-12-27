@@ -1,0 +1,23 @@
+{{define "headline"}}{{Upper .Title}}{{end}}
+{{define "why"}}{{P "why"}}{{end}}
+{{define "footer_support"}}{{T "layout.support"}}{{end}}
+{{define "footer_privacy"}}{{T "layout.privacy"}}{{end}}
+{{define "footer_operator"}}{{T "layout.operator"}}{{end}}
+{{define "content"}}
+{{.EndedLine}}
+
+{{.DayLine}}
+
+{{P "ways"}}
+
+{{P "way_pay"}}
+{{.PlansUrl}}
+
+{{P "way_home"}}
+
+{{P "way_out"}}
+
+{{P "stays"}}
+
+{{T "common.questions"}}
+{{end}}

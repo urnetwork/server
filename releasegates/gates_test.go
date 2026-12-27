@@ -119,9 +119,6 @@ func TestTheReleasesConfigOpensEverything(t *testing.T) {
 			t.Errorf("%s is open for %s, not for everybody", state.Gate.Name, state.Reach)
 		}
 	}
-	if !facts.EnrollBuild {
-		t.Errorf("api is built without enrollment for everybody")
-	}
 	noGates := []string{"auth_features", "reseed", "drained", "preview_networks", "sockets_control_qps", "urnetwork_edge", "file_clusters", "place_new", "full_sign_ins_since", "restore_hold"}
 	for _, key := range facts.Keys {
 		if GateOf(key) == nil && !slices.Contains(noGates, key) {
@@ -281,6 +278,33 @@ func TestNoStepTakesAwayWhatPeopleHave(t *testing.T) {
 	}
 }
 
+// A day to come, or one that is no time, is no closed line: enrollment would open on it with nothing checked.
+func TestADayToComeIsRefused(t *testing.T) {
+	text := readyMain(t)
+	const line = "full_sign_ins_since: 2027-01-31T12:00:00Z"
+	if !strings.Contains(text, line) {
+		t.Fatalf("no line %q", line)
+	}
+	for _, day := range []string{"2027-02-01T12:00:00Z", ""} {
+		changed := strings.Replace(text, line, "full_sign_ins_since: "+day, 1)
+		facts, err := ParseSidecar([]byte(changed))
+		if err != nil {
+			t.Fatalf("%q: %v", day, err)
+		}
+		ready := mainFacts(t, text)
+		ready.Next, ready.Keys = facts.Next, facts.Keys
+		wantRefused(t, Check(ready), "no time that has passed")
+	}
+	// the config as it stands has the line as a comment, and a day that has come is right
+	for _, fine := range []string{text, mainSidecar(t)} {
+		for _, refused := range Check(mainFacts(t, fine)).Refused {
+			if strings.Contains(refused, "no time that has passed") {
+				t.Error(refused)
+			}
+		}
+	}
+}
+
 // The first file of release day opens everything for the networks named and enrolls them alone. It needs no word of
 // what those networks are there to find out.
 func TestOurOwnNetworksComeFirst(t *testing.T) {
@@ -307,7 +331,7 @@ func TestOurOwnNetworksComeFirst(t *testing.T) {
 		t.Errorf("the wrong networks can enroll")
 	}
 	for _, name := range byNetwork {
-		gate := facts.gate(facts.Next, name)
+		gate := facts.Next.Service(name)
 		if !gate.Admits(own) || gate.Admits(other) {
 			t.Errorf("%s: own %v, other %v", name, gate.Admits(own), gate.Admits(other))
 		}
