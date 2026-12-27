@@ -16,8 +16,9 @@ package controller
 //	cache    a network's answer, a key or gkm's none, for at most CacheLifetime (5 min, §14.8); a cached key is held to
 //	         SmtpReportSealKey.Check at the newest state at each answer and read again from gkm when it fails, so a
 //	         removal stops the seal at once and a rotation reaches it within the bound
-//	answers  a key; nil for none (rows naming no mail repo, gkm serving no key or refusing the read, a key failing a
-//	         check, or no gkm url); an error wrapping smtpedgeservice.ErrSmtpReportKeyUnavailable when api cannot tell
+//	answers  a key; nil for none (a network that keeps its own log, which gets no sealed copies (§14.8, owner decision
+//	         816), rows naming no mail repo, gkm serving no key or refusing the read, a key failing a check, or no gkm
+//	         url); an error wrapping smtpedgeservice.ErrSmtpReportKeyUnavailable when api cannot tell
 //	         now (the network's state not loaded, gkm not answering, a state behind the generation), which the route
 //	         answers 503 and the listener 451
 //
@@ -45,6 +46,7 @@ import (
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 )
 
@@ -103,6 +105,8 @@ type SmtpReportKeySource struct {
 	gkm      SmtpReportDropKeyReader
 	clock    sidecar.Clock
 	settings *SmtpReportKeySourceSettings
+	// Whether the network keeps its own log, which states never loads; nil for a source whose networks are all hosted.
+	logAtHome func(ctx context.Context, networkId sidecar.Id) (bool, error)
 
 	stateLock        sync.Mutex
 	networkIdEntries map[sidecar.Id]*smtpReportKeyEntry
@@ -131,6 +135,13 @@ func NewSmtpReportKeySource(states SmtpReportKeyStates, gkm SmtpReportDropKeyRea
 func (self *SmtpReportKeySource) ReportSealKey(ctx context.Context, networkId sidecar.Id) (*smtpedgeservice.SmtpReportSealKey, error) {
 	if self.states == nil {
 		return nil, fmt.Errorf("%w: no verified states", smtpedgeservice.ErrSmtpReportKeyUnavailable)
+	}
+	if self.logAtHome != nil {
+		if atHome, err := self.logAtHome(ctx, networkId); err != nil {
+			return nil, fmt.Errorf("%w: %w", smtpedgeservice.ErrSmtpReportKeyUnavailable, err)
+		} else if atHome {
+			return nil, nil
+		}
 	}
 	acl, view, ok := self.states.ReportKeyState(networkId)
 	if !ok || acl == nil || view == nil {
@@ -366,5 +377,14 @@ func newApiSmtpReportKeySource(cache sidecar.AclContractStateSource, gkmUrl stri
 	} else {
 		gkm = reader
 	}
-	return NewSmtpReportKeySource(SmtpReportKeyStatesOf(cache), gkm, clock, nil)
+	source := NewSmtpReportKeySource(SmtpReportKeyStatesOf(cache), gkm, clock, nil)
+	source.logAtHome = func(ctx context.Context, networkId sidecar.Id) (bool, error) {
+		states, err := model.NetworkLogStates(ctx, server.Id(networkId), cache)
+		if err != nil {
+			return false, err
+		}
+		_, status := states.State(networkId)
+		return status == sidecar.AclGateLocalStore, nil
+	}
+	return source
 }
