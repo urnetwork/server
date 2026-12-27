@@ -3,7 +3,7 @@
 // A device that comes to provide has a trial: its first network checks decide
 // whether it passes (provider_intent_model.go). While the trial runs and once
 // it passed, the device takes no place of the account's client limit; after a
-// failed one it does, until a later trial passes. The status tells an operator
+// failed one it can, until a later trial passes. The status tells an operator
 // where the device stands, from the device's own record alone. It says nothing
 // of the checks themselves.
 package model

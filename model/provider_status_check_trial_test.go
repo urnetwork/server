@@ -131,3 +131,38 @@ func TestGetProviderIntentStates(t *testing.T) {
 		connect.AssertEqual(t, providerIntentTurnedAway(nil), false)
 	})
 }
+
+// A provider the limit just closed: the finished status gives the limit as the
+// reason and the failed trial, while the rollup still says connected.
+func TestProviderStatusTellsAClientLimitClose(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetEnforceConcurrentClients(true)()
+		ctx := t.Context()
+		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
+		provider := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+		egressTestPasses(ctx, t)
+
+		status := GetClientProviderStatus(ctx, provider.networkId, provider.clientId)
+		if status == nil || !status.Admission.Connected || status.Reason == ProviderStatusReasonClientLimit || status.CheckTrial != nil {
+			t.Fatalf("before the close: %+v", status)
+		}
+
+		now := server.NowUtc()
+		settings := DefaultProviderIntentSettings()
+		testingSetProviderIntentState(t, ctx, provider.networkId, provider.clientId, &ProviderIntentState{
+			Status:      ProviderIntentStatusOverLimit,
+			AttemptTime: now,
+			CheckTime:   now.Add(settings.AttemptAllowance),
+			LimitHolds:  providerIntentLimitHoldsTurnedAway(nil, now),
+		}, 0, now)
+		status = GetClientProviderStatus(ctx, provider.networkId, provider.clientId)
+		if status == nil || status.Admission.Connected || status.Reason != ProviderStatusReasonClientLimit {
+			t.Fatalf("after the close: %+v", status)
+		}
+		if status.CheckTrial == nil || status.CheckTrial.Status != ProviderCheckTrialFailed || !status.CheckTrial.NextTrialTime.Equal(now.Add(settings.AttemptAllowance)) {
+			t.Fatalf("the trial after the close: %+v", status.CheckTrial)
+		}
+	})
+}
