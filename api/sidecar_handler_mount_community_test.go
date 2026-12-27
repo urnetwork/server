@@ -84,13 +84,15 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		}
 	}
 
-	// Both key forms keep ordinary billing rights. Only the owner's sign-in reaches spend request validation.
+	// Both key forms see the network's charges and buy nothing: a key may be an agent's. Only the owner's sign-in buys,
+	// and it alone reaches spend request validation.
 	for _, credential := range []struct {
 		label  string
 		edit   func(*session.ClientSession)
+		buys   bool
 		status int
 	}{
-		{label: "the owner's sign-in", status: http.StatusBadRequest},
+		{label: "the owner's sign-in", buys: true, status: http.StatusBadRequest},
 		{label: "a key scoped all", status: http.StatusForbidden, edit: func(clientSession *session.ClientSession) {
 			clientSession.ApiKeyAuthenticated = true
 			clientSession.ApiKeyScopes = []string{model.ApiKeyScopeAll}
@@ -102,7 +104,7 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		caller, refusal := callerOf(network, credential.edit)
 		if refusal != nil || caller == nil || caller.Credential != handler.ComputeApiCredentialNetwork || caller.NetworkId != networkId ||
 			caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || caller.MemberId == nil || *caller.MemberId != ownerId ||
-			!caller.Community || caller.SidecarId != nil || !caller.MayBuy() || !caller.SeesNetwork() {
+			!caller.Community || caller.SidecarId != nil || caller.MayBuy() != credential.buys || caller.BuysSignedIn() || !caller.SeesNetwork() {
 			t.Fatalf("%s on Community: %+v, %+v", credential.label, caller, refusal)
 		}
 		wantSpendStatus(caller, credential.status)
@@ -117,12 +119,15 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 			t.Fatalf("the network caller: %+v, %+v", caller, refusal)
 		}
 		wantSpendStatus(caller, http.StatusForbidden)
+		if derived := credential.ApiKeyId != nil; derived && caller.MayBuy() {
+			t.Fatal("a sign-in that a key made buys")
+		}
 	}
 	// a bound sidecar's token: the network's client, no person's surface, and no state read
 	caller, refusal := callerOf(strict, nil)
 	if refusal != nil || caller.Credential != handler.ComputeApiCredentialSidecar || caller.SidecarId == nil || *caller.SidecarId != sidecarId ||
 		caller.MemberId != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED || !caller.Community || caller.Consented ||
-		caller.MayBuy() || caller.SeesNetwork() || stateReads != 0 {
+		caller.MayBuy() || !caller.BuysSignedIn() || caller.SeesNetwork() || stateReads != 0 {
 		t.Fatalf("a Community sidecar's token: %+v, %+v, %d state reads", caller, refusal, stateReads)
 	}
 	// a client bound to no sidecar is refused as before
