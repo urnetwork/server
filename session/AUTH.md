@@ -90,7 +90,8 @@ Every API request (`ClientSession.Auth`) and every connect transport (`connect/t
    - A wrong `iss`, `aud` or `sub`, or a future `nbf` or `iat`, is always refused.
    - A token with no `exp` (or other missing claims) is accepted only while vault `auth.yml` `reject_missing_expiration` is false.
    - An expired token is accepted only while `reject_expired` is false, with 30 s of leeway.
-   - Each such acceptance counts in `urnetwork_auth_jwt_legacy_accepts_total{cause,kind}`, where `kind` is `network` or `client`.
+   - Each such acceptance counts in `urnetwork_auth_jwt_legacy_accepts_total{cause,kind}`, where `kind` is `network` or `client`. It is before the checks below, and at every parse.
+   - What the token's client check answers is in `urnetwork_auth_old_tokens_total{condition,kind,place,outcome}` (session/old_tokens.go), once per request and per connection sign-in. A gate decides about `outcome="accepted"` and about `place="verify"`; `refused` is the client check's own.
 3. **Session horizon.** A token that carries `session_id` or `root_client_id` must have `exp`. It is refused from `exp + 60 days + 30 s`, whatever the gates say.
 4. **Session marker.** A `session_id` is checked against its Redis revocation marker. If Redis cannot be reached, the token is accepted unchecked and counted in `urnetwork_session_check_unavailable_total{path,credential}`, and an alert fires on the rate (owner decision 3, 2026-11-18). The check never answers 503 for that reason, so a session revoked meanwhile keeps working until Redis answers again.
 5. **Account state, in one database read** (`ValidateByJwtState`).
@@ -256,6 +257,8 @@ Config `all/pro.yml` holds the session limit beside the concurrent-client limit:
 - `urnetwork_auth_jwt_legacy_accepts_total{cause="expired",kind="network"}` must fall to near zero.
 
 After the flip, a network token that expired unrenewed needs a new sign-in.
+
+**What either gate decides about** is on the signals dashboard, "old tokens by place and outcome / s", as the accepted series and the series of `place="verify"`: `condition="expired"` for `reject_expired`, `missing_expiration` and `missing_claims` for `reject_missing_expiration`. `/auth/verify` serves signed-out callers and reads the token they carry itself, so a gate refuses nothing there: it takes the caller as signed out. The legacy accepts also hold what connect's front reads for its rate limit and tokens whose client is gone. `urnetwork_auth_old_token_connections{condition}` is the open connections with such a token.
 
 **Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. Sessions are turned on with the session limit counting only (`all/pro.yml` `enforce_session_cap: false`). The limit is enforced only after the would-refuse counts have been reviewed and Flag 4 (§6) is deployed; enforcing is one config change.
 

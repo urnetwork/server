@@ -5840,6 +5840,135 @@
         }
       ],
       "description": "urnetwork_contract_exhausted_payers: the distinct payer networks a process refused for their exhaustion in its last full minute, at most 65,536; the largest process by job. Processes see overlapping payers, so they are not summed. Hundreds of payers is out-of-data users; a handful with many refusals is one payer's clients."
+    },
+    {
+      "type": "row",
+      "title": "old tokens (session/old_tokens.go)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 326
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "old tokens by place and outcome / s",
+      "description": "Presented tokens past their expiration or without a registered claim, each presentation counted once, by condition with its gate in auth.yml (expired: reject_expired; missing_expiration and missing_claims: reject_missing_expiration; a token in more than one counts in each), by credential kind, by place (front: read to choose the rate limit; api: a request's sign-in; connection: a connection's sign-in; verify: read by /auth/verify, which needs no sign-in) and by what the check of the token's client answered. A gate decides about the accepted series, and at verify whether the caller counts as signed in; the client check refuses the refused ones itself, and the other unchecked ones were not asked about, or not answered.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 327
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (condition, kind, place) (rate(urnetwork_auth_old_tokens_total{env=\"$env\",outcome=\"accepted\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "accepted {{condition}} / {{kind}} / {{place}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (condition, kind, place, outcome) (rate(urnetwork_auth_old_tokens_total{env=\"$env\",outcome!=\"accepted\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "{{outcome}} {{condition}} / {{kind}} / {{place}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "open connections with an old token",
+      "description": "Open connections whose token is past its expiration or without a registered claim, by condition; a connection in more than one counts in each. A token that expires on an open connection is counted from the connection's next recheck, at most a minute later.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 327
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (condition) (urnetwork_auth_old_token_connections{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{condition}}"
+        }
+      ]
     }
   ]
 }
