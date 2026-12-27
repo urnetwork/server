@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,6 +23,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -218,6 +220,11 @@ type tlsInstallTestWorld struct {
 	aliases map[sidecar.Id][]string
 	// by sidecar: the Team scope its device holds its set in (TLS-M6-03)
 	scopes map[sidecar.Id]sidecar.AclScope
+	// the networks whose log is at home, what each client's binding names, and
+	// the error of the read that says where a log is
+	home         map[sidecar.Id]bool
+	identities   map[server.Id]*model.SidecarIdentityView
+	logStatesErr error
 	// the names reads, as "<network>:<allocate>"
 	nameReads []string
 	namesErr  error
@@ -235,6 +242,8 @@ func newTlsInstallTestWorld(t *testing.T) *tlsInstallTestWorld {
 		labels:       map[sidecar.Id]string{},
 		aliases:      map[sidecar.Id][]string{},
 		scopes:       map[sidecar.Id]sidecar.AclScope{},
+		home:         map[sidecar.Id]bool{},
+		identities:   map[server.Id]*model.SidecarIdentityView{},
 	}
 	// the routes start with nothing installed, as a process does
 	SetTlsCerts(nil)
@@ -277,7 +286,9 @@ func newTlsInstallTestWorld(t *testing.T) *tlsInstallTestWorld {
 			}
 			return world.labels[networkId], world.aliases[networkId], nil
 		},
-		ScopeOf: world.scopeOf,
+		ScopeOf:        world.scopeOf,
+		LogStates:      world.logStates,
+		ClientIdentity: world.clientIdentity,
 	}, settings)
 	world.install.Testing_SetLog(func(format string, arguments ...any) {
 		world.lines = append(world.lines, fmt.Sprintf(format, arguments...))
@@ -296,6 +307,21 @@ func (self *tlsInstallTestWorld) scopeOf(snapshot *sidecar.AclGateSnapshot, side
 	}
 	scope, ok := self.scopes[sidecarId]
 	return scope, ok
+}
+
+// Where the fixture's networks keep their logs: at api unless home says so.
+func (self *tlsInstallTestWorld) logStates(ctx context.Context, networkId server.Id, states sidecar.AclContractStateSource) (sidecar.AclContractStateSource, error) {
+	if self.logStatesErr != nil {
+		return nil, self.logStatesErr
+	}
+	if self.home[sidecar.Id(networkId)] {
+		return &tlsPolicyLocalStates{self.states}, nil
+	}
+	return states, nil
+}
+
+func (self *tlsInstallTestWorld) clientIdentity(ctx context.Context, networkId server.Id, clientId server.Id) *model.SidecarIdentityView {
+	return self.identities[clientId]
 }
 
 // The fixture serves one synthetic projection to the normal signed, rows-only verifier.
@@ -659,6 +685,167 @@ func TestTlsCertsInstallSubjectIsTheProjections(t *testing.T) {
 	}
 }
 
+// A network whose log is at home: its bound, active sidecar orders for the
+// network's own set with no rule read, and its cache is asked for nothing. A
+// scope's set, a client with no binding of this sidecar, a revoked identity and
+// another network's are refused, as is a network that is not verified or is
+// suspended; what cannot be read is unavailable.
+func TestTlsCertsInstallSubjectWhereTheLogIsAtHome(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	network := world.network("acme", "crew")
+	world.home[network.networkId] = true
+	// a device of the network, bound as its enrollment leaves it
+	bound := func(change func(identity *model.SidecarIdentityView)) *tlsTestDevice {
+		device := network.device(nil)
+		identity := &model.SidecarIdentityView{
+			SidecarId:         server.Id(device.sidecarId),
+			NetworkId:         server.Id(network.networkId),
+			IdentityPublicKey: device.identityKey.PublicKey(),
+			Status:            model.SidecarIdentityStatusActive,
+		}
+		if change != nil {
+			change(identity)
+		}
+		world.identities[server.Id(device.clientId)] = identity
+		return device
+	}
+	device := bound(nil)
+	world.on = true
+	if !world.install.Sync(world.ctx) {
+		t.Fatalf("not installed: %q", world.lines)
+	}
+	result, err := world.order(device)
+	if err != nil || result.State != sidecar.TlsCertStateQueued {
+		t.Fatalf("an order of a network whose log is at home: %+v, %v", result, err)
+	}
+	rows := world.store.Rows()
+	if len(rows) != 1 || rows[0].NetworkId != network.networkId || rows[0].SidecarId != device.sidecarId {
+		t.Fatalf("the order wrote %+v", rows)
+	}
+	if world.states.askedCount(network.networkId) != 0 {
+		t.Fatal("the cache was asked for a log it can never load")
+	}
+
+	// nothing here proves a scope, and another network's names are never this one's
+	for _, names := range [][2]string{{"acme", "sales"}, {"other", ""}} {
+		identifierSet, err := sidecar.TlsIdentifierSet(tlsTestRoot, names[0], names[1], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := TlsCertOrder(world.ctx, device.token, world.orderArgs(device, identifierSet)); !tlsTestStatus(err, "400") {
+			t.Errorf("an order for %q answered %v", identifierSet, err)
+		}
+	}
+
+	for name, refused := range map[string]*tlsTestDevice{
+		"no binding": network.device(nil),
+		"a binding of another sidecar": bound(func(identity *model.SidecarIdentityView) {
+			identity.SidecarId = server.NewId()
+		}),
+		"another network's identity": bound(func(identity *model.SidecarIdentityView) {
+			identity.NetworkId = server.NewId()
+		}),
+		"a revoked identity": bound(func(identity *model.SidecarIdentityView) {
+			identity.Status = model.SidecarIdentityStatusRevoked
+		}),
+	} {
+		if _, err := world.order(refused); !tlsTestStatus(err, "403") {
+			t.Errorf("an order with %s answered %v", name, err)
+		}
+	}
+	// attested by another key than the one its binding names
+	stranger := bound(func(identity *model.SidecarIdentityView) {
+		identity.IdentityPublicKey = bridge.TestSigningKey(sidecar.NewId().String()).PublicKey()
+	})
+	if _, err := world.order(stranger); !tlsTestStatus(err, "400") {
+		t.Errorf("an order attested by a key its binding does not name answered %v", err)
+	}
+
+	networkId := connect.Id(network.networkId)
+	world.abuse.SetVerified(networkId, false)
+	if _, err := world.order(device); !tlsTestStatus(err, "403") {
+		t.Errorf("an order of a network not verified answered %v", err)
+	}
+	world.abuse.SetVerified(networkId, true)
+	world.abuse.SetStanding(networkId, sidecar.AbuseStandingSuspended)
+	if _, err := world.order(device); !tlsTestStatus(err, "403") {
+		t.Errorf("an order of a suspended network answered %v", err)
+	}
+	world.abuse.Unload(networkId)
+	if _, err := world.order(device); !tlsTestStatus(err, "503") {
+		t.Errorf("an order with no standing loaded answered %v", err)
+	}
+	world.abuse.Set(networkId, sidecar.AbuseStandingStandard, true)
+	world.logStatesErr = errors.New("postgres is away")
+	if _, err := world.order(device); !tlsTestStatus(err, "503") {
+		t.Errorf("an order while nobody knows where the log is answered %v", err)
+	}
+	world.logStatesErr = nil
+	if rows := world.store.Rows(); len(rows) != 1 {
+		t.Fatalf("%d rows after the refused orders", len(rows))
+	}
+
+	// the same network once api holds its log: the rows judge again
+	delete(world.home, network.networkId)
+	network.load()
+	if _, err := world.order(device); !tlsTestStatus(err, "403") {
+		t.Errorf("an order with no grant in a log api holds answered %v", err)
+	}
+}
+
+// A custom domain's caller in a network whose log is at home: its bound, active
+// sidecar publishes at the network's own hosts and receives no mail policy; one
+// with no binding, and every one while the network is suspended, holds no grant.
+func TestTlsCustomCallerWhereTheLogIsAtHome(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	network := world.network("acme")
+	world.home[network.networkId] = true
+	device, unbound := network.device(nil), network.device(nil)
+	world.identities[server.Id(device.clientId)] = &model.SidecarIdentityView{
+		SidecarId:         server.Id(device.sidecarId),
+		NetworkId:         server.Id(network.networkId),
+		IdentityPublicKey: device.identityKey.PublicKey(),
+		Status:            model.SidecarIdentityStatusActive,
+	}
+	source := &tlsCertSubjectSource{
+		states:         world.states,
+		view:           sidecar.NewAclGateView(world.states, world.abuse, nil),
+		abuse:          world.abuse,
+		logStates:      world.logStates,
+		clientIdentity: world.clientIdentity,
+		admin: func(ctx context.Context, networkId server.Id, sidecarId server.Id) (bool, error) {
+			return sidecarId == server.Id(device.sidecarId), nil
+		},
+	}
+	caller := func(device *tlsTestDevice) (*model.TlsCustomCaller, error) {
+		sidecarId := connect.Id(device.sidecarId)
+		return source.customCaller(world.ctx, &sidecar.Principal{
+			NetworkId: connect.Id(device.networkId),
+			ClientId:  connect.Id(device.clientId),
+			SidecarId: &sidecarId,
+			Audience:  TlsCertsAudience,
+		}, world.host.Clock.Now())
+	}
+	orderer, err := caller(device)
+	if err != nil || !orderer.PublishGranted("shop") || !orderer.Admin || !bytes.Equal(orderer.IdentityPublicKey, device.identityKey.PublicKey()) {
+		t.Fatalf("the network's sidecar: %+v, %v", orderer, err)
+	}
+	if orderer.MailReceiver != nil {
+		t.Error("a receiver of the mail policy that nothing here proves")
+	}
+	if orderer, err := caller(unbound); err != nil || orderer.PublishGranted("shop") || orderer.Admin || len(orderer.IdentityPublicKey) != 0 {
+		t.Errorf("a sidecar with no binding: %+v, %v", orderer, err)
+	}
+	world.abuse.SetStanding(connect.Id(network.networkId), sidecar.AbuseStandingSuspended)
+	if orderer, err := caller(device); err != nil || orderer.PublishGranted("shop") {
+		t.Errorf("a suspended network's sidecar: %+v, %v", orderer, err)
+	}
+	world.abuse.Unload(connect.Id(network.networkId))
+	if orderer, err := caller(device); !errors.Is(err, ErrTlsCertSubjectUnavailable) {
+		t.Errorf("a network whose standing is not loaded: %+v, %v", orderer, err)
+	}
+}
+
 // A missing or refused certs.yml, and a gate that cannot be built, leave certs
 // uninstalled and the routes at 503, each said once by name; when the file is
 // there the next step installs.
@@ -734,7 +921,9 @@ func TestTlsCertsInstallFollowsSidecarYmlAndTheConfigMount(t *testing.T) {
 		Names: func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (string, []string, error) {
 			return world.labels[networkId], world.aliases[networkId], nil
 		},
-		ScopeOf: world.scopeOf,
+		ScopeOf:        world.scopeOf,
+		LogStates:      world.logStates,
+		ClientIdentity: world.clientIdentity,
 	}, settings)
 	install.Testing_SetLog(func(format string, arguments ...any) {
 		world.lines = append(world.lines, fmt.Sprintf(format, arguments...))
@@ -798,6 +987,7 @@ func TestTlsCertsInstallWithholdsEverySetWithoutTheProjection(t *testing.T) {
 		Names: func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (string, []string, error) {
 			return world.labels[networkId], world.aliases[networkId], nil
 		},
+		LogStates: world.logStates,
 	}, settings)
 	defer install.Close()
 	if !install.Sync(world.ctx) {
