@@ -1215,12 +1215,14 @@ func dnsCertsCertificatesPhase(t testing.TB, stack *dnsCertsStack, settings *dns
 
 // device's EnsureTlsCertificate, asked again every CertPollInterval while api answers 503: api's subject waits on its
 // gate cache and §21's standing for a network it has not loaded, and a standing loading answers at the caller's retry
-// (controller's tls_certs_install.go), as a daemon's publish asks again. Any other answer is the order's.
+// (controller's tls_certs_install.go), as a daemon's publish asks again. It is asked again too while the device's tls
+// component has no api: AddComponent returns before the device's next pass attaches it. Any other answer is the order's.
 func dnsCertsEnsureCertificate(ctx context.Context, device *sidecart3.T3Device, settings *dnsCertsSettings) (*tls.Certificate, error) {
 	for {
 		certificate, err := device.Sidecar().EnsureTlsCertificate(ctx)
 		var apiErr *sidecar.SidecarApiError
-		if err == nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable {
+		loading := errors.As(err, &apiErr) && apiErr.Status == http.StatusServiceUnavailable
+		if !loading && !errors.Is(err, sidecar.ErrTlsCertsOffline) {
 			return certificate, err
 		}
 		select {
