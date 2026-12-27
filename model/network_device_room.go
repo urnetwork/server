@@ -64,8 +64,14 @@ func NetworkDeviceRoom(ctx context.Context, networkId server.Id, without []serve
 		}
 		connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
 		if 0 < len(without) {
-			for _, connected := range networkPeersConnected(ctx, networkId, deviceRoomClientIds(ctx, networkId, without)) {
-				if connected {
+			for clientId, connected := range networkPeersConnected(ctx, networkId, deviceRoomClientIds(ctx, networkId, without)) {
+				if !connected {
+					continue
+				}
+				// a provider that the count leaves out frees no place
+				exemptUntil, err := ClientCapExemptUntil(ctx, networkId, clientId, server.NowUtc())
+				server.Raise(err)
+				if exemptUntil.IsZero() {
 					connectedCount -= 1
 				}
 			}

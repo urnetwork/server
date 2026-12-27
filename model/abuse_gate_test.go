@@ -791,3 +791,31 @@ func BenchmarkAbuseGate(b *testing.B) {
 		abuse.Verified(networkId)
 	}
 }
+
+// Until when a refusal of the first days' limits says that they hold: their end, and nothing where a state of the
+// abuse review holds the network to the same limits beyond it, since its end is not a person's to wait for.
+func TestFirstDaysEndTime(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	probationAge := DefaultAbuseSettings().ProbationAge
+	createTime := now.Add(-24 * time.Hour)
+	endTime := createTime.Add(probationAge)
+	before, after := endTime.Add(-time.Hour), endTime.Add(time.Hour)
+	for _, c := range []struct {
+		name           string
+		createTime     time.Time
+		hasState       bool
+		stateUntilTime *time.Time
+		want           *time.Time
+	}{
+		{name: "a new network", createTime: createTime, want: &endTime},
+		{name: "past them", createTime: now.Add(-probationAge)},
+		{name: "restricted beyond them", createTime: createTime, hasState: true, stateUntilTime: &after},
+		{name: "restricted with no end", createTime: createTime, hasState: true},
+		{name: "a restriction that ends within them", createTime: createTime, hasState: true, stateUntilTime: &before, want: &endTime},
+	} {
+		got := firstDaysEndTime(c.createTime, c.hasState, c.stateUntilTime, now)
+		if (got == nil) != (c.want == nil) || got != nil && !got.Equal(*c.want) {
+			t.Errorf("%s: until %v, want %v", c.name, got, c.want)
+		}
+	}
+}
