@@ -1493,7 +1493,9 @@ func (self *ConnectionAnnounce) ReceiveSpeed(speedTest *SpeedTest) (success bool
 		return measurements
 	})
 	if clientSpeedTestCounted {
-		// off the transport's reader, and also when the connection ends now
+		// off the transport's reader, and finished also when the connection
+		// ends meanwhile. One that already ends starts no worker: the count
+		// then ends with its window
 		self.startWorker(func() {
 			clearCtx, clearCancel := connectionCleanupContext(self.ctx)
 			defer clearCancel()
