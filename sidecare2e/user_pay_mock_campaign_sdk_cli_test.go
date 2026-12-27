@@ -45,8 +45,11 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 	if err := hosts.ApplyServiceUrls(clientSettings); err != nil {
 		t.Fatal(err)
 	}
+	// ur takes the broker's address from the table by itself too
+	clientSettings.Infer.ComputeServiceUrl = hosts.ComputeUrl()
 	api, err := url.Parse(clientSettings.ApiUrl)
-	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Host, ".example") {
+	// the table may name an unprivileged port, which the world's origins then carry
+	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Hostname(), ".example") {
 		t.Fatal("the native payment fixture requires a synthetic API origin")
 	}
 
@@ -78,7 +81,7 @@ func TestE2eUserPay2MockCampaignSdkCli(t *testing.T) {
 		if err := native.waitReady(ctx); err != nil {
 			t.Fatalf("start the stock payment daemon: %v", err)
 		}
-		runUserStartSelectionTerminal(ctx, t, native, profile.dir, "unlock", "pass: ", "pay2-fixture-passphrase")
+		unlockUserStartSelectionKeyFile(ctx, t, native, profile.dir)
 		binding := enrollUserStartSelectionNetwork(ctx, t, native, world.World, team.WorldNetwork, team.Owner.Root)
 		approveUserStartSelectionDevice(ctx, t, owner, binding, team.Owner.MemberId)
 		awaitUserStartSelectionNetworks(ctx, t, native, binding)

@@ -203,7 +203,7 @@ func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})()
+		testDnsCommunityComputePlan(ctx, world.networkId)
 		live := TlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) {
 			return nil, ErrTlsPublishedNamesUnavailable
 		})
@@ -214,7 +214,7 @@ func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
 			t.Fatalf("endpoint count on a new hosted network = %d, %v", count, err)
 		}
 		network := &tlsPublishedNamesNetwork{networkId: world.networkId}
-		if _, err := tlsPublishedNamesOfNetwork(ctx, nil, &live, network, now, false, true); !errors.Is(err, ErrTlsPublishedNamesUnavailable) {
+		if _, err := tlsPublishedNamesOfNetwork(ctx, nil, &live, network, now, true); !errors.Is(err, ErrTlsPublishedNamesUnavailable) {
 			t.Fatalf("abuse scan skipped its live names = %v", err)
 		}
 	})
@@ -227,7 +227,6 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 		ctx := t.Context()
 		world := newTestDnsCustomHostWorld(t, ctx)
 		testDnsScopeSource(t, world.networkId)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 2})()
 		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 2)

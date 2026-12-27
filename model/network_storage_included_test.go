@@ -271,7 +271,7 @@ func TestStorageBundleOfANetworkThatKeepsItsOwn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingStorageIncluded(t)
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		pro := testingSidecarLimitNetwork(t, ctx)
 		testingStorageIncludedPro(ctx, pro, true)
 		community := testingSidecarLimitNetwork(t, ctx)

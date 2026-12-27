@@ -31,7 +31,6 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -76,11 +75,6 @@ func TestAloneWorld(t *testing.T) {
 		world, client, listener := newUserTerminalWorld(t, settings)
 		listener = &aloneHomeListener{Listener: listener}
 		web := newAloneWeb(ctx, world)
-		// as the servers of a release have it: a network whose plan keeps its own storage holds its log on its own device
-		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(model.GetNetworkLogLocalSettings()))
-		if _, err := model.StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
-			t.Fatal(err)
-		}
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}

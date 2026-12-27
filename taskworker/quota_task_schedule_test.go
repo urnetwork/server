@@ -72,7 +72,7 @@ func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
 		downgradeTime, _, ok := model.NetworkDowngradeTime(ctx, networkId)
 		connect.AssertEqual(t, ok, true)
 
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		// our servers still hold the log: no days run
 		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, clientSession)
 		connect.AssertEqual(t, err, nil)

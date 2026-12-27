@@ -4,7 +4,6 @@ package controller
 
 import (
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,12 +17,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
-)
-
-// This binary doesn't link api, which registers the check for its process, so a test puts its own here.
-var (
-	testBuyGrantOnce sync.Once
-	testBuyGrant     func(caller *handler.ComputeApiCaller) bool
 )
 
 // One member and their device as the checkout's rights read them.
@@ -51,7 +44,9 @@ func (self *testBuyGrantState) GivenRights(memberId sidecar.Id) sidecar.MemberRi
 func (self *testBuyGrantState) Consented(sidecarId sidecar.Id) bool { return true }
 
 // A Member's rule for compute:buy ends after their checkout began and before Stripe took the payment. The payment is
-// credited to the network, once, and the checkout route refuses their next one.
+// credited to the network, once, and the checkout route refuses their next one. This binary links api, whose check of
+// the grant the route asks. It has no verified state here, so handler's judgement, which api's check takes, is asked for
+// the rule itself; api's own tests hold its check to the rule's end (TestApiLetsAMemberBuyByTheNetworksRule).
 func TestAPaymentBegunUnderABuyRuleIsCreditedAfterTheRuleEnds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
@@ -70,24 +65,18 @@ func TestAPaymentBegunUnderABuyRuleIsCreditedAfterTheRuleEnds(t *testing.T) {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		testBuyGrantOnce.Do(func() {
-			handler.RegisterComputeBuyGrant(func(caller *handler.ComputeApiCaller) bool { return testBuyGrant != nil && testBuyGrant(caller) })
-		})
-		testBuyGrant = func(caller *handler.ComputeApiCaller) bool {
-			return caller.NetworkId == operator.Id(networkId) && handler.ComputeApiBuyGranted(state, acl, caller, compute.clock.Now())
-		}
-		defer func() { testBuyGrant = nil }()
 		caller, err := handler.NewComputeApiSidecarCaller(state, networkId, state.sidecarId)
 		if err != nil {
 			tb.Fatal(err)
 		}
-		if !caller.MayBuy() {
+		ruleLetsBuy := func() bool { return handler.ComputeApiBuyGranted(state, acl, caller, compute.clock.Now()) }
+		if !ruleLetsBuy() {
 			tb.Fatal("a Member the rule names may not buy")
 		}
 		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: *caller.MemberId, Credits: 50})
 
 		compute.clock.Advance(20 * time.Minute)
-		if caller.MayBuy() {
+		if ruleLetsBuy() || caller.MayBuy() {
 			tb.Fatal("the rule lets them buy after its end")
 		}
 		intentId := compute.fake.pay(session.SessionId, "fp_synthetic_rule_ended")

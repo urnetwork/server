@@ -58,7 +58,7 @@ type networkStorageHosting struct {
 	// our servers hold the network's log and the person has not moved it home (network_log_hosted.go)
 	logStays bool
 	// the network's own devices hold its log since before its plan came with hosted storage, and nothing moved it to
-	// our servers yet (networkLogAtHomeSql); false while the rule that lets them hold it is off
+	// our servers yet (networkLogAtHomeSql)
 	logAtHome bool
 	// our servers hold the log of a network that had a plan with storage once, or that moved its log here
 	// (networkLogOnCreditsSql)
@@ -157,7 +157,7 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 				%s,
 				%s,
 				%s
-		`, team, networkLogStaysSql(`$1`), networkOwnStorageLogAtHomeSql(), networkLogOnCreditsSql(`$1`, `$3`), networkStorageIncludedSql(`$1`, `$3`, 0)),
+		`, team, networkLogStaysSql(`$1`), networkLogAtHomeSql(), networkLogOnCreditsSql(`$1`, `$3`), networkStorageIncludedSql(`$1`, `$3`, 0)),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
@@ -356,7 +356,7 @@ func networkOwnStorageFactsSql() string {
 		}
 		computePlan = `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state IN (` + strings.Join(states, `, `) + `))`
 		logStays = networkLogStaysSql(`$1`)
-		logAtHome = networkOwnStorageLogAtHomeSql()
+		logAtHome = networkLogAtHomeSql()
 	}
 	if server.SidecarMg1Linked() {
 		storageRow = `(SELECT limit_value FROM network_sidecar_limit WHERE network_id = $1 AND limit_key = '` + quotaStorageLimitKey + `')`

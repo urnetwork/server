@@ -182,7 +182,7 @@ func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 				Pro:                   true,
 			})
 		}
-		if err := model.ClaimNetworkLogHosted(ctx, server.Id(proHeldId)); err != nil {
+		if err := model.Testing_HoldNetworkLog(ctx, server.Id(proHeldId)); err != nil {
 			tb.Fatal(err)
 		}
 		bearer := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x29}, 32))

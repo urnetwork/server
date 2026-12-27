@@ -69,7 +69,7 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 			t.Errorf("%s: format2 admits %s", name, networkId)
 		}
 	}
-	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchOwnStorage, SidecarSwitchStorageMove} {
+	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchStorageMove} {
 		if config.Switch(switchName) {
 			t.Errorf("%s: %s is on", name, switchName)
 		}
@@ -585,31 +585,34 @@ func TestSidecarConfigReadsWhenSignInsAreFull(t *testing.T) {
 	}
 }
 
-// own_storage is on only where the file says enabled: true, off where it says false, leaves the key out or cannot be
-// read, and never listed to a client.
-func TestSidecarConfigReadsTheOwnStorageSwitch(t *testing.T) {
+// A file that still names own_storage, whose switch is gone, reads as one that does not, whatever its value: the rest of
+// it holds, nothing of it is listed to a client, and the log says once that the key is ignored.
+func TestSidecarConfigIgnoresTheOwnStorageKey(t *testing.T) {
 	networkId := NewId()
-	for yaml, want := range map[string]bool{
-		"sidecar:\n  own_storage: {enabled: true}\n":  true,
-		"sidecar:\n  own_storage: {enabled: false}\n": false,
-		"sidecar:\n  own_storage: {}\n":               false,
-		"sidecar:\n  dnsedge: {enabled: true}\n":      false,
-		"sidecar:\n  own_storage: {enabled: true\n":   false,
-	} {
+	for _, value := range []string{"{enabled: true}", "{enabled: false}", "{}", "on", "[1, 2]", ""} {
 		func() {
-			defer Testing_PushSidecarConfig(yaml)()
+			sidecarConfigOwnStorageSaid.Store(false)
+			defer Testing_PushSidecarConfig("sidecar:\n  own_storage: " + value + "\n  mail: {enabled: true}\n")()
 			config := CurrentSidecarConfig()
-			if config.OwnStorage() != want {
-				t.Errorf("%q: own_storage %t, want %t", yaml, config.OwnStorage(), want)
+			if !config.Switch("mail") {
+				t.Errorf("own_storage: %s: the rest of the file does not hold", value)
 			}
-			if slices.Contains(config.GatesFor(networkId), SidecarSwitchOwnStorage) {
-				t.Errorf("%q: own_storage is listed to a client", yaml)
+			if config.Switch(sidecarConfigOwnStorageKey) || slices.Contains(config.GatesFor(networkId), sidecarConfigOwnStorageKey) {
+				t.Errorf("own_storage: %s: the key still means something", value)
+			}
+			if !sidecarConfigOwnStorageSaid.Load() {
+				t.Errorf("own_storage: %s: the log does not say that it is ignored", value)
 			}
 		}()
 	}
+	sidecarConfigOwnStorageSaid.Store(false)
+	defer Testing_PushSidecarConfig("sidecar:\n  mail: {enabled: true}\n")()
+	if CurrentSidecarConfig(); sidecarConfigOwnStorageSaid.Load() {
+		t.Error("the log says that a key is ignored that the file does not name")
+	}
 }
 
-// storage_move is on only where the file says enabled: true, apart from own_storage, and never listed to a client.
+// storage_move is on only where the file says enabled: true, and never listed to a client.
 func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
 	networkId := NewId()
 	for yaml, want := range map[string]bool{

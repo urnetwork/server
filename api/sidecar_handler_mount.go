@@ -166,14 +166,11 @@ var computeApiNetworkBilling = model.ReadComputeNetworkBilling
 // Whether the session's person has no sign-in to come back with, which no purchase is made for. Tests replace it.
 var computeApiBuyerIsGuest = controller.ComputeBuyerIsGuest
 
-// Whether networkId's callers are Community's as the compute routes and the compute block's broker judge it (D-CACL-9;
-// owner decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for
-// a network that keeps its own storage: Community's, Pro's without a compute plan (§11.13.1), a downgrade's grace
-// included, and a compute plan's whose own devices still hold its log. A Team keeps its rules. Tests replace it.
+// Whether networkId's callers are Community's as the compute routes and the compute block's broker judge it
+// (D-CACL-9; owner decision 816): a network that keeps its own storage: Community's, Pro's without a compute plan
+// (§11.13.1), a downgrade's grace included, and a compute plan's whose own devices still hold its log. A Team keeps
+// its rules. Tests replace it.
 var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) bool {
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
-		return false
-	}
 	return model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil)
 }
 
@@ -384,8 +381,8 @@ var computeApiPlanSaleCheck = func(ctx context.Context, networkId server.Id) err
 	return model.NetworkPlanSaleCheck(ctx, networkId, model.NetworkPlanSaleCompute)
 }
 
-// The refusal of a compute plan's sale, nil where it may be sold: 409 own_storage for a network whose own devices hold
-// its log while our servers can't go by that, and 503 where that did not read, so nothing is sold unread.
+// The refusal of a compute plan's sale, nil where it may be sold: 409 own_storage where model.NetworkPlanSaleCheck
+// refuses it, and 503 where that did not read, so nothing is sold unread.
 func (self *computeApiMount) planSaleRefusal(ctx context.Context, networkId server.Id) *computeApiMountRefusal {
 	err := computeApiPlanSaleCheck(ctx, networkId)
 	switch {

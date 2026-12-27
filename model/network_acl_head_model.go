@@ -170,8 +170,7 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // Every network's head, for ACL-M4-01's 5 s snapshot: a network the map lacks
 // has no config repo, and the gate skips it with one miss (R-ACL-8).
 //
-// While Community's rules hold at api (NetworkLogLocalSettings.CommunityLocal),
-// a network in a downgrade's grace is left out too (question
+// A network in a downgrade's grace is left out too (question
 // storage-plan-gates-in-grace, QD-1546; D-OPS-23, FI-34): its head row stands
 // through the grace, but api's log is frozen at its tip and only evs's and
 // gkm's gates judge that state, for the hosted copies; every other gate treats
@@ -183,11 +182,11 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // pays again is here from its payment's commit: the transaction that writes the
 // balance making it pro or team clears its grace
 // (endPaidNetworkDowngradeGraceInTx). A Community network outside a grace has
-// no head row at all. With the rule off every head is here, as before.
+// no head row at all.
 // The tick tasks skip a network during grace and while a renewal awaits its hand-back.
 // §19.10's restore reads every head, a grace's included (getNetworkAclHeads).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
-	return getNetworkAclHeads(ctx, GetNetworkLogLocalSettings().CommunityLocal)
+	return getNetworkAclHeads(ctx, true)
 }
 
 // Every network's head, leaving out a network in a downgrade's grace where
@@ -232,11 +231,11 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 	return
 }
 
-// A network in a downgrade's grace as api's log reads it, on network_quota_state:
-// the grace pass has started its grace, grace_end_time set
-// (network_downgrade_grace_model.go), and the person moved the log
-// home (network_log_hosted.go). While Community's rules hold at api,
-// GetNetworkAclHeads leaves such a network out and the tick tasks skip it.
+// A network in a downgrade's grace as api's log reads it, on
+// network_quota_state: the grace pass has started its grace, grace_end_time
+// set (network_downgrade_grace_model.go), and the person moved the log home
+// (network_log_hosted.go). GetNetworkAclHeads leaves such a network out and
+// the tick tasks skip it.
 func networkInDowngradeGraceSql() string {
 	return `network_quota_state.grace_end_time IS NOT NULL AND ` + networkLogMovedSql(`network_quota_state.network_id`)
 }

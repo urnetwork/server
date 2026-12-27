@@ -7,9 +7,7 @@ package model
 //	Team      refused: its roles, seats, invites and second signatures are judged here, by a log our servers hold. Its
 //	          conversion is refused with it, which comes first and can't be taken back: a Team names no one person whom
 //	          AI is charged to while its log is elsewhere
-//	compute   sold while our servers go by who holds the log (NetworkLogLocalSettings.CommunityLocal): AI runs on the
-//	          plan and is charged to the owner, and the storage stays on the network's devices. Refused before, when
-//	          every call that needs the log answers 503
+//	compute   sold: AI runs on the plan and is charged to the owner, and the storage stays on the network's devices
 //
 // Credits are sold either way, and a plan a network has already goes on.
 
@@ -52,7 +50,7 @@ func NetworkPlanSaleCheck(ctx context.Context, networkId server.Id, plan Network
 }
 
 func networkPlanSaleCheckWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, plan NetworkPlanSale) error {
-	if plan == NetworkPlanSaleCompute && GetNetworkLogLocalSettings().CommunityLocal {
+	if plan == NetworkPlanSaleCompute {
 		return nil
 	}
 	atHome := false
@@ -102,9 +100,6 @@ func networkAwaitsTeamPaymentInTx(ctx context.Context, tx server.PgTx, networkId
 // Whether the network's log and files stay with its own devices after it buys a compute plan: the plan's hosted storage
 // is not used then, which the buyer is told before paying.
 func NetworkPlanStorageStaysHome(ctx context.Context, networkId server.Id) (stays bool, returnErr error) {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return false, nil
-	}
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(ctx, `SELECT $1::uuid IS NOT NULL AND `+networkLogAtHomeSql(), networkId).Scan(&stays))

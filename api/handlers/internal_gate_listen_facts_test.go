@@ -84,7 +84,6 @@ func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 		ctx := tb.Context()
 		world := newInternalGateTestWorld(t, 2, 2)
 		tb.Cleanup(model.Testing_SetEnforceSidecarLimits(false))
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		// the world's log is at api, in its own store
 		hostedId := world.networkId
 		tb.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
@@ -289,14 +288,6 @@ func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 		}
 		if enabled, err := names.MailEnabled(ctx, connect.Id(hostedId)); err != nil || !enabled {
 			t.Fatalf("the hosted network's mail: %v, %v", enabled, err)
-		}
-
-		// with Community's rules off at api every log is api's, and one it does not hold is not read
-		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{})
-		facts, err = deps.TlsListenFacts.ListenFacts(ctx, connect.Id(communityId))
-		restore()
-		if facts != nil || err == nil || !strings.Contains(err.Error(), "HTTP 503") {
-			t.Fatalf("with the rules off the network answered %+v, %v", facts, err)
 		}
 	})
 }
