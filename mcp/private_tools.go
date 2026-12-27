@@ -88,8 +88,7 @@ const (
 	msgPrivateToolNone = " None of their computers serves assistants now. Tell them that they can let one: " +
 		"in URnetwork on a computer that stays on, under Settings, Assistants, or there with `ur assistants on`. " +
 		"If they already did, that computer is off, asleep or offline. " +
-		"Once it serves, call this tool again for its address. " +
-		"A cloud computer of theirs can serve too, while their own computers are off."
+		"Once it serves, call this tool again for its address."
 )
 
 // The answer for tool, from where the caller's tools run now.
