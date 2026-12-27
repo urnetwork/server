@@ -1679,6 +1679,8 @@ tables:
       client_ref: support-1
       close_reason: support-1
       create_time: support-1
+      duty_author: support-1
+      duty_time: support-1
       entry_id: support-1
       event_type: support-1
       final: support-1
