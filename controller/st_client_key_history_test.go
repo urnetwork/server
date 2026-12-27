@@ -247,9 +247,34 @@ func newStClientKeyHistoryControllerFixtureWithoutBlobStore(t testing.TB) (*stCl
 	})
 	networkID, userID, clientID, deviceID := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 	model.Testing_CreateNetwork(t.Context(), networkID, "key-history-"+networkID.String(), userID)
-	model.Testing_CreateDevice(t.Context(), networkID, deviceID, clientID, "key-history", "test")
+	createStClientKeyHistoryDevice(t.Context(), networkID, deviceID, clientID)
 	credential := session.NewByJwt(networkID, userID, "key-history", false, false).Client(deviceID, clientID)
 	return fixture, credential, cfg
+}
+
+// The device and its client in the columns that the schema has. A test may pin one from before a client's ACL subject,
+// which a binary with the sidecar's migrations writes otherwise.
+func createStClientKeyHistoryDevice(ctx context.Context, networkID server.Id, deviceID server.Id, clientID server.Id) {
+	hasSubject := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.Raise(tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_name = 'network_client' AND column_name = 'acl_subject_client_id'
+			)
+		`).Scan(&hasSubject))
+		if hasSubject {
+			return
+		}
+		createTime := server.NowUtc()
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO device (device_id,network_id,device_name,device_spec,create_time)
+			VALUES ($1,$2,'key-history','test',$3)`, deviceID, networkID, createTime))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (client_id,network_id,device_id,description,create_time,auth_time)
+			VALUES ($1,$2,$3,'key-history',$4,$4)`, clientID, networkID, deviceID, createTime))
+	})
+	if hasSubject {
+		model.Testing_CreateDevice(ctx, networkID, deviceID, clientID, "key-history", "test")
+	}
 }
 
 // The real validator HTTP reader consumes exact independently signed bytes
