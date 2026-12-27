@@ -96,7 +96,9 @@ func TestSendThroughUr(t *testing.T) {
 	}{
 		{testUrAnswer{Data: queued}, sendQueued},
 		{testUrAnswer{Data: map[string]any{"status": "approval_pending", "approval_id": "a", "recipients": []any{}}}, sendUnapproved},
-		{testUrAnswer{Code: urCodeUnavailable}, sendLater},
+		{testUrAnswer{Code: urCodeRateLimited}, sendLater},
+		// it may have gone, with its answer lost
+		{testUrAnswer{Code: -32011}, sendUncertain},
 		{testUrAnswer{Code: urCodeRefused}, sendRefused},
 		{testUrAnswer{Dies: true}, sendUncertain},
 	} {
@@ -140,9 +142,9 @@ func TestSendThroughUr(t *testing.T) {
 // Each answer that doesn't say plainly that nothing went counts as unknown.
 func TestSendAnswers(t *testing.T) {
 	for code, want := range map[int64]sendOutcome{
-		urCodeRateLimited: sendLater, urCodeUnavailable: sendLater, urCodeRefused: sendRefused, urCodeFailedPrecondition: sendRefused,
+		urCodeRateLimited: sendLater, urCodeRefused: sendRefused, urCodeFailedPrecondition: sendRefused,
 		jsonrpc.CodeInvalidParams: sendRefused, jsonrpc.CodeMethodNotFound: sendRefused,
-		jsonrpc.CodeInternalError: sendUncertain, -32003: sendUncertain, -32006: sendUncertain, -32009: sendUncertain, -32010: sendUncertain,
+		jsonrpc.CodeInternalError: sendUncertain, -32003: sendUncertain, -32006: sendUncertain, -32009: sendUncertain, -32010: sendUncertain, -32011: sendUncertain,
 	} {
 		if got := sendErrorOutcome(&jsonrpc.Error{Code: code, Message: "x"}); got != want {
 			t.Errorf("code %d: outcome %d, not %d", code, got, want)
