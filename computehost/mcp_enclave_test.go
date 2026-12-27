@@ -200,7 +200,7 @@ func TestMcpEnclaveToolsMeetTheBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	if status.State != mcp.McpEnclaveStateStarting || status.Address != "https://mcp.otter.ur.example/mcp" ||
-		status.Resource != "https://mcp.otter.ur.example" || status.Provider != mcp.McpEnclaveProviderCathedral {
+		status.Resource != "https://mcp.otter.ur.example/mcp" || status.Provider != mcp.McpEnclaveProviderCathedral {
 		t.Fatalf("the birth answered %+v", status)
 	}
 	if again, err := orchestrator.Create(ctx, create); err != nil || again.State != mcp.McpEnclaveStateStarting || launcher.creates != 1 {
