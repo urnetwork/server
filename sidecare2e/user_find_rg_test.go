@@ -513,7 +513,7 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 			}
 			flags = append(flags, arg)
 		}
-		files, err := exec.CommandContext(ctx, "rg", append(listed, self.dir)...).Output()
+		files, err := exec.CommandContext(ctx, userFindRgOracle(), append(listed, self.dir)...).Output()
 		if err != nil {
 			t.Fatalf("list the files to grep: %v", err)
 		}
@@ -680,7 +680,7 @@ func (self *userFind3Journey) searchWorkspace(ctx context.Context, t testing.TB)
 		userFindRg("-n", userFindFnPattern))
 	work := t.TempDir()
 	writeUserFindFile(t, work, "draft/local.rs", body)
-	command := exec.CommandContext(ctx, "rg", "--no-config", "--sort", "path", "-n", userFindFnPattern)
+	command := exec.CommandContext(ctx, userFindRgOracle(), "--no-config", "--sort", "path", "-n", userFindFnPattern)
 	command.Dir = work
 	output, err := command.Output()
 	if err != nil || len(output) == 0 {

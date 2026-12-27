@@ -1353,7 +1353,7 @@ func TestE2eUserOvr6(t *testing.T) {
 func TestE2eUserOvr7(t *testing.T) {
 	if monitort3.DefaultT3DashboardSettings().Promtool == "" {
 		t.Skip("not run: step 3, the nine panels evaluated by promtool. " + monitort3.T3PromtoolVariable +
-			" names no pinned promtool 3.5.0 for Linux in the test image. TestE2eUserOvr7Counters runs all else of the case")
+			" names no promtool 3.5.0 for the worker, which container/make-inputs.py --promtool hands over. TestE2eUserOvr7Counters runs all else of the case")
 	}
 	runUserOvr7(t)
 }

@@ -160,7 +160,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	if _, err := exec.LookPath("rg"); err != nil {
+	if _, err := exec.LookPath(userFindRgOracle()); err != nil {
 		t.Skip("requires ripgrep, the oracle of every rg call")
 	}
 	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), git: git}
@@ -182,12 +182,19 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	self.opened = &userFindOpened{barriers: self.World.T3().Net().Barriers()}
 	ctx, cancel := self.World.StepContext(t.Context(), settings.Timeout)
 	t.Cleanup(cancel)
-	version, err := exec.CommandContext(ctx, "rg", "--version").Output()
+	version, err := exec.CommandContext(ctx, userFindRgOracle(), "--version").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.oracle, _, _ = strings.Cut(string(version), "\n")
-	t.Logf("the oracle is %s", self.oracle)
+	if os.Getenv(userFindRgEnv) == "" {
+		t.Logf("the oracle is the worker's own %s: %s names no %s", self.oracle, userFindRgEnv, userFindRgReference)
+	} else {
+		t.Logf("the oracle is %s, which the run was handed", self.oracle)
+		if !strings.HasPrefix(self.oracle, userFindRgReference) {
+			t.Fatalf("%s names %s, and ur rg follows %s", userFindRgEnv, self.oracle, userFindRgReference)
+		}
+	}
 
 	self.deskPhone = self.AddPhone(ctx, t)
 	owner := self.Phone.app.Core()
@@ -830,7 +837,7 @@ func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, 
 		// a file a flag names lies in the work tree too
 		args[index] = strings.ReplaceAll(word, url, dir)
 	}
-	command := exec.CommandContext(ctx, "rg", slices.Concat([]string{"--no-config", "--sort", "path"}, args, []string{dir})...)
+	command := exec.CommandContext(ctx, userFindRgOracle(), slices.Concat([]string{"--no-config", "--sort", "path"}, args, []string{dir})...)
 	// a glob with a slash counts from the work tree's root
 	command.Dir = dir
 	var output, errorOutput bytes.Buffer
