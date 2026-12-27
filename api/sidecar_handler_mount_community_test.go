@@ -8,6 +8,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"testing"
@@ -166,5 +167,66 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 	}
 	if caller, refusal := callerOf(strict, nil); caller != nil || refusal == nil || refusal.status != http.StatusServiceUnavailable || stateReads != 1 {
 		t.Fatalf("a Pro sidecar's token with no state: %+v, %+v, %d state reads", caller, refusal, stateReads)
+	}
+}
+
+// A sidecar that the personal owner's own sign-in brought is marked so for the routes that show the network's money, and
+// what api can't read is refused with a retry. Nobody's else is even asked about: the owner's sign-in, a hosted network's
+// device, a lapsed team's, one whose owner doesn't read.
+func TestComputeApiOwnerDevice(t *testing.T) {
+	networkId, ownerId, sidecarId := server.NewId(), server.NewId(), server.NewId()
+	billing := model.ComputeNetworkBilling{}
+	asked := 0
+	own, failed := false, error(nil)
+	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
+		return billing
+	})
+	setComputeApiRead(t, &computeApiOwnerClient, func(ctx context.Context, byJwt *session.ByJwt, userId server.Id) (bool, error) {
+		asked += 1
+		if userId != ownerId || byJwt.NetworkId != networkId {
+			t.Errorf("asked about %s in %s", userId, byJwt.NetworkId)
+		}
+		return own, failed
+	})
+	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
+	clientSession := session.Testing_CreateClientSession(t.Context(), session.NewByJwt(networkId, ownerId, "compute-api", false, false).Client(server.NewId(), server.NewId()))
+	defer clientSession.Cancel()
+	for _, test := range []struct {
+		name    string
+		change  func(caller *handler.ComputeApiCaller)
+		billing model.ComputeNetworkBilling
+		own     bool
+		failed  error
+		asked   int
+		marked  bool
+		status  int
+	}{
+		{name: "the owner's device", billing: model.ComputeNetworkBilling{Community: true, OwnerId: &ownerId}, own: true, asked: 1, marked: true},
+		{name: "a device that a key added", billing: model.ComputeNetworkBilling{Community: true, OwnerId: &ownerId}, asked: 1},
+		{name: "a record that doesn't read", billing: model.ComputeNetworkBilling{Community: true, OwnerId: &ownerId}, own: true, failed: errors.New("synthetic"), asked: 1, status: http.StatusServiceUnavailable},
+		{name: "a lapsed team's device", billing: model.ComputeNetworkBilling{Community: true, Team: true}, own: true},
+		{name: "a network whose owner doesn't read", billing: model.ComputeNetworkBilling{Community: true}, own: true},
+		{name: "a hosted network since", billing: model.ComputeNetworkBilling{OwnerId: &ownerId}, own: true},
+		{name: "a hosted network's device", billing: model.ComputeNetworkBilling{OwnerId: &ownerId}, own: true, change: func(caller *handler.ComputeApiCaller) { caller.Community = false }},
+		{name: "the owner's sign-in", billing: model.ComputeNetworkBilling{Community: true, OwnerId: &ownerId}, own: true, change: func(caller *handler.ComputeApiCaller) {
+			caller.Credential, caller.SidecarId = handler.ComputeApiCredentialNetwork, nil
+		}},
+		{name: "an agent's token", billing: model.ComputeNetworkBilling{Community: true, OwnerId: &ownerId}, own: true, change: func(caller *handler.ComputeApiCaller) { caller.Credential = handler.ComputeApiCredentialAgent }},
+	} {
+		asked, own, failed, billing = 0, test.own, test.failed, test.billing
+		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}
+		if test.change != nil {
+			test.change(caller)
+		}
+		refusal := mount.ownerDevice(clientSession, caller)
+		if (refusal == nil) != (test.status == 0) || refusal != nil && refusal.status != test.status || caller.CommunityOwnerDevice != test.marked || asked != test.asked {
+			t.Errorf("%s: refused %+v, marked %v after %d questions", test.name, refusal, caller.CommunityOwnerDevice, asked)
+		}
+	}
+	for _, route := range handler.ComputeApiRoutes(nil) {
+		key := route.Method + " " + route.Path
+		if reads := key == "GET /compute/charges" || key == "GET /compute/statement" || key == "GET /compute/spend"; computeApiPersonReads(route.Method, route.Path) != reads {
+			t.Errorf("%s: read as the owner's %v", key, !reads)
+		}
 	}
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
@@ -65,6 +66,9 @@ func TestAloneWorld(t *testing.T) {
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on
 		t.Cleanup(model.Testing_SetEscrowDrawOrder(true))
+		// Every sign-in begins a session, as at the release: by it the server tells the person's own devices, to which it shows
+		// what a network that keeps its own storage spent, from those that a key added. The test's vault says nothing of it
+		t.Cleanup(session.Testing_SetSessionCreationEnabled(true))
 		// A network that signs up gets the day's free data, as pro.yml's free.data gives it. The test's stack has no pro.yml,
 		// and without data no two devices of a network can reach each other
 		freeData := model.Pro().Free.Data

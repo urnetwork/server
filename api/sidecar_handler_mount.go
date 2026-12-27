@@ -37,7 +37,8 @@ package api
 //     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
 //     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
-//     used for billing;
+//     used for billing. For the charges, the statement and the spend view a sidecar that this owner's own sign-in
+//     brought (model.ClientOfOwnSignIn) carries CommunityOwnerDevice, and reads there what the sign-in reads;
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
 //  4. The body, read to the frame's bound and one byte more, so a longer one is refused whole.
@@ -301,6 +302,12 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, refusal)
 			return
 		}
+		if computeApiPersonReads(method, path) {
+			if refusal := self.ownerDevice(clientSession, caller); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
+		}
 		if (path == "/compute/tiers" || path == "/compute/request") && caller.Credential != handler.ComputeApiCredentialAgent {
 			// the plans sheet of ur.io reads and asks with the person's own login
 			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
@@ -531,6 +538,43 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
 	}
 	return caller, nil
+}
+
+// Whether the personal owner's own sign-in brought the sidecar a client token speaks for. Tests replace it.
+var computeApiOwnerClient = model.ClientOfOwnSignIn
+
+// What a person alone reads of the network's money: its charges, a month's statement with the credits, the spend view.
+func computeApiPersonReads(method string, path string) bool {
+	return method == http.MethodGet && (path == "/compute/charges" || path == "/compute/statement" || path == "/compute/spend")
+}
+
+// Marks the sidecar of a network that keeps its own storage as the owner's own device, where their sign-in brought it.
+// Such a network has one person. A Team that lapsed to its own storage has several, and api can't tell whose device it
+// is, so none is marked there. Where it can't be read the request is refused with a retry, never answered.
+func (self *computeApiMount) ownerDevice(clientSession *session.ClientSession, caller *handler.ComputeApiCaller) *computeApiMountRefusal {
+	if !caller.Community || caller.Credential != handler.ComputeApiCredentialSidecar {
+		return nil
+	}
+	unavailable := &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
+	read := false
+	billing := model.ComputeNetworkBilling{}
+	server.HandleError(func() {
+		billing = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId)
+		read = true
+	})
+	if !read {
+		return unavailable
+	}
+	if !billing.Community || billing.Team || billing.OwnerId == nil {
+		return nil
+	}
+	own, err := computeApiOwnerClient(clientSession.Ctx, clientSession.ByJwt, *billing.OwnerId)
+	if err != nil {
+		glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+		return unavailable
+	}
+	caller.CommunityOwnerDevice = own
+	return nil
 }
 
 // The network's own credential as a caller: its membership and that membership's role and rights, an Owner for a personal

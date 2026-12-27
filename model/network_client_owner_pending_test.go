@@ -708,3 +708,61 @@ func TestRemovingAnApiKeyLeavesTheSameClientsOtherTokens(t *testing.T) {
 		self.requireTokenLive(t, reissuedByJwt, true)
 	})
 }
+
+// The sidecar that the person's own sign-in brought, by the app's device or by itself, is told from every other: a
+// key's, an enrolled one, a tagged, an ephemeral, a sidecar's child and one of another person, and from a token without a
+// session (DESIGN-COMPUTE §14.3).
+func TestClientOfOwnSignIn(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newClientOwnerFixture(t)
+		self.pushPreview(t)
+		sidecarArgs := func(source *server.Id) *AuthNetworkClientArgs {
+			return &AuthNetworkClientArgs{SourceClientId: source, Description: "sidecar", DeviceSpec: "test", AdminRefused: true, StrictExp: true}
+		}
+		require := func(name string, clientSession *session.ClientSession, userId server.Id, expected bool) {
+			t.Helper()
+			if own, err := ClientOfOwnSignIn(self.ctx, clientSession.ByJwt, userId); err != nil || own != expected {
+				t.Errorf("%s: own %v, %v", name, own, err)
+			}
+		}
+
+		func() {
+			defer session.Testing_SetSessionCreationEnabled(false)()
+			require("a token without a session", self.sessionOf(t, self.mint(t, self.root, sidecarArgs(nil))), self.userId, false)
+		}()
+		defer session.Testing_SetSessionCreationEnabled(true)()
+
+		_, signIn := self.login(t, self.authCode(t, self.root))
+		device := self.mint(t, signIn, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"})
+		deviceSession := self.sessionOf(t, device)
+		appSidecar := self.mint(t, deviceSession, sidecarArgs(device.ClientId))
+		require("the app's sidecar", self.sessionOf(t, appSidecar), self.userId, true)
+		require("the app's sidecar for another person", self.sessionOf(t, appSidecar), server.NewId(), false)
+		require("the app's device itself", deviceSession, self.userId, false)
+		browser := self.mint(t, signIn, sidecarArgs(nil))
+		browserSession := self.sessionOf(t, browser)
+		require("a browser's sidecar", browserSession, self.userId, true)
+		require("a sidecar's own child", self.sessionOf(t, self.mint(t, browserSession, sidecarArgs(browser.ClientId))), self.userId, false)
+		require("the sign-in itself", signIn, self.userId, false)
+
+		keySession := self.apiKeySession(t, self.createApiKey(t))
+		require("a key's sidecar", self.sessionOf(t, self.mint(t, keySession, sidecarArgs(nil))), self.userId, false)
+		keyDevice := self.mint(t, keySession, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"})
+		require("the sidecar of a key's device", self.sessionOf(t, self.mint(t, self.sessionOf(t, keyDevice), sidecarArgs(keyDevice.ClientId))), self.userId, false)
+		_, keyLogin := self.login(t, self.authCode(t, keySession))
+		require("the sidecar of a sign-in that a key made", self.sessionOf(t, self.mint(t, keyLogin, sidecarArgs(nil))), self.userId, false)
+
+		// a device of before sessions names no sign-in until a sign-in of its lineage is renewed: it may be a key's
+		older := session.NewLocalClientSession(self.ctx, "192.0.2.5:1", session.NewByJwt(self.networkId, self.userId, "owner", false, false))
+		defer older.Cancel()
+		require("a lineage of before sessions", self.sessionOf(t, self.mint(t, older, sidecarArgs(nil))), self.userId, false)
+
+		for name, mark := range map[string]string{"tagged": "tagged = true", "ephemeral": "ephemeral = true", "enrolled with a key": "auth_key_id = client_id"} {
+			marked := self.mint(t, signIn, sidecarArgs(nil))
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, "UPDATE network_client_owner SET "+mark+" WHERE client_id = $1", *marked.ClientId))
+			})
+			require(name, self.sessionOf(t, marked), self.userId, false)
+		}
+	})
+}
