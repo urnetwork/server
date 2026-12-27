@@ -40,7 +40,7 @@ package sidecarrestore
 // Accounts deleted before the job existed have their logs still on the first cluster and no row that leads to them.
 // SurveyDeletedNetworkStorage finds them by the logs and counts, changing nothing; QueueDeletedNetworkStorage queues
 // the job for those it names, which only the operator does (sidecarctl network deleted-storage). Their devices' ids
-// went with their rows, so those devices' gkm objects, public keys and sealed Welcome pointers, stay.
+// went with their rows, so those devices' gkm objects, their ReaderKeys, stay.
 //
 // Every run is idempotent: it rereads what it changes and moves each repo once by If-Match.
 

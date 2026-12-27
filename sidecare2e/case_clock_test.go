@@ -133,9 +133,10 @@ func (self *caseWorldClock) graceWarnings() []time.Time {
 	return times
 }
 
-// HOME-8's shared clock: a network whose card failed falls to Community with a hosted copy, and the deployed hourly
-// pass sends its notices 30, 7 and 1 days before the copies go, each on its day and once, over 90 days of the world's
-// clock.
+// HOME-8's shared clock: a network whose card failed brought its storage home on the day it fell to Community, and the
+// deployed hourly pass sends its notices 30, 7 and 1 days before what is left of the old storage goes, each on its day and
+// once, over 90 days of the world's clock. Files that stay with our servers have days of their own
+// (TestE2eCaseClockTellsThePlansEndOnItsDays).
 func TestE2eCaseClockSendsTheGraceNoticesOnTheirDays(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -143,6 +144,10 @@ func TestE2eCaseClockSendsTheGraceNoticesOnTheirDays(t *testing.T) {
 		graceSettings.SnapshotTtl = 0
 		t.Cleanup(model.Testing_SetNetworkDowngradeGraceSettings(graceSettings))
 		t.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  downgrade_grace: {mode: warn}\n"))
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
+		t.Cleanup(model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
+			return time.Time{}, true, nil
+		}))
 
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("grace%s", networkId), server.NewId())
@@ -155,6 +160,9 @@ func TestE2eCaseClockSendsTheGraceNoticesOnTheirDays(t *testing.T) {
 		if advanced, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false); err != nil || !advanced {
 			t.Fatalf("keep the network's hosted log: %v", err)
 		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, fell)
+		})
 		if err := model.SetNetworkStoredByteCount(ctx, networkId, 4096); err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +176,7 @@ func TestE2eCaseClockSendsTheGraceNoticesOnTheirDays(t *testing.T) {
 		}
 		end := grace.EndTime
 		if days := end.Sub(grace.DowngradeTime) / (24 * time.Hour); days != 90 {
-			t.Fatalf("a lapse keeps the hosted copies %d days, want 90", days)
+			t.Fatalf("a lapse keeps what is left of the old storage %d days, want 90", days)
 		}
 
 		clock.advanceTo(end.Add(-31 * 24 * time.Hour))

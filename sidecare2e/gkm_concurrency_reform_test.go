@@ -132,7 +132,6 @@ func startGkmConcurrencySideCase(t testing.TB, settings *gkmConcurrencySettings,
 	worldSettings.T3 = t3Settings
 	worldSettings.GkmReconciler = gkmservice.DefaultGkmReconcilerSettings()
 	worldSettings.GkmReconciler.PendingHintInterval = settings.ReconcilerHintInterval
-	worldSettings.GkmReconciler.DroppedLeafHintInterval = settings.ReconcilerHintInterval
 	world := NewWorld(t, worldSettings)
 	origin, err := installGkmConcurrencyOrigin(world)
 	if err != nil {

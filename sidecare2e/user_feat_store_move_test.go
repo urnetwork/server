@@ -989,7 +989,7 @@ func endFeatPlan(ctx context.Context, t testing.TB, networkId server.Id) {
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE compute_tier SET state = $2, update_time = $3 WHERE network_id = $1`,
 			networkId, int16(computemodel.ComputeTierStateEnded), server.NowUtc()))
 	})
-	if err := worldAgeProRows(ctx, networkId, userHome8ProEnd(ctx, networkId).Sub(server.NowUtc().Add(-time.Hour))); err != nil {
+	if err := worldAgeProRows(ctx, networkId, userProEnd(ctx, networkId).Sub(server.NowUtc().Add(-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierFree || plan.Hosted {

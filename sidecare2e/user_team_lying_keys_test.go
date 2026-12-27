@@ -1,8 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// TEAM-5's other world: the key service lies. The spec names a withheld Welcome, a replayed KeyPackage and a split
-// group. A team's groups are KeyDelivery-only (owner decision 610), so what carries those lies today is the delivery
-// of a generation's key, the ReaderKey it is sealed to, and the claim of the next generation.
+// TEAM-5's other world: the key service lies. What carries its lies is the delivery of a generation's key, withheld,
+// the ReaderKey it is sealed to, replayed, and the claim of the next generation, which splits a group.
 
 package sidecare2e
 
