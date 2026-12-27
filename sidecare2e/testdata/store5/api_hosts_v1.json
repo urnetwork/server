@@ -26,7 +26,7 @@
     {
       "host": "gkm.store-five.example",
       "tcp": 10443,
-      "need": "required: MLS, on Pro and Team, and on Community in a downgrade's grace",
+      "need": "required: the repos' keys, on Pro and Team, and on Community in a downgrade's grace",
       "service": "gkm",
       "requirement": "hosted-store"
     },
