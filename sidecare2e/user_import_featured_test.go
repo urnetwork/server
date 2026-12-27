@@ -22,8 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -352,9 +350,9 @@ func newImp23Policy(t *testing.T, clock sidecar.Clock) *imp23Policy {
 	settings := sidecar.DefaultComputePolicyBuildSettings()
 	// held off until every supported release reads the line (attest_policy_build.go), as this test's do
 	settings.FeaturedDelistingsSignable = true
-	host := fake.NewTicketHost()
+	release, host := fake.Keys().Release.Public(), fake.NewTicketHost()
 	self := &imp23Policy{t: t, fake: fake, host: host, source: &imp23Source{host: host}, builder: sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{
-		Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()}, Clock: clock,
+		Settings: settings, ReleaseKeys: &release, Clock: clock,
 	})}
 	signed, err := fake.Sign(fake.NewPolicy(1), computetest.FakePolicySignerPolicy)
 	if err != nil {

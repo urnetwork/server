@@ -445,6 +445,48 @@ func TestTeamThatStoppedPayingGivesNoSeat(t *testing.T) {
 	})
 }
 
+// A removed seat stays paid to the period's end and takes nobody, since no one pays for it after that; kept again, it
+// takes who waits. Seats alone that end do the same, and a plan that ends whole holds nobody back until it does.
+func TestRemovedSeatTakesNoJoin(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		put := func(change func(seat *TeamSeat)) {
+			seat := testPutTeamSeats(self.ctx, self.teamNetworkId, 6, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour))
+			change(seat)
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.Raise(PutTeamSeatInTx(self.ctx, tx, seat))
+			})
+		}
+		requireSeats := func(want TeamSeats) {
+			t.Helper()
+			connect.AssertEqual(t, *GetTeamSeats(self.ctx, self.teamNetworkId, self.now), want)
+		}
+		put(func(seat *TeamSeat) { seat.NextSeatCount = 4 })
+		for _, label := range []string{"second", "third", "fourth"} {
+			connect.AssertEqual(t, self.joinForSeat(t, label, NetworkMemberRoleMember).WaitingForSeat, false)
+		}
+		fifth := self.joinForSeat(t, "fifth", NetworkMemberRoleMember)
+		connect.AssertEqual(t, fifth.WaitingForSeat, true)
+		requireSeats(TeamSeats{Paid: 6, Leaving: 2, Used: 4, Waiting: 1})
+		connect.AssertEqual(t, len(self.admitWaiting()), 0)
+
+		put(func(seat *TeamSeat) { seat.NextSeatCount = 5 })
+		connect.AssertEqual(t, self.admitWaiting(), []server.Id{*fifth.MemberId})
+		requireSeats(TeamSeats{Paid: 6, Leaving: 1, Used: 5})
+
+		// further seats alone, every one of them removed
+		put(func(seat *TeamSeat) { seat.BaseSeatCount, seat.NextSeatCount, seat.Renews = 0, 0, false })
+		sixth := self.joinForSeat(t, "sixth", NetworkMemberRoleMember)
+		connect.AssertEqual(t, sixth.WaitingForSeat, true)
+		connect.AssertEqual(t, len(self.admitWaiting()), 0)
+
+		// the plan itself ends with its period
+		put(func(seat *TeamSeat) { seat.NextSeatCount, seat.Renews = 0, false })
+		connect.AssertEqual(t, self.admitWaiting(), []server.Id{*sixth.MemberId})
+		requireSeats(TeamSeats{Paid: 6, Used: 6})
+	})
+}
+
 // A person who waits and is then invited in a role that takes no seat is let in and waits no more: the page would else
 // ask for a seat nobody needs. One who is suspended stays out, whatever invite they accept.
 func TestWaitEndsWithALaterInvitation(t *testing.T) {

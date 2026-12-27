@@ -256,13 +256,15 @@ func TestE2eUserNotice11(t *testing.T) {
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		// the phone's Undo and the age of what the laptop finds in Trash run on this clock
+		// the phone's Undo runs on this clock, and so does our server's time as the laptop's mail reads it, which says how
+		// long a message has stood in Trash
 		clock := sidecartest.NewCaseClock(closing.Log(), nil)
 		homeSettings := defaultNotice11HomeSettings()
 		homeSettings.LaptopApproves = append(homeSettings.LaptopApproves, sidecar.SidecarActionMail)
-		homeSettings.Mail.Ingest = func(ingest *sidecar.MailIngestSettings) {
-			ingest.Erase = sidecar.DefaultMailEraseSettings()
-			ingest.Erase.TrashClock = clock
+		homeSettings.Mail.Mail = func(_ string, mail *sidecar.MailSettings) {
+			mail.SetServerTimeForTest(func() (time.Time, bool) { return clock.Now(), true })
+			// its daily look, by the device's own clock, which stays right
+			mail.TrashShredInterval, mail.TrashRetryInterval = 2*time.Second, 2*time.Second
 		}
 		home := openNotice11Home(ctx, t, world, space, homeSettings)
 		defer home.phone.close(t)
@@ -410,13 +412,13 @@ func TestE2eUserNotice11(t *testing.T) {
 			"inbox": {concertSubject, noteSubject, cloakSubject}, "sent": {noteSubject}, "spam": {spamSubject}, "archive": {archivedSubject}, "trash": {},
 		})
 
-		// The cloakroom's message stays in Trash. On its 29th day it is still there, though the laptop has looked since:
-		// the second delivery begins only once the pass that took the first has ended.
+		// The cloakroom's message stays in Trash. On its 29th day it is still there, though the laptop has looked since.
 		viewer.remove(t, cloak.Id)
 		const day = 24 * time.Hour
 		if err := clock.Advance(ctx, 29*day); err != nil {
 			t.Fatal(err)
 		}
+		home.awaitTrashLook(ctx, t, clock.Now())
 		for _, subject := range []string{"Choir practice on Monday", "Choir practice on Tuesday"} {
 			home.deliverText(ctx, t, "choir", subject, "We begin at seven.")
 		}
