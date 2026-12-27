@@ -594,7 +594,8 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
-		settings.Configure = append(settings.Configure, closing.join)
+		settings.TerminalTimeout = featMoveWholeTimeout
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -615,7 +616,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		for _, native := range []*userVariantNative{nas, laptop} {
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
 		clone.commit(ctx, t, "notes.txt", text+"and more\n", "Go on at home")
 		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
@@ -624,10 +625,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		}
 
 		// she moves it
-		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
-		if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
-			t.Fatalf("ur storage migrate ended with %q\n%s", words, nas.recentLog())
-		}
+		movesFeatStoreUp(ctx, t, nas)
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		moved := world.HostedTip(ctx, t)
 		if moved == 0 {
@@ -683,7 +681,9 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		closing.expect(featHostedNetwork(world, core, []*caseRepoFile{
 			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("nas", text, text+"and more\n", text+"and more\nand more\n")},
 			{repo: core.EvsClient().Repo(sidecar.Id(own.repoId.Bytes())), path: "list.txt", versions: featVersions("laptop", list)},
-		}, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas", "repo_create by laptop", "sidecar_admit by nas"))
+		}, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
+			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+			"indexer_set by nas", "indexer_set by nas", "repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
@@ -784,7 +784,8 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := home3Settings()
-		settings.Configure = append(settings.Configure, closing.join)
+		settings.TerminalTimeout = featMoveWholeTimeout
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
@@ -855,10 +856,7 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
-		if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
-			t.Fatalf("the NAS's move ended with %q\n%s", words, nas.recentLog())
-		}
+		movesFeatStoreUp(ctx, t, nas)
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		moved := world.HostedTip(ctx, t)
 		if moved == 0 {
