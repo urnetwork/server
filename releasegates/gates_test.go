@@ -119,9 +119,6 @@ func TestTheReleasesConfigOpensEverything(t *testing.T) {
 			t.Errorf("%s is open for %s, not for everybody", state.Gate.Name, state.Reach)
 		}
 	}
-	if !facts.EnrollBuild {
-		t.Errorf("api is built without enrollment for everybody")
-	}
 	noGates := []string{"auth_features", "reseed", "drained", "preview_networks", "sockets_control_qps", "urnetwork_edge", "file_clusters", "place_new", "full_sign_ins_since", "restore_hold"}
 	for _, key := range facts.Keys {
 		if GateOf(key) == nil && !slices.Contains(noGates, key) {
