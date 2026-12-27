@@ -673,6 +673,8 @@ func runTestFailure(t *testing.T, test func(t *testing.T, memoryRedis *testFailu
 	installTestFailureSigningKey(t)
 	t.Cleanup(session.Testing_SetRevocationRecordEnabled(true))
 	t.Cleanup(session.Testing_SetRejectExpired(false))
+	// a sign-in's use of an account opens no database pool in the bubble
+	t.Cleanup(session.Testing_SetGuestUseDaysInMemory())
 	t.Cleanup(server.Vault.PushSimpleResource("client.yml", []byte("client_ip_hash_pepper: synthetic-h3-failure-test-only\n")))
 	memoryRedis := installTestFailureRedis(t)
 	synctest.Test(t, func(t *testing.T) {

@@ -11,6 +11,7 @@ package session
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -69,7 +70,29 @@ func newGuestUseDayRecorder(
 	}
 }
 
-var guestUseDayRecords = newGuestUseDayRecorder(loadGuestUseDays, writeGuestUseDay, defaultGuestUseDayRecorderSettings())
+// The process's recorder.
+var guestUseDayRecords atomic.Pointer[guestUseDayRecorder]
+
+func init() {
+	guestUseDayRecords.Store(newGuestUseDayRecorder(loadGuestUseDays, writeGuestUseDay, defaultGuestUseDayRecorderSettings()))
+}
+
+// Testing_SetGuestUseDaysInMemory gives the process a record in memory with no
+// account on it, and returns a function that puts its own back. For a test with a
+// clock of its own, or one that counts what a request does: the first use in a
+// process opens the database pool to read the record, beside the request.
+func Testing_SetGuestUseDaysInMemory() func() {
+	previous := guestUseDayRecords.Swap(newGuestUseDayRecorder(
+		func(ctx context.Context) (map[server.Id]time.Time, error) {
+			return map[server.Id]time.Time{}, nil
+		},
+		func(ctx context.Context, networkId server.Id, day time.Time) error {
+			return nil
+		},
+		defaultGuestUseDayRecorderSettings(),
+	))
+	return func() { guestUseDayRecords.Store(previous) }
+}
 
 // observe never waits for the database: it is read and written beside the request.
 func (self *guestUseDayRecorder) observe(networkId server.Id, now time.Time) {

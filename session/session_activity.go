@@ -81,7 +81,7 @@ func (self *ClientSession) ObserveAuthenticatedUse() {
 		return
 	}
 	// also a sign-in from before each one had a session
-	guestUseDayRecords.observe(self.ByJwt.NetworkId, server.NowUtc())
+	guestUseDayRecords.Load().observe(self.ByJwt.NetworkId, server.NowUtc())
 	if self.ByJwt.SessionId == nil {
 		return
 	}
