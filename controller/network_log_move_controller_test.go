@@ -491,6 +491,44 @@ func TestNetworkLogMoveAcrossTheConversionToATeam(t *testing.T) {
 	})
 }
 
+// A log that went home from here is said to have, with the tip it stopped at, so that the store that took it writes on: its
+// head and its copy stay here and say nothing of who writes it. It can be looked at for its way back, and reserves
+// nothing. Once it came back it is here again.
+func TestNetworkLogMoveSaysThatALogWentHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		move := newLogMoveTest(t, ctx, "log-move-home")
+		move.designate()
+		move.must(move.run(NetworkLogMoveStepReserve))
+		tip := move.must(move.run(""))
+		here := move.state("adopted")
+
+		handback := func(statement string, values ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, statement, append([]any{move.networkId}, values...)...))
+			})
+		}
+		handback(`
+			INSERT INTO network_config_handback (network_id, handback_id, base_version, base_chain)
+			VALUES ($1, $2, $3, $4)
+		`, server.NewId(), int64(tip.N), tip.Chain)
+		if state := move.state(model.NetworkLogReleasedState); state.Tip.N != tip.N || !bytes.Equal(state.Tip.Chain, tip.Chain) ||
+			!bytes.Equal(state.GenesisSha256, here.GenesisSha256) || state.MoveId != nil {
+			t.Errorf("a log that went home: %+v", state)
+		}
+		move.must(&NetworkConfigAdoptArgs{Step: NetworkLogMoveStepCheck, ByteCount: 1 << 20})
+		move.must(move.run(NetworkLogMoveStepCheck))
+		again, againId := move.run(NetworkLogMoveStepReserve), server.NewId()
+		again.MoveId = &againId
+		move.refused("a reservation of a log that went home", again, http.StatusConflict, model.ConfigLogCodeAdopted)
+
+		handback(`UPDATE network_config_handback SET adopted_version = $2, adopted_chain = $3 WHERE network_id = $1`, int64(tip.N), tip.Chain)
+		move.state("adopted")
+		move.refused("a look at a log that is here", &NetworkConfigAdoptArgs{Step: NetworkLogMoveStepCheck}, http.StatusConflict, model.ConfigLogCodeAdopted)
+	})
+}
+
 // An adoption that names no move, a paid plan's own, meets no other log: refused while a move stands.
 func TestNetworkLogMoveKeepsAnotherAdoptionOut(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

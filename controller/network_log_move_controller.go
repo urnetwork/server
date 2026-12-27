@@ -242,7 +242,13 @@ func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 	if head == nil && arrival == nil || head == nil && args.MoveId != nil && arrival.MoveId != *args.MoveId {
 		return &NetworkConfigAdoptResult{}, nil
 	}
-	if head == nil || arrival != nil && arrival.State == model.NetworkLogArrivalAdopted {
+	released := false
+	if head != nil {
+		if released, err = model.NetworkLogReleased(ctx, networkId); err != nil {
+			return nil, networkLogMoveUnavailable(err)
+		}
+	}
+	if head == nil || !released && arrival != nil && arrival.State == model.NetworkLogArrivalAdopted {
 		result := &NetworkConfigAdoptResult{State: arrival.State.String(), MoveId: &arrival.MoveId, GenesisSha256: arrival.GenesisSha256}
 		if arrival.Tip != nil {
 			result.Tip = configPinResult(arrival.Tip)
@@ -257,8 +263,13 @@ func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 	if err != nil {
 		return nil, networkLogMoveUnavailable(err)
 	}
+	state := model.NetworkLogArrivalAdopted.String()
+	if released {
+		// it stopped here, and a store of the network's own goes on with it
+		state = model.NetworkLogReleasedState
+	}
 	return &NetworkConfigAdoptResult{
-		State:         model.NetworkLogArrivalAdopted.String(),
+		State:         state,
 		Tip:           &NetworkConfigPinResult{N: head.Version, Chain: head.Chain},
 		GenesisSha256: genesisSha256,
 	}, nil
@@ -378,6 +389,12 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 	local, _, err := model.NetworkLogLocal(ctx, networkId)
 	if err != nil {
 		return nil, networkLogMoveUnavailable(err)
+	}
+	if !local {
+		// a log that went home stays there when the network pays again, until it comes back
+		if local, err = model.NetworkLogReleased(ctx, networkId); err != nil {
+			return nil, networkLogMoveUnavailable(err)
+		}
 	}
 	credit, err := model.ReadNetworkStorageCredit(ctx, networkId, 0, 0)
 	if err != nil {
