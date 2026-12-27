@@ -513,8 +513,9 @@ func TestAllRunsApisAndTheWorkersWritersSideBySide(t *testing.T) {
 		}()
 
 		world.requireRevThroughEachRole()
-		// the rest at the time the appends always ran at, 21 minutes past real time
-		clock.Advance(time.Hour)
+		// the rest at real time: an append's create carries a deadline by the wall clock (DESIGN 7.9's settle wait), which
+		// the fake store judges by this one
+		clock.Advance(server.NowUtc().Sub(clock.Now()))
 
 		// appends: a network's log through api's sequencer, three bases with statements between them
 		suiteSettings := sidecartest.DefaultAdmissionSuiteSettings()
