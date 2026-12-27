@@ -259,7 +259,7 @@ func TestApiStepWaitsForRestoredSince(t *testing.T) {
 		}
 		deps := testApiStepDeps(cluster, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), true, server.NowUtc())
 		set := deps.RestoredSince
-		for name, since := range map[string]time.Time{"unset": {}, "an earlier restore's": set().Add(-24 * time.Hour)} {
+		for name, since := range map[string]time.Time{"unset": {}, "later than the older dump": set().Add(time.Hour)} {
 			deps.RestoredSince = func() time.Time { return since }
 			err = RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}})
 			if !errors.Is(err, ErrRestoredSinceUnset) || !strings.Contains(err.Error(), "restored_since: 2026-11-06T01:00:00Z") {
@@ -270,6 +270,24 @@ func TestApiStepWaitsForRestoredSince(t *testing.T) {
 		deps.RestoredSince = set
 		connect.AssertEqual(t, RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}}), nil)
 		connect.AssertEqual(t, testListDetail(t, incident, ListKindRestoredSince, incident.IncidentId()), "2026-11-06T01:00:00Z")
+	})
+}
+
+// An earlier restore's time may stay in the file: the devices then send what they signed since the first one.
+func TestApiStepTakesAnEarlierRestoredSince(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		incident := testIncident(t, IncidentKindPostgres)
+		testMarkRestoredDatabase(t, ctx, incident.IncidentId())
+		cluster, err := testFakeBlobs(t).FirstCluster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := testApiStepDeps(cluster, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), true, server.NowUtc())
+		earlier := deps.RestoredSince().Add(-24 * time.Hour)
+		deps.RestoredSince = func() time.Time { return earlier }
+		connect.AssertEqual(t, RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}}), nil)
+		connect.AssertEqual(t, testListDetail(t, incident, ListKindRestoredSince, incident.IncidentId()), "2026-11-05T01:00:00Z")
 	})
 }
 

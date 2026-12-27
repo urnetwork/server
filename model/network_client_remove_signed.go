@@ -35,6 +35,10 @@ package model
 //	kept       the admin event alone, its request id derived from the statement's id (sidecar.StatementId), never
 //	           the statement: a retry of the same bytes, which the device sends until api answers, finds the event
 //	           and applies nothing twice
+//	restored   an event from after the backup that the database was restored from (sidecar.yml's restored_since) may
+//	           come from a newer dump than the one that holds the sessions' ends. So a removal with such an event is
+//	           judged as a new one and ends its sign-ins again, with no second event. The rows show which devices it
+//	           took out: those revoked since the backup
 //
 // A refusal answers in the 200's error object with its code, and the device drops the statement's record; a read that
 // fails answers 5xx, which the device asks again past (sidecar's sidecarRemoveAnswered). Pro and Team are unchanged: a
@@ -498,6 +502,46 @@ func readRemoveClientSignedActiveClientIdsInTx(ctx context.Context, tx server.Pg
 	return
 }
 
+// When the removal of requestId was carried out here, by its admin event, nil where it wasn't.
+func readRemoveClientSignedEventTimeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, requestId server.Id) (eventTime *time.Time) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT MAX(event_time)
+			FROM network_admin_event
+			WHERE network_id = $1 AND request_id = $2
+		`,
+		networkId,
+		requestId,
+	).Scan(&eventTime))
+	return
+}
+
+// Which of the network's sidecarIds were revoked at since or later.
+func readRemoveClientSignedRevokedSinceInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarIds []server.Id, since time.Time) (revokedSidecarIds []server.Id) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT sidecar_id
+			FROM sidecar_identity
+			WHERE network_id = $1 AND sidecar_id = ANY($2) AND status <> $3 AND $4 <= revoke_time
+			ORDER BY sidecar_id
+		`,
+		networkId,
+		sidecarIds,
+		SidecarIdentityStatusActive,
+		since.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var sidecarId server.Id
+			server.Raise(result.Scan(&sidecarId))
+			revokedSidecarIds = append(revokedSidecarIds, sidecarId)
+		}
+	})
+	return
+}
+
 // POST /network/remove-client {signed}: see the file header. Called by RemoveNetworkClient for a request that carries
 // signed.
 func removeNetworkClientSigned(
@@ -555,6 +599,7 @@ func removeNetworkClientSigned(
 	var removedSidecarIds, removedClientIds []server.Id
 	var signIns *removedSignIns
 	applied := false
+	restoredSince := server.CurrentSidecarConfig().RestoredSince()
 	// Read committed, as remove-client. A retry sees the first commit after the statement lock, and each read
 	// after an identity lock sees any rebind that committed while the removal waited.
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -566,7 +611,8 @@ func removeNetworkClientSigned(
 			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 			"remove-client-signed:"+networkId.String()+":"+requestId.String(),
 		))
-		if configLogEffectAppliedInTx(ctx, tx, networkId, requestId) {
+		eventTime := readRemoveClientSignedEventTimeInTx(ctx, tx, networkId, requestId)
+		if eventTime != nil && !networkLogRemovalSinceBackup(eventTime.UnixMilli(), restoredSince) {
 			return
 		}
 		ownerId, found := lockRemoveClientSignedNetworkInTx(ctx, tx, networkId)
@@ -624,7 +670,14 @@ func removeNetworkClientSigned(
 			removedClientIds = readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, removedSidecarIds)
 		}
 		now := server.NowUtc()
-		signedOutSidecarIds, admittedSidecarIds := statement.signIns(removedSidecarIds, removeClient.Admitted)
+		signInSidecarIds := removedSidecarIds
+		if eventTime != nil {
+			signInSidecarIds = append(
+				slices.Clone(removedSidecarIds),
+				readRemoveClientSignedRevokedSinceInTx(ctx, tx, networkId, subjectSidecarIds, restoredSince.Add(-networkLogRemovalBackupMargin))...,
+			)
+		}
+		signedOutSidecarIds, admittedSidecarIds := statement.signIns(signInSidecarIds, removeClient.Admitted)
 		signIns = lockRemovedSignInsInTx(ctx, tx, &signInRemoval{
 			networkId:          networkId,
 			sidecarIds:         signedOutSidecarIds,
@@ -638,7 +691,9 @@ func removeNetworkClientSigned(
 		}
 		signIns.endInTx(removeCtx, tx)
 		removedClientIds = append(removedClientIds, signIns.deviceClientIds...)
-		AddAdminEventInTx(ctx, tx, event)
+		if eventTime == nil {
+			AddAdminEventInTx(ctx, tx, event)
+		}
 		applied = true
 	}, server.TxReadCommitted)
 
