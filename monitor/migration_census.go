@@ -53,6 +53,21 @@ func (self MigrationCensusSettings) validate() error {
 	return nil
 }
 
+// The census is over one of its owner's bounds, so the check has no verdict.
+// Access to the database is not at fault, and only a new monitor ends it: the
+// alert names the bound, which would otherwise read as an unreachable source
+// for as long as it stands.
+type migrationCensusBoundError struct {
+	// A fixed name, safe to show in an alert.
+	bound string
+	// What was over it.
+	over string
+}
+
+func (self *migrationCensusBoundError) Error() string {
+	return "migration census not checked: " + self.over
+}
+
 type migrationCensusContextKey struct{}
 
 // Only the completed, validated physical observation publishes these fields.
@@ -114,7 +129,7 @@ func migrationSqlTokens(query string, maximumNesting int) ([]migrationSqlToken, 
 					offset++
 				}
 				if comments > maximumNesting {
-					return nil, errors.New("migration SQL comment nesting exceeded")
+					return nil, &migrationCensusBoundError{bound: "nesting", over: "SQL comment nesting exceeded"}
 				}
 			}
 			if comments != 0 {
@@ -173,7 +188,7 @@ func migrationSqlTokens(query string, maximumNesting int) ([]migrationSqlToken, 
 			delimiters = append(delimiters, value)
 			depth++
 			if depth > maximumNesting {
-				return nil, errors.New("migration SQL nesting exceeded")
+				return nil, &migrationCensusBoundError{bound: "nesting", over: "SQL nesting exceeded"}
 			}
 			offset++
 			continue
@@ -224,10 +239,17 @@ type migrationCensusPlan struct {
 // Split only the closed WITH ... SELECT ... FROM version source shape. Each
 // expression remains byte-identical and every original position occurs once.
 func planMigrationCensus(query string, settings MigrationCensusSettings) (*migrationCensusPlan, error) {
-	if err := settings.validate(); err != nil || len(query) > settings.MaximumInputBytes {
-		return nil, errors.New("migration census input exceeds its owner bounds")
+	if err := settings.validate(); err != nil {
+		return nil, err
+	}
+	if len(query) > settings.MaximumInputBytes {
+		return nil, &migrationCensusBoundError{bound: "input-bytes", over: "input exceeds its owner bound"}
 	}
 	tokens, err := migrationSqlTokens(query, settings.MaximumNesting)
+	var overBound *migrationCensusBoundError
+	if errors.As(err, &overBound) {
+		return nil, err
+	}
 	if err != nil || len(tokens) == 0 || tokens[0].word != "WITH" {
 		return nil, errors.New("migration census source shape is invalid")
 	}
@@ -262,7 +284,7 @@ func planMigrationCensus(query string, settings MigrationCensusSettings) (*migra
 	}
 	expressions = append(expressions, query[start:tokens[fromAt].start])
 	if len(expressions) > settings.MaximumColumns {
-		return nil, errors.New("migration census column count exceeded")
+		return nil, &migrationCensusBoundError{bound: "columns", over: "column count exceeded"}
 	}
 	digest := sha256.Sum256([]byte(query))
 	plan := &migrationCensusPlan{settings: settings, digest: hex.EncodeToString(digest[:]), columns: len(expressions)}
@@ -295,12 +317,12 @@ func planMigrationCensus(query string, settings MigrationCensusSettings) (*migra
 			}
 		}
 		if len(expression) > remaining {
-			return nil, fmt.Errorf("migration census column %d exceeds its statement byte bound", offset+len(values))
+			return nil, &migrationCensusBoundError{bound: "statement-bytes", over: fmt.Sprintf("column %d exceeds its statement byte bound", offset+len(values))}
 		}
 		values = append(values, expression)
 		remaining -= len(expression)
 		if len(plan.batches) >= settings.MaximumBatches {
-			return nil, errors.New("migration census batch count exceeded")
+			return nil, &migrationCensusBoundError{bound: "batches", over: "batch count exceeded"}
 		}
 	}
 	if len(values) != 0 {

@@ -48,11 +48,11 @@ func newCloseRetryFixture(t testing.TB, ctx context.Context) closeRetryFixture {
 	}
 	originId, _, err := model.CreateContract(ctx, payerNetworkId, sourceId, providerNetworkId, destinationId, grant)
 	if err != nil {
-		t.Fatal("synthetic origin creation failed")
+		t.Fatal("synthetic origin creation failed", err)
 	}
 	companionId, _, err := model.CreateCompanionContract(ctx, providerNetworkId, destinationId, payerNetworkId, sourceId, grant, time.Hour)
 	if err != nil {
-		t.Fatal("synthetic companion creation failed")
+		t.Fatal("synthetic companion creation failed", err)
 	}
 	if model.CloseContract(ctx, companionId, destinationId, 0, false) != nil || model.CloseContract(ctx, companionId, sourceId, 4*grant, false) != nil {
 		t.Fatal("synthetic over-grant closes did not enter dispute")

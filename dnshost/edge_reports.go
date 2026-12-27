@@ -76,7 +76,8 @@ func (self *EdgeReports) RecordEdgeReport(ctx context.Context, root string, repo
 }
 
 // Reads root's hash whole, a few hundred bytes a block, and keeps each entry this release reads whose report
-// time is within keep before now.
+// time is no more than keep before now. One from after now is read too: another API block took it, on a clock ahead
+// of this one's, or it landed since now was read, and an entry left out is a block nobody waits for.
 func (self *EdgeReports) EdgeReports(ctx context.Context, root string, now time.Time, keep time.Duration) ([]*dnsservice.DnsEdgeReport, error) {
 	fieldValues, err := self.redis.HashGetAll(ctx, DnsEdgesKey(root))
 	if err != nil {
@@ -88,8 +89,7 @@ func (self *EdgeReports) EdgeReports(ctx context.Context, root string, now time.
 		if err != nil || report.Key() != field {
 			continue
 		}
-		age := now.Sub(report.ReportTime)
-		if age < 0 || keep < age {
+		if keep < now.Sub(report.ReportTime) {
 			continue
 		}
 		reports = append(reports, report)

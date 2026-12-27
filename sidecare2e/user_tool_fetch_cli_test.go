@@ -15,6 +15,13 @@ import (
 // Exposes the normal CLI control methods on an isolated socket for an enrolled device.
 func newUserPay2Cli(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar) *userGatewayCli {
 	t.Helper()
+	return newUserPay2CliOf(t, ctx, executable, running, nil)
+}
+
+// newUserPay2Cli over compute, which says whose terminal it is: a person's own is told of the storage reserve, which an
+// agent's balance leaves out.
+func newUserPay2CliOf(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, compute *sidecar.DaemonComputeBackends) *userGatewayCli {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ur-pay2-")
 	if err != nil {
 		t.Fatal(err)
@@ -46,12 +53,23 @@ func newUserPay2Cli(t testing.TB, ctx context.Context, executable string, runnin
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range slices.Concat(sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil)) {
+	// What the desktop sdk reads of the daemon it finds beside the terminal's compute verbs.
+	identity := running.Identity()
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
+	methods := slices.Concat(sidecar.DaemonComputeMethods(compute), sidecar.DaemonComputeTermsMethods(nil),
+		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), status})
+	for _, method := range methods {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+	return &userGatewayCli{daemon: daemon, executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
 	}}

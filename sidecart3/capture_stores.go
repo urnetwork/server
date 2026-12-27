@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -200,7 +201,8 @@ func CaptureStoreRows(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 	return report, nil
 }
 
-// Every object of every cluster, each an item that streams its key, metadata and body.
+// Every object of every cluster, each an item that streams its key, metadata and body. One gone since the listing is its
+// key alone, as a Redis key gone since the SCAN is.
 func captureObjects(ctx context.Context, blobs sidecar.BlobStore, settings *CaptureStoresSettings, report *CaptureStoresReport) []*sidecartest.PrivacyItem {
 	items := []*sidecartest.PrivacyItem{}
 	clusters := []sidecar.BlobCluster{}
@@ -246,6 +248,12 @@ func captureObjectItem(ctx context.Context, cluster sidecar.BlobCluster, key str
 		Name:  "object " + cluster.ClusterId() + " " + key,
 		Open: func() (io.ReadCloser, error) {
 			object, err := cluster.Get(ctx, key)
+			if errors.Is(err, sidecar.ErrBlobNotFound) {
+				if _, headErr := cluster.Head(ctx, key); errors.Is(headErr, sidecar.ErrBlobNotFound) {
+					// a block deleted it since the listing, as an index page a newer one replaces
+					return io.NopCloser(strings.NewReader(key)), nil
+				}
+			}
 			if err != nil {
 				report.failed(fmt.Errorf("reading %s on %s: %w", key, cluster.ClusterId(), err))
 				// the key alone, which is data too
@@ -327,15 +335,24 @@ func (self *capturePartReader) Close() error {
 	return nil
 }
 
-// Every Redis key of the test's database on every master, each an item that streams its name, DUMP's payload and its
-// values a range at a time.
-func captureRedis(ctx context.Context, settings *CaptureStoresSettings, report *CaptureStoresReport) (items []*sidecartest.PrivacyItem) {
+// Every Redis key name of the test's database on every master, sorted: what the schema guard and a case's leftovers
+// read. settings nil takes the defaults.
+func RedisKeyNames(ctx context.Context, settings *CaptureStoresSettings) (keys []string, returnErr error) {
 	defer func() {
 		// server.Redis raises a pool's failure as a panic
 		if recovered := recover(); recovered != nil {
-			items = append(items, captureUnread(sidecartest.PrivacyClassRedis, "the capture's Redis", fmt.Errorf("%v", recovered), report))
+			returnErr = fmt.Errorf("the test's Redis: %v", recovered)
 		}
 	}()
+	if settings == nil {
+		settings = DefaultCaptureStoresSettings()
+	}
+	_, keys, returnErr = captureRedisKeys(ctx, settings)
+	return keys, returnErr
+}
+
+// The test database's client, and every key name on every master, each once, sorted.
+func captureRedisKeys(ctx context.Context, settings *CaptureStoresSettings) (server.RedisClient, []string, error) {
 	var client server.RedisClient
 	server.Redis(ctx, func(redisClient server.RedisClient) {
 		client = redisClient
@@ -366,11 +383,23 @@ func captureRedis(ctx context.Context, settings *CaptureStoresSettings, report *
 	} else {
 		err = scanNode(ctx, client)
 	}
+	sort.Strings(keys)
+	return client, slices.Compact(keys), err
+}
+
+// Every Redis key of the test's database on every master, each an item that streams its name, DUMP's payload and its
+// values a range at a time.
+func captureRedis(ctx context.Context, settings *CaptureStoresSettings, report *CaptureStoresReport) (items []*sidecartest.PrivacyItem) {
+	defer func() {
+		// server.Redis raises a pool's failure as a panic
+		if recovered := recover(); recovered != nil {
+			items = append(items, captureUnread(sidecartest.PrivacyClassRedis, "the capture's Redis", fmt.Errorf("%v", recovered), report))
+		}
+	}()
+	client, keys, err := captureRedisKeys(ctx, settings)
 	if err != nil {
 		items = append(items, captureUnread(sidecartest.PrivacyClassRedis, "SCAN", err, report))
 	}
-	sort.Strings(keys)
-	keys = slices.Compact(keys)
 	for _, key := range keys {
 		items = append(items, &sidecartest.PrivacyItem{
 			Class: sidecartest.PrivacyClassRedis,

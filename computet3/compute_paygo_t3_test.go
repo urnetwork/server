@@ -20,6 +20,8 @@ type testPaygoMeter struct {
 	reports   map[string]int
 	loseNext  bool
 	payerGone bool
+	// The subscriptions a closure ended, in order.
+	ended []string
 }
 
 // Return a synthetic setup address without contacting a payment service.
@@ -46,8 +48,35 @@ func (self *testPaygoMeter) PaygoMeter(ctx context.Context, item *model.ComputeP
 	return nil
 }
 
-// A network whose $10 initial purchase is outside its first seven days.
+// Record a deleted network's subscription ended.
+func (self *testPaygoMeter) PaygoEnd(ctx context.Context, billing *model.ComputePaygoBilling) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.ended = append(self.ended, billing.StripeSub)
+	return nil
+}
+
+// How often subscriptionId was ended.
+func (self *testPaygoMeter) endCount(subscriptionId string) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	count := 0
+	for _, ended := range self.ended {
+		if ended == subscriptionId {
+			count += 1
+		}
+	}
+	return count
+}
+
+// A Team's network whose $10 initial purchase is outside its first seven days.
 func testPaygoNetwork(t3 *computeT3) (*computeT3Renewing, *model.ComputePaygoBilling, *testPaygoMeter) {
+	t3.t.Helper()
+	return testPaygoNetworkOf(t3, true)
+}
+
+// The same, a Team's network or a person's own.
+func testPaygoNetworkOf(t3 *computeT3, team bool) (*computeT3Renewing, *model.ComputePaygoBilling, *testPaygoMeter) {
 	t3.t.Helper()
 	now := time.Date(2027, time.January, 12, 12, 0, 0, 0, time.UTC)
 	t3.mustExec(model.ComputeChargePartitionStatement(now))
@@ -57,7 +86,7 @@ func testPaygoNetwork(t3 *computeT3) (*computeT3Renewing, *model.ComputePaygoBil
 	setup := &model.ComputePaygoBilling{
 		ComputePaygo: model.ComputePaygo{NetworkId: network.networkId, StripeSub: "sub_" + network.networkId.String(), CapNanoUsd: computeT3Usd(15)},
 		CustomerId:   "cus_team", ItemId: "si_blocks", SetupId: "cs_" + network.networkId.String(), MemberId: network.payerId,
-		PayerHash: network.payer("fp_" + network.card), Anchor: now.Add(-time.Hour), Team: true,
+		PayerHash: network.payer("fp_" + network.card), Anchor: now.Add(-time.Hour), Team: team,
 	}
 	if err := controller.ComputePaygoActivate(network.env, t3.ctx, network.settings, setup, ""); err != nil {
 		t3.t.Fatal(err)

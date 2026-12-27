@@ -47,14 +47,15 @@ const (
 	testRedisLeaseAcquireBound = 2 * time.Minute
 	// How often a waiting setup looks for holders whose process has ended.
 	testRedisLeaseInspectInterval = time.Second
+	// A setup that has not looked for this long has left the line.
+	testRedisLeaseWaiterGoneAfter = 5 * time.Second
 )
 
-// Takes a lease from a holder whose process has ended, only while the key
-// still holds exactly the observed holder.
+// Frees the database of a holder whose process has ended, for the first in
+// line, only while the key still holds exactly the observed holder.
 const testRedisLeaseReclaimScript = `
 	if redis.call("get", KEYS[1]) == ARGV[1] then
-		redis.call("set", KEYS[1], ARGV[2], "px", ARGV[3])
-		return 1
+		return redis.call("del", KEYS[1])
 	end
 	return 0
 `
@@ -78,8 +79,9 @@ const testRedisLeaseOwnerVersion = 2
 // The lease value setup writes. Every lease script compares it as an opaque
 // owner token; a waiting setup reads it to name the holder. A process on the
 // same boot, in the same PID namespace and of the same user can also tell from
-// /proc whether the holder still runs. Any other holder, including one written
-// as a bare token, keeps its lease until it is released or expires.
+// the process table whether the holder still runs (readTestProcessStat). Any
+// other holder, including one written as a bare token, keeps its lease until it
+// is released or expires.
 type testRedisLeaseOwner struct {
 	Version      int    `json:"v"`
 	Token        string `json:"token"`
@@ -94,8 +96,8 @@ type testRedisLeaseOwner struct {
 	AcquiredAt   int64  `json:"at"`
 }
 
-// This process as a lease holder. Without Linux /proc the identity is
-// incomplete, and no lease it holds is ever taken before it expires.
+// This process as a lease holder. Where the process table cannot be read the
+// identity is incomplete, and no lease it holds is ever taken before it expires.
 var testRedisLeaseLocalIdentity = sync.OnceValue(func() testRedisLeaseOwner {
 	identity := testRedisLeaseOwner{
 		Version:    testRedisLeaseOwnerVersion,
@@ -104,12 +106,7 @@ var testRedisLeaseLocalIdentity = sync.OnceValue(func() testRedisLeaseOwner {
 		Uid:        os.Getuid(),
 	}
 	identity.Host, _ = os.Hostname()
-	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
-		identity.BootId = strings.TrimSpace(string(boot))
-	}
-	if namespace, err := os.Readlink("/proc/self/ns/pid"); err == nil {
-		identity.PidNamespace = namespace
-	}
+	identity.BootId, identity.PidNamespace = testProcessBoot()
 	if _, start, err := readTestProcessStat(identity.Pid); err == nil {
 		identity.StartTicks = start
 	}
@@ -136,8 +133,8 @@ func parseTestRedisLeaseOwner(value string) (testRedisLeaseOwner, bool) {
 }
 
 // Reports whether the holder's process has ended. Only a holder recorded on
-// this boot, in this PID namespace and by this user is checked: its /proc
-// entry is then visible here, and a reused PID has a later start time.
+// this boot, in this PID namespace and by this user is checked: its process is
+// then visible here, and a reused PID has another start time.
 func (self testRedisLeaseOwner) ended(local testRedisLeaseOwner) bool {
 	if self.BootId == "" || self.PidNamespace == "" || self.StartTicks == 0 ||
 		self.BootId != local.BootId || self.PidNamespace != local.PidNamespace || self.Uid != local.Uid {
@@ -151,29 +148,6 @@ func (self testRedisLeaseOwner) ended(local testRedisLeaseOwner) bool {
 		return false
 	}
 	return start != self.StartTicks || state == 'Z' || state == 'X'
-}
-
-// The state and start time (clock ticks after boot) of a process, from
-// /proc/<pid>/stat. The command name may hold spaces and parentheses, so the
-// fields are read after its last closing parenthesis.
-func readTestProcessStat(pid int) (byte, uint64, error) {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, 0, err
-	}
-	end := strings.LastIndexByte(string(stat), ')')
-	if end < 0 {
-		return 0, 0, errors.New("malformed process stat")
-	}
-	fields := strings.Fields(string(stat[end+1:]))
-	if len(fields) < 20 || len(fields[0]) != 1 {
-		return 0, 0, errors.New("malformed process stat")
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	if err != nil {
-		return 0, 0, err
-	}
-	return fields[0][0], start, nil
 }
 
 // Names every candidate's holder for a setup that could not lease one.
@@ -208,7 +182,7 @@ func describeTestRedisLeaseHolders(client *redis.Client, candidates []int) strin
 			test = "a fixture of " + owner.Executable
 		}
 		holders = append(holders, fmt.Sprintf(
-			"db %d by %s (pid %d on %s, held %s, expires in %s)",
+			"db %d by %s (pid %d on %s, asked for %s ago, expires in %s)",
 			db, test, owner.Pid, owner.Host, now.Sub(time.UnixMilli(owner.AcquiredAt)).Round(time.Second), expires,
 		))
 	}
@@ -326,20 +300,38 @@ func acquireTestRedisDbLease(
 	offset int,
 	ttl time.Duration,
 ) *testRedisDbLease {
-	options := &redis.Options{
-		Addr:         authority,
-		Password:     password,
-		DB:           testRedisLeaseCoordinatorDb,
-		DialTimeout:  5 * time.Second,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
-		// The bounded outer setup retry passes one deadline through every
-		// internal command and dial attempt instead of letting one nested
-		// retry extend beyond the setup horizon.
-		ContextTimeoutEnabled: true,
+	return acquireTestRedisDbLeases(ctx, authority, password, reservedDb, token, offset, ttl, 1)[0]
+}
+
+// Leases count databases at one moment, or none: a setup never holds one while
+// it waits for another. Setups are served in the order they asked.
+func acquireTestRedisDbLeases(
+	ctx context.Context,
+	authority string,
+	password string,
+	reservedDb int,
+	token string,
+	offset int,
+	ttl time.Duration,
+	count int,
+) []*testRedisDbLease {
+	newClient := func() *redis.Client {
+		options := &redis.Options{
+			Addr:         authority,
+			Password:     password,
+			DB:           testRedisLeaseCoordinatorDb,
+			DialTimeout:  5 * time.Second,
+			ReadTimeout:  5 * time.Second,
+			WriteTimeout: 5 * time.Second,
+			// The bounded outer setup retry passes one deadline through every
+			// internal command and dial attempt instead of letting one nested
+			// retry extend beyond the setup horizon.
+			ContextTimeoutEnabled: true,
+		}
+		configureTestEnvRedisDial(currentTestEnvDialGuard(), options, NewDialer(options.DialTimeout).DialContext)
+		return redis.NewClient(options)
 	}
-	configureTestEnvRedisDial(currentTestEnvDialGuard(), options, NewDialer(options.DialTimeout).DialContext)
-	client := redis.NewClient(options)
+	client := newClient()
 
 	var config map[string]string
 	err := retryTestRedisLeaseConnectionOperation(ctx, func(operationCtx context.Context) error {
@@ -357,36 +349,39 @@ func acquireTestRedisDbLease(
 		panic(fmt.Errorf("parse redis logical database count %q: %w", config["databases"], err))
 	}
 	candidates := testRedisDbCandidates(databaseCount, reservedDb, offset)
-	if len(candidates) == 0 {
+	if len(candidates) < count {
 		client.Close()
 		panic(fmt.Errorf(
-			"redis has no test database besides coordinator db %d and reserved db %d",
+			"redis has %d test databases besides coordinator db %d and reserved db %d, and the test needs %d",
+			len(candidates),
 			testRedisLeaseCoordinatorDb,
 			reservedDb,
+			count,
 		))
+	}
+	waiter := &testRedisLeaseWaiter{
+		client:    client,
+		lineKey:   testRedisLeaseLineKey,
+		lookKey:   testRedisLeaseLookKey,
+		owner:     token,
+		count:     count,
+		ttl:       ttl,
+		goneAfter: testRedisLeaseWaiterGoneAfter,
+	}
+	for _, db := range candidates {
+		waiter.leaseKeys = append(waiter.leaseKeys, testRedisLeaseKey(db))
 	}
 
 	// Past the caller's deadline, name every holder rather than only the
 	// deadline: a full pool otherwise looks like a hang.
 	failWait := func(cause error) {
+		waiter.leave()
 		holders := describeTestRedisLeaseHolders(client, candidates)
 		client.Close()
 		panic(fmt.Errorf("wait for redis test database lease: %w; holders of the %d candidate databases: %s", cause, len(candidates), holders))
 	}
-	newLease := func(db int, key string) *testRedisDbLease {
-		lease := &testRedisDbLease{
-			client:      client,
-			db:          db,
-			key:         key,
-			releasedKey: fmt.Sprintf("urnetwork:server-test:redis-db-lease-released:%s", token),
-			token:       token,
-		}
-		lease.startRenewal(ttl)
-		return lease
-	}
-	// A holder whose process has ended cannot release its lease. Take it back
-	// only while the key still names that exact holder.
-	reclaim := func() *testRedisDbLease {
+	// A holder whose process has ended cannot release its lease.
+	reclaim := func() {
 		local := testRedisLeaseLocalIdentity()
 		for _, db := range candidates {
 			key := testRedisLeaseKey(db)
@@ -398,61 +393,51 @@ func acquireTestRedisDbLease(
 			if !ok || !owner.ended(local) {
 				continue
 			}
-			reclaimed, err := client.Eval(ctx, testRedisLeaseReclaimScript, []string{key}, value, token, max(int64(1), ttl.Milliseconds())).Int64()
+			reclaimed, err := client.Eval(ctx, testRedisLeaseReclaimScript, []string{key}, value).Int64()
 			if err == nil && reclaimed == 1 {
 				glog.Infof("[test]reclaimed redis test db %d from %s (pid %d), whose process has ended\n", db, owner.Test, owner.Pid)
-				return newLease(db, key)
 			}
 		}
-		return nil
 	}
 	var inspected time.Time
 
 	for {
-		for _, db := range candidates {
-			key := testRedisLeaseKey(db)
-			var acquired bool
-			err := retryTestRedisLeaseConnectionOperation(ctx, func(operationCtx context.Context) error {
-				var operationErr error
-				acquired, operationErr = client.SetNX(operationCtx, key, token, ttl).Result()
-				return operationErr
-			})
-			if err != nil {
-				if ctx.Err() != nil {
-					failWait(ctx.Err())
+		var taken []int
+		err := retryTestRedisLeaseConnectionOperation(ctx, func(operationCtx context.Context) error {
+			var operationErr error
+			taken, operationErr = waiter.look(operationCtx)
+			return operationErr
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				failWait(ctx.Err())
+			}
+			waiter.leave()
+			client.Close()
+			panic(fmt.Errorf("lease a redis test db: %w", err))
+		}
+		if 0 < len(taken) {
+			leases := []*testRedisDbLease{}
+			for _, i := range taken {
+				if 0 < len(leases) {
+					client = newClient()
 				}
-				client.Close()
-				panic(fmt.Errorf("lease redis test db %d: %w", db, err))
-			}
-			if !acquired {
-				// A lost SET response that go-redis retried internally reports
-				// not-acquired while the key already holds this process's
-				// token. Nothing else can write this token, so claim the lease.
-				var current string
-				getErr := retryTestRedisLeaseConnectionOperation(ctx, func(operationCtx context.Context) error {
-					var operationErr error
-					current, operationErr = client.Get(operationCtx, key).Result()
-					return operationErr
-				})
-				if getErr != nil && !errors.Is(getErr, redis.Nil) {
-					if ctx.Err() != nil {
-						failWait(ctx.Err())
-					}
-					client.Close()
-					panic(fmt.Errorf("verify redis test db %d lease owner: %w", db, getErr))
+				lease := &testRedisDbLease{
+					client:      client,
+					db:          candidates[i],
+					key:         waiter.leaseKeys[i],
+					releasedKey: fmt.Sprintf("urnetwork:server-test:redis-db-lease-released:%d:%s", candidates[i], token),
+					token:       token,
 				}
-				acquired = getErr == nil && current == token
+				lease.startRenewal(ttl)
+				leases = append(leases, lease)
 			}
-			if acquired {
-				return newLease(db, key)
-			}
+			return leases
 		}
 
 		if testRedisLeaseInspectInterval <= time.Since(inspected) {
 			inspected = time.Now()
-			if lease := reclaim(); lease != nil {
-				return lease
-			}
+			reclaim()
 		}
 
 		select {
@@ -974,10 +959,37 @@ type TestEnv struct {
 	Warmup            bool
 	RerunCount        int
 	RerunTimeout      time.Duration
+	// How long before the test's deadline, its binary's -timeout, the context of each attempt's t ends, so that a wait
+	// on it fails with what it waited for where the binary's own end prints goroutines alone. 0 leaves t's context as
+	// it is, and so does a deadline nearer than twice this at the start.
+	LastWordsTimeout time.Duration
+	// How many logical Redis databases each attempt leases beside its own, for
+	// Testing_LeaseRedisDb to hand out. They are leased together with its own.
+	RedisInstanceDbs int
 
+	// Runs once the Postgres database is ready and no Redis database is leased.
+	beforeRedisLeaseForTest func(context.Context, string)
 	// Force an external sweep between lease release and the end of this
 	// fixture's teardown, which leaves its database to be dropped.
 	beforePgDbDropForTest func(context.Context, string)
+}
+
+// Cuts a freshly migrated test database over to each partitioned layout a
+// URNETWORK_TEST_*_PARTITIONS switch asks for. TestEnv does so where it applies
+// the migrations; a test that applies them itself calls it to keep the switches.
+func Testing_ApplyPartitionSwitches(ctx context.Context) {
+	if testContractPartitions() {
+		Testing_PartitionContracts(ctx)
+	}
+	if testProviderWorkSessionPartitions() {
+		Testing_PartitionProviderWorkSessionEvents(ctx)
+	}
+	if testFinishedTaskPartitions() {
+		Testing_PartitionFinishedTasks(ctx, TestingFinishedTaskCutoverDay(NowUtc()))
+	}
+	if testTransferDebitJournalPartitions() {
+		Testing_PartitionTransferDebitJournal(ctx, TestingTransferDebitJournalCutoverDay(NowUtc()))
+	}
 }
 
 // testEnvTeardownBound is how long a failed attempt waits for teardown
@@ -1010,6 +1022,9 @@ type testEnvFixture struct {
 	// flush of that database (testEnvRedisFlush*).
 	redisLease *testRedisDbLease
 	redisFlush atomic.Int32
+	// The databases leased with it, and how many of them the test has taken.
+	redisInstanceLeases    []*testRedisDbLease
+	redisInstanceTakeCount int
 }
 
 const (
@@ -1051,8 +1066,18 @@ func (self *testEnvFixture) releaseAbandonedRedisLease(testName string) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	lease.release(ctx)
+	self.releaseRedisLeases(ctx)
 	glog.Infof("[test_env]released the redis test db %d lease of the abandoned teardown of %s\n", lease.db, testName)
+}
+
+// Gives back every database of the fixture that is not given back yet.
+func (self *testEnvFixture) releaseRedisLeases(ctx context.Context) {
+	if self.redisLease != nil {
+		defer self.redisLease.release(ctx)
+	}
+	for _, lease := range self.redisInstanceLeases {
+		defer lease.release(ctx)
+	}
 }
 
 // The test whose setup is running, for the lease record other setups read.
@@ -1396,7 +1421,12 @@ func (self *TestEnv) runWithSetup(
 	for i := 0; i < n; i += 1 {
 		// Each attempt runs against a retryTB wrapper, so a failed assertion is
 		// recorded locally instead of failing the real *testing.T (see retryTB).
-		tb := &retryTB{TB: t, propagateLateFailure: failFast}
+		tb := &retryTB{TB: t, onlyAttempt: failFast}
+		if deadline, ok := t.Deadline(); ok && 0 < self.LastWordsTimeout && 2*self.LastWordsTimeout < time.Until(deadline) {
+			ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-self.LastWordsTimeout))
+			t.Cleanup(cancel)
+			tb.ctx = ctx
+		}
 		var panicValue any
 		var panicStack []byte
 		attemptReturned := false
@@ -1467,6 +1497,7 @@ func (self *TestEnv) runWithSetup(
 				}
 			}()
 			defer testTxIoAudit(t.Name())()
+			defer tb.runBeforeTeardown()
 			callback(tb)
 			attemptReturned = true
 		}()
@@ -1518,17 +1549,50 @@ func (self *TestEnv) runWithSetup(
 // propagates. Other methods (Log, Helper, Name, ...) fall through to *testing.T.
 type retryTB struct {
 	testing.TB
-	stateLock            sync.Mutex
-	failed               bool
-	skipped              bool
-	attemptEnded         bool
-	propagateLateFailure bool
+	// No rerun follows this attempt whatever it returns (fail-fast).
+	onlyAttempt bool
+	// ends LastWordsTimeout before the test's deadline; nil for the wrapped test's own
+	ctx             context.Context
+	stateLock       sync.Mutex
+	failed          bool
+	skipped         bool
+	attemptEnded    bool
+	beforeTeardowns []func()
+}
+
+// Runs end once the attempt's callback is over, by any way out of it, and before its environment goes: for a fixture
+// that still reads the environment's stores as it closes, which a Cleanup, run after Run returns, cannot. The last
+// registered runs first, as a Cleanup's does.
+func (self *retryTB) BeforeTeardown(end func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.beforeTeardowns = append(self.beforeTeardowns, end)
+}
+
+// Runs every registered end, one that ends the goroutine keeping none of the others from running.
+func (self *retryTB) runBeforeTeardown() {
+	end := func() func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if len(self.beforeTeardowns) == 0 {
+			return nil
+		}
+		last := len(self.beforeTeardowns) - 1
+		end := self.beforeTeardowns[last]
+		self.beforeTeardowns = self.beforeTeardowns[:last]
+		return end
+	}()
+	if end == nil {
+		return
+	}
+	defer self.runBeforeTeardown()
+	end()
 }
 
 func (self *retryTB) Fail() {
 	self.stateLock.Lock()
 	self.failed = true
-	propagate := self.attemptEnded && self.propagateLateFailure
+	propagate := self.attemptEnded && self.onlyAttempt
 	self.stateLock.Unlock()
 	if propagate {
 		// Cleanup callbacks and joined late workers use this same wrapper after
@@ -1544,6 +1608,14 @@ func (self *retryTB) Deadline() (time.Time, bool) {
 		return test.Deadline()
 	}
 	return time.Time{}, false
+}
+
+// The wrapped test's context, ended TestEnv's LastWordsTimeout before the test's deadline.
+func (self *retryTB) Context() context.Context {
+	if self.ctx != nil {
+		return self.ctx
+	}
+	return self.TB.Context()
 }
 
 func (self *retryTB) completeAttempt() {
@@ -1563,32 +1635,50 @@ func (self *retryTB) Failed() bool {
 	return self.failed
 }
 
+// Each method that logs is a helper, so a failure names the test's own line
+// and not one of this file. An only attempt has no rerun to save the test, so
+// its failure is the real test's at once, and go test -json marks its line as
+// an error among the lines that the fixtures log as they close.
 func (self *retryTB) Error(args ...any) {
-	self.TB.Log(args...)
+	self.TB.Helper()
+	if self.onlyAttempt {
+		self.TB.Error(args...)
+	} else {
+		self.TB.Log(args...)
+	}
 	self.Fail()
 }
 
 func (self *retryTB) Errorf(format string, args ...any) {
-	self.TB.Logf(format, args...)
+	self.TB.Helper()
+	if self.onlyAttempt {
+		self.TB.Errorf(format, args...)
+	} else {
+		self.TB.Logf(format, args...)
+	}
 	self.Fail()
 }
 
 func (self *retryTB) Fatal(args ...any) {
-	self.TB.Log(args...)
-	self.FailNow()
+	self.TB.Helper()
+	self.Error(args...)
+	runtime.Goexit()
 }
 
 func (self *retryTB) Fatalf(format string, args ...any) {
-	self.TB.Logf(format, args...)
-	self.FailNow()
+	self.TB.Helper()
+	self.Errorf(format, args...)
+	runtime.Goexit()
 }
 
 func (self *retryTB) Skip(args ...any) {
+	self.TB.Helper()
 	self.TB.Log(args...)
 	self.SkipNow()
 }
 
 func (self *retryTB) Skipf(format string, args ...any) {
+	self.TB.Helper()
 	self.TB.Logf(format, args...)
 	self.SkipNow()
 }
@@ -1662,14 +1752,57 @@ func (self *TestEnv) setup() func() {
 	leaseOffset, err := strconv.ParseUint(nonce[:2], 16, 8)
 	Raise(err)
 
+	reapOrphanedTestPgDbs(ctx)
+
+	pgAdminConfiguration := testPgDbAdminConfiguration(safePool.open().Config().ConnConfig)
+	if !self.ApplyDbMigrations {
+		processTestPgDatabases.createEmpty(ctx, pgAdminConfiguration, pgServer, testPgDbName)
+	} else {
+		processTestPgDatabases.createMigrated(ctx, pgAdminConfiguration, pgServer, testPgDbName, func(datname string) {
+			popTemplateResources := pushTestPgResourcePairWithReset(pg, maintenancePg, datname, datname, fixture.resetPgPools)
+			defer popTemplateResources()
+			migrateTestPgDb(ctx)
+		})
+	}
+	defer func() {
+		if !setupSucceeded {
+			// The setup's own failure is the one to report.
+			HandleError(func() {
+				_, err := dropTestPgDbs(ctx, pgAdminConfiguration, []string{testPgDbName})
+				Raise(err)
+			})
+		}
+	}()
+
+	testPgDbLease := acquireTestPgDbLease(ctx, testPgDbName)
+	defer func() {
+		if !setupSucceeded {
+			closePgConnection(ctx, testPgDbLease)
+		}
+	}()
+
+	popPgResources, restorePgResources := pushRestorableTestPgResourcePair(pg, maintenancePg, testPgDbName, testPgDbName, fixture.resetPgPools)
+	fixture.addRestore(restorePgResources)
+	defer func() {
+		if !setupSucceeded {
+			popPgResources()
+		}
+	}()
+
+	// The Redis databases are few and shared by every test process on the host,
+	// while the Postgres database above takes minutes on a loaded one. So they
+	// are leased last, and the teardown gives them back before the drop.
+	if self.beforeRedisLeaseForTest != nil {
+		self.beforeRedisLeaseForTest(ctx, testPgDbName)
+	}
 	testName := ""
 	if name := testEnvSetupTestName.Load(); name != nil {
 		testName = *name
 	}
-	leaseCtx, leaseCancel := context.WithTimeout(ctx, testRedisLeaseAcquireTimeout())
-	testRedisLease := func() *testRedisDbLease {
+	func() {
+		leaseCtx, leaseCancel := context.WithTimeout(ctx, testRedisLeaseAcquireTimeout())
 		defer leaseCancel()
-		return acquireTestRedisDbLease(
+		leases := acquireTestRedisDbLeases(
 			leaseCtx,
 			redisAuthority,
 			redisPassword,
@@ -1677,17 +1810,16 @@ func (self *TestEnv) setup() func() {
 			newTestRedisLeaseOwner(token, testName),
 			int(leaseOffset),
 			testRedisLeaseTtl,
+			1+self.RedisInstanceDbs,
 		)
+		fixture.redisLease, fixture.redisInstanceLeases = leases[0], leases[1:]
 	}()
 	defer func() {
 		if !setupSucceeded {
-			testRedisLease.release(ctx)
+			fixture.releaseRedisLeases(ctx)
 		}
 	}()
-	fixture.redisLease = testRedisLease
-	testRedisDb := testRedisLease.db
-
-	reapOrphanedTestPgDbs(ctx)
+	testRedisDb := fixture.redisLease.db
 
 	popRedis := Vault.PushSimpleResource(
 		"redis.yml",
@@ -1727,34 +1859,6 @@ cluster: %t`,
 		Raise(err)
 	})
 
-	// Redis is redirected and empty before a template is migrated, as it is
-	// for a test that migrates its own database.
-	pgAdminConfiguration := testPgDbAdminConfiguration(safePool.open().Config().ConnConfig)
-	if !self.ApplyDbMigrations {
-		processTestPgDatabases.createEmpty(ctx, pgAdminConfiguration, pgServer, testPgDbName)
-	} else {
-		processTestPgDatabases.createMigrated(ctx, pgAdminConfiguration, pgServer, testPgDbName, func(datname string) {
-			popTemplateResources := pushTestPgResourcePairWithReset(pg, maintenancePg, datname, datname, fixture.resetPgPools)
-			defer popTemplateResources()
-			migrateTestPgDb(ctx)
-		})
-	}
-
-	testPgDbLease := acquireTestPgDbLease(ctx, testPgDbName)
-	defer func() {
-		if !setupSucceeded {
-			closePgConnection(ctx, testPgDbLease)
-		}
-	}()
-
-	popPgResources, restorePgResources := pushRestorableTestPgResourcePair(pg, maintenancePg, testPgDbName, testPgDbName, fixture.resetPgPools)
-	fixture.addRestore(restorePgResources)
-	defer func() {
-		if !setupSucceeded {
-			popPgResources()
-		}
-	}()
-
 	if self.Warmup {
 		Warmup(AllWarmupTargets()...)
 	}
@@ -1774,7 +1878,7 @@ cluster: %t`,
 	return func() {
 		defer unregisterTestEnvFixture(fixture)
 		defer popResolvedPg()
-		defer testRedisLease.release(ctx)
+		defer fixture.releaseRedisLeases(ctx)
 		defer closePgConnection(ctx, testPgDbLease)
 		defer popPgResources()
 		defer popRedisResources()
@@ -1788,16 +1892,20 @@ cluster: %t`,
 
 		popRedisResources()
 
-		popPgResources()
-		closePgConnection(ctx, testPgDbLease)
-		// Every override is gone before the wait for the database's sessions: a
-		// teardown abandoned at the bound leaves nothing redirected.
-		popResolvedPg()
-		if self.beforePgDbDropForTest != nil {
-			self.beforePgDbDropForTest(ctx, testPgDbName)
-		}
+		// Runs also where the release finds a lease lost.
+		defer func() {
+			popPgResources()
+			closePgConnection(ctx, testPgDbLease)
+			// Every override is gone before the wait for the database's sessions: a
+			// teardown abandoned at the bound leaves nothing redirected.
+			popResolvedPg()
+			if self.beforePgDbDropForTest != nil {
+				self.beforePgDbDropForTest(ctx, testPgDbName)
+			}
 
-		processTestPgDatabases.retire(ctx, testPgDbName)
+			processTestPgDatabases.retire(ctx, testPgDbName)
+		}()
+		fixture.releaseRedisLeases(ctx)
 	}
 }
 

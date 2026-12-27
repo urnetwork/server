@@ -1,7 +1,8 @@
 package monitor
 
 // SIGNALS.md §30.8 on fixture Mimir answers: the sweep's `deleted` share past 1% in a day warns and at 1% does not; a
-// drop job refused {verify} or {mismatch} pages at once and one refused {locked} does not; a job executing with no
+// drop job refused {verify} or {mismatch} pages at once and one refused {locked} does not; a late mark past its bound
+// and a corrupt list file page at once; a job executing with no
 // scan or delete progress warns, and progress of either kind clears it; the purge's turn-on pass forgotten warns once
 // purge has read on for a day while observe's keeps stand with no turn-on DELETE, and stays quiet after a pass and
 // while purge is off, the day dated from this watcher's own reads of the file, which it reads through server's loader
@@ -83,6 +84,38 @@ func TestEvsFormat2RefusedDropJobPages(t *testing.T) {
 	}
 	samples := append(goodEvsFormat2Samples(), sidecarStorageTestSample(evsFormat2CheckDropRefused, 1, "state", "refused_locked"))
 	requireSidecarStorageRaised(t, evaluateEvsFormat2(samples, evsFormat2TestPurgeOff))
+}
+
+// A late mark of a candidate whose bound the horizon had passed pages at once, as storage integrity, and so does one
+// whose object did not read, since nothing shows its fence whole; an honest adopter's inside its bound raises nothing.
+func TestEvsFormat2LateMarkPastItsBoundPages(t *testing.T) {
+	for _, bound := range []string{"passed", "unread"} {
+		samples := append(goodEvsFormat2Samples(), sidecarStorageTestSample(evsFormat2CheckDropLateMark, 1, "bound", bound))
+		findings := evaluateEvsFormat2(samples, evsFormat2TestPurgeOff)
+		requireSidecarStorageRaised(t, findings, "evs-drop-late-mark drop-jobs")
+		for _, finding := range findings {
+			if finding.class == evsFormat2ClassDropLateMark && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
+				!strings.Contains(finding.observed, bound+"=1") || !strings.Contains(finding.action, "observe")) {
+				t.Errorf("finding %+v", finding)
+			}
+		}
+	}
+	samples := append(goodEvsFormat2Samples(), sidecarStorageTestSample(evsFormat2CheckDropLateMark, 3, "bound", "open"))
+	requireSidecarStorageRaised(t, evaluateEvsFormat2(samples, evsFormat2TestPurgeOff))
+}
+
+// A drop job's list file failing its trailer or layout pages at once, its first action the command that writes the
+// job's files again.
+func TestEvsFormat2CorruptListFilePages(t *testing.T) {
+	samples := append(goodEvsFormat2Samples(), sidecarStorageTestSample(evsFormat2CheckDropCorrupt, 1))
+	findings := evaluateEvsFormat2(samples, evsFormat2TestPurgeOff)
+	requireSidecarStorageRaised(t, findings, "evs-drop-index-corrupt drop-lists")
+	for _, finding := range findings {
+		if finding.class == evsFormat2ClassDropCorrupt && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
+			!strings.Contains(finding.action, "sidecarctl evs drop-reindex <repo_id> <job_id>")) {
+			t.Errorf("finding %+v", finding)
+		}
+	}
 }
 
 // More drops moved into executing than out, with no scan or delete progress in the hour, warns; any progress clears.
@@ -242,35 +275,31 @@ func TestEvsFormat2MissingSourcesAreBlindOrOff(t *testing.T) {
 	}
 }
 
-// The query asks for each partition's increase over its window, in the environment: the share over evacuation's
-// sweep alone, and observe's keeps and the turn-on pass's DELETEs over one lookback, each counted per process series
-// from its value at the window's start, or from zero for a series born inside it, so a pass one push carried whole
-// counts.
+// The query asks for each partition's count over its window, in the environment: the share over evacuation's sweep
+// alone, and observe's keeps and the turn-on pass's DELETEs over one lookback, each counted per process series from its
+// value at the window's start, or from zero for a series born inside it, so a job's one refusal, a late mark, a corrupt
+// list and a pass one push carried whole count.
 func TestEvsFormat2QueryNamesItsSeries(t *testing.T) {
 	query := evsFormat2Query("synthetic", DefaultSidecarStorageSettings())
 	for _, part := range []string{
-		`increase(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation",result="deleted"}[86400s])`,
-		`increase(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation"}[86400s])`,
-		`sum by (state)(increase(urnetwork_evs_drop_jobs{env="synthetic",state=~"refused_verify|refused_mismatch"}[604800s]))`,
-		`urnetwork_evs_drop_jobs{env="synthetic",state="executing"}[604800s]`,
-		`urnetwork_evs_drop_scan_bytes_total{env="synthetic"}[3600s]`,
-		`urnetwork_evs_drop_deletes_total{env="synthetic"}[3600s]`,
+		`label_replace(sum(max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation",result="deleted"}[86400s]) - (last_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation",result="deleted"}[86400s] offset 86400s) or max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation",result="deleted"}[86400s]) * 0)),"monitor_check","sweep_deleted"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation"}[86400s]) - (last_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation"}[86400s] offset 86400s) or max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="evacuation"}[86400s]) * 0)),"monitor_check","sweep_all"`,
+		`label_replace(sum by (state) (max_over_time(urnetwork_evs_drop_jobs{env="synthetic",state=~"refused_verify|refused_mismatch"}[604800s]) - (last_over_time(urnetwork_evs_drop_jobs{env="synthetic",state=~"refused_verify|refused_mismatch"}[86400s] offset 604800s) or max_over_time(urnetwork_evs_drop_jobs{env="synthetic",state=~"refused_verify|refused_mismatch"}[604800s]) * 0)),"monitor_check","drop_refused"`,
+		`label_replace(sum by (bound) (max_over_time(urnetwork_evs_drop_late_marks_total{env="synthetic",bound=~"passed|unread"}[604800s]) - (last_over_time(urnetwork_evs_drop_late_marks_total{env="synthetic",bound=~"passed|unread"}[86400s] offset 604800s) or max_over_time(urnetwork_evs_drop_late_marks_total{env="synthetic",bound=~"passed|unread"}[604800s]) * 0)),"monitor_check","drop_late_mark"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_drop_index_corrupt_total{env="synthetic"}[86400s]) - (last_over_time(urnetwork_evs_drop_index_corrupt_total{env="synthetic"}[86400s] offset 86400s) or max_over_time(urnetwork_evs_drop_index_corrupt_total{env="synthetic"}[86400s]) * 0)),"monitor_check","drop_index_corrupt"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_drop_jobs{env="synthetic",state="executing"}[604800s]) - (last_over_time(urnetwork_evs_drop_jobs{env="synthetic",state="executing"}[86400s] offset 604800s) or max_over_time(urnetwork_evs_drop_jobs{env="synthetic",state="executing"}[604800s]) * 0)),"monitor_check","drop_entered"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_drop_scan_bytes_total{env="synthetic"}[3600s]) - (last_over_time(urnetwork_evs_drop_scan_bytes_total{env="synthetic"}[86400s] offset 3600s) or max_over_time(urnetwork_evs_drop_scan_bytes_total{env="synthetic"}[3600s]) * 0)),"monitor_check","drop_scanned"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_drop_deletes_total{env="synthetic"}[3600s]) - (last_over_time(urnetwork_evs_drop_deletes_total{env="synthetic"}[86400s] offset 3600s) or max_over_time(urnetwork_evs_drop_deletes_total{env="synthetic"}[3600s]) * 0)),"monitor_check","drop_deleted"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[1209600s]) - (last_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[86400s] offset 1209600s) or max_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[1209600s]) * 0)),"monitor_check","observed"`,
+		`label_replace(sum(max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[1209600s]) - (last_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[86400s] offset 1209600s) or max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[1209600s]) * 0)),"monitor_check","turn_on"`,
 		`"monitor_check","drop_left"`,
-		`label_replace(sum(max_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[1209600s]) - ` +
-			`(urnetwork_evs_versionless_observed_total{env="synthetic"} offset 1209600s or ` +
-			`max_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[1209600s]) * 0)),"monitor_check","observed"`,
-		`label_replace(sum(max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[1209600s]) - ` +
-			`(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"} offset 1209600s or ` +
-			`max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[1209600s]) * 0)),"monitor_check","turn_on"`,
 	} {
 		if !strings.Contains(query, part) {
 			t.Errorf("the query lacks %s: %s", part, query)
 		}
 	}
-	// increase() reads a series born at its total as flat: the turn-on row's partitions never use it
-	for _, selector := range []string{`urnetwork_evs_versionless_observed_total{`, `urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}`} {
-		if strings.Contains(query, "increase("+selector) {
-			t.Errorf("the query takes increase() of %s: %s", selector, query)
-		}
+	// increase() reads a series born at its total as flat, and a refused job's or a late mark's series is born by it
+	if strings.Contains(query, "increase(") {
+		t.Errorf("the query takes an increase(): %s", query)
 	}
 }

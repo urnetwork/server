@@ -110,10 +110,7 @@ func InsertClientLeaseInTx(ctx context.Context, tx server.PgTx, clientId server.
 	if !server.SidecarMg1Linked() {
 		panic(errors.New("an ephemeral client's lease needs MG1"))
 	}
-	capabilityBytes := make([]byte, clientCloseCapabilityByteCount)
-	if _, err := rand.Read(capabilityBytes); err != nil {
-		panic(err)
-	}
+	capabilityBytes := newClientCloseCapabilityBytes()
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -129,6 +126,39 @@ func InsertClientLeaseInTx(ctx context.Context, tx server.PgTx, clientId server.
 		clientCloseCapabilitySha256(capabilityBytes),
 	))
 	return clientCloseCapabilityEncoding.EncodeToString(capabilityBytes)
+}
+
+// Gives an ephemeral client's lease a new close capability in place of the one
+// its mint made, and returns it: the answer that carried the first, of which
+// api keeps the SHA-256 alone, never reached the client
+// (networkClientEnrollment.stand).
+func replaceClientLeaseCapabilityInTx(ctx context.Context, tx server.PgTx, clientId server.Id, now time.Time) (capability string) {
+	capabilityBytes := newClientCloseCapabilityBytes()
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_client_lease
+			SET
+				seen_time = GREATEST(seen_time, $2),
+				close_sha256 = $3
+			WHERE client_id = $1
+		`,
+		clientId,
+		now,
+		clientCloseCapabilitySha256(capabilityBytes),
+	))
+	if tag.RowsAffected() != 1 {
+		panic(errors.New("an ephemeral client has no lease"))
+	}
+	return clientCloseCapabilityEncoding.EncodeToString(capabilityBytes)
+}
+
+func newClientCloseCapabilityBytes() []byte {
+	capabilityBytes := make([]byte, clientCloseCapabilityByteCount)
+	if _, err := rand.Read(capabilityBytes); err != nil {
+		panic(err)
+	}
+	return capabilityBytes
 }
 
 // Writes the client's lease seen_time, which a poll calls when its marker

@@ -173,7 +173,11 @@ func TestMigrationCensusNativeDirectRejectsAmbiguousStackedMounts(t *testing.T) 
 // Real filesystem aliases are safe only when their canonical targets remain
 // inside the pinned image. All files and hashes here are synthetic, not DSOs.
 func TestMigrationCensusNativeDirectRejectsHostAliasesAndUnpinnedLibraries(t *testing.T) {
-	root := t.TempDir()
+	// a pinned root is a physical path; a Mac's temp folder is behind a link
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	direct := &migrationCensusNativeDirect{proof: migrationCensusNativeDirectProof{Rootfs: root, Loader: "loader", Psql: "psql", Files: map[string]string{}}}
 	for _, name := range []string{"loader", "psql", "library", "unlisted"} {
 		body := []byte("synthetic image file " + name)

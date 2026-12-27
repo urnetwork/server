@@ -27,6 +27,7 @@ package controller
 // (CSRV-M12-04's mount calls it beside InstallComputeLedgerSecrets).
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -94,6 +95,13 @@ type ComputeStripeSettings struct {
 	// How long a Checkout session stays open unpaid: 1 hour. Stripe takes 30 minutes to 24 hours. A reading: §9.5
 	// names no figure.
 	CheckoutExpireTime time.Duration
+	// How long a repeat of a tier's change is the same change to Stripe, under one idempotency key: 10 minutes, past the
+	// longest one change may run (ComputeLedgerSettings.TierChangeTimeout) and short of the day Stripe keeps a key. After
+	// it, what the subscription holds says whether the change was made. A reading: no section names a figure.
+	TierChangeRepeatTime time.Duration
+	// The least time an open Checkout session of a tier has left to be answered again: 10 minutes, for a person to pay
+	// it. One with less is closed for a new one. A reading: no section names a figure.
+	CheckoutReuseTime time.Duration
 	// The most customers one search of a network and member reads: 10. More than one is a duplicate an operator
 	// merges; the first is the answer.
 	CustomerSearchMaxCount int64
@@ -107,6 +115,8 @@ func DefaultComputeStripeSettings() *ComputeStripeSettings {
 		ApiUrl:                 stripe.APIURL,
 		RequestTimeout:         30 * time.Second,
 		CheckoutExpireTime:     1 * time.Hour,
+		TierChangeRepeatTime:   10 * time.Minute,
+		CheckoutReuseTime:      10 * time.Minute,
 		CustomerSearchMaxCount: 10,
 		RefundListMaxCount:     100,
 	}
@@ -236,6 +246,61 @@ func NewComputeServerStripe(settings *ComputeStripeSettings, deps *ComputeStripe
 	return self
 }
 
+// The ledger's time, which a checkout's expiry and a change of tier are stamped with, as the lots they lead to are.
+func (self *ComputeServerStripe) now() (time.Time, error) {
+	clock, err := self.deps.Env().Clock()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("compute stripe: the clock: %w", err)
+	}
+	return clock.Now().UTC(), nil
+}
+
+// Stripe's refusal of a compute call. Stripe's own error prints whole, and one of a payment holds the payer's name, address
+// and card, so wherever this one is logged or kept, only its kind and the id of the request stand, by which Stripe's
+// dashboard shows the rest. What it wraps is the whole one.
+type computeStripeRefusal struct{ refusal *stripe.Error }
+
+// The kind of the refusal and its request's id.
+func (self *computeStripeRefusal) Error() string {
+	return fmt.Sprintf("stripe %d %s %s %s %s",
+		self.refusal.HTTPStatusCode, self.refusal.Type, self.refusal.Code, self.refusal.DeclineCode, self.refusal.RequestID)
+}
+
+// Stripe's own error.
+func (self *computeStripeRefusal) Unwrap() error { return self.refusal }
+
+// err with Stripe's own error in it held to what a log may say of it.
+func computeStripeError(err error) error {
+	var refusal *stripe.Error
+	if errors.As(err, &refusal) {
+		return &computeStripeRefusal{refusal: refusal}
+	}
+	return err
+}
+
+// A backend whose errors hold nothing of a payer once they are printed.
+type computeStripeBackend struct{ stripe.Backend }
+
+// stripe.Backend's call, its error held to what a log may say.
+func (self *computeStripeBackend) Call(method, path, key string, params stripe.ParamsContainer, v stripe.LastResponseSetter) error {
+	return computeStripeError(self.Backend.Call(method, path, key, params, v))
+}
+
+// stripe.Backend's streaming call, its error held to what a log may say.
+func (self *computeStripeBackend) CallStreaming(method, path, key string, params stripe.ParamsContainer, v stripe.StreamingLastResponseSetter) error {
+	return computeStripeError(self.Backend.CallStreaming(method, path, key, params, v))
+}
+
+// stripe.Backend's raw call, its error held to what a log may say.
+func (self *computeStripeBackend) CallRaw(method, path, key string, body []byte, params *stripe.Params, v stripe.LastResponseSetter) error {
+	return computeStripeError(self.Backend.CallRaw(method, path, key, body, params, v))
+}
+
+// stripe.Backend's multipart call, its error held to what a log may say.
+func (self *computeStripeBackend) CallMultipart(method, path, key, boundary string, body *bytes.Buffer, params *stripe.Params, v stripe.LastResponseSetter) error {
+	return computeStripeError(self.Backend.CallMultipart(method, path, key, boundary, body, params, v))
+}
+
 // A Stripe client of this instance's own, at its url and timeout, with the vault's key now.
 func (self *ComputeServerStripe) client() (*stripe.Client, error) {
 	key, err := self.deps.ApiKey()
@@ -244,7 +309,11 @@ func (self *ComputeServerStripe) client() (*stripe.Client, error) {
 	}
 	httpClient := &http.Client{Timeout: self.settings.RequestTimeout}
 	backend := func(backendType stripe.SupportedBackend, url string) stripe.Backend {
-		return stripe.GetBackendWithConfig(backendType, &stripe.BackendConfig{URL: stripe.String(url), HTTPClient: httpClient})
+		return &computeStripeBackend{Backend: stripe.GetBackendWithConfig(backendType, &stripe.BackendConfig{
+			URL: stripe.String(url), HTTPClient: httpClient,
+			// stripe-go logs each refusal whole, the payer's card and address with it: the caller logs what may be said
+			LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull},
+		})}
 	}
 	return stripe.NewClient(key, stripe.WithBackends(&stripe.Backends{
 		API:         backend(stripe.APIBackend, self.settings.ApiUrl),
@@ -341,6 +410,10 @@ func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *si
 	if err != nil {
 		return nil, err
 	}
+	now, err := self.now()
+	if err != nil {
+		return nil, err
+	}
 	metadata := computeStripeCheckoutMetadata(request)
 	intentMetadata := map[string]string{}
 	for key, value := range metadata {
@@ -370,7 +443,7 @@ func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *si
 		Metadata:   metadata,
 		SuccessURL: stripe.String(config.SuccessUrl),
 		CancelURL:  stripe.String(config.CancelUrl),
-		ExpiresAt:  stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
+		ExpiresAt:  stripe.Int64(now.Add(self.settings.CheckoutExpireTime).Unix()),
 	}
 	if request.SaveCard {
 		params.PaymentIntentData.SetupFutureUsage = stripe.String(computeStripeOffSession)

@@ -136,12 +136,15 @@ if [ "$ROLLOUT_TEST_STALE" = true ]; then printf '%s\n' 99; else printf '%s\n' 1
 		// Observe only the retained byte count after the actual script. Do not
 		// print or persist the private Environment value.
 		command += "\nprintf 'captured_environment_bytes %s\\n' \"${#unit_environment}\" >> \"$ROLLOUT_TEST_TRACE\"\n"
-		childBudget := 3 * time.Second
+		// only the stalled producer's join has a budget: the test's own limit
+		// bounds every other script, which a loaded machine runs for longer
+		// than any fixed time
+		ctx := context.Background()
 		if control.stallEnvironment {
-			childBudget = 15 * time.Second
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), childBudget)
-		defer cancel()
 		child := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		child.WaitDelay = 250 * time.Millisecond
 		child.Env = []string{

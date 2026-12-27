@@ -7,13 +7,19 @@ package model
 //	member_revoke  the IdP deactivated or deleted a member: the server denied it at once
 //	               (DenyNetworkMemberInTx), and its MemberRevoke waits for an admin device, or for the
 //	               indexer ServiceSettings.scim_signer names when the member is outside the AdminSet
-//	               (D-TEAM-25). member_id names it; detail holds its email for the console
+//	               (D-TEAM-25). member_id names it; detail holds its email for the console, and
+//	               whether the IdP deleted the person, whom it then reads no longer. The invitations the
+//	               person could still accept end with the membership (EndNetworkInvitesOfUserInTx)
 //	user_create    the IdP provisioned a person who is no member: the server adds no member from
 //	               unsigned SCIM data, so an admin device invites the email (§7.5's invitations).
-//	               detail holds userName, emails, externalId and displayName as the IdP sent them
-//	group          the IdP created, changed, replaced or deleted a group: groups live in the config repo
-//	               (owner decision 46, §7.7's group:<name>@<domain>), so an admin device applies it.
-//	               detail holds the operation, the group's id, its displayName and the members it adds,
+//	               detail holds userName, emails, externalId and displayName as the IdP sent them.
+//	               The IdP keeps the change_id as the person's id, so their join takes it as its
+//	               member_id and ends the change (takeNetworkScimUserIdInTx). The person's
+//	               invitations keep it past the queue, until one is accepted, expires, or the IdP
+//	               ends the person (EndNetworkScimUserInvitesInTx)
+//	group          the IdP created, changed, replaced or deleted a group: what it is now is
+//	               network_directory_group's (network_directory_group_model.go), and only the team's signed
+//	               policy and log let a role follow it. detail holds the operation, the group's id, its displayName and the members it adds,
 //	               removes or sets, by SCIM user id
 //
 // Roles never sync from SCIM (§7.6), and nothing here adds a reader: the server holds the queue, the console lists
@@ -55,12 +61,20 @@ type NetworkScimSettings struct {
 	// The most changes GET /network/scim-changes and GET /sidecar/scim-changes answer at a time: 1,000, a team's
 	// member list's page. A smaller limit the indexer asks is kept.
 	ChangeReadLimit int
+	// The most provisionings and group changes a network queues at a time, 20,000, and their most bytes as stored,
+	// 32 MiB: every SCIM read folds the queue, so past either the IdP is told to try again later. A member's removal is
+	// queued whatever the queue holds. Non-positive queues none.
+	ChangeMaxCount     int
+	ChangeMaxByteCount int64
 }
 
 func DefaultNetworkScimSettings() *NetworkScimSettings {
 	return &NetworkScimSettings{
 		ChangeRetention: 7 * 24 * time.Hour,
 		ChangeReadLimit: 1000,
+
+		ChangeMaxCount:     20 * 1000,
+		ChangeMaxByteCount: 32 * 1024 * 1024,
 	}
 }
 
@@ -103,6 +117,8 @@ type NetworkScimMemberRevokeDetail struct {
 	Role NetworkMemberRole `json:"role,omitempty"`
 	// the rights the team's own roles gave them then, by name: one that changes the team needs k of n too
 	Rights []string `json:"rights,omitempty"`
+	// the IdP deleted the person, and did not only switch them off: SCIM answers no request for them any more
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // A user_create change's detail, as the IdP sent it.
@@ -128,6 +144,8 @@ type NetworkScimGroupDetail struct {
 	Op          NetworkScimGroupOp `json:"op"`
 	GroupId     server.Id          `json:"group_id"`
 	DisplayName *string            `json:"display_name,omitempty"`
+	// the IdP's own id of the group, where it gives one
+	ExternalId *string `json:"external_id,omitempty"`
 	// create and replace: the group's members
 	MemberIds []server.Id `json:"member_ids,omitempty"`
 	// patch: the members added and removed
@@ -260,6 +278,27 @@ func GetNetworkScimChangeInTx(ctx context.Context, tx server.PgTx, networkId ser
 	return
 }
 
+// Whether the network's queue, its changes created at or after minCreateTime, takes another provisioning or group
+// change under settings, in tx.
+func NetworkScimQueueHasRoomInTx(ctx context.Context, tx server.PgTx, networkId server.Id, minCreateTime time.Time, settings *NetworkScimSettings) bool {
+	if !server.SidecarMg6Linked() {
+		return false
+	}
+	var count, byteCount int64
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT COUNT(*), COALESCE(SUM(pg_column_size(detail)), 0)
+			FROM network_scim_change
+			WHERE network_id = $1 AND $2 <= create_time AND kind <> $3
+		`,
+		networkId,
+		minCreateTime.UTC(),
+		string(NetworkScimChangeKindMemberRevoke),
+	).Scan(&count, &byteCount))
+	return count < int64(settings.ChangeMaxCount) && byteCount < settings.ChangeMaxByteCount
+}
+
 // Removes a queued change in tx, false for none.
 func RemoveNetworkScimChangeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, changeId server.Id) bool {
 	if !server.SidecarMg6Linked() {
@@ -272,6 +311,238 @@ func RemoveNetworkScimChangeInTx(ctx context.Context, tx server.PgTx, networkId 
 		changeId,
 	))
 	return tag.RowsAffected() == 1
+}
+
+// Marks the queued removal of memberId as the IdP's deletion of the person, in tx. The change waits for its signature as
+// before.
+func SetNetworkScimMemberDeletedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id) {
+	if !server.SidecarMg6Linked() {
+		return
+	}
+	deletedJson, err := json.Marshal(&NetworkScimMemberRevokeDetail{Deleted: true})
+	server.Raise(err)
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_scim_change
+			SET detail = COALESCE(detail, '{}'::jsonb) || $4::jsonb
+			WHERE network_id = $1 AND member_id = $2 AND kind = $3
+		`,
+		networkId,
+		memberId,
+		string(NetworkScimChangeKindMemberRevoke),
+		deletedJson,
+	))
+}
+
+// The queued user_create the team's IdP knows the person of email by, its id the change_id, nil for none, in tx: the
+// newest that names email as its userName, else the newest with it among its emails. email is compared lowercase.
+func networkScimUserCreateOfEmailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) (scimUserId *server.Id) {
+	if !server.SidecarMg6Linked() || email == "" {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT change_id
+			FROM network_scim_change
+			WHERE
+				network_id = $1 AND
+				kind = $2 AND
+				$3 <= create_time AND (
+					lower(detail->>'user_name') = lower($4) OR
+					EXISTS (SELECT 1 FROM jsonb_array_elements_text(detail->'emails') AS email WHERE lower(email) = lower($4))
+				)
+			ORDER BY lower(detail->>'user_name') = lower($4) DESC, change_id DESC
+			LIMIT 1
+		`,
+		networkId,
+		string(NetworkScimChangeKindUserCreate),
+		now.Add(-DefaultNetworkScimSettings().ChangeRetention).UTC(),
+		email,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			scimUserId = &server.Id{}
+			server.Raise(result.Scan(scimUserId))
+		}
+	})
+	return
+}
+
+// The id the team's IdP knows the person of email by, nil for a person it has not provisioned, in tx: the queue's, or once
+// that has forgotten the provisioning the one any unexpired invitation to the address keeps, which a new one keeps too: the
+// IdP ends the person's invitations by it, and the older one may expire first.
+func networkScimUserIdOfEmailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) *server.Id {
+	if scimUserId := networkScimUserCreateOfEmailInTx(ctx, tx, networkId, email, now); scimUserId != nil {
+		return scimUserId
+	}
+	return networkInviteScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+}
+
+// The id the team's IdP was answered for the person whose join of networkId as email this transaction makes, taken once:
+// the join's member_id, nil for a person no IdP provisioned. An IdP keeps the id its POST /Users was answered and names
+// nobody by another (RFC 7643 §3.1), so a member under a new one would be out of the reach of its active=false (§7.6).
+//
+// A provisioning the queue holds no longer is read from any unexpired invitation to the address, whichever of them the
+// join accepts and also where it accepts none, a first IdP sign-in. A member_id is one join's alone: the id leaves the
+// queue and every invitation here, so a removed person who joins again has another.
+func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) *server.Id {
+	scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+	if scimUserId == nil {
+		return nil
+	}
+	RemoveNetworkScimChangeInTx(ctx, tx, networkId, *scimUserId)
+	if server.SidecarInviteScimUserLinked() {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE network_invite SET scim_user_id = NULL WHERE network_id = $1 AND scim_user_id = $2`,
+			networkId,
+			*scimUserId,
+		))
+	}
+	return scimUserId
+}
+
+// Keeps on the network's invitations to emails, each lowercase, the id the IdP was answered for their person, in the
+// transaction that queued the provisioning: an invitation outlives the queue's 7 days.
+func RememberNetworkScimUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id, emails []string) {
+	if !server.SidecarInviteScimUserLinked() {
+		return
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE network_invite SET scim_user_id = $2 WHERE network_id = $1 AND email = ANY($3::varchar[])`,
+		networkId,
+		scimUserId,
+		emails,
+	))
+}
+
+// The id the network's unexpired invitations to email keep of the person the IdP provisioned, the newest where they keep
+// several, nil for none, in tx. email is compared lowercase, as an invitation holds it.
+func networkInviteScimUserIdOfEmailInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) (scimUserId *server.Id) {
+	if !server.SidecarInviteScimUserLinked() || email == "" {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT scim_user_id
+			FROM network_invite
+			WHERE network_id = $1 AND email = lower($2) AND scim_user_id IS NOT NULL AND $3 < expire_time
+			ORDER BY scim_user_id DESC
+			LIMIT 1
+		`,
+		networkId,
+		email,
+		now.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			scimUserId = &server.Id{}
+			server.Raise(result.Scan(scimUserId))
+		}
+	})
+	return
+}
+
+// An invitation of a person the team's IdP provisioned or ended.
+type NetworkScimUserInvite struct {
+	InviteId server.Id
+	// lowercase
+	Email string
+}
+
+func scanNetworkScimUserInvites(result server.PgResult) []*NetworkScimUserInvite {
+	invites := []*NetworkScimUserInvite{}
+	for result.Next() {
+		invite := &NetworkScimUserInvite{}
+		server.Raise(result.Scan(&invite.InviteId, &invite.Email))
+		invites = append(invites, invite)
+	}
+	return invites
+}
+
+// The network's unexpired invitations of the person the IdP knows by scimUserId, newest first, in tx: how the server
+// knows a person who has not joined once the queue has forgotten their provisioning.
+func GetNetworkScimUserInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id, now time.Time) (invites []*NetworkScimUserInvite) {
+	if !server.SidecarInviteScimUserLinked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT invite_id, email
+			FROM network_invite
+			WHERE network_id = $1 AND scim_user_id = $2 AND $3 < expire_time
+			ORDER BY invite_id DESC
+		`,
+		networkId,
+		scimUserId,
+		now.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		invites = scanNetworkScimUserInvites(result)
+	})
+	return
+}
+
+// Ends the network's invitations of the person the IdP knows by scimUserId, and answers them, in tx: a person the IdP
+// ended before they joined does not come in by an invitation that was on its way. An invitation made after that keeps no
+// such id, and stands.
+func EndNetworkScimUserInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id) (invites []*NetworkScimUserInvite) {
+	if !server.SidecarInviteScimUserLinked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`DELETE FROM network_invite WHERE network_id = $1 AND scim_user_id = $2 RETURNING invite_id, email`,
+		networkId,
+		scimUserId,
+	)
+	server.WithPgResult(result, err, func() {
+		invites = scanNetworkScimUserInvites(result)
+	})
+	return
+}
+
+// Ends the network's invitations that userId could accept, those to email, nil for none, or to an address they sign in
+// with (networkInviteEmailOfUserInTx), and answers them, in tx: a member whom the team or its IdP removed, one whom only a
+// first sign-in made among them, does not come in again by an invitation made before, under an id that no IdP holds. An
+// invitation made after that stands.
+func EndNetworkInvitesOfUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email *string) (invites []*NetworkScimUserInvite) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			DELETE FROM network_invite
+			WHERE
+				network_id = $1 AND (
+					email = lower($3::varchar) OR
+					email IN (
+						SELECT lower(user_auth)
+						FROM network_user_auth_password
+						WHERE user_id = $2 AND auth_type = $4 AND verified
+						UNION ALL
+						SELECT lower(user_auth)
+						FROM network_user_auth_sso
+						WHERE user_id = $2
+					)
+				)
+			RETURNING invite_id, email
+		`,
+		networkId,
+		userId,
+		email,
+		string(UserAuthTypeEmail),
+	)
+	server.WithPgResult(result, err, func() {
+		invites = scanNetworkScimUserInvites(result)
+	})
+	return
 }
 
 // Deletes the changes created before minCreateTime, everywhere: what a sweep runs with now less ChangeRetention. A
@@ -354,7 +625,7 @@ func configTipState(ctx context.Context, networkId server.Id) (*sidecar.ConfigSt
 
 // GET /network/scim-changes: the team's queued SCIM changes, unexpired, in change_id order, a page at a time, for
 // the console and an admin device to carry out. An Owner's or Admin's network credential, or a one-command admin
-// token with the all scope; a team on the team tier. A pending member reads nothing.
+// token with the all scope; a team on any tier. A pending member reads nothing.
 func GetNetworkScimChanges(args *GetNetworkScimChangesArgs, clientSession *session.ClientSession) (*GetNetworkScimChangesResult, error) {
 	return newNetworkScimChanges().get(args, clientSession)
 }
@@ -375,7 +646,7 @@ func (self *networkScimChanges) get(args *GetNetworkScimChangesArgs, clientSessi
 	if clientSession.UnsignedIdentity && adminCommand == nil {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkScimChangesRefusedMessage)
 	}
-	if err := requireTeamTierOf(self.tierOf(ctx, byJwt.NetworkId)); err != nil {
+	if err := allowTeamOffTier(ctx, byJwt.NetworkId, requireTeamTierOf(self.tierOf(ctx, byJwt.NetworkId))); err != nil {
 		return nil, err
 	}
 	limit := max(self.settings.ChangeReadLimit, 1)

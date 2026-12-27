@@ -49,6 +49,7 @@ func TestVerifyPlayPurchaseCreditsAndIsIdempotent(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplaycredit")
@@ -108,6 +109,7 @@ func TestVerifyPlayPurchaseRacesWebhookOnce(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplayrace")
@@ -228,6 +230,7 @@ func TestVerifyPlayPurchasePendingDoesNotCredit(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplaypending")
@@ -322,6 +325,7 @@ func TestVerifyAppleTransactionCreditsAndIsIdempotent(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyapplecredit")
 
 		now := server.NowUtc().Truncate(time.Millisecond)

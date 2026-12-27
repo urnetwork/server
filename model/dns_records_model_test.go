@@ -22,8 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -124,6 +127,31 @@ func testDnsApiError(t testing.TB, err error) *sidecar.DnsApiError {
 		t.Fatalf("not a refusal: %v", err)
 	}
 	return apiError
+}
+
+// A value the zone would hold only a part of, as a DKIM key given with no quotes, is refused before anything is written,
+// and the same text between quotes is kept whole.
+func TestDnsRecordsRefuseAValueTheZoneWouldCut(t *testing.T) {
+	root, owner := "root.example.", "mail._domainkey.lbl0000001.root.example."
+	settings := DefaultDnsRecordsSettings()
+	for _, value := range []string{"v=DKIM1; k=rsa; p=AAAA", `"v=DMARC1" ; p=reject`, "( one )", "v=spf1 include:_spf.example -all"} {
+		_, err := parseDnsRecordsRequest(root, testDnsUpsert(owner, "TXT", value), 300, settings)
+		if err == nil {
+			t.Fatalf("%s was taken", value)
+		}
+		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusBadRequest || apiError.Code != sidecar.DnsApiCodeInvalid {
+			t.Errorf("%s: %+v", value, apiError)
+		}
+	}
+	parsed, err := parseDnsRecordsRequest(root, testDnsUpsert(owner, "TXT", `"v=DKIM1; k=rsa; p=AAAA"`), 300, settings)
+	if err != nil || len(parsed.upserts) != 1 || !slices.Equal(parsed.upserts[0].Rdata, []string{`"v=DKIM1; k=rsa; p=AAAA"`}) {
+		t.Errorf("a quoted value: %+v, %v", parsed, err)
+	}
+	// the fields of another type are no strings
+	parsed, err = parseDnsRecordsRequest(root, testDnsUpsert(owner, "MX", "10 mail.example."), 300, settings)
+	if err != nil || len(parsed.upserts) != 1 || !slices.Equal(parsed.upserts[0].Rdata, []string{"10 mail.example."}) {
+		t.Errorf("an MX: %+v, %v", parsed, err)
+	}
 }
 
 // A write lands its RRsets in one serial with one admin event, the zone's set made on first need, the answer naming
@@ -235,6 +263,8 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 			status  int
 			code    string
 			limit   string
+			// what the message says, where the case holds it
+			reason string
 		}{
 			{
 				name:     "unverified public name",
@@ -309,6 +339,26 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid,
 			},
 			{
+				name:     "a TXT at the apex, where the system's SPF is",
+				standing: sidecar.AbuseStandingStandard, verified: true,
+				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
+					return testDnsUpsert(world.apex, "TXT", `"site-verification=1"`)
+				},
+				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid, reason: "is the system's",
+			},
+			{
+				// the system's v=spf1 -all is 11 bytes of the set
+				name:     "990 bytes of TXT at the apex beside the system's",
+				standing: sidecar.AbuseStandingStandard, verified: true,
+				before: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
+					return testDnsUpsert("alpha."+world.apex, "TXT", `"a"`)
+				},
+				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
+					return testDnsUpsert(world.apex, "TXT", strings.TrimSpace(strings.Repeat(`"`+strings.Repeat("x", 198)+`" `, 5)))
+				},
+				status: http.StatusBadRequest, code: sidecar.DnsApiCodeInvalid, reason: "TXT would hold 1001 bytes, more than 1000",
+			},
+			{
 				name:     "the screen",
 				standing: sidecar.AbuseStandingStandard, verified: true,
 				request: func(world *testDnsRecordsWorld) *sidecar.DnsRecordsRequest {
@@ -359,6 +409,9 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 			if apiError.Status != c.status || apiError.Code != c.code {
 				t.Errorf("%s: %+v, want %d %s", c.name, apiError, c.status, c.code)
 			}
+			if !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("%s: refused as %v, not for %q", c.name, err, c.reason)
+			}
 			if c.limit != "" && (apiError.Refusal == nil || apiError.Refusal.LimitKey != c.limit) {
 				t.Errorf("%s: refusal %+v, want %s", c.name, apiError.Refusal, c.limit)
 			}
@@ -368,6 +421,35 @@ func TestDnsRecordsRefusesInOrder(t *testing.T) {
 			if world.serial(t, ctx) != serial {
 				t.Errorf("%s: a refusal wrote", c.name)
 			}
+		}
+	})
+}
+
+// A label from before its zone was drawn with it gets the zone's set in its first write, which may not take the place of
+// the set's own SPF at the apex: refused, nothing lands, and the next write makes the zone whole.
+func TestDnsRecordsFirstWriteKeepsTheSystemsApex(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, table := range []string{"network_dns_record", "network_dns_zone"} {
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM `+table+` WHERE network_id = $1`, world.networkId))
+			}
+		})
+		serial := world.serial(t, ctx)
+		_, err := world.write(ctx, testDnsUpsert(world.apex, "TXT", `"site-verification=1"`))
+		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusBadRequest || !strings.Contains(err.Error(), "is the system's") {
+			t.Fatalf("a first write took the apex's TXT: %v", err)
+		}
+		if world.serial(t, ctx) != serial {
+			t.Fatal("the refusal wrote")
+		}
+		if _, err := world.write(ctx, testDnsUpsert("alpha."+world.apex, "TXT", `"a"`)); err != nil {
+			t.Fatal(err)
+		}
+		set := testDnsSnapshotRows(t, ctx, world.root)[dnsservice.DnsRecordKey{Owner: world.apex, Type: dns.TypeTXT}]
+		if len(set.Rdata) != 1 || set.Rdata[0] != `"v=spf1 -all"` {
+			t.Fatalf("the zone's first set holds %+v at its apex", set)
 		}
 	})
 }
@@ -469,6 +551,75 @@ func TestDnsRecordsUnavailableWithoutStanding(t *testing.T) {
 		_, err := world.write(ctx, testDnsUpsert("alpha."+world.apex, "TXT", `"a"`))
 		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusServiceUnavailable {
 			t.Fatalf("%+v", apiError)
+		}
+	})
+}
+
+// The wait before a write has the gate itself read a network that nobody asked for, so the write judges by what it read. With
+// no store.
+func TestAwaitDnsStandingLoadsTheNetwork(t *testing.T) {
+	clock := newTestAbuseClock()
+	snapshot := testAbuseHardDenySnapshot(t, &testAbuseHardDenySource{}, clock)
+	load := newTestAbuseGateLoad()
+	networkId := server.NewId()
+	load.put(networkId, testAbuseFacts(clock.Now(), 30*testAbuseDay, nil, true))
+	gate, _ := testAbuseGate(t, snapshot, load, clock, nil)
+	t.Cleanup(SetDnsRecordsAbuseGate(gate))
+	awaitDnsStanding(t.Context(), networkId)
+	standing, standingLoaded := gate.Standing(connect.Id(networkId))
+	verified, verifiedLoaded := gate.Verified(connect.Id(networkId))
+	if !standingLoaded || standing != AbuseStandingStandard || !verifiedLoaded || !verified {
+		t.Fatalf("after the wait: standing %q loaded %t, verified %t loaded %t", standing, standingLoaded, verified, verifiedLoaded)
+	}
+}
+
+// A gate that has loaded no network until a request waits for one, as NetworkAbuseGate after its process started.
+type testDnsLoadingGate struct {
+	*sidecartest.FakeAbuseGate
+	loads bool
+}
+
+func (self *testDnsLoadingGate) AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool) {
+	if self.loads {
+		self.Set(networkId, sidecar.AbuseStandingStandard, true)
+		return self.Standing(networkId)
+	}
+	<-ctx.Done()
+	return "", false
+}
+
+// A network's first write, and its first claim of an alias, wait for the standing that they made the gate load, and land.
+// Where the load does not end they answer unavailable once StandingWait has passed.
+func TestDnsRecordsFirstWriteWaitsForTheStanding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		for _, loads := range []bool{true, false} {
+			for _, claims := range []bool{false, true} {
+				world := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+				gate := &testDnsLoadingGate{FakeAbuseGate: sidecartest.NewFakeAbuseGate(), loads: loads}
+				restoreGate := SetDnsRecordsAbuseGate(gate)
+				settings := DefaultDnsRecordsSettings()
+				if !loads {
+					settings.StandingWait = 20 * time.Millisecond
+				}
+				restoreSettings := Testing_SetDnsRecordsSettings(settings)
+				var err error
+				if claims {
+					_, err = world.claimAlias(ctx, getTestNetworkName(t, ctx, world.networkId))
+				} else {
+					_, err = world.write(ctx, testDnsUpsert("alpha."+world.apex, "TXT", `"a"`))
+				}
+				restoreSettings()
+				restoreGate()
+				if loads && err != nil {
+					t.Fatalf("claims %t: the first request was refused: %v", claims, err)
+				}
+				if !loads {
+					if apiError := testDnsApiError(t, err); apiError.Status != http.StatusServiceUnavailable {
+						t.Fatalf("claims %t: %+v, want unavailable", claims, apiError)
+					}
+				}
+			}
 		}
 	})
 }

@@ -50,8 +50,21 @@ func migrationFutureSchemaAlerts(t *testing.T, signal Signal, name string, artif
 // Unknown suffix identities have no source-side comparison authority; the
 // complete numeric range and every known immutable identity still do.
 func migrationFutureSchemaCatalogRows() []Row {
-	head := server.MigrationCount()
+	return migrationFutureSchemaCatalogRowsAfter(server.MigrationCount())
+}
+
+// The identities through head and one no source knows after them.
+func migrationFutureSchemaCatalogRowsAfter(head int) []Row {
 	return append(syntheticMigrationCatalogRows(head), Row{fmt.Sprint(head), strings.Repeat("f", 64)})
+}
+
+// The signal as a release links it, in either build: it requires the
+// registered migrations. A pending build's own signal also requires its
+// unregistered tail, whose steps own contracts at versions that are not final.
+func newPublishedMigrationsSignal() Signal {
+	signal := NewMigrationsSignal().(*signalAdapter)
+	signal.probe = migrationsProbe{requiredHead: server.RegisteredMigrationCount()}
+	return signal
 }
 
 // One failed predicate is actionable at a known head and ambiguous above it.
@@ -60,13 +73,10 @@ func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 	head := server.MigrationCount()
 	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
 	if known < head {
-		// All compiled identities are known. Unreviewed pending versions
-		// withhold the live verdict even when every predicate passes.
-		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), "linked head", syntheticMigrationArtifactRow(head), syntheticMigrationCatalogRows(head))
-		unknown := requireAlertClass(t, alerts, "cannot-observe")
-		want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d unqualified_artifact_predicates=0", head, head, known)
-		if len(alerts) != 1 || unknown.Observed != want || !unknown.unobservable {
-			t.Fatal("the linked head must be unknown without numeric lag")
+		// Every step of the pending tail owns a contract, so the linked head
+		// has a verdict of its own.
+		if alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), "linked head", syntheticMigrationArtifactRow(head), syntheticMigrationCatalogRows(head)); len(alerts) != 0 {
+			t.Fatalf("the coherent linked head has %d alerts: %+v", len(alerts), alerts)
 		}
 	}
 	cases := []struct {

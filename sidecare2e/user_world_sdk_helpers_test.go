@@ -6,6 +6,8 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,13 +16,28 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // The signed admission and the reader key must both be visible before the laptop
 // forms a new group for content read by the phone.
 func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sdk.Sidecar) {
 	t.Helper()
-	identity := phone.Core().Identity()
+	userAdmitCore(ctx, t, owner, phone.Core())
+}
+
+// Admits a device that has opened its member replica, whatever runs it, and waits until it holds the network's config
+// and has signed its reader key.
+func userAdmitCore(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sidecar.Sidecar) {
+	t.Helper()
+	userAdmitCoreTold(ctx, t, owner, phone, nil)
+}
+
+// The same, where owner is told want of the approval: nil, or sidecar.ErrSidecarActPending where a chaos run loses api's
+// answer to it. That decision is made too, and owner's device posts the same statements again on its own.
+func userAdmitCoreTold(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sidecar.Sidecar, want error) {
+	t.Helper()
+	identity := phone.Identity()
 	if identity == nil || identity.SidecarId == owner.Sidecar().Identity().SidecarId ||
 		identity.ClientId == owner.Sidecar().Identity().ClientId {
 		t.Fatal("the phone has no independent identity")
@@ -31,10 +48,10 @@ func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3De
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("approve the phone on the laptop: %v", err)
+	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, want) {
+		t.Fatalf("approve the phone on the laptop: %v, want %v", err, want)
 	}
-	if _, err := phone.Core().ConfigFollower().WaitStanding(ctx); err != nil {
+	if _, err := phone.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
 	}
 	config := owner.Follower().Client()
@@ -145,4 +162,15 @@ func net6SdkApp(t testing.TB, ctx context.Context, running *sidecar.Sidecar, met
 	}
 	t.Cleanup(app.Close)
 	return app
+}
+
+// A private vault read can be refused at the EVS scope gate or earlier when
+// the client asks OAuth for the GKM/EVS service token for that read.
+func userCloudVaultReadScopeRefused(err error) bool {
+	if sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SCOPE) {
+		return true
+	}
+	var exchangeErr *sidecar.SidecarApiError
+	return errors.As(err, &exchangeErr) && exchangeErr.Route == "POST /oauth/token" &&
+		exchangeErr.Status == http.StatusBadRequest && exchangeErr.Code == "invalid_scope"
 }

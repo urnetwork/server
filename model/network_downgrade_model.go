@@ -615,7 +615,7 @@ func tlsDowngradeSuspendHosts(names []*TlsPublishedName, limit int64, settings *
 	hostEndpointCounts := map[string]int64{}
 	hostStanding := map[string]bool{}
 	for _, name := range names {
-		if name == nil || (name.Port == tlsDowngradeSystemPort && (name.Host == tlsDowngradeSystemHost || isProgramShareHost(name.Host))) {
+		if name == nil || (name.Port == tlsDowngradeSystemPort && (name.Host == tlsDowngradeSystemHost || isProgramShareHost(name.Host) || isAssistantHost(name.Host))) {
 			continue
 		}
 		// one grant is listed under each name it is served by

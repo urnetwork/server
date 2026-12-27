@@ -53,8 +53,9 @@ func mailDnsTestApply(link string, key *rsa.PublicKey, team *mailDnsCustom) (url
 		return nil, ErrMailDnsRefused
 	}
 	signed, suffix, ok := strings.Cut(raw, "&sig=")
+	suffix, keyed := strings.CutSuffix(suffix, "&key=_dck1")
 	encoded, err := url.QueryUnescape(suffix)
-	if !ok || err != nil {
+	if !ok || !keyed || err != nil {
 		return nil, ErrMailDnsRefused
 	}
 	signature, err := base64.StdEncoding.DecodeString(encoded)
@@ -66,7 +67,7 @@ func mailDnsTestApply(link string, key *rsa.PublicKey, team *mailDnsCustom) (url
 		return nil, err
 	}
 	expected := url.Values{
-		"domain": {team.domain}, "groupId": {"delegate"}, "key": {"_dck1"},
+		"domain": {team.domain}, "groupId": {"delegate"},
 		"net": {strings.TrimSuffix(team.apex, "."+team.root)}, "acme": {team.token}, "tok": {team.policy.ReportToken},
 	}
 	if signed != expected.Encode() {
@@ -200,6 +201,10 @@ func checkMailDnsApply(t *testing.T, signed bool) {
 		change, err := host.Connect(request, owner, root)
 		if err != nil || change == nil || change.Domain != domain {
 			tb.Fatalf("delegate refused %v", err)
+		}
+		// the zone answers under the delegated name before the customer's host names it, though no selector is posted yet
+		if apexes := testSmtpCustomDomainView(tb, ctx, root).Delegated().Apexes(); !slices.Equal(apexes, []string{"ur._domainkey." + domain + "."}) {
+			tb.Fatalf("a delegation shown to the customer is answered at %v", apexes)
 		}
 		records := map[string]string{}
 		if signed {

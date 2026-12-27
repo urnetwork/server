@@ -1,16 +1,15 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ENC-3 exercises the authorized household path and separate read and build
 // runs over hosted Server. Dana admits an ordinary device after delivery; that
-// device independently opens the original signed mailbox commit. The pending
-// enclave crossing retains the existing fixture's approval-only boundary.
+// device independently opens the original signed mailbox commit. The enclave
+// crossing is a synthetic request, which her one approval lets through once.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -24,13 +23,12 @@ import (
 
 // Dana's new device follows the actual household admission, reads existing
 // mail with its own native client and keeps the resulting MCP run's taint.
-func TestE2eUserEnc3(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("ENC-3 requires a private namespace with only loopback up: %v", err)
-	}
+func TestE2eUserEnc3HouseholdMail(t *testing.T) {
+	requireLoopbackOnly(t, "ENC-3")
+	qualification := newUserVariantRun(t, "ENC-3", "default")
+	closing := newCaseClose(t, "ENC-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserMailWorld(t)
+		world := newUserMailWorld(t, closing.join)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -75,8 +73,12 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("Lee's independent build report did not remain trusted: %v", err)
 		}
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
+		userEncRestartVaults(t, world, qualification)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
-		t.Log("Lee's builder verified its own signed report, and Dana's signed crossing approval remained unspent.")
+		finishUserEnc3Mail(ctx, t, closing, &userEnc3Letter{whose: "Dana's", inbox: dana, subject: privateSubject, body: privateBody},
+			&userEnc3Letter{whose: "Lee's", inbox: lee, subject: buildSubject, body: buildBody})
+		qualification.Complete()
+		t.Log("Lee's builder verified its own signed report, and Dana's signed approval let one crossing through.")
 	})
 }
 

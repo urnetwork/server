@@ -1,96 +1,54 @@
-// The hourly read of the compute providers' prices, bound once a process (DESIGN-COMPUTE §4.7, §9.4, §14.5): each
-// enabled provider's catalog, stored, and the catalog version every model's and room's price comes from. Without it
-// nothing remote has a price, so nothing remote is sold.
-//
-// It works only under a signed compute policy, which the process holds itself (computeservice's policy_holder.go), and
-// reads the providers' credentials from compute-providers.yml in this service's vault, where the block's config names
-// it, at each call that needs one. It moves no money and orders nothing.
+// compute_provider_prices in taskworker (DESIGN-COMPUTE §14.5, §6.3, §48.12): the logic is computeservice's, an engine
+// sidecar/work may not import (§4.4), so this process builds the job over its Env and the policy it follows
+// (controller.NewComputeProviderPricesRun) and installs its run before its chain starts. Without the install each run
+// fails and waits, nothing remote has a price, and nothing remote is sold.
 package taskworker
 
 import (
-	"context"
-	"fmt"
-	"sync"
-
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
+
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/work"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/sidecarhost"
 )
 
-// Installs the run where this binary links the ledger's and the providers' tables, until ctx ends. One that does not
-// build leaves the job failing and waiting, as a job without its logic does.
-func installComputeProviderPricesRun(ctx context.Context, lifetime *sync.WaitGroup, linked func(string) bool) {
-	if !linked(work.ComputeJobGroupLedger) || !linked(work.ComputeJobGroupProviders) {
-		return
+// Installs the job's run where this binary links the providers' group. Answers what removes it, never nil. An error
+// leaves nothing installed. args may be nil.
+func installComputeProviderPricesRun(args *controller.ComputeProviderPricesArgs, linked func(group string) bool) (func(), error) {
+	if !linked(work.ComputeJobGroupProviders) {
+		return func() {}, nil
 	}
-	run, policies, err := newComputeProviderPricesRun(operator.GlobalEnv())
+	run, err := controller.NewComputeProviderPricesRun(args)
 	if err != nil {
-		glog.Errorf("[computejobs]the provider prices' run did not build: %v\n", err)
-		return
+		return func() {}, err
 	}
-	lifetime.Go(func() { policies.Run(ctx) })
-	remove := work.InstallComputeProviderPrices(run)
-	lifetime.Go(func() {
-		<-ctx.Done()
-		remove()
-	})
+	return work.InstallComputeProviderPrices(run), nil
 }
 
-// The run over env and the holder of the policy it works under, which reads nothing until it is run.
-func newComputeProviderPricesRun(env operator.Env) (func(context.Context) error, *computeservice.ComputePolicyHolder, error) {
-	environment, _ := server.Env()
-	policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
-		Redis: sidecarhost.NewRedis(nil), Log: evsBudgetLogger{}, Environment: environment,
-	})
-	if err != nil {
-		return nil, nil, err
+// Until when Chutes' own gate passes, for the private models the job lists: the approved account's where this worker
+// was given one, else the gate the compute hosts ask, from the recorded gate and the balance they read, since this
+// process holds no signer of its own and the hosts check everything again at each call. nil where compute_gamma.yml pays
+// Chutes in no such way, so the job asks the gate installed with the policy.
+func computeProviderPricesGate(env operator.Env) computeservice.ComputeCatalogTeeEligibility {
+	if engine := computeTeeRecovery.Load(); engine != nil {
+		return engine.ChutesUsdcGateUntil
 	}
-	providers := computeservice.DefaultComputeProviderSettings()
-	providers.Environment = environment
-	// a file that does not read leaves the providers it opens closed, and the others' prices are read regardless
 	treasury, err := controller.ReadComputeTreasuryConfig(nil)
 	if err != nil {
-		glog.Errorf("[computejobs]%s did not read, so Chutes' prices are not read: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+		glog.Errorf("[computejobs]%s did not read, so no private model of Chutes' is listed: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+		return nil
 	}
-	providers = providers.WithTreasury(treasury)
-	args := &computeservice.ComputeProviderPricesRunArgs{
-		Env: env, Policy: policies.Policy, Providers: providers, SecretFile: computeProvidersSecretFile,
-		Metrics: sidecarhost.NewMetrics(), Log: evsBudgetLogger{},
+	if treasury == nil {
+		return nil
 	}
-	if engine := computeTeeRecovery.Load(); engine != nil {
-		// The approved account's own gate. With none installed no TEE model is listed.
-		args.TeeEligibility = engine.ChutesUsdcGateUntil
-	} else if treasury != nil {
-		// Chutes' gate as the compute hosts ask it, from the recorded gate and the balance they read: this process holds no
-		// signer of its own, and the hosts check everything again at each call.
-		gate, err := computeservice.NewChutesGammaAuthority(&computeservice.ChutesGammaAuthorityArgs{Env: env, Config: treasury, Providers: providers})
-		if err != nil {
-			glog.Infof("[computejobs]no private model of Chutes' is listed: %v\n", err)
-		} else {
-			args.TeeEligibility = gate.GateUntil
-		}
-	}
-	run, err := computeservice.NewComputeProviderPricesRun(args)
-	return run, policies, err
-}
-
-// compute-providers.yml from this service's vault, and no other file. The error names the file and nothing it holds.
-func computeProvidersSecretFile(name string) ([]byte, error) {
-	if name != computeservice.ComputeProvidersSecretFileName {
-		return nil, fmt.Errorf("%s is not the compute providers' file", name)
-	}
-	resource, err := server.Vault.SimpleResource(name)
+	gate, err := computeservice.NewChutesGammaAuthority(&computeservice.ChutesGammaAuthorityArgs{
+		Env: env, Config: treasury, Providers: computeProviderSettingsPaying(nil, treasury).WithTreasury(treasury),
+	})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+		glog.Infof("[computejobs]no private model of Chutes' is listed: %v\n", err)
+		return nil
 	}
-	data, err := resource.BytesE()
-	if err != nil {
-		return nil, fmt.Errorf("%s did not read", name)
-	}
-	return data, nil
+	return gate.GateUntil
 }

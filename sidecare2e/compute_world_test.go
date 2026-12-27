@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/core"
@@ -42,9 +45,30 @@ type computeLedgerWorld struct {
 	*World
 	clock    *sidecartest.FakeClock
 	env      *core.Env
+	redis    *computeLedgerRedis
 	settings *computemodel.ComputeLedgerSettings
 	origin   string
 }
+
+// The ledger tells its day by the Redis master's TIME (§16.4), which a case's clock does not move. A case that moves the
+// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command is Redis's own.
+type computeLedgerRedis struct {
+	operator.Redis
+	clock        *sidecartest.FakeClock
+	followsClock atomic.Bool
+}
+
+// Gives the ledger's scripts the world's time where they ask Redis for its own.
+func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.RedisScript, keys []string, args []string) (*operator.RedisReply, error) {
+	if self.followsClock.Load() && strings.Contains(script.Source, computeLedgerRedisTime) {
+		now := self.clock.Now().UnixMicro()
+		script = &operator.RedisScript{Name: fmt.Sprintf("%s at %d", script.Name, now),
+			Source: strings.ReplaceAll(script.Source, computeLedgerRedisTime, fmt.Sprintf("{'%d', '%d'}", now/1_000_000, now%1_000_000))}
+	}
+	return self.Redis.RunScript(ctx, script, keys, args)
+}
+
+const computeLedgerRedisTime = "redis.call('TIME')"
 
 // Starts the broker through RunHost and wires the production API mounts to the
 // same database and authorization log. T3's API fixture installs its own
@@ -60,6 +84,7 @@ func newComputeLedgerWorldOnDomain(t testing.TB, domain string) *computeLedgerWo
 	t.Helper()
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	settings.CaseClose = caseCloseRunning.Load()
 	configureComputeLedgerWorld(settings, domain)
 	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 	if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -102,6 +127,8 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 		Clock:         clock,
 		ServiceTokens: world.t3.ServiceTokens(),
 	})
+	redis := &computeLedgerRedis{Redis: apiHost.Redis, clock: clock}
+	apiHost.Redis = redis
 	env, err := core.NewProcessEnv("api", apiHost)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +155,7 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 		t.Fatal("the API process did not install its authorization cache")
 	}
 
-	self := &computeLedgerWorld{World: world, clock: clock, env: env, settings: computemodel.DefaultComputeLedgerSettings()}
+	self := &computeLedgerWorld{World: world, clock: clock, env: env, redis: redis, settings: computemodel.DefaultComputeLedgerSettings()}
 	apiOrigin := world.t3.Api().ServiceOrigin(worldBlockComputeLedger)
 	parsed, err := url.Parse(apiOrigin)
 	if err != nil {
@@ -157,6 +184,14 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 	return self
 }
 
+// The compute block's settings, its server ended as the other blocks' are: without production's ten seconds in which a
+// peer retires the connections it keeps, which every case would wait at its close.
+func worldComputeHostSettings() *computehost.HostSettings {
+	settings := computehost.DefaultHostSettings()
+	settings.Run = defaultE2eHostsSettings().Run
+	return settings
+}
+
 // Starts each broker run on the same stores with a fresh authorization cache.
 func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *worldBlockListeners) error {
 	defer listeners.close()
@@ -165,12 +200,12 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, nil, &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,
 		SecretFile: func(name string) ([]byte, error) {
-			return nil, fmt.Errorf("compute world did not supply %s", name)
+			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
@@ -184,12 +219,18 @@ func (self *computeLedgerWorld) configureDevice(_ string, settings *sidecar.Side
 }
 
 // Waits for the API's real projection cache to install the device's authorized
-// log position before ledger requests run. The callback is armed before the read.
+// log position before ledger requests run.
 func (self *computeLedgerWorld) awaitApiProjection(ctx context.Context, device *sidecart3.T3Device) {
+	self.t.Helper()
+	self.awaitProjection(ctx, "API", controller.ApiAuthorizationCache(), device)
+}
+
+// Waits for a process's projection cache to install the device's authorized log position. A process that has not read
+// the network yet answers its first request unavailable. The callback is armed before the read.
+func (self *computeLedgerWorld) awaitProjection(ctx context.Context, process string, cache *sidecar.AclGateCache, device *sidecart3.T3Device) {
 	self.t.Helper()
 	networkId := device.Sidecar().Identity().NetworkId
 	version := device.Follower().Client().Pin().GetVersion()
-	cache := controller.ApiAuthorizationCache()
 	installed := make(chan struct{}, 1)
 	remove := cache.AddInstallCallback(func(id sidecar.Id, snapshot *sidecar.AclGateSnapshot) {
 		if id == networkId && version <= snapshot.Pin.GetVersion() {
@@ -209,7 +250,7 @@ func (self *computeLedgerWorld) awaitApiProjection(ctx context.Context, device *
 		select {
 		case <-installed:
 		case <-ctx.Done():
-			self.t.Fatalf("API projection for %s did not reach version %d from %d (%v): %v", networkId, version, computeLedgerSnapshotVersion(snapshot), status, ctx.Err())
+			self.t.Fatalf("%s projection for %s did not reach version %d from %d (%v): %v", process, networkId, version, computeLedgerSnapshotVersion(snapshot), status, ctx.Err())
 		}
 	}
 }
@@ -241,6 +282,28 @@ func (self *computeLedgerWorld) client(device *sidecart3.T3Device) *sidecar.Comp
 		self.t.Fatal(err)
 	}
 	return client
+}
+
+// The device's charges by operation, every page read.
+func (self *computeLedgerWorld) chargesByOperation(ctx context.Context, device *sidecart3.T3Device) map[sidecar.Id]*sidecar.ComputeChargeRow {
+	self.t.Helper()
+	charges := map[sidecar.Id]*sidecar.ComputeChargeRow{}
+	for cursor := ""; ; {
+		page, err := self.client(device).Charges(ctx, cursor)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		for _, row := range page.Charges {
+			if _, repeated := charges[row.Charge.ChargeId]; repeated {
+				self.t.Fatalf("the operation %s was charged twice", row.Charge.ChargeId)
+			}
+			charges[row.Charge.ChargeId] = row.Charge
+		}
+		if page.NextCursor == "" {
+			return charges
+		}
+		cursor = page.NextCursor
+	}
 }
 
 // Sends a catalog request signed by the device. The broker's device client

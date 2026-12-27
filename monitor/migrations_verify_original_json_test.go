@@ -12,7 +12,7 @@ import (
 // Repair installation preserves old catalog hashes; a repaired current head
 // must not be diagnosed as identity drift merely for retaining its true history.
 func TestMigrationsSignalAcceptsRepairedOriginalRequestHistory(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
 	rows := syntheticMigrationCatalogRows(head)
 	rows[772][1] = "6166efbed5e36f5b416b2771cc96ebbc0a3aef9767a37e7e700201face01b212"
 	rows[774][1] = "2780bc1901e2fafb9d1d53955ea2810597d68faddbab5db6d41141e8afe2a509"
@@ -22,7 +22,7 @@ func TestMigrationsSignalAcceptsRepairedOriginalRequestHistory(t *testing.T) {
 		}
 		return []Row{syntheticMigrationArtifactRow(head)}, nil
 	}}
-	alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
+	alerts, err := newPublishedMigrationsSignal().Run(context.Background(), syntheticSettings(source))
 	if err != nil || len(alerts) != 0 {
 		t.Fatalf("repaired exact original-request history was rejected: alerts=%+v err=%v", alerts, err)
 	}

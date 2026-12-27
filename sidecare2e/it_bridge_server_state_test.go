@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
@@ -96,10 +97,12 @@ func itBridgeConnectedCounts(ctx context.Context, networkId server.Id) (sidecarC
 // One relayed contract of a network as server holds it (§20.6): two marked clients of one network on a Network
 // contract, its grant reserved from the network's balances at CreateContract and debited from its close reports.
 type ItBridgeRelayedContract struct {
-	ContractId server.Id
-	SourceId   server.Id
+	ContractId    server.Id
+	SourceId      server.Id
+	DestinationId server.Id
 	// The bytes its signed grant allows.
 	TransferByteCount int64
+	CreateTime        time.Time
 	// Whether an outcome is claimed, and which.
 	Open    bool
 	Outcome string
@@ -148,7 +151,9 @@ func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) (contrac
 					SELECT
 						transfer_contract.contract_id,
 						transfer_contract.source_id,
+						transfer_contract.destination_id,
 						transfer_contract.transfer_byte_count,
+						transfer_contract.create_time,
 						transfer_contract.open,
 						COALESCE(transfer_contract.outcome, ''),
 						transfer_contract.stream_id IS NOT NULL
@@ -168,7 +173,8 @@ func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) (contrac
 				for result.Next() {
 					contract := &ItBridgeRelayedContract{CloseReports: map[string]int64{}, CheckpointReports: map[string]bool{}}
 					var transferByteCount model.ByteCount
-					server.Raise(result.Scan(&contract.ContractId, &contract.SourceId, &transferByteCount, &contract.Open, &contract.Outcome, &contract.StreamBound))
+					server.Raise(result.Scan(&contract.ContractId, &contract.SourceId, &contract.DestinationId, &transferByteCount, &contract.CreateTime, &contract.Open,
+						&contract.Outcome, &contract.StreamBound))
 					contract.TransferByteCount = int64(transferByteCount)
 					byId[contract.ContractId] = contract
 					contracts = append(contracts, contract)

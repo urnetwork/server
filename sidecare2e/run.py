@@ -1,7 +1,8 @@
 """Execute the private integration leg after sidecar-e2e.sh attests the stores."""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+import ctypes
 import hashlib
 import json
 import os
@@ -9,15 +10,42 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from typing import NamedTuple
 
 
 SCHEDULED_TESTS = Path(__file__).with_name("scheduled-tests.txt")
 USER_TESTS = Path(__file__).with_name("user-tests.tsv")
 USER_BUILD_TAGS = ("sidecar_pending", "sidecar_e2e", "sidecar_localstack", "sidecar_testhooks")
+# It adds the stock `ur` devices to the suite. Every user case is written and qualified in a build that has them, so the
+# scheduled one has them too, whether or not the case's row names the tag.
+NATIVE_BUILD_TAG = "sidecar_native_s5"
 SEED_LIMIT = 2 ** 64
+NOT_QUALIFIED = "stack variant has not qualified for the schedule"
+# A test whose container must start with a kernel setting that nothing inside may change. It gets a shard of its own, since
+# the other tests want the usual setting.
+SYSCTLS = {"TestE2eUserNet7TunStrict": "net.ipv4.conf.all.rp_filter=1"}
+# These read the release's texts, or the module files and binaries it is built from, and call no service, so faults would
+# have nothing to cut: `full` runs them once, without. So do those that run the release's own tests and generators over a
+# copy of its source (CACHE-2, SCOPE-13), or open its built pages as a visitor (FL-10).
+WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings", "TestE2eUserMerge4", "TestE2eUserTeep10AppStrings",
+                            "TestE2eUserCache2", "TestE2eUserScope13", "TestE2eUserFl10"))
+# The walls sidecar-e2e.sh puts around one shard.
+WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
+# The suite's own tests run in groups, so that one that hangs costs no other group its result, each test within the time
+# INTEGRATION.md 10.3 gives one.
+SUITE_GROUP_TESTS = 6
+SUITE_TEST_MINUTES = 10
+# What go test gives a user case past its bound (INTEGRATION.md 10.3, check 9), so that a case that waits for something
+# that never comes ends at its own bound and says what it waited for, where go test's limit only prints goroutines.
+LAST_WORDS_MINUTES = 2
+# Names the manifest of the binaries that answer for `go test` where the worker has no Go toolchain.
+PREBUILT_MANIFEST_ENV = "SIDECAR_E2E_PREBUILT"
+# linux/prctl.h: an orphan below this process gets it for a parent, not the container's first process.
+PR_SET_CHILD_SUBREAPER = 36
 
 
 class UserTest(NamedTuple):
@@ -52,43 +80,69 @@ def user_inventory(path):
     return tests
 
 
+def planned_test(users, name):
+    """The planned case a test belongs to: its own row, or the case whose test name it extends (an Also case)."""
+    if name in users:
+        return users[name]
+    cases = [case for case in users if name.startswith(case) and name[len(case)].isupper()]
+    return users[max(cases, key=len)] if cases else None
+
+
 def test_selection(mode, users):
     selection = {}
     qualified = {}
+    rows = set()
+    scheduled = {}
     for line_number, line in enumerate(SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.partition("#")[0].split()
         if not fields:
             continue
         if len(fields) < 5:
             raise ValueError(f"incomplete test inventory row {line_number}")
+        # A merge that keeps both sides' rows can keep one twice. An exact repeat says nothing new, and any other is an error.
+        if tuple(fields) in rows:
+            continue
+        rows.add(tuple(fields))
         cadence, leg, variant, package, *tests = fields
         extra_tags = ()
+        # The suite's own tests that hold a fault or a hook exist only in the build that user phases get.
+        hooked = cadence != "user" and package == "sidecare2e" and tests[-1] == "tags=sidecar_testhooks"
+        if hooked:
+            tests.pop()
         if cadence == "user" and tests[-1].startswith("tags="):
             extra_tags = tuple(tests.pop().removeprefix("tags=").split(","))
-            if (len(tests) != 1 or len(extra_tags) != len(set(extra_tags)) or
-                    any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) or tag in USER_BUILD_TAGS
-                        for tag in extra_tags)):
+            if (not tests or len(extra_tags) != len(set(extra_tags)) or
+                    any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) for tag in extra_tags)):
                 raise ValueError(f"invalid user build tags at row {line_number}")
-        if (leg != "stack" or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
+            # A row that names a tag every user phase has says nothing new.
+            extra_tags = tuple(tag for tag in extra_tags if tag not in (*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
+        if (leg != "stack" or not tests or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
                 any(not re.fullmatch(r"Test[A-Z0-9][A-Za-z0-9_]*", name) for name in tests)):
             raise ValueError(f"invalid test inventory row {line_number}")
         if cadence == "user":
             for test in tests:
                 key = (test, variant)
-                if (package != "sidecare2e" or test not in users or
-                        variant not in users[test].stack or key in qualified):
-                    raise ValueError(f"invalid or duplicate user qualifier at row {line_number}: {test} {variant}")
-                qualified[key] = extra_tags
+                planned = planned_test(users, test)
+                # An Also case with a test of its own has one where it needs another world than its case's variants give.
+                variants = [] if planned is None else planned.stack if test in users else {name for user in users.values() for name in user.stack}
+                if package != "sidecare2e" or variant not in variants:
+                    raise ValueError(f"invalid user qualifier at row {line_number}: {test} {variant}")
+                # Two lanes can each write a phase's row, and a merge keeps both. They are one where they ask for one build.
+                if set(qualified.setdefault(key, extra_tags)) != set(extra_tags):
+                    raise ValueError(f"two builds of one user qualifier at row {line_number}: {test} {variant}")
             continue
         if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
             raise ValueError(f"invalid test inventory row {line_number}")
-        if (cadence == "nightly" and mode == "nightly") or mode == "full":
-            names = selection.setdefault(package, [])
-            for test in tests:
-                if test in names:
-                    raise ValueError(f"duplicate test inventory entry {package} {test}")
-                names.append(test)
-    if mode != "smoke" and ("sidecare2e" not in selection or len(selection) < 2):
+        for test in tests:
+            # A merge also keeps the older version of a row that has since gained tests, or the test hooks they need.
+            earlier_cadence, earlier_hooked = scheduled.get((package, test), (cadence, False))
+            if earlier_cadence != cadence:
+                raise ValueError(f"{package} {test} is listed as both nightly and full")
+            scheduled[(package, test)] = (cadence, hooked or earlier_hooked)
+    for (package, test), (cadence, hooked) in scheduled.items():
+        if mode in ("full", cadence):
+            selection.setdefault((package, hooked), []).append(test)
+    if mode != "smoke" and (("sidecare2e", False) not in selection or len(selection) < 2):
         raise ValueError("the inventory requires E2E and Server package tests")
     return selection, qualified
 
@@ -127,8 +181,8 @@ def source_revisions(checkouts):
     archive_pins = {}
     if pin_file.is_file():
         for line in pin_file.read_text(encoding="utf-8").splitlines():
-            name, _, revision = line.partition("\t")
-            archive_pins[name] = revision
+            name, revision, state = (line + "\t\t").split("\t")[:3]
+            archive_pins[name] = (revision, state)
 
     revisions = {}
     for checkout in checkouts:
@@ -141,14 +195,23 @@ def source_revisions(checkouts):
                 if status is not None:
                     receipt["modified"] = bool(status)
         else:
-            revision = archive_pins.get(checkout.name, "")
+            revision, state = archive_pins.get(checkout.name, ("", ""))
             legacy_pin = checkout.with_name(checkout.name + ".pin")
             if not revision and legacy_pin.is_file():
                 revision = legacy_pin.read_text(encoding="utf-8").strip()
             if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
                 receipt = {"revision": revision, "source": "archive pin"}
+                if state:
+                    receipt["modified"] = state != "clean"
         revisions[os.path.relpath(checkout)] = receipt
     return revisions
+
+
+def source_tips(sources):
+    """Every checkout's tip in one line, which a user case's close writes into its replay record (INTEGRATION.md 10.3)."""
+    return " ".join("{}@{}{}".format(Path(path).resolve().name, receipt.get("revision", "unknown"),
+                                     "+modified" if receipt.get("modified") else "")
+                    for path, receipt in sorted(sources.items()))
 
 
 def unique_json_object(pairs):
@@ -158,12 +221,13 @@ def unique_json_object(pairs):
     return result
 
 
-def verify_events(log, package, required, qualification=None):
+def verify_events(log, package, required, qualification=None, bound_minutes=None):
     counts = defaultdict(Counter, {None: Counter()})
     for name in required:
         counts[name] = Counter()
     problems = []
     qualifications = []
+    last_words, errors, details = defaultdict(lambda: deque(maxlen=3)), defaultdict(list), defaultdict(lambda: deque(maxlen=2))
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -175,6 +239,16 @@ def verify_events(log, package, required, qualification=None):
                 problems.append(f"invalid go test event at line {line_number}")
                 continue
             action = event["Action"]
+            if action == "output":
+                words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(?!SIDECAR_E2E_)(.*)", str(event.get("Output", "")))
+                if words:
+                    last_words[event.get("Test")].append(words[1])
+                    # Go marks a failed assertion as an error, among the lines a test's fixtures log as they close.
+                    if event.get("OutputType") == "error" or words[1].startswith("panic: "):
+                        errors[event.get("Test")].append(words[1])
+                    # A case that runs itself again in a process of its own reports that one's output inside its error.
+                    elif event.get("OutputType") == "error-continue":
+                        details[event.get("Test")].append(words[1])
             if action == "output" and qualification is not None:
                 output = event.get("Output", "")
                 marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
@@ -221,6 +295,11 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
+            if action == "pass" and name == required[0] and bound_minutes and event.get("Elapsed", 0) > 60 * bound_minutes:
+                problems.append(f"{name} took {event['Elapsed']:.0f} seconds, past its bound of {bound_minutes} minutes")
+            if action in {"fail", "skip"} and name in last_words:
+                said = [*errors[name][:3], *details[name]] if name in errors else last_words[name]
+                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {' | '.join(said)}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
@@ -243,17 +322,23 @@ def package_phase(go, module, package, tests, tags, minutes, log_prefix):
             "log_prefix": log_prefix, "command": args}
 
 
-def package_plan(mode, go, module, selection, seed):
+def package_plan(go, module, selection, seed):
     plan = []
-    for package, tests in selection.items():
+    for (package, hooked), tests in selection.items():
         tags = "sidecar_pending"
-        minutes = 10
+        prefix = package.replace("/", ".")
+        groups = [(prefix, 10, tests)]
         if package == "sidecare2e":
             tags += ",sidecar_e2e,sidecar_localstack"
-            minutes = 30 if mode == "nightly" else 120
-        phase = package_phase(go, module, package, tests, tags, minutes, package.replace("/", "."))
-        phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
-        plan.append(phase)
+            if hooked:
+                tags = ",".join((*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
+                prefix += ".testhooks"
+            chunks = [tests[start:start + SUITE_GROUP_TESTS] for start in range(0, len(tests), SUITE_GROUP_TESTS)]
+            groups = [(f"{prefix}.{number}", SUITE_TEST_MINUTES * len(chunk), chunk) for number, chunk in enumerate(chunks, 1)]
+        for log_prefix, minutes, group in groups:
+            phase = package_phase(go, module, package, group, tags, minutes, log_prefix)
+            phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
+            plan.append(phase)
     return plan
 
 
@@ -263,8 +348,14 @@ def user_plan(options, go, module, users, qualified, base_seed):
     explicit = options.mode == "smoke" or any((options.leg, options.test, options.variant))
     chaos = options.mode == "full" and leg == "stack"
     seeds = [(base_seed + offset) % SEED_LIMIT for offset in range(3 if chaos else 1)]
-    for test in sorted(users.values(), key=lambda test: test.priority):
-        if options.test and options.test not in (test.case, test.name):
+    # A case's own test covers its inventory row. A further test of the case has only the variants it qualified on.
+    further = {}
+    for name, variant in qualified:
+        if name not in users:
+            planned = planned_test(users, name)
+            further.setdefault(name, planned._replace(name=name, smoke="-", stack=[], live="-")).stack.append(variant)
+    for test in sorted([*users.values(), *further.values()], key=lambda test: test.priority):
+        if options.test and not {test.case, test.name} & set(options.test):
             continue
         variants = test.stack
         if leg == "live":
@@ -277,49 +368,135 @@ def user_plan(options, go, module, users, qualified, base_seed):
             qualifier = (test.name, variant)
             available = leg == "stack" and qualifier in qualified
             minutes = 5 if test.priority == "P0" else 10
-            for seed in seeds:
+            faults = chaos and test.name not in WITHOUT_FAULTS
+            for seed in seeds if faults else seeds[:1]:
                 phase = {"package": module + "/sidecare2e", "required": [test.name], "minutes": minutes,
-                         "case": test.case, "leg": leg, "variant": variant, "seed": str(seed), "chaos": chaos,
+                         "case": test.case, "leg": leg, "variant": variant, "seed": str(seed), "chaos": faults,
                          "required_for_exit": available or explicit}
                 if available:
                     prefix = f"user.{test.name}.{variant}.{seed}"
-                    tags = ",".join((*USER_BUILD_TAGS, *qualified[qualifier]))
-                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes, prefix))
+                    tags = ",".join(dict.fromkeys((*USER_BUILD_TAGS, NATIVE_BUILD_TAG, *qualified[qualifier])))
+                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes + LAST_WORDS_MINUTES, prefix))
+                    phase["minutes"] = minutes
                     phase["environment"] = {"SIDECAR_E2E_LEG": leg, "SIDECAR_E2E_VARIANT": variant,
-                                            "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if chaos else "0"}
+                                            "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if faults else "0"}
+                    if test.name in SYSCTLS:
+                        phase["sysctl"] = SYSCTLS[test.name]
                 else:
                     phase["unavailable"] = ("requires the live runner" if leg == "live" else
-                                            "stack variant has not qualified for the schedule")
+                                            NOT_QUALIFIED)
                 plan.append(phase)
     return plan
 
 
+def campaign_plan(options, go, module, users, selection, qualified, seed):
+    plan = []
+    if not (options.leg or options.variant):
+        if options.test:
+            named = {row: [test for test in tests if test in options.test] for row, tests in selection.items()}
+            selection = {row: tests for row, tests in named.items() if tests}
+        plan = package_plan(go, module, selection, seed)
+    plan += user_plan(options, go, module, users, qualified, seed)
+    planned = {name for phase in plan for name in (phase.get("case"), *phase["required"])}
+    if missing := [name for name in options.test or [] if name not in planned]:
+        raise ValueError(f"no phase of this selection is named {', '.join(missing)}")
+    return plan
+
+
+def phase_minutes(phase):
+    # A phase that cannot run is only reported, so it takes none of a shard's time.
+    return 0 if "unavailable" in phase else phase["minutes"]
+
+
 def shard_plan(plan, shard):
     index, count = shard
+    apart = [phase for phase in plan if "sysctl" in phase]
+    if count > 1 and 0 < len(apart) < len(plan):
+        # Phases whose container starts with another kernel setting take the last shard.
+        return apart if index == count else shard_plan([phase for phase in plan if "sysctl" not in phase], (index, count - 1))
     if count == 1 or not plan or index > len(plan):
         return plan if index == 1 else []
     loads = [0] * min(count, len(plan))
     selected = []
     # Distribute the longest phases first and preserve execution order within a shard.
-    for position in sorted(range(len(plan)), key=lambda position: -plan[position]["minutes"]):
+    for position in sorted(range(len(plan)), key=lambda position: -phase_minutes(plan[position])):
         slot = min(range(len(loads)), key=loads.__getitem__)
-        loads[slot] += plan[position]["minutes"]
+        loads[slot] += phase_minutes(plan[position])
         if slot == index - 1:
             selected.append(position)
     return [plan[position] for position in sorted(selected)]
 
 
-def run_package(run_dir, phase):
+def adopt_orphans():
+    """Keep whatever a phase leaves running below this process, where end_left_processes finds it. Linux alone can."""
+    if sys.platform != "linux":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "adopt what the phases leave running")
+
+
+def processes_below(root):
+    """The command line of each process that descends from root and still runs, by pid."""
+    parents, ended = {}, set()
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, parent = stat.read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[:2]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        parents[int(stat.parent.name)] = int(parent)
+        if state in "ZX":
+            ended.add(int(stat.parent.name))
+    commands = {}
+    for pid in parents:
+        above = parents[pid]
+        while above in parents and above != root:
+            above = parents[above]
+        if above != root or pid in ended:
+            continue
+        try:
+            command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        commands[pid] = command.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    return commands
+
+
+def end_left_processes():
+    """End what the phase before left running, and name it. A test binary that go's own timeout ends runs no cleanup, so
+    the daemons of its case would go on beside the next cases, whose closes then find files that are not theirs."""
+    if sys.platform != "linux":
+        return []
+    left = {}
+    while True:
+        for pid, command in processes_below(os.getpid()).items():
+            left.setdefault(pid, command)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            # what it had started in turn comes to this process as it ends
+            os.waitpid(-1, 0)
+        except ChildProcessError:
+            return [left[pid] for pid in sorted(left)]
+
+
+def run_package(run_dir, phase, tips):
     prefix = phase["log_prefix"]
     log = run_dir / f"{prefix}.jsonl"
-    env = {**os.environ, **phase.get("environment", {})}
+    env = {**os.environ, "SIDECAR_E2E_TIPS": tips, **phase.get("environment", {})}
+    started = time.monotonic()
     with log.open("wb") as stdout, (run_dir / f"{prefix}.stderr").open("wb") as stderr:
         result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False, env=env)
+    seconds = round(time.monotonic() - started, 1)
+    left = end_left_processes()
     package = phase["package"]
     qualification = None
     if "case" in phase:
         qualification = {key: phase[key] for key in ("case", "leg", "variant", "seed", "chaos")}
-    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification)
+    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification,
+                                                              phase.get("minutes") if "case" in phase else None)
     if result.returncode:
         problems.append(f"go test exited {result.returncode}")
     status = "fail" if problems else "pass"
@@ -327,8 +504,10 @@ def run_package(run_dir, phase):
                                   any(not tests[name] for name in phase["required"])):
         status = "not run"
     # Persist empty event counts for a required test that never started.
-    outcome = {"package": package, "status": status, "go_exit": result.returncode, "package_events": package_events,
+    outcome = {"package": package, "status": status, "seconds": seconds, "go_exit": result.returncode, "package_events": package_events,
                "tests": tests, "problems": problems}
+    if left:
+        outcome["left_running"] = left
     if status == "pass" and observed is not None:
         outcome["qualification"] = {key: observed[key] for key in (*qualification, "faults")}
     return outcome
@@ -349,18 +528,23 @@ def seed_value(value):
     raise argparse.ArgumentTypeError("expected an unsigned 64-bit decimal seed")
 
 
+def add_plan_arguments(parser):
+    parser.add_argument("mode", choices=tuple(WALL_MINUTES))
+    parser.add_argument("run_dir", type=Path, metavar="log-directory")
+    parser.add_argument("--leg", choices=("stack", "live"), help="select planned user cases by leg")
+    parser.add_argument("--test", action="append",
+                        help="a user case ID, or the exact Go test name of a case or of a package row; repeat it to name more")
+    parser.add_argument("--variant", help="one variant of the selected user leg")
+    parser.add_argument("--seed", type=seed_value, help="base seed shared by the shards of a run")
+
+
 def options_from_cli():
     parser = argparse.ArgumentParser(
         prog="sidecar-e2e.sh",
         usage="%(prog)s {smoke,nightly,full} private-environment.sh log-directory [options]",
     )
-    parser.add_argument("mode", choices=("smoke", "nightly", "full"))
-    parser.add_argument("run_dir", type=Path, metavar="log-directory")
-    parser.add_argument("--leg", choices=("stack", "live"), help="select planned user cases by leg")
+    add_plan_arguments(parser)
     parser.add_argument("--shard", type=shard_value, default=(1, 1), metavar="i/n")
-    parser.add_argument("--test", help="a user case ID or its exact Go test name")
-    parser.add_argument("--variant", help="one variant of the selected user leg")
-    parser.add_argument("--seed", type=seed_value, help="base seed shared by the shards of a run")
     options = parser.parse_args()
     if options.mode == "smoke" and options.leg == "live":
         parser.error("smoke runs on the stack leg")
@@ -375,14 +559,11 @@ def main(options):
     go = os.environ.get("GO") or "go"
     module, checkouts = local_module(go)
     seed = options.seed if options.seed is not None else secrets.randbits(64)
-    plan = []
-    if not (options.leg or options.test or options.variant):
-        plan = package_plan(options.mode, go, module, selection, seed)
-    plan += user_plan(options, go, module, users, qualified, seed)
-    plan = shard_plan(plan, options.shard)
+    plan = shard_plan(campaign_plan(options, go, module, users, selection, qualified, seed), options.shard)
     if not plan:
         raise ValueError("the selected shard has no tests")
     run_dir = options.run_dir
+    adopt_orphans()
     sources = source_revisions(checkouts)
     runner_files = [Path("sidecar-e2e.sh"), Path(__file__), SCHEDULED_TESTS, USER_TESTS]
     runner_hashes = {os.path.relpath(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in runner_files}
@@ -399,6 +580,8 @@ def main(options):
         "unavailable_phases": sum("unavailable" in phase for phase in plan),
         "phases": plan,
     }
+    if prebuilt := os.environ.get(PREBUILT_MANIFEST_ENV):
+        receipt["prebuilt"] = json.loads(Path(prebuilt).read_text(encoding="utf-8"))
     (run_dir / "plan.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     statuses = Counter()
     blocked = 0
@@ -411,7 +594,7 @@ def main(options):
                 outcome = {"package": phase["package"], "status": "not run", "problems": [phase["unavailable"]]}
             else:
                 print(f"Running {label}", flush=True)
-                outcome = run_package(run_dir, phase)
+                outcome = run_package(run_dir, phase, source_tips(sources))
             outcome["required"] = phase["required"]
             outcome["required_for_exit"] = phase.get("required_for_exit", True)
             outcome["leg"] = phase.get("leg", "stack")
@@ -427,6 +610,8 @@ def main(options):
             if "unavailable" not in phase:
                 for issue in outcome["problems"]:
                     print(f"{label}: {issue}", flush=True)
+                for command in outcome.get("left_running", ()):
+                    print(f"{label}: ended a process it left running: {command[:200]}", flush=True)
         print(f"{statuses['pass']} phases passed, {statuses['fail']} failed, {statuses['not run']} not run")
     return int(blocked != 0)
 

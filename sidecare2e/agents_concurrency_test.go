@@ -221,11 +221,12 @@ func (self *agentsMcpDaemon) Agent(hello *sidecar.DaemonHello) (*sidecar.Sidecar
 }
 
 func openAgentsMcp(ctx context.Context, device *sidecart3.T3Device, agent string) (*mcpclient.ClientSession, func(), error) {
-	running := device.Sidecar()
-	daemon := &agentsMcpDaemon{
-		networkId: running.Identity().NetworkId,
-		network:   mcp.McpNetworkOf(running, device.Follower().AclEngine()),
-	}
+	return openAgentsMcpOver(ctx, device, agent, mcp.McpNetworkOf(device.Sidecar(), device.Follower().AclEngine()))
+}
+
+// openAgentsMcp over the network the daemon hosts for the device, as its tools read it.
+func openAgentsMcpOver(ctx context.Context, device *sidecart3.T3Device, agent string, network mcp.McpNetwork) (*mcpclient.ClientSession, func(), error) {
+	daemon := &agentsMcpDaemon{networkId: device.Sidecar().Identity().NetworkId, network: network}
 	server := mcp.NewMcpServer(daemon, mcp.NewMcpServerSettings(device.Settings, sidecar.Version))
 	mcp.NewDaemonMcpCatalog(server, nil).Install(server)
 	serverConn, clientConn := net.Pipe()

@@ -242,6 +242,9 @@ type ByJwt struct {
 	// every credential derived from it keep it. A sidecar's credential carries
 	// none.
 	Limited bool `json:"limited,omitempty"`
+	// a terminal's sign-in, which ends at its exp and makes no other credential
+	// but the one for another network (terminal_sign_in.go)
+	Terminal bool `json:"terminal,omitempty"`
 	// whether UR Pro raises the network's concurrent client limit: true for a
 	// network on the free plan without an Embed allowance, false for a Pro
 	// network or an Embed allowance (model.ClientLimitUpgradeClaim). Set on
@@ -1519,22 +1522,24 @@ func (self *ByJwt) Testing_Sign() string {
 // before signing
 func (self *ByJwt) Client(deviceId server.Id, clientId server.Id) *ByJwt {
 	return &ByJwt{
-		NetworkId:          self.NetworkId,
-		UserId:             self.UserId,
-		NetworkName:        self.NetworkName,
-		CreateTime:         self.CreateTime,
-		GuestMode:          self.GuestMode,
-		Pro:                self.Pro,
-		Roles:              self.Roles,
-		Principal:          self.Principal,
-		LagGuest:           self.LagGuest,
-		StrictExp:          self.StrictExp,
-		AdminRefused:       self.AdminRefused,
-		DeclaresNoEgress:   self.DeclaresNoEgress,
-		EgressWindow:       self.EgressWindow,
-		ApiKeyId:           self.ApiKeyId,
-		MemberId:           self.MemberId,
-		Limited:            self.Limited,
+		NetworkId:        self.NetworkId,
+		UserId:           self.UserId,
+		NetworkName:      self.NetworkName,
+		CreateTime:       self.CreateTime,
+		GuestMode:        self.GuestMode,
+		Pro:              self.Pro,
+		Roles:            self.Roles,
+		Principal:        self.Principal,
+		LagGuest:         self.LagGuest,
+		StrictExp:        self.StrictExp,
+		AdminRefused:     self.AdminRefused,
+		DeclaresNoEgress: self.DeclaresNoEgress,
+		EgressWindow:     self.EgressWindow,
+		ApiKeyId:         self.ApiKeyId,
+		MemberId:         self.MemberId,
+		Limited:          self.Limited,
+		// a terminal's sign-in makes no client, and one made anyway is refused
+		Terminal:           self.Terminal,
 		ClientLimitUpgrade: cloneClientLimitUpgrade(self.ClientLimitUpgrade),
 		DeviceId:           &deviceId,
 		ClientId:           &clientId,
@@ -1599,6 +1604,10 @@ func (self *ByJwt) clone() *ByJwt {
 func (self *ByJwt) Renew() *ByJwt {
 	copy := *self
 	copy.RegisteredClaims = newRegisteredClaims(self.UserId, self.StrictExp)
+	if end := self.TerminalEnd(); end != nil {
+		// nothing made from a terminal's sign-in lasts longer than it
+		copy.ExpiresAt = gojwt.NewNumericDate(*end)
+	}
 	copy.Roles = slices.Clone(self.Roles)
 	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
 	copy.mintStart = nil

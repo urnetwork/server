@@ -14,19 +14,21 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -49,20 +51,28 @@ const (
 )
 
 // The local terminal's model download, answer, tool, restart and gateway call
-// all use the same pinned model. An independent enrolled account sees no spend.
+// all use the same pinned model. The engine reaches no socket and no file but
+// its own, a second model waits for the memory the first holds, and an
+// independent enrolled account sees no spend.
 func TestE2eUserModel2(t *testing.T) {
 	qualification := readUserModel2Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
 	requireUserSdkFixture(t)
-	executable, helper := os.Getenv("UR_START3_CLI"), os.Getenv("UR_MODEL2_ENGINE")
-	if executable == "" || helper == "" {
-		t.Skip("requires UR_START3_CLI and a Sidecar test binary in UR_MODEL2_ENGINE")
+	executable := os.Getenv("UR_START3_CLI")
+	if executable == "" {
+		t.Skip("requires the native CLI in UR_START3_CLI")
 	}
-	if !filepath.IsAbs(executable) || !filepath.IsAbs(helper) {
-		t.Fatal("the CLI and engine fixture paths must be absolute")
+	if !filepath.IsAbs(executable) {
+		t.Fatal("the CLI's path must be absolute")
 	}
+	// The engine is this test binary, started as TestUserModelEngineFixture.
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closing := newUserModelClose(t, "MODEL-2", "the case reads Dana's ledger account untouched by her local answers (checkUserModelTerminalAccount)", userModelSaved)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		mirror, traffic := newUserModelTerminalMirror(ctx, t, world)
@@ -86,6 +96,11 @@ func TestE2eUserModel2(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world.World, network, vaultId)
+		// a chat opens only under a claim in the vault its device records to, and seals its entries there
+		record, _ := bindUserModel2Record(t, owner)
+		if err := record.PrepareDirectWrites(ctx); err != nil {
+			t.Fatalf("prepare the terminal's signed vault stream: %v", err)
+		}
 		var vaultRead *userModel2VaultRead
 		if devices == 2 {
 			vaultRead = newUserModel2VaultRead(ctx, t, network, vaultId)
@@ -102,7 +117,8 @@ func TestE2eUserModel2(t *testing.T) {
 		world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
 		world.ledger.allowNetwork(identity.NetworkId)
 		account := world.client(owner)
-		before, err := account.Balance(ctx)
+		// Read from the ledger, so the device itself asks the broker for nothing before the end of the case.
+		before, err := computeledger.ComputeBalanceOf(world.env, ctx, world.computeLedgerWorld.settings, identity.NetworkId)
 		if err != nil || before.BalanceNanoUsd != directFixtureFunding || before.HeldNanoUsd != 0 {
 			t.Fatalf("Dana's funded starting account: %+v, %v", before, err)
 		}
@@ -112,6 +128,9 @@ func TestE2eUserModel2(t *testing.T) {
 		if err != nil || !bytes.Contains(output, []byte(userLocalModel+" is on this device")) {
 			t.Fatalf("pull the desktop model and engine: %v\n%s", err, output)
 		}
+		closing.ran("laptop", "models pull "+userLocalModel, output)
+		closing.plant(userModelAsked, userModelTerminalRead)
+		closing.plant("a workspace note", userModelTerminalNote)
 		if mirror.indexes.Load() != 1 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || traffic.libraries.Load() != 1 || mirror.credentials.Load() != 0 {
 			t.Fatalf("the verified model pull read %d indexes, %d chunks, %d libraries, and attached credentials %d times",
 				mirror.indexes.Load(), traffic.chunks.Load(), traffic.libraries.Load(), mirror.credentials.Load())
@@ -119,13 +138,16 @@ func TestE2eUserModel2(t *testing.T) {
 		t.Log("the native CLI retrieved and checked the model's index, chunks and desktop library")
 
 		pid := inferUserModelTerminal(t, ctx, terminal, "Answer at the local terminal.")
-		if traffic.brokerCredentials.Load() != 0 {
-			t.Fatal("ur infer requested broker credentials for an explicit local model")
+		if asked := traffic.brokerRequests(); len(asked) != 0 {
+			t.Fatalf("ur infer asked the compute broker for %v for an explicit local model", asked)
 		}
 		harness, appEvents, app, closeReadView, toolAgent := openUserModelTerminalHarness(t, ctx, terminal, running, userModelTerminalAgent)
 		if output := harness(userModelTerminalRead); !strings.Contains(output, userModelTerminalAnswer) || !strings.Contains(output, userModelTerminalNote) {
 			t.Fatalf("the terminal did not show the model's workspace answer: %s", output)
+		} else {
+			closing.ran("laptop", "harness "+userModelTerminalRead, []byte(output))
 		}
+		readRunId := toolAgent.Run().Id()
 		awaitUserModelTerminalEvents(t, ctx, appEvents, userModelTerminalAnswer, true, false)
 		closeReadView()
 		cutEvsAt(userModel2AfterTool, toolAgent)
@@ -133,6 +155,8 @@ func TestE2eUserModel2(t *testing.T) {
 		recovery, recoveryEvents, _, closeRecoveryView, _ := openUserModelTerminalHarness(t, ctx, terminal, running, "dana-terminal-recovery")
 		if output := recovery(userModelTerminalRetry); !strings.Contains(output, userModelTerminalRetry) || !strings.Contains(output, "retrying, attempt 1 of 1") {
 			t.Fatalf("the terminal did not show the recovered answer: %s", output)
+		} else {
+			closing.ran("laptop", "harness", []byte(output))
 		}
 		awaitUserModelTerminalEvents(t, ctx, recoveryEvents, userModelTerminalRetry, false, true)
 		closeRecoveryView()
@@ -144,9 +168,11 @@ func TestE2eUserModel2(t *testing.T) {
 		cutEvsAt(userModel2AfterRetry, toolAgent)
 
 		runUserModelTerminalGateway(t, ctx, daemon, running, owner.Settings, replacementPid)
-		if traffic.brokerCredentials.Load() != 0 || mirror.inferenceRequests.Load() != 0 ||
+		checkUserModelEngineReach(t, ctx, terminal, replacementPid, mirror.index.FileSha256(), engineDirectory)
+		shareUserModelTerminalMemory(t, ctx, terminal)
+		if asked := traffic.brokerRequests(); len(asked) != 0 || mirror.inferenceRequests.Load() != 0 ||
 			world.authorizeCount.Load() != 0 || world.signer.sign.Load() != 0 || len(world.provider.Calls()) != 0 {
-			t.Fatal("local terminal, Harness or gateway inference contacted the compute broker or provider")
+			t.Fatalf("local terminal, Harness or gateway inference contacted the compute broker or provider: %v", asked)
 		}
 
 		library := filepath.Join(engineDirectory, userModelTerminalLibrary)
@@ -158,8 +184,9 @@ func TestE2eUserModel2(t *testing.T) {
 		if err == nil || !bytes.Contains(output, []byte("engine_failed")) || !bytes.Contains(output, []byte("is not the file its SHA-256 names")) || bytes.Contains(output, []byte("echo:")) {
 			t.Fatalf("the desktop helper did not reject the changed library before generating: %v\n%s", err, output)
 		}
-		if traffic.brokerCredentials.Load() != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) {
-			t.Fatal("the changed helper's library triggered remote inference or another model download")
+		closing.ran("laptop", "infer --model="+userLocalModel, output)
+		if asked := traffic.brokerRequests(); len(asked) != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the changed helper's library triggered remote inference or another model download: %v", asked)
 		}
 		checkUserModelTerminalAccount(t, ctx, account, before)
 		t.Log("the gateway answered on the replacement engine, the changed library was refused, and the ledger remained untouched")
@@ -175,10 +202,14 @@ func TestE2eUserModel2(t *testing.T) {
 		// Keep that lookup outside the inference observation window.
 		output, err = terminal.command(ctx, executable, "models", "--local", "--json").CombinedOutput()
 		listing := &sidecar.InferModelsListing{}
-		if err != nil || json.Unmarshal(output, listing) != nil || len(listing.Entries) != 1 {
-			t.Fatalf("the native model list did not show its local model: %v\n%s", err, output)
+		if err != nil || json.Unmarshal(output, listing) != nil || len(listing.Entries) != 2 {
+			t.Fatalf("the native model list did not show its local models: %v\n%s", err, output)
 		}
-		entry := listing.Entries[0]
+		index := slices.IndexFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == userLocalModel })
+		if index < 0 {
+			t.Fatalf("the native model list lacks %s: %s", userLocalModel, output)
+		}
+		entry := listing.Entries[index]
 		if entry.Name != userLocalModel || !entry.Signed || entry.Local == nil || entry.Local.State != sidecar.InferPullFileWhole || entry.Local.ByteCount != mirror.index.ByteCount() {
 			t.Fatalf("the pulled model's terminal listing: %+v", entry)
 		}
@@ -187,12 +218,16 @@ func TestE2eUserModel2(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(raw), models) != nil || models.Recommended != entry.Name {
 			t.Fatalf("the same downloaded model in the desktop SDK: %v", err)
 		}
-		if _, err := running.ServiceToken(ctx, world.origin, nil); err != nil || traffic.brokerCredentials.Load() == 0 {
-			t.Fatalf("the fixture did not observe the later explicit broker credential request: %v", err)
+		if len(traffic.brokerRequests()) == 0 {
+			t.Fatal("the fixture did not observe the charge history and spend view Dana read")
 		}
 		if qualification != nil {
 			qualification.finish(t, world.World)
 		}
+		requireUserModelRuns(ctx, t, running, readRunId)
+		closing.Screens().Says("laptop", userModelTerminalView, userLocalModel+" is on this device", userModelTerminalAnswer, "retrying, attempt 1 of 1")
+		closing.Screens().Says("laptop", userModelTerminalView, "engine_failed", "is not the file its SHA-256 names")
+		closing.finish(ctx, t)
 	})
 }
 
@@ -266,29 +301,29 @@ func newUserModel2VaultRead(ctx context.Context, t testing.TB, network *WorldNet
 	if writerId == readerId || !admitted || memberId != owner.MemberId || !auth.Reads(vaultId, readerId) {
 		t.Fatal("the separate device did not have its own signed access to Dana's vault")
 	}
-	records := make([]*sidecar.SidecarRecord, 0, len(network.Clients))
-	var repo *sidecar.EvsRepo
-	for _, device := range network.Clients {
-		evs, err := device.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, err := device.Sidecar().Record()
-		if err == nil {
-			err = record.BindMemberReplica(device.Follower().Client(), evs)
-		}
-		if err != nil {
-			t.Fatalf("bind the MODEL-2 vault on %s: %v", device.Name, err)
-		}
-		if device == peer {
-			repo = evs.Repo(vaultId)
-		}
-		records = append(records, record)
+	writer, err := owner.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := records[0].PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the terminal's signed vault stream: %v", err)
+	reader, evs := bindUserModel2Record(t, peer)
+	return &userModel2VaultRead{vaultId: vaultId, writerId: writerId, writer: writer, reader: reader, repo: evs.Repo(vaultId)}
+}
+
+// Opens the device's record on its member's vault, as its daemon does.
+func bindUserModel2Record(t testing.TB, device *sidecart3.T3Device) (*sidecar.SidecarRecord, *sidecar.EvsClient) {
+	t.Helper()
+	evs, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &userModel2VaultRead{vaultId: vaultId, writerId: writerId, writer: records[0], reader: records[1], repo: repo}
+	record, err := device.Sidecar().Record()
+	if err == nil {
+		err = record.BindMemberReplica(device.Follower().Client(), evs)
+	}
+	if err != nil {
+		t.Fatalf("bind the MODEL-2 vault on %s: %v", device.Name, err)
+	}
+	return record, evs
 }
 
 // The separately enrolled device identifies the signed answer and its exact
@@ -399,9 +434,33 @@ func (self *userModel2VaultRead) readSignedAnswer(ctx context.Context, t testing
 
 // Counts network observations independently of the provider, ledger and CLI.
 type userModelTerminalTraffic struct {
-	chunks            atomic.Int64
-	libraries         atomic.Int64
-	brokerCredentials atomic.Int64
+	chunks    atomic.Int64
+	libraries atomic.Int64
+	stateLock sync.Mutex
+	broker    []string
+}
+
+// What the device asked the compute broker for, but for model files, counted
+// apart, and the balance and the overruns, which an enrolled device reads
+// together whenever it connects, whatever model it uses.
+func (self *userModelTerminalTraffic) brokerRequests() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.broker)
+}
+
+// Notes a request that a use of a model sends the broker. The catalog's pages and the reads of the balance and the
+// overruns come whatever model is used, so they are left out.
+func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
+	path := request.URL.Path
+	if !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/compute/") ||
+		strings.HasPrefix(path, "/compute/models/") ||
+		request.Method == http.MethodGet && (path == "/compute/balance" || path == "/compute/overruns") {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.broker = append(self.broker, request.Method+" "+path)
 }
 
 // The stock API supplies model weights. The synthetic engine file is served
@@ -418,32 +477,31 @@ func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *direct
 		Libraries: []*sidecar.InferManifestFile{{Name: userModelTerminalLibrary, Url: mirror.phoneApi + libraryPath,
 			ByteCount: int64(len(userModelTerminalBytes)), Sha256: hex.EncodeToString(digest[:])}},
 	})
+	// A second model as large in memory as the first. The device holds one.
+	second := mirror.files.seed(ctx, t, []byte(strings.Repeat("Second synthetic model bytes.\n", 512)))
+	other := *manifest.Models[0]
+	other.Model = userModelTerminalSecondPart
+	other.Files = []*sidecar.InferManifestModelFile{{
+		InferManifestFile: sidecar.InferManifestFile{
+			Name: userModelTerminalSecondPart + ".litertlm", Url: mirror.phoneApi + userLocalModelPublisherPath,
+			ByteCount: second.ByteCount(), Sha256: second.FileSha256(),
+		},
+		IndexSha256: second.IndexSha256(),
+	}}
+	manifest.Models = append(manifest.Models, &other)
 	sidecar.UseInferReleaseManifestForTest(t, manifest)
 	world.T3().Api().SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		if strings.HasPrefix(request.URL.Path, mirror.path+"/chunks/") {
 			traffic.chunks.Add(1)
 		}
-		switch request.URL.Path {
-		case libraryPath:
+		traffic.observeBroker(request)
+		if request.URL.Path == libraryPath {
 			traffic.libraries.Add(1)
 			if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
 				mirror.credentials.Add(1)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
 				ContentLength: int64(len(userModelTerminalBytes)), Body: io.NopCloser(strings.NewReader(userModelTerminalBytes))}, nil
-		case "/oauth/token":
-			body, err := io.ReadAll(request.Body)
-			if err != nil {
-				return nil, err
-			}
-			form, err := url.ParseQuery(string(body))
-			if err != nil {
-				return nil, err
-			}
-			if form.Get("resource") == world.origin {
-				traffic.brokerCredentials.Add(1)
-			}
-			request.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		return mirror.observe(request, serve)
 	})
@@ -483,8 +541,8 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 			engine.Close()
 		}
 		engine, err = sidecar.NewInferEngineProcess(&sidecar.InferEngineProcessArgs{
-			HelperPath: helper, HelperArgs: []string{"-test.run=^TestInferEngineTerminalFixture$"},
-			HelperEnv: []string{"UR_TEST_INFER_ENGINE_TERMINAL=1"}, Manifest: manifest, Capabilities: device,
+			HelperPath: helper, HelperArgs: []string{"-test.run=^TestUserModelEngineFixture$"},
+			HelperEnv: []string{userModelEngineEnv + "=1"}, Manifest: manifest, Capabilities: device,
 			StateDirectory: stateDirectory, EngineDirectory: engineDirectory, ModelDirectory: modelDirectory, Models: pull,
 		})
 		if err != nil {
@@ -505,7 +563,7 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx, Pull: pull}), sidecar.HarnessDaemonMethods()...)
+	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx, Pull: pull}), daemon.HarnessMethods()...)
 	for _, method := range methods {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
@@ -529,7 +587,13 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 // Gets the generated text and the PID of the confined helper that served it.
 func inferUserModelTerminal(t testing.TB, ctx context.Context, terminal *userGatewayCli, prompt string) int {
 	t.Helper()
-	output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+userLocalModel, prompt))
+	return inferUserModelTerminalOn(t, ctx, terminal, userLocalModel, prompt)
+}
+
+// Has the terminal answer a prompt with a local model, and returns the process id of the engine that did.
+func inferUserModelTerminalOn(t testing.TB, ctx context.Context, terminal *userGatewayCli, model string, prompt string) int {
+	t.Helper()
+	output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+model, prompt))
 	process, echoed, found := strings.Cut(strings.TrimSpace(string(output)), ": echo: ")
 	pid, pidErr := strconv.Atoi(strings.TrimPrefix(process, "engine "))
 	if err != nil || !found || pidErr != nil || pid <= 0 || echoed != prompt {
@@ -689,11 +753,11 @@ func runUserModelTerminalGateway(t testing.TB, ctx context.Context, daemon *side
 }
 
 // The account, charge listing and spend view all use the real compute API.
-func checkUserModelTerminalAccount(t testing.TB, ctx context.Context, account *sidecar.ComputeClient, before *sidecar.ComputeBalance) {
+func checkUserModelTerminalAccount(t testing.TB, ctx context.Context, account *sidecar.ComputeClient, before *computeledger.ComputeBalanceState) {
 	t.Helper()
 	balance, err := account.Balance(ctx)
 	if err != nil || balance.BalanceNanoUsd != before.BalanceNanoUsd || balance.AvailableNanoUsd != before.AvailableNanoUsd ||
-		balance.HeldNanoUsd != 0 || balance.Version != before.Version {
+		balance.HeldNanoUsd != 0 || int64(balance.Version) != before.Version {
 		t.Fatalf("local calls changed the funded balance: %+v, %v", balance, err)
 	}
 	charges, err := account.Charges(ctx, "")

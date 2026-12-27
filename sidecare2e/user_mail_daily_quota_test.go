@@ -14,13 +14,16 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
-// MAIL-4's daily recipient quota and reset time, through the hosted edge and the app's send result.
-func TestE2eUserMail4DailyQuota(t *testing.T) {
+// The daily limit is Pro's one recipient, or with upgrade Community's one, which upgrade then lifts to Pro's two by
+// buying the plan of the network name. The case is held to closing, its shared close.
+func runUserMailDailyQuotaWith(t *testing.T, closing *caseClose, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string),
+	reached func(t testing.TB, world *World)) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		envelopeHeld := make(chan struct{})
 		verifier := sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{
@@ -30,14 +33,28 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockDns, WorldBlockDnsedge}
 		worldSettings.ProSidecarLimits[smtpedgeservice.SmtpLimitRecipientsPerDay] = 1
+		tier, limit := model.NetworkTierPro, int64(1)
+		addNetwork := (*World).AddNetwork
+		if upgrade != nil {
+			worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
+			worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+			addNetwork = (*World).AddNetworkBeforeMove
+			worldSettings.T3.SidecarLimits.LimitKeyValues[smtpedgeservice.SmtpLimitRecipientsPerDay] = 1
+			worldSettings.ProSidecarLimits[smtpedgeservice.SmtpLimitRecipientsPerDay] = 2
+			tier = model.NetworkTierFree
+		}
 		worldSettings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier { return verifier }
+		if closing != nil {
+			joinUserMailWorld(closing, worldSettings)
+		}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		setupCtx, cancel := world.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
+		const networkName = "studio-mail-quota"
 		settings := defaultWorldSmokeMailSettings()
 		measure := settings.Prover
-		network, err := world.AddNetwork(setupCtx, "studio-mail-quota", 2, func(_ string, device *sidecar.SidecarSettings) {
+		network, err := addNetwork(world, setupCtx, networkName, 2, func(_ string, device *sidecar.SidecarSettings) {
 			prover := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
 			prover.Measure = &sidecar.SmtpProverMeasure{
 				DataProofBytes: measure.DataProofByteCount, DataBytesPerSecond: measure.DataBytesPerSecond,
@@ -64,7 +81,7 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 		if err := worldAgeNetwork(setupCtx, network.NetworkId, settings.SenderNetworkAge); err != nil {
 			t.Fatal(err)
 		}
-		if err := world.VerifyNetwork(setupCtx, network, true, nil); err != nil {
+		if err := world.VerifyNetwork(setupCtx, network, upgrade == nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := world.SaveAclPolicy(setupCtx, network, owner, worldAclPolicy(settings.AclGrants...)); err != nil {
@@ -82,7 +99,7 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 		mailSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		mailSettings.Receive.Enabled = false
 		mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(mailSettings); err != nil {
 			t.Fatal(err)
@@ -165,7 +182,7 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 			status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/smtp/status", owner.Bearer(), nil)
 			var result model.SmtpStatusResult
 			if err != nil || status != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Today == nil ||
-				!result.Enforced || result.Limits[smtpedgeservice.SmtpLimitRecipientsPerDay] != 1 || result.Tier != string(model.NetworkTierPro) {
+				!result.Enforced || result.Limits[smtpedgeservice.SmtpLimitRecipientsPerDay] != limit || result.Tier != string(tier) {
 				t.Fatalf("the app's SMTP status did not report the enforced daily limit: HTTP %d, %v, %+v", status, err, result)
 			}
 			return &result
@@ -174,10 +191,11 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 			t.Fatalf("the private sending network did not start with a fresh day: %+v", start.Today)
 		}
 		shop := world.dnssec.sender
+		text := "Please send a copy of the rehearsal booking. " + world.T3().Net().Capture().CanaryText("the text of Dana's message")
 		submit := func(localPart string, subject string) *sidecar.DaemonMailSendReply {
 			t.Helper()
 			draft := &sidecar.DaemonMailDraftParams{From: alias.Address, To: []string{shop.Address(localPart)}, Subject: subject,
-				Text: "Please send a copy of the rehearsal booking."}
+				Text: text}
 			pending := &sidecar.DaemonMailSendReply{}
 			if err := control.Call(ctx, sidecar.DaemonMethodMailSend, draft, false, pending); err != nil ||
 				pending.ApprovalId == nil || pending.SendId != nil || pending.SentCopy {
@@ -201,7 +219,7 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 			return queued
 		}
 		first := submit("accounts", "Rehearsal booking receipt")
-		if outcome := awaitUserMailControlSend(ctx, t, control, *first.SendId, settings.Mail); outcome.Domain != shop.Domain() ||
+		if outcome := awaitUserMailControlSend(ctx, t, world, owner, control, *first.SendId, settings.Mail); outcome.Domain != shop.Domain() ||
 			sidecar.SmtpTlsLevel(outcome.TlsLevel) != sidecar.SmtpTlsLevelDane {
 			t.Fatalf("the first recipient did not receive authenticated mail: %+v", outcome)
 		}
@@ -230,6 +248,9 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 				t.Fatalf("waiting for the edge to debit the accepted recipient: %+v (%v)", before.Today, ctx.Err())
 			case <-time.After(settings.Mail.RetryInterval):
 			}
+		}
+		if reached != nil {
+			reached(t, world)
 		}
 		connections := mx.Connections()
 		second := submit("records", "Second rehearsal booking receipt")
@@ -261,6 +282,19 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 								t.Fatal("the quota-held message started an SMTP proof session")
 							}
 						}
+						sentMessageIds := []string{firstMessageId}
+						if upgrade != nil {
+							upgrade(ctx, t, world, network, networkName)
+							tier, limit = model.NetworkTierPro, 2
+							third := submit("accounts", "Third rehearsal booking receipt")
+							if outcome := awaitUserMailControlSend(ctx, t, world, owner, control, *third.SendId, settings.Mail); outcome.Domain != shop.Domain() {
+								t.Fatalf("the send after the upgrade did not go out: %+v", outcome)
+							}
+							if taken := len(mx.Transactions()); taken != 2 {
+								t.Fatalf("the private MX took %d transactions after the upgrade, want two", taken)
+							}
+							sentMessageIds = append(sentMessageIds, sidecar.MailOutboxMessageId(*third.SendId, senderDomain))
+						}
 						if reset := nextReset(redisTime(ctx)); !reset.Equal(resetAt) {
 							t.Fatal("the quota observations crossed the selected UTC reset")
 						}
@@ -276,17 +310,35 @@ func TestE2eUserMail4DailyQuota(t *testing.T) {
 								NetworkId: sidecar.Id(network.NetworkId), MessageIdHash: smtpedgeservice.SmtpMessageIdHash(messageId),
 							})
 						}
-						acceptedRows, err := findRows(firstMessageId)
-						if err != nil || len(acceptedRows) != 1 {
-							t.Fatalf("the flushed journal had %d rows for the first delivery, want one: %v", len(acceptedRows), err)
-						}
-						if row := acceptedRows[0]; row.Result != "sent" || row.RecipientDomain != shop.Domain() ||
-							row.RecipientCount != 1 || row.TlsVersion == 0 || row.ByteCount == 0 || row.EndTime.IsZero() {
-							t.Fatalf("the first recorded attempt did not match the accepted TLS delivery: %+v", row)
+						for _, messageId := range sentMessageIds {
+							acceptedRows, err := findRows(messageId)
+							if err != nil || len(acceptedRows) != 1 {
+								t.Fatalf("the flushed journal had %d rows for an accepted delivery, want one: %v", len(acceptedRows), err)
+							}
+							if row := acceptedRows[0]; row.Result != "sent" || row.RecipientDomain != shop.Domain() ||
+								row.RecipientCount != 1 || row.TlsVersion == 0 || row.ByteCount == 0 || row.EndTime.IsZero() {
+								t.Fatalf("a recorded attempt did not match its accepted TLS delivery: %+v", row)
+							}
 						}
 						heldRows, err := findRows(blockedMessageId)
 						if err != nil || len(heldRows) != 0 {
 							t.Fatalf("the quota-held message had %d SMTP attempt records after shutdown: %v", len(heldRows), err)
+						}
+						if closing != nil {
+							sentCopy, err := world.AwaitMailMessage(ctx, owner, ownerMail, "Second rehearsal booking receipt", nil, settings.Mail)
+							if err != nil {
+								t.Fatalf("Dana's own copy of the message that waits: %v", err)
+							}
+							closing.Screens().Showed("Dana's laptop", "the message that waits", sentCopy.Read.Text)
+							closing.Screens().Says("Dana's laptop", "the message that waits", "Please send a copy of the rehearsal booking.")
+							closing.Effects().Did(userMail4TakenEffect, userMailTakenKey("Rehearsal booking receipt", shop.Domain()))
+							if upgrade != nil {
+								closing.Effects().Did(userMail4TakenEffect, userMailTakenKey("Third rehearsal booking receipt", shop.Domain()))
+							}
+							closing.Effects().Read(userMail4TakenEffect, userMailTaken(mx))
+							expectUserMailSent(closing, network.T3Network, mx)
+							closing.leaveOut("the case reads each request and decision from the record as it is made", sidecartest.CaseCheckRecord)
+							closing.finish(ctx, t)
 						}
 						t.Logf("The app held the second approved recipient until the next UTC reset at %s", resetAt.Format(time.RFC3339))
 						return

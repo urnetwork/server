@@ -215,6 +215,12 @@ func DefaultAbuseEffectsDeps() *AbuseEffectsDeps {
 		StandingActions: model.GetNetworkStandingAbuseActions,
 		ResolveLabel: func(ctx context.Context, root string, label string) (server.Id, error) {
 			networkId, _, err := model.ResolveNetworkLabel(ctx, root, label, false)
+			if errors.Is(err, sidecar.ErrNetworkLabelUnknown) {
+				// an action names the host as it was reported, and its lift may come after the alias has retired for good
+				if holderId, found := model.TombstonedDnsAliasNetwork(ctx, root, label); found {
+					return holderId, nil
+				}
+			}
 			return networkId, err
 		},
 		RootNames: func() []string {
@@ -307,6 +313,19 @@ func (self *abuseEffectUnits) changesStanding() bool {
 		0 < len(self.smtpHalts)
 }
 
+// Whether both withhold one of the units a lift returns.
+func (self *abuseEffectUnits) shares(other *abuseEffectUnits) bool {
+	sharesHost := func(hosts []string, otherHosts []string) bool {
+		return slices.ContainsFunc(hosts, func(host string) bool {
+			return slices.Contains(otherHosts, host)
+		})
+	}
+	return self.suspended && other.suspended ||
+		self.dnsZone && other.dnsZone ||
+		sharesHost(self.tlsHosts, other.tlsHosts) ||
+		sharesHost(self.dnsHosts, other.dnsHosts)
+}
+
 // The reason every hook records for a case's action: its case id and no free
 // text.
 func abuseEffectReason(caseId server.Id) string {
@@ -351,6 +370,7 @@ func (self *abuseEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEff
 	}
 	networkId := *action.NetworkId
 	reason := abuseEffectReason(action.CaseId)
+	untilTime := self.untilWithStanding(ctx, networkId, action, units)
 
 	if units.suspended {
 		self.step(AbuseEffectStepState, "")
@@ -366,8 +386,8 @@ func (self *abuseEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEff
 			Host:      host,
 			Reason:    reason,
 		}
-		if action.UntilTime != nil {
-			args.Until = action.UntilTime.UTC()
+		if untilTime != nil {
+			args.Until = untilTime.UTC()
 		}
 		if err := self.deps.SetTlsSuspension(ctx, args); err != nil {
 			return err
@@ -375,7 +395,7 @@ func (self *abuseEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEff
 	}
 	if units.dnsZone {
 		self.step(AbuseEffectStepDns, "")
-		if err := self.deps.SuspendZone(ctx, networkId, reason, action.UntilTime); err != nil {
+		if err := self.deps.SuspendZone(ctx, networkId, reason, untilTime); err != nil {
 			return err
 		}
 	}
@@ -428,6 +448,48 @@ func (self *abuseEffects) ApplyAbuseEffect(ctx context.Context, effect *AbuseEff
 	return nil
 }
 
+// When the units an action withholds end by themselves: at its own until, unless
+// another standing action holds one of them for longer. A kill or a zone's
+// suspension keeps one end, the last one written, so an action that ends
+// tomorrow would otherwise end a kill that holds until its review.
+func (self *abuseEffects) untilWithStanding(ctx context.Context, networkId server.Id, action *model.AbuseAction, units *abuseEffectUnits) *time.Time {
+	untilTime := action.UntilTime
+	if untilTime == nil {
+		return nil
+	}
+	for _, other := range self.deps.StandingActions(ctx, networkId, self.deps.Now()) {
+		if other.ActionId == action.ActionId || other.Kind == model.AbuseActionKindLift {
+			continue
+		}
+		otherUnits, err := self.unitsOf(ctx, other)
+		if err != nil {
+			// one that cannot be placed holds nothing; one that could not be read now only lengthens this end
+			if abuseEffectNeverApplied(err) {
+				continue
+			}
+			return nil
+		}
+		shared := units.dnsZone && otherUnits.dnsZone || slices.ContainsFunc(units.tlsHosts, func(host string) bool {
+			return slices.Contains(otherUnits.tlsHosts, host)
+		})
+		switch {
+		case !shared:
+		case other.UntilTime == nil:
+			return nil
+		case untilTime.Before(*other.UntilTime):
+			untilTime = other.UntilTime
+		}
+	}
+	return untilTime
+}
+
+// Whether unitsOf's error says the action cannot be placed at all, so its own
+// effect never applied and it holds nothing. Any other error is a read that
+// failed, which says nothing about what the action holds.
+func abuseEffectNeverApplied(err error) bool {
+	return errors.Is(err, ErrAbuseEffectTarget) || errors.Is(err, ErrAbuseEffectKindUnbuilt)
+}
+
 // Returns what the lifted action withheld and no other standing action holds:
 // the kill, then DNS. The suspended row ends only with the last standing
 // suspension, and while one stands the row names its case.
@@ -450,15 +512,19 @@ func (self *abuseEffects) lift(ctx context.Context, effect *AbuseEffect) error {
 	// every unit another standing action holds stays
 	var standingSuspension *model.AbuseAction
 	held := &abuseEffectUnits{}
+	readActionIds := map[server.Id]bool{lifted.ActionId: true}
 	for _, other := range self.deps.StandingActions(ctx, networkId, now) {
 		if other.ActionId == lifted.ActionId || other.Kind == model.AbuseActionKindLift {
 			continue
 		}
+		readActionIds[other.ActionId] = true
 		otherUnits, err := self.unitsOf(ctx, other)
 		if err != nil {
-			// an action that cannot be placed holds nothing: its own effect
-			// never applied
-			continue
+			if abuseEffectNeverApplied(err) {
+				continue
+			}
+			// what it holds is not known, so nothing is returned yet: the lift stays owed
+			return err
 		}
 		if otherUnits.suspended && standingSuspension == nil {
 			standingSuspension = other
@@ -469,13 +535,16 @@ func (self *abuseEffects) lift(ctx context.Context, effect *AbuseEffect) error {
 		held.dnsHosts = append(held.dnsHosts, otherUnits.dnsHosts...)
 	}
 
-	// whether the network's queues are released on topic mail: a halt's lift, or the last standing suspension's
-	releaseMail := false
+	// whether the network's queues are released on topic mail: a halt's lift, or a suspension's, where no suspension
+	// stands
+	releaseMail := !held.suspended
+	// the actions whose units this lift set again, as they stood when it read them
+	setAgain := []*model.AbuseAction{}
 	if units.suspended {
-		releaseMail = !held.suspended
 		self.step(AbuseEffectStepState, "")
 		if held.suspended {
 			// the row names a suspension that stands
+			setAgain = append(setAgain, standingSuspension)
 			if err := self.deps.SetNetworkSuspended(ctx, networkId, standingSuspension.CaseId, now); err != nil {
 				return err
 			}
@@ -525,12 +594,79 @@ func (self *abuseEffects) lift(ctx context.Context, effect *AbuseEffect) error {
 				return err
 			}
 		}
-		releaseMail = true
+	}
+	withheldAgain, suspendedAgain, err := self.withholdAgain(ctx, networkId, units, readActionIds)
+	if err != nil {
+		return err
+	}
+	if err := self.returnLiftedMeanwhile(ctx, networkId, append(setAgain, withheldAgain...)); err != nil {
+		return err
 	}
 	// a revocation stands: nothing returns a revoked certificate
 	self.hint(ctx, networkId, effect.Barred)
-	if releaseMail {
+	if releaseMail && !suspendedAgain && (units.suspended || 0 < len(units.smtpHalts)) {
 		self.mailHint(ctx, networkId, protocol.SmtpStatusKind_SMTP_STATUS_CLEAR, 0, effect.Barred)
+	}
+	return nil
+}
+
+// Applies again each action that came to stand while a lift ran, past the ones
+// the lift read, and that holds a unit the lift returned: its own effect may
+// have set the unit before the lift returned it. Its row commits before its
+// effect, so an action this read does not find sets its units after the lift.
+// Whether its case is barred is not known here, so it prompts no one, and the
+// lift's own prompt follows. Answers the actions it applied, and whether a
+// suspension is among them.
+func (self *abuseEffects) withholdAgain(
+	ctx context.Context,
+	networkId server.Id,
+	returned *abuseEffectUnits,
+	readActionIds map[server.Id]bool,
+) (withheld []*model.AbuseAction, suspended bool, returnErr error) {
+	for _, other := range self.deps.StandingActions(ctx, networkId, self.deps.Now()) {
+		if readActionIds[other.ActionId] || other.Kind == model.AbuseActionKindLift {
+			continue
+		}
+		otherUnits, err := self.unitsOf(ctx, other)
+		if err != nil {
+			if abuseEffectNeverApplied(err) {
+				continue
+			}
+			return nil, false, err
+		}
+		if !returned.shares(otherUnits) {
+			continue
+		}
+		if err := self.ApplyAbuseEffect(ctx, &AbuseEffect{Action: other, Barred: true}); err != nil {
+			return nil, false, err
+		}
+		withheld = append(withheld, other)
+		suspended = suspended || otherUnits.suspended
+	}
+	return withheld, suspended, nil
+}
+
+// Returns what a lift set again for an action that was lifted meanwhile: that
+// one's own lift may have run before the units were set, and no other would
+// come. A lift's row commits before its effect, so one this read does not find
+// returns them itself. It prompts no one, as withholdAgain does not. The action
+// is as it stood, not as it was reviewed: network_abuse_state's row is derived
+// from the whole history once the suspension ends.
+func (self *abuseEffects) returnLiftedMeanwhile(ctx context.Context, networkId server.Id, setAgain []*model.AbuseAction) error {
+	if len(setAgain) == 0 {
+		return nil
+	}
+	standingIds := map[server.Id]bool{}
+	for _, action := range self.deps.StandingActions(ctx, networkId, self.deps.Now()) {
+		standingIds[action.ActionId] = true
+	}
+	for _, action := range setAgain {
+		if standingIds[action.ActionId] {
+			continue
+		}
+		if err := self.lift(ctx, &AbuseEffect{Action: action, Lifted: action, Barred: true}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

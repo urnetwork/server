@@ -34,19 +34,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// START-4's hosted native confirmation, generation removal, and durable
-// read, write, and wake-registration refusal of Dana's lost phone.
-func TestE2eUserHostedRevokesLostPhone(t *testing.T) {
-	runUserHostedRevoke(t, false)
-}
-
 // The same enrolled devices and signed vault back both revocation entry points.
-func runUserHostedRevoke(t *testing.T, laptopApp bool) {
+func runUserHostedRevoke(t *testing.T) {
 	t.Helper()
-	var qualification *userStart4Qualification
-	if laptopApp {
-		qualification = newUserStart4Qualification(t)
-	}
+	closing := newCaseClose(t, "START-4", nil)
+	qualification := newUserStart4Qualification(t)
 	requireUserSdkFixture(t)
 	binary := os.Getenv("UR_S5_NATIVE_BINARY")
 	if binary == "" {
@@ -57,22 +49,17 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			closing.join(settings)
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
-			if laptopApp {
-				settings.Blocks = append(settings.Blocks, WorldBlockSockets)
-			}
+			settings.Blocks = append(settings.Blocks, WorldBlockSockets)
 		})
 		defer world.Close()
 		defer space.Close()
 		if qualification != nil {
 			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) { qualification.storeFaults.Add(1) })
 		}
-		stepTimeout := 3 * time.Minute
-		if laptopApp {
-			// The socket key and ACL each need a new base at the real sequencer's pace.
-			stepTimeout = 6 * time.Minute
-		}
-		ctx, cancel := world.StepContext(t.Context(), stepTimeout)
+		// The socket key and ACL each need a new base at the real sequencer's pace.
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 		network, err := world.AddNetwork(ctx, "dana-lost-phone", 1, nil)
 		if err != nil {
@@ -83,10 +70,7 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		}
 		laptop := network.Owner()
 		owner := laptop.Sidecar()
-		components := []string{sdk.SidecarComponentEvs}
-		if laptopApp {
-			components = append(components, sdk.SidecarComponentSockets)
-		}
+		components := []string{sdk.SidecarComponentEvs, sdk.SidecarComponentSockets}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, components...)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
@@ -118,7 +102,8 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		}
 		repo := writer.Repo(repoId)
 		const path = "notes.txt"
-		before := strings.Repeat("Shared notes before Dana removed the lost phone\n", 2048)
+		const beforeLine = "Shared notes before Dana removed the lost phone"
+		before := strings.Repeat(beforeLine+"\n", 2048)
 		fixture := &evsFileModeRepo{writer: laptop, repo: repo}
 		initial := fixture.write(t, ctx, path, before)
 		phoneFiles := phone.app.GetEvs()
@@ -126,6 +111,8 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		for _, files := range []*sdk.SidecarEvs{phoneFiles, witness} {
 			checkUserRevokeFile(t, readUserRevokeFile(ctx, t, files, sdkRepo, path), initial, survivor.SidecarId, before)
 		}
+		closing.Screens().Showed("lost phone", "note before the loss", string(readUserRevokeFile(ctx, t, phoneFiles, sdkRepo, path).Data))
+		closing.Screens().Says("lost phone", "note before the loss", beforeLine)
 		oldKey, err := laptop.Gkm.CurrentRepoKey(ctx, repoId)
 		if err != nil || oldKey == nil || phone.app.Core().GkmHeldKey(repoId, oldKey.Generation()) == nil {
 			t.Fatalf("the phone did not hold the pre-revocation generation: %v", err)
@@ -151,17 +138,13 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		if err != nil || claims.ClientId == nil || *claims.ClientId != clientId || claims.IssuedAt == nil {
 			t.Fatalf("the private phone lacks its own issued client credential: %v", err)
 		}
-		var sockets *userStart4Sockets
-		var approval *userStart4Approval
-		if laptopApp {
-			sockets = openUserStart4Sockets(ctx, t, world, network, phone.app, observer.app)
-			defer sockets.close()
-			approval = prepareUserStart4Approval(ctx, t, network, phone.app)
-			defer approval.closeReplica()
-			status, _, err := api.Call(ctx, http.MethodGet, "/network/config/projection?after=0", "Bearer "+clientCredential, nil)
-			if err != nil || status != http.StatusOK {
-				t.Fatalf("the enrolled phone could not read its config before removal: HTTP %d, %v", status, err)
-			}
+		sockets := openUserStart4Sockets(ctx, t, world, network, phone.app, observer.app)
+		defer sockets.close()
+		approval := prepareUserStart4Approval(ctx, t, network, phone.app)
+		defer approval.closeReplica()
+		status, _, err := api.Call(ctx, http.MethodGet, "/network/config/projection?after=0", "Bearer "+clientCredential, nil)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("the enrolled phone could not read its config before removal: HTTP %d, %v", status, err)
 		}
 
 		cli := newUserRevokeCli(ctx, t, binary, owner)
@@ -179,14 +162,7 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		}
 		stopEffects := worldRunConfigLogEffects(world.T3().Context())
 		defer stopEffects()
-		var confirmed string
-		var appPosition uint64
-		var confirmedAt time.Time
-		if laptopApp {
-			appPosition, confirmedAt = confirmUserStart4Revoke(ctx, t, cli, owner, observer.app.Core().ConfigFollower().Client(), lost.SidecarId, beforeTip)
-		} else {
-			confirmed = cli.terminal(ctx, t, lost.SidecarId, "y\n")
-		}
+		appPosition, confirmedAt := confirmUserStart4Revoke(ctx, t, cli, owner, observer.app.Core().ConfigFollower().Client(), lost.SidecarId, beforeTip)
 		config := laptop.Follower().Client()
 		if err := config.CatchUp(ctx); err != nil {
 			t.Fatal(err)
@@ -196,11 +172,8 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 			t.Fatal("the signed config did not revoke the phone")
 		}
 		revokedAt := row.Row.GetRevokedAt()
-		if laptopApp && appPosition != revokedAt {
+		if appPosition != revokedAt {
 			t.Fatalf("the laptop app reported entry %d for signed revocation %d", appPosition, revokedAt)
-		}
-		if !laptopApp && !strings.Contains(confirmed, fmt.Sprintf("device %s revoked at entry %d", lost.SidecarId, revokedAt)) {
-			t.Fatal("the native revoke did not name the signed revocation entry for the phone")
 		}
 		if _, err := observer.app.Core().ConfigFollower().Client().WaitFor(ctx, revokedAt); err != nil {
 			t.Fatalf("the independent reader did not verify the signed revocation: %v", err)
@@ -208,11 +181,10 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		if !userRevokeListed(observer.app, lost.SidecarId) {
 			t.Fatal("the independent reader's device list does not show the phone revoked")
 		}
-		if sockets != nil {
-			sockets.checkRevocation(ctx, t, confirmedAt.Add(90*time.Second), revokedAt)
-			approval.checkRevocation(ctx, t, observer.app.Core().ConfigFollower().Client(), network.NetworkId)
-		}
-		after := strings.Repeat("Dana's new private notes after removing the phone\n", 2048)
+		sockets.checkRevocation(ctx, t, confirmedAt.Add(90*time.Second), revokedAt)
+		approval.checkRevocation(ctx, t, observer.app.Core().ConfigFollower().Client(), network.NetworkId)
+		const afterLine = "Dana's new private notes after removing the phone"
+		after := strings.Repeat(afterLine+"\n", 2048)
 		latest := fixture.write(t, ctx, path, after)
 		key, err := worldKeysAwaitGeneration(ctx, laptop, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
 		if err != nil || key.Cause() != sidecar.GkmCauseRemove || key.GroupId() != oldKey.GroupId() || key.Auth().GetVersion() < revokedAt ||
@@ -223,11 +195,9 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		if len(chain) != 1 || chain[0].header.Kind != protocol.EvsRecordKind_EVS_RECORD_CHECKPOINT {
 			t.Fatal("the new write did not leave a signed checkpoint under the removal generation")
 		}
-		checkUserRevokeFile(t, readUserRevokeFile(ctx, t, witness, sdkRepo, path), latest, survivor.SidecarId, after)
+		checkUserRevokeFile(t, awaitUserRevokeFile(ctx, t, witness, sdkRepo, path, latest), latest, survivor.SidecarId, after)
 		t.Logf("the independent app verified commit %d under removal generation %d after signed revocation %d", latest.Version, key.Generation(), revokedAt)
-		if laptopApp {
-			checkUserStart4Generation(ctx, t, owner, repoId, oldKey, key, lost.SidecarId, observer.app.Core().Identity().SidecarId)
-		}
+		checkUserStart4Generation(ctx, t, owner, repoId, oldKey, key, lost.SidecarId, observer.app.Core().Identity().SidecarId)
 		qualification.checkFile(ctx, t, world, userStart4AfterRotation, observer.app.Core(), repoId, oldRef,
 			path, after, latest, survivor.SidecarId, lost.SidecarId)
 
@@ -242,16 +212,14 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 			wake, err := model.GetPushToken(ctx, clientId)
 			return err == nil && (wake == nil || wake.Tombstone()), err
 		})
-		status, _, err := api.Call(ctx, http.MethodPost, "/sidecar/push-token", "Bearer "+clientCredential,
+		status, _, err = api.Call(ctx, http.MethodPost, "/sidecar/push-token", "Bearer "+clientCredential,
 			map[string]string{"platform": sdk.SidecarPushPlatformApns, "token": wake})
 		if err != nil || status != http.StatusUnauthorized && status != http.StatusForbidden {
 			t.Fatalf("the API did not reject the lost phone's old wake registration: HTTP %d, %v", status, err)
 		}
-		if laptopApp {
-			status, _, err := api.Call(ctx, http.MethodGet, "/network/config/projection?after=0", "Bearer "+clientCredential, nil)
-			if err != nil || status != http.StatusUnauthorized && status != http.StatusForbidden {
-				t.Fatalf("the API accepted a config read with the removed phone's enrolled credential: HTTP %d, %v", status, err)
-			}
+		status, _, err = api.Call(ctx, http.MethodGet, "/network/config/projection?after=0", "Bearer "+clientCredential, nil)
+		if err != nil || status != http.StatusUnauthorized && status != http.StatusForbidden {
+			t.Fatalf("the API accepted a config read with the removed phone's enrolled credential: HTTP %d, %v", status, err)
 		}
 		assertUserRevokeFilesHeld(ctx, t, phoneFiles, sdkRepo, path)
 		if phone.app.Core().GkmHeldKey(repoId, key.Generation()) != nil {
@@ -273,7 +241,7 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 				identity, parseErr := session.ParseByJwtUnverified(request.Context(), bearer)
 				isLostRefresh = parseErr == nil && identity.ClientId != nil && *identity.ClientId == clientId
 			}
-			if laptopApp && isLostRefresh {
+			if isLostRefresh {
 				select {
 				case refreshAttempted <- struct{}{}:
 				default:
@@ -297,30 +265,24 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		})
 		defer api.SetApiHook(nil)
 		phone.app = openUserSdkApp(t, phone)
-		if laptopApp {
-			callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](refreshCtx)
-			phone.app.Unlock("", callback)
-			select {
-			case <-refreshAttempted:
-				if phone.app.Core().Admitted() {
-					t.Fatal("the reopened lost profile regained admission while its refresh was disconnected")
-				}
-				close(resumeRefresh)
-			case <-refreshCtx.Done():
-				t.Fatalf("the lost profile made no refresh attempt during the private connection interruption: %v", refreshCtx.Err())
+		callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](refreshCtx)
+		phone.app.Unlock("", callback)
+		select {
+		case <-refreshAttempted:
+			if phone.app.Core().Admitted() {
+				t.Fatal("the reopened lost profile regained admission while its refresh was disconnected")
 			}
-			select {
-			case result := <-results:
-				if result.Error != nil || result.Result == nil || !result.Result.Ok {
-					t.Fatalf("unlock the reopened lost profile: %v", result.Error)
-				}
-			case <-refreshCtx.Done():
-				t.Fatal(refreshCtx.Err())
+			close(resumeRefresh)
+		case <-refreshCtx.Done():
+			t.Fatalf("the lost profile made no refresh attempt during the private connection interruption: %v", refreshCtx.Err())
+		}
+		select {
+		case result := <-results:
+			if result.Error != nil || result.Result == nil || !result.Result.Ok {
+				t.Fatalf("unlock the reopened lost profile: %v", result.Error)
 			}
-		} else {
-			s12SdkResult(ctx, t, "unlock the reopened lost profile", func(callback sdk.SidecarResultCallback) {
-				phone.app.Unlock("", callback)
-			})
+		case <-refreshCtx.Done():
+			t.Fatal(refreshCtx.Err())
 		}
 		select {
 		case status := <-refreshStatus:
@@ -335,12 +297,37 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 			t.Fatal("the reopened profile recovered a standing admission")
 		}
 		assertUserRevokeFilesHeld(ctx, t, phone.app.GetEvs(), sdkRepo, path)
-		checkUserRevokeFile(t, readUserRevokeFile(ctx, t, witness, sdkRepo, path), latest, survivor.SidecarId, after)
+		last := readUserRevokeFile(ctx, t, witness, sdkRepo, path)
+		checkUserRevokeFile(t, last, latest, survivor.SidecarId, after)
+		closing.Screens().Showed("observer", "note", string(last.Data))
+		closing.Screens().Says("observer", "note", afterLine)
 		qualification.checkFile(ctx, t, world, userStart4AfterProfileReopen, observer.app.Core(), repoId, oldRef,
 			path, after, latest, survivor.SidecarId, lost.SidecarId)
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "note before the loss", beforeLine)
+		closing.Plant(capture, "note after the loss", afterLine)
+		closing.Screens().Showed("laptop", "revocation the person declined", cancelled)
+		closing.Screens().Says("laptop", "revocation the person declined", lost.SidecarId.String(), "nothing changed")
+		closing.Screens().Reads("observer", "devices", func(ctx context.Context) (string, error) {
+			return casePersonDevices(observer.app)()
+		})
+		closing.Screens().Says("observer", "devices", casePersonDeviceLine(lost.SidecarId.String(), sdk.SidecarDeviceRevoked, false),
+			casePersonDeviceLine(survivor.SidecarId.String(), sdk.SidecarDeviceLive, false))
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: config,
+			deviceNames: map[sidecar.Id]string{
+				survivor.SidecarId: "laptop", lost.SidecarId: "lost phone", observer.app.Core().Identity().SidecarId: "observer",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{"laptop", len(before)}, {"laptop", len(after)}}}},
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "sidecar_revoke by laptop",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -487,6 +474,18 @@ func readUserRevokeFile(ctx context.Context, t testing.TB, files *sdk.SidecarEvs
 	}
 }
 
+// The app's file once it shows ack's version: evs's cache learns of a push after its reply (§11.9), so an ordinary read
+// may show the version before it for a moment.
+func awaitUserRevokeFile(ctx context.Context, t testing.TB, files *sdk.SidecarEvs, repoId *sdk.Id, path string, ack *sidecar.EvsWriteResult) *sdk.SidecarBytes {
+	t.Helper()
+	var read *sdk.SidecarBytes
+	userRecoveryWait(ctx, t, fmt.Sprintf("the app's file at version %d", ack.PathVersion), func() (bool, error) {
+		read = readUserRevokeFile(ctx, t, files, repoId, path)
+		return !read.Ok || int64(ack.PathVersion) <= read.Version, nil
+	})
+	return read
+}
+
 // Checks both the contents and the exact signed version of the writer's file.
 func checkUserRevokeFile(t testing.TB, read *sdk.SidecarBytes, ack *sidecar.EvsWriteResult, signerId sidecar.Id, body string) {
 	t.Helper()
@@ -506,6 +505,12 @@ func assertUserRevokeFilesHeld(ctx context.Context, t testing.TB, files *sdk.Sid
 	if read := readUserRevokeFile(ctx, t, files, repoId, path); read.Ok || len(read.Data) != 0 {
 		t.Fatal("the lost phone still read the file")
 	}
+	assertUserRevokeWriteRefused(ctx, t, files, repoId, path)
+}
+
+// A write from the device's file view is refused.
+func assertUserRevokeWriteRefused(ctx context.Context, t testing.TB, files *sdk.SidecarEvs, repoId *sdk.Id, path string) {
+	t.Helper()
 	callback, answer := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 	files.Write(repoId, path, []byte("Write attempted after removal\n"), sidecar.EvsVersioningOn, callback)
 	select {
@@ -560,6 +565,19 @@ type userRevokeCli struct {
 	done   <-chan error
 }
 
+// Lets connect log that a device still had something for who, a device that is gone or takes no stream, by its client.
+func expectUserStartGone(t testing.TB, closing *caseClose, who string, clientId string) {
+	t.Helper()
+	for _, end := range [][2]string{
+		{"a device still had something to send ", `\[s\]` + caseRedisId + `->\[\]\.\.\.` + clientId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+		{"a device waits its minute for ", `\[tls\]` + caseRedisId + ` client c=false ` + clientId + caseHandshakeUnanswered},
+	} {
+		if err := closing.Surprises().Expect(end[0]+who, sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Hosts the fixture laptop in the shipped native daemon's control registry.
 func newUserRevokeCli(ctx context.Context, t testing.TB, binary string, laptop *sidecar.Sidecar) *userRevokeCli {
 	t.Helper()
@@ -583,7 +601,7 @@ func newUserRevokeCli(ctx context.Context, t testing.TB, binary string, laptop *
 		cli.close(t)
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.DaemonDevicesMethods(daemon) {
+	for _, method := range append(sidecar.DaemonDevicesMethods(daemon), sidecar.DaemonApprovalListMethod(userPendingApprovals(laptop))) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			cli.close(t)
 			t.Fatal(err)
@@ -601,15 +619,21 @@ func (self *userRevokeCli) close(t testing.TB) {
 	}
 }
 
+// `ur arguments...` against this laptop's daemon.
+func (self *userRevokeCli) command(ctx context.Context, arguments ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, self.binary, arguments...)
+	command.Dir = self.dir
+	command.Env = []string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=revoke", "TERM=dumb"}
+	return command
+}
+
 // A real terminal gives the person's answer only after the exact lost device
 // and confirmation prompt have both appeared.
 func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId sidecar.Id, answer string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, self.binary, "devices", "revoke", deviceId.String())
-	command.Dir = self.dir
-	command.Env = []string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=revoke", "TERM=dumb"}
+	command := self.command(ctx, "devices", "revoke", deviceId.String())
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)

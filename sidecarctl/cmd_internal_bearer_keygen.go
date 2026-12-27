@@ -14,7 +14,10 @@
 //     holding its class and the SHA-256, in hex, of each bearer it may send. The class's entry is set to the new
 //     bearer's digest and, in a rotation, the old current's, so api takes both while the services move. Every other
 //     entry is kept as it was, with its comments. When no file stands at --verify one is made holding the class's
-//     entry alone.
+//     entry alone. The taskworker class alone is another block's: its bearer reaches the compute block's signing route
+//     and nothing of api's (server/computesign), so its --verify is compute's own file, which vault holds as
+//     compute-internal-gate-verify.yml, and compute deploys first. A command line that names a verify file by the
+//     other block's vault name is refused, since placed there it would take every other caller's digest away.
 //
 // The two files must be a pair before the run, as one environment's vault holds them. A credential file at --out
 // needs the verify file's entry of its class to hold its current bearer's digest, and no other class's entry to; a
@@ -60,6 +63,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/computesign"
 )
 
 // The command's registration. It is the only change to the binary this command needs.
@@ -71,9 +75,24 @@ func init() {
 			"internal-gate-<class>.yml for vault, the new bearer current and, when a file stands there already, its current " +
 			"previous; --verify gets api's " + server.InternalGateVerifyFileName + ", the class's entry holding both bearers' " +
 			"SHA-256 and every other entry kept. Both are written 0600 and no bearer is printed. A rotation is the same command " +
-			"on the files vault holds: place the verify file and deploy api first, then the credential file and its services.",
+			"on the files vault holds: place the verify file and deploy api first, then the credential file and its services. " +
+			"Class " + string(server.InternalGateCallerTaskworker) + "'s verify file is the compute block's " + computesign.VerifyFileName + ", and compute deploys first.",
 		run: runInternalBearerKeygen,
 	})
+}
+
+// The block that checks a class's bearer, whose verify file holds the class's digests, and that file's name in vault.
+type internalBearerKeygenVerifier struct {
+	block    string
+	fileName string
+}
+
+// api's for every class but taskworker, whose bearer the compute block alone takes.
+func internalBearerKeygenVerifierOf(class server.InternalGateCaller) internalBearerKeygenVerifier {
+	if class == server.InternalGateCallerTaskworker {
+		return internalBearerKeygenVerifier{block: "compute", fileName: computesign.VerifyFileName}
+	}
+	return internalBearerKeygenVerifier{block: "api", fileName: server.InternalGateVerifyFileName}
 }
 
 // How a run draws, reads and writes. A caller changes its own copy; tests replace the random source and set the hook.
@@ -211,17 +230,22 @@ func runInternalBearerKeygenWithSettings(args []string, settings *internalBearer
 	if outAbsPath == verifyAbsPath {
 		return sidecarctlUsageErrorf("--out and --verify name one file, and the credential file and api's verify file are two")
 	}
+	verifier := internalBearerKeygenVerifierOf(class)
 	// a file named by another file's vault name would be placed in vault as that file
-	if filepath.Base(outAbsPath) == server.InternalGateVerifyFileName {
-		return sidecarctlUsageErrorf("--out=%s is named as api's verify file is in vault; name class %s's credential file, %s", outFlag.value, class, server.InternalGateCredentialFileName(class))
-	}
 	for _, otherClass := range server.InternalGateCallers() {
+		otherVerifier := internalBearerKeygenVerifierOf(otherClass)
+		if filepath.Base(outAbsPath) == otherVerifier.fileName {
+			return sidecarctlUsageErrorf("--out=%s is named as %s's verify file is in vault; name class %s's credential file, %s", outFlag.value, otherVerifier.block, class, server.InternalGateCredentialFileName(class))
+		}
+		if otherVerifier != verifier && filepath.Base(verifyAbsPath) == otherVerifier.fileName {
+			return sidecarctlUsageErrorf("--verify=%s is named as %s's verify file is in vault, and class %s's bearer is checked by %s; name %s's verify file, %s", verifyFlag.value, otherVerifier.block, class, verifier.block, verifier.block, verifier.fileName)
+		}
 		fileName := server.InternalGateCredentialFileName(otherClass)
 		if otherClass != class && filepath.Base(outAbsPath) == fileName {
 			return sidecarctlUsageErrorf("--out=%s is named as class %s's credential file is in vault; name class %s's, %s", outFlag.value, otherClass, class, server.InternalGateCredentialFileName(class))
 		}
 		if filepath.Base(verifyAbsPath) == fileName {
-			return sidecarctlUsageErrorf("--verify=%s is named as class %s's credential file is in vault; name api's verify file, %s", verifyFlag.value, otherClass, server.InternalGateVerifyFileName)
+			return sidecarctlUsageErrorf("--verify=%s is named as class %s's credential file is in vault; name %s's verify file, %s", verifyFlag.value, otherClass, verifier.block, verifier.fileName)
 		}
 	}
 
@@ -312,11 +336,14 @@ func runInternalBearerKeygenWithSettings(args []string, settings *internalBearer
 		takes = "the new bearer and the one it replaces"
 	}
 	others := "it holds no other class's entry, so api takes no other class's bearer until each class's entry is added, by this command on this file"
+	if class == server.InternalGateCallerTaskworker {
+		others = "it holds no other class's entry, and needs none"
+	}
 	if 0 < len(otherClasses) {
 		others = "its other entries, of classes " + strings.Join(otherClasses, ", ") + ", read as they did"
 	}
-	fmt.Fprintf(out, "wrote --verify=%s, readable by its owner alone: api's verify file, whose entry %s, of class %s, holds the digests of %s; %s\n", verify.path, callerName, class, takes, others)
-	fmt.Fprintf(out, "place %s in vault as %s and deploy api first: it reads the file once at start, and then takes %s\n", verify.path, server.InternalGateVerifyFileName, takes)
+	fmt.Fprintf(out, "wrote --verify=%s, readable by its owner alone: %s's verify file, whose entry %s, of class %s, holds the digests of %s; %s\n", verify.path, verifier.block, callerName, class, takes, others)
+	fmt.Fprintf(out, "place %s in vault as %s and deploy %s first: it reads the file once at start, and then takes %s\n", verify.path, verifier.fileName, verifier.block, takes)
 	fmt.Fprintf(out, "then place %s in vault as %s and deploy the services that mount it: each reads it once at start and sends the new bearer\n", credential.path, server.InternalGateCredentialFileName(class))
 	fmt.Fprintf(out, "a rotation is this command again, --out and --verify naming the files vault then holds: the new bearer becomes current, this one previous, and the one before is dropped from both files\n")
 	return nil
@@ -447,9 +474,9 @@ func (self *internalBearerKeygenVerifyFile) pair(class server.InternalGateCaller
 	}
 	if len(classCallerNames) == 0 {
 		if !verify.existed {
-			return "", fmt.Errorf("nothing was written: --out=%s stands, so this is a rotation, but no file stands at --verify=%s: name api's verify file from the vault --out came from", credential.path, verify.path)
+			return "", fmt.Errorf("nothing was written: --out=%s stands, so this is a rotation, but no file stands at --verify=%s: name %s's verify file from the vault --out came from", credential.path, verify.path, internalBearerKeygenVerifierOf(class).block)
 		}
-		return "", fmt.Errorf("nothing was written: --out=%s stands, so this is a rotation, but --verify=%s holds no entry of class %s: name api's verify file from the vault --out came from", credential.path, verify.path, class)
+		return "", fmt.Errorf("nothing was written: --out=%s stands, so this is a rotation, but --verify=%s holds no entry of class %s: name %s's verify file from the vault --out came from", credential.path, verify.path, class, internalBearerKeygenVerifierOf(class).block)
 	}
 	oldCurrentDigest := sha256.Sum256([]byte(oldCurrent))
 	holdsOldCurrent := func(entry *internalBearerKeygenVerifyEntryYaml) bool {

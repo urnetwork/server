@@ -76,17 +76,21 @@ func RemoveNetwork(w http.ResponseWriter, r *http.Request) {
 }
 
 // A request with `client_id` reads that device alone, and one with `limit` or
-// `cursor` a page of the devices; one with none of them reads the whole list in
-// its legacy shape, for the app versions that page nothing. An empty value is
-// absent.
+// `cursor` a page of the devices; with `order=recent` in the order that people
+// read them in, and with `search` and `show` those alone that they look for. One
+// with none of them reads the whole list in its legacy shape, for the app
+// versions that page nothing. An empty value is absent.
 func NetworkClients(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	args := &model.ListNetworkClientsArgs{
 		ClientId: query.Get("client_id"),
 		Cursor:   query.Get("cursor"),
 		Limit:    query.Get("limit"),
+		Order:    query.Get("order"),
+		Search:   query.Get("search"),
+		Show:     query.Get("show"),
 	}
-	if args.ClientId == "" && args.Cursor == "" && args.Limit == "" {
+	if *args == (model.ListNetworkClientsArgs{}) {
 		router.WrapRequireAuth(model.GetNetworkClients, w, r)
 		return
 	}

@@ -59,8 +59,9 @@ func TestInferenceDashboard(t *testing.T) {
 	if count != 9 || !slices.Equal(rows, []string{"Overruns", "By provider", "By model", "Mismatches and answers"}) {
 		t.Fatalf("%d panels and rows %v", count, rows)
 	}
+	// a call settles in the broker or in taskworker's compute_direct_settle, and api takes a question's answers
 	first := func(name string) string {
-		series := "urnetwork_compute_direct_" + name + "_total{env=\"$env\",service=\"compute\",instance!=\"\"}"
+		series := "urnetwork_compute_direct_" + name + "_total{env=\"$env\",service=~\"api|compute|taskworker\",instance!=\"\"}"
 		return fmt.Sprintf("(increase(%[1]s[1h]) and %[1]s offset 1h) or %[1]s", series)
 	}
 	overruns := first("overruns")
@@ -122,7 +123,8 @@ func TestInferenceDashboard(t *testing.T) {
 }
 
 // The new instance starts at two within the window. The old instance started
-// at zero, then added one. Both must contribute to the same provider.
+// at zero, then added one. Both must contribute to the same provider, though
+// one is the broker and the other taskworker.
 func TestInferenceDashboardFirstCount(t *testing.T) {
 	tool, ctx := proxyTestPromtool(t)
 	panel := dashboardPanelById(readTestDashboard(t, "inference.json"), 4)
@@ -136,7 +138,7 @@ tests:
     input_series:
       - series: 'urnetwork_compute_direct_overruns_total{env="synthetic",service="compute",instance="old",provider="saygm",model="other"}'
         values: '0x99 1x30'
-      - series: 'urnetwork_compute_direct_overruns_total{env="synthetic",service="compute",instance="new",provider="saygm",model="other"}'
+      - series: 'urnetwork_compute_direct_overruns_total{env="synthetic",service="taskworker",instance="new",provider="saygm",model="other"}'
         values: '_x99 2x30'
     promql_expr_test:
       - expr: '%s'

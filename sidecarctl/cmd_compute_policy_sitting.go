@@ -2,16 +2,18 @@
 // the two halves of a sitting that factury/release's compute-policy runs around its signature, on the release Mac and on
 // the build machine. Neither holds a key.
 //
-//   - sitting <new dir> [--policy=<version.json>] [--tickets=<version>] [--revocation|--nightly] [--expires=<rfc3339>]
-//     [--staging] writes what a signer's keys are to sign into a new directory: the policy as <version>.json, once it is
-//     signable (its form, its not_after and, for production, a production release's rules); a batch of daily tickets
+//   - sitting <new dir> [--policy=<version.json>] [--projections=<file.json>] [--results=<file.json>]
+//     [--tickets=<version>] [--revocation|--nightly] [--expires=<rfc3339>] [--staging] writes what a signer's keys are to sign into a new directory: the policy as <version>.json, once it is
+//     signable (its form, its not_after and, for production, a production release's rules); the two files anyone can
+//     work the picker's tags out again from (§40.12, D-PICK-8), a release's projections and a measurement's results, as
+//     projections.json and results.json, held to the operator's registry of staging-only identifiers too; a batch of daily tickets
 //     naming a policy version, one a day from the day after the sitting until the batch's expiry, at most 35 days on,
 //     or, with --revocation, a first ticket starting at the sitting, or, with --nightly, the build machine's one ticket,
 //     which starts at the sitting and lasts 72 hours; `statement`, the one text both keys sign, which lists the salted
 //     hash of each; and `sitting.json`, each document's file and salt;
 //   - attach <dir> [--store=<dir>] reads `statement.sigs`, both keys' lines over the statement in SHA256SUMS.sigs' form,
 //     puts each document's signature together, checks each document under it as a device does, and only then writes
-//     <version>.json.sig beside the policy and the batch, whole, into <store>/<batch id>/<yyyy-mm-dd>.bin. Again over
+//     a .sig beside the policy and each of the picker's files and the batch, whole, into <store>/<batch id>/<yyyy-mm-dd>.bin. Again over
 //     the same directory it changes nothing.
 
 package main
@@ -26,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,14 +53,14 @@ const (
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy sitting",
-		usage:   "<new dir> [--policy=<version.json>] [--tickets=<version>] [--revocation|--nightly] [--expires=<rfc3339>] [--staging]",
-		summary: "Write what is to be signed for a compute policy and a batch of its daily tickets, for factury/release's compute-policy to sign (§5.4).",
+		usage:   "<new dir> [--policy=<version.json>] [--projections=<file.json>] [--results=<file.json>] [--tickets=<version>] [--revocation|--nightly] [--expires=<rfc3339>] [--staging]",
+		summary: "Write what is to be signed for a compute policy, the picker's two public files and a batch of daily tickets, for factury/release's compute-policy to sign (§5.4).",
 		run:     runComputePolicySitting,
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy attach",
 		usage:   "<sitting dir> [--store=<ticket store>]",
-		summary: "Put a sitting's signatures together from the signed statement, check each as a device would, and write the policy's .sig and the batch's tickets.",
+		summary: "Put a sitting's signatures together from the signed statement, check each as a device would, and write each file's .sig and the batch's tickets.",
 		run:     runComputePolicyAttach,
 	})
 }
@@ -91,10 +94,22 @@ type computePolicySittingDocument struct {
 	Salt string `json:"salt"`
 }
 
+// The file of the picker's that name is in a sitting, <kind>.json.
+func computePolicySittingTagFile(name string) (kind sidecar.ComputePolicyTagFile, tag bool) {
+	for _, kind := range []sidecar.ComputePolicyTagFile{sidecar.ComputePolicyTagProjections, sidecar.ComputePolicyTagResults} {
+		if name == string(kind)+".json" {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
 // Parses sitting's command line and writes what is to be signed.
 func runComputePolicySittingWithSettings(args []string, settings *computePolicyCommandSettings, out io.Writer) error {
 	flags := flag.NewFlagSet("compute policy sitting", flag.ContinueOnError)
 	policyPath := flags.String("policy", "", "the policy to sign, as build wrote it")
+	projectionsPath := flags.String("projections", "", "a release's projections to sign, as the harness bench wrote them")
+	resultsPath := flags.String("results", "", "a measurement's results to sign, as the harness bench wrote them")
 	ticketsVersion := flags.Uint64("tickets", 0, "make a batch of tickets that require this policy version")
 	revocation := flags.Bool("revocation", false, "a revocation's batch, whose first ticket starts at the sitting")
 	nightly := flags.Bool("nightly", false, "the build machine's batch: one ticket, from the sitting for 72 hours")
@@ -108,8 +123,12 @@ func runComputePolicySittingWithSettings(args []string, settings *computePolicyC
 	if err != nil {
 		return err
 	}
-	if *policyPath == "" && *ticketsVersion == 0 {
-		return sidecarctlUsageErrorf("name --policy, --tickets or both")
+	tags := *projectionsPath != "" || *resultsPath != ""
+	if *policyPath == "" && *ticketsVersion == 0 && !tags {
+		return sidecarctlUsageErrorf("name --policy, --projections, --results or --tickets")
+	}
+	if tags && *staging {
+		return sidecarctlUsageErrorf("--projections and --results are a release's: they take no --staging")
 	}
 	if *ticketsVersion == 0 && (*revocation || *nightly || *expiresText != "") {
 		return sidecarctlUsageErrorf("--revocation, --nightly and --expires are a batch's: name --tickets")
@@ -127,10 +146,12 @@ func runComputePolicySittingWithSettings(args []string, settings *computePolicyC
 	sitting := &computePolicySitting{Staging: *staging, Documents: []*computePolicySittingDocument{}}
 	documents := [][]byte{}
 	builder := newComputePolicyCommandBuilder(settings, *staging)
-	if *policyPath != "" {
+	if *policyPath != "" || tags {
 		if builder, err = newComputePolicyReleaseBuilder(settings, *staging); err != nil {
 			return err
 		}
+	}
+	if *policyPath != "" {
 		document, err := readComputePolicyFile(*policyPath, "policy", settings.build.Attest.PolicyMaxByteCount)
 		if err != nil {
 			return err
@@ -146,6 +167,24 @@ func runComputePolicySittingWithSettings(args []string, settings *computePolicyC
 		sitting.Documents = append(sitting.Documents, &computePolicySittingDocument{File: sidecar.ComputePolicyFileName(policy.Version)})
 		documents = append(documents, document)
 		fmt.Fprintf(out, "policy version %d, sha256 %s, not_after %s\n", policy.Version, computePolicySha256(document), policy.NotAfter().Format(time.RFC3339))
+	}
+	for _, tag := range []struct {
+		kind sidecar.ComputePolicyTagFile
+		path string
+	}{{kind: sidecar.ComputePolicyTagProjections, path: *projectionsPath}, {kind: sidecar.ComputePolicyTagResults, path: *resultsPath}} {
+		if tag.path == "" {
+			continue
+		}
+		document, err := readComputePolicyFile(tag.path, string(tag.kind)+" file", settings.build.Attest.PolicyMaxByteCount)
+		if err != nil {
+			return err
+		}
+		if err := builder.CheckTagFile(tag.kind, document); err != nil {
+			return err
+		}
+		sitting.Documents = append(sitting.Documents, &computePolicySittingDocument{File: string(tag.kind) + ".json"})
+		documents = append(documents, document)
+		fmt.Fprintf(out, "the picker's %s, sha256 %s\n", tag.kind, computePolicySha256(document))
 	}
 	if *ticketsVersion != 0 {
 		batch, err := sidecar.NewComputeTicketBatchBuilder(&sidecar.ComputeTicketBatchBuilderArgs{
@@ -283,6 +322,7 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 	var policy *sidecar.ComputePolicy
 	names := []string{}
 	files := [][]byte{}
+	tagSignatures := map[string][]byte{}
 	for _, entry := range sitting.Documents {
 		salt, err := hex.DecodeString(entry.Salt)
 		if err != nil {
@@ -293,6 +333,13 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 			return err
 		}
 		signature := sidecar.ComputePolicySignatureText(statement, salt, sigs)
+		if kind, tag := computePolicySittingTagFile(entry.File); tag {
+			if err := builder.VerifyTagFile(kind, document, signature); err != nil {
+				return fmt.Errorf("the picker's %s do not verify as a reader verifies them, and nothing was written: %w", kind, err)
+			}
+			tagSignatures[entry.File+".sig"] = signature
+			continue
+		}
 		if !strings.HasSuffix(entry.File, computePolicyUnsignedTicketSuffix) {
 			if policy != nil {
 				return errors.New("the sitting's record names two policies")
@@ -330,6 +377,18 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 		}
 		if written {
 			fmt.Fprintf(out, "signed version %d by %s into %s\n", policy.Version, computePolicySignerText(policy.Signer()), signaturePath)
+		} else {
+			fmt.Fprintf(out, "%s already holds this signature\n", signaturePath)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(tagSignatures)) {
+		signaturePath := filepath.Join(directory, name)
+		written, err := putComputePolicyFile(signaturePath, tagSignatures[name])
+		if err != nil {
+			return err
+		}
+		if written {
+			fmt.Fprintf(out, "signed %s into %s\n", strings.TrimSuffix(name, ".sig"), signaturePath)
 		} else {
 			fmt.Fprintf(out, "%s already holds this signature\n", signaturePath)
 		}

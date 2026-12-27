@@ -249,7 +249,8 @@ func TestGraceOlderThanAnHourSuspends(t *testing.T) {
 }
 
 // A credit that lifts a suspended balance above zero returns the account to active at once, into the projection, and
-// asks the listener to restart what the suspension stopped.
+// asks the listener to restart what the suspension stopped. The balance's answer names when each state began, however
+// late it is read.
 func TestTopUpReturnsToActiveAndAsksForRestart(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -259,7 +260,19 @@ func TestTopUpReturnsToActiveAndAsksForRestart(t *testing.T) {
 		if change := states.review(); change.To != model.ComputeAccountStateSuspended {
 			t.Fatalf("at -$2 with no floor: %+v", change)
 		}
+		since := func(want time.Time) {
+			t.Helper()
+			balance, err := controller.ComputeBalanceOf(states.env, t3.ctx, states.settings, states.networkId)
+			if err != nil || balance.StateTime == nil || !balance.StateTime.Equal(want.Truncate(time.Microsecond)) {
+				t.Fatalf("the state's time: %+v %v, want %s", balance, err, want)
+			}
+		}
+		suspendedAt := states.clock.Now()
+		states.clock.Advance(time.Hour)
+		states.review()
+		since(suspendedAt)
 		states.purchase(states.networkId, computeT3Usd(50), nil)
+		since(states.clock.Now())
 		if stored, projected := states.states(); stored != model.ComputeAccountStateActive || projected != model.ComputeAccountStateActive {
 			t.Fatalf("after the top-up: stored %s, projected %s", stored, projected)
 		}

@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -35,17 +35,27 @@ const (
 	team7CaaCustomerAccount = "https://" + team7CaaIssuer + "/acme/acct/customer"
 )
 
-// A direct companion for the server-side strong CAA requirement. Pebble does
-// not check accounturi, and this test does not claim issuer or edge coverage.
+// A direct companion for the server-side strong CAA requirement and the route
+// check at every edge after it. Pebble does not check accounturi, and this test
+// does not claim issuer coverage.
 func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
+	qualification := qualifyUserTeam(t, "TEAM-7", 1, "")
+	closing := newCaseClose(t, "TEAM-7", defaultPebbleCaseCloseSettings("TEAM-7"))
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: every name and record of the case is public"
+	closing.leaveOut("the case moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a domain is api's own row, which no signed log records", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads api's own answer to the console; TestE2eUserTeam7 reads what the devices show", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultDnsCertsSettings()
 		settings.NetworkCount = 1
 		worldSettings := DefaultWorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
+		worldSettings.CaseClose = closing
 		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
 		world := stack.World
 		defer world.Close()
+		// how many TLS names a network holds follows its standing, which a process that reads none takes for a new one's
+		world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
 		ctx, cancel := world.StepContext(t.Context(), settings.PhaseTimeout)
 		defer cancel()
 
@@ -70,6 +80,10 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 		state := console()
 		if state.Apex() == "" || len(state.CustomDomains) != 1 || state.CustomDomains[0].Domain != team7CaaDomain {
 			t.Fatal("the Owner console lacks the verified domain and its DNS label")
+		}
+		// a new network may hold one TLS name, and this one maps two hosts
+		if err := worldAgeNetwork(ctx, team.NetworkId, settings.NetworkAge); err != nil {
+			t.Fatal(err)
 		}
 		if err := world.VerifyNetwork(ctx, team.WorldNetwork, false, settings.Tls); err != nil {
 			t.Fatal(err)
@@ -256,6 +270,9 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 			t.Fatalf("the native map has anything but the CAA-approved host: %+v (%v)", m, err)
 		}
 		checkTeam7CaaAudit(t, ctx, world, team, beforeAudit)
+		// State: the zone's records of the owner name, which an edge that starts again reads from the store, where the canary
+		// the worker removed must not stand for it to serve again
+		qualification.checkpoint(t, world, WorldBlockDnsedge)
 		_, err = world.AwaitDnsAnswer(ctx, goodOwner, dns.TypeCAA, func(response *dns.Msg) bool {
 			if response == nil || !response.Authoritative || response.Rcode != dns.RcodeSuccess || len(response.Answer) != 0 {
 				return false
@@ -274,7 +291,21 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the worker did not remove its own signed canary from the DNS edge: %v", err)
 		}
-		t.Logf("team7-caa final default %s probe and two authorities; activated=1 refused=1 signed canary removed; map committed; edge readiness false", probe.ProbeWindow)
+		t.Logf("team7-caa final default %s probe and two authorities; activated=1 refused=1 signed canary removed; map committed", probe.ProbeWindow)
+		checkUserTeamDomainEveryEdge(t, ctx, stack, team, team7CaaGood)
+
+		const mapped = "host the edges serve"
+		closing.Effects().Did(mapped, team7CaaGood)
+		closing.Effects().Refused(mapped, team7CaaAlias)
+		closing.Effects().Read(mapped, func(ctx context.Context) ([]string, error) {
+			hosts := []string{}
+			for _, row := range model.DnsCustomHostActiveRows(ctx) {
+				hosts = append(hosts, row.Host)
+			}
+			return hosts, nil
+		})
+		closing.finish(ctx, t)
+		qualification.finish(t)
 	})
 }
 

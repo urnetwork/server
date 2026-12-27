@@ -218,6 +218,8 @@ func newScimRouteWorld(t testing.TB) *scimRouteWorld {
 		NewApi: func(clock sidecar.Clock, cluster sidecar.BlobCluster) sidecartest.AdmissionApi {
 			settings := model.DefaultConfigLogSettings()
 			settings.Clock = clock
+			// api dates a create's deadline in real time, which this store, on the row's clock, would find past
+			settings.AppendPutTimeout = 0
 			self.api.sequencer = model.NewConfigLogSequencer(cluster, settings, nil)
 			model.SetConfigLogSequencer(self.api.sequencer)
 			return self.api
@@ -447,6 +449,18 @@ func TestScimSignerSignsFromTheRouteEndToEnd(t *testing.T) {
 		}
 		if w := world.serve(http.MethodGet, "/sidecar/scim-changes", world.root, ""); w.Code != http.StatusForbidden {
 			t.Errorf("the network's credential: %d %s", w.Code, w.Body.String())
+		}
+
+		// the groups at the sign-in provider: for the indexer, and for no other member's device or the network's credential
+		groups, err := indexer.DirectoryGroups(ctx)
+		if err != nil || len(groups.Groups) != 0 || groups.Connected || groups.More {
+			t.Errorf("the indexer's read of the groups: %+v %v", groups, err)
+		}
+		if _, err := other.DirectoryGroups(ctx); !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+			t.Errorf("another member's read of the groups: %v", err)
+		}
+		if w := world.serve(http.MethodGet, "/sidecar/directory-groups", world.root, ""); w.Code != http.StatusForbidden {
+			t.Errorf("the network's credential read the groups: %d %s", w.Code, w.Body.String())
 		}
 	})
 }

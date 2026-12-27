@@ -55,7 +55,9 @@ import (
 // No call grants anything. Each network activates the share by a
 // GrantActivate in its own log, which an admin approves (owner decision 74),
 // and the contract gate reads only those projections (AclShareBetween), never
-// these rows, which go long before a share ends.
+// these rows, which go long before a share ends. Where the policy of either
+// network is its own devices', which api holds none of, the gate reads the
+// share's own row for that half (NetworkBridgeShareBinds; owner decision 816).
 //
 // Every route refuses a bearer that is no sidecar of its network, and
 // acl_network_shares refuses a network whose plan does not include shares,
@@ -98,8 +100,8 @@ var (
 	// A code hash that is not 32 bytes, a use count or window out of range, a
 	// code already filed, or a network accepting its own invite.
 	ErrNetworkAclShareInvalid = errors.New("Invalid network share invite.")
-	// No such invite: never filed, its uses run out, its window closed, or its
-	// share withdrawn.
+	// No such invite: never filed, its uses run out for a network that holds no
+	// share of it, its window closed, or its share withdrawn.
 	ErrNetworkAclShareNotFound = errors.New("No such network share invite.")
 	// The network's plan does not include network shares (§20.4).
 	ErrNetworkAclShareNotIncluded = errors.New("This network's plan does not include network shares.")
@@ -203,7 +205,7 @@ func CreateNetworkAclInvite(
 	if err := checkNetworkBridgeShareTable(targetTable, targetTableVersion); err != nil {
 		return nil, err
 	}
-	if err := checkNetworkBridgeShareOutbound(ctx, networkId); err != nil {
+	if err := awaitNetworkBridgeShareOutbound(ctx, networkId, DefaultNetworkBridgeShareSettings()); err != nil {
 		return nil, err
 	}
 	invite := &NetworkAclInvite{
@@ -495,7 +497,7 @@ func ClaimNetworkAclInvite(
 		return nil, err
 	}
 	// a share is X's outbound share wherever Y binds it: §21.7's standing again
-	if err := checkNetworkBridgeShareOutbound(ctx, invite.NetworkId); err != nil {
+	if err := awaitNetworkBridgeShareOutbound(ctx, invite.NetworkId, DefaultNetworkBridgeShareSettings()); err != nil {
 		return nil, err
 	}
 	if err := checkNetworkAclShareSharingOpen(ctx, invite.NetworkId); err != nil {
@@ -709,7 +711,8 @@ func removeNetworkAclSharesInTx(ctx context.Context, tx server.PgTx, networkId s
 // Public), and §8.10's gate found a share covering both subjects in both
 // networks' verified projections (sidecar.AclContractVerdict.Shared, acl_share.go):
 // the dialer's network granting it network:X, and X's granting network:Y the
-// destination. With no gate on there is no share, so the contract stays Public.
+// destination, or, for a network whose policy is its own devices', the active
+// row of its share (NetworkBridgeShareBinds). With no gate on there is no share, so the contract stays Public.
 func AclShareBetween(details *ProvideRelationshipDetails, verdict sidecar.AclContractVerdict) bool {
 	return details.Mode == ProvideModePublic && details.DestinationStrictExp && verdict.Shared()
 }

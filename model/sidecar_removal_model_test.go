@@ -36,8 +36,10 @@ func newTestRemovalNetwork(t testing.TB, ctx context.Context, bound bool) *testR
 	t.Helper()
 	networkId := server.NewId()
 	userId := server.NewId()
-	Testing_CreateNetwork(ctx, networkId, "sidecar-removal", userId)
-	networkSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "sidecar-removal"})
+	// a name of its own, since a test may make several in one database
+	networkName := "sidecar-removal-" + networkId.String()
+	Testing_CreateNetwork(ctx, networkId, networkName, userId)
+	networkSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: networkName})
 	authResult, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "synthetic", DeviceSpec: "synthetic"}, networkSession)
 	if err != nil || authResult.Error != nil || authResult.ByClientJwt == nil {
 		t.Fatalf("client: %v %+v", err, authResult)

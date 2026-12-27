@@ -359,6 +359,38 @@ func TestTlsPolicyReceiverRejectsLocalOrStaleState(t *testing.T) {
 	}
 }
 
+// The state reader holds once the owner has signed scopes into the network's next base.
+func signTlsInstallTestScopes(t *testing.T, network *sidecartest.AdmissionNet, reader *sidecar.ConfigLog, scopes ...*bridge.TeamScopeRow) *sidecar.ConfigState {
+	t.Helper()
+	_, raw := network.BaseKeepingTheFold(network.Owner(), nil)
+	rows := &bridge.ProjectionRows{}
+	if err := proto.Unmarshal(raw, rows); err != nil {
+		t.Fatal(err)
+	}
+	rows.TeamScopes = scopes
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(raw)
+	signed, _ := network.BaseKeepingTheFold(network.Owner(), func(header *bridge.ProjectionHeader) {
+		header.RowsSha256 = digest[:]
+		header.RowsByteCount = uint32(len(raw))
+	})
+	entry, err := proto.Marshal(&bridge.AuthEntry{
+		NetworkId: network.NetworkId().Bytes(), N: network.Tip().GetVersion() + 1, PrevChain: network.Tip().GetChain(),
+		Kind: bridge.AuthEntryKindBase, TimeMs: network.Clock().Now().UnixMilli(), Body: signed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdicts, err := reader.ApplyRun([][]byte{entry}, tlsInstallScopeRows{rows: raw})
+	if err != nil || len(verdicts) != 1 || !verdicts[0].Accepted() {
+		t.Fatalf("signed scope projection: %v, %v", verdicts, err)
+	}
+	return reader.State()
+}
+
 // An authenticated cert-order call uses the consented device's scope from a signed projection. The same
 // caller, CSR key and grant cannot order the network's wildcard.
 func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
@@ -388,33 +420,7 @@ func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
 	if key := source.mailReceiverKey(network.NetworkId(), member.SidecarId); len(key) == 0 {
 		t.Fatal("unscoped signed receiver denied")
 	}
-	_, raw := network.BaseKeepingTheFold(network.Owner(), nil)
-	rows := &bridge.ProjectionRows{}
-	if err := proto.Unmarshal(raw, rows); err != nil {
-		t.Fatal(err)
-	}
-	rows.TeamScopes = []*bridge.TeamScopeRow{{Label: "crew", MemberId: memberId.Bytes()}}
-	raw, err = (proto.MarshalOptions{Deterministic: true}).Marshal(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(raw)
-	signed, _ := network.BaseKeepingTheFold(network.Owner(), func(header *bridge.ProjectionHeader) {
-		header.RowsSha256 = digest[:]
-		header.RowsByteCount = uint32(len(raw))
-	})
-	entry, err := proto.Marshal(&bridge.AuthEntry{
-		NetworkId: network.NetworkId().Bytes(), N: network.Tip().GetVersion() + 1, PrevChain: network.Tip().GetChain(),
-		Kind: bridge.AuthEntryKindBase, TimeMs: network.Clock().Now().UnixMilli(), Body: signed,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	verdicts, err := reader.ApplyRun([][]byte{entry}, tlsInstallScopeRows{rows: raw})
-	if err != nil || len(verdicts) != 1 || !verdicts[0].Accepted() {
-		t.Fatalf("signed scope projection: %v, %v", verdicts, err)
-	}
-	config := reader.State()
+	config := signTlsInstallTestScopes(t, network, reader, &bridge.TeamScopeRow{Label: "crew", MemberId: memberId.Bytes()})
 	acl, err := config.Acl()
 	if err != nil {
 		t.Fatal(err)
@@ -447,6 +453,105 @@ func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
 	}
 	if _, err := world.order(device); !tlsTestStatus(err, "400") {
 		t.Fatalf("the network set from the same scoped device: %v", err)
+	}
+}
+
+// The admission tier the sharing members' networks run on, and certificates on for the world.
+func (self *tlsInstallTestWorld) sharingTier(t *testing.T) *sidecartest.AdmissionTier {
+	t.Helper()
+	self.on = true
+	if !self.install.Sync(self.ctx) {
+		t.Fatalf("certificates unavailable: %v", self.lines)
+	}
+	cluster := sidecartest.NewNet(self.ctx, nil)
+	t.Cleanup(cluster.Close)
+	tier, err := cluster.AdmissionTier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.AclCompile = sidecartest.AclAdmissionCompile
+	return tier
+}
+
+// A consented member's device in a verified Team with no grant at all, whose policy sets programs.share to share, with
+// a scope of the member's own where scope is not empty.
+func (self *tlsInstallTestWorld) sharingMember(t *testing.T, tier *sidecartest.AdmissionTier, share string, scope string) *tlsTestDevice {
+	t.Helper()
+	network := sidecartest.NewAdmissionNet(t, tier)
+	t.Cleanup(network.Close)
+	memberId, member := network.ConsentedMember("sharer")
+	network.SaveAclPolicy([]byte(`{"grants":[],"compute":{"programs":{"share":"`+share+`"}}}`), nil)
+	scopes := []*bridge.TeamScopeRow{}
+	if scope != "" {
+		scopes = append(scopes, &bridge.TeamScopeRow{Label: scope, MemberId: memberId.Bytes()})
+	}
+	config := signTlsInstallTestScopes(t, network, network.ForkedReader(true), scopes...)
+	acl, err := config.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	networkId := network.NetworkId()
+	self.labels[networkId] = "network"
+	self.states.install(networkId, &sidecar.AclGateSnapshot{Pin: config.Pin(), Acl: acl, Config: config})
+	device := self.tlsTestWorld.device(networkId, "network")
+	memberKey, err := bridge.TestSigningKeyFromSeed(member.Key.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.sidecarId, device.identityKey = member.SidecarId, memberKey
+	device.token = self.token(device, TlsCertsAudience)
+	self.abuse.Set(connect.Id(networkId), sidecar.AbuseStandingStandard, true)
+	return device
+}
+
+// A member who may share programs orders their own scope's pair with no tls/ or smtp/ grant (§13.9's program hosts,
+// CA-116): in a verified network whose policy has sharing on, and never the network's pair.
+func TestTlsCertOrderGivesASharingMemberTheirScopesPair(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	tier := world.sharingTier(t)
+	scopeNames, err := sidecar.TlsIdentifierSet(tlsTestRoot, "network", "crew", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, share := range []string{"anyone", "off"} {
+		device := world.sharingMember(t, tier, share, "crew")
+		networkId := connect.Id(device.networkId)
+		world.abuse.Set(networkId, sidecar.AbuseStandingStandard, false)
+		if _, err := TlsCertOrder(world.ctx, device.token, world.orderArgs(device, scopeNames)); !tlsTestStatus(err, "403") {
+			t.Errorf("share %s: the order in a network not verified answered %v", share, err)
+		}
+		world.abuse.Set(networkId, sidecar.AbuseStandingSuspended, true)
+		if _, err := TlsCertOrder(world.ctx, device.token, world.orderArgs(device, scopeNames)); !tlsTestStatus(err, "403") {
+			t.Errorf("share %s: the order in a suspended network answered %v", share, err)
+		}
+		world.abuse.Set(networkId, sidecar.AbuseStandingStandard, true)
+		result, err := TlsCertOrder(world.ctx, device.token, world.orderArgs(device, scopeNames))
+		if share == "off" {
+			if !tlsTestStatus(err, "403") {
+				t.Errorf("the order where sharing is off: %+v, %v", result, err)
+			}
+			continue
+		}
+		if err != nil || result.State != sidecar.TlsCertStateQueued {
+			t.Errorf("the sharing member's order for their scope's pair: %+v, %v", result, err)
+		}
+		if _, err := world.order(device); !tlsTestStatus(err, "400") {
+			t.Errorf("the sharing member's order for the network's pair answered %v", err)
+		}
+	}
+}
+
+// Sharing a program gives no device the network's own wildcard certificate (§13.9): a member with neither a scope nor a
+// publish grant stays refused, and the refusal says what an admin gives them. Under off there is nothing to ask for.
+func TestTlsCertOrderTellsASharingMemberWithNoScopeWhatToAsk(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	tier := world.sharingTier(t)
+	wants := map[string]error{"anyone": errTlsCertsNeedsScope, "team": errTlsCertsNeedsScope, "off": errTlsCertsNotGranted}
+	for share, want := range wants {
+		device := world.sharingMember(t, tier, share, "")
+		if result, err := world.order(device); !errors.Is(err, want) {
+			t.Errorf("share %s: the order for the network's pair answered %+v, %v, want %v", share, result, err, want)
+		}
 	}
 }
 
@@ -844,6 +949,112 @@ func TestTlsCustomCallerWhereTheLogIsAtHome(t *testing.T) {
 	if orderer, err := caller(device); !errors.Is(err, ErrTlsCertSubjectUnavailable) {
 		t.Errorf("a network whose standing is not loaded: %+v, %v", orderer, err)
 	}
+}
+
+// On Community, whose log no gate holds, any active sidecar client of a verified network in standing orders its
+// network's set, and no projection is asked for (D-TLS-16; owner decision 816).
+func TestTlsCertsInstallSubjectOnCommunityIsAVerifiedNetworksSidecar(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	network := world.network("home")
+	laptop, revoked := network.device(nil), network.device(nil)
+	world.home[network.networkId] = true
+	world.identities[server.Id(laptop.clientId)] = &model.SidecarIdentityView{
+		SidecarId:         server.Id(laptop.sidecarId),
+		NetworkId:         server.Id(network.networkId),
+		IdentityPublicKey: laptop.identityKey.PublicKey(),
+		Status:            model.SidecarIdentityStatusActive,
+	}
+	networkId := connect.Id(network.networkId)
+	world.on = true
+	if !world.install.Sync(world.ctx) {
+		t.Fatalf("not installed: %q", world.lines)
+	}
+
+	refused := func(when string, device *tlsTestDevice, status string) {
+		t.Helper()
+		if _, err := world.order(device); !tlsTestStatus(err, status) {
+			t.Fatalf("an order %s answered %v, not %s", when, err, status)
+		}
+	}
+	world.abuse.Set(networkId, sidecar.AbuseStandingStandard, false)
+	refused("of an unverified network", laptop, "403")
+	world.abuse.Set(networkId, sidecar.AbuseStandingSuspended, true)
+	refused("of a suspended network", laptop, "403")
+	world.abuse.Unload(networkId)
+	refused("with no standing loaded", laptop, "503")
+	world.abuse.Set(networkId, sidecar.AbuseStandingStandard, true)
+	refused("of a sidecar that is active no more", revoked, "403")
+	world.logStatesErr = errors.New("postgres is away")
+	refused("with nobody known to hold the log", laptop, "503")
+	world.logStatesErr = nil
+	if len(world.nameReads) != 0 || len(world.store.Rows()) != 0 {
+		t.Fatalf("a refused order read names %v or wrote a row", world.nameReads)
+	}
+
+	result, err := world.order(laptop)
+	if err != nil || result.State != sidecar.TlsCertStateQueued {
+		t.Fatalf("an order of a verified Community network: %+v, %v", result, err)
+	}
+	if rows := world.store.Rows(); len(rows) != 1 || rows[0].SidecarId != laptop.sidecarId {
+		t.Fatalf("the order wrote %d rows", len(rows))
+	}
+	if world.states.askedCount(network.networkId) != 0 {
+		t.Fatal("an order on Community asked for a projection api does not hold")
+	}
+}
+
+// With no reader given the install asks this process's own rows who a Community network's active sidecars are, as api's
+// own install does.
+func TestTlsCertsInstallReadsACommunityNetworksSidecarsFromItsRows(t *testing.T) {
+	if !server.SidecarMg2Linked() {
+		t.Skip("MG2 is pending: this case runs with -tags sidecar_pending")
+	}
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
+		world := newTlsInstallTestWorld(t)
+		network := world.network("home")
+		laptop, revoked, unknown := network.device(nil), network.device(nil), network.device(nil)
+		networkId := server.Id(network.networkId)
+		model.Testing_CreateNetwork(world.ctx, networkId, "certs-"+networkId.String(), server.NewId())
+		server.Tx(world.ctx, func(tx server.PgTx) {
+			for device, status := range map[*tlsTestDevice]string{laptop: model.SidecarIdentityStatusActive, revoked: model.SidecarIdentityStatusRevoked} {
+				server.RaisePgResult(tx.Exec(world.ctx, `INSERT INTO network_client (client_id, network_id, active) VALUES ($1, $2, true)`, server.Id(device.clientId), networkId))
+				server.RaisePgResult(tx.Exec(world.ctx, `
+					INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+					VALUES ($1, $2, $3, 'mldsa65-ed25519', $4, $5)
+				`, server.Id(device.sidecarId), networkId, device.identityKey.PublicKey(), status, server.NowUtc()))
+				server.RaisePgResult(tx.Exec(world.ctx, `
+					INSERT INTO sidecar_identity_binding (sidecar_id, generation, client_id, client_public_key, signatures, create_time)
+					VALUES ($1, 1, $2, $3, $4, $5)
+				`, server.Id(device.sidecarId), server.Id(device.clientId), make([]byte, 32), []byte("signatures"), server.NowUtc()))
+			}
+		})
+		settings := DefaultTlsCertsInstallSettings()
+		settings.SubjectLoadWait = 0
+		install := NewTlsCertsInstall(&TlsCertsInstallDeps{
+			SwitchOn:       func() bool { return true },
+			ReadConfigFile: func(string) ([]byte, error) { return world.certsConfig, nil },
+			Gate: func(ctx context.Context) (*TlsCertsGate, error) {
+				return &TlsCertsGate{Host: world.host.ServiceHost(), States: world.states, Abuse: world.abuse}, nil
+			},
+			Store: world.store,
+			Names: func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (string, []string, error) {
+				return world.labels[networkId], world.aliases[networkId], nil
+			},
+		}, settings)
+		defer install.Close()
+		if !install.Sync(world.ctx) {
+			tb.Fatal("not installed")
+		}
+		for when, device := range map[string]*tlsTestDevice{"a revoked sidecar": revoked, "a client of no sidecar": unknown} {
+			if _, err := world.order(device); !tlsTestStatus(err, "403") {
+				tb.Fatalf("an order of %s answered %v", when, err)
+			}
+		}
+		if result, err := world.order(laptop); err != nil || result.State != sidecar.TlsCertStateQueued {
+			tb.Fatalf("an order of an active sidecar: %+v, %v", result, err)
+		}
+	})
 }
 
 // A missing or refused certs.yml, and a gate that cannot be built, leave certs

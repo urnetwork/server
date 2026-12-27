@@ -60,6 +60,7 @@ var sessionErrorMessages = map[string]string{
 	networkDeletedCode:                "This account or team was deleted.",
 	SignInAgainCode:                   "Sign in again to do this.",
 	OwnSignInCode:                     "Sign in to your own URnetwork account to do this.",
+	TerminalSignInCode:                "Do this in the app or on ur.io. A sign-in of ur can't.",
 }
 
 // The code of a sign-in refused because its team takes its IdP's alone
@@ -93,7 +94,7 @@ func sessionError(code string) error {
 		status = 401
 	case "session_quota_exceeded":
 		status = 429
-	case "network_credential_required", TeamSsoRequiredCode, "network_banned", SignInAgainCode, OwnSignInCode:
+	case "network_credential_required", TeamSsoRequiredCode, "network_banned", SignInAgainCode, OwnSignInCode, TerminalSignInCode:
 		status = 403
 	case "invalid_request":
 		status = 400
@@ -399,10 +400,19 @@ func sessionMemberKeys(networkId, sid server.Id) []string {
 
 const NetworkSsoSessionKind = "sso"
 
-// AuthenticatedWithTeamIdp checks the original Team sign-in. Older tracked sessions
-// predate the signed claim and retain the method of their first mint in Redis.
+// AuthenticatedWithTeamIdp checks the original Team sign-in, and that the team
+// still has an IdP that knows the user (teamIdpKnowsWithQuery). Older tracked
+// sessions predate the signed claim and retain the method of their first mint in
+// Redis.
 func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, error) {
-	if credential == nil || credential.MemberId == nil {
+	if credential == nil || credential.MemberId == nil || !server.SidecarMg6Linked() {
+		return false, nil
+	}
+	known := false
+	server.Db(ctx, func(conn server.PgConn) {
+		known = teamIdpKnowsWithQuery(ctx, conn, credential.NetworkId, credential.UserId)
+	})
+	if !known {
 		return false, nil
 	}
 	if credential.TeamSso {

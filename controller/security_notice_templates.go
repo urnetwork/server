@@ -881,12 +881,13 @@ func securityNetworkAuthorityAction(action string) string {
 		return "A sign-in provider was added"
 	case model.SecurityNetworkAuthorityIdpSecret:
 		return "The sign-in provider got a new secret"
+	case model.SecurityNetworkAuthorityIdpKeyMade:
+		return "A new key that the network can sign in to its sign-in provider with was made"
+	case model.SecurityNetworkAuthorityIdpKeyUsed:
+		return "The network now signs in to its sign-in provider with its new key"
 	case model.SecurityNetworkAuthorityIdpRemoved:
-		return "A sign-in provider was removed"
-	case model.SecurityNetworkAuthoritySsoRequired:
-		return "People now sign in through the sign-in provider alone"
-	case model.SecurityNetworkAuthoritySsoNotRequired:
-		return "People may sign in without the sign-in provider again"
+		return "A sign-in provider was removed. People who signed in through it now use the network's next provider, or their own account if there is none. " +
+			"If that provider had ended somebody's access, remove them: the network's admin events name whose access stays open without it"
 	case model.SecurityNetworkAuthorityMemberReadmit:
 		return "Members whose access had ended were let in again"
 	case model.SecurityNetworkAuthorityIdpRepair:
@@ -903,6 +904,14 @@ func securityNetworkAuthorityAction(action string) string {
 		return "An OAuth client that can mint auth keys was added"
 	case model.SecurityNetworkAuthorityScimToken:
 		return "A new SCIM token for the network's identity provider was issued, and any earlier one stopped working"
+	case model.SecurityNetworkAuthoritySsoRequired:
+		return "The network now takes only its sign-in provider's sign-ins"
+	case model.SecurityNetworkAuthoritySsoNotRequired:
+		return "The network no longer takes only its sign-in provider's sign-ins"
+	case model.SecurityNetworkAuthoritySsoDomainFailing:
+		return "The DNS record that verifies the network's domain is missing. Unless it is put back within days, the domain is dropped and the network no longer takes only its sign-in provider's sign-ins"
+	case model.SecurityNetworkAuthorityOwnerReauth:
+		return "Owners of the network can sign in without its sign-in provider again"
 	default:
 		return "The network's authority changed"
 	}

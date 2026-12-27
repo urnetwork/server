@@ -136,4 +136,11 @@ func TestNetworkRemoveTextNamesTheLastOwnersTeam(t *testing.T) {
 			t.Fatalf("printed %q, missing %q", text, part)
 		}
 	}
+	text, removed = networkRemoveText(networkId, &model.RemoveNetworkResult{
+		Outcome:       model.RemoveNetworkLastTeamOwner,
+		LastOwnerTeam: &model.LastOwnerTeam{NetworkId: teamNetworkId, NetworkName: "synthetic-team", ThroughIdp: true},
+	})
+	if want := "only Owner of team " + teamNetworkId.String() + " (synthetic-team) who has signed in through the IdP it requires"; removed || !strings.Contains(text, want) {
+		t.Fatalf("printed %q removed %t, want %q", text, removed, want)
+	}
 }

@@ -1,12 +1,13 @@
 package monitor
 
 // SIGNALS.md §31.2 on fixture Mimir answers: past 1% of a service's requests answered 5xx warns once the
-// window holds 100 requests; a service with no current series, or whose failures are not published as
-// http requests, reads unobservable.
+// window holds 100 requests, and past 1% of the push sender's wakes failed; a service with no current series, or whose
+// failures are not published, reads unobservable.
 
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -67,11 +68,41 @@ func TestSidecarServiceFailuresWarnPastOnePercent(t *testing.T) {
 	}
 }
 
-// A service publishing no current series, one whose failures are not http requests (the push sender's
-// wakes), and a blind Mimir each read unobservable.
+// The push sender's failures are its wakes' results: a share past 1% warns with its own words, a sender that settled
+// nothing yet is healthy, and the query takes a wake that needed no send for neither.
+func TestSidecarServiceFailuresReadThePushSendersWakes(t *testing.T) {
+	settings := sloBurnTestSettings("wake")
+	if got := sidecarServiceFailureTestStates(t, settings, sidecarServiceFailureTestSamples("wake", 1000, 10), nil); !slices.Equal(got, []string{"sidecar-service-failure wake healthy"}) {
+		t.Errorf("at 1%%: %q", got)
+	}
+	findings := sidecarServiceFailureFindings(settings, settings.Services, sidecarServiceFailureTestSamples("wake", 1000, 11), nil)
+	if len(findings) != 1 || findings[0].healthy || findings[0].class != sidecarServiceFailureClass || !strings.Contains(findings[0].symptom, "push sender failed 1.1% of the wakes") ||
+		strings.Contains(findings[0].action, "readiness") {
+		t.Errorf("past 1%%: %+v", findings)
+	}
+	idle := []*sidecarStorageSample{sidecarStorageTestSample("wake/"+sidecarServiceFailurePartFresh, 1)}
+	if got := sidecarServiceFailureTestStates(t, settings, idle, nil); !slices.Equal(got, []string{"sidecar-service-failure wake healthy"}) {
+		t.Errorf("a sender with nothing to settle: %q", got)
+	}
+	query := sidecarServiceFailuresQuery("synthetic", settings, settings.Services)
+	for _, part := range []string{`result=~"sent|unregistered|refused|given_up|expired|no_vendor|malformed"`, `result=~"refused|given_up|expired|no_vendor|malformed"`, "urnetwork_wake_held"} {
+		if !strings.Contains(query, part) {
+			t.Errorf("the query lacks %s: %s", part, query)
+		}
+	}
+	for _, idle := range []string{"acked", "coalesced", "capped", "no_token", "gated"} {
+		if strings.Contains(query, idle) {
+			t.Errorf("the query counts %s, which owed no wake", idle)
+		}
+	}
+}
+
+// A service publishing no current series, one whose failures are not published, and a blind Mimir each read
+// unobservable.
 func TestSidecarServiceFailuresWithoutSeriesAreUnobservable(t *testing.T) {
 	samples := sidecarServiceFailureTestSamples("evs", 1000, 0)[0:2]
-	if got := sidecarServiceFailureTestStates(t, sloBurnTestSettings("evs", "wake"), samples, nil); !slices.Equal(got, []string{
+	if got := sidecarServiceFailureTestStates(t, sloBurnTestSettings("evs", "wake", "certs"), samples, nil); !slices.Equal(got, []string{
+		"sidecar-service-failure-unobservable certs raised",
 		"sidecar-service-failure-unobservable evs raised",
 		"sidecar-service-failure-unobservable wake raised",
 	}) {

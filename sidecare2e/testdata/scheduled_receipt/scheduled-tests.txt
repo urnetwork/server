@@ -1,0 +1,18 @@
+# The rows of suite_test.go, as sidecare2e/scheduled-tests.txt writes them.
+nightly stack - sidecare2e TestE2eWorldSmoke
+user stack default sidecare2e TestE2eUserEnc1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Shared tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Longer tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Numbered tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Whole tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Skips tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Table tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1OwnName tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Named tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Neighbour tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Silent tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Twice tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Elsewhere tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Gone tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Environment tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserEnc1Unset tags=sidecar_native_s5

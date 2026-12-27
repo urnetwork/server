@@ -60,7 +60,7 @@ func TestPublishedMigrationMonitorCompetitionFunctionArtifacts(t *testing.T) {
 			server.CompetitionSilleStorageRecoveryMigrationVersion(),
 			server.CompetitionEpochThreeSourceRecoveryMigrationVersion(),
 		}
-		for _, version := range []int{588, 589, 592, 593, 661, 675, 676, 677, 678, 720, 721, 841, 842, 843, 844, 845, 846, 847, 921, 922, server.MigrationCount()} {
+		for _, version := range []int{588, 589, 592, 593, 661, 675, 676, 677, 678, 720, 721, 841, 842, 843, 844, 845, 846, 847, 921, 922, server.RegisteredMigrationCount()} {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
 				check(tx, version, nil)

@@ -4,6 +4,7 @@
 package model
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestMailDnsScheduleBreaker(t *testing.T) {
 			t.Fatalf("fault removed %d records", removed)
 		}
 		allowed := run(now)
-		if ok, found := allowed["*.TXT"]; !found || ok || !allowed["MX"] || !slices.Equal(pages, []string{"repair_breaker"}) {
+		if ok, found := allowed["*.TXT"]; !found || ok || !allowed["MX"] || !slices.Equal(pages, []string{"repair_breaker *.TXT 60"}) {
 			t.Fatalf("decisions %v, pages %v", allowed, pages)
 		}
 		var observed int
@@ -100,6 +101,40 @@ func TestMailDnsScheduleBreaker(t *testing.T) {
 			t.Fatalf("independent repair: %+v", mx)
 		}
 		requireDnsSerial(t, ctx, root, serial+1)
+
+		// the rota releases the kind for the count it read, and the next pass alone repairs it, in its batches
+		later := now.Add(time.Minute)
+		for _, refused := range []struct {
+			kind     string
+			networks int
+		}{{kind: "*.TXT", networks: count - 1}, {kind: "MX", networks: count}, {kind: "elsewhere.TXT", networks: count}} {
+			if due, err := ReleaseMailDnsRepairs(ctx, root, refused.kind, refused.networks, later, job.Settings); !errors.Is(err, ErrMailDnsRelease) || due != 0 {
+				t.Fatalf("released %s for %d: %d, %v", refused.kind, refused.networks, due, err)
+			}
+		}
+		if due, err := ReleaseMailDnsRepairs(ctx, root, "*.TXT", count, later, job.Settings); err != nil || due != count {
+			t.Fatalf("released %d networks: %v", due, err)
+		}
+		pages = nil
+		if allowed := run(later); !allowed["*.TXT"] || len(pages) != 0 {
+			t.Fatalf("after the release: decisions %v, pages %v", allowed, pages)
+		}
+		rows = testDnsSnapshotRows(t, ctx, root)
+		for _, apex := range apexes {
+			if _, found := rows[dnsservice.DnsRecordKey{Owner: "*." + apex, Type: dns.TypeTXT}]; !found {
+				t.Fatalf("the released pass left the wildcard at %s", apex)
+			}
+		}
+		requireDnsSerial(t, ctx, root, serial+1+count)
+
+		// the release was that pass's alone
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, "DELETE FROM network_dns_record WHERE root=$1 AND owner LIKE '*.%' AND rrtype=$2", root, dns.TypeTXT))
+			server.RaisePgResult(tx.Exec(ctx, "UPDATE network_dns_zone SET mail_records_due=$2 WHERE root=$1", root, later))
+		})
+		if allowed := run(later.Add(time.Hour)); allowed["*.TXT"] || !slices.Equal(pages, []string{"repair_breaker *.TXT 60"}) {
+			t.Fatalf("the same fault again: decisions %v, pages %v", allowed, pages)
+		}
 	})
 }
 

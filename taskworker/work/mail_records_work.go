@@ -2,9 +2,15 @@
 package work
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/dnshost"
@@ -54,9 +60,31 @@ func MailRecords(args *MailRecordsArgs, clientSession *session.ClientSession) (*
 	job.Interfaces = mailRecordInterfaces
 	pass, err := job.Run(clientSession.Ctx, root, args.Pass, server.NowUtc())
 	if err != nil {
-		glog.Warningf("[maildns] mail records pass will retry\n")
+		glog.Warningf("[maildns] mail records pass will retry: %s\n", mailRecordsFailureKind(err))
 	}
 	return &MailRecordsResult{Pass: pass, Failed: err != nil}, nil
+}
+
+// What failed a pass, as its log line names it: the zone's refusal, the database's code or the error's type. The error's
+// own text can hold a customer's zone or host, so it stays out of the log.
+func mailRecordsFailureKind(err error) string {
+	for _, refusal := range []error{
+		dnsservice.ErrDnsRestoring, dnsservice.ErrDnsRootUnknown, dnsservice.ErrDnsVersionConflict, dnsservice.ErrDnsZoneLint,
+		model.ErrDnsZoneSuspended, model.ErrDnsHostSuspended, model.ErrDnsZoneUnlabeled, model.ErrDnsOwnerOutsideZone,
+		context.DeadlineExceeded, context.Canceled,
+	} {
+		if errors.Is(err, refusal) {
+			return refusal.Error()
+		}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return "database error " + pgErr.Code
+	}
+	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(err) {
+		err = cause
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 // Continue a partial pass promptly and delay the next poll after completion or failure.

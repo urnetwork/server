@@ -229,17 +229,19 @@ const teamSsoRequiredMessage = "This team signs in only through its IdP."
 // came through the network's own IdP (network_sso_controller.go); an
 // SSO-required team refuses every other with ErrNetworkSsoRequired (§7.6).
 func MintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.Id, kind string, viaIdp bool) (string, *NetworkSignIn, error) {
-	return mintNetworkSignIn(ctx, userId, networkId, kind, viaIdp, false)
+	return mintNetworkSignIn(ctx, userId, networkId, kind, viaIdp, false, nil)
 }
 
 // Mints a network credential for another network of the caller, in exchange for
 // the one it presents (POST /auth/network-switch): MintNetworkSignIn for the
-// caller's user, limited when the caller's sign-in is (session/limited_sign_in.go).
+// caller's user, limited when the caller's sign-in is (session/limited_sign_in.go), and ending when it does where it is a
+// terminal's (session/terminal_sign_in.go).
 func SwitchNetworkSignIn(clientSession *session.ClientSession, networkId server.Id, kind string) (string, *NetworkSignIn, error) {
-	return mintNetworkSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, networkId, kind, false, clientSession.LimitedSignIn())
+	return mintNetworkSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, networkId, kind, false, clientSession.LimitedSignIn(), clientSession.ByJwt.TerminalEnd())
 }
 
-func mintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.Id, kind string, viaIdp bool, limited bool) (string, *NetworkSignIn, error) {
+// terminalEnd makes it a terminal's sign-in that ends then; nil is any other.
+func mintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.Id, kind string, viaIdp bool, limited bool, terminalEnd *time.Time) (string, *NetworkSignIn, error) {
 	signIn := ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
 	if signIn == nil {
 		return "", nil, nil
@@ -250,6 +252,11 @@ func mintNetworkSignIn(ctx context.Context, userId server.Id, networkId server.I
 	credential := NewNetworkSignInByJwt(signIn, IsProFresh(ctx, &networkId))
 	credential.TeamSso = viaIdp && signIn.MemberId != nil
 	credential.Limited = limited
+	if terminalEnd != nil {
+		if err := credential.EndTerminalSignIn(*terminalEnd); err != nil {
+			return "", nil, err
+		}
+	}
 	signed, err := session.MintNetworkSession(ctx, credential, kind)
 	if err != nil {
 		return "", nil, err

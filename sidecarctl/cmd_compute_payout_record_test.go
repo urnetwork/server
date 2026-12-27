@@ -1,4 +1,5 @@
-// compute payout record's tests, over compute_payout in memory.
+// Tests of the payout record command over compute_payout in memory: the row it writes, the credit of a top-up's spend, and
+// what it refuses to record.
 
 package main
 
@@ -24,12 +25,12 @@ type payoutRecordTestStore struct {
 	statements []string
 }
 
-// A read on the store itself.
+// Runs read on the store itself, which answers a connection's queries.
 func (self *payoutRecordTestStore) Db(_ context.Context, read func(operator.DbConn) error, _ ...operator.DbOption) error {
 	return read(self)
 }
 
-// A write with no rollback: a test that fails a statement reads what was sent.
+// Runs write on a transaction over the store, whose changes stand whatever write answers.
 func (self *payoutRecordTestStore) Tx(_ context.Context, write func(operator.DbTx) error, _ ...operator.DbOption) error {
 	return write(&payoutRecordTestTx{store: self})
 }
@@ -44,7 +45,7 @@ func (self *payoutRecordTestStore) byId(id any) *model.ComputePayment {
 	return nil
 }
 
-// The rows of the model's reads, by the statement's words.
+// Answers the payments the statement asks for, and refuses a statement the command has no use for.
 func (self *payoutRecordTestStore) Query(_ context.Context, sql string, args ...any) (operator.DbRows, error) {
 	sql = strings.Join(strings.Fields(sql), " ")
 	self.statements = append(self.statements, sql)
@@ -83,7 +84,7 @@ type payoutRecordTestTx struct {
 	store *payoutRecordTestStore
 }
 
-// The insert and the credit, as the table answers them.
+// Applies the insert or the credit the statement holds to the store's payments.
 func (self *payoutRecordTestTx) Exec(_ context.Context, sql string, args ...any) (operator.DbResult, error) {
 	sql = strings.Join(strings.Fields(sql), " ")
 	self.store.statements = append(self.store.statements, sql)
@@ -112,7 +113,7 @@ func (self *payoutRecordTestTx) Exec(_ context.Context, sql string, args ...any)
 	return operator.DbResult{}, errors.New("unexpected statement")
 }
 
-// The rows of the model's reads, by the statement's words.
+// Answers as the store does, inside the transaction.
 func (self *payoutRecordTestTx) Query(ctx context.Context, sql string, args ...any) (operator.DbRows, error) {
 	return self.store.Query(ctx, sql, args...)
 }
@@ -154,7 +155,7 @@ type payoutRecordTestWorld struct {
 	opened int
 }
 
-// An empty table, the tests' config and a clock that stands.
+// An empty store, the treasury's config and a fixed time.
 func newPayoutRecordTestWorld(t *testing.T) *payoutRecordTestWorld {
 	return &payoutRecordTestWorld{
 		store:  &payoutRecordTestStore{},
@@ -222,6 +223,43 @@ func TestPayoutRecordWritesTheRow(t *testing.T) {
 	if err != nil || len(world.store.payments) != 2 || !world.store.payments[1].PaidTime.Equal(paid) ||
 		*world.store.payments[1].CreditedNanoUsd != 98*model.ComputeCreditNanoUsd+750_000_000 {
 		t.Fatalf("TAO payment: %v, %q, %+v", err, out, world.store.payments)
+	}
+}
+
+// A gamma payment, which only its top-up records, is marked credited by its spend: once, at the dollars the provider
+// credited or at nothing where it never did. A spend no top-up recorded writes nothing.
+func TestPayoutRecordCreditsATopUpsSpend(t *testing.T) {
+	world := newPayoutRecordTestWorld(t)
+	for _, reference := range []string{"0x01", "0x02"} {
+		world.store.payments = append(world.store.payments, &model.ComputePayment{
+			PaymentId: operator.Id{byte(len(world.store.payments) + 1)}, Provider: int16(computeservice.ComputeProviderCodeEngy), Method: model.ComputePaymentMethodGamma,
+			AmountNanoUsd: 100 * model.ComputeCreditNanoUsd, Reference: reference, RecordedBy: "operator-a", Reason: "balance page",
+			PaidTime: world.now.Add(-48 * time.Hour), RecordTime: world.now.Add(-48 * time.Hour),
+		})
+	}
+	credited, lost := world.store.payments[0], world.store.payments[1]
+	out, err := world.run("local", "engy", "--method=gamma", "--ref=0x01", "--credited", "--credited-usd=99.5")
+	if err != nil || !credited.Credited() || *credited.CreditedNanoUsd != 99*model.ComputeCreditNanoUsd+500_000_000 || !credited.CreditedTime.Equal(world.now) || lost.Credited() {
+		t.Fatalf("the credited spend: %v, %q, %+v", err, out, credited)
+	}
+	if out, err = world.run("local", "engy", "--method=gamma", "--ref=0x01", "--credited"); err != nil || !strings.Contains(out, "credited already: $99.5") {
+		t.Fatalf("credited again: %v, %q", err, out)
+	}
+	if out, err = world.run("local", "engy", "--method=gamma", "--ref=0x02", "--credited", "--credited-usd=0"); err != nil || !lost.Credited() || *lost.CreditedNanoUsd != 0 {
+		t.Fatalf("the spend given up: %v, %q, %+v", err, out, lost)
+	}
+	for _, args := range [][]string{
+		{"local", "engy", "--method=gamma", "--ref=0x03", "--credited"},
+		{"local", "engy", "--method=gamma", "--ref=0x01"},
+		{"local", "engy", "--method=gamma", "--credited"},
+		{"local", "engy", "--method=gamma", "--ref=0x03", "--credited", "--usd=10", "--by=operator-a", "--reason=balance page"},
+	} {
+		if out, err := world.run(args...); err == nil {
+			t.Errorf("%q: accepted, %q", args, out)
+		}
+	}
+	if len(world.store.payments) != 2 {
+		t.Errorf("a credit recorded a payment: %+v", world.store.payments)
 	}
 }
 

@@ -8,7 +8,8 @@
 //   - gate records one gate's result: the provider's own gate (G-PROV-engy; G-SRCH-brave and G-SRCH-parallel for web
 //     search's engines, each opened and closed alone) or G-PROV-any. A pass of its own gate admits it; a failure takes a
 //     gated or suspended provider out for new work, as a failed G-PROV-any must (§4.7). A gate with no result is
-//     refused, so nothing is recorded that no one judged.
+//     refused, so nothing is recorded that no one judged. A pass of a provider with anonymous holders names its written
+//     commitment on its hosts' places, once URnetwork asks for it (§4.3.1).
 //   - suspend takes a gated provider out for new work with its reason, as when the provider suspends URnetwork's
 //     account (§14.10's provider adapters row); resume returns a suspended one to gated.
 //
@@ -50,7 +51,7 @@ func init() {
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute provider gate",
-		usage:   "<env> <provider> --gate=<G-PROV-provider|G-SRCH-provider|G-PROV-any> --result=pass|fail --by=<operator> [--evidence=<reference>] [--note=<text>]",
+		usage:   "<env> <provider> --gate=<G-PROV-provider|G-SRCH-provider|G-PROV-any> --result=pass|fail --by=<operator> [--evidence=<reference>] [--places-commitment=<reference>] [--note=<text>]",
 		summary: "Record one gate's result for a compute provider: a pass of its own gate admits it, and a failed gate takes it out for new work (§4.7). A pass needs two people in compute_chain_stop.yml, who can start payments again after a stop.",
 		run:     runComputeProviderGate,
 	})
@@ -274,6 +275,7 @@ func runComputeProviderGateWithSettings(args []string, settings *computeProvider
 	result := flags.String("result", "", "")
 	by := flags.String("by", "", "")
 	evidence := flags.String("evidence", "", "")
+	placesCommitment := flags.String("places-commitment", "", "")
 	note := flags.String("note", "", "")
 	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
@@ -292,11 +294,12 @@ func runComputeProviderGateWithSettings(args []string, settings *computeProvider
 		return sidecarctlUsageErrorf("--by names the operator recording it")
 	}
 	gateResult := &computeservice.ComputeProviderGateResult{
-		Gate:     *gate,
-		Passed:   *result == computeservice.ComputeProviderGatePass,
-		By:       *by,
-		Evidence: *evidence,
-		Note:     *note,
+		Gate:             *gate,
+		Passed:           *result == computeservice.ComputeProviderGatePass,
+		By:               *by,
+		Evidence:         *evidence,
+		PlacesCommitment: *placesCommitment,
+		Note:             *note,
 	}
 	return withComputeProviderStore(env, settings, func(ctx context.Context, store computeProviderCommandStore) error {
 		if gateResult.Passed {

@@ -1,8 +1,10 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// TEAM-9 follows signed ownership from Ana to Ben with one of Ben's devices
-// offline. The supported operator deletion transaction finishes the private
-// Team after the real compute controller returns its eligible card credit.
+// TEAM-9 follows signed ownership from Ana to Ben with one of Ben's devices offline, up to Ben's own deletion of the
+// Team in the app, which returns its eligible card credit and says first what still bills in a store.
+//
+// Ana made the Team of her own network, which it then is (owner decisions 831 and 934): she holds no other while she is
+// in it, and her departure gives her a new, empty one (QD-1722).
 package sidecare2e
 
 import (
@@ -12,13 +14,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -29,28 +36,31 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const userTeam9SocketName = "studio/handoff"
 
-// The successor's returning device signs the retained file, then the Team's own deletion queues its cleanup.
+// The successor's returning device signs the retained file. Ben's deletion first names the App Store subscription Ana's
+// network brought along, then ends the Team and queues its cleanup.
 func TestE2eUserTeam9(t *testing.T) {
-	userTeam9HostedHandoffAndClose(t, true)
+	userTeam9HostedHandoffAndClose(t, qualifyUserTeam(t, "TEAM-9", 1, computeLedgerStripeChildEnv))
 }
 
-// Last-Owner refusal preserves both accounts, signed handover preserves the
-// Team's data and credit, and closure retires its hosted access and clients.
-func TestE2eUserTeam9HostedHandoffAndClose(t *testing.T) {
-	userTeam9HostedHandoffAndClose(t, false)
-}
-
-func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
+// See the file's comment.
+func userTeam9HostedHandoffAndClose(t *testing.T, qualification *userTeamQualification) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the Team closure fixture needs an isolated, up loopback interface: %v", err)
+	requireLoopbackOnly(t, "the Team closure fixture")
+	requireUserSdkFixture(t)
+	// nil in the fixture's parent, which has no world
+	closing := newTierWholeClose(t, "TEAM-9", true)
+	if closing != nil {
+		closing.leaveOut("the case reads both card lots, their one refund and the closed balance itself", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case checks each signed statement of the handover where it lands", sidecartest.CaseCheckRecord)
 	}
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	var space *sdk.NetworkSpace
+	runComputeLedgerStripeTestWithWorld(t, nil, userTeam9World(&space), func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		const closureRefundWindow = 90 * 24 * time.Hour
 		if world.settings.ClosureRefundWindow != closureRefundWindow {
@@ -74,27 +84,48 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		settings.OwnerDeviceSettings = world.configureStripeBuyer
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		defer space.Close()
+		// a deletion asks the same Stripe which subscriptions the network still has
+		restoreStripe, err := controller.Testing_UseLoopbackStripeOrigin(world.stripe.Url())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restoreStripe()
+		var renewing *userTeam9AppStore
+		var ownerSignIn string
+		settings.Create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
+			renewing = openUserTeam9AppStore(ctx, t, world, person)
+			created, err := world.createTeam(ctx, person, networkName, settings.GrantPeriod)
+			if err == nil {
+				ownerSignIn = created.ByJwt
+			}
+			return created, err
+		}
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			world.FailProgress(t, "create Ana's Team", err, nil)
 		}
 		ana := team.Owner
+		if ana.PersonalNetworkId != team.NetworkId {
+			t.Fatal("Ana's own network did not become the Team")
+		}
 		anaDevice := ana.Devices()[0]
 		anaId := anaDevice.Sidecar().Identity().SidecarId
 		anaBearer := anaDevice.Bearer()
 		api := world.T3().Api()
-		if verifyContinuity {
-			ana.PersonalRoot = userTeam9PersonalSession(ctx, t, ana.WorldPerson)
-			ana.Root = userTeam9NetworkSwitch(ctx, t, api, team, ana)
+		// the Team is the network she was signed in to, so its making renewed her sign-in as its Owner's
+		claims, err := session.ParseByJwt(ctx, ownerSignIn)
+		if err != nil || claims == nil || claims.NetworkId != team.NetworkId || claims.UserId != ana.UserId ||
+			claims.MemberId == nil || sidecar.Id(*claims.MemberId) != ana.MemberId {
+			t.Fatalf("the Team's making did not answer Ana's sign-in as its Owner: %v", err)
 		}
+		ana.Root = "Bearer " + ownerSignIn
 
 		benPerson, err := world.NewPerson(ctx, "team-handoff-ben")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if verifyContinuity {
-			benPerson.PersonalRoot = userTeam9PersonalSession(ctx, t, benPerson)
-		}
+		benPerson.PersonalRoot = userTeam9PersonalSession(ctx, t, benPerson)
 		invitation, err := team.Invite(ctx, ana, anaDevice, benPerson.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if err != nil {
 			t.Fatal(err)
@@ -134,6 +165,9 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		}
 		const originalPath = "shared/handoff.txt"
 		const originalBody = "Ana leaves the studio's field notes with the team.\n"
+		if closing != nil {
+			closing.Plant(world.T3().Net().Capture(), "the Team's field notes", originalBody)
+		}
 		original := writeUserTeam9File(ctx, t, repo, originalPath, originalBody)
 		benEvs, err := benDevice.EvsClient()
 		if err != nil {
@@ -169,21 +203,22 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		if footprint.seats != 2 || footprint.balanceBytes <= 0 {
 			t.Fatal("the Team did not hold two seats and its provisioned transfer balance")
 		}
-		status, answer, err := api.Call(ctx, http.MethodPost, "/auth/network-delete", ana.PersonalRoot, nil)
-		var refusal controller.NetworkRemoveResult
-		if err != nil || status != http.StatusOK || json.Unmarshal(answer, &refusal) != nil || refusal.Error == nil ||
-			refusal.Error.Code != "last_team_owner" || refusal.Error.TeamNetworkId == nil || *refusal.Error.TeamNetworkId != team.NetworkId ||
+		refusal := callUserTeam9Deletion(ctx, t, space, ana, func(api *sdk.Api, callback sdk.NetworkDeleteCallback) {
+			api.NetworkDelete(callback)
+		})
+		if refusal.Error == nil || refusal.Error.Code != "last_team_owner" || refusal.Error.TeamNetworkId != team.NetworkId.String() ||
 			refusal.Error.TeamNetworkName != team.networkName || !strings.Contains(refusal.Error.Message, "Make another member Owner") {
-			t.Fatalf("Ana's last-Owner refusal did not name this Team and the next step: HTTP %d, %v", status, err)
+			t.Fatalf("Ana's last-Owner refusal did not name this Team and the next step: %+v", refusal.Error)
+		}
+		if closing != nil {
+			closing.Screens().Showed("ana's phone", "the deletion of her account", refusal.Error.Message)
+			closing.Screens().Says("ana's phone", "the deletion of her account", "Make another member Owner")
 		}
 		if model.GetNetworkUser(ctx, ana.UserId) == nil || model.IsNetworkDeleted(ctx, ana.PersonalNetworkId) ||
 			model.IsNetworkDeleted(ctx, team.NetworkId) || userLife4Footprint(ctx, t, team.NetworkId, seatTime) != footprint {
 			t.Fatal("the refused deletion changed Ana's account or the Team's seat, transfer or admin state")
 		}
-		if verifyContinuity {
-			userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
-			userTeam9ReadCleanupTask(ctx, t, ana.PersonalNetworkId, nil)
-		}
+		userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
 		requireUserLife4Identity(ctx, t, api, anaId, anaBearer, true)
 		readUserTeam9File(ctx, t, benRepo, originalPath, originalBody, original, anaId)
 		world.checkCharge(expiredIntent, amount, 0)
@@ -194,23 +229,25 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		if err := offline.Sidecar().CloseAndWait(ctx); err != nil {
 			t.Fatalf("take Ben's second device offline through the handoff: %v", err)
 		}
-		// The current Owner signs the co-Owner promotion. After it applies,
-		// Ben signs the change that drops Ana from the authority set.
-		promoted, err := team.FileStatement(ctx, anaDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
-			Owners: [][]byte{ana.MemberId.Bytes(), ben.MemberId.Bytes()}, Threshold: 1,
-		})
+		// Ana makes Ben an Owner beside her. He then makes her a member again.
+		promoted, err := team.ChangeRole(ctx, anaDevice, ben, bridge.MemberRole_MEMBER_ROLE_OWNER)
 		if err != nil {
-			t.Fatalf("Ana could not file Ben's signed Owner promotion: %v", err)
+			t.Fatalf("Ana could not make Ben an Owner: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleOwner); err != nil {
 			t.Fatal(err)
 		}
 		ben.Root = userTeam9NetworkSwitch(ctx, t, api, team, ben)
-		soleOwner, err := team.FileStatement(ctx, benDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
-			Owners: [][]byte{ben.MemberId.Bytes()}, Threshold: 1,
-		})
+		// Ana's laptop, which made the Team's record, lets Ben's in as an Owner's. Its own admin row ends with her role
+		// (§8.8), so nobody could hand Ben the key once she is a member again, and his act waits for it (§7.5). The
+		// generation is read here, since the end of her reading makes the next
+		recordKey, err := worldKeysAwaitGeneration(ctx, benDevice, team.RecordId(), 1, defaultWorldKeysSettings())
 		if err != nil {
-			t.Fatalf("Ben could not file the new sole Owner set: %v", err)
+			t.Fatalf("Ben became an Owner with no key to the Team's record: %v", err)
+		}
+		soleOwner, err := team.ChangeRole(ctx, benDevice, ana, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		if err != nil {
+			t.Fatalf("Ben could not take Ana's Owner role: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ana, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
@@ -219,6 +256,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		if err != nil {
 			t.Fatalf("Ben could not file and apply Ana's departure: %v", err)
 		}
+		openUserTeam9OwnNetwork(ctx, t, team, ana)
 		if owner := model.GetLastOwnerTeam(ctx, ben.UserId, ben.PersonalNetworkId); owner == nil || owner.NetworkId != team.NetworkId {
 			t.Fatal("the server does not identify Ben as the surviving Team Owner")
 		}
@@ -236,9 +274,8 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 			state.Member(ana.MemberId) != nil || state.SidecarRow(anaId).GetRevokedAt() != removed.GetVersion() {
 			t.Fatalf("Ben's returning device did not verify the signed handoff and Ana's revocation: %v", err)
 		}
-		if verifyContinuity {
-			userTeam9VerifyOwnership(t, ana.MemberId, ben.MemberId, anaId, promoted, soleOwner, removed, benDevice, offline)
-		}
+		userTeam9VerifyOwnership(t, ana.MemberId, ben.MemberId, anaId, promoted, soleOwner, removed, benDevice, offline)
+		userTeam9VerifyRecord(ctx, t, world.World, team, recordKey.Generation(), benDevice, offline)
 		offlineEvs, err := offline.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -249,9 +286,12 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		const nextBody = "Ben schedules the next field shift with the remaining team.\n"
 		latest := writeUserTeam9File(ctx, t, benRepo, nextPath, nextBody)
 		readUserTeam9File(ctx, t, offlineRepo, nextPath, nextBody, latest, benId)
-		if verifyContinuity {
-			userTeam9VerifyReturningWriter(ctx, t, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
+		if closing != nil {
+			closing.Plant(world.T3().Net().Capture(), "the Team's next shift", nextBody)
+			closing.Screens().Showed("ben's second laptop", "the Team's files", originalBody+nextBody)
+			closing.Screens().Says("ben's second laptop", "the Team's files", originalBody, nextBody)
 		}
+		userTeam9VerifyReturningWriter(ctx, t, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
 		requireUserLife4Identity(ctx, t, api, anaId, anaBearer, false)
 		requireUserLife4ReadRefused(ctx, t, api, anaDevice, repo, nextPath)
 		refuseUserTeam9Socket(ctx, t, anaDevice)
@@ -264,38 +304,47 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 			t.Fatalf("ownership reassignment changed the Team's compute balance: %v", err)
 		}
 		t.Log("Ben's delayed device verified the signed handoff and opened both authors' files. Ana's former device lost hosted reads and socket reach")
+		if qualification != nil {
+			qualification.checkpoint(t, world.World, WorldBlockEvs)
+		}
 		benBearer, offlineBearer := benDevice.Bearer(), offline.Bearer()
-		if verifyContinuity {
-			head, err := model.GetNetworkAclHead(ctx, team.NetworkId)
-			if err != nil || head == nil || !head.HasDocument || head.Version < removed.GetVersion() {
-				t.Fatalf("the Team did not have a published authorization head before closure: %v", err)
-			}
-			pin := &bridge.AuthPin{Version: head.Version, Chain: head.Chain}
-			for _, device := range []*sidecart3.T3Device{benDevice, offline} {
-				state, err := device.Follower().Client().WaitFor(ctx, head.Version)
-				if err != nil || state == nil || !state.OnChain(pin) {
-					t.Fatalf("%s did not verify the Team's final published head: %v", device.Name, err)
-				}
+		head, err := model.GetNetworkAclHead(ctx, team.NetworkId)
+		if err != nil || head == nil || !head.HasDocument || head.Version < removed.GetVersion() {
+			t.Fatalf("the Team did not have a published authorization head before closure: %v", err)
+		}
+		pin := &bridge.AuthPin{Version: head.Version, Chain: head.Chain}
+		for _, device := range []*sidecart3.T3Device{benDevice, offline} {
+			state, err := device.Follower().Client().WaitFor(ctx, head.Version)
+			if err != nil || state == nil || !state.OnChain(pin) {
+				t.Fatalf("%s did not verify the Team's final published head: %v", device.Name, err)
 			}
 		}
 
-		// The personal delete route cannot authenticate a Team's owner of
-		// record. Close the test Team through the same controller transaction
-		// as the support command, after Ben's signed and mirrored authority.
 		refundDeadline := expired.CreateTime.Add(closureRefundWindow)
 		world.clock.AdvanceTo(refundDeadline)
 		if now := world.clock.Now(); !now.Equal(refundDeadline) || eligible.CreateTime.Add(closureRefundWindow).Sub(now) != time.Millisecond {
 			t.Fatal("the closure must run exactly at the older lot's deadline and one millisecond before the younger lot's deadline")
 		}
-		deleted, clients := closeUserTeam9Network(ctx, t, world, team, ben, amount, eligible)
-		if verifyContinuity {
-			if head, err := model.GetNetworkAclHead(ctx, team.NetworkId); err != nil || head != nil {
-				t.Fatalf("the deleted Team retained its published authorization head: %v", err)
+		if renewing != nil {
+			billed := renewing.requireNamed(ctx, t, world, space, team, ben, funded)
+			if closing != nil {
+				closing.Screens().Showed("ben's phone", "the Team's deletion", billed)
+				closing.Screens().Says("ben's phone", "the Team's deletion", "Cancel the Team's subscription in the App Store")
 			}
-			deleted = userTeam9ReadCleanupTask(ctx, t, team.NetworkId, deleted)
-			userTeam9ReadCleanupTask(ctx, t, ana.PersonalNetworkId, nil)
-			userTeam9ReadCleanupTask(ctx, t, ben.PersonalNetworkId, nil)
+			world.checkCharge(expiredIntent, amount, 0)
+			world.checkCharge(eligibleIntent, amount, 0)
+			readUserTeam9File(ctx, t, benRepo, nextPath, nextBody, latest, benId)
+			if err := renewing.store.TurnOffRenewal(renewing.purchase.OriginalTransactionId); err != nil {
+				t.Fatal(err)
+			}
 		}
+		deleted, clients := closeUserTeam9Network(ctx, t, world, space, team, ben, amount)
+		if head, err := model.GetNetworkAclHead(ctx, team.NetworkId); err != nil || head != nil {
+			t.Fatalf("the deleted Team retained its published authorization head: %v", err)
+		}
+		deleted = userTeam9ReadCleanupTask(ctx, t, team.NetworkId, deleted)
+		userTeam9ReadCleanupTask(ctx, t, ana.PersonalNetworkId, nil)
+		userTeam9ReadCleanupTask(ctx, t, ben.PersonalNetworkId, nil)
 		world.checkCharge(expiredIntent, amount, 0)
 		world.checkCharge(eligibleIntent, amount, amount)
 		if count := world.stripe.RequestCount("POST /v1/refunds"); count != 1 {
@@ -305,13 +354,178 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		requireUserLife4Identity(ctx, t, api, offlineId, offlineBearer, false)
 		requireUserLife4ReadRefused(ctx, t, api, offline, offlineRepo, nextPath)
 		refuseUserTeam9Socket(ctx, t, offline)
-		checkUserTeam9Retention(ctx, t, deleted, clients, verifyContinuity)
+		checkUserTeam9Retention(ctx, t, deleted, clients)
 		if model.GetNetworkUser(ctx, ana.UserId) == nil || model.GetNetworkUser(ctx, ben.UserId) == nil ||
 			model.IsNetworkDeleted(ctx, ana.PersonalNetworkId) || model.IsNetworkDeleted(ctx, ben.PersonalNetworkId) {
 			t.Fatal("closing the Team also deleted a member's separate personal account")
 		}
+		// nothing holds Ana's account back any more
+		own := callUserTeam9Deletion(ctx, t, space, ana, func(api *sdk.Api, callback sdk.NetworkDeleteCallback) {
+			api.NetworkDelete(callback)
+		})
+		if own.Error != nil || own.DeletedNetworkId != ana.PersonalNetworkId.String() || model.GetNetworkUser(ctx, ana.UserId) != nil ||
+			!model.IsNetworkDeleted(ctx, ana.PersonalNetworkId) || model.GetNetworkUser(ctx, ben.UserId) == nil {
+			t.Fatalf("Ana could not delete her account once she had left the Team: %+v", own.Error)
+		}
 		t.Log("Team closure returned the unspent lot still inside the refund window, refused new hosted access, and reaped client rows on their retention clock")
+		if closing != nil {
+			const refundEffect = "refund to a card"
+			closing.Effects().Did(refundEffect, eligibleIntent)
+			closing.Effects().Read(refundEffect, func(context.Context) ([]string, error) {
+				return slices.Repeat([]string{eligibleIntent}, world.stripe.RequestCount("POST /v1/refunds")), nil
+			})
+			closing.finish(ctx, t)
+		}
+		if qualification != nil {
+			qualification.finish(t)
+		}
 	})
+}
+
+// The compute world behind the SDK's own TLS ingress, so each person deletes through the app. space is set once it is up.
+func userTeam9World(space **sdk.NetworkSpace) func(testing.TB) *computeLedgerWorld {
+	return func(t testing.TB) *computeLedgerWorld {
+		t.Helper()
+		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.CaseClose = caseCloseRunning.Load()
+			configureComputeLedgerWorld(settings, "")
+		})
+		*space = opened
+		ledger := attachComputeLedgerWorld(t, world)
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			world.Close()
+			t.Fatalf("start the compute block behind the SDK's ingress: %v", err)
+		}
+		return ledger
+	}
+}
+
+// One deletion as the person's app sends it, signed in with their Root.
+func callUserTeam9Deletion(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, member *WorldTeamMember,
+	send func(api *sdk.Api, callback sdk.NetworkDeleteCallback),
+) *sdk.NetworkDeleteResult {
+	t.Helper()
+	api := space.GetApi()
+	previous := api.GetByJwt()
+	api.SetByJwt(strings.TrimPrefix(member.Root, "Bearer "))
+	defer api.SetByJwt(previous)
+	type answer struct {
+		result *sdk.NetworkDeleteResult
+		err    error
+	}
+	answers := make(chan answer, 1)
+	send(api, connect.NewApiCallback(func(result *sdk.NetworkDeleteResult, err error) {
+		answers <- answer{result: result, err: err}
+	}))
+	select {
+	case got := <-answers:
+		if got.err != nil || got.result == nil {
+			t.Fatalf("%s's app got no answer to the deletion: %v", member.Name, got.err)
+		}
+		return got.result
+	case <-ctx.Done():
+		t.Fatalf("%s's app waited for the deletion's answer: %v", member.Name, ctx.Err())
+		return nil
+	}
+}
+
+// The app's Delete Team, with the three values its confirmation showed.
+func deleteUserTeam9(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, team *WorldTeam, owner *WorldTeamMember) *sdk.NetworkDeleteResult {
+	t.Helper()
+	return callUserTeam9Deletion(ctx, t, space, owner, func(api *sdk.Api, callback sdk.NetworkDeleteCallback) {
+		api.TeamDelete(team.NetworkId.String(), team.networkName, owner.MemberId.String(), callback)
+	})
+}
+
+// The person's sign-in lands in the one new, empty network their departure gave them.
+func openUserTeam9OwnNetwork(ctx context.Context, t testing.TB, team *WorldTeam, member *WorldTeamMember) {
+	t.Helper()
+	signIns := model.GetNetworkSignInsOfUser(ctx, member.UserId, server.NowUtc())
+	if len(signIns) != 1 || signIns[0].MemberId != nil || signIns[0].NetworkId == team.NetworkId {
+		t.Fatalf("%s's departure left %d sign-ins, not one to a network of their own", member.Name, len(signIns))
+	}
+	member.PersonalNetworkId = signIns[0].NetworkId
+	if count, _ := userLife4ClientCounts(ctx, t, member.PersonalNetworkId); count != 0 {
+		t.Fatalf("%s's new network holds %d clients", member.Name, count)
+	}
+	member.PersonalRoot = userTeam9PersonalSession(ctx, t, member.WorldPerson)
+	member.Root = member.PersonalRoot
+}
+
+// The App Store account that Pro on Ana's own network was bought with, which goes on billing once that network is the
+// Team.
+type userTeam9AppStore struct {
+	store    *computetest.FakeAppStore
+	purchase *computetest.FakeAppleTransaction
+}
+
+// Points the API at the fixture's App Store. The person subscribes there to Pro and their app reports it.
+func openUserTeam9AppStore(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, person *WorldPerson) *userTeam9AppStore {
+	t.Helper()
+	apple, app := world.markets.AppStore, computetest.DefaultFakeAppStoreSettings()
+	key, err := apple.ApiKeyPem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	productIds := []string{userPay6ProductId}
+	config, err := yaml.Marshal(map[string]any{
+		"app_store_server_api_key_id": apple.ApiKeyId(), "issuer_id": apple.IssuerId(), "private_key": string(key),
+		"app_store_notifications": map[string]any{
+			"bundle_id": app.BundleId, "app_apple_id": app.AppAppleId, "product_ids": productIds, "environments": []string{app.Environment},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, restore := range []func(){
+		server.Vault.PushSimpleResource("apple.yml", config),
+		handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productIds...),
+		controller.Testing_UseAppleServerApi(t, apple.Url()),
+	} {
+		t.Cleanup(restore)
+	}
+	purchase, err := apple.Subscribe(&computetest.FakeApplePurchase{
+		ProductId: userPay6ProductId, SubscriptionGroupId: "fixture-pro", AppAccountToken: person.PersonalNetworkId.String(),
+		Payer: person.Name, Price: 9990,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := apple.SignedTransaction(purchase.TransactionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/subscription/verify-apple-transaction", person.PersonalRoot,
+		&controller.VerifyAppleTransactionArgs{SignedTransaction: signed})
+	report := &controller.VerifyStorePurchaseResult{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != controller.VerifyPurchaseStatusCredited {
+		t.Fatalf("report %s's App Store purchase (HTTP %d, status %q, %v)", person.Name, status, report.Status, err)
+	}
+	requireUserHomeDowngradeTier(ctx, t, person.PersonalNetworkId, model.NetworkTierPro)
+	return &userTeam9AppStore{store: apple, purchase: purchase}
+}
+
+// While the store still renews it, the app says to cancel there first, and the Team stays as it was.
+func (self *userTeam9AppStore) requireNamed(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, space *sdk.NetworkSpace,
+	team *WorldTeam, owner *WorldTeamMember, funded *computemodel.ComputeAccount,
+) string {
+	t.Helper()
+	seatTime := server.NowUtc()
+	before := userLife4Footprint(ctx, t, team.NetworkId, seatTime)
+	refused := deleteUserTeam9(ctx, t, space, team, owner)
+	if refused.Error == nil || refused.Error.Message != "Cancel the Team's subscription in the App Store, then delete the Team." || refused.DeletedNetworkId != "" {
+		t.Fatalf("the app did not say what still bills the Team in the App Store: %+v", refused.Error)
+	}
+	account, err := computemodel.ComputeAccountGet(world.env, ctx, team.NetworkId)
+	if err != nil || account == nil || account.State != funded.State || account.SettledNanoUsd != funded.SettledNanoUsd {
+		t.Fatalf("the refused deletion changed the Team's compute balance: %v", err)
+	}
+	if model.IsNetworkDeleted(ctx, team.NetworkId) || userLife4Footprint(ctx, t, team.NetworkId, seatTime) != before {
+		t.Fatal("the refused deletion changed the Team")
+	}
+	userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
+	t.Log("Ben's app named the App Store subscription that still bills the Team, and deleted nothing")
+	return refused.Error.Message
 }
 
 // Opens the fixture person's ordinary signed personal account session.
@@ -363,6 +577,42 @@ func userTeam9VerifyOwnership(t testing.TB, anaMemberId, benMemberId, anaId side
 			t.Fatalf("%s did not independently verify Ana's signed departure: %v", device.Name, err)
 		}
 	}
+}
+
+// The Team's record outlives the laptop that made it, though nobody named another admin of it: Ben's devices give it a key
+// Ana's laptop never had, and delete and restore it.
+func userTeam9VerifyRecord(ctx context.Context, t testing.TB, world *World, team *WorldTeam, anaGeneration uint64, devices ...*sidecart3.T3Device) {
+	t.Helper()
+	for _, device := range devices {
+		if _, err := worldKeysAwaitGeneration(ctx, device, team.RecordId(), anaGeneration+1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("the Team's record keeps the key Ana's laptop holds: %v", err)
+		}
+	}
+	requireState := func(when string, want protocol.EvsRepoState) {
+		t.Helper()
+		if state, err := worldEvsRepoState(ctx, world, team.RecordId()); err != nil || state != want {
+			t.Fatalf("the Team's record is %s at evs once %s: %v", state, when, err)
+		}
+	}
+	deleter, err := team.RecordRepo(devices[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deleter.Delete(ctx, false); err != nil {
+		t.Fatalf("Ben deletes the Team's record: %v", err)
+	}
+	requireState("Ben deleted it", protocol.EvsRepoState_EVS_REPO_DELETED)
+	restorer, err := team.RecordRepo(devices[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devices[1].Follower().Client().WaitFor(ctx, devices[0].Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	if err := restorer.Restore(ctx); err != nil {
+		t.Fatalf("Ben restores the Team's record from his other laptop: %v", err)
+	}
+	requireState("Ben restored it", protocol.EvsRepoState_EVS_REPO_ACTIVE)
 }
 
 // The returning device creates a new signed version of Ana's file and the online device verifies the whole lineage.
@@ -419,8 +669,9 @@ func readUserTeam9File(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo,
 }
 
 // Files the encrypted socket key and ordinary private listen/dial ACL before
-// Ben starts a live listener on the successor device.
-func openUserTeam9Socket(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin, host *sidecart3.T3Device) *sidecar.SocketListener {
+// Ben starts a live listener on the successor device. The saved ACL replaces
+// the Team's, so a Team with grants of its own passes them along.
+func openUserTeam9Socket(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin, host *sidecart3.T3Device, teamGrants ...string) *sidecar.SocketListener {
 	t.Helper()
 	writer := admin.Follower().Client().ConfirmedWriter()
 	if writer == nil {
@@ -442,7 +693,7 @@ func openUserTeam9Socket(ctx context.Context, t testing.TB, world *World, team *
 	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
 		t.Fatal(err)
 	}
-	policy := worldAclPolicy(fmt.Sprintf(`{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen","dial"]}`, userTeam9SocketName))
+	policy := worldAclPolicy(append(slices.Clone(teamGrants), fmt.Sprintf(`{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen","dial"]}`, userTeam9SocketName))...)
 	if _, err := team.SaveAclPolicy(ctx, admin, policy); err != nil {
 		t.Fatal(err)
 	}
@@ -514,10 +765,10 @@ func refuseUserTeam9Socket(ctx context.Context, t testing.TB, device *sidecart3.
 	})
 }
 
-// Runs the real checkout closure over the fake card provider and removes the
-// Team through the support command's normal controller transaction.
-func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam,
-	owner *WorldTeamMember, amount int64, eligible *sidecar.ComputeLotRow,
+// Ben deletes the Team in the app. The account of record that owned it goes with it, and its compute balance is closed
+// on forfeited, the part no card gets back.
+func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, space *sdk.NetworkSpace,
+	team *WorldTeam, owner *WorldTeamMember, forfeited int64,
 ) (*model.DeletedNetwork, int64) {
 	t.Helper()
 	claims, err := session.ParseByJwt(ctx, strings.TrimPrefix(owner.Root, "Bearer "))
@@ -535,32 +786,18 @@ func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedg
 	if row := model.GetNetworkUser(ctx, ownerOfRecord); row == nil || row.AuthType != string(model.AuthTypeTeamOwnerOfRecord) {
 		t.Fatal("the Team closure target lacks its synthetic owner of record")
 	}
-	store := model.GetRemoveNetworkStoreSnapshot(ctx, team.NetworkId)
-	if len(store.AppleTransactionIds) != 0 || len(store.PlayPurchaseTokens) != 0 {
-		t.Fatal("the Team unexpectedly has a store subscription")
-	}
-
-	controller.InstallComputeRefunds()
-	closed, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil)
-	if err != nil || closed == nil || !closed.Closed || !closed.ClosedNow || closed.RefundedNanoUsd != amount ||
-		closed.ForfeitedNanoUsd != amount || len(closed.RefundedLots) != 1 || sidecar.Id(closed.RefundedLots[0].LotId) != eligible.LotId {
-		t.Fatalf("closure did not refund the one lot inside its window and forfeit the expired lot: %v", err)
-	}
-	again, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil)
-	if err != nil || again == nil || !again.Closed || again.ClosedNow {
-		t.Fatalf("repeating closure did not preserve the closed compute account: %v", err)
-	}
-
 	clients, active := userLife4ClientCounts(ctx, t, team.NetworkId)
 	if clients < 2 || active != 2 {
 		t.Fatalf("the Team should have two active successor devices before deletion, got %d of %d", active, clients)
 	}
-	operatorSession := session.NewLocalClientSession(ctx, "", nil)
-	defer operatorSession.Cancel()
-	removed := controller.RemoveNetworkAndContacts(operatorSession, team.NetworkId, &ownerOfRecord, nil)
-	if removed.Outcome != model.RemoveNetworkRemoved || len(removed.UserAuths) != 0 || model.GetNetwork(ownerSession) != nil ||
+	removed := deleteUserTeam9(ctx, t, space, team, owner)
+	if removed.Error != nil || model.GetNetwork(ownerSession) != nil || model.GetNetworkUser(ctx, ownerOfRecord) != nil ||
 		model.GetNetworkMember(ctx, server.Id(owner.MemberId)) != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
-		t.Fatalf("the support transaction did not remove the Team and its membership: %s", removed.Outcome)
+		t.Fatalf("Ben's deletion did not remove the Team and its membership: %+v", removed.Error)
+	}
+	account, err := computemodel.ComputeAccountGet(world.env, ctx, team.NetworkId)
+	if err != nil || account == nil || account.State != computemodel.ComputeAccountStateClosed || account.SettledNanoUsd != forfeited {
+		t.Fatalf("the deletion did not close the Team's compute balance: %+v, %v", account, err)
 	}
 	return &model.DeletedNetwork{NetworkId: team.NetworkId, UserIds: []server.Id{ownerOfRecord}}, clients
 }
@@ -606,7 +843,7 @@ func userTeam9ReadCleanupTask(ctx context.Context, t testing.TB, networkId serve
 }
 
 // Executes the shipped relational cleanup before and after the client deadline.
-func checkUserTeam9Retention(ctx context.Context, t testing.TB, deleted *model.DeletedNetwork, clients int64, verifyContinuity bool) {
+func checkUserTeam9Retention(ctx context.Context, t testing.TB, deleted *model.DeletedNetwork, clients int64) {
 	t.Helper()
 	settings := model.DefaultDeletedNetworkCleanupSettings()
 	now := server.NowUtc()
@@ -615,30 +852,26 @@ func checkUserTeam9Retention(ctx context.Context, t testing.TB, deleted *model.D
 		first.NextClientDueTime == nil || first.NextClientDueTime.Before(now) || count != clients || active != 0 {
 		t.Fatalf("the retention pass did not keep only inactive clients until their due time: %+v", first)
 	}
-	if verifyContinuity {
-		due := *first.NextClientDueTime
-		for _, at := range []time.Time{due.Add(-time.Millisecond), due} {
-			waiting := model.RemoveDeletedNetworkData(ctx, deleted, at, settings)
-			if count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId); waiting.NetworkExists || waiting.Complete || waiting.More ||
-				waiting.NextClientDueTime == nil || !waiting.NextClientDueTime.Equal(due) || count != clients || active != 0 {
-				t.Fatalf("the authorized cleanup did not preserve the client rows at deadline offset %s: %+v", at.Sub(due), waiting)
-			}
+	due := *first.NextClientDueTime
+	for _, at := range []time.Time{due.Add(-time.Millisecond), due} {
+		waiting := model.RemoveDeletedNetworkData(ctx, deleted, at, settings)
+		if count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId); waiting.NetworkExists || waiting.Complete || waiting.More ||
+			waiting.NextClientDueTime == nil || !waiting.NextClientDueTime.Equal(due) || count != clients || active != 0 {
+			t.Fatalf("the authorized cleanup did not preserve the client rows at deadline offset %s: %+v", at.Sub(due), waiting)
 		}
-		advanced := model.RemoveDeletedNetworkData(ctx, deleted, due.Add(time.Microsecond), settings)
-		count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId)
-		if advanced.NetworkExists || advanced.More || count >= clients || active != 0 || advanced.Complete != (count == 0) ||
-			(count > 0 && (advanced.NextClientDueTime == nil || !due.Before(*advanced.NextClientDueTime))) {
-			t.Fatalf("the first due clients were not reaped one microsecond after their deadline: %+v", advanced)
-		}
+	}
+	advanced := model.RemoveDeletedNetworkData(ctx, deleted, due.Add(time.Microsecond), settings)
+	count, active := userLife4ClientCounts(ctx, t, deleted.NetworkId)
+	if advanced.NetworkExists || advanced.More || count >= clients || active != 0 || advanced.Complete != (count == 0) ||
+		(count > 0 && (advanced.NextClientDueTime == nil || !due.Before(*advanced.NextClientDueTime))) {
+		t.Fatalf("the first due clients were not reaped one microsecond after their deadline: %+v", advanced)
 	}
 	later := model.RemoveDeletedNetworkData(ctx, deleted, now.Add(settings.ClientReapAfterDeactivate+time.Minute), settings)
 	if count, _ := userLife4ClientCounts(ctx, t, deleted.NetworkId); count != 0 || later.NetworkExists || !model.IsNetworkDeleted(ctx, deleted.NetworkId) {
 		t.Fatalf("the cleanup clock did not reap the Team's inactive clients: %+v", later)
 	}
-	if verifyContinuity {
-		if !later.Complete || later.More || later.NextClientDueTime != nil {
-			t.Fatalf("the authorized cleanup did not complete after the retention deadline: %+v", later)
-		}
-		t.Log("the Team's queued cleanup kept its inactive clients through the deadline and completed afterward")
+	if !later.Complete || later.More || later.NextClientDueTime != nil {
+		t.Fatalf("the authorized cleanup did not complete after the retention deadline: %+v", later)
 	}
+	t.Log("the Team's queued cleanup kept its inactive clients through the deadline and completed afterward")
 }

@@ -46,25 +46,20 @@ const (
 
 // The orchestrator discovers the worker queue and serves a second name under a separate signed listen approval.
 func TestE2eUserWeb4(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted worker fixture requires a network namespace with only loopback up")
+	if runUserWeb4Variant(t) {
+		return
 	}
+	requireLoopbackOnly(t, "the hosted worker fixture")
 	stock := readUserWeb4StockRun(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserWeb4HostedWorkers(t, true, stock)
+	runUserWeb4HostedWorkers(t, stock)
 }
 
-// Every authorized job reaches exactly one serving worker. An existing stream completes on its
-// draining worker while the remaining jobs reach other workers.
-func TestE2eUserWeb4HostedWorkers(t *testing.T) {
-	runUserWeb4HostedWorkers(t, false, nil)
-}
-
-// Runs the weighted workers and adds the approved MCP application listener in the exact scenario.
-func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun) {
+// Every authorized job reaches exactly one serving worker, and an open stream ends on its draining worker while the other
+// jobs reach the rest. Then an agent's listener serves a second name once Dana approved it.
+func runUserWeb4HostedWorkers(t *testing.T, stock *web4StockRun) {
 	t.Helper()
 	const approvedName = "handoff/reports"
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -79,16 +74,12 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		if err != nil {
 			t.Fatal(err)
 		}
-		nameKey := web4JobKey(ctx, t, world, network)
 		const jobsGrant = `{"src":["autogroup:member"],"dst":["sock:jobs"],"allow":["listen","dial"]}`
-		policy := `{"grants":[` + jobsGrant + `]}`
-		if verifyMcp {
-			policy = fmt.Sprintf(`{
-				"grants":[%s,{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["dial"]}],
-				"requests":[{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen"],
-					"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]
-			}`, jobsGrant, approvedName, approvedName)
-		}
+		policy := fmt.Sprintf(`{
+			"grants":[%s,{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["dial"]}],
+			"requests":[{"src":["autogroup:member"],"dst":["sock:%s"],"allow":["listen"],
+				"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]
+		}`, jobsGrant, approvedName, approvedName)
 		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), policy); err != nil {
 			t.Fatal(err)
 		}
@@ -101,6 +92,7 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		if err := world.AwaitSockets(ctx, orchestrator, nil); err != nil {
 			t.Fatal(err)
 		}
+		nameKey := web4JobKey(t, orchestrator)
 		workers := network.Clients[1:]
 		standby := len(workers) - 1
 		listeners := make([]*sidecar.SocketListener, len(workers))
@@ -229,9 +221,6 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		})
 		received.requireOneEach(t, acknowledgments, len(workers))
 		t.Logf("Worker %d finished the held job while %d new dials reached other ready workers", draining+1, web4JobCount-web4HeldJob-1)
-		if !verifyMcp {
-			return
-		}
 
 		// The requesting daemon and separate approval device use the same signed member vault.
 		requester := orchestrator.Sidecar()
@@ -757,47 +746,14 @@ func dialWeb4Job(ctx context.Context, t testing.TB, orchestrator *sidecar.Sideca
 	return connection, int(acknowledgment[0]) - 1
 }
 
-// Publishes the private socket key through the authorized config writer, honoring the real base limit.
-func web4JobKey(ctx context.Context, t testing.TB, world *World, network *WorldNetwork) []byte {
+// The jobs name as the sockets service sees it, blinded under the key the network was created with.
+func web4JobKey(t testing.TB, device *sidecart3.T3Device) []byte {
 	t.Helper()
-	writer := network.Owner().Follower().Client().ConfirmedWriter()
-	if writer == nil {
-		t.Fatal("the network's owner has no verified config writer")
+	ring := device.Sidecar().SocketKeyRing()
+	if ring == nil {
+		t.Fatal("the new network's config holds no socket key")
 	}
-	key := sidecar.NewSocketKeyFile()
-	defer clear(key.GetCurrentKey())
-	wire, err := sidecar.MarshalSocketKeyFile(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(wire)
-	saveCtx, cancel := context.WithTimeout(ctx, world.Settings().RateLimitWaitTimeout)
-	defer cancel()
-	for {
-		pin, err := writer.SaveHead(saveCtx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-			return head.WithFile(sidecar.ConfigHeadSocketKeyPath, wire)
-		})
-		if err == nil {
-			if err := network.Sync(ctx, pin.GetVersion()); err != nil {
-				t.Fatal(err)
-			}
-			break
-		}
-		var refusal *sidecar.SidecarApiError
-		if !errors.As(err, &refusal) || refusal.Status != http.StatusTooManyRequests || refusal.RetryAfterMs == 0 {
-			t.Fatalf("save the jobs socket key: %v", err)
-		}
-		select {
-		case <-saveCtx.Done():
-			t.Fatalf("wait to save the jobs socket key: %v", saveCtx.Err())
-		case <-time.After(time.Duration(refusal.RetryAfterMs) * time.Millisecond):
-		}
-	}
-	keys, err := sidecar.NewSocketKeys(sidecar.Id(network.NetworkId), key.GetCurrentKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := keys.TokenPath(web4JobSocket)
+	token, err := ring.Current().TokenPath(web4JobSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -838,7 +794,7 @@ func web4AwaitLeases(ctx context.Context, t testing.TB, networkId connect.Id, na
 }
 
 // The TLS listen uses an ordinary signed device approval and is closed when the grant ends.
-func TestE2eUserWeb4HostedApprovedListenExpires(t *testing.T) {
+func TestE2eWeb4HostedApprovedListenExpires(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge, WorldBlockTlsedge}

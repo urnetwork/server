@@ -37,25 +37,19 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Two visitors stay signed in through two separate browser sessions. Dana's
+// Two members of Dana's Team stay signed in through two separate browser sessions. Dana's
 // signed removal reaches the actual room and only the departing visitor loses access.
-func TestE2eUserWeb2(t *testing.T) {
+func TestE2eUserWeb2MemberRemoval(t *testing.T) {
 	qualification := readUserWeb2Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserWeb2Hosted(t, true, qualification)
+	runUserWeb2Hosted(t, qualification)
 }
 
-// The shipped hosted visitor flow uses endpoint audiences. A public endpoint
-// and a Team endpoint publish the same local app through the native daemon.
-func TestE2eUserWeb2HostedVisitorSession(t *testing.T) {
-	runUserWeb2Hosted(t, false, nil)
-}
-
-// Keeps the one-visitor control and adds the exact case's independent signed
-// membership and second visitor's continuing authorization.
-func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2Qualification) {
+// Two visitors, each with a signed membership of their own, use an app that the native daemon publishes at a public and at
+// a Team endpoint. The one Dana removes loses it and the other goes on.
+func runUserWeb2Hosted(t *testing.T, qualification *userWeb2Qualification) {
 	t.Helper()
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
@@ -64,10 +58,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted visitor fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the hosted visitor fixture")
 	hosts, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +82,10 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		t.Fatal("the fixture issuer must have a synthetic HTTPS name")
 	}
 
+	closing := newCaseClose(t, "WEB-2", defaultPebbleCaseCloseSettings("WEB-2"))
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
+		closing.join(worldSettings)
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		worldSettings.Hosts.DnsRoot = nativeSettings.UserRoot + "."
 		worldSettings.Hosts.TlsEdgeRoot = nativeSettings.UserRoot
@@ -135,22 +128,20 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		vicSession := userWebAccountSession(ctx, t, vic.UserId, vic.PersonalNetworkId)
 		var cleo *WorldTeamMember
 		var witness *sidecar.ConfigClient
-		if verifyRemoval {
-			var invite *WorldTeamInvite
-			cleo, invite = admitUserWeb2Visitor(t, ctx, team, owner, "cleo")
-			if cleo.MemberId == vic.MemberId || cleo.UserId == vic.UserId || cleo.PersonalNetworkId == vic.PersonalNetworkId {
-				t.Fatal("the visitors must have separate Team memberships and separate personal accounts")
-			}
-			devices, err := team.AddMemberDevices(ctx, cleo, invite, 1)
-			if err != nil || len(devices) != 1 {
-				t.Fatalf("enroll Cleo's independent Team device: %v", err)
-			}
-			witness = devices[0].Follower().Client()
-			identity := devices[0].Sidecar().Identity()
-			if witness == nil || witness == owner.Follower().Client() || identity == nil ||
-				!witness.Authority().Consented(identity.SidecarId, cleo.MemberId) {
-				t.Fatal("Cleo's independent device did not verify its signed Team admission")
-			}
+		var invite *WorldTeamInvite
+		cleo, invite = admitUserWeb2Visitor(t, ctx, team, owner, "cleo")
+		if cleo.MemberId == vic.MemberId || cleo.UserId == vic.UserId || cleo.PersonalNetworkId == vic.PersonalNetworkId {
+			t.Fatal("the visitors must have separate Team memberships and separate personal accounts")
+		}
+		devices, err := team.AddMemberDevices(ctx, cleo, invite, 1)
+		if err != nil || len(devices) != 1 {
+			t.Fatalf("enroll Cleo's independent Team device: %v", err)
+		}
+		witness = devices[0].Follower().Client()
+		identity := devices[0].Sidecar().Identity()
+		if witness == nil || witness == owner.Follower().Client() || identity == nil ||
+			!witness.Authority().Consented(identity.SidecarId, cleo.MemberId) {
+			t.Fatal("Cleo's independent device did not verify its signed Team admission")
 		}
 
 		policy := worldAclPolicy(
@@ -161,11 +152,9 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		if err != nil {
 			world.FailProgress(t, "save Dana's endpoint audiences", err, nil)
 		}
-		if verifyRemoval {
-			before, err := witness.WaitFor(ctx, policyPin.GetVersion())
-			if err != nil || before == nil || !before.OnChain(policyPin) || before.Member(vic.MemberId) == nil || before.Member(cleo.MemberId) == nil {
-				t.Fatalf("Cleo's independent device did not verify Dana's signed policy and both members: %v", err)
-			}
+		before, err := witness.WaitFor(ctx, policyPin.GetVersion())
+		if err != nil || before == nil || !before.OnChain(policyPin) || before.Member(vic.MemberId) == nil || before.Member(cleo.MemberId) == nil {
+			t.Fatalf("Cleo's independent device did not verify Dana's signed policy and both members: %v", err)
 		}
 		dns, err := owner.Sidecar().Dns()
 		if err != nil {
@@ -181,10 +170,8 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		var adminRequests, keyRequests atomic.Int64
 		var expected atomic.Pointer[userWebRoomVisitor]
 		extraRecovery := qualification != nil && qualification.chaos
-		roomContent := ""
-		if extraRecovery {
-			roomContent = "Dana's synthetic private room " + network.NetworkId.String()
-		}
+		roomContent := "Dana's synthetic private room " + network.NetworkId.String()
+		closing.Plant(world.T3().Net().Capture(), "a private room", roomContent)
 		originHandler := func(allowRoom, allowLanding bool) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				privateContent := ""
@@ -260,9 +247,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		}
 		userWebVisitorPublish(t, ctx, cli, binding, roomOrigin.URL, "room", room, sidecar.TlsPublishAudienceMembers)
 		userWebVisitorPublish(t, ctx, cli, binding, origin.URL, "landing", landing, sidecar.TlsPublishAudiencePublic)
-		if verifyRemoval {
-			checkUserWeb2Endpoints(t, ctx, binding)
-		}
+		checkUserWeb2Endpoints(t, ctx, binding)
 
 		transport := &http.Transport{
 			DisableKeepAlives: true,
@@ -368,6 +353,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			if !seen.SawAuthorization || seen.PublicHeadersPreserved {
 				t.Fatal("the room did not receive the front's visitor credential alone")
 			}
+			showUserNet(closing, visitor.Name+"'s browser", "Dana's room", string(body), roomContent)
 			return body
 		}
 		vicBrowser := openVisitor(vic, vicSession)
@@ -403,65 +389,59 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			return true
 		}
 		var revokeEntry chan *sidecar.SidecarAuthorityEntry
-		if verifyRemoval {
-			// Both cookie jars arrive from the same fixture visitor address.
-			cleoSession := userWebAccountSession(ctx, t, cleo.UserId, cleo.PersonalNetworkId)
-			cleoBrowser = openVisitor(cleo, cleoSession)
-			wantRequests++
-			visitAdmin(cleoBrowser, cleo, wantRequests)
-			t.Log("Both independently signed-in member sessions served Dana's private room.")
-			checkRoomRecovery(2, "both_members_online")
-			revokeEntry = make(chan *sidecar.SidecarAuthorityEntry, 1)
-			stop := witness.AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
-				if entry.Signed.GetType() == uint32(bridge.SignedType_SIGNED_MEMBER_REVOKE) {
-					select {
-					case revokeEntry <- entry:
-					default:
-					}
+		// Both cookie jars arrive from the same fixture visitor address.
+		cleoSession := userWebAccountSession(ctx, t, cleo.UserId, cleo.PersonalNetworkId)
+		cleoBrowser = openVisitor(cleo, cleoSession)
+		wantRequests++
+		visitAdmin(cleoBrowser, cleo, wantRequests)
+		t.Log("Both independently signed-in member sessions served Dana's private room.")
+		checkRoomRecovery(2, "both_members_online")
+		revokeEntry = make(chan *sidecar.SidecarAuthorityEntry, 1)
+		stop := witness.AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
+			if entry.Signed.GetType() == uint32(bridge.SignedType_SIGNED_MEMBER_REVOKE) {
+				select {
+				case revokeEntry <- entry:
+				default:
 				}
-			})
-			defer stop()
-		}
+			}
+		})
+		defer stop()
 
 		pinAfterRemoval, err := team.RemoveMember(ctx, team.Owner, owner, vic)
 		if err != nil {
 			t.Fatalf("remove Vic's Team access through the hosted account API and signed Team log: %v", err)
 		}
-		if verifyRemoval {
-			var applied *sidecar.SidecarAuthorityEntry
-			verifyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			select {
-			case applied = <-revokeEntry:
-			case <-verifyCtx.Done():
-				t.Fatalf("Cleo's independent device did not receive the signed MemberRevoke: %v", verifyCtx.Err())
-			}
-			ownerIdentity := owner.Sidecar().Identity()
-			const kind = bridge.SignedType_SIGNED_MEMBER_REVOKE
-			purpose, known := sidecar.ConfigStatementPurpose(kind)
-			revoked := &bridge.MemberRevoke{}
-			if !known || !applied.Applied || !proto.Equal(applied.Pin, pinAfterRemoval) ||
-				!bytes.Equal(applied.Signed.GetSignerId(), ownerIdentity.SidecarId.Bytes()) ||
-				bridge.VerifySigned(applied.Signed, purpose, kind, bridge.SignedKeyAlgDouble, ownerIdentity.IdentityPublicKey) != nil ||
-				proto.Unmarshal(applied.Signed.GetBody(), revoked) != nil || !bytes.Equal(revoked.GetMemberId(), vic.MemberId.Bytes()) ||
-				!bytes.Equal(revoked.GetHeader().GetNetworkId(), sidecar.Id(network.NetworkId).Bytes()) {
-				t.Fatal("the verified removal entry did not carry Dana's signed removal of Vic at the returned log position")
-			}
-			after, err := witness.WaitFor(verifyCtx, pinAfterRemoval.GetVersion())
-			if err != nil || after == nil || !after.OnChain(policyPin) || !after.OnChain(pinAfterRemoval) ||
-				after.Member(vic.MemberId) != nil || after.Member(cleo.MemberId) == nil {
-				t.Fatalf("the signed removal did not affect only Vic in Cleo's local config: %v", err)
-			}
-			if model.GetNetworkMember(verifyCtx, server.Id(vic.MemberId)) != nil || model.GetNetworkMember(verifyCtx, server.Id(cleo.MemberId)) == nil {
-				t.Fatal("the hosted account memberships did not agree with the signed removal")
-			}
+		var applied *sidecar.SidecarAuthorityEntry
+		verifyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		select {
+		case applied = <-revokeEntry:
+		case <-verifyCtx.Done():
+			t.Fatalf("Cleo's independent device did not receive the signed MemberRevoke: %v", verifyCtx.Err())
+		}
+		ownerIdentity := owner.Sidecar().Identity()
+		const kind = bridge.SignedType_SIGNED_MEMBER_REVOKE
+		purpose, known := sidecar.ConfigStatementPurpose(kind)
+		revoked := &bridge.MemberRevoke{}
+		if !known || !applied.Applied || !proto.Equal(applied.Pin, pinAfterRemoval) ||
+			!bytes.Equal(applied.Signed.GetSignerId(), ownerIdentity.SidecarId.Bytes()) ||
+			bridge.VerifySigned(applied.Signed, purpose, kind, bridge.SignedKeyAlgDouble, ownerIdentity.IdentityPublicKey) != nil ||
+			proto.Unmarshal(applied.Signed.GetBody(), revoked) != nil || !bytes.Equal(revoked.GetMemberId(), vic.MemberId.Bytes()) ||
+			!bytes.Equal(revoked.GetHeader().GetNetworkId(), sidecar.Id(network.NetworkId).Bytes()) {
+			t.Fatal("the verified removal entry did not carry Dana's signed removal of Vic at the returned log position")
+		}
+		after, err := witness.WaitFor(verifyCtx, pinAfterRemoval.GetVersion())
+		if err != nil || after == nil || !after.OnChain(policyPin) || !after.OnChain(pinAfterRemoval) ||
+			after.Member(vic.MemberId) != nil || after.Member(cleo.MemberId) == nil {
+			t.Fatalf("the signed removal did not affect only Vic in Cleo's local config: %v", err)
+		}
+		if model.GetNetworkMember(verifyCtx, server.Id(vic.MemberId)) != nil || model.GetNetworkMember(verifyCtx, server.Id(cleo.MemberId)) == nil {
+			t.Fatal("the hosted account memberships did not agree with the signed removal")
 		}
 		if err := s5Wait(ctx, func() error { return cli.status(ctx, pinAfterRemoval.GetVersion()) }); err != nil {
 			t.Fatal(err)
 		}
-		if verifyRemoval {
-			t.Log("Cleo independently verified the signed MemberRevoke applied by the native publisher.")
-		}
+		t.Log("Cleo independently verified the signed MemberRevoke applied by the native publisher.")
 		checkRoomRecovery(0, "signed_removal_applied")
 		refuseRemovedVisitor := func() {
 			t.Helper()
@@ -473,21 +453,32 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		}
 		refuseRemovedVisitor()
 		t.Log("Vic's existing room session required sign-in and the issuer refused fresh consent.")
-		if verifyRemoval {
-			checkUserWeb2Endpoints(t, ctx, binding)
-			wantRequests++
-			visitAdmin(cleoBrowser, cleo, wantRequests)
-			if checkRoomRecovery(1, "revoked_browser_refused") {
-				refuseRemovedVisitor()
-				t.Log("The recovered room still refused Vic's existing session and fresh consent.")
-			}
-			t.Log("Cleo independently verified Dana's signed removal of Vic and kept using her existing room session.")
+		checkUserWeb2Endpoints(t, ctx, binding)
+		wantRequests++
+		visitAdmin(cleoBrowser, cleo, wantRequests)
+		if checkRoomRecovery(1, "revoked_browser_refused") {
+			refuseRemovedVisitor()
+			t.Log("The recovered room still refused Vic's existing session and fresh consent.")
 		}
+		t.Log("Cleo independently verified Dana's signed removal of Vic and kept using her existing room session.")
 		userWebVisitorHealth(t, ctx, vicBrowser, landing)
 		t.Log("Verified the issuer's Team ID token, the room's visitor token, public headers and removal of the existing Team session.")
 		if qualification != nil {
 			qualification.completed = true
 		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: witness, reached: true,
+			deviceNames: map[sidecar.Id]string{
+				owner.Sidecar().Identity().SidecarId: "Dana's laptop", binding.SidecarId: "Dana's server", identity.SidecarId: "Cleo's laptop",
+			},
+			// a record's streams are on evs, and what the two read of the room crossed the edge
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterTls: wantRequests * int64(len(roomContent))},
+			statements: []string{
+				"repo_create(directory) by Dana's laptop", "member_admit by Dana's laptop", "member_admit by Dana's laptop",
+				"sidecar_admit by Dana's laptop", "sidecar_admit by Dana's laptop", "member_revoke by Dana's laptop",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

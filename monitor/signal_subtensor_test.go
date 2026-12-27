@@ -1592,9 +1592,9 @@ exit "$IP_EXIT"
 			t.Error("synthetic generated command binding failed")
 			return "", errors.New("synthetic binding failed")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		process := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+		// the test's own limit bounds it: a loaded machine starts a real
+		// Python for longer than any fixed time
+		process := exec.Command("/bin/sh", "-c", command)
 		process.Env = []string{"PATH=" + directory, "LC_ALL=C", "INSPECTION_FIXTURE=" + string(encoded), "INSPECTION_TRACE=" + trace,
 			"UNIT_OUTPUT=" + unitOutput, "UNIT_EXIT=" + strconv.Itoa(fixture.unitExit), "IP_OUTPUT=" + ipOutput, "IP_EXIT=" + strconv.Itoa(fixture.ipExit)}
 		output, err := process.Output()

@@ -3,7 +3,7 @@ package api
 // POST /connect/control answers a pack of only PeerAudit frames empty before
 // it reads the credential (controller/connect_control_discard.go), behind the
 // route's intended network and lag.dev guest gates. Pure, as the other route
-// table tests: tokens are signed with the local vault key, and the counters
+// table tests: tokens are signed with a key of the test's own, and the counters
 // show that a discarded request attempts no authentication, asks the
 // per-client limit for no decision and reads no revocation record.
 
@@ -144,6 +144,7 @@ func connectControlDiscardTotals(t testing.TB) map[string]float64 {
 // with a frame that acts authenticate, and without a valid credential are a
 // 401.
 func TestConnectControlRouteDiscardsAuditWithoutCredential(t *testing.T) {
+	useRouteAccessTestKey(t)
 	handler := router.NewRouter(t.Context(), Routes())
 	clientToken := session.NewByJwt(server.NewId(), server.NewId(), "synthetic", false, false).Client(server.NewId(), server.NewId()).Testing_Sign()
 	// one audit a request, as every connect version sends
@@ -193,6 +194,7 @@ func TestConnectControlRouteDiscardsAuditWithoutCredential(t *testing.T) {
 // refused 403, and a credential of another network than the one the request
 // names is refused 412, even for a pack of only audits.
 func TestConnectControlRouteDiscardKeepsRouteGates(t *testing.T) {
+	useRouteAccessTestKey(t)
 	handler := router.NewRouter(t.Context(), Routes())
 	audits := connectControlDiscardBody(t, connectControlDiscardAudit(false))
 

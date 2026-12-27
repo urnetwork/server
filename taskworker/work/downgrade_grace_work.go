@@ -70,17 +70,16 @@ func scheduleDowngradeGracePass(clientSession *session.ClientSession, tx server.
 }
 
 // The pass's dependencies in this process: the market's reason through the controller, the mode from sidecar.yml,
-// and no deletion job yet. storage-grace-delete builds the job; until it lands, a network at its end in mode on
-// stays overdue (urnetwork_downgrade_grace_overdue{reason="queue"}) and nothing is deleted.
+// and the deletion job's start, queued in the pass's transaction (taskworker/downgrade_grace_jobs.go). In a process
+// that does not link the job, a network at its end in mode on stays overdue
+// (urnetwork_downgrade_grace_overdue{reason="queue"}) and nothing is deleted.
 func downgradeGraceDeps() *model.DowngradeGraceDeps {
 	return &model.DowngradeGraceDeps{
 		ReadEndReason: controller.ReadNetworkFallEndReasonString,
 		Mode: func() server.SidecarDowngradeGraceMode {
 			return server.CurrentSidecarConfig().DowngradeGraceMode()
 		},
-		QueueDelete: func(ctx context.Context, tx server.PgTx, networkId server.Id, grace *model.NetworkDowngradeGrace) error {
-			return model.ErrDowngradeGraceDeleteUnavailable
-		},
+		QueueDelete: model.QueueDowngradeGraceDelete,
 	}
 }
 
@@ -89,12 +88,18 @@ func DowngradeGracePass(
 	downgradeGracePass *DowngradeGracePassArgs,
 	clientSession *session.ClientSession,
 ) (*DowngradeGracePassResult, error) {
+	return DowngradeGracePassAt(clientSession.Ctx, server.NowUtc(), downgradeGracePass)
+}
+
+// One run of the pass at now, with this process's dependencies. The task runs it at real time, and an end-to-end case at
+// its world's.
+func DowngradeGracePassAt(ctx context.Context, now time.Time, downgradeGracePass *DowngradeGracePassArgs) (*DowngradeGracePassResult, error) {
 	if !server.SidecarMg2Linked() {
 		return &DowngradeGracePassResult{}, nil
 	}
 	result, err := model.RunDowngradeGracePass(
-		clientSession.Ctx,
-		server.NowUtc(),
+		ctx,
+		now,
 		downgradeGracePass.AfterNetworkId,
 		model.DefaultDowngradeGraceSettings(),
 		downgradeGraceDeps(),
@@ -106,7 +111,7 @@ func DowngradeGracePass(
 		glog.Infof("[quota][grace]pass looked at %d: %d started, %d warned, %d cleared, %d queued\n", result.LookedCount, result.StartedCount, result.WarnedCount, result.ClearedCount, result.QueuedCount)
 	}
 	if result.LastNetworkId == nil {
-		keepNetworkPlanEnds(clientSession.Ctx)
+		keepNetworkPlanEnds(ctx)
 	}
 	return &DowngradeGracePassResult{DowngradeGracePassResult: result}, nil
 }

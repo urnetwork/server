@@ -139,6 +139,7 @@ func TestApiAndConnectListsInstallWholeInTheirOwnProcess(t *testing.T) {
 		InstallPartLegalHoldDispatch,
 		InstallPartApiAuthorization,
 		InstallPartDeviceAuthorizationStore,
+		InstallPartComputePolicy,
 		InstallPartTlsCerts,
 	}
 	if !slices.Equal(apiNames, want) {
