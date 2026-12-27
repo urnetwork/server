@@ -226,11 +226,17 @@ func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, c
 	clientCapSessionMirror.entries[clientId] = entry
 }
 
-// recoverSessionRefusal, deferred by a minting route's model entry, returns a
-// session refusal its transaction raised (a *session.SessionError, such as the
-// cap's 409 session_limit_reached) as the route's error, which the router
-// answers with its status and code. Raised, it escaped the route as a 500
-// (session1118 D F1). Any other panic continues.
+// recoverSessionRefusal, deferred by the model entry of a route that mints or
+// registers a session, returns what its transaction raised as the route's
+// error, where the router has an answer for it:
+//   - a session refusal (a *session.SessionError, such as the cap's 409
+//     session_limit_reached), with its status and code;
+//   - a session store that did not answer, as session.ErrAuthUnavailable: 503
+//     with a retry hint. The raise rolled the transaction back, so the same
+//     request can be made again. The cause goes to the log.
+//
+// Raised, either escaped the route as a 500 (session1118 D F1). Any other
+// panic continues.
 func recoverSessionRefusal[R any](result *R, err *error) {
 	recovered := recover()
 	if recovered == nil {
@@ -242,6 +248,13 @@ func recoverSessionRefusal[R any](result *R, err *error) {
 			var zero R
 			*result = zero
 			*err = recoveredErr
+			return
+		}
+		if errors.Is(recoveredErr, session.ErrAuthUnavailable) || errors.Is(recoveredErr, session.ErrSessionStoreUnavailable) {
+			glog.Infof("[auth]session mint unavailable: %s\n", recoveredErr)
+			var zero R
+			*result = zero
+			*err = session.ErrAuthUnavailable
 			return
 		}
 	}

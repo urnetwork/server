@@ -14,8 +14,9 @@ import (
 )
 
 type NetworkUser struct {
-	UserId          server.Id                   `json:"user_id"`
-	UserAuth        *string                     `json:"user_auth,omitempty"`
+	UserId   server.Id `json:"user_id"`
+	UserAuth *string   `json:"user_auth,omitempty"`
+	// the account proved UserAuth (networkUserAddressVerified); false without one
 	Verified        bool                        `json:"verified"`
 	AuthType        string                      `json:"auth_type"`
 	NetworkName     string                      `json:"network_name"`
@@ -30,6 +31,7 @@ type NetworkUser struct {
 type NetworkUserUserAuth struct {
 	UserAuth     string       `json:"user_auth,omitempty"`
 	AuthType     UserAuthType `json:"auth_type"`
+	Verified     bool         `json:"-"`
 	PasswordHash []byte       `json:"-"`
 	PasswordSalt []byte       `json:"-"`
 }
@@ -77,7 +79,6 @@ func GetNetworkUser(
 				network_user.user_id,
 				network_user.auth_type,
 				network_user.user_auth,
-				network_user.verified,
 				network_user.wallet_address,
 				network.network_name
 			FROM network_user
@@ -96,7 +97,6 @@ func GetNetworkUser(
 					&networkUser.UserId,
 					&networkUser.AuthType,
 					&networkUser.UserAuth,
-					&networkUser.Verified,
 					&networkUser.WalletAddress,
 					&networkUser.NetworkName,
 				))
@@ -127,6 +127,8 @@ func GetNetworkUser(
 	userAuths, err := getUserAuths(userId, ctx)
 	server.Raise(err)
 	networkUser.UserAuths = userAuths
+
+	networkUser.Verified = networkUserAddressVerified(networkUser.UserAuth, userAuths, ssoAuths)
 
 	/**
 	 * Get wallet auths for the user
@@ -165,6 +167,29 @@ func GetNetworkUser(
 	}
 
 	return networkUser
+}
+
+// Whether the account proved the address: a code verified its password sign-in
+// with the address, or an SSO provider verified the address for its sign-in.
+// Another verified sign-in of the account says nothing about this one.
+// network_user.verified is not read: a verification writes the sign-in's row
+// alone.
+func networkUserAddressVerified(userAuth *string, userAuths []NetworkUserUserAuth, ssoAuths []NetworkUserSsoAuth) bool {
+	normalUserAuth, _ := NormalUserAuthV1(userAuth)
+	if normalUserAuth == nil {
+		return false
+	}
+	for _, a := range userAuths {
+		if a.Verified && a.UserAuth == *normalUserAuth {
+			return true
+		}
+	}
+	for _, a := range ssoAuths {
+		if a.UserAuth != nil && *a.UserAuth == *normalUserAuth {
+			return true
+		}
+	}
+	return false
 }
 
 /**
@@ -567,6 +592,7 @@ func getUserAuths(
 			SELECT
 				user_auth,
 				auth_type,
+				verified,
 				password_hash,
 				password_salt
 			FROM network_user_auth_password
@@ -584,6 +610,7 @@ func getUserAuths(
 				server.Raise(result.Scan(
 					&userAuth.UserAuth,
 					&userAuth.AuthType,
+					&userAuth.Verified,
 					&userAuth.PasswordHash,
 					&userAuth.PasswordSalt,
 				))
@@ -1836,6 +1863,28 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 			return ""
 		}
 		var removedChange *SecuritySignInChange
+		// the sign-in the account was created with never got a row
+		unstored := accountUserAuthUnstoredInTx(ctx, tx, userId)
+
+		// Deletes an email, phone or SSO sign-in, and what else the account
+		// has of its address: the account's own address (network_user
+		// .user_auth) and the codes sent to it
+		// (auth_account_user_auth.go).
+		removeUserAuth := func(sql string, args ...any) {
+			removedUserAuths := []string{}
+			result, err := tx.Query(ctx, sql, args...)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var userAuth string
+					server.Raise(result.Scan(&userAuth))
+					removedUserAuths = append(removedUserAuths, userAuth)
+				}
+			})
+			for _, userAuth := range removedUserAuths {
+				releaseAccountUserAuthInTx(ctx, tx, userId, userAuth)
+			}
+			endUserAuthCodesInTx(ctx, tx, userId)
+		}
 
 		// The wallets this account has bound -- at most one per chain, oldest
 		// first -- each named the way auth_types[] names it. Read before the
@@ -1908,12 +1957,12 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 				`SELECT user_auth FROM network_user_auth_password WHERE user_id = $1 AND auth_type = $2`,
 				userId, authType,
 			)
-			server.RaisePgResult(tx.Exec(
-				ctx,
+			removeUserAuth(
 				`DELETE FROM network_user_auth_password
-				 WHERE user_id = $1 AND auth_type = $2`,
+				 WHERE user_id = $1 AND auth_type = $2
+				 RETURNING user_auth`,
 				userId, authType,
-			))
+			)
 			removedChange = newSecuritySignInChange(ctx, SecuritySignInRemoved, authType, identity)
 		case "apple", "google", "microsoft", "x":
 			if !removeAuthMethodIsBound(
@@ -1928,12 +1977,12 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 				`SELECT user_auth FROM network_user_auth_sso WHERE user_id = $1 AND auth_type = $2`,
 				userId, authType,
 			)
-			server.RaisePgResult(tx.Exec(
-				ctx,
+			removeUserAuth(
 				`DELETE FROM network_user_auth_sso
-				 WHERE user_id = $1 AND auth_type = $2`,
+				 WHERE user_id = $1 AND auth_type = $2
+				 RETURNING user_auth`,
 				userId, authType,
-			))
+			)
 			removedChange = newSecuritySignInChange(ctx, SecuritySignInRemoved, authType, identity)
 		case "solana", "bittensor":
 			var removed *boundWallet
@@ -2030,27 +2079,33 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 		// The wallet arm names the oldest wallet that survives this call, and
 		// is NULL when none does, so it is skipped exactly as an empty
 		// subquery would have been.
+		//
+		// An account whose first sign-in never got a row, and still signs in
+		// with it, keeps the auth_type that names it
+		// (auth_account_user_auth.go).
 		var remainingWalletLabel *string
 		if 0 < len(wallets) {
 			remainingWalletLabel = &wallets[0].label
 		}
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`UPDATE network_user
-			 SET auth_type = COALESCE(
-				 (SELECT auth_type FROM network_user_auth_password  WHERE user_id = $1 LIMIT 1),
-				 (SELECT 'apple'   FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'apple'  LIMIT 1),
-				 (SELECT 'google'  FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'google' LIMIT 1),
-				 (SELECT 'microsoft' FROM network_user_auth_sso     WHERE user_id = $1 AND auth_type = 'microsoft' LIMIT 1),
-				 (SELECT 'x'       FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'x'      LIMIT 1),
-				 (SELECT $2::text  FROM network_user_auth_wallet    WHERE user_id = $1 LIMIT 1),
-				 (SELECT 'seedphrase' FROM network_user_auth_seedphrase WHERE user_id = $1 LIMIT 1),
-				 auth_type
-			 )
-			 WHERE user_id = $1`,
-			userId,
-			remainingWalletLabel,
-		))
+		if !(unstored && accountUserAuthUnstoredInTx(ctx, tx, userId)) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_user
+				 SET auth_type = COALESCE(
+					 (SELECT auth_type FROM network_user_auth_password  WHERE user_id = $1 LIMIT 1),
+					 (SELECT 'apple'   FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'apple'  LIMIT 1),
+					 (SELECT 'google'  FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'google' LIMIT 1),
+					 (SELECT 'microsoft' FROM network_user_auth_sso     WHERE user_id = $1 AND auth_type = 'microsoft' LIMIT 1),
+					 (SELECT 'x'       FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'x'      LIMIT 1),
+					 (SELECT $2::text  FROM network_user_auth_wallet    WHERE user_id = $1 LIMIT 1),
+					 (SELECT 'seedphrase' FROM network_user_auth_seedphrase WHERE user_id = $1 LIMIT 1),
+					 auth_type
+				 )
+				 WHERE user_id = $1`,
+				userId,
+				remainingWalletLabel,
+			))
+		}
 
 		if removedChange != nil {
 			watch.noticeInTx(ctx, tx, removedChange)

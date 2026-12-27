@@ -2827,8 +2827,9 @@ func StripeCreateCustomerPortal(
 // each one Stripe confirms ended. A failed statement of the renewal query or
 // of a renewal's close raises, which ends its transaction at once with its own
 // error; keeping the error and returning normally from the transaction
-// callback went on to a commit that postgres rolled back.
-func UnsubscribeStripe(session *session.ClientSession) error {
+// callback went on to a commit that postgres rolled back. renewalEnded is
+// called for each subscription Stripe confirms this call ended.
+func UnsubscribeStripe(session *session.ClientSession, renewalEnded func()) error {
 	invoiceIds := []string{}
 
 	server.Tx(session.Ctx, func(tx server.PgTx) {
@@ -2898,7 +2899,7 @@ func UnsubscribeStripe(session *session.ClientSession) error {
 		})
 		return nil
 	}
-	if err := stripeCancelDeletionSubscriptions(session.Ctx, deletions, closeRenewal); err != nil {
+	if err := stripeCancelDeletionSubscriptions(session.Ctx, deletions, renewalEnded, closeRenewal); err != nil {
 		return fmt.Errorf("[unsubscribe] failed to cancel Stripe subscriptions: %w", err)
 	}
 	return nil

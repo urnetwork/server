@@ -1956,6 +1956,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		if authStatus == http.StatusServiceUnavailable {
 			h1Observation.result = connectH1ResultAuthDependency
 		}
+		countConnectOldToken(byJwt, authStatus)
 		rejectAuth(authStatus, authErr)
 		return
 	}
@@ -2014,9 +2015,11 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 			h1Observation.result = connectH1ResultAuthDependency
 		}
+		countConnectOldToken(byJwt, status)
 		rejectAuth(status, leaseErr)
 		return
 	}
+	countConnectOldToken(byJwt, 0)
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
@@ -3051,6 +3054,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				refusalAppVersion = auth.AppVersion
 				return err
 			}
+			// a panic is an unavailable dependency, as on h1
+			signInStatus := http.StatusServiceUnavailable
+			defer func() { countConnectOldToken(byJwt, signInStatus) }()
 			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
 			tlsState := conn.ConnectionState().TLS
 			keyExchange = newKeyExchangeConnection(
@@ -3079,12 +3085,14 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				return refused(authErr)
 			}
 			if byJwt.ClientId == nil {
+				signInStatus = http.StatusForbidden
 				return refused(fmt.Errorf("Missing client id."))
 			}
 			var authStatus int
 			instanceId, authStatus, authErr = connectClientAuthentication(
 				session.WithStateQuerySource(authCtx, session.StateQueryConnectH3), byJwt, auth.InstanceId)
 			if authErr != nil {
+				signInStatus = authStatus
 				if connectCredentialRefused(authStatus) {
 					return refused(authErr)
 				}
@@ -3123,10 +3131,12 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				session.WithStateQuerySource(handleCtx, session.StateQueryConnectH3), byJwt, connectionId, auth.StreamLeaseVersion, self.exchange.timerSweep, closeAuthorization)
 			if leaseErr != nil {
 				if !connectAuthDependencyUnavailable(leaseErr) {
+					signInStatus = http.StatusUnauthorized
 					return refused(leaseErr)
 				}
 				return leaseErr
 			}
+			signInStatus = 0
 			connectionState := conn.ConnectionState()
 			var responseErr error
 			useH3Datagrams, useTransportDelay, responseErr = writeConnectQuicAuthResponse(

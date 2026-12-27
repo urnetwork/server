@@ -50,6 +50,9 @@ type Route struct {
 	// route without it, an agent key's authentication fails
 	// (session.ErrAgentKeyRouteRefused)
 	agentKeysAllowed bool
+	// set by CountCredentials: the route's authenticated requests are counted
+	// by kind of credential
+	credentialsCounted bool
 	// set by Idempotent: the record of the route's idempotency keys runs in
 	// front of its handler (idempotency.go)
 	idempotency *IdempotencyPolicy
@@ -124,9 +127,10 @@ func (self *Router) SetStreamingBody(streaming StreamingBody) {
 // Besides an abort and a done stop, a raise the route does not handle is
 // logged and answered 500, except a lock timeout (server.IsLockTimeout), which
 // a statement of the route's transaction raises when its wait passes
-// server.PgLockTimeout: it is logged the same and answered as RaiseHttpError
-// answers a returned one, 503 with Retry-After, so the caller retries (until
-// 2026-12-12 it was a 500).
+// server.PgLockTimeout, and a session store that did not answer
+// (session.ErrSessionStoreUnavailable): each is logged the same and answered
+// as RaiseHttpError answers a returned one, 503 with Retry-After, so the
+// caller retries (until 2026-12-12 a lock timeout was a 500).
 //
 // No route sees a cookie or sends one (session/cookies.go): the request's
 // cookie headers are dropped here, before the match, and the response's by
@@ -209,9 +213,10 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// note the connection might be hijacked in this case
 				defer recover()
 				// a lock wait its bound ended (55P03) is a busy resource,
-				// answered as when the handler returns it
-				if lockTimeout, ok := err.(error); ok && server.IsLockTimeout(lockTimeout) {
-					RaiseHttpError(lockTimeout, writer)
+				// and a session store that did not answer an outage: answered
+				// as when the handler returns it
+				if unavailable, ok := err.(error); ok && (server.IsLockTimeout(unavailable) || sessionStoreUnavailable(unavailable)) {
+					RaiseHttpError(unavailable, writer)
 					return
 				}
 				writeHttpError(writer, UnexpectedErrorMessage, http.StatusInternalServerError)

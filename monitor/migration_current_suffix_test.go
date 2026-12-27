@@ -588,6 +588,13 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE location_merge DROP CONSTRAINT location_merge_pkey`},
 		{name: "merged location id without its row", version: server.LocationMergeSchemaMigrationVersion(),
 			sql: `ALTER TABLE location_merge ALTER COLUMN location_id DROP NOT NULL`},
+		// An account has one last day, and none that a write left out.
+		{name: "missing guest use days", version: server.GuestUseDaySchemaMigrationVersion(),
+			sql: `DROP TABLE guest_use_day`},
+		{name: "guest with two last days", version: server.GuestUseDaySchemaMigrationVersion(),
+			sql: `ALTER TABLE guest_use_day DROP CONSTRAINT guest_use_day_pkey`},
+		{name: "guest use day defaults to today", version: server.GuestUseDaySchemaMigrationVersion(),
+			sql: `ALTER TABLE guest_use_day ALTER COLUMN use_day SET DEFAULT now()`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

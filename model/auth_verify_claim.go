@@ -52,6 +52,8 @@ const (
 	authVerifyRelease
 	// refuse, and change nothing
 	authVerifyRefuse
+	// the account no longer has the address: the code is no code of it
+	authVerifyNotHeld
 )
 
 // What the caller proved besides the address.
@@ -70,6 +72,9 @@ type authVerifyProof struct {
 // accountProven is whether the account holds another address by a proof (a
 // verified email or phone, or an Apple or Google sign-in).
 func decideAuthVerify(hold *userAuthHold, accountProven bool, proof authVerifyProof) authVerifyOutcome {
+	if !hold.held() {
+		return authVerifyNotHeld
+	}
 	if !hold.passwordRow || hold.passwordVerified {
 		return authVerifySignIn
 	}
@@ -166,6 +171,7 @@ func authVerifyHoldInTx(ctx context.Context, tx server.PgTx, userId server.Id, u
 			}
 		}
 	})
+	settleAccountUserAuthHoldInTx(ctx, tx, hold)
 	return
 }
 

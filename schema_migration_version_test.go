@@ -78,6 +78,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "a Gamma purchase that waits for another one", sql: gammaSecondPurchaseSchemaSql, version: GammaSecondPurchaseSchemaMigrationVersion},
 		{name: "Google Play purchases moved from accounts that are gone", sql: playPurchaseMoveSchemaSql, version: PlayPurchaseMoveSchemaMigrationVersion},
 		{name: "merged location ids", sql: locationMergeSchemaSql, version: LocationMergeSchemaMigrationVersion},
+		{name: "the day a guest account was last used", sql: guestUseDaySchemaSql, version: GuestUseDaySchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

@@ -12570,6 +12570,11 @@ var migrations = []any{
 	// running taskworker merges no locations until it is replaced. Apply before
 	// deploying the api and the taskworker that read and write it.
 	newSqlMigration(locationMergeSchemaSql),
+
+	// The day a guest account with a store plan was last used (guest_use_day_schema.go):
+	// one new, empty table. A running release does not read it. Apply before deploying
+	// the taskworker, the api and connect, which use it.
+	newSqlMigration(guestUseDaySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
