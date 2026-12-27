@@ -83,7 +83,6 @@ func TestSocketsDecideMailAndNamesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 		ctx := tb.Context()
 		world := newInternalGateTestWorld(t, 2, 2)
 		tb.Cleanup(model.Testing_SetEnforceSidecarLimits(false))
-		tb.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 		// the world's log is at api, in its own store
 		hostedId := world.networkId
 		tb.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {

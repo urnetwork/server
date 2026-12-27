@@ -296,8 +296,8 @@ func TestTlsListenFactsCountEndpointsWhereTheStorageIsOwn(t *testing.T) {
 
 // The listen facts read the scope labels from the process's own gate cache over its own store, which holds a log of none
 // of these networks. Of a network that keeps its own storage they say so, whatever its plan, and carry the rest; a
-// hosted network has no facts until its log is read, nor has any network while Community's rules are off. Where the
-// log is that does not read is an error, never either answer.
+// hosted network has no facts until its log is read. Where the log is that does not read is an error, never either
+// answer.
 func TestTlsListenFactsWhereTheLogIsAtHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -315,24 +315,20 @@ func TestTlsListenFactsWhereTheLogIsAtHome(t *testing.T) {
 			return genesisErr == nil, genesisErr
 		})()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
-			for _, communityLocal := range []bool{false, true} {
-				restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: communityLocal})
-				facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
-				if plan.own && communityLocal {
-					if err != nil || facts == nil || !facts.ScopeLabelsLocal || len(facts.ScopeLabels) != 0 || facts.Tier != string(plan.tier) || !facts.Verified {
-						t.Errorf("%s: the facts are %+v, %v", plan.name, facts, err)
-					}
-				} else if facts != nil || !errors.Is(err, ErrDnsScopeUnknown) {
-					t.Errorf("%s, Community's rules %t: a log not read answered %+v, %v", plan.name, communityLocal, facts, err)
+			facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc())
+			if plan.own {
+				if err != nil || facts == nil || !facts.ScopeLabelsLocal || len(facts.ScopeLabels) != 0 || facts.Tier != string(plan.tier) || !facts.Verified {
+					t.Errorf("%s: the facts are %+v, %v", plan.name, facts, err)
 				}
-				if !plan.own && communityLocal {
-					genesisErr = errors.New("the store did not read")
-					if facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc()); facts != nil || !errors.Is(err, genesisErr) {
-						t.Errorf("%s: a store that does not read answered %+v, %v", plan.name, facts, err)
-					}
-					genesisErr = nil
-				}
-				restore()
+				return
+			}
+			if facts != nil || !errors.Is(err, ErrDnsScopeUnknown) {
+				t.Errorf("%s: a log not read answered %+v, %v", plan.name, facts, err)
+			}
+			genesisErr = errors.New("the store did not read")
+			defer func() { genesisErr = nil }()
+			if facts, err := GetTlsListenFacts(ctx, networkId, server.NowUtc()); facts != nil || !errors.Is(err, genesisErr) {
+				t.Errorf("%s: a store that does not read answered %+v, %v", plan.name, facts, err)
 			}
 		})
 	})

@@ -251,7 +251,6 @@ func TestSmtpApiGateWhereTheLogIsAtHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 		settings := sidecar.DefaultAclGateSettings()
 		settings.PollInterval = 0
