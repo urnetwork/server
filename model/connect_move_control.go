@@ -40,6 +40,12 @@
 //     transport_key_exchange.go), in place of the code's: off, or a later
 //     release such as 2026.12.15. Read by the connect handlers, not by the
 //     mover.
+//   - `providerFailedExempt` and `providerFailedExemptShare`: where failed
+//     providers are exempt from the client limit in their address group. Read
+//     with each decision, on their own (provider_failed_exempt_control.go).
+//   - `providerSlotKeep` and `providerSlotKeepShare`: where a failed provider's
+//     normal slot is kept after its connection ends. Read as such a connection
+//     ends, on their own (provider_intent_slot_keep.go).
 //
 // Retired fields, ignored while they are still in the hash, until ops removes
 // them: `stuckProviderSignal` and `stuckProviderRecycle`, which chose the api

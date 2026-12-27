@@ -1247,6 +1247,10 @@ func newConnectHandlerWithPacketConns(
 	// The same switch gates the provider intent check's count of an admitted
 	// connection on a network whose peers are off.
 	settings.ProviderIntentCheckSettings.EnableNetworkPeers = exchange.settings.EnableNetworkPeers
+	if settings.ProviderIntentCheckSettings.ConnectGroup == "" {
+		// a process outside a connect group has none
+		settings.ProviderIntentCheckSettings.ConnectGroup, _ = server.Block()
+	}
 	// The exchange flag is the single drain-excuse switch: the exchange side
 	// writes the markers on drain, the announce side consumes them.
 	settings.ConnectionAnnounceSettings.EnableDrainExcuse = exchange.settings.EnableDrainExcuse
@@ -2120,15 +2124,18 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				byJwt.NetworkId,
 				clientId,
 				observation.ClientInfo.AppVersion,
+				clientAddress,
 				connectTransportH1,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
+			// runs after the deferred join of the workers registered below
+			defer providerIntentCheck.Close()
 			if !providerIntentCheck.Start() {
 				h1Observation.close(connectH1CloseClientLimit)
 				// over the client limit: no worker writes yet
 				countClientLimitKick(connectTransportH1, clientLimitKickCauseProviderIntent)
-				writeConnectH1ClientLimitExceeded(ws, self.settings.WriteTimeout)
+				writeConnectH1ClientLimitExceeded(ws, clientLimitKickCauseProviderIntent, self.settings.WriteTimeout)
 				return
 			}
 		}
@@ -2335,7 +2342,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			writeKick := func(cause string) {
 				h1Observation.close(connectH1CloseClientLimit)
 				countClientLimitKick(connectTransportH1, cause)
-				if err := writeConnectH1ClientLimitExceeded(ws, self.settings.WriteTimeout); err != nil {
+				if err := writeConnectH1ClientLimitExceeded(ws, cause, self.settings.WriteTimeout); err != nil {
 					recordWriteError(err)
 				}
 			}
@@ -3172,7 +3179,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	kickClientLimit := func(cause string) {
 		kickOnce.Do(func() {
 			countClientLimitKick(connectTransportH3, cause)
-			closeConnectQuicClientLimitExceeded(conn)
+			closeConnectQuicClientLimitExceeded(conn, cause)
 		})
 	}
 
@@ -3190,10 +3197,13 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				byJwt.NetworkId,
 				clientId,
 				observation.ClientInfo.AppVersion,
+				clientAddress,
 				connectTransportH3,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
+			// runs after the deferred join of the workers registered below
+			defer providerIntentCheck.Close()
 			if !providerIntentCheck.Start() {
 				kickClientLimit(clientLimitKickCauseProviderIntent)
 				return
