@@ -58,7 +58,7 @@ type gatesSnapshot struct {
 	format2  sidecar.Format2Gate
 }
 
-// A read as the root's types: each service's gate, and format 2's.
+// A read as the root's types: each service's gate, and format 2's two modes.
 func newGatesSnapshot(config *server.SidecarConfig) *gatesSnapshot {
 	adapt := func(gate *server.SidecarServiceGate) sidecar.ServiceGate {
 		networkIds := []connect.Id{}
@@ -76,7 +76,7 @@ func newGatesSnapshot(config *server.SidecarConfig) *gatesSnapshot {
 		snapshot.services[name] = adapt(config.Service(name))
 	}
 	format2 := config.Format2()
-	snapshot.format2 = sidecar.NewFormat2Gate(adapt(format2.Gate()), string(format2.Purge()), string(format2.Drop()))
+	snapshot.format2 = sidecar.NewFormat2Gate(string(format2.Purge()), string(format2.Drop()))
 	return snapshot
 }
 

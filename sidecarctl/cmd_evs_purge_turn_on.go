@@ -1,13 +1,14 @@
 // `sidecarctl evs purge-turn-on <env>` schedules the versionless sweep's turn-on pass, the one pass that deletes what
 // §19.11's `format2.purge: observe` kept (§11.13's sweep row), on the env's task queue, where taskworker's evs host
-// runs evs.sweep (server/taskworker/evs_sweep.go). It is the first command of the evs group. No process notices the
-// purge turning on, so the owner's answer of 2026-11-10 (QD-635, questions/evsb-m3-02-sweep-pass-triggers.md) has
-// the operator run this in the runbook step that sets `format2.purge: on` (EVS2-M10-34's row), and until it runs,
-// what observe mode kept stays: content is kept, never lost.
+// runs evs.sweep (server/taskworker/evs_sweep.go). It is the first command of the evs group. The purge deletes from
+// the first start (owner decision 1585), so there is something kept only after an operator has set the purge back to
+// observe. No process notices the purge turning on again, so the owner's answer of 2026-11-10 (QD-635,
+// questions/evsb-m3-02-sweep-pass-triggers.md) has the operator run this in the step that sets `format2.purge: on`,
+// and until it runs, what observe mode kept stays: content is kept, never lost.
 //
-// It reads the env's format2 gate as the env's services read sidecar.yml, and refuses unless the gate is enabled and
-// its purge reads on: under observe the pass deletes nothing, so a run would report a pass that did no work, and with
-// the gate off §19.11's rollout has not reached this step. A gate that does not read refuses too. Then it schedules
+// It reads the env's format2 line as the env's services read sidecar.yml, and refuses unless its purge reads on: under
+// observe the pass deletes nothing, so a run would report a pass that did no work. A line that does not read refuses
+// too. Then it schedules
 // evsservice.EvsSweepTurnOnTaskRequest(), due startDelay after the run, and prints what it scheduled. It never runs a
 // pass in its own process. The request is once-keyed and the pass idempotent, so a second run folds into a request
 // still pending, or queues a pass that finds nothing more to delete.
@@ -55,16 +56,15 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "evs purge-turn-on",
 		usage:   "<env>",
-		summary: "Schedule the versionless sweep's turn-on pass on the env's task queue, deleting what format2.purge: observe kept. Run it in the runbook step that sets format2.purge: on; it refuses unless the env's format2 gate is enabled and its purge reads on.",
+		summary: "Schedule the versionless sweep's turn-on pass on the env's task queue, deleting what format2.purge: observe kept. Run it once format2.purge reads on again after observe; it refuses unless the env's purge reads on.",
 		run:     runEvsPurgeTurnOn,
 	})
 }
 
-// One read of an env's format2 gate, as its services read sidecar.yml.
+// One read of an env's format2 line, as its services read sidecar.yml.
 type evsFormat2GateRead struct {
-	// format2's `enabled`: off, an absent file and a file that does not parse all read false
-	enabled bool
-	// format2's purge as the loader read it: on, or observe for anything else
+	// format2's purge as the loader read it: on, or observe for anything else, an absent file and one that does not
+	// parse among them
 	purge string
 }
 
@@ -80,7 +80,7 @@ type evsScheduledTask struct {
 
 // One env as the command reaches it: what its services read and the queue its taskworker claims from.
 type evsPurgeTurnOnEnv interface {
-	// The env's format2 gate as its services read sidecar.yml through server's config loader.
+	// The env's format2 line as its services read sidecar.yml through server's config loader.
 	ReadFormat2Gate(ctx context.Context) (*evsFormat2GateRead, error)
 	// Schedules evsservice.EvsSweepTurnOnTaskRequest() on the env's task queue, due at dueTime, and says what it
 	// scheduled. It runs no pass.
@@ -119,8 +119,8 @@ type serverEvsPurgeTurnOnEnv struct {
 	tasks *sidecarhost.Tasks
 }
 
-// server.CurrentSidecarConfig().Format2(): a file that is absent, unreadable or does not parse reads a closed gate
-// (server/sidecar_config.go), which the command refuses as not enabled.
+// server.CurrentSidecarConfig().Format2(): a file that is absent, unreadable or does not parse reads observe
+// (server/sidecar_config.go), which the command refuses.
 func (self *serverEvsPurgeTurnOnEnv) ReadFormat2Gate(ctx context.Context) (gate *evsFormat2GateRead, returnErr error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -129,8 +129,7 @@ func (self *serverEvsPurgeTurnOnEnv) ReadFormat2Gate(ctx context.Context) (gate 
 	}()
 	format2 := server.CurrentSidecarConfig().Format2()
 	return &evsFormat2GateRead{
-		enabled: format2.Gate().Enabled(),
-		purge:   string(format2.Purge()),
+		purge: string(format2.Purge()),
 	}, nil
 }
 
@@ -179,7 +178,7 @@ func runEvsPurgeTurnOnWithSettings(args []string, settings *evsPurgeTurnOnSettin
 	return turnOnEvsPurge(env, settings, out)
 }
 
-// Schedules the turn-on pass on env once its format2 gate is enabled with purge on, and prints what it scheduled to
+// Schedules the turn-on pass on env once its purge reads on, and prints what it scheduled to
 // out. Every refusal and failure returns an error, and only a schedule the queue took prints anything.
 func turnOnEvsPurge(env string, settings *evsPurgeTurnOnSettings, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), settings.timeout)
@@ -209,13 +208,10 @@ func turnOnEvsPurge(env string, settings *evsPurgeTurnOnSettings, out io.Writer)
 		err = errors.New("the read answered no gate")
 	}
 	if err != nil {
-		return fmt.Errorf("%s's format2 gate does not read, so nothing was scheduled: %w", env, err)
-	}
-	if !gate.enabled {
-		return fmt.Errorf("format2 is not enabled in %s's sidecar.yml, so §19.11's rollout has not reached the purge's turn-on; nothing was scheduled", env)
+		return fmt.Errorf("%s's format2 line does not read, so nothing was scheduled: %w", env, err)
 	}
 	if gate.purge != evsFormat2PurgeOn {
-		return fmt.Errorf("format2.purge reads %q in %s's sidecar.yml, and a turn-on pass deletes nothing until it reads on; set purge: on in this runbook step, then run this again; nothing was scheduled", gate.purge, env)
+		return fmt.Errorf("format2.purge reads %q in %s's sidecar.yml, and a turn-on pass deletes nothing until it reads on; set purge: on, then run this again; nothing was scheduled", gate.purge, env)
 	}
 	if err := expired(); err != nil {
 		return err
@@ -230,6 +226,6 @@ func turnOnEvsPurge(env string, settings *evsPurgeTurnOnSettings, out io.Writer)
 	}
 	fmt.Fprintf(out, "scheduled %s under once key %s on %s's task queue, due %s\n",
 		scheduled.name, scheduled.onceKey, env, scheduled.dueTime.UTC().Format(time.RFC3339))
-	fmt.Fprintf(out, "taskworker's evs host then scans each metadata cluster and passes over each repo at format 2, deleting what purge: observe kept wherever its own sidecar.yml reads purge: on; a run while this is pending folds into it\n")
+	fmt.Fprintf(out, "taskworker's evs host then scans each metadata cluster and passes over each repo, deleting what purge: observe kept wherever its own sidecar.yml reads purge: on; a run while this is pending folds into it\n")
 	return nil
 }

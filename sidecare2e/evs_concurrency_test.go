@@ -2,8 +2,8 @@
 
 // Many writers and readers on evs at once, with chaos (the end-to-end plan's e2e-evs-concurrency; the owner's
 // end-to-end tests of 2026-11-21): N sidecars of one network (ClientCount, 8 by default) on the world's real keys,
-// every one a writer, a reader and a subscriber of two repos, with random pauses throughout. sidecar.yml opens §19.11's
-// format2 gate to the network, as production's M10 release does, since a DROP and a completion ERASE are format 2's.
+// every one a writer, a reader and a subscriber of two repos, with random pauses throughout. A DROP and a completion
+// ERASE are format 2's, which every store writes, and sidecar.yml has the drops delete, as production's does.
 //
 // The repos: a general one, the writers' repo, and a group inbox, a general repo whose files keep their keys in slots
 // (§11.12), so an erasure can name a path's keys. Setup writes a seed file at each repo's top and in each directory
@@ -149,9 +149,6 @@ type evsConcurrencySettings struct {
 	RaceAclPolicy func(index int) string
 	// The first phase's commits on the general repo acknowledged before the evs block restarts mid-push.
 	ChaosCommitCount int
-	// sidecar.yml's format2 gate, a line under sidecar: (§19.11): open to every network, purge and drop observing, so
-	// nothing deletes.
-	Format2GateLine string
 	// §7.9's config_bases_per_min for the case: each race round's winner publishes a base, which the Community
 	// column's 1 a minute would hold a minute a round; api's limiter allows one base each 60 s over this, with no
 	// burst, so the rounds' bases, a moment apart, need it high.
@@ -216,7 +213,6 @@ func defaultEvsConcurrencySettings() *evsConcurrencySettings {
 			return worldAclPolicy(fmt.Sprintf(`{"src": ["autogroup:member"], "dst": ["dns:race-%d"], "allow": ["admin"]}`, index))
 		},
 		ChaosCommitCount:         16,
-		Format2GateLine:          "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}",
 		ConfigBasesPerMinute:     6000,
 		PushRebuildCount:         64,
 		FreshDirectory:           "fresh",
@@ -535,7 +531,6 @@ func runEvsConcurrency(t testing.TB, settings *evsConcurrencySettings) {
 	worldSettings := DefaultWorldSettings()
 	worldSettings.NetworkCount = 1
 	worldSettings.ClientsPerNetwork = settings.ClientCount
-	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, settings.Format2GateLine)
 	t3Settings := sidecart3.DefaultT3WorldSettings()
 	limits := *t3Settings.SidecarLimits
 	limits.LimitKeyValues = maps.Clone(limits.LimitKeyValues)

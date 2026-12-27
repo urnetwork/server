@@ -195,9 +195,9 @@ class UserQualificationTest(unittest.TestCase):
                 self.assertIn("TestE2eUserBot1", smoke)
                 self.assertNotIn("TestE2eUserBot1LostPhone", smoke)
                 # its own world may be a variant its case is not planned on, but no variant that no case knows
-                schedule.write_text("user stack island sidecare2e TestE2eUserStore3FormatOff\n", encoding="utf-8")
-                self.assertEqual({("TestE2eUserStore3FormatOff", "island"): ()}, select_tests("smoke", users)[1])
-                for row in ("island sidecare2e TestE2eUserStore3", "iland sidecare2e TestE2eUserStore3FormatOff"):
+                schedule.write_text("user stack island sidecare2e TestE2eUserStore3LargeFileAtHome\n", encoding="utf-8")
+                self.assertEqual({("TestE2eUserStore3LargeFileAtHome", "island"): ()}, select_tests("smoke", users)[1])
+                for row in ("island sidecare2e TestE2eUserStore3", "iland sidecare2e TestE2eUserStore3LargeFileAtHome"):
                     schedule.write_text(f"user stack {row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):
                         select_tests("smoke", users)

@@ -143,11 +143,6 @@ func (self *SidecarConfig) withAdmissions(members map[Id]bool) *SidecarConfig {
 	for name, gate := range self.serviceGates {
 		config.serviceGates[name] = adapt(gate)
 	}
-	if self.format2 != nil {
-		format := *self.format2
-		format.gate = adapt(format.gate)
-		config.format2 = &format
-	}
 	return &config
 }
 

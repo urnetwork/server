@@ -38,9 +38,6 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 			t.Fatalf("the admitted phone did not read its empty calendar settings: %v", err)
 		}
 		reader := phone.app.Core()
-		awaitPassiveVaultT3(t, ctx, "both devices' format-2 admission", func(context.Context) (bool, error) {
-			return owner.Sidecar().EvsClient().Format2Admitted() && reader.EvsClient().Format2Admitted(), nil
-		})
 		store, err := owner.Sidecar().CalendarLinkStore()
 		if err != nil {
 			t.Fatal(err)

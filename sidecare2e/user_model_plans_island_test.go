@@ -64,8 +64,6 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 		}
 		apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
 		// An island keeps a login's record once Dana turned format 2 on there.
-		turnOnUserIslandFormat2(ctx, t, app, false, false)
-		awaitUserFormat2(ctx, t, name, app.Core())
 	}
 	if closing := caseCloseRunning.Load(); closing != nil {
 		sidecarIds := []sidecar.Id{}

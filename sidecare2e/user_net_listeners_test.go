@@ -51,8 +51,6 @@ func TestE2eNet6HostedSignedRecovery(t *testing.T) {
 		worldSettings.NetworkCount = 0
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
-		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines,
-			"  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)

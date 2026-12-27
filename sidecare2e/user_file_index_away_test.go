@@ -53,9 +53,6 @@ func TestE2eUserFile1IndexedAfterLongAway(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the other computer's format-2 admission", func(context.Context) (bool, error) {
-			return studio.Format2Admitted(), nil
-		})
 		bounds := sidecar.DefaultEvsSettings()
 		saveCount := bounds.NamePushCount + 4
 		fileCount := bounds.NameChangeCount/saveCount + 1

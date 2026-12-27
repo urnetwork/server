@@ -21,7 +21,7 @@ import (
 //	sidecar:
 //	  availability: {enabled: false}
 //	  evs: {enabled: false, writes: true, networks: [], percent: 0, blocks: <n>}
-//	  format2: {enabled: false, networks: [], percent: 0, purge: observe, drop: observe}
+//	  format2: {purge: on, drop: on}  # every repo is format 2: these two modes alone, and no other key here says anything
 //	  gkm: {enabled: false, networks: [], percent: 0}  # sockets, tlsedge, mxedge, smtpedge alike
 //	  dns: {enabled: false, writes: true}
 //	  push: {enabled: false}
@@ -202,9 +202,6 @@ type sidecarGateYaml struct {
 	Writes   *bool    `yaml:"writes"`
 	Networks []string `yaml:"networks"`
 	Percent  int      `yaml:"percent"`
-	// format2's alone
-	Purge string `yaml:"purge"`
-	Drop  string `yaml:"drop"`
 	// evs's alone: a node, since it has no default and only a whole number counts
 	Blocks yaml.Node `yaml:"blocks"`
 }
@@ -212,6 +209,13 @@ type sidecarGateYaml struct {
 // A key that is only `enabled`.
 type sidecarSwitchYaml struct {
 	Enabled bool `yaml:"enabled"`
+}
+
+// format2's two modes. A file an old test deployment still carries with enabled, networks or percent reads as one
+// without them.
+type sidecarFormat2Yaml struct {
+	Purge string `yaml:"purge"`
+	Drop  string `yaml:"drop"`
 }
 
 // A key that is only `mode`.
@@ -222,34 +226,34 @@ type sidecarModeYaml struct {
 // The keys this reader reads.
 type sidecarConfigYaml struct {
 	Sidecar struct {
-		PreviewNetworks   []string           `yaml:"preview_networks"`
-		FullSignInsSince  string             `yaml:"full_sign_ins_since"`
-		Availability      *sidecarSwitchYaml `yaml:"availability"`
-		Evs               *sidecarGateYaml   `yaml:"evs"`
-		Format2           *sidecarGateYaml   `yaml:"format2"`
-		Gkm               *sidecarGateYaml   `yaml:"gkm"`
-		Sockets           *sidecarGateYaml   `yaml:"sockets"`
-		Tlsedge           *sidecarGateYaml   `yaml:"tlsedge"`
-		Mxedge            *sidecarGateYaml   `yaml:"mxedge"`
-		Smtpedge          *sidecarGateYaml   `yaml:"smtpedge"`
-		Dns               *sidecarGateYaml   `yaml:"dns"`
-		Compute           *sidecarGateYaml   `yaml:"compute"`
-		Push              *sidecarSwitchYaml `yaml:"push"`
-		Wake              *sidecarSwitchYaml `yaml:"wake"`
-		Bridge            *sidecarSwitchYaml `yaml:"bridge"`
-		EscrowDrawOrder   *sidecarSwitchYaml `yaml:"escrow_draw_order"`
-		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
-		Certs             *sidecarSwitchYaml `yaml:"certs"`
-		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
-		OwnStorage        yaml.Node          `yaml:"own_storage"`     // ignored, whatever it holds
-		CommunityLocal    yaml.Node          `yaml:"community_local"` // ignored as well
-		StorageMove       *sidecarSwitchYaml `yaml:"storage_move"`
-		PlanLimits        *sidecarSwitchYaml `yaml:"plan_limits"`
-		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
-		Reseed            bool               `yaml:"reseed"`
-		RestoreHold       bool               `yaml:"restore_hold"`
-		PlaceNew          string             `yaml:"place_new"`
-		Drained           []string           `yaml:"drained"`
+		PreviewNetworks   []string            `yaml:"preview_networks"`
+		FullSignInsSince  string              `yaml:"full_sign_ins_since"`
+		Availability      *sidecarSwitchYaml  `yaml:"availability"`
+		Evs               *sidecarGateYaml    `yaml:"evs"`
+		Format2           *sidecarFormat2Yaml `yaml:"format2"`
+		Gkm               *sidecarGateYaml    `yaml:"gkm"`
+		Sockets           *sidecarGateYaml    `yaml:"sockets"`
+		Tlsedge           *sidecarGateYaml    `yaml:"tlsedge"`
+		Mxedge            *sidecarGateYaml    `yaml:"mxedge"`
+		Smtpedge          *sidecarGateYaml    `yaml:"smtpedge"`
+		Dns               *sidecarGateYaml    `yaml:"dns"`
+		Compute           *sidecarGateYaml    `yaml:"compute"`
+		Push              *sidecarSwitchYaml  `yaml:"push"`
+		Wake              *sidecarSwitchYaml  `yaml:"wake"`
+		Bridge            *sidecarSwitchYaml  `yaml:"bridge"`
+		EscrowDrawOrder   *sidecarSwitchYaml  `yaml:"escrow_draw_order"`
+		AclContractGate   *sidecarSwitchYaml  `yaml:"acl_contract_gate"`
+		Certs             *sidecarSwitchYaml  `yaml:"certs"`
+		Dnsedge           *sidecarSwitchYaml  `yaml:"dnsedge"`
+		OwnStorage        yaml.Node           `yaml:"own_storage"`     // ignored, whatever it holds
+		CommunityLocal    yaml.Node           `yaml:"community_local"` // ignored as well
+		StorageMove       *sidecarSwitchYaml  `yaml:"storage_move"`
+		PlanLimits        *sidecarSwitchYaml  `yaml:"plan_limits"`
+		DowngradeGrace    *sidecarModeYaml    `yaml:"downgrade_grace"`
+		Reseed            bool                `yaml:"reseed"`
+		RestoreHold       bool                `yaml:"restore_hold"`
+		PlaceNew          string              `yaml:"place_new"`
+		Drained           []string            `yaml:"drained"`
 		SocketsControlQps *struct {
 			Rate  float64 `yaml:"rate"`
 			Burst int     `yaml:"burst"`
@@ -445,7 +449,6 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 	}
 	if gate := y.Sidecar.Format2; gate != nil {
 		config.format2 = &SidecarFormat2Gate{
-			gate:  newSidecarServiceGate(SidecarGateFormat2, gate),
 			purge: parseSidecarFormat2Mode(gate.Purge),
 			drop:  parseSidecarFormat2Mode(gate.Drop),
 		}

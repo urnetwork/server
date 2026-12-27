@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,10 +48,6 @@ func TestE2eFileEraseAtATerminal(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.Laptop = true
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
-				return strings.HasPrefix(line, "  format2: ")
-			})
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, userStoreRetentionFormat)
 		})
 		home := newUserVariantBase(t, settings)
 		ctx, cancel := home.World.StepContext(t.Context(), 7*time.Minute)

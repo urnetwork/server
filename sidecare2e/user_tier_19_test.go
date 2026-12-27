@@ -66,9 +66,6 @@ func (self *userTierStorageOwner) tierIndexNotes(ctx context.Context, repoId sid
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	awaitPassiveVaultT3(self.t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-		return client.Format2Admitted(), nil
-	})
 	networkId, repo := self.network.NetworkId, client.Repo(repoId)
 	count := self.world.count(ctx, networkId)
 	note := func(path string, seed byte) int64 {

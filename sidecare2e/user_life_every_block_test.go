@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +24,6 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/evshost"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -185,7 +183,6 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = slices.DeleteFunc(slices.Clone(settings.Blocks), func(name string) bool { return name == WorldBlockEvs })
 		settings.NetworkCount, settings.ClientsPerNetwork = 2, 3
-		settings.EvsInstanceFormat = sidecar.EvsRepoFormat1
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
@@ -197,16 +194,6 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 
 		// yesterday's EVS, as its own process on the world's stores
 		process := newLife6EvsProcessFixture(ctx, t, world, clusters)
-		configHome := filepath.Join(process.home, "config")
-		for name, text := range map[string]string{
-			evshost.BlockConfigFileName: fmt.Sprintf("instance_format: %d\n", sidecar.EvsRepoFormat1),
-			"sidecar.yml": worldSidecarYaml(world.urnetworkEdge, settings.Push, settings.AclContractGate,
-				append(slices.Clone(settings.SidecarYamlLines), "  format2: {enabled: false, purge: observe, drop: observe}"))(nil),
-		} {
-			if err := os.WriteFile(filepath.Join(configHome, name), []byte(text), 0o600); err != nil {
-				t.Fatalf("write the older EVS's %s: %v", name, err)
-			}
-		}
 		evs, err := world.newBlock(WorldBlockEvs)
 		if err != nil {
 			t.Fatal(err)

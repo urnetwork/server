@@ -229,19 +229,19 @@ func TestEvsFormat2DatesTheTurnOnFromItsReads(t *testing.T) {
 	requireSidecarStorageRaised(t, run(), missing)
 }
 
-// Purge reads on only where the services' loader reads format2 enabled with purge exactly on, the state in which
-// `sidecarctl evs purge-turn-on` schedules the pass: a gate off, observe, a mode spelled otherwise, no format2 block
-// and no file at all read off, so the row owes no pass there.
+// Purge reads on only where the services' loader reads it exactly on, the state in which `sidecarctl evs purge-turn-on`
+// schedules the pass: observe, a mode spelled otherwise, no format2 block and no file at all read off, so the row owes no
+// pass there. The keys of the rollout's gate say nothing any more.
 func TestEvsFormat2ReadsPurgeAsTheServicesDo(t *testing.T) {
 	for _, c := range []struct {
 		file string
 		on   bool
 	}{
-		{file: "sidecar:\n  format2: {enabled: true, networks: [], percent: 0, purge: on, drop: observe}\n", on: true},
-		{file: "sidecar:\n  format2: {enabled: true, purge: \"on\"}\n", on: true},
-		{file: "sidecar:\n  format2: {enabled: false, purge: \"on\"}\n"},
-		{file: "sidecar:\n  format2: {enabled: true, purge: observe}\n"},
-		{file: "sidecar:\n  format2: {enabled: true, purge: \"On\"}\n"},
+		{file: "sidecar:\n  format2: {purge: on, drop: observe}\n", on: true},
+		{file: "sidecar:\n  format2: {purge: \"on\"}\n", on: true},
+		{file: "sidecar:\n  format2: {enabled: false, purge: \"on\"}\n", on: true},
+		{file: "sidecar:\n  format2: {purge: observe}\n"},
+		{file: "sidecar:\n  format2: {purge: \"On\"}\n"},
 		{file: "sidecar:\n  evs: {enabled: true}\n"},
 		{file: ""},
 	} {
@@ -293,6 +293,10 @@ func TestEvsFormat2QueryNamesItsSeries(t *testing.T) {
 		`label_replace(sum(max_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[1209600s]) - (last_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[86400s] offset 1209600s) or max_over_time(urnetwork_evs_versionless_observed_total{env="synthetic"}[1209600s]) * 0)),"monitor_check","observed"`,
 		`label_replace(sum(max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[1209600s]) - (last_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[86400s] offset 1209600s) or max_over_time(urnetwork_evs_versionless_sweep_deletes_total{env="synthetic",pass="turn_on"}[1209600s]) * 0)),"monitor_check","turn_on"`,
 		`"monitor_check","drop_left"`,
+		`max_over_time(urnetwork_evs_versionless_purge_deletes_total{env="synthetic"}[86400s]) * 0)),"monitor_check","purged"`,
+		`max_over_time(urnetwork_evs_versionless_replaced_total{env="synthetic"}[259200s]) * 0)),"monitor_check","replaced"`,
+		`max_over_time(urnetwork_evs_drop_deletes_total{env="synthetic",result="deleted"}[86400s]) * 0)),"monitor_check","drop_deleted_day"`,
+		`label_replace(max by (cluster) ((urnetwork_filecluster_deletes_withheld{env="synthetic"} and `,
 	} {
 		if !strings.Contains(query, part) {
 			t.Errorf("the query lacks %s: %s", part, query)
@@ -302,4 +306,53 @@ func TestEvsFormat2QueryNamesItsSeries(t *testing.T) {
 	if strings.Contains(query, "increase(") {
 		t.Errorf("the query takes an increase(): %s", query)
 	}
+}
+
+// More deleted than people replaced pages at once (owner decision 1586): the purge and evacuation's sweep together past
+// 1.1 times what the replaced versions named and 1,000 more, exactly the line not; and drop jobs that deleted in a day in
+// which, and in the week before which, no drop executed.
+func TestEvsFormat2MoreDeletedThanReplacedPages(t *testing.T) {
+	samplesOf := func(purged float64, swept float64, replaced float64) []*sidecarStorageSample {
+		return []*sidecarStorageSample{
+			sidecarStorageTestSample(evsFormat2CheckSweepDeleted, swept),
+			sidecarStorageTestSample(evsFormat2CheckSweepAll, 100*swept),
+			sidecarStorageTestSample(evsFormat2CheckPurged, purged),
+			sidecarStorageTestSample(evsFormat2CheckReplaced, replaced),
+		}
+	}
+	// 1.1 * 10,000 + 1,000
+	requireSidecarStorageRaised(t, evaluateEvsFormat2(samplesOf(11900, 100, 10000), evsFormat2TestPurgeOff))
+	findings := evaluateEvsFormat2(samplesOf(11901, 100, 10000), evsFormat2TestPurgeOff)
+	requireSidecarStorageRaised(t, findings, "evs-deleted-more-than-replaced deletes")
+	for _, finding := range findings {
+		if finding.class == evsFormat2ClassOverDeleted && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
+			!strings.Contains(finding.observed, "deleted 12001") || !strings.Contains(finding.action, "observe at once")) {
+			t.Errorf("finding %+v", finding)
+		}
+	}
+	if row, ok := pageClassOf(evsFormat2ClassOverDeleted); !ok || !strings.Contains(row.action, "format2.deletes") {
+		t.Errorf("the class's row: %+v, %t", row, ok)
+	}
+
+	dropped := sidecarStorageTestSample(evsFormat2CheckDropDay, 5)
+	requireSidecarStorageRaised(t, evaluateEvsFormat2(append(goodEvsFormat2Samples(), dropped), evsFormat2TestPurgeOff))
+	requireSidecarStorageRaised(t, evaluateEvsFormat2([]*sidecarStorageSample{dropped}, evsFormat2TestPurgeOff), "evs-deleted-more-than-replaced deletes")
+}
+
+// Real deletion asked for and withheld on a cluster warns with the cluster named, and a cluster that deletes does not
+// (owner decision 1585).
+func TestEvsFormat2WithheldDeletesWarn(t *testing.T) {
+	samples := append(goodEvsFormat2Samples(),
+		sidecarStorageTestSample(evsFormat2CheckWithheld, 0, "cluster", "meta-1"),
+		sidecarStorageTestSample(evsFormat2CheckWithheld, 1, "cluster", "seg-1"))
+	findings := evaluateEvsFormat2(samples, evsFormat2TestPurgeOff)
+	requireSidecarStorageRaised(t, findings, "evs-delete-not-allowed file-clusters")
+	for _, finding := range findings {
+		if finding.class == evsFormat2ClassNotAllowed && !finding.healthy && (finding.tier != tierWarn || finding.observed != "clusters: seg-1" ||
+			!strings.Contains(finding.action, "sidecarctl evs delete-status")) {
+			t.Errorf("finding %+v", finding)
+		}
+	}
+	samples[len(samples)-1].value = 0
+	requireSidecarStorageRaised(t, evaluateEvsFormat2(samples, evsFormat2TestPurgeOff))
 }
