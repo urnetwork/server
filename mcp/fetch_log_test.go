@@ -12,7 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// What run writes to this process's stderr, where glog writes.
+// What run writes to this process's stderr, where glog writes. In go test
+// -json's mode (-test.v=test2json) the testing package points os.Stderr at
+// os.Stdout, so glog then writes through descriptor 1.
 func captureFetchStderr(t testing.TB, run func()) string {
 	t.Helper()
 	capture, err := os.CreateTemp(t.TempDir(), "stderr-*")
@@ -20,18 +22,22 @@ func captureFetchStderr(t testing.TB, run func()) string {
 		t.Fatal(err)
 	}
 	defer capture.Close()
-	original, err := unix.Dup(2)
+	descriptor := 2
+	if os.Stderr == os.Stdout {
+		descriptor = 1
+	}
+	original, err := unix.Dup(descriptor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Dup2(int(capture.Fd()), 2); err != nil {
+	if err := unix.Dup2(int(capture.Fd()), descriptor); err != nil {
 		unix.Close(original)
 		t.Fatal(err)
 	}
 	func() {
 		defer func() {
 			// restore first, so a failing run still reports to the real stderr
-			if err := unix.Dup2(original, 2); err != nil {
+			if err := unix.Dup2(original, descriptor); err != nil {
 				t.Errorf("restore stderr: %v", err)
 			}
 			unix.Close(original)
