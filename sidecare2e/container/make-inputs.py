@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I -B
 """Builds what the suite's tests take from this host before a campaign, and lists it for worker.py --inputs.
 
-  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT] [--older-git GIT_DEB] [--debian FOLDER]
+  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT] [--older-git GIT_DEB] [--debian FOLDER] [--powershell ARCHIVE]
 
 OUTPUT is a new folder, or one that this command filled before. OUTPUT/inputs.tsv is the list, and OUTPUT/logs holds each
 part's build. Everything is built from the checkouts beside this one, which are only read, and nothing is downloaded. GO can
@@ -59,8 +59,9 @@ def say(words):
 class Host:
     """The checkouts beside this one, this host's tools, and the folder that the parts fill."""
 
-    def __init__(self, go, output, packages=None, git_package=None, debian=None):
+    def __init__(self, go, output, packages=None, git_package=None, debian=None, powershell=None):
         self.go, self.output, self.packages, self.git_package, self.debian = go, output, packages, git_package, debian
+        self.powershell = powershell
         self.used = {}  # the checkouts that a part read, by name
 
     def checkout(self, name):
@@ -251,6 +252,20 @@ def before_format(host, part):
     return {"UR_LIFE6_BEFORE_FORMAT_BINARY": ur}
 
 
+def powershell(host, part):
+    """The PowerShell that INST-19 runs uninstall.ps1 with, unpacked from the release's own archive."""
+    if not host.powershell:
+        raise LeftOut("no --powershell names PowerShell's archive for the worker's platform, powershell-VERSION-linux-ARCH.tar.gz")
+    folder = host.output / part
+    with tarfile.open(host.powershell) as archive:
+        archive.extractall(folder, filter="data")
+    if not (folder / "pwsh").is_file():
+        raise LeftOut(f"{host.powershell} holds no pwsh")
+    # which the archive does not mark as a program
+    (folder / "pwsh").chmod(0o700)
+    return {"UR_E2E_PWSH": f"{folder}/./pwsh"}
+
+
 def older_git(host, part):
     """The git of a distribution's package, for the laptop of a case whose devices have different ones."""
     host.tool("docker")
@@ -271,6 +286,7 @@ PARTS = {
                     ("UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_NEWER_SHA256", "UR_LIFE6_NEWER_BINARY")),
     "life6-before-format": (before_format, "go", ("UR_LIFE6_BEFORE_FORMAT_BINARY",)),
     "notice": (notice, "node", ("UR_NOTICE_SURFACES",)),
+    "powershell": (powershell, "node", ("UR_E2E_PWSH",)),
     "tmux": (tmux, "node", ("UR_E2E_TMUX",)),
     "inst20": (uninstall_site, "node", ("UR_INST20_SITE",)),
     "site1": (journey_site, "node", ("UR_SITE1_SITE",)),
@@ -330,7 +346,8 @@ def main(settings):
         (output / "logs" / f"{part}.log").unlink(missing_ok=True)
 
     host = Host(os.environ.get("GO") or "go", output, settings.packages and settings.packages.resolve(),
-                settings.older_git and settings.older_git.resolve(), settings.debian and settings.debian.resolve())
+                settings.older_git and settings.older_git.resolve(), settings.debian and settings.debian.resolve(),
+                settings.powershell and settings.powershell.resolve())
     host.checkout(worker.SERVER.name)
     places = {"go": threading.Semaphore(settings.jobs), "node": threading.Semaphore(1)}
     with ThreadPoolExecutor(len(chosen)) as pool:
@@ -359,6 +376,8 @@ def options_from_cli():
     parser.add_argument("--older-git", type=Path, metavar="GIT_DEB", help="a distribution's git package for the worker's platform, older "
                         "than the worker's git. STORE-1 and the cases beside it give it to the laptop; without it every device has the worker's.")
     parser.add_argument("--debian", type=Path, help="a folder with the Debian packages that testdata/tmux/packages.sha256 names")
+    parser.add_argument("--powershell", type=Path, help="PowerShell's archive for the worker's platform, for the part powershell, "
+                        "which is left out without it: nothing is downloaded")
     settings = parser.parse_args()
     if settings.jobs < 1:
         parser.error("expected at least one job")
